@@ -576,8 +576,13 @@ class TerminalManager:
         claude_session_id: str | None = None,
         below_normal: bool = False,
         recipe_required: bool = False,
+        setup_job: str | None = None,
     ) -> TerminalSession:
         """Create, start, and register a new session.
+
+        ``setup_job`` (24-c): the catalog id of the set-up press that opened
+        it (``routes/terminals.set_up_press``), put on the session BEFORE it
+        is registered, so no read of the terminals ever sees it unmarked.
 
         ``recipe_required`` (third plan TM5): the terminal is asked for WITH
         Iron Jarvis's tools, so a recipe that cannot be set up raises
@@ -630,7 +635,7 @@ class TerminalManager:
             return self._create_reserved(
                 cwd, shell_name, argv, cols, rows, backend, env, name, agent_cli,
                 capabilities, recipe, accounts, claude_session_id, below_normal,
-                recipe_required, slot,
+                recipe_required, slot, setup_job=setup_job,
             )
         finally:
             with self._lock:
@@ -652,7 +657,7 @@ class TerminalManager:
     def _create_reserved(
         self, cwd, shell_name, argv, cols, rows, backend, env, name, agent_cli,
         capabilities, recipe, accounts, claude_session_id, below_normal=False,
-        recipe_required=False, slot=None,
+        recipe_required=False, slot=None, *, setup_job=None,
     ) -> TerminalSession:
         """The body of :meth:`create` once its cap slot is reserved."""
         if accounts is not None and isinstance(accounts, Mapping):
@@ -720,6 +725,8 @@ class TerminalManager:
             # Third plan TM5: what the recipe really did (read by the caller
             # that types the tool's start line). Absent for a plain terminal.
             session.recipe_outcome = recipe_outcome
+            # 24-c: a set-up press's terminal is marked before anyone can read it.
+            session.setup_job = setup_job or None
             with self._lock:
                 self._sessions[session.id] = session
                 # Dropped INSIDE the same lock hold that registers the session,

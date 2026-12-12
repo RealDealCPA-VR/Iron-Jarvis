@@ -1087,6 +1087,14 @@ class TerminalSession:
     #: or as work; the board (``harness/board``) shows no card for it until
     #: a tool is named again (``agent_cli``: Resume or Launch).
     restored: bool = False
+    #: 24-c: the Launch-catalog id of the SET-UP press that opened this pane
+    #: (``routes/terminals.set_up_press``: a set-up job such as
+    #: "ollama-starter" or "claude-code-install", or a coding tool's own Sign
+    #: in), set by ``TerminalManager.create`` before the pane is registered.
+    #: Set-up is not coding work, so the board shows no card for it; cleared
+    #: when Resume or the Launch menu names a tool here (``PATCH
+    #: /terminals/{id}`` with ``agent_cli``).
+    setup_job: str | None = None
     #: v1.245.0: bumped on every non-empty read — how the periodic snapshot
     #: knows a pane printed since the last write.
     output_seq: int = 0

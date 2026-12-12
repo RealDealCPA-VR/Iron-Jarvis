@@ -38,8 +38,11 @@ folder read (``terminals/folder_check.row_for``) says its folder changed
 (Ready to review, "Check this folder" on the card) or 22-d's check of it
 stands (failed: Needs you). A plain shell, a closed or sign-in terminal, a
 tool back at its shell's prompt (whatever its last screen above reads), a
-terminal reopened by a restart until a tool is named again, and Creative
-Studio's terminal are no card; a paired phone never sees one
+terminal reopened by a restart until a tool is named again, a terminal a
+set-up press opened (a model download, an installer, a Sign in:
+``routes/terminals.set_up_press``) until Resume or the Launch menu names a
+tool there, a chat with a model (:data:`NOT_CODING_TOOLS`: Ollama, llm), and
+Creative Studio's terminal are no card; a paired phone never sees one
 (:func:`terminal_source`). A tool is known to have exited ONLY by the shell's
 prompt on the last line: a long command run after it keeps the card
 ("Can't tell") until the prompt is back.
@@ -579,6 +582,13 @@ _TERM_CHECK_KEYS = ("state", "offer", "line", "detail", "command", "tests", "at"
 #: terminal (the CLI it drives there). Studio's work is media, not code, and
 #: the Coding view holds coding work only: such a terminal is no card.
 STUDIO_MARK = "_studio_cli"
+#: The Launch catalog's programs that chat with a model and are not coding
+#: tools (``terminals/ai_clis.AI_CLIS``: ``ollama run``, Datasette's
+#: ``llm``). A terminal running one is no card, whether the Launch menu,
+#: Resume or a set-up job named it. Every other catalog entry is a coding
+#: tool; ``tests/test_board_terminals_v1.py`` holds the catalog sorted into
+#: the two, so a new entry is decided, not let in by default.
+NOT_CODING_TOOLS = frozenset({"ollama", "llm"})
 
 
 def terminal_source(platform: Any, scope: Any = None) -> "tuple[Any, bool]":
@@ -609,6 +619,10 @@ def _terminal_card(s: Any, labels: dict[str, str], moment: datetime) -> "dict[st
         return None  # a terminal opened to sign an account in, not coding work
     if getattr(s, STUDIO_MARK, None):
         return None  # Creative Studio's own terminal: media, not code
+    if getattr(s, "setup_job", None):
+        # Opened by a set-up press (``routes/terminals.set_up_press``): a
+        # model download, an installer, a Sign in. Set-up, not coding work.
+        return None
     if getattr(s, "restored", False) and not getattr(s, "agent_cli", None):
         # Reopened by a restart: the tool that ran here ended with the old
         # Iron Jarvis, and its last screen (still on the terminal) can read
@@ -619,6 +633,8 @@ def _terminal_card(s: Any, labels: dict[str, str], moment: datetime) -> "dict[st
     cli = str(getattr(act, "cli", None) or "")
     if not cli:
         return None  # a plain shell
+    if cli in NOT_CODING_TOOLS:
+        return None  # a chat with a model, not a coding tool
     # Back at the shell's OWN prompt (the reading Build's "Open in Code view"
     # uses): the tool exited, whatever its last screen above still reads.
     from ..hosted.service import pane_exited
@@ -1134,5 +1150,5 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
 __all__ = [
     "LANES", "LANE_WORDS", "MAX_PER_KIND", "MERGED_SHOWN_DAYS", "acts_of", "cards", "count_words", "install",
     "lane_of",
-    "line_facts", "terminal_facts", "terminal_source", "why_of", "words",
+    "NOT_CODING_TOOLS", "line_facts", "terminal_facts", "terminal_source", "why_of", "words",
 ]
