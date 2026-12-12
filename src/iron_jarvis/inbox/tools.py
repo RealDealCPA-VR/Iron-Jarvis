@@ -65,8 +65,9 @@ version are listed last, under :data:`NOTED_HEAD` (they wait for nothing);
 ``suggestion_list`` with ``note`` (its id) gives one's note for the makers,
 the text the page's "Copy for the makers" copies (Local only ways only to a
 turn that stays on this network). ``suggestion_answer`` accept on one is
-Build it tonight, through the note's own route, on a card every time
-(:meth:`SuggestionAnswerTool._build_card`); a note has no decline.
+Build it tonight, through the note's own route, on a card where someone
+can be asked (:meth:`SuggestionAnswerTool._build_card`); a note has no
+decline.
 """
 
 from __future__ import annotations
@@ -898,7 +899,7 @@ class SuggestionAnswerTool(Tool):
     async def _build_card(self, sid: str) -> "SpendCheck | None":
         """20-c: Build it tonight on a kept note (a night task in the source
         folder, the night shift's model and plan usage, the note sent to it)
-        cards EVERY time and only where someone can be asked, as Fix it
+        cards on every press, and only where someone can be asked, as Fix it
         tonight does; "Don't ask" drops it. No card where it would not be
         pressed (no folder named, its build on the list or kept, no such
         note): execute refuses in words."""
@@ -1278,7 +1279,7 @@ _NOTED_WORDS = re.compile(
     re.IGNORECASE,
 )
 #: 20-c: "build it tonight", "build that note tonight": Build it tonight on a
-#: kept note (the list, then its answer, on a card every time).
+#: kept note (the list, then its answer, asked on a card).
 _BUILD_NOTE_WORDS = re.compile(
     r"\bbuild\s+(?:it|that|this)(?:\s+(?:note|one|request))?\s+tonight\b"
     r"|\bbuild\s+(?:the|that|this)\s+(?:note|request)\b[^.!?\n]{0,30}?\btonight\b",
