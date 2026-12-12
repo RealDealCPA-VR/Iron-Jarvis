@@ -171,7 +171,7 @@ function runs.
 | `terminals` | build | 19 | **12**: agents, daemon, harness, harness_bench, hosted, mcp, onboarding, platform, profile, providers, settings, tools | browser, core, detections, hosted, iron_proxy, providers | connectors, daemon, harness |
 | `capability_search` | chat | 14 | **11**: agents, daemon, goals, guide, improve, inbox, mcp, platform, scheduling, settings, tools | core, tools | agents, connectors, context, daemon, harness, mcp, providers, scheduling, settings, workmap |
 | `fleet` | providers | 17 | **11**: agents, daemon, documents, envelope, harness, memory, onboarding, peers, platform, providers, settings | core, providers | agents, context, daemon, documents, eval, memory, peers, personas |
-| `phone` | messaging | 9 | **11**: agents, browser, comm, core, daemon, harness, hosted, platform, settings, tools, triggers | core | peers |
+| `phone` | messaging | 11 | **11**: agents, browser, comm, core, daemon, harness, hosted, platform, settings, tools, triggers | core | peers |
 | `workflows` | automations | 11 | **11**: agents, comm, daemon, goals, guide, platform, reflex, scheduling, settings, tools, triggers | core, tools | agents, checks, comm, computeruse, mcp, providers, reflex, scheduling, settings, triggers |
 | `reflex` | automations | 6 | **10**: agents, daemon, goals, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, browser, comm, computeruse, goals, harness, providers, scheduling, tools, triggers, workflows |
 | `triggers` | automations | 6 | **10**: comm, daemon, goals, guide, motivation, platform, reflex, settings, webhooks, workflows | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |
