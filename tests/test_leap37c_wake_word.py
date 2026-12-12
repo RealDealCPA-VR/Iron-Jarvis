@@ -740,7 +740,7 @@ def test_the_wake_window_is_wired_and_packed():
     assert "wake:heard" not in src and "wake:address" not in src
     # Quit closes it (and its socket); start-up reads the switches once.
     at = src.index('app.on("will-quit"')
-    assert "closeWakeWindow();" in src[at : at + 300]
+    assert "closeWakeWindow();" in src[at : src.index("\n  });\n", at)]
     assert "closeWakeSocket();" in _lift("function closeWakeWindow(")
     assert src.count("installVoiceSwitches();") == 1
     pkg = json.loads(_read("desktop/package.json"))
