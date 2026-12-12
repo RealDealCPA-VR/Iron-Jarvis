@@ -128,6 +128,10 @@ DESTINATION_TOOLS: dict[str, Destination] = _rows(
     ("secret_set", NOT_AN_ADDRESS, "Stores nothing from chat; the user types the value on the page."),
     ("phone_switch_off", NOT_AN_ADDRESS, "`phone` names a paired phone on this PC's own list; it only switches "
                                          "that phone off and sends nothing."),
+    # 27-c: the folder's page, for its before and after pictures.
+    ("build_defaults_set", NOT_AN_ADDRESS, "`page_address` is a page of this PC only (localhost, 127.0.0.1, ::1 or "
+                                           "a .localhost name; any other place is refused); its pictures are taken "
+                                           "on this PC and sent nowhere."),
 )
 
 

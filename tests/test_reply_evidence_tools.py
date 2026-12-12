@@ -133,10 +133,13 @@ def test_a_folders_page_is_a_page_of_this_pc_and_every_other_writer_keeps_it(app
     # that is really two lines.
     for bad in ({"address": "http://example.com/"}, {"address": "http://192.168.1.5:3000/"},
                 {"address": "file:///index.html"}, {"address": "http://user:pw@localhost:3000/"},
+                {"address": "http://localhost.example.com/"}, {"address": "http://shoplocalhost:3000/"},
                 {"address": PAGE, "start": "npm run dev\nrm -rf x"}, "http://localhost:5173/"):
         with pytest.raises(FD.DefaultsRefused):
             FD.clean_page(bad)
     assert FD.clean_page({"address": "http://app.localhost:8080"})["address"].startswith("http://app.localhost:8080")
+    assert FD.clean_page({"address": "http://127.0.0.1:8000/"})["address"] == "http://127.0.0.1:8000/"
+    assert FD.clean_page({"address": "http://[::1]:3000/"})["address"].startswith("http://[::1]:3000")
 
 
 # --------------------------------------------------------------------------- #
