@@ -200,10 +200,18 @@ def test_a_file_git_ignores_now_is_left_alone_by_the_rewind_and_by_the_undo(repo
     assert back["stayed"] == 1 and back["moved"] == 0
 
 
-def test_a_file_the_checkpoints_own_rules_ignore_is_not_moved_to_the_trash(repo, home):
+def test_a_file_the_checkpoints_own_rules_ignore_is_not_moved_to_the_trash(repo, home, monkeypatch):
     """The checkpoint ignored ``.env`` (so it never held it). The tool then
     un-ignored it: it shows as "made since", but nothing can say it was not
-    there — it stays, and the result says so."""
+    there — it stays, and the result says so.
+
+    The OTHER guard (a file made over 2 s before the checkpoint is "left",
+    ``WHY_OLDER``) has its own tests below. Here no file has a birth time (as
+    on Linux), so this proves the ignore-rule guard alone, whatever the
+    runner's speed: on a slow Windows runner ``git add`` and the checkpoint
+    took over 2 s and ``.env`` was classed older (tests.yml run 48930546946,
+    shard 13, red on both tries)."""
+    monkeypatch.setattr(CK, "_born", lambda st: None)
     (repo / ".gitignore").write_bytes(b"*.log\n.env\n")
     (repo / ".env").write_bytes(b"KEY=mine\n")
     _git(repo, "add", "-A")

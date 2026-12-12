@@ -685,12 +685,21 @@ def test_a_door_whose_port_moved_keeps_its_record_and_stop_removes_tailscales_en
     assert S.recorded(pc.platform) == {"name": NAME, "port": OLD_PORT, "target": OLD_TARGET}
 
 
-def test_someone_elses_entry_at_the_old_port_is_not_taken_for_iron_jarviss_own(pc):
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        f"http://{PC}:9999",
+        # Another computer on the Tailscale network, at the old port's
+        # number: it looks like a door, but the press never sent it there.
+        f"http://100.100.1.2:{OLD_PORT}",
+    ],
+)
+def test_someone_elses_entry_at_the_old_port_is_not_taken_for_iron_jarviss_own(pc, elsewhere):
     """The record names the target the press sent; an entry that leads
     elsewhere is not Iron Jarvis's, so the record is forgotten (GONE)."""
     S._save(S._home(pc.platform), {"name": NAME, "port": OLD_PORT, "target": OLD_TARGET})
     pc.ts.tcp = {"443": {"HTTPS": True}}
-    pc.ts.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": f"http://{PC}:9999"}}}}
+    pc.ts.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": elsewhere}}}}
     view = pc.client.get("/phone/secure").json()
     assert view["stale"] is False and view["words"] == S.GONE and view["taken"] is True, view
     assert S.recorded(pc.platform) is None

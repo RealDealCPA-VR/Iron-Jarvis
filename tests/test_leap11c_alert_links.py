@@ -476,6 +476,9 @@ async def test_a_page_without_an_alerts_query_or_one_the_phone_does_not_open_goe
     "//elsewhere.example/chat?card=x", "https://elsewhere.example/chat?card=x", "/api/health?x=1",
     "/pair?why=link", "/settings?section=connections-phone", "/chat?card=x\\y", "javascript:alert(1)",
     "/chat?card=" + "x" * 700, "chat?card=x", "/_next/static/x.js?y=1",
+    # The home page's path with its slashes doubled: the page list reads it
+    # as "/", but a browser reads "//..." as another site's address.
+    "//?card=x", "///?card=x",
 ])
 async def test_the_pairing_page_offers_only_a_page_of_this_door_the_phone_opens(pc, bad):
     from urllib.parse import quote
