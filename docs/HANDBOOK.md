@@ -143,17 +143,19 @@ screen with its own icon.
   channel or a group others can read never gets it, nor an email to anyone
   else or to several people, nor Discord (it posts through a webhook into a
   server channel), nor a destination Iron Jarvis cannot tell is yours alone:
-  their alerts arrive as before, without the link. While a link would open,
+  their alerts arrive as before, without the link (if one of them had the
+  link before, it no longer does). While a link would open,
   **Settings › Connections › Your phone** says why for each. A card an agent run
   is waiting on opens the bell on that card, where you answer it; a chat
   opens that chat; a coding session opens it in Chat › Code; the night's
   summary opens that night. A card that was answered meanwhile says **That
   card is no longer waiting**. The link is there only while **Let a paired
   phone reach this PC** is on and a paired phone is not switched off ("This
-  PC" never gets one). Alert text is never read as the link: if it copies
-  the link's words and holds an address, those words become **Not Iron
-  Jarvis's link** and nothing in it can be tapped, so the link Iron Jarvis
-  adds, always the last line, is the only one. It holds the
+  PC" never gets one). If an alert's own text copies the link's words (in
+  any case or spacing, or with letters that look like them) and holds an
+  address, those words become **Not Iron Jarvis's link** and nothing in it
+  can be tapped, so the link Iron Jarvis adds, always the last line, is the
+  only one. The same goes for replies and questions on your phone. It holds the
   page's address only, never a title or what the work said. Local only work
   keeps its title-only line, with the link. An alert about a page the phone
   does not open yet (an agent run's own page, Build) has no link. A schedule
