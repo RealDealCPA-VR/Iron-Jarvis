@@ -136,11 +136,12 @@ one part of a document, beside the chat") now takes your own typing too, and
 keeps every change as a **version** you can look back through.
 
 - **Type into it.** Double-click a paragraph, a table cell or (in a markdown
-  file) a block, and type (on a phone, tap it twice). Click somewhere else, or press Enter, and it is
-  saved: **Saving…** shows for a moment. Shift+Enter starts a new line;
-  Escape puts it back as it was. When you select one part, the line under
-  it says **Double-click to type into it.** (for a table, **Double-click a
-  cell to type into it.**). Nothing new to turn on.
+  file) a block, and type (on a phone, tap it twice). Click somewhere else,
+  or press Enter, and it is saved: **Saving…** shows for a moment.
+  Shift+Enter starts a new line; Escape puts it back as it was. When you
+  select one part, the line under it says **Double-click to type into it.**
+  (for a table, **Double-click a cell to type into it.**). Nothing new to
+  turn on.
 - **The look stays.** Only the words you changed are written: a bold figure
   you retype stays bold, words you add take the look of the words before
   them, and the rest of the document (headers, pictures, other parts) is
@@ -151,22 +152,27 @@ keeps every change as a **version** you can look back through.
   what you typed** so you can paste it back. A part the canvas can't type
   into (one holding a link or a picture, for example) says why. A Word
   document that is open in Word says **Open in Word: change it there.** and
-  takes no typing here; restoring a version and changes Jarvis makes wait
-  for it too, until you close it in Word.
+  takes no typing here. Restoring a version, and a change Jarvis makes to a
+  selected part, are refused too while Word has it open: close it in Word,
+  then do it again.
 - **Versions.** Press **Versions** on the version line to see the list,
   newest first: who made each one (**yours** or **made by Jarvis**), when,
-  and what changed ("typed into a paragraph (p:2)", "replaced a table (t:1)
-  with …").
+  and what changed, in words: *typed into a paragraph ("Fees are 120 a
+  month.")*, *typed into table 2, row 1, column 2*, *replaced a table with 2
+  tables*, or *changed outside the canvas* when the file was changed without
+  a version (in another program, by an Undo, or by a change from the chat to
+  the whole file).
   **Compare** shows the lines that version changed, against the one before
   it (or, when the file changed after its newest version, **The file now**
-  against it). **Restore this version** writes that version back, exactly as
-  it was, and keeps it as a new version, so a restore can be undone the same
-  way.
+  against it), even in a long document. **Restore this version** writes
+  that version back, exactly as it was, and keeps it as a new version, so a
+  restore can be undone the same way.
 - **From the chat.** Ask "what changed in version 3 of my report?" and Jarvis
   answers from its own record, line by line. "Put it back to version 2"
   restores it.
-- **Where they are kept.** The last 50 versions of a document, or 30 days,
-  on this PC only, and not in backups (as before).
+- **Where they are kept.** The last 50 versions of a document (each save of
+  what you type is one), or 30 days, on this PC only, and not in backups (as
+  before).
 
 ---
 

@@ -238,7 +238,8 @@ def test_the_chat_lists_a_documents_versions_and_which_one_it_holds(app):
     assert res.ok, res.error
     assert res.output.splitlines()[0] == "2 versions of report.docx:"
     assert "- version 1 (yours" in res.output and "- version 2 (made by Jarvis" in res.output
-    assert "replaced a table (t:1)" in res.output
+    # 34-b review: in words, never a block id (versions.plain_words).
+    assert "replaced a table with" in res.output and "(t:1)" not in res.output
     assert res.output.splitlines()[-1] == "The file holds version 2 now." and res.data["current_n"] == 2
 
 

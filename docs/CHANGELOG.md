@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.728.0
+
+**Type into a document beside the chat, and look back through its versions.** The canvas beside the chat (a Word document or a markdown file, see "Change one part of a document, beside the chat") now takes your own typing too, and keeps every change as a **version** you can look back through.
+
 ## v1.727.0
 
 **Before and after pictures under every coding tool, and at night.** The **before and after pictures** you know from Chat › Code (v1.553.0) now also come under a reply of your own coding tool in **Build › Code** (Claude Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in **Last night**.
@@ -77,7 +81,3 @@
 ## v1.709.0
 
 **Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own.** A fix under **Fixes to Iron Jarvis itself** on Improvements can now really be done for you.
-
-## v1.708.0
-
-**Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
