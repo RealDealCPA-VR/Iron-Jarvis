@@ -127,6 +127,20 @@ _ZERO_SPENT = {"tokens": 0, "dollars": 0.0, "wallclock_s": 0.0, "iterations": 0,
 BUDGET_REACHED = "budget reached"
 PAUSED_BY_BUDGET = "budget"
 
+#: Leap 08-d: the ``agent_name`` of a goal given to the TEAM. Each try is one
+#: objective (``agents/objective.create_objective``, the mission door's own
+#: function), its cost on the goal is every run of that objective. Resolved
+#: BEFORE the user's own agents, so a custom agent named "team" is not a goal
+#: worker (the goal card leaves it off its list). "the team" is kept as this.
+TEAM_WORKER = "team"
+_TEAM_SAID = frozenset({"team", "the team"})
+
+
+def names_the_team(name: Any) -> bool:
+    """Does a goal's ``agent_name`` give it to the team ("team" or "the
+    team", any case, any spacing)? Pure."""
+    return " ".join(str(name or "").split()).casefold() in _TEAM_SAID
+
 
 class GoalContractRecord(SQLModel, table=True):
     """One durable GOAL CONTRACT (see the module docstring).

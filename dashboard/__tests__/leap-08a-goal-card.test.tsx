@@ -152,7 +152,10 @@ describe("the chat's goal card: Who works on it and Done when", () => {
     };
     openCard();
     const who = screen.getByLabelText("Who works on it") as HTMLSelectElement;
-    await waitFor(() => expect(within(who).getAllByRole("option").map((o) => o.textContent)).toEqual(["Iron Jarvis", "remy"]));
+    // Leap 08-d: the team is offered too, after Iron Jarvis.
+    await waitFor(() =>
+      expect(within(who).getAllByRole("option").map((o) => o.textContent)).toEqual(["Iron Jarvis", "The team", "remy"]),
+    );
     expect(who.value).toBe("");
     expect(screen.getByLabelText("Done when")).toHaveValue("");
     // Who decides it is done is said BEFORE Create (D-08.1).
@@ -172,7 +175,7 @@ describe("the chat's goal card: Who works on it and Done when", () => {
     };
     openCard();
     const who = screen.getByLabelText("Who works on it") as HTMLSelectElement;
-    await waitFor(() => expect(within(who).getAllByRole("option")).toHaveLength(2));
+    await waitFor(() => expect(within(who).getAllByRole("option")).toHaveLength(3));
     fireEvent.change(who, { target: { value: "remy" } });
     fireEvent.change(screen.getByLabelText("Done when"), { target: { value: 'it says "all quotes in"' } });
     fireEvent.click(screen.getByRole("button", { name: "Create goal" }));

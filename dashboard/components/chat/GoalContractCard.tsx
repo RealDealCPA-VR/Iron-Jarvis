@@ -164,9 +164,15 @@ export const GOAL_DONE_WHEN_NOTE =
   "tries to prove it is not done (one small model call per try, counted in the " +
   "budget). With no model chosen, only you can mark it done.";
 
+/** Leap 08-d: the choice that gives a goal to the TEAM: each try is one
+ *  objective Jarvis splits among your agents (goals/models.TEAM_WORKER). */
+export const GOAL_TEAM_VALUE = "team";
+export const GOAL_TEAM_LABEL = "The team";
+
 /** Leap 08-a: the agents a goal can be given (`GET /agents`): your own,
  *  never one based on the supervisor (it cannot take a goal) and never a
- *  paused one (the daemon would refuse it in words). */
+ *  paused one (the daemon would refuse it in words). Leap 08-d: never one
+ *  named "team" either: that word gives the goal to the whole team. */
 export function goalAgents(
   rows: ReadonlyArray<{ name?: unknown; base_type?: unknown; paused?: unknown }> | null | undefined,
 ): string[] {
@@ -174,6 +180,7 @@ export function goalAgents(
   for (const r of rows ?? []) {
     const name = typeof r?.name === "string" ? r.name.trim() : "";
     if (!name || r.base_type === "supervisor" || r.paused) continue;
+    if (name.toLowerCase() === GOAL_TEAM_VALUE || name.toLowerCase() === "the team") continue;
     if (!out.includes(name)) out.push(name);
   }
   return out;
@@ -330,6 +337,7 @@ export function GoalContractCard({
               className="field mt-1 w-full py-1.5 text-[13px]"
             >
               <option value="">Iron Jarvis</option>
+              <option value={GOAL_TEAM_VALUE}>{GOAL_TEAM_LABEL}</option>
               {agents.map((a) => (
                 <option key={a} value={a}>
                   {a}

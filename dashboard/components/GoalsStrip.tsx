@@ -250,8 +250,13 @@ export function verifierWords(v?: GoalVerifier | null): string | null {
 /** Leap 08-a: who works on a goal, in the card's words. */
 export const GOAL_DEFAULT_WORKER = "Iron Jarvis";
 
+/** Leap 08-d: who works on a goal given to the team (its `agent_name` is
+ *  "team"): each try is one objective of the whole team. */
+export const GOAL_TEAM_WORKER = "The team";
+
 export function whoWorksOnIt(g: Pick<GoalRecord, "agent_name">): string {
   const n = typeof g.agent_name === "string" ? g.agent_name.trim() : "";
+  if (n.toLowerCase() === "team" || n.toLowerCase() === "the team") return GOAL_TEAM_WORKER;
   return n || GOAL_DEFAULT_WORKER;
 }
 

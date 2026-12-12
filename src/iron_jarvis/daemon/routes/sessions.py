@@ -171,21 +171,6 @@ def _undo_verdict(d, tool: str) -> dict[str, Any]:
     return {"reversible": rev} if rev is not None else {}
 
 
-def _project_team(d, project_id: str) -> list[str]:
-    """A project's saved team (roster names), or ``[]`` for none / no such
-    project (v1.308.0). BLOCKING (one read) — callers hop off the loop."""
-    from ...core.db import session_scope
-    from ...core.models import Project
-    from ...projects.world import decode_team
-
-    try:
-        with session_scope(d.platform.engine) as db:
-            row = db.get(Project, project_id)
-            return decode_team(getattr(row, "team_json", "")) if row is not None else []
-    except Exception:  # noqa: BLE001 — no team readable = no restriction
-        return []
-
-
 def _stamp_continuation(
     d,
     new_id: str,
@@ -608,8 +593,6 @@ def register(app: FastAPI, d) -> None:
         plus the run option ``deliverable`` so the coordinator's final message
         is the work product. Always background: the page watches
         ``/sessions/{id}/mission`` and the session's stream."""
-        from ...core.models import AgentType
-
         objective = (body.objective or "").strip()
         if not objective:
             raise HTTPException(status_code=400, detail="an objective is required")
@@ -628,16 +611,11 @@ def register(app: FastAPI, d) -> None:
                         "save files in"
                     ),
                 )
-        options: dict[str, Any] = {"deliverable": True}
+        # THE PROJECT'S TEAM (v1.308.0) and ``deliverable`` ride the run:
+        # leap 08-d made them ``agents/objective.create_objective``'s, the ONE
+        # function an objective is made by (this door and a goal given to the
+        # team), so the two can never make a different thing.
         project_id = (body.project_id or "").strip()
-        if project_id:
-            # THE PROJECT'S TEAM (v1.308.0), snapshotted onto the run: the
-            # coordinator is shown only these agents and `delegate` /
-            # `spawn_agent` refuse the rest. A project with no team leaves
-            # the run unrestricted (Jarvis picks from everyone).
-            team = await asyncio.to_thread(_project_team, d, project_id)
-            if team:
-                options["team"] = team
         # STARTED INSIDE THE CHAT (idea 39, 39-b): "Start it here" under a
         # chat reply sends the chat it was pressed in. The run carries it
         # (its asks show there, its result comes home as one line through
@@ -670,18 +648,20 @@ def register(app: FastAPI, d) -> None:
             first = await _first_hand_off(d, guard)
             if first is not None:
                 return first
-            session = await d.orchestrator.create_session(
+            from ...agents.objective import create_objective
+
+            session = await create_objective(
+                d.orchestrator,
                 objective,
-                AgentType.SUPERVISOR,
-                body.provider,
+                engine=d.platform.engine,
+                origin=MISSION_ORIGIN,
+                provider=body.provider,
                 model=body.model,
                 project_id=project_id or None,
                 allow_tools=body.allow_tools or None,
                 workspace_root=workspace_root,
-                origin=MISSION_ORIGIN,
                 max_steps=body.max_steps,
                 approval_mode=body.approval_mode,
-                options=options,
                 chat_thread_id=chat,
             )
             if guard:
@@ -707,15 +687,30 @@ def register(app: FastAPI, d) -> None:
         list stops saying "working" while the whole team waits on the user.
         Only a running/queued row can be waiting; the check is one in-memory
         registry plus at most one statement per delegation depth for every
-        row together (``mission.missions_waiting``)."""
-        from sqlmodel import select
+        row together (``mission.missions_waiting``).
+
+        Leap 08-d: a try of a goal given to the team IS an objective (made by
+        ``agents/objective.create_objective``, stamped ``goal:<id>``), so it
+        is listed here too, with ``goal_id`` naming its goal ("" for one the
+        user started): a supervisor run stamped ``goal:``."""
+        from sqlmodel import and_, or_, select
 
         from ...agents.mission import display_objective, missions_waiting
         from ...core.db import session_scope
+        from ...core.models import AgentType
         from ...core.models import Session as SessionModel
         from ...core.models import SessionStatus
+        from ...goals.goal_list import GOAL_TRY_ORIGIN, goal_of_origin
 
-        stmt = select(SessionModel).where(SessionModel.origin == MISSION_ORIGIN)
+        stmt = select(SessionModel).where(
+            or_(
+                SessionModel.origin == MISSION_ORIGIN,
+                and_(
+                    SessionModel.origin.like(f"{GOAL_TRY_ORIGIN}%"),  # type: ignore[union-attr]
+                    SessionModel.agent_type == AgentType.SUPERVISOR,
+                ),
+            )
+        )
         if project_id.strip():
             stmt = stmt.where(SessionModel.project_id == project_id.strip())
         with session_scope(d.platform.engine) as db:
@@ -743,6 +738,7 @@ def register(app: FastAPI, d) -> None:
                     # Release 4 of the intelligence plan (see _session_view).
                     "unchecked_steps": int(getattr(r, "unchecked_steps", None) or 0) or None,
                     "project_id": r.project_id,
+                    "goal_id": goal_of_origin(r.origin),
                     "created_at": r.created_at.isoformat(),
                     "finished_at": r.finished_at.isoformat() if r.finished_at else None,
                 }

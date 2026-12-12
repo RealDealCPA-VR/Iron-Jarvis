@@ -75,7 +75,14 @@ from ..core.logging import get_logger
 from ..core.models import AgentType, Session, SessionStatus
 from ..core.db import session_scope
 from .goal_list import LIST_INSTRUCTION, PROGRESS_TITLE, list_block
-from .models import GoalContractRecord, budget_exceeded, budget_reached_words, grants_violation
+from .models import (
+    TEAM_WORKER,
+    GoalContractRecord,
+    budget_exceeded,
+    budget_reached_words,
+    grants_violation,
+    names_the_team,
+)
 from .store import GoalStore
 
 log = get_logger("goals.engine")
@@ -154,6 +161,9 @@ REFUSED_TOOLS_WORDS = (
 #: (it used to read as "not Local only" and run, on a cloud model if that was
 #: the default). Said once per reason, like a Local only refusal.
 LOCAL_ONLY_UNREAD_WORDS = "whether its chat is Local only could not be read, so nothing was sent"
+#: Leap 08-d: a try of the team whose members' runs could not be read is a
+#: failed try in these words, never "done" over runs nobody read.
+TEAM_UNREAD_WORDS = "its team's runs could not be read, so whether each member finished is not known"
 
 
 class LocalOnlyUnread(Exception):
@@ -333,6 +343,9 @@ class GoalEngine:
         fires).
         """
         agent = " ".join(str(kwargs.get("agent_name") or "").split())
+        if names_the_team(agent):
+            # Leap 08-d: "team" or "the team" is the team, kept as one word.
+            agent = kwargs["agent_name"] = TEAM_WORKER
         if agent:
             # Leap 08-a: who works on it is checked NOW (the same helper a try
             # uses), so a goal is never made for an agent that is gone,
@@ -645,9 +658,16 @@ class GoalEngine:
         agent with its definition, its own model pair, its job card and its
         allowance, a model team member held to its own model; else the goal's
         ``agent_type`` (builder), exactly as before. Raises
-        ``UnattendedRefusal`` with the sentence. BLOCKING (an agent read)."""
-        from ..agents.resolve import resolve_for_unattended
+        ``UnattendedRefusal`` with the sentence. BLOCKING (an agent read).
 
+        Leap 08-d: a goal given to the team (``names_the_team``) is worked by
+        the team's coordinator, the builtin supervisor, before any agent of
+        the user's own is looked up: its try is one objective
+        (:meth:`_runs_as_team`)."""
+        from ..agents.resolve import UnattendedAgent, resolve_for_unattended
+
+        if names_the_team(getattr(goal, "agent_name", "")):
+            return UnattendedAgent(agent_type=AgentType.SUPERVISOR)
         return resolve_for_unattended(
             self.p,
             str(getattr(goal, "agent_name", "") or ""),
@@ -661,6 +681,8 @@ class GoalEngine:
         refusal it returns."""
         from ..agents.resolve import UnattendedRefusal, resolve_for_unattended
 
+        if names_the_team(agent_name):
+            return ""  # leap 08-d: the team can always be given a goal
         try:
             resolve_for_unattended(self.p, agent_name, who="goal")
         except UnattendedRefusal as exc:
@@ -696,6 +718,109 @@ class GoalEngine:
             if value:
                 out[key] = value
         return out
+
+    # -- a goal given to the team (leap 08-d) -----------------------------------
+
+    @staticmethod
+    def _runs_as_team(goal: GoalContractRecord, who: Any) -> bool:
+        """Is this try ONE OBJECTIVE of the team? A goal given to the team
+        (``names_the_team``), and EVERY try that would run as a supervisor (a
+        goal made before 08-d with ``agent_type`` or ``agent_name``
+        "supervisor"): a supervisor hands the work to members, so its try is
+        made through the mission door's own function and its cost on the goal
+        is every run's. A custom agent never resolves to a supervisor (it is
+        refused, ``agents/resolve``). Pure."""
+        if names_the_team(getattr(goal, "agent_name", "")):
+            return True
+        kind = who.agent_type if who is not None else _agent_type(goal.agent_type)
+        return kind is AgentType.SUPERVISOR
+
+    async def _create_try(
+        self, goal: GoalContractRecord, who: Any, task_text: str, *,
+        options: "dict[str, Any] | None" = None, **create_kw: Any,
+    ) -> Session:
+        """Make the session of one try (or of a rehearsal of one), stamped
+        ``goal:<id>``. A try of the team (:meth:`_runs_as_team`) is ONE
+        objective, made by ``agents/objective.create_objective`` (the
+        function ``POST /missions`` calls: a supervisor run, ``deliverable``,
+        the project's team), with the try's own run options beside them;
+        every other try is a run of its agent, the call exactly as before
+        (``options`` passed only when the try has some). ``create_kw`` (a
+        woken try's trust) rides either. Raises what ``create_session``
+        raises (Local only refused by name, Emergency stop)."""
+        who_kw = self._who_kwargs(who)
+        if self._runs_as_team(goal, who):
+            from ..agents.objective import create_objective
+
+            provider = who_kw.pop("provider", None)
+            return await create_objective(
+                self.orch,
+                task_text,
+                engine=self.p.engine,
+                origin=_goal_origin(goal.id),
+                provider=provider,
+                project_id=goal.project_id,
+                options=options,
+                allow_tools=goal.decoded_grants(),
+                **who_kw,
+                **create_kw,
+            )
+        return await self.orch.create_session(
+            task_text,
+            who.agent_type if who is not None else _agent_type(goal.agent_type),
+            project_id=goal.project_id,  # context spine, threaded
+            allow_tools=goal.decoded_grants(),
+            origin=_goal_origin(goal.id),
+            **({"options": options} if options is not None else {}),
+            # Leap 08-a: its model pair, job card and (a custom agent) roster
+            # name, so its own OKs apply beside the goal's. Passed only when
+            # set: a builtin goal's call is as before.
+            **who_kw,
+            **create_kw,
+        )
+
+    def _try_runs(self, session_id: str) -> list[Session]:
+        """Every run of one try: its own session first, then each member's
+        (``agents/objective.run_tree``). BLOCKING; raises on a database
+        fault."""
+        from ..agents.objective import run_tree
+
+        return run_tree(self.p.engine, session_id)
+
+    def _members_of(self, session_id: str) -> list[Session]:
+        """The runs a try handed work to (its tree without itself), ``[]``
+        for a try that handed none. BLOCKING; raises on a database fault."""
+        return [r for r in self._try_runs(session_id) if r.id != session_id]
+
+    def _failed_member(self, session_id: str, *, team: bool) -> str:
+        """Leap 08-d: "<member> failed: <its reason>" for the FIRST run under
+        this try that failed (the order they were handed work), else "". Read
+        for EVERY try (a planner-based agent hands work out too). A member the
+        user stopped is not a failure (``CANCELLED``). The reason is the
+        member's own recorded summary, first line, bounded. BLOCKING; never
+        raises. A tree that cannot be read fails a TEAM try in words (never
+        "every member finished" unread); any other try keeps its own verdict,
+        as before 08-d."""
+        from ..agents.mission import display_name
+        from ..agents.roster import session_roster_name
+
+        try:
+            members = self._members_of(session_id)
+        except Exception:  # noqa: BLE001 — decided just below
+            log.warning("try %s: its members could not be read", session_id, exc_info=True)
+            return TEAM_UNREAD_WORDS if team else ""
+        for m in members:
+            if m.status is not SessionStatus.FAILED:
+                continue
+            name = display_name(session_roster_name(m) or "builder")
+            text = str(m.summary or "").strip()
+            for lead in ("The run failed:", "The run failed"):
+                if text.startswith(lead):
+                    text = text[len(lead):].strip()
+                    break
+            why = " ".join(text.splitlines()[0].split())[:200] if text else ""
+            return f"{name} failed: {why}" if why else f"{name} failed"
+        return ""
 
     def _report_options(self, goal: GoalContractRecord) -> dict[str, Any]:
         """``{"options": {...}}`` for a goal that reports to a chat, else
@@ -1153,15 +1278,9 @@ class GoalEngine:
         copy = await asyncio.to_thread(self._copy_list_for, goal.id, rehearsal)
         try:
             task_text = await asyncio.to_thread(self._compose_task, goal)
-            session = await self.orch.create_session(
-                task_text,
-                who.agent_type if who is not None else _agent_type(goal.agent_type),
-                project_id=goal.project_id,
-                allow_tools=goal.decoded_grants(),
-                origin=_goal_origin(goal.id),
-                options=options,
-                **self._who_kwargs(who),
-            )
+            # Leap 08-d: a rehearsal of the team's goal is one objective too
+            # (its members inherit the rehearsal, ``REHEARSAL_HELPERS``).
+            session = await self._create_try(goal, who, task_text, options=options)
         except BaseException:
             await asyncio.to_thread(self._clear_list_copy, copy)
             raise
@@ -1333,6 +1452,10 @@ class GoalEngine:
             else:
                 outcome = "Failed"
                 reason = str(result.get("reason") or "").strip() or "The try did not finish."
+                if home and result.get("member_failed"):
+                    # Leap 08-d: a member's words are the try's words: kept
+                    # out of a chat that is not Local only, its name is not.
+                    reason = reason.split(":", 1)[0].strip() + "."
             report = {
                 "kind": "goal", "name": "" if home else goal.name, "id": goal.id, "href": "/autonomy",
                 "run_id": sid, "outcome": outcome, "reason": reason, "words": summary,
@@ -1430,20 +1553,11 @@ class GoalEngine:
         who = self._who.get(goal.id)
         from ..providers.egress import LocalOnlyRefused
 
+        # Leap 08-d: a try of the team is ONE objective (the mission door's
+        # own function), its run options beside the objective's.
+        team = self._runs_as_team(goal, who)
         try:
-            session = await self.orch.create_session(
-                task_text,
-                who.agent_type if who is not None else _agent_type(goal.agent_type),
-                project_id=goal.project_id,  # context spine, threaded
-                allow_tools=goal.decoded_grants(),
-                origin=_goal_origin(goal.id),
-                **report_kw,
-                # Leap 08-a: its model pair, job card and (a custom agent)
-                # roster name, so its own OKs apply beside the goal's. Passed
-                # only when set: a builtin goal's call is as before.
-                **self._who_kwargs(who),
-                **wake_kw,
-            )
+            session = await self._create_try(goal, who, task_text, **report_kw, **wake_kw)
         except LocalOnlyRefused as exc:
             # H-1 / leap 08-a: a Local only goal whose model would leave this
             # network is refused BY NAME before any session exists: nothing
@@ -1461,7 +1575,10 @@ class GoalEngine:
             {
                 "goal_id": goal.id,
                 "iteration": iteration,
-                "agent": (getattr(who, "agent_name", None) or goal.agent_type),
+                "agent": (
+                    getattr(who, "agent_name", None)
+                    or (TEAM_WORKER if names_the_team(getattr(goal, "agent_name", "")) else goal.agent_type)
+                ),
                 # Leap 08-c: why it started, composed by code (no outside words).
                 **({"woke": str(wake.get("words") or "")[:300]} if wake else {}),
             },
@@ -1573,12 +1690,19 @@ class GoalEngine:
         # Spend from RECORDED truth: the session row's token counts + the
         # pricing table. Never the transcript's own claims. The accounted
         # session id lands in the same write (D7 — see GoalStore.add_spend).
-        self._settle_spend(goal, session, elapsed)
+        # Leap 08-d: every run of the try (each member's too), off the loop.
+        await asyncio.to_thread(self._settle_spend, goal, session, elapsed)
 
         completed = session.status is SessionStatus.COMPLETED
-        self.store.set_checkpoint(
-            goal.id, self._compose_checkpoint(goal, session, iteration)
-        )
+        # Leap 08-d: the try's verdict is every run's: one member that FAILED
+        # makes it a failed try, in that member's words (a breaker strike).
+        failed_member = ""
+        if completed:
+            failed_member = await asyncio.to_thread(self._failed_member, session.id, team=team)
+            completed = not failed_member
+        # Leap 08-d: the checkpoint names the files every run of it made.
+        checkpoint_now = await asyncio.to_thread(self._compose_checkpoint, goal, session, iteration)
+        self.store.set_checkpoint(goal.id, checkpoint_now)
 
         # D3 — RE-READ the state before any transition: the user may have
         # stopped/paused the goal WHILE the session ran (stop_goal even
@@ -1608,7 +1732,8 @@ class GoalEngine:
             may_satisfy = False
             if kind == "checks":
                 # Tier 1 (G1) — deterministic checks, byte-identical since.
-                unmet = self._verify_checks(verifier["checks"], session) or ""
+                # Leap 08-d: off the loop (it reads every run of the try).
+                unmet = await asyncio.to_thread(self._verify_checks, verifier["checks"], session) or ""
                 may_satisfy = not unmet
             elif kind in ("adversarial", "judged"):
                 # Tier 2/3 (G2). Adversarial: optional checks FIRST (all must
@@ -1652,7 +1777,8 @@ class GoalEngine:
                     session_id=session.id,
                 )
         else:
-            reason = f"session {session.id} failed: {(session.summary or '')[:200]}"
+            # Leap 08-d: a member's failure is said in the member's words.
+            reason = failed_member or f"session {session.id} failed: {(session.summary or '')[:200]}"
             record, tripped = self.store.record_failure(goal.id, reason)
             if tripped and record is not None:
                 await self.p.event_bus.publish(
@@ -1678,6 +1804,8 @@ class GoalEngine:
                 **({"pending": pending[:400]} if pending else {}),
                 **({"note": note} if note else {}),
                 **({"waited_s": round(waited, 3)} if waited > 0 else {}),
+                # Leap 08-d: the failed member, in its words.
+                **({"error": failed_member} if failed_member else {}),
                 # Idea 39 (39-a): a goal set up from a chat names it.
                 **_chat_of(goal),
             },
@@ -1697,6 +1825,9 @@ class GoalEngine:
             **({"only_you": only_you} if only_you else {}),
             **({"note": note} if note else {}),
             **({"waited_s": round(waited, 3)} if waited > 0 else {}),
+            # Leap 08-d: why a try whose coordinator finished still failed
+            # (its report says it: "Failed" and these words).
+            **({"reason": failed_member, "member_failed": True} if failed_member else {}),
             "spent": current.decoded_spent() if current else {},
         }
 
@@ -1725,21 +1856,44 @@ class GoalEngine:
     def _settle_spend(self, goal: GoalContractRecord, session: Session, elapsed: float) -> None:
         """Bill one iteration from the session ROW's recorded usage — shared by
         the completed, failed, crashed and cancelled endings so no ending can
-        lose spend. ``session_id`` rides in the same write (D7 idempotence)."""
+        lose spend. ``session_id`` rides in the same write (D7 idempotence).
+
+        Leap 08-d: EVERY run of the try is billed, in ONE write: the try's own
+        session (the object its run returned, as before) plus each member's
+        ROW (``agents/objective.run_tree``: the runs it handed work to, at
+        every depth), each priced by its own provider and model. So a try of
+        the team costs the goal the sum of its runs, never the coordinator's
+        alone. Read once the try has ended (``delegate`` and ``spawn_agent``
+        await their members, so no run of it writes again). Members that
+        cannot be read leave the try's own run billed and say so in the log.
+        BLOCKING (SQLite): async callers hop it off the loop."""
         from ..eval import pricing
 
-        in_tok = int(getattr(session, "input_tokens", 0) or 0)
-        out_tok = int(getattr(session, "output_tokens", 0) or 0)
-        self.store.add_spend(
-            goal.id,
-            tokens=in_tok + out_tok,
+        def _cost(row: Any) -> tuple[int, float]:
+            in_tok = int(getattr(row, "input_tokens", 0) or 0)
+            out_tok = int(getattr(row, "output_tokens", 0) or 0)
             # v1.300.0: the row's own recorded cost (a Claude-subscription
             # iteration is charged the CLI's figure, cache-aware), else the
             # table over its tokens for an older row.
-            dollars=pricing.recorded_cost(
-                session.provider or "", session.model or "", in_tok, out_tok,
-                getattr(session, "cost_usd", 0.0),
-            ),
+            return in_tok + out_tok, pricing.recorded_cost(
+                getattr(row, "provider", "") or "", getattr(row, "model", "") or "", in_tok, out_tok,
+                getattr(row, "cost_usd", 0.0),
+            )
+
+        tokens, dollars = _cost(session)
+        try:
+            members = self._members_of(session.id)
+        except Exception:  # noqa: BLE001 — the try's own run is still billed
+            log.warning("goal %s: the runs try %s handed work to were not read", goal.id, session.id, exc_info=True)
+            members = []
+        for member in members:
+            more_tokens, more_dollars = _cost(member)
+            tokens += more_tokens
+            dollars += more_dollars
+        self.store.add_spend(
+            goal.id,
+            tokens=tokens,
+            dollars=dollars,
             wallclock_s=elapsed,
             iterations=1,
             session_id=session.id,
@@ -1892,7 +2046,12 @@ class GoalEngine:
         the ledger's created/changed files (``agents/outcome.session_result``,
         derived from ToolInvocation + UndoJournal), and the session's recorded
         summary. Composed by code — never model-written in G1 (the honest-mock
-        rule: no model is asked to summarize, so no model can fabricate)."""
+        rule: no model is asked to summarize, so no model can fabricate).
+
+        Leap 08-d: the files EVERY run of the try made: its own as before,
+        then each member's (``_member_files``: named in full when the member
+        worked in another folder), so the next try and the judge read the
+        objective's whole ledger. BLOCKING."""
         files: list[str] = []
         try:
             from ..agents import outcome as _outcome
@@ -1903,6 +2062,11 @@ class GoalEngine:
             )[:_CHECKPOINT_MAX_FILES]
         except Exception:  # noqa: BLE001 — a checkpoint must not fail the iteration
             log.exception("checkpoint file harvest failed for %s", session.id)
+        for path in self._member_files(session):
+            if len(files) >= _CHECKPOINT_MAX_FILES:
+                break
+            if path not in files:
+                files.append(path)
         return {
             "last_session_id": session.id,
             "iteration": iteration,
@@ -1912,6 +2076,58 @@ class GoalEngine:
             if (session.finished_at or session.created_at)
             else "",
         }
+
+    def _member_files(self, session: Session) -> list[str]:
+        """Leap 08-d: the files the runs under a try made or changed, by each
+        one's ledger (``outcome.session_result``), in the order they were
+        handed work; a file a member made in a folder other than the try's
+        is named in full (the try's folder is the one the judge is told).
+        ``[]`` for a try that handed out no work. BLOCKING; never raises."""
+        from pathlib import Path
+
+        from ..agents import outcome as _outcome
+
+        try:
+            members = self._members_of(session.id)
+        except Exception:  # noqa: BLE001 — the try's own files still count
+            log.warning("try %s: its members' files were not read", session.id, exc_info=True)
+            return []
+        own = str(getattr(session, "workspace_path", "") or "")
+        out: list[str] = []
+        for m in members:
+            folder = str(m.workspace_path or "")
+            try:
+                res = _outcome.session_result(self.p.engine, m.id)
+            except Exception:  # noqa: BLE001
+                log.warning("try %s: member %s's files were not read", session.id, m.id, exc_info=True)
+                continue
+            for name in list(res.get("files_created") or []) + list(res.get("files_changed") or []):
+                text = str(name)
+                if folder and folder != own and not Path(text).is_absolute():
+                    text = str(Path(folder) / text)
+                if text not in out:
+                    out.append(text)
+        return out
+
+    def _kept_by_try(self, session_id: str) -> list[tuple[str, str]]:
+        """``outcome.files_kept`` of one try AND of every run under it (leap
+        08-d), as ``(name, full path)`` pairs. BLOCKING. The try's own read
+        raises on a fault (as before); a member that cannot be read is left
+        out."""
+        from ..agents import outcome as _outcome
+
+        out = list(_outcome.files_kept(self.p.engine, session_id))
+        try:
+            members = self._members_of(session_id)
+        except Exception:  # noqa: BLE001 — the try's own files still count
+            log.warning("try %s: its members' files were not read", session_id, exc_info=True)
+            members = []
+        for m in members:
+            try:
+                out += _outcome.files_kept(self.p.engine, m.id)
+            except Exception:  # noqa: BLE001
+                log.warning("try %s: member %s's files were not read", session_id, m.id, exc_info=True)
+        return out
 
     # -- the verifier (REUSES the workflows verified-steps machinery) -----------
 
@@ -1923,12 +2139,13 @@ class GoalEngine:
         when" file an earlier try made (its second look refuted it) still
         counts; one the owner undid does not (review 4). BLOCKING. This try's
         read raises on a fault (the check then says it could not verify); an
-        earlier try that cannot be read is left out."""
+        earlier try that cannot be read is left out.
+
+        Leap 08-d: each try's files are every run's of it (``_kept_by_try``):
+        a file a member of the team made counts as the try's."""
         from sqlmodel import select
 
-        from ..agents import outcome as _outcome
-
-        out = list(_outcome.files_kept(self.p.engine, current))
+        out = self._kept_by_try(current)
         try:
             with session_scope(self.p.engine) as db:
                 ids = list(
@@ -1941,7 +2158,7 @@ class GoalEngine:
                 )
             for sid in ids:
                 if str(sid) != current:
-                    out += _outcome.files_kept(self.p.engine, str(sid))
+                    out += self._kept_by_try(str(sid))
         except Exception:  # noqa: BLE001 — this try's own files still count
             log.warning("goal %s: earlier tries' files not read", goal_id, exc_info=True)
         return out[: _CHECKPOINT_MAX_FILES * 4]
@@ -1981,6 +2198,23 @@ class GoalEngine:
                 return [p if full else n for n, p in read[0]], "the ledger-recorded files of this goal's tries"
 
             weng._expect_file_candidates = _goal_candidates  # type: ignore[method-assign]
+        else:
+            # Leap 08-d: a try that handed work to members (a try of the
+            # team) is checked against EVERY run's ledger-recorded files: a
+            # file a member made is the try's. A try that handed out none is
+            # checked exactly as before (its own session's files).
+            team_files = self._member_files(session)
+            if team_files:
+                own_candidates = weng._expect_file_candidates
+
+                def _try_candidates(step: Any, out: dict) -> tuple[list[str], str]:
+                    names, _source = own_candidates(step, out)
+                    return (
+                        names + [f for f in team_files if f not in names],
+                        "the ledger-recorded created/changed files of this try's runs",
+                    )
+
+                weng._expect_file_candidates = _try_candidates  # type: ignore[method-assign]
         from .checker import names_any
 
         out = {

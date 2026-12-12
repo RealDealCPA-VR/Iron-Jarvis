@@ -1307,6 +1307,14 @@ def session_options(session: Any) -> dict[str, Any]:
     return out if isinstance(out, dict) else {}
 
 
+def _goal_of(session: Any) -> str:
+    """Leap 08-d: the goal id a run's origin names (``goal:<id>``), else "".
+    Pure; never raises."""
+    from ..goals.goal_list import goal_of_origin
+
+    return goal_of_origin(getattr(session, "origin", None))
+
+
 def display_objective(session: Any) -> str:
     """What the user ASKED for, for display (v1.309.0, contract 5/6).
 
@@ -2288,6 +2296,11 @@ def mission_view(platform: Any, session_id: str) -> dict[str, Any] | None:
             # continuation), so the old screen links forward, not back.
             "continued_as": next_id,
             "route_note": _route_note(route_events, names),
+            # Leap 08-d: the goal whose try this objective is ("" for one the
+            # user started), so the screen offers the goal's doors (its card
+            # on the Goals page), never Continue / Run it again / Retry,
+            # which would start work outside the goal's budget and list.
+            "goal_id": _goal_of(root),
             "created_at": _iso(root.created_at),
             "finished_at": _iso(root.finished_at),
         },

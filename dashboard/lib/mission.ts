@@ -114,6 +114,10 @@ export interface MissionView {
     /** v1.309.0: one plain sentence when a failover / downgrade touched this
      *  mission, else "". The daemon words it; the page only shows it. */
     route_note: string;
+    /** Leap 08-d: the goal whose try this objective is (a goal given to the
+     *  team), else "" (absent on an older daemon). Its screen then offers
+     *  the goal's doors, never Continue / Run it again / Retry. */
+    goal_id?: string;
   };
   coordinator: { name: string; status: MemberStatus; waiting_on: WaitingOn | null; steps: number };
   members: MissionMember[];
@@ -132,6 +136,8 @@ export interface MissionRow {
   /** Release 4 of the intelligence plan; absent on an older row. */
   unchecked_steps?: number | null;
   project_id: string | null;
+  /** Leap 08-d: the goal whose try this objective is, else "". */
+  goal_id?: string;
   created_at: string | null;
   finished_at: string | null;
 }
@@ -246,6 +252,7 @@ export function decodeMission(raw: unknown): MissionView | null {
       provider: str(s.provider),
       model: str(s.model),
       route_note: str(s.route_note),
+      goal_id: str(s.goal_id),
     },
     coordinator: {
       name: str(c.name) || "Jarvis",
@@ -287,6 +294,7 @@ export function decodeMissions(raw: unknown): MissionRow[] {
       outcome: strOrNull(o.outcome),
       unchecked_steps: uncheckedCount(o.unchecked_steps),
       project_id: strOrNull(o.project_id),
+      goal_id: str(o.goal_id),
       created_at: strOrNull(o.created_at),
       finished_at: strOrNull(o.finished_at),
     });

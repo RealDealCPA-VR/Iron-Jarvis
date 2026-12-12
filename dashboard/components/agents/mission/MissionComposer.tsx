@@ -86,6 +86,10 @@ export function preflightProblem(
   };
 }
 
+/** Leap 08-d: the tag on a recent objective that is one try of a goal given
+ *  to the team (its row's `goal_id`). VOCABULARY.md ("A goal's try"). */
+export const GOAL_TRY_TAG = "A goal's try";
+
 /** Still open AND parked on an ask (the mission's or a teammate's). */
 function parked(r: MissionRow): boolean {
   return r.waiting && (r.status === "active" || r.status === "queued");
@@ -280,6 +284,12 @@ export function MissionComposer({
                   className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-white/[0.04]"
                 >
                   <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-200">{r.objective}</span>
+                  {/* Leap 08-d: one try of a goal given to the team. */}
+                  {r.goal_id ? (
+                    <span data-testid={`mission-recent-goal-${r.id}`} className="shrink-0 text-[11px] text-zinc-500">
+                      {GOAL_TRY_TAG}
+                    </span>
+                  ) : null}
                   <span className="shrink-0 text-[11px] text-zinc-500">{clock(r.created_at)}</span>
                   <span
                     data-testid={`mission-recent-status-${r.id}`}

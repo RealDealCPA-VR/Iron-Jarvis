@@ -47,6 +47,7 @@ import { ApiError, post } from "@/lib/api";
 import { Markdown, MemoMarkdown, CopyIconButton } from "@/components/Markdown";
 import { MediaGroup } from "@/components/MediaLightbox";
 import { DocPreview } from "@/components/chat/DocPreview";
+import { GoalTryDoorsNote } from "@/components/sessions/GoalTryDoorsNote";
 // v1.350.0 re-review: a plan ask is answered here too (see ApprovalCard).
 import { readSessionPlan } from "@/components/chat/PlanChecklist";
 import { stepGoalText, type PlanView } from "@/lib/planChecklist";
@@ -450,6 +451,10 @@ export function MissionOutput({
   const project = view?.session.project_id ?? "";
   const continuedAs = view?.session.continued_as ?? null;
   const failedItems = view?.deliverable.worklist?.failed ?? 0;
+  // Leap 08-d: one try of a goal given to the team. Continue, Run it again,
+  // Retry and Ask for changes would start work outside the goal's budget and
+  // list, so its screen says where the goal's own doors are instead.
+  const goalTry = Boolean(view?.session.goal_id);
   // v1.351.0 (G09): a finish that fell short reads in the warn token.
   const headWarn = view !== null && missionHeadlineWarn(view);
 
@@ -525,7 +530,7 @@ export function MissionOutput({
           <p data-testid="mission-objective" className="whitespace-pre-wrap text-[15px] font-medium text-zinc-100">
             {view?.session.objective || view?.session.task || objective}
           </p>
-          {terminal && (
+          {terminal && !goalTry && (
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
               {continuedAs ? (
                 <a
@@ -605,6 +610,9 @@ export function MissionOutput({
             </button>
           )}
         </div>
+        {/* Leap 08-d: on its own line under the objective, so it wraps at
+            any width and never squeezes the objective's words. */}
+        {terminal && goalTry && <GoalTryDoorsNote className="mt-1.5" />}
         <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           {/* v1.351.0 (G09): a finish that fell short (part of it failed,
               or something needs you) reads in the warn token, matching the
@@ -754,7 +762,7 @@ export function MissionOutput({
 
       {view && <MissionReceipt view={view} catalog={models} />}
 
-      {terminal && !continuedAs && (
+      {terminal && !continuedAs && !goalTry && (
         <div data-testid="mission-followup" className="flex items-end gap-2 border-t hairline px-4 py-3">
           <textarea
             data-testid="mission-followup-input"

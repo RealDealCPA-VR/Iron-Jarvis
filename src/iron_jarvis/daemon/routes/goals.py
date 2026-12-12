@@ -668,8 +668,12 @@ def register(app: FastAPI, d) -> None:
         # again. A Local only goal never sends the words off this network.
         from ...capability_search import task_step as _ts
 
+        from ...goals.models import names_the_team
+
         _provider, _model = await asyncio.to_thread(
-            _ts.unattended_pair, d.platform, fields.get("agent_name"), None, None, "goal",
+            _ts.unattended_pair, d.platform,
+            # Leap 08-d: the team's coordinator runs on the default pair.
+            "" if names_the_team(fields.get("agent_name")) else fields.get("agent_name"), None, None, "goal",
         )
         _routed, _rec = await _ts.understand(d.platform, fields.get("contract_text"), _provider, _model,
                                              local_only=fields.get("local_only") is True)

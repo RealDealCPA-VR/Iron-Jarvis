@@ -45,6 +45,8 @@ LOCAL_ONLY_GOAL = (
 
 #: Who works on it when the request names no agent.
 DEFAULT_WORKER = "Iron Jarvis"
+#: Leap 08-d: who works on it when the goal is given to the team.
+TEAM_WORKER_WORDS = "the team"
 
 
 def _clean(value: Any, cap: int = 4000) -> str:
@@ -177,7 +179,8 @@ class GoalStartTool(Tool):
     description = (
         "Start a GOAL Iron Jarvis keeps working at until it is DONE: work the user wants KEPT AT "
         "('keep chasing the suppliers until every quote is in', 'keep at the migration until the "
-        "tests pass'). One of the user's own agents (`agent`, by its name; none = Iron Jarvis) "
+        "tests pass'). One of the user's own agents (`agent`, by its name; none = Iron Jarvis; "
+        "'team' = the whole team, each try one objective Jarvis splits among the agents) "
         "works on it in tries; the first try starts at once and `schedule` (a cron line such as "
         "'0 9 * * *', daily at 9) brings the next ones. After each try Jarvis checks whether it is "
         "done: `done_when` says what done looks like (a file it must make and words its report must "
@@ -207,7 +210,10 @@ class GoalStartTool(Tool):
                     "quotes, as the user said them ('\"Q3 summary.xlsx\" is made and it says \"all quotes in\"')."
                 ),
             },
-            "agent": {"type": "string", "description": "One of the user's own agents, by name; empty = Iron Jarvis."},
+            "agent": {"type": "string", "description": (
+                "One of the user's own agents, by name; empty = Iron Jarvis; 'team' = the whole team "
+                "(each try is one objective, its cost every member's)."
+            )},
             "schedule": {"type": "string", "description": "A cron line for the next tries; empty = only when asked."},
             "budget": {"type": "number", "exclusiveMinimum": 0, "description": "Its budget in dollars, checked before each try."},
             "rehearse_first": {
@@ -405,7 +411,9 @@ class GoalStartTool(Tool):
         if not reports:
             # A NEW chat's first turn: it reports there once the page names it.
             reports = await stamp_when_linked(self.platform, ctx, "goal", record.id)
-        worker = agent or DEFAULT_WORKER
+        from .models import names_the_team
+
+        worker = TEAM_WORKER_WORDS if names_the_team(agent) else (agent or DEFAULT_WORKER)
         lines = [
             f"Who works on it: {worker}",
             f"Done when: {done_when}" if done_when else "Done when: not said",

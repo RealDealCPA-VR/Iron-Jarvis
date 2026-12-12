@@ -268,10 +268,16 @@ def work_model(platform: Any, agent_name: str = "") -> tuple[str, str]:
     """``(provider, model)`` a goal's tries would run on: the named custom
     agent's own pair when it has one, else the app's default provider and
     model (what ``orchestrator.create_session`` uses for a run that names
-    none). BLOCKING (one agent read); never raises."""
+    none). BLOCKING (one agent read); never raises.
+
+    Leap 08-d: a goal given to the team (``models.names_the_team``) runs its
+    coordinator on the default pair, so that is its pair, whatever agent of
+    the user's own may be named "team"."""
+    from .models import names_the_team
+
     provider = model = ""
     name = _clean(agent_name)
-    if name:
+    if name and not names_the_team(name):
         try:
             rec = platform.agents_registry.get(name)
         except Exception:  # noqa: BLE001 - a builtin, or none: the default
