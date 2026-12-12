@@ -338,6 +338,12 @@ def _first_line(text: str, cap: int = 120) -> str:
     return first if len(first) <= cap else first[: cap - 1] + "…"
 
 
+def _morning_picture(raw: Any) -> "dict[str, str] | None":
+    from .evidence_tools import morning_picture
+
+    return morning_picture(raw)
+
+
 def summary_row(task: dict[str, Any]) -> dict[str, Any]:
     """ONE task's row in the summary, from its record (``night.view``): its
     state and notes, its running time, its branch and commit, and the facts
@@ -385,6 +391,11 @@ def summary_row(task: dict[str, Any]) -> dict[str, Any]:
         # own mark): one whose start failed before any session never had
         # morning facts or a chat to read.
         "local_only": m.get("local_only") is True or task.get("local_only") is True,
+        # 27-c (R5.18): the after picture the settle step took of the folder's
+        # page (kept with the task's session; the screen asks for it by its
+        # reply), or why there is none. Never leaves this PC (:func:`shared_row`).
+        "picture": _morning_picture(m.get("picture")),
+        "picture_note": masked(str(m.get("picture_note") or ""))[:400],
         "started_at": task.get("started_at"),
         "ended_at": task.get("ended_at"),
     }
@@ -500,6 +511,9 @@ def shared_row(r: dict[str, Any]) -> dict[str, Any]:
     if r.get("failure"):
         out["failure"] = masked(str(r.get("failure")))
     out["needs"] = [masked(str(n)) for n in (r.get("needs") or [])]
+    # 27-c: a picture of the folder's page never leaves this PC.
+    out["picture"] = None
+    out["picture_note"] = ""
     if r.get("local_only"):
         out.update(title=LOCAL_ONLY_TITLE, branch="", failure="", needs=[], notes=[], commit=None,
                    committed_words="", main_changed_words="", left_out=[])

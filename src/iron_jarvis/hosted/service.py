@@ -2172,6 +2172,11 @@ class HostedService:
         from . import proof as PROOF
 
         view["checking"] = PROOF.checking(self, view["id"])
+        # 27-c (R5.18): the newest reply's after picture is being taken (read
+        # again while it holds; its record lands in the log first).
+        from ..harness import evidence_tools as _ET
+
+        view["picturing"] = _ET.picturing(view["id"])
         # 22-c: the pull request's watch can write the next line by itself
         # (read again while it holds), and whether the yes to fixing failed
         # checks by itself is still to be asked. In memory, no read.
@@ -2924,6 +2929,11 @@ class HostedService:
                 self._sweep_stores_later()
             await asyncio.to_thread(self._drop_own_folder, row)
             moved = await asyncio.to_thread(self._trash_events, sid)
+            # 27-c (D-27.2): its before and after pictures go to the trash
+            # with it (moved, never deleted: they can show its page's data).
+            from ..harness import evidence as _E
+
+            await asyncio.to_thread(_E.trash_session_evidence, self.home, sid)
             # v1.425.0 (C3): the session's kept index (a cache of its folder,
             # ``panes.kept_index``) goes with it.
             from . import panes as PN
@@ -3635,6 +3645,12 @@ class HostedService:
         from . import check_again as CA
 
         CA.after_turn(self, live, turn, done)
+        # 27-c (R5.18): beside the check before "done", the reply's after
+        # picture of the folder's page (or its Show me mark), in a task the
+        # next message waits for. Never raises.
+        from ..harness import evidence_tools as ET
+
+        ET.after_turn(self, live, turn, done)
         # Next leaps 28-a: a reply whose own file steps changed files is one
         # piece of the folder's coding record (off the loop; never waits).
         from ..harness import scoreboard as _SB
@@ -4247,6 +4263,13 @@ class HostedService:
                 # v1.429.0: the session's own setting — no Pi process needed.
                 await self._pi_setting(live, row, *builtin)
                 return
+            from ..harness import evidence_tools as ET
+
+            if builtin is None:
+                # 27-c (R5.18): this message's before picture of the folder's
+                # page starts now (the tool's start runs meanwhile); it is
+                # kept right before the tool hears the message (``ET.hold``).
+                await ET.begin(self, live, row, turn, text, carry=carry)
             # v1.543.0: a message is starting, so no earlier rewind can be
             # undone any more — said here, whether or not the folder's
             # checkpoint below is recorded in time.
@@ -4286,6 +4309,11 @@ class HostedService:
             started = True
             if live.driver is None:
                 raise HarnessGone("the coding tool stopped")
+            if builtin is None:
+                # 27-c: the previous reply's after picture and this message's
+                # before picture are kept BEFORE the tool hears it (bounded):
+                # a tool's own file writes cannot be held, so its message is.
+                await ET.hold(self, live, turn)
             if not turn.running or turn.ending:
                 # v1.425.0 (B7): Stop ended this turn while its tool started (or
                 # while it waited for a place): the tool never hears it.

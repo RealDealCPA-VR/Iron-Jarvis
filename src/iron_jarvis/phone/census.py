@@ -123,6 +123,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/build/app/sessions/{sid}/council/undo-keep'),
     ('GET', '/build/app/sessions/{sid}/events'),
     ('GET', '/build/app/sessions/{sid}/events/{item}'),
+    ('POST', '/build/app/sessions/{sid}/evidence'),
+    ('GET', '/build/app/sessions/{sid}/evidence/{turn_id}/{item}'),
     ('POST', '/build/app/sessions/{sid}/fork'),
     ('GET', '/build/app/sessions/{sid}/git'),
     ('POST', '/build/app/sessions/{sid}/git/commit'),

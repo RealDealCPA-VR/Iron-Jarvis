@@ -5225,6 +5225,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import build_app_proof as _build_app_proof_routes
 
     _build_app_proof_routes.register(app, d)
+    # 27-c (R5.18, harness/evidence_tools): Show me under a Build › Code
+    # reply, and its kept before and after pictures of the folder's page.
+    from .routes import build_app_evidence as _build_app_evidence_routes
+
+    _build_app_evidence_routes.register(app, d)
     # 22-d (R5.13): "Check this folder" on a Build terminal (terminals/folder_check).
     from .routes import terminal_check as _terminal_check_routes
 

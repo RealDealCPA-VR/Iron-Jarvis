@@ -824,6 +824,12 @@ def _stripped(ev: dict[str, Any]) -> dict[str, Any]:
         from ..harness.council_hosts import branched_line
 
         return branched_line(ev)
+    if ev.get("type") == "pictures":
+        # 27-c (R5.18): a reply's pictures stay with the session they were
+        # taken in; the copy keeps the mark and says where they are.
+        from ..harness.evidence_tools import branched_event
+
+        return branched_event(ev)
     return {k: v for k, v in ev.items() if k != "seq"}
 
 

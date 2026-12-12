@@ -163,8 +163,69 @@ def clean_branch(raw: Any) -> dict[str, str] | None:
     return {"work": work}
 
 
-CLEANERS = {VIEW_CODE: clean_code, VIEW_TOOL: clean_tool, VIEW_BRANCH: clean_branch}
+#: 27-c (R5.18): the folder's PAGE — the local address its own dev server
+#: serves, and the one command that starts it. Build › Code's before and
+#: after pictures look at the address (the session's folder has no Browser
+#: of its own); a night task's settle step starts the page from the task's
+#: copy of the folder with the command, takes the after picture itself and
+#: stops it (``harness/evidence_tools``). ``{"address", "start"?}``.
+VIEW_PAGE = "page"
+#: The longest start command kept (one line, as a check's).
+PAGE_START_CHARS = 500
+PAGE_REFUSED = (
+    "Say the folder's page as an address on this PC (for example http://localhost:5173) and, if you "
+    "like, the one command that starts it (for example npm run dev)."
+)
+
+
+def page_address(raw: Any) -> str:
+    """``raw`` as a page address of THIS PC (``localhost``, ``127.0.0.1``,
+    ``::1`` or a ``.localhost`` name, http or https), "" for anything else —
+    another computer's page is never the folder's page (a night picture of
+    it would show something the task's copy did not serve). Pure."""
+    from urllib.parse import urlsplit
+
+    from .preview import local_address
+
+    clean = local_address(str(raw or "").strip())
+    if not clean:
+        return ""
+    try:
+        parts = urlsplit(clean)
+        host = (parts.hostname or "").lower()
+        _ = parts.port  # a port that is not a number raises: refused
+    except ValueError:
+        return ""
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost"):
+        return clean
+    return ""
+
+
+def clean_page(raw: Any) -> dict[str, str] | None:
+    """The folder's page, checked; None = nothing set (= clear)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise DefaultsRefused(PAGE_REFUSED)
+    address = page_address(raw.get("address"))
+    if not address:
+        raise DefaultsRefused(PAGE_REFUSED)
+    start = str(raw.get("start") or "")
+    if len(start) > PAGE_START_CHARS or any(c in start for c in ("\n", "\r", "\x00")):
+        raise DefaultsRefused(
+            f"The page's start command must be one command on one line, at most {PAGE_START_CHARS} characters.")
+    start = " ".join(start.split())
+    return {"address": address, **({"start": start} if start else {})}
+
+
+CLEANERS = {VIEW_CODE: clean_code, VIEW_TOOL: clean_tool, VIEW_BRANCH: clean_branch, VIEW_PAGE: clean_page}
 VIEWS = tuple(CLEANERS)
+
+
+def read_page(engine: Any, folder: str) -> "dict[str, str] | None":
+    """27-c: the folder's page (:func:`clean_page`), or None. BLOCKING;
+    never raises."""
+    return read(engine, folder).get(VIEW_PAGE)
 
 
 def _parse(raw: str) -> dict[str, dict[str, str]]:

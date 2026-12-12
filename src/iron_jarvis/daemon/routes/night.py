@@ -381,7 +381,7 @@ def _branch_numbers(git: "dict[str, str] | None") -> dict[str, Any]:
 async def _settle_morning(d: Any, task: dict[str, Any], thread: str, git: "dict[str, str] | None",
                           state: str, messages: list[dict[str, Any]], fin: Any, tests_trusted: bool,
                           stopped_by_emergency: bool, notes: "list[tuple[str, str]]", *,
-                          local_only: bool = False) -> str:
+                          local_only: bool = False, picture: "dict[str, Any] | None" = None) -> str:
     """v1.399.0 (N2): one ended night task's COMMIT and its MORNING FACTS.
 
     * THE COMMIT (decision 2): the task's work is committed to its own branch
@@ -497,6 +497,11 @@ async def _settle_morning(d: Any, task: dict[str, Any], thread: str, git: "dict[
             "left_out": left_out[: NC.MAX_LEFT_OUT_KEPT],
             "left_out_count": len(left_out),
             "local_only": bool(local_only),
+            # 27-c (R5.18): the after picture its settle step took of the
+            # folder's page (``evidence_tools.after_night_task``), or why
+            # there is none ("" when its work changed no screen file).
+            "picture": (picture or {}).get("picture"),
+            "picture_note": str((picture or {}).get("note") or ""),
         }
         await asyncio.to_thread(N.set_morning, engine, tid, facts, commit_sha=(commit or {}).get("sha", ""))
     except Exception:  # noqa: BLE001 — the morning never breaks the settle
@@ -1018,6 +1023,33 @@ async def settle_running(d: Any) -> list[str]:
             runs = await asyncio.to_thread(NR.self_running, git.get("worktree", ""), git.get("base_commit", ""))
             if runs:
                 notes.append((NR.KIND_RUNS_ITSELF, NR.self_running_words(runs)))
+        # v1.399.0 review: Local only (the session's switch, or a turn that
+        # ran under it) — the morning's notice never carries its words.
+        local_only = setup.get("local_only") is True or any(
+            isinstance(m, dict) and isinstance(m.get("route"), dict) and m["route"].get("local_only") is True
+            for m in messages
+        )
+        # 27-c (R5.18): a task whose work changed a screen file gets its after
+        # picture of the folder's page HERE, BEFORE its programs end (a sealed
+        # room goes with them): the page started from its copy of the folder
+        # through core/procs (in its room when sealed, pictured only through
+        # the page door), pictured by Iron Jarvis and stopped. Nothing starts
+        # under Emergency stop or for a task the user stopped.
+        from ...harness import evidence_tools as ET
+
+        page_env = None
+        if borrowed:
+            from ...sandbox.native import build_env
+
+            page_env = await asyncio.to_thread(lambda: borrowed.apply(build_env()))
+        by_emergency = emergency or N.has_note(task, "emergency") or any(k == "emergency" for k, _t in notes)
+        picture = await ET.after_night_task(
+            platform, task=task, thread=thread, line=line, git=git,
+            worktree=str((git or {}).get("worktree") or "") or S.folder_of(row),
+            sealed_spec=_room_spec(setup.get(_ROOM_KEY)) if was_sealed else None, local_only=local_only,
+            env=page_env,
+            stopped=ET.EMERGENCY_WORDS if by_emergency else ET.STOPPED_WORDS if N.task_has_stop(task) else "",
+        )
         # v1.398.0 review: a night task that ENDED leaves nothing running —
         # a dev server or a watcher its commands started in the background
         # ran on all night and into the morning (and Emergency stop stopped
@@ -1033,14 +1065,8 @@ async def settle_running(d: Any) -> list[str]:
         # keeps what the morning summary reads, off the records.
         stopped_by_emergency = emergency or N.has_note(task, "emergency") or any(
             k == "emergency" for k, _t in notes)
-        # v1.399.0 review: Local only (the session's switch, or a turn that
-        # ran under it) — the morning's notice never carries its words.
-        local_only = setup.get("local_only") is True or any(
-            isinstance(m, dict) and isinstance(m.get("route"), dict) and m["route"].get("local_only") is True
-            for m in messages
-        )
         state = await _settle_morning(d, task, thread, git, state, messages, fin, tests_trusted,
-                                      stopped_by_emergency, notes, local_only=local_only)
+                                      stopped_by_emergency, notes, local_only=local_only, picture=picture)
         if git:
             # v1.399.0 review: the commit ran the repository's own HOOKS (a
             # post-commit hook can write anywhere), so the user's main folder
