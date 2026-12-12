@@ -909,6 +909,13 @@ TITLE_ASK_ROWS = [
     # left, so the newest work in this same folder, April's newsletter.
     ("Compare this with last time and send me a summary", "Compare this with last time and send me a summary",
      [("Send me a summary", 35, "DECOY")], "Decided: Print 40 copies"),
+    # Review 3 of H-21: a name of an ask's words that holds no whole ask (cut
+    # short inside its ask, or "Comparing ...") cannot say which of its words
+    # name the work: with nothing of exactly its name found, the reply asks
+    # which work, never "nothing on record" ("Results" may be that work).
+    (_auto_title("Draft the report and compare the results with last time"), "Compare this with last time.",
+     [("Results", 45, "RESULTS")], "WHICH"),
+    ("Comparing the results", "Compare this with last time.", [], "WHICH"),
 ]
 
 
@@ -939,39 +946,82 @@ def test_the_title_and_ask_table_through_both_lanes(scene, title, ask, older, wa
                 assert "Print 40 copies" not in part and "Print 50 copies" not in part, (path, part)
 
 
-@pytest.mark.parametrize("first,older,want", [
+#: The first-turn table (the rules entry of 04-d lists these rows; each is its
+#: own test): the chat's FIRST message, the older pieces beside March's and
+#: April's newsletters, and what turn 1 AND a later turn of the same chat
+#: ("Compare this with last time.", once the record has the chat under its
+#: name to be) are told.
+FIRST_TURN_ROWS = [
     # The chat's first turn, before the record has it: its first message is
     # its name to be, so the work named before an ask that names no work is
     # the work there too, never the newest other piece in the folder.
     ("Draft the report and compare it with last time", [("Draft the report", 35, "RIGHT")], "Decided: RIGHT"),
     ("Draft the report and compare it with last time", [], "WHICH"),
-    # A first message cut short in its name to be holds no whole ask: as
-    # before (review 2 of 04-d), the folder's own work and its last time.
-    ("Sort the club photos into folders. Compare this with last time.", [("Sort the club photos", 45, "DECOY")],
-     "Decided: Print 40 copies"),
-])
+    # Review 3 of H-21: a first message over 48 characters is read as its
+    # name to be is (cut short, its words held to an exact name), as every
+    # later turn reads it: never the newest other piece. "folders" and
+    # "into" are stop words, so "Sort the club photos into folders" IS the
+    # work "Sort the club photos"; a look-alike only exactness kept out
+    # ("Sort the club photos" for "... by member name") asks which work.
+    ("Sort the club photos into folders. Compare this with last time.", [("Sort the club photos", 45, "RIGHT")],
+     "Decided: RIGHT"),
+    ("Sort the club photos by member name. Compare this with last time.", [("Sort the club photos", 45, "DECOY")],
+     "WHICH"),
+    ("Write the quarterly budget report and compare it with last time", [("Write the budget report", 35, "RIGHT")],
+     "Decided: RIGHT"),
+    ("Sort the seed packets by colour, then compare this with last time",
+     [("Sort the seed packets by colour", 35, "RIGHT")], "Decided: RIGHT"),
+    # ... and with nothing of that name on record, it asks which work, as the
+    # same message under 48 characters does (row 2): a name cut short inside
+    # its ask cannot say which of its words name the work.
+    ("Write the quarterly budget report and compare it with last time", [], "WHICH"),
+    # The app's own name and an opening "Great," name no work: no word left,
+    # so the newest work in this same folder (April's newsletter) and its
+    # last time, as the Handbook says of a nameless ask.
+    ("Jarvis, compare this with last time", [], "Decided: Print 40 copies"),
+    ("Great, now compare it with last time", [], "Decided: Print 40 copies"),
+    ("Jarvis, draft the report and compare it with last time", [("Draft the report", 35, "RIGHT")],
+     "Decided: RIGHT"),
+]
+
+
+@pytest.mark.parametrize("first,older,want", FIRST_TURN_ROWS,
+                         ids=[f"first{i + 1}" for i in range(len(FIRST_TURN_ROWS))])
 def test_a_chats_first_turn_reads_its_name_to_be_through_both_lanes(scene, first, older, want):
     # Review 2 of H-21: the chat lane saves a chat after its reply and the
     # record refreshes at most every 20 s, so on a chat's FIRST turn the
     # record does not have it yet; the work named before the ask was then
     # swapped for the newest other piece (April's newsletter, and its March
-    # time). The chat here is on no record at all (no thread id).
+    # time). The chat here is on no record at all (no thread id). Review 3:
+    # the same chat on a later turn, on record under its name to be, is told
+    # the same (one chat never has two different last times).
     for name, days, line in older:
         tid = _chat(scene, GARDEN, name, days_ago=days)
         _recap(scene, tid, f"Decided: {line}")
     _newsletters(scene)
     scene.wm.refresh(force=True)
+
+    def check(told: str, path: str, turn: str) -> None:
+        if want == "WHICH":
+            assert C.COMPARE_WHICH in told and C.COMPARE_LEAD not in told, (turn, path, first)
+            assert C.COMPARE_NOTHING not in told, (turn, path)
+        else:
+            assert C.COMPARE_LEAD in told, (turn, path, first)
+            part = _part(told)
+            assert want in part and "DECOY" not in part, (turn, path, part)
+            if "RIGHT" in want:
+                assert "Print 40 copies" not in part and "Print 50 copies" not in part, (turn, path, part)
+
     body = {"messages": [{"role": "user", "content": first}], "workspace_dir": GARDEN, "auto_tools": False}
     for path, told in _both_lanes(scene, body).items():
-        if want == "WHICH":
-            assert C.COMPARE_WHICH in told and C.COMPARE_LEAD not in told, (path, first)
-            assert C.COMPARE_NOTHING not in told, path
-        else:
-            assert C.COMPARE_LEAD in told, (path, first)
-            part = _part(told)
-            assert want in part and "DECOY" not in part, (path, part)
-            if "RIGHT" in want:
-                assert "Print 40 copies" not in part and "Print 50 copies" not in part, (path, part)
+        check(told, path, "turn 1")
+    own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.01)
+    scene.wm.refresh(force=True)
+    body = {"messages": [{"role": "user", "content": first}, {"role": "assistant", "content": "Done."},
+                         {"role": "user", "content": "Compare this with last time."}],
+            "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
+    for path, told in _both_lanes(scene, body).items():
+        check(told, path, "turn 2")
 
 
 def test_a_name_with_no_word_and_no_other_work_in_the_folder_asks_which_work(scene):
@@ -1026,6 +1076,19 @@ def test_ask_words_never_count_as_a_works_name():
     assert C.name_words("Compare this with last time and send me a summary") == (set(), True)
     assert C.name_words("Draft the report. Compare this with the last time we did it.") == (
         {"draft", "report"}, True)
+    # Review 3 of H-21: opening a message, the app's own name ("Jarvis",
+    # "Iron Jarvis") and a greeting ("Hello") name no work, nor does a word
+    # that only agrees when a comma or stop follows it ("Great,"); the same
+    # word with no stop after it ("Great lakes"), or "Iron" alone, still does.
+    assert C.name_words("Jarvis, compare this with last time") == (set(), True)
+    assert C.name_words("Great, now compare it with last time") == (set(), True)
+    assert C.name_words("Hello Iron Jarvis, compare this with last time") == (set(), True)
+    assert C.name_words("Jarvis, draft the report and compare it with last time") == ({"draft", "report"}, True)
+    assert C.name_words(C.title_to_be("Jarvis, draft the report and compare it with last time")) == (
+        {"draft", "report"}, True)
+    assert C.name_words("Great lakes report: compare it with last time") == ({"great", "lakes", "report"}, True)
+    assert C.name_words("Iron the tablecloths and compare it with last time") == ({"iron", "tablecloths"}, True)
+    assert not C.named_before_ask("Jarvis, compare this with last time")
     assert C.named_before_ask("Draft the report and compare it with last time")
     assert not C.named_before_ask("Draft the report and compare the results with last time")
     assert not C.named_before_ask("Compare this with last time and send me a summary")
