@@ -1,0 +1,445 @@
+"""Idea 30-c: a document Iron Jarvis writes keeps its figures' links beside
+it, and the file itself stays clean (D-30.2).
+
+``write_document``, ``docx_edit`` and ``excel_apply_spec`` (the doors of the
+kind, each pinned below) read the file they wrote back with the same readers
+every read uses, and keep, in ``<file>.sources.json`` beside it, each figure
+the call wrote that the turn has a record of: the figure, its place in the
+NEW file and the record ids. A link comes only from the record (never from a
+model's words): a link a model put in the content is turned back into its
+words before the write, and a figure the turn never read is not linked.
+
+``GET /documents/preview`` and ``GET /documents/blocks`` hand the page the
+links for the file's bytes NOW, each id checked against the record; a file
+changed since, a forged id or a figure whose value is not the record's links
+nothing. An Undo that takes the file away takes its file beside away too.
+
+Driven through the REAL registry (``registry.invoke``: the real tools, the
+real ledger, the real ``record_marks``), the real routes, the real Undo, and
+both chat lanes end to end.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import ToolInvocation
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.documents import doc_links
+from iron_jarvis.documents.blocks import blocks_of
+from iron_jarvis.documents.readers import extract_text
+from iron_jarvis.documents.sources import SourceTurn, file_hash, mark_key
+from iron_jarvis.providers.adapters.base import ToolCall
+from iron_jarvis.tools.base import ToolContext
+from tests.test_wave3_chat_lanes_v1311 import _post_turn, _scripted_router
+
+FORGED = "src_ffffffffffffffff"
+STATEMENT = "Pay statement for the year\nWages 48,210.00\nBonus 3,500.00\n"
+
+
+@pytest.fixture()
+def client(tmp_path):
+    c = TestClient(create_app(str(tmp_path / "home")))
+    yield c
+    c.close()
+
+
+def _ctx(tmp_path: Path, platform, turn: "SourceTurn | None") -> ToolContext:
+    return ToolContext(
+        workspace=tmp_path, session_id="chat", agent_run_id="chat",
+        config=platform.config, event_bus=platform.event_bus, engine=platform.engine,
+        thread_id=turn.thread_id if turn else "", source_turn=turn,
+    )
+
+
+def _invoke(platform, name: str, args: dict, ctx: ToolContext):
+    async def go():
+        return await platform.registry.invoke(
+            name, args, ctx, platform.permissions, {name: "allow"}, session_allow={name},
+        )
+
+    return asyncio.run(go())
+
+
+def _read_statement(tmp_path: Path, platform, turn: SourceTurn) -> dict:
+    """The turn reads the statement; answers its marks by the figure."""
+    stmt = tmp_path / "in" / "statement.txt"
+    stmt.parent.mkdir(exist_ok=True)
+    stmt.write_text(STATEMENT, encoding="utf-8")
+    res = _invoke(platform, "read_document", {"path": str(stmt)}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    marks = {m["key"]: m for m in turn.snapshot()[0]}
+    assert {"48210", "3500"} <= set(marks), marks
+    return marks
+
+
+def _sidecar(path: Path) -> dict:
+    return json.loads(doc_links.sidecar_path(path).read_text(encoding="utf-8"))
+
+
+def _entry(path: Path) -> dict:
+    return _sidecar(path)["written"][file_hash(path)]
+
+
+def _paragraph_of(path: Path, words: str) -> int:
+    """The canvas's ``p:<n>`` of the paragraph holding ``words``."""
+    (block,) = [b for b in blocks_of(path)["blocks"] if b["id"].startswith("p:") and words in b["text"]]
+    return int(block["id"][2:])
+
+
+REPORT = ("# Year in review\n\nWages were [48,210.00](#source/" + FORGED + ") last year.\n\n"
+          "Planned savings 7,777.77 next year.")
+
+
+# --------------------------------------------------------------------------- #
+# write_document
+# --------------------------------------------------------------------------- #
+def test_a_written_docx_links_the_figures_it_read_and_the_file_holds_no_link(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    res = _invoke(platform, "write_document", {"path": "report.docx", "content": REPORT},
+                  _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    report = tmp_path / "report.docx"
+    text = extract_text(report)
+    # The file you send: the figure as words, no link, no record id.
+    assert "Wages were 48,210.00 last year." in text
+    assert "#source" not in text and "src_" not in text and "](" not in text
+    side = doc_links.sidecar_path(report)
+    assert side.is_file()
+    data = _sidecar(report)
+    assert data["kind"] == doc_links.SIDECAR_KIND and data["file"] == "report.docx"
+    entry = _entry(report)
+    assert entry["made_by"] == "write_document"
+    # Only the figure the turn read; the forged id is never kept; the figure
+    # nothing read (7,777.77) is not linked; the paragraph is the canvas's.
+    assert [(f["shown"], f["key"], f["where"], f["ids"]) for f in entry["figures"]] == [
+        ("48,210.00", "48210", {"paragraph": _paragraph_of(report, "Wages were")}, [marks["48210"]["id"]]),
+    ]
+    # The file beside holds no line of what was read.
+    raw = side.read_text(encoding="utf-8")
+    assert "Pay statement" not in raw and "Bonus" not in raw and FORGED not in raw
+    # A tool that writes a file says where: the file beside, absolute.
+    assert str(side.resolve()) in res.output
+
+
+def test_with_no_record_no_file_beside_and_the_model_link_still_goes(tmp_path, client):
+    platform = client.app.state.platform
+    res = _invoke(platform, "write_document", {"path": "report.docx", "content": REPORT},
+                  _ctx(tmp_path, platform, None))
+    assert res.ok, res.error
+    report = tmp_path / "report.docx"
+    assert "#source" not in extract_text(report)
+    assert not doc_links.sidecar_path(report).exists()
+    assert "sources.json" not in res.output
+
+
+def test_a_turn_that_read_but_wrote_none_of_it_keeps_no_file_beside(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    res = _invoke(platform, "write_document", {"path": "notes.md", "content": "Savings 7,777.77 planned."},
+                  _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert not doc_links.sidecar_path(tmp_path / "notes.md").exists()
+
+
+def test_a_written_sheet_and_a_markdown_file_place_their_figures(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    res = _invoke(platform, "write_document", {
+        "path": "pay.xlsx",
+        "content": {"sheets": {"Pay": [["Item", "Amount"], ["Wages", 48210], ["Other", 999.25]]}},
+    }, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    figs = _entry(tmp_path / "pay.xlsx")["figures"]
+    assert [(f["key"], f["where"], f["ids"]) for f in figs] == [
+        ("48210", {"sheet": "Pay", "cell": "B2"}, [marks["48210"]["id"]])]
+    res = _invoke(platform, "write_document", {
+        "path": "pay.md", "content": "# Pay\n\nBonus [3,500.00](#source/" + FORGED + ").\n\n```\n3,500.00\n```\n",
+    }, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    md = (tmp_path / "pay.md").read_text(encoding="utf-8")
+    assert "Bonus 3,500.00." in md and "#source" not in md
+    figs = _entry(tmp_path / "pay.md")["figures"]
+    # Line 3 of the new file; the same figure in code is the file's, but the
+    # page links only words (the code line is placed, the linker skips it).
+    assert [(f["shown"], f["where"]) for f in figs][0] == ("3,500.00", {"line": 3})
+
+
+def test_an_existing_file_beside_that_is_not_ours_is_never_written_over(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    side = doc_links.sidecar_path(tmp_path / "report.docx")
+    side.write_text('{"mine": true}', encoding="utf-8")
+    res = _invoke(platform, "write_document", {"path": "report.docx", "content": REPORT},
+                  _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert side.read_text(encoding="utf-8") == '{"mine": true}'
+    assert "sources.json" not in res.output
+
+
+def test_write_file_is_not_a_door_its_bytes_stay_exactly_as_written(tmp_path, client):
+    """``write_file`` writes code and text exactly (a test file or a rules
+    page may hold such links on purpose): nothing is taken out, nothing is
+    kept beside it."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    res = _invoke(platform, "write_file", {"path": "notes.md", "content": REPORT}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == REPORT
+    assert not doc_links.sidecar_path(tmp_path / "notes.md").exists()
+
+
+# --------------------------------------------------------------------------- #
+# docx_edit and excel_apply_spec
+# --------------------------------------------------------------------------- #
+def _letter(path: Path) -> Path:
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("Dear reader,")
+    doc.add_paragraph("Wages: TBD")
+    doc.add_paragraph("Ref 48,210.00 TBC")
+    doc.save(str(path))
+    return path
+
+
+def test_docx_edit_links_only_what_its_operations_wrote(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    _letter(tmp_path / "letter.docx")
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "Wages: TBD", "replace": "Wages: [48,210.00](#source/" + FORGED + ")"},
+        {"op": "insert_after", "anchor": "Dear reader", "text": "Bonus 3,500.00 this year."},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "letter (edited).docx"
+    text = extract_text(out)
+    assert "Wages: 48,210.00" in text and "#source" not in text
+    figs = _entry(out)["figures"]
+    got = sorted((f["shown"], f["where"]["paragraph"], tuple(f["ids"])) for f in figs)
+    # "Ref 48,210.00" was in the letter already: the same value is linked in
+    # every place it now sits (the record is by value), the edit wrote it.
+    assert got == sorted([
+        ("48,210.00", _paragraph_of(out, "Wages:"), (marks["48210"]["id"],)),
+        ("48,210.00", _paragraph_of(out, "Ref"), (marks["48210"]["id"],)),
+        ("3,500.00", _paragraph_of(out, "Bonus"), (marks["3500"]["id"],)),
+    ])
+    assert _entry(out)["made_by"] == "docx_edit"
+
+
+def test_docx_edit_that_wrote_no_read_figure_keeps_nothing(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    _letter(tmp_path / "letter.docx")
+    # The letter holds 48,210.00 already, but this edit only wrote words.
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "TBC", "replace": "to be confirmed"}]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert not doc_links.sidecar_path(tmp_path / "letter (edited).docx").exists()
+
+
+def test_excel_apply_spec_links_only_the_cells_it_wrote(tmp_path, client):
+    from openpyxl import Workbook
+
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    ws["B5"] = 48210  # the same value, typed in before: not this call's
+    wb.save(str(tmp_path / "summary.xlsx"))
+    res = _invoke(platform, "excel_apply_spec", {"path": "summary.xlsx", "spec": {
+        "sheet": "Summary", "cells": {"B2": {"formula": "=48210"}, "B3": {"formula": "=1000+2.5"}}}},
+        _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    figs = _entry(tmp_path / "summary.xlsx")["figures"]
+    assert [(f["where"], f["ids"]) for f in figs] == [({"sheet": "Summary", "cell": "B2"}, [marks["48210"]["id"]])]
+    assert _entry(tmp_path / "summary.xlsx")["made_by"] == "excel_apply_spec"
+
+
+# --------------------------------------------------------------------------- #
+# what the page is given
+# --------------------------------------------------------------------------- #
+def _written_report(tmp_path, client) -> "tuple[Path, str]":
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    assert _invoke(platform, "write_document", {"path": "report.docx", "content": REPORT},
+                   _ctx(tmp_path, platform, turn)).ok
+    return tmp_path / "report.docx", marks["48210"]["id"]
+
+
+def test_the_preview_and_the_canvas_are_given_the_links(tmp_path, client):
+    report, wid = _written_report(tmp_path, client)
+    n = _paragraph_of(report, "Wages were")
+    r = client.get("/documents/preview", params={"path": str(report)})
+    assert r.status_code == 200, r.text
+    assert r.json()["links"] == [{"shown": "48,210.00", "key": "48210", "where": {"paragraph": n}, "ids": [wid]}]
+    r = client.get("/documents/blocks", params={"path": str(report)})
+    assert r.status_code == 200, r.text
+    assert r.json()["links"] == [{"shown": "48,210.00", "key": "48210", "where": {"paragraph": n},
+                                  "ids": [wid], "block": f"p:{n}"}]
+
+
+def test_a_file_changed_since_links_nothing(tmp_path, client):
+    from docx import Document
+
+    report, _wid = _written_report(tmp_path, client)
+    doc = Document(str(report))
+    doc.add_paragraph("Added by hand.")
+    doc.save(str(report))
+    assert client.get("/documents/preview", params={"path": str(report)}).json()["links"] == []
+    assert client.get("/documents/blocks", params={"path": str(report)}).json()["links"] == []
+
+
+def test_a_markdown_preview_is_given_its_lines_linked(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    assert _invoke(platform, "write_document", {
+        "path": "pay.md", "content": "# Pay\n\nWages 48,210.00 and Bonus 3,500.00.\n\n```\n48,210.00\n```\n"},
+        _ctx(tmp_path, platform, turn)).ok
+    body = client.get("/documents/preview", params={"path": str(tmp_path / "pay.md")}).json()
+    w, b = marks["48210"]["id"], marks["3500"]["id"]
+    # (The file's own line ends are kept; compared without them.)
+    assert body["linked_content"].replace("\r\n", "\n") == (
+        f"# Pay\n\nWages [48,210.00](#source/{w}) and Bonus [3,500.00](#source/{b}).\n\n```\n48,210.00\n```\n")
+    # The canvas: each markdown block with its own lines linked (never code).
+    blocks = client.get("/documents/blocks", params={"path": str(tmp_path / "pay.md")}).json()
+    linked = [(b["id"], b["linked"]) for b in blocks["blocks"] if b.get("linked")]
+    assert linked == [(next(x["id"] for x in blocks["blocks"] if "Wages" in x["text"]),
+                       f"Wages [48,210.00](#source/{w}) and Bonus [3,500.00](#source/{b}).")]
+
+
+def _forge(report: Path, figures: list) -> None:
+    doc_links.sidecar_path(report).write_text(json.dumps({
+        "kind": doc_links.SIDECAR_KIND, "version": 1, "file": report.name,
+        "written": {file_hash(report): {"made_by": "write_document", "figures": figures}},
+    }), encoding="utf-8")
+
+
+def test_a_forged_file_beside_links_nothing_it_should_not(tmp_path, client):
+    report, wid = _written_report(tmp_path, client)
+    engine = client.app.state.platform.engine
+    good = {"shown": "48,210.00", "key": "48210", "where": {"paragraph": 2}, "ids": [wid]}
+    # A record id that does not exist; a real id for another value; words
+    # that are not the key they claim; an id that is not one.
+    _forge(report, [
+        {**good, "ids": [FORGED]},
+        {**good, "shown": "9,999.00", "key": "9999"},
+        {**good, "shown": "9,999.00"},
+        {**good, "ids": ["../../etc"]},
+    ])
+    assert doc_links.links_for(engine, report) == []
+    _forge(report, [good])
+    assert doc_links.links_for(engine, report) == [good]
+    # Another version of the bytes: nothing.
+    assert doc_links.links_for(engine, report, sha="0" * 64) == []
+    # Not ours, or too big: nothing.
+    doc_links.sidecar_path(report).write_text(json.dumps({"written": {}}), encoding="utf-8")
+    assert doc_links.links_for(engine, report) == []
+    doc_links.sidecar_path(report).write_text(" " * (doc_links.MAX_SIDECAR_BYTES + 1), encoding="utf-8")
+    assert doc_links.links_for(engine, report) == []
+
+
+def test_each_version_of_the_bytes_keeps_its_own_links_newest_kept(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    ctx = _ctx(tmp_path, platform, turn)
+    shas = []
+    for i in range(doc_links.MAX_VERSIONS + 2):
+        assert _invoke(platform, "write_document", {
+            "path": "pay.md", "content": f"Wages 48,210.00 (draft {i + 1}).\n"}, ctx).ok
+        shas.append(file_hash(tmp_path / "pay.md"))
+    written = _sidecar(tmp_path / "pay.md")["written"]
+    assert list(written) == shas[-doc_links.MAX_VERSIONS:]
+
+
+# --------------------------------------------------------------------------- #
+# Undo
+# --------------------------------------------------------------------------- #
+def _undo(platform, tool: str) -> None:
+    from iron_jarvis.daemon.routes.undo import perform_undo
+
+    with session_scope(platform.engine) as db:
+        (row,) = db.exec(select(ToolInvocation).where(ToolInvocation.tool == tool)).all()
+        action = row.id
+    asyncio.run(perform_undo(SimpleNamespace(platform=platform), action, pressed=True))
+
+
+def test_undo_of_a_new_document_takes_its_file_beside_away(tmp_path, client):
+    report, _wid = _written_report(tmp_path, client)
+    assert doc_links.sidecar_path(report).is_file()
+    _undo(client.app.state.platform, "write_document")
+    assert not report.exists()
+    assert not doc_links.sidecar_path(report).exists()
+
+
+def test_undo_of_an_edit_keeps_only_the_links_of_the_bytes_put_back(tmp_path, client):
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    _letter(tmp_path / "letter.docx")
+    ctx = _ctx(tmp_path, platform, turn)
+    out = tmp_path / "letter (edited).docx"
+    assert _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "TBD", "replace": "48,210.00"}]}, ctx).ok
+    first = file_hash(out)
+    assert _invoke(platform, "docx_edit", {"path": "letter.docx", "in_place": False, "operations": [
+        {"op": "replace", "find": "TBD", "replace": "3,500.00"}]}, ctx).ok
+    assert set(_sidecar(out)["written"]) == {first, file_hash(out)}
+    from iron_jarvis.daemon.routes.undo import perform_undo
+
+    with session_scope(platform.engine) as db:
+        rows = db.exec(select(ToolInvocation).where(ToolInvocation.tool == "docx_edit")
+                       .order_by(ToolInvocation.created_at)).all()  # type: ignore[arg-type]
+        newest = rows[-1].id
+    asyncio.run(perform_undo(SimpleNamespace(platform=platform), newest, pressed=True))
+    assert file_hash(out) == first
+    assert list(_sidecar(out)["written"]) == [first]
+
+
+# --------------------------------------------------------------------------- #
+# both chat lanes
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("lane", ("post", "stream"))
+def test_both_chat_lanes_keep_the_links_of_a_document_written_in_a_reply(tmp_path, monkeypatch, lane):
+    c = TestClient(create_app(str(tmp_path / "home")))
+    try:
+        stmt = tmp_path / "statement.txt"
+        stmt.write_text(STATEMENT, encoding="utf-8")
+        _scripted_router(c.app.state.platform, monkeypatch, [
+            [ToolCall(id="c1", name="read_document", arguments={"path": str(stmt)})],
+            [ToolCall(id="c2", name="write_document", arguments={"path": "report.docx", "content": REPORT})],
+        ], "Wrote report.docx.")
+        _post_turn(c, lane, {
+            "messages": [{"role": "user", "content": "write a report of my pay statement"}],
+            "tools": ["read_document", "write_document"], "approval_mode": "yolo",
+        })
+        (report,) = list((tmp_path / "home").rglob("report.docx"))
+        figs = _entry(report)["figures"]
+        assert [f["shown"] for f in figs] == ["48,210.00"]
+        assert re.fullmatch(r"src_[0-9a-f]{16}", figs[0]["ids"][0]) and figs[0]["ids"][0] != FORGED
+        assert mark_key(figs[0]["shown"]) == figs[0]["key"]
+        assert "#source" not in extract_text(report)
+    finally:
+        c.close()

@@ -1,0 +1,238 @@
+"""Idea 30-c: the result of an agent run is linked the same way as a reply.
+
+The agent runtime gives each run ONE record of what it read
+(``documents/sources.SourceTurn``: the run's chat as ``thread_id``, the run id
+as ``turn_id``) in every step's tool context, so a read in a run writes its
+figures' places exactly as a read in a chat reply does. When the run's line
+comes home to its chat (``agents/chat_delivery.deliver_session_line``) and
+when the page reads the run's result (``GET /sessions/{id}/result``,
+``summary_linked``), its words are linked from THAT record
+(``agents/outcome.linked_run_words``): a figure a run of the session read
+links to its place, a link a model wrote is turned back into its words, and
+no figure is called one with no record (what the model was given is not known
+afterwards). The run's own summary stays plain words; a phone conversation
+and a report line are left as words.
+
+Driven on the REAL orchestrator and runtime (``create_app``'s own), the real
+registry and ``read_document``, a scripted model, the real append and the
+real route.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from iron_jarvis.agents import chat_delivery
+from iron_jarvis.agents.outcome import linked_run_words
+from iron_jarvis.agents.types import AgentDefinition
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import AgentRun, AgentType, ChatThreadRecord, Session, SessionStatus
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.documents import doc_links
+from iron_jarvis.documents.source_store import SourceMark, write_marks
+from iron_jarvis.documents.sources import Mark, SourceTurn
+from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+
+FORGED = "src_ffffffffffffffff"
+STATEMENT = "Pay statement for the year\nWages 48,210.00\nBonus 3,500.00\n"
+DEFN = AgentDefinition(type=AgentType.BUILDER, system_prompt="t",
+                       tools=["read_document", "write_document"])
+FINAL = "Wages came to 48,210.00; the plan says 7,777.77."
+_LINK = re.compile(r"\[([^\]]+)\]\(#source/([^)]+)\)")
+
+
+@pytest.fixture()
+def client(tmp_path):
+    c = TestClient(create_app(str(tmp_path / "home")))
+    yield c
+    c.close()
+
+
+def _thread(engine, **extra) -> str:
+    rec = ChatThreadRecord(title="pay", messages_json=json.dumps(
+        [{"role": "user", "content": "@builder sum up my pay", "at": "seed"}]), **extra)
+    with session_scope(engine) as db:
+        db.add(rec)
+        db.commit()
+        db.refresh(rec)
+        return rec.id
+
+
+def _messages(engine, tid) -> list:
+    with session_scope(engine) as db:
+        return json.loads(db.get(ChatThreadRecord, tid).messages_json or "[]")
+
+
+def _statement(tmp_path: Path) -> Path:
+    p = tmp_path / "in" / "statement.txt"
+    p.parent.mkdir(exist_ok=True)
+    p.write_text(STATEMENT, encoding="utf-8")
+    return p
+
+
+def _run(client, tmp_path, steps: list, *, tid: str = "") -> Session:
+    p = client.app.state.platform
+    orch = client.app.state.orchestrator
+    script = [LLMResponse(tool_calls=s, finish_reason="tool_use") if isinstance(s, list)
+              else LLMResponse(text=s, finish_reason="stop") for s in steps]
+    p.providers.register("mock", lambda model=None: MockLLMAdapter(script=list(script)))
+
+    async def go():
+        s = await orch.create_session("sum up my pay", AgentType.BUILDER, provider="mock", model="mock-1",
+                                      chat_thread_id=tid)
+        return await asyncio.wait_for(orch.run_session(s.id, DEFN), timeout=60)
+
+    done = asyncio.run(go())
+    assert done.status is SessionStatus.COMPLETED, (done.status, done.summary)
+    return done
+
+
+def _read_call(stmt: Path) -> list:
+    return [ToolCall(id="r1", name="read_document", arguments={"path": str(stmt)})]
+
+
+def _marks_of(engine, run_id: str) -> list:
+    with session_scope(engine) as db:
+        return list(db.exec(select(SourceMark).where(SourceMark.turn_id == run_id)).all())
+
+
+def _run_id(engine, sid: str) -> str:
+    with session_scope(engine) as db:
+        return db.exec(select(AgentRun.id).where(AgentRun.session_id == sid)).first()
+
+
+# --------------------------------------------------------------------------- #
+# the run's record, and its line in the chat
+# --------------------------------------------------------------------------- #
+def test_a_run_records_what_it_read_and_its_chat_line_links_it(client, tmp_path):
+    p = client.app.state.platform
+    tid = _thread(p.engine)
+    stmt = _statement(tmp_path)
+    s = _run(client, tmp_path, [_read_call(stmt), FINAL], tid=tid)
+    run_id = _run_id(p.engine, s.id)
+    rows = _marks_of(p.engine, run_id)
+    # Written under the run (its id) and the chat it was asked in.
+    assert {(r.key, r.path, r.thread_id) for r in rows} >= {("48210", str(stmt), tid), ("3500", str(stmt), tid)}
+    wid = next(r.id for r in rows if r.key == "48210")
+    line = _messages(p.engine, tid)[-1]
+    assert line["sessionId"] == s.id
+    # Linked from the record; the figure nothing read is left as words (no
+    # dotted "no record" for a run).
+    assert line["content"] == f"Wages came to [48,210.00](#source/{wid}); the plan says 7,777.77."
+    # The run's own words stay plain.
+    with session_scope(p.engine) as db:
+        assert db.get(Session, s.id).summary == FINAL
+
+
+def test_the_result_answer_carries_the_linked_words(client, tmp_path):
+    p = client.app.state.platform
+    stmt = _statement(tmp_path)
+    s = _run(client, tmp_path, [_read_call(stmt), FINAL])
+    r = client.get(f"/sessions/{s.id}/result")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    links = _LINK.findall(body["summary_linked"])
+    assert [t for t, _ids in links] == ["48,210.00"]
+    assert body["summary"] == FINAL
+    # A run with no chat: its record has no chat (swept with the others that
+    # never got one), and is still the run's.
+    assert {r.thread_id for r in _marks_of(p.engine, _run_id(p.engine, s.id))} == {""}
+
+
+def test_a_link_a_model_wrote_in_a_run_is_never_a_link(client, tmp_path):
+    p = client.app.state.platform
+    tid = _thread(p.engine)
+    s = _run(client, tmp_path, [f"Wages came to [48,210.00](#source/{FORGED})."], tid=tid)
+    assert _messages(p.engine, tid)[-1]["content"] == "Wages came to 48,210.00."
+    r = client.get(f"/sessions/{s.id}/result").json()
+    assert r["summary_linked"] == "Wages came to 48,210.00."
+
+
+def test_a_run_that_writes_a_document_keeps_its_links_beside_it(client, tmp_path):
+    p = client.app.state.platform
+    stmt = _statement(tmp_path)
+    s = _run(client, tmp_path, [
+        _read_call(stmt),
+        [ToolCall(id="w1", name="write_document", arguments={
+            "path": "pay.docx", "content": f"Wages were [48,210.00](#source/{FORGED}) in all."})],
+        "Wrote pay.docx.",
+    ])
+    (doc,) = list((tmp_path / "home").rglob("pay.docx"))
+    data = json.loads(doc_links.sidecar_path(doc).read_text(encoding="utf-8"))
+    (entry,) = data["written"].values()
+    wid = next(r.id for r in _marks_of(p.engine, _run_id(p.engine, s.id)) if r.key == "48210")
+    assert [(f["shown"], f["ids"]) for f in entry["figures"]] == [("48,210.00", [wid])]
+
+
+def test_each_run_has_its_own_record_and_the_runtime_forgets_it_when_the_run_ends(client, tmp_path):
+    p = client.app.state.platform
+    stmt = _statement(tmp_path)
+    s = _run(client, tmp_path, [_read_call(stmt), FINAL])
+    runtime = client.app.state.orchestrator.runtime
+    assert s.id not in runtime._source_turns
+    run_id = _run_id(p.engine, s.id)
+    assert {r.turn_id for r in _marks_of(p.engine, run_id)} == {run_id}
+
+
+# --------------------------------------------------------------------------- #
+# where the words stay plain
+# --------------------------------------------------------------------------- #
+def _finished(engine, tid: str, summary: str, *, options: "dict | None" = None) -> Session:
+    """A finished run's rows, and a record of 48,210.00 under its run."""
+    opts = {"chat_thread_id": tid, **(options or {})}
+    with session_scope(engine) as db:
+        db.add(Session(id="sess_pay", task="t", status=SessionStatus.COMPLETED, provider="mock",
+                       summary=summary, options_json=json.dumps(opts)))
+        db.add(AgentRun(id="run_pay", session_id="sess_pay"))
+        db.commit()
+    write_marks(engine, [Mark({"line": 2}, "48,210.00", "48210", "Wages 48,210.00")],
+                path="statement.txt", kind="text", thread_id=tid, turn_id="run_pay")
+    with session_scope(engine) as db:
+        row = db.get(Session, "sess_pay")
+        db.expunge(row)
+        return row
+
+
+def test_the_linker_reads_only_this_sessions_runs(client):
+    engine = client.app.state.platform.engine
+    tid = _thread(engine)
+    row = _finished(engine, tid, "Wages came to 48,210.00.")
+    # Another run's record of the same value is never this run's.
+    write_marks(engine, [Mark({"line": 9}, "3,500.00", "3500", "Bonus")], path="other.txt", kind="text",
+                thread_id=tid, turn_id="run_other")
+    linked = linked_run_words(engine, row, "Wages came to 48,210.00; bonus 3,500.00.")
+    (link,) = _LINK.findall(linked)
+    assert link[0] == "48,210.00"
+    assert "[3,500.00]" not in linked
+
+
+def test_a_phone_conversation_gets_the_words_without_links(client):
+    """A phone conversation is written by the messaging store (the append
+    refuses it), and the line made for it carries words only: no link of
+    the record's and none a model wrote."""
+    engine = client.app.state.platform.engine
+    tid = _thread(engine, owner="daemon", comm_channel="slack")
+    row = _finished(engine, tid, f"Wages came to [48,210.00](#source/{FORGED}).")
+    line = chat_delivery.line_for_session(row, None, "")
+    assert chat_delivery._linked_line(engine, row, tid, line)["content"] == "Wages came to 48,210.00."
+    # The same words in a chat of the user's are linked from the record.
+    mine = _thread(engine)
+    linked = chat_delivery._linked_line(engine, row, mine, line)["content"]
+    assert [t for t, _ids in _LINK.findall(linked)] == ["48,210.00"] and FORGED not in linked
+
+
+def test_the_chat_page_line_is_linked_in_a_chat_of_the_user(client):
+    engine = client.app.state.platform.engine
+    tid = _thread(engine)
+    row = _finished(engine, tid, "Wages came to 48,210.00.")
+    assert chat_delivery.deliver_session_line(engine, row)["ok"] is True
+    content = _messages(engine, tid)[-1]["content"]
+    assert [t for t, _ids in _LINK.findall(content)] == ["48,210.00"]
