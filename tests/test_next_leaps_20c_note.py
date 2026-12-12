@@ -332,6 +332,171 @@ def test_a_secret_in_the_lookups_words_is_masked_again(desk):
     assert "fax with token glpat-***" in text, text
 
 
+def test_each_query_is_masked_whole_before_it_is_split_into_ways(desk):
+    """20-c review 2: the query is split at every "/"; a secret whose shape
+    holds one (a web address with a password in it) is masked on the WHOLE
+    query first, so no way holds half of it unmasked."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    secret = FILL[:14].lower()
+    address = "https://" + "bob:" + secret + "@files.example.net/inbox"
+    with session_scope(engine) as db:
+        db.add(CapabilityMiss(words="fax it", query=f"fax it to {address} / send a fax", kind="unknown",
+                              unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None)))
+        db.commit()
+    assert secret not in M._clean(address, M.MASK_CHARS), "the shared mask hides it on the whole address"
+    text = _copy(client, gid).json()["text"]
+    assert secret not in text, text
+
+
+#: 20-c review 2: a long message, its request after character 300 (where
+#: the owner's words are cut when kept). Built from plain words, no client.
+LONG_CONTEXT = (
+    "so here is the whole story about the move, the boxes are packed and the van is booked for the "
+    "weekend, the old place still needs a final clean and the keys go back on monday, the new place "
+    "has no internet until thursday and the printer is somewhere in one of the boxes, so I cannot "
+    "print or scan anything myself this week, and the storage company keeps asking for paper copies, "
+)
+LONG_REQUEST = "please fax the signed rental forms to the storage company first thing tomorrow"
+
+
+def test_a_way_that_repeats_a_long_message_past_its_cut_is_left_out(desk):
+    """The owner's words are kept cut at 300 characters: a way that repeats
+    the part of a long message after the cut has nothing kept to be compared
+    with. While any ask's words may be cut, a way of five words or more is
+    left out; shorter ways stay."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = LONG_CONTEXT + LONG_REQUEST
+    assert words.index(LONG_REQUEST) > M.WORDS_CHARS, "the request is past the cut"
+    kept = M.clean_words(words)
+    assert len(kept) >= M.WORDS_CHARS - 1 and "rental" not in kept, kept[-40:]
+    way = LONG_REQUEST.replace(" first thing tomorrow", "")
+    gid = _noted(engine, (FAX_ASKS[0], words), (FAX_QUERIES[0], f"send a fax / {way} / fax machine"))
+    text = _copy(client, gid).json()["text"]
+    for piece in ("rental", "storage company", "signed rental forms"):
+        assert piece not in text, (piece, text)
+    lines = text.splitlines()
+    assert lines[0] == "A request for the next version of Iron Jarvis: send a fax", text
+    assert lines[2] == "Iron Jarvis also looked it up as: fax a document; fax machine", text
+    assert lines[-1] == "(1 more way it was put is left out of this note.)", text
+
+
+@pytest.mark.parametrize("case", ["masked", "nothing_kept", "long_few_words"])
+def test_a_short_way_of_an_ask_whose_words_are_not_kept_whole_is_left_out(desk, case):
+    """An ask whose words were masked, could not be kept at all (the mask
+    faulted), or are long but hold fewer than five words as kept, may be a
+    short whole message that its OWN lookup repeats: that lookup's ways of
+    three words or more are left out (one of five or more always is)."""
+    app, client = desk
+    engine = app.state.platform.engine
+    secret = FILL[:16].lower()
+    words, query = {
+        # The mask hides the value after "pwd:" in the message; the lookup
+        # wrote it without the colon, so its own mask leaves it.
+        "masked": (f"pwd: {secret} fax", f"pwd {secret} fax / fax it over"),
+        "nothing_kept": ("", "fax my lease papers / fax it over"),
+        "long_few_words": ("fax " + "-" * 300 + " my lease papers", "fax my lease papers / fax it over"),
+    }[case]
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    _add_row(engine, gid, query, words=M.clean_words(words) if words else "")
+    with session_scope(engine) as db:
+        stored = [r.words for r in db.exec(select(CapabilityMiss).where(CapabilityMiss.group_id == gid))][-1]
+    if case == "masked":
+        assert secret not in stored and "***" in stored, stored
+    text = _copy(client, gid).json()["text"]
+    # Its own lookup's two ways (three words or more), and "fax a form to
+    # someone" (five words: this ask's words are not whole).
+    for piece in (secret, "lease papers", "fax it over", "fax a form to someone"):
+        assert piece not in text, (case, piece, text)
+    assert text.splitlines() == [
+        "A request for the next version of Iron Jarvis: send a fax",
+        "Asked for 2 times; each time Iron Jarvis had no feature for it.",
+        "Iron Jarvis also looked it up as: fax a document; fax machine; fax service",
+        "(3 more ways it was put are left out of this note.)",
+    ], (case, text)
+
+
+def _old_ask(engine, words: str, query: str, *, days: int = 100) -> str:
+    """An ask kept *days* ago: the keep's own pass removes its row at once
+    (past 90 days), as the daily pass does; the group and its count stay."""
+    return M.keep(engine, words=words, query=query, kind="unknown", unknown=["fax"], surface="chat",
+                  now=utcnow() - timedelta(days=days))
+
+
+def _rows(engine, gid: str) -> int:
+    with session_scope(engine) as db:
+        return len(list(db.exec(select(CapabilityMiss).where(CapabilityMiss.group_id == gid))))
+
+
+def test_a_title_that_repeated_a_message_removed_after_90_days_stays_out(desk):
+    """Before an ask's words are removed (90 days), the group's title is
+    checked against them: a title that repeated one (here the owner's whole
+    short message) is left out of the note for good, though no kept ask
+    holds those words any more."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _old_ask(engine, "fax my lease papers", "fax my lease papers / send a fax / fax machine")
+    assert _rows(engine, gid) == 0
+    with session_scope(engine) as db:
+        assert db.get(MissGroup, gid).title_clear is False
+    for k, (ask, query) in enumerate((("fax it please", "fax my lease papers / fax a document"),
+                                      ("fax it now", FAX_QUERIES[0]))):
+        assert M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"],
+                      now=utcnow() - timedelta(days=2 - k)) == gid
+    M.answer(engine, gid, M.NOTED)
+    with session_scope(engine) as db:
+        group = db.get(MissGroup, gid)
+        assert (group.title, group.count, group.title_clear) == ("fax my lease papers", 3, False)
+    text = _copy(client, gid).json()["text"]
+    assert "lease" not in text, text
+    assert text.splitlines()[0] == "A request for the next version of Iron Jarvis: fax a document", text
+
+
+def test_a_title_checked_clear_before_its_asks_were_removed_stays_in(desk):
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _old_ask(engine, "fax it", "send a fax / fax machine")
+    with session_scope(engine) as db:
+        assert db.get(MissGroup, gid).title_clear is True
+    assert M.keep(engine, words="fax it now", query="send a fax / fax a document", kind="unknown",
+                  unknown=["fax"]) == gid
+    M.answer(engine, gid, M.NOTED)
+    lines = _copy(client, gid).json()["text"].splitlines()
+    assert lines[0] == "A request for the next version of Iron Jarvis: send a fax", lines
+    # A group from before this check (never checked) whose asks were removed:
+    # its title cannot be vouched for and is left out.
+    with session_scope(engine) as db:
+        group = db.get(MissGroup, gid)
+        group.title_clear = None
+        db.add(group)
+        db.commit()
+    lines = _copy(client, gid).json()["text"].splitlines()
+    assert lines[0] == "A request for the next version of Iron Jarvis: fax a document", lines
+    assert lines[-1] == "(1 more way it was put is left out of this note.)", lines
+
+
+def test_once_an_ask_was_removed_a_way_of_five_words_or_more_is_left_out(desk):
+    """A message removed after 90 days cannot be compared any more: a way of
+    five words or more (which could repeat five of its words in a row) is
+    left out; shorter ways stay."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _old_ask(engine, "fax it", "send a fax / fax machine")
+    for k, query in enumerate(("send a fax / fax a signed form to an office", "send a fax / fax a document")):
+        assert M.keep(engine, words=f"fax it again {k}", query=query, kind="unknown", unknown=["fax"]) == gid
+    M.answer(engine, gid, M.NOTED)
+    text = _copy(client, gid).json()["text"]
+    assert "signed form" not in text, text
+    assert text.splitlines() == [
+        "A request for the next version of Iron Jarvis: send a fax",
+        "Asked for 3 times; each time Iron Jarvis had no feature for it.",
+        "Iron Jarvis also looked it up as: fax a document",
+        "(1 more way it was put is left out of this note.)",
+    ], text
+
+
 def test_a_client_list_that_cannot_be_read_copies_nothing(desk, monkeypatch):
     """Fail closed: a note that could not be checked for clients' names is
     never given."""

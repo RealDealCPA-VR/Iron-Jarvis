@@ -70,6 +70,13 @@ class MissGroup(SQLModel, table=True):
     * ``count``: every miss the group ever had (kept when old rows go).
     * ``status``: :data:`STATUSES`; ``decided_at``: when the owner answered.
     * ``extensions_json``: 20-b's extensions that can do it (``[]`` here).
+    * ``title_clear`` (20-c review 2): the title, as it reads now, was
+      checked against every ask removed (90 days) while it was the title and
+      repeats none of the owner's messages (True); it repeated one (False);
+      None: a group from before this check. Set True when the title changes
+      (``misses.keep``) and checked just before each removal
+      (``misses.prune``); "Copy for the makers" leaves the title out once an
+      ask is removed unless it is True (``misses.note_text``).
     """
 
     __tablename__ = "missgroup"
@@ -85,3 +92,4 @@ class MissGroup(SQLModel, table=True):
     status: str = Field(default=OPEN, index=True)
     decided_at: datetime | None = None
     extensions_json: str = "[]"
+    title_clear: bool | None = None

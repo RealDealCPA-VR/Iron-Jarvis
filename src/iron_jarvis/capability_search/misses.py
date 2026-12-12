@@ -693,7 +693,12 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
             title, title_query, title_unknown, title_local = _pick_title(
                 [*members.get(group.id, ()), (at, kept_query, unknown_text, bool(local_only))]
             )
+            was_title = str(group.title or "")
             group.title = title or title_of(kept_query)
+            if group.title.casefold() != was_title.casefold():
+                # 20-c review 2: a new title has had no ask removed while it
+                # was the title (``prune`` checks it before each removal).
+                group.title_clear = True
             group.title_local_only = title_local if title else bool(local_only)
             group.key = " ".join(sorted(search_words(title_query or kept_query)))
             group.unknown = title_unknown if title_query else unknown_text
@@ -714,16 +719,44 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
 
 def prune(engine: Any, *, now: Any = None) -> int:
     """Remove the misses older than :data:`KEEP_DAYS` (their groups and
-    counts stay). Returns how many were removed. BLOCKING; RAISES."""
+    counts stay). Returns how many were removed. BLOCKING; RAISES.
+
+    20-c review 2: JUST BEFORE an ask's words go, its group's title is
+    checked against every ask the group still keeps, those included
+    (:func:`_title_clear`), and ``title_clear`` records it: a title that
+    repeats one stays False for good (no later check can see the removed
+    words), so "Copy for the makers" leaves it out (:func:`note_text`). A
+    group never checked whose asks were already removed (from before this
+    check) is False too. The check and the removal are ONE transaction under
+    :data:`_LOCK`, so no ask is kept in between."""
     from sqlalchemy import delete
+    from sqlmodel import select
 
     from ..core.db import session_scope
 
     cutoff = _now(now) - timedelta(days=KEEP_DAYS)
-    with session_scope(engine) as db:
-        got = db.exec(delete(CapabilityMiss).where(CapabilityMiss.created_at < cutoff))  # type: ignore[call-overload]
-        db.commit()
-        return int(getattr(got, "rowcount", 0) or 0)
+    with _LOCK:
+        with session_scope(engine) as db:
+            ids = [str(g) for g in db.exec(
+                select(CapabilityMiss.group_id).where(CapabilityMiss.created_at < cutoff).distinct()
+            )]
+            for gid in ids:
+                group = db.get(MissGroup, gid)
+                if group is None or group.title_clear is False:
+                    continue
+                rows = [(str(q or ""), str(w or "")) for q, w in db.exec(
+                    select(CapabilityMiss.query, CapabilityMiss.words)
+                    .where(CapabilityMiss.group_id == gid).limit(MEMBERS_SCAN + 1)
+                ).all()]
+                # Every ask removed before now was checked (True), or none
+                # was removed yet (a group from before this check).
+                checked = group.title_clear is True or int(group.count or 0) <= len(rows)
+                group.title_clear = bool(checked and len(rows) <= MEMBERS_SCAN
+                                         and _title_clear(str(group.title or ""), rows))
+                db.add(group)
+            got = db.exec(delete(CapabilityMiss).where(CapabilityMiss.created_at < cutoff))  # type: ignore[call-overload]
+            db.commit()
+            return int(getattr(got, "rowcount", 0) or 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -888,6 +921,62 @@ def _repeats_owner(part_words: list[str], asks: list[list[str]]) -> bool:
     return False
 
 
+def _ask_not_whole(words: str) -> bool:
+    """20-c review 2: may an ask's words, as kept, be LESS than the owner's
+    whole message? They were cut at :data:`WORDS_CHARS` (299 characters or
+    more may end where the cut fell: a request after character 300 is not
+    there), they hold the mask's ``***`` (what it hid is not there to compare
+    with), or they are empty (the mask faulted, so none were kept)."""
+    from ..detections.redact import MASK
+
+    text = str(words or "")
+    return not text.strip() or len(text) >= WORDS_CHARS - 1 or MASK in text
+
+
+def _ask_may_hide_a_short_message(words: str) -> bool:
+    """20-c review 2: may the owner's whole message behind *words* be a
+    short one that is not all there? Empty, masked, or cut with fewer than
+    :data:`NOTE_RUN` words kept (a long message of few words). Its OWN
+    lookup's ways of :data:`NOTE_WHOLE` words or more may then be that whole
+    message. (A cut message of more words is longer than any way, so only
+    its runs can be repeated: :func:`_ask_not_whole`.)"""
+    from ..detections.redact import MASK
+
+    text = str(words or "")
+    if not text.strip() or MASK in text:
+        return True
+    return len(text) >= WORDS_CHARS - 1 and len(_note_words(text)) < NOTE_RUN
+
+
+def _way_repeats_owner(words: list[str], asks: list[list[str]], *, some_not_whole: bool,
+                       own_may_hide: bool) -> bool:
+    """Does one way (its *words*) repeat the owner, or may it repeat words no
+    check can see? :func:`_repeats_owner` on the asks as kept; ANY way of
+    :data:`NOTE_RUN` words or more while ``some_not_whole`` (an ask whose
+    words are not whole, :func:`_ask_not_whole`, or one removed after 90
+    days); any way of :data:`NOTE_WHOLE` words or more that the lookup of an
+    ask that ``own_may_hide`` a short message put (its OWN ways)."""
+    return (_repeats_owner(words, asks) or (some_not_whole and len(words) >= NOTE_RUN)
+            or (own_may_hide and len(words) >= NOTE_WHOLE))
+
+
+def _title_clear(title: str, rows: list[tuple[str, str]]) -> bool:
+    """20-c review 2 (:func:`prune`, just before asks are removed): does the
+    group's *title* repeat none of the asks in *rows* (``(query, words)``:
+    every ask the group keeps, those about to go included), by
+    :func:`_way_repeats_owner`? The asks whose query's first way is the
+    title are its own."""
+    if not title:
+        return True
+    key = title.casefold()
+    words = [w for _q, w in rows]
+    return not _way_repeats_owner(
+        _note_words(title), [_note_words(w) for w in words if w],
+        some_not_whole=any(_ask_not_whole(w) for w in words),
+        own_may_hide=any(_ask_may_hide_a_short_message(w) for q, w in rows if title_of(q).casefold() == key),
+    )
+
+
 def _client_tables(engine: Any) -> list[Any]:
     """The wall's name tables (confirmed and waiting clients). RAISES when
     the client list cannot be read: no note is given (fail closed)."""
@@ -986,39 +1075,63 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
             .order_by(CapabilityMiss.created_at, sql_text("rowid"))
         )]
         title, title_local, count = str(group.title or ""), bool(group.title_local_only), int(group.count or 0)
+        vouched = group.title_clear is True
     walls = list(tables) if tables is not None else _client_tables(engine)
     asks = [_note_words(words) for _q, words, _lo in rows if words]
-    # Each way once (case folded), with whether it was said ONLY in Local
-    # only chats and whether it may end where a cut fell; the title first.
-    # The title as kept is cut at TITLE_CHARS: its place goes to the uncut
-    # first way of each ask it came from (20-c review: a name crossing the
-    # title's cut is checked whole there).
+    # 20-c review 2: an ask whose words are not whole (cut, masked, empty),
+    # or one removed after 90 days (the count is more than the asks kept),
+    # cannot be compared in full.
+    some_not_whole = any(_ask_not_whole(words) for _q, words, _lo in rows)
+    gone = count > len(rows)
+    # 20-c review 2: each query is masked again WHOLE before it is split at
+    # its "/"s (a secret whose shape holds one is masked whole, never half).
+    masked = [_clean(q, MASK_CHARS) for q, _w, _lo in rows]
+    # Each way once (case folded): [way, said ONLY in Local only chats, may
+    # end where a cut fell, an ask whose lookup put it may hide a short
+    # message]; the title first. The title as kept is cut at TITLE_CHARS:
+    # its place goes to the uncut first way of each ask it came from (20-c
+    # review: a name crossing the title's cut is checked whole there).
     ways: dict[str, list[Any]] = {}
+
+    def add(part: str, local: bool, cut: bool, hides: bool) -> None:
+        got = ways.get(part.casefold())
+        if got is None:
+            ways[part.casefold()] = [part, local, cut, hides]
+        else:
+            got[1], got[2], got[3] = bool(got[1]) and local, bool(got[2]) and cut, bool(got[3]) or hides
+
     left = 0
+    title_key = title.casefold()
     if title:
-        whole = [_ways_of(q)[0] for q, _w, _lo in rows
-                 if _index.parts(q) and title_of(q).casefold() == title.casefold()]
-        for part, cut in whole:
-            ways.setdefault(part.casefold(), [part, True, cut])
-        if not whole:
+        held = [k for k, (q, _w, _lo) in enumerate(rows) if _index.parts(q) and title_of(q).casefold() == title_key]
+        for k in held:
+            first = _ways_of(masked[k])
+            if first:
+                add(first[0][0], rows[k][2], first[0][1], _ask_may_hide_a_short_message(rows[k][1]))
+        if not held:
+            gone = True  # the asks it came from are no longer kept
             if len(title) >= TITLE_CHARS - 1:
                 left += 1  # it may end where its cut fell, and no ask holds it whole
             else:
-                ways[title.casefold()] = [title, title_local, False]
-    for query, _words, local in rows:
-        for part, cut in _ways_of(query):
-            key = part.casefold()
-            if key in ways:
-                ways[key][1] = bool(ways[key][1]) and local
-                ways[key][2] = bool(ways[key][2]) and cut
-            else:
-                ways[key] = [part, local, cut]
+                ways[title_key] = [title, title_local, False, False]
+    for k, (_query, words, local) in enumerate(rows):
+        hides = _ask_may_hide_a_short_message(words)
+        for part, cut in _ways_of(masked[k]):
+            add(part, local, cut, hides)
     kept: list[str] = []
-    for raw, local, cut in ways.values():
+    for key, (raw, local, cut, hides) in ways.items():
         whole_way = _clean(raw, MASK_CHARS)
+        is_title = bool(title) and key == title_key
+        if is_title and gone and not vouched:
+            # 20-c review 2: its own asks may be among those removed, and it
+            # was not checked against them before they went (``prune``).
+            left += 1
+            continue
         if (cut or not whole_way or (local and not local_only_ok) or name_words(whole_way)
                 or any(client_names.named_in(whole_way, t, any_case=True) for t in walls)
-                or _repeats_owner(_note_words(whole_way), asks) or _reads_as_an_order(whole_way)):
+                or _way_repeats_owner(_note_words(whole_way), asks, own_may_hide=hides,
+                                      some_not_whole=some_not_whole or (gone and not is_title))
+                or _reads_as_an_order(whole_way)):
             left += 1
             continue
         part = _cut_at_a_word(whole_way, NOTE_PART_CHARS)
