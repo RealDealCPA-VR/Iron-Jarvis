@@ -982,6 +982,12 @@ FIRST_TURN_ROWS = [
     ("Great, now compare it with last time", [], "Decided: Print 40 copies"),
     ("Jarvis, draft the report and compare it with last time", [("Draft the report", 35, "RIGHT")],
      "Decided: RIGHT"),
+    # Review 5 of H-21: a first message whose ask names work ("the report")
+    # that is all in its name to be ("Write the budget report …", cut inside
+    # the ask): the chat's name, on turn 1 as on turn 2 (turn 1 matched "the
+    # report" alone, held to one word: which work).
+    ("Write the budget report and compare the report with last time", [("Write the budget report", 35, "RIGHT")],
+     "Decided: RIGHT"),
 ]
 
 
@@ -1032,9 +1038,11 @@ def test_a_chats_first_turn_reads_its_name_to_be_through_both_lanes(scene, first
 LATER_TURN_ROWS = [
     ("Write the budget report", "to be", "Write the budget report"),
     ("Draft the report and compare it with last time", "to be", "Draft the report"),
-    # Renamed after its first message: the saved name is the chat's name, as
-    # the record will have it.
-    ("Hello there", "Write the budget report", "Write the budget report"),
+    # Review 5 of H-21: a REAL rename. The chat is on record under its first
+    # message ("Hello there"), then the owner renames it and asks inside the
+    # record's refresh window: the record still has the OLD name, and the
+    # name the chat is saved under now wins.
+    ("Hello there", "renamed", "Write the budget report"),
     # Turn 2 sent before the chat lane's save of turn 1 landed: the name to
     # be of the body's first message stands in.
     ("Write the budget report", "later", "Write the budget report"),
@@ -1057,13 +1065,19 @@ def test_a_later_turn_before_the_record_has_the_chat_reads_its_saved_name(scene,
     right = _chat(scene, GARDEN, work, days_ago=35)
     _recap(scene, right, "Decided: RIGHT WORK LINE")
     _newsletters(scene)
+    if saved == "renamed":
+        # On record under its first message ...
+        own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
     scene.wm.refresh(force=True)
     monkeypatch.setattr(I, "REFRESH_EVERY_S", 10.0 ** 9)
-    if saved == "later":
+    if saved == "renamed":
+        # ... then renamed by the owner, inside the window.
+        _rename(scene, own, work)
+    elif saved == "later":
         own = "chat_saved_after_turn_two"
     else:
         # Turn 1 happened; the chat lane saved the chat after its reply.
-        own = _chat(scene, GARDEN, C.title_to_be(first) if saved == "to be" else saved, days_ago=0.0001)
+        own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
     body = {"messages": [{"role": "user", "content": first}, {"role": "assistant", "content": "Done."},
                          {"role": "user", "content": "Compare this with last time."}],
             "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
@@ -1077,14 +1091,194 @@ def test_a_later_turn_before_the_record_has_the_chat_reads_its_saved_name(scene,
                         updated_at=utcnow() - timedelta(days=0.0001)))
                     db.commit()
             scene.wm.refresh(force=True)
-            assert any(r.get("ref") == own for r in scene.wm.for_folder(GARDEN, limit=20)[0]), turn
+            assert _own_row_title(scene, own) == (work if saved == "renamed" else C.title_to_be(first)), turn
+        elif saved == "renamed":
+            # The record has the chat, under its OLD name.
+            assert _own_row_title(scene, own) == C.title_to_be(first), turn
         else:
-            assert not any(r.get("ref") == own for r in scene.wm.for_folder(GARDEN, limit=20)[0]), turn
+            assert _own_row_title(scene, own) is None, turn
         for path, told in _both_lanes(scene, body).items():
             assert C.COMPARE_LEAD in told, (turn, path, first)
             part = _part(told)
             assert "Decided: RIGHT WORK LINE" in part, (turn, path, part)
             assert "Print 40 copies" not in part and "March newsletter" not in part, (turn, path, part)
+
+
+def _rename(s, tid: str, title: str) -> None:
+    """The owner renames a saved chat (its saved title changes; the record
+    catches up at its next refresh)."""
+    with session_scope(s.engine) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        rec.title = title
+        db.add(rec)
+        db.commit()
+
+
+def _own_row_title(s, ref: str) -> "str | None":
+    """The title the record has for the chat ``ref`` in the garden folder,
+    or None when the record does not have it."""
+    for r in s.wm.for_folder(GARDEN, limit=40)[0]:
+        if r.get("ref") == ref:
+            return r.get("title")
+    return None
+
+
+#: Review 5 of H-21: what the turn's own chat is named NOW, one row per state
+#: (the rules entry of 04-d lists these rows; each is its own test). The
+#: state, the chat's first message, how it is saved, the owner's last
+#: message (None: the first message is the only one) and what the turn is
+#: told: the older "Write the budget report" (RIGHT) or the newest work in
+#: the folder, April's newsletter, and its March time ("Print 40 copies").
+#: Each row is asked twice, inside the record's refresh window and after
+#: it, and told the same.
+NAME_NOW_ROWS = [
+    # No thread id: the body's only message is the chat's first, so its name
+    # to be is the chat's name (cut at 48 characters inside its ask: held
+    # to the words before the cut). After: the chat saved and on record.
+    ("no thread id, its only message", "Write the quarterly budget report and compare it with last time",
+     "none", None, "RIGHT"),
+    # No thread id and earlier messages: no chat is saved and none named, so
+    # its earlier messages never choose the work (review 2 of 04-d): the
+    # newest work in the folder. What the Handbook says happens then.
+    ("no thread id, earlier messages", "Write the budget report", "none", "Compare this with last time.",
+     "Print 40 copies"),
+    ("a thread id not saved yet", "Write the budget report", "later", "Compare this with last time.", "RIGHT"),
+    ("saved, not on record", "Write the budget report", "saved", "Compare this with last time.", "RIGHT"),
+    ("on record", "Write the budget report", "on record", "Compare this with last time.", "RIGHT"),
+    # The review's two probes: on record under the first message, renamed,
+    # asked inside the window (the record still has the OLD name).
+    ("renamed inside the window", "Write the newsletter", "renamed", "Compare this with last time.", "RIGHT"),
+    ("renamed inside the window", "Notes for the club", "renamed", "Compare this with last time.", "RIGHT"),
+    ("renamed after the window", "Notes for the club", "renamed later", "Compare this with last time.", "RIGHT"),
+    # Saved with an empty name: the chat lane names such a chat by its first
+    # message at its next save, so that is its name; the record's "(no
+    # title)" is never a name.
+    ("a name left empty", "Write the budget report", "empty", "Compare this with last time.", "RIGHT"),
+    # Words inside the ask that are all in the chat's name speak of this
+    # work, before the record has the chat as after (inside the window they
+    # were matched alone, one word held: which work).
+    ("saved, not on record, the ask names the work", "Write the budget report", "saved",
+     "Compare the report with last time", "RIGHT"),
+    # A chat named by its ask, asked it again: its name is the words inside
+    # the ask ("results", held), and nothing of exactly it is on record:
+    # nothing on record, before the record has the chat as after (inside
+    # the window the newest other piece was taken: which work).
+    ("saved, not on record, named by the ask", "Compare the results with last time and draft the report", "saved",
+     "Compare the results with last time and draft the report", "NOTHING"),
+]
+
+
+@pytest.mark.parametrize("state,first,saved,ask,want", NAME_NOW_ROWS,
+                         ids=[f"now{i + 1}" for i in range(len(NAME_NOW_ROWS))])
+def test_the_chats_name_now_is_one_answer_in_every_state(scene, monkeypatch, state, first, saved, ask, want):
+    # Review 5 of H-21: ONE function (``compare.chat_name``) answers what the
+    # turn's own chat is named now; the record's row gives only its id and
+    # time. Rounds 3, 4 and 5 each found one more state in which one chat
+    # gave two different last times (the last: on record, renamed, asked
+    # inside the refresh window, which read the record's OLD name). The
+    # window is held open by the throttle itself (no clock read, no sleep).
+    from iron_jarvis.workmap import index as I
+
+    right = _chat(scene, GARDEN, "Write the budget report", days_ago=35)
+    _recap(scene, right, "Decided: RIGHT WORK LINE")
+    _newsletters(scene)
+    own = ""
+    if saved in ("on record", "renamed", "renamed later"):
+        own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+    scene.wm.refresh(force=True)
+    monkeypatch.setattr(I, "REFRESH_EVERY_S", 10.0 ** 9)
+    if saved in ("renamed", "renamed later"):
+        _rename(scene, own, "Write the budget report")
+        if saved == "renamed later":
+            scene.wm.refresh(force=True)
+    elif saved == "saved":
+        own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+    elif saved == "later":
+        own = "chat_saved_after_turn_two"
+    msgs = [{"role": "user", "content": first}]
+    if ask is not None:
+        msgs += [{"role": "assistant", "content": "Done."}, {"role": "user", "content": ask}]
+    if saved == "empty":
+        with session_scope(scene.engine) as db:
+            rec = ChatThreadRecord(title="", setup_json=json.dumps({"workspace_dir": GARDEN}),
+                                   messages_json=json.dumps(msgs[:2]), updated_at=utcnow() - timedelta(days=0.0001))
+            db.add(rec)
+            db.commit()
+            own = rec.id
+    body = {"messages": msgs, "workspace_dir": GARDEN, "auto_tools": False, **({"thread_id": own} if own else {})}
+    for turn in ("inside the window", "after it"):
+        if turn == "after it":
+            if saved == "none":
+                # The same chat, saved under its name to be once turn 1 is
+                # answered, on its next turn.
+                if ask is None:
+                    own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+                    body = {"messages": [*msgs, {"role": "assistant", "content": "Done."},
+                                         {"role": "user", "content": "Compare this with last time."}],
+                            "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
+            elif saved == "later":
+                with session_scope(scene.engine) as db:
+                    db.add(ChatThreadRecord(
+                        id=own, title=C.title_to_be(first), setup_json=json.dumps({"workspace_dir": GARDEN}),
+                        messages_json=json.dumps(msgs[:2]), updated_at=utcnow() - timedelta(days=0.0001)))
+                    db.commit()
+            scene.wm.refresh(force=True)
+            if own:
+                assert _own_row_title(scene, own) == {"empty": "(no title)", "renamed": "Write the budget report",
+                                                      "renamed later": "Write the budget report"}.get(
+                    saved, C.title_to_be(first)), (state, turn)
+        elif saved == "renamed":
+            assert _own_row_title(scene, own) == C.title_to_be(first), (state, turn)
+        elif saved in ("saved", "later", "empty"):
+            assert _own_row_title(scene, own) is None, (state, turn)
+        for path, told in _both_lanes(scene, body).items():
+            if want == "NOTHING":
+                assert C.COMPARE_NOTHING in told and C.COMPARE_LEAD not in told, (state, turn, path)
+                assert C.COMPARE_WHICH not in told, (state, turn, path)
+                continue
+            assert C.COMPARE_LEAD in told, (state, turn, path)
+            part = _part(told)
+            if want == "RIGHT":
+                assert "Decided: RIGHT WORK LINE" in part, (state, turn, path, part)
+                assert "Print 40 copies" not in part and "March newsletter" not in part, (state, turn, path, part)
+            else:
+                assert f"Decided: {want}" in part and "RIGHT WORK LINE" not in part, (state, turn, path, part)
+
+
+def test_the_chats_name_now_reads_every_state_in_one_place(scene):
+    # Review 5 of H-21: ``chat_name`` itself, state by state (the lane tests
+    # above go through it; this pins the states no lane test reaches: a
+    # coding session's "New session" and a saved chat that cannot be read).
+    from iron_jarvis.core.models import BUILD_SURFACE
+    from iron_jarvis.workmap import collect
+
+    # The record's mark for a piece saved with no name is no name.
+    assert C._UNTITLED == collect.UNTITLED  # noqa: SLF001
+    assert C.name_words(collect.UNTITLED) == (set(), False)
+    reader = SimpleNamespace(engine=scene.engine)
+    first = "Write the budget report"
+    assert C.chat_name(reader, "", first, only=True) == first
+    assert C.chat_name(reader, "", first, only=False) == ""
+    assert C.chat_name(reader, "no_such_chat", first) == first
+    saved = _chat(scene, GARDEN, "Write the garden plan")
+    assert C.chat_name(reader, saved, first) == "Write the garden plan"
+    _rename(scene, saved, "Plan the spring swap")
+    assert C.chat_name(reader, saved, first, row={"title": "Write the garden plan"}) == "Plan the spring swap"
+    _rename(scene, saved, "")
+    assert C.chat_name(reader, saved, first, row={"title": "(no title)"}) == first
+    with session_scope(scene.engine) as db:
+        rec = ChatThreadRecord(title="New session", surface=BUILD_SURFACE, messages_json="[]",
+                               setup_json=json.dumps({"workspace_dir": GARDEN}))
+        db.add(rec)
+        db.commit()
+        code = rec.id
+    assert C.chat_name(reader, code, first) == first
+    # A saved chat that cannot be read: the record's name for it, never its
+    # "(no title)", else the name to be.
+    broken = SimpleNamespace(engine=None)
+    assert C.chat_name(broken, saved, first, row={"title": "Write the garden plan"}) == "Write the garden plan"
+    assert C.chat_name(broken, saved, first, row={"title": "(no title)"}) == first
+    assert C.chat_name(broken, saved, first) == first
 
 
 def test_a_name_with_no_word_and_no_other_work_in_the_folder_asks_which_work(scene):
@@ -1234,6 +1428,74 @@ def test_a_year_ago_withheld_says_so_and_last_months_is_never_told_for_it(scene,
     text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
     assert C.COMPARE_WITHHELD in text and C.COMPARE_NOTHING not in text and C.COMPARE_LEAD not in text
     assert "YEAR LINE" not in text
+
+
+@pytest.mark.parametrize("kept", ["local_only", "archived", "wall"])
+def test_a_withheld_later_time_beside_an_older_one_is_never_told_as_last_time(scene, kept):
+    # Review 5 of H-21 (finding 2): the NEWEST earlier time of the work (the
+    # true last time) is withheld (Local only on a turn that leaves the
+    # network, set aside, or behind the client wall) and an older time can be
+    # told. The older one was told under COMPARE_LEAD with no word that a
+    # later time exists, so the reply would give a 70-day-old time as the
+    # last time. Now the turn is told, in words that name nothing of the
+    # later time, that a later time is on record and cannot be told in this
+    # chat, and that the time below is not the last time.
+    if kept == "wall":
+        _client(scene, SMITH, "Smith")
+    older = _chat(scene, GARDEN, "Write the budget report", days_ago=70)
+    _recap(scene, older, "Decided: OLDER TIME LINE")
+    name = "Write the Smith budget report" if kept == "wall" else "Write the May budget report"
+    later = _chat(scene, GARDEN, name, days_ago=35, local_only=kept == "local_only", archived=kept == "archived")
+    _recap(scene, later, "Decided: WITHHELD LAST TIME LINE")
+    own = _chat(scene, GARDEN, "Write the budget report", days_ago=0.01)
+    with session_scope(scene.engine) as db:
+        day = B.date_words(db.get(ChatThreadRecord, later).updated_at)
+    scene.wm.refresh(force=True)
+    body = {"messages": [{"role": "user", "content": "Compare this with last time."}], "workspace_dir": GARDEN,
+            "auto_tools": False, "thread_id": own}
+    named = "Smith" if kept == "wall" else "May budget"
+    for path, told in _both_lanes(scene, body).items():
+        assert C.COMPARE_NOT_LAST in told, (path, kept)
+        assert C.COMPARE_LEAD in told and "Decided: OLDER TIME LINE" in _part(told), (path, kept)
+        assert told.index(C.COMPARE_NOT_LAST) < told.index(C.COMPARE_LEAD), (path, kept)
+        assert C.COMPARE_NOTHING not in told and C.COMPARE_WITHHELD not in told, (path, kept)
+        # Nothing of the withheld time reaches the recorded request: no
+        # title, no date, no recap line.
+        assert "WITHHELD LAST TIME LINE" not in told and named not in told, (path, kept)
+        assert "35 d ago" not in told and day not in told, (path, kept)
+    low = C.COMPARE_NOT_LAST.lower()
+    assert "budget" not in low and "smith" not in low and " d ago" not in low and "last time" in low
+
+
+def test_a_withheld_time_nearer_a_year_ago_is_said_so_beside_the_one_told(scene, monkeypatch):
+    # Review 5 of H-21, the same kind for "a year ago": the time nearest a
+    # year before is Local only; a farther one can be told. It is told only
+    # with the words that it is not the time nearest a year ago.
+    far = _chat(scene, GARDEN, "Write the April newsletter", days_ago=372)
+    _recap(scene, far, "Decided: FARTHER YEAR LINE")
+    near = _chat(scene, GARDEN, "Write the April newsletter", days_ago=364, local_only=True)
+    _recap(scene, near, "Decided: NEARER YEAR LINE")
+    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    ask = "compare it to a year ago"
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
+    assert C.COMPARE_NOT_YEAR in text and C.COMPARE_LEAD in text, text
+    assert text.index(C.COMPARE_NOT_YEAR) < text.index(C.COMPARE_LEAD)
+    assert "Decided: FARTHER YEAR LINE" in _part(text) and "NEARER YEAR LINE" not in text
+    # With Local only allowed, the nearer one is told, with no such words.
+    text = _block(scene, GARDEN, monkeypatch, local_ok=True, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
+    assert C.COMPARE_NOT_YEAR not in text and "Decided: NEARER YEAR LINE" in _part(text)
+
+
+def test_the_card_never_shows_an_older_time_as_last_time_while_a_later_one_is_withheld(scene):
+    # Review 5 of H-21: the card's "Last time you did this" (and the
+    # sentence its Compare sends, "... the last time we did it.") is the
+    # newest earlier time on record, or the card shows none: never an older
+    # time while a later one is withheld from it.
+    _chat(scene, GARDEN, "Write the March newsletter", days_ago=70)
+    kept = _chat(scene, GARDEN, "Write the May newsletter", days_ago=35, local_only=True)
+    _chat(scene, GARDEN, "Write the June newsletter", days_ago=1)
+    assert _card(scene, GARDEN)["last_time"] is None
+    assert _card(scene, GARDEN, local=True)["last_time"]["id"] == f"chat:{kept}"
 
 
 def test_nothing_on_record_claims_only_the_time_asked_for():
