@@ -152,9 +152,11 @@ keeps every change as a **version** you can look back through.
   what you typed** so you can paste it back. A part the canvas can't type
   into (one holding a link or a picture, for example) says why. A Word
   document that is open in Word says **Open in Word: change it there.** and
-  takes no typing here. Restoring a version, and a change Jarvis makes to a
-  selected part, are refused too while Word has it open: close it in Word,
-  then do it again.
+  takes no typing here. Once you close it in Word, come back and
+  double-click the part: the canvas asks again and you can type (coming back
+  to the window asks again too, and the line goes). Restoring a version, and
+  a change Jarvis makes to a selected part, are refused too while Word has it
+  open: close it in Word, then do it again.
 - **Versions.** Press **Versions** on the version line to see the list,
   newest first: who made each one (**yours** or **made by Jarvis**), when,
   and what changed, in words: *typed into a paragraph ("Fees are 120 a
@@ -164,9 +166,11 @@ keeps every change as a **version** you can look back through.
   the whole file).
   **Compare** shows the lines that version changed, against the one before
   it (or, when the file changed after its newest version, **The file now**
-  against it), even in a long document. **Restore this version** writes
-  that version back, exactly as it was, and keeps it as a new version, so a
-  restore can be undone the same way.
+  against it). It reads both whole, even the parts of a long document the
+  canvas does not show; a document longer than 50,000 lines is compared in
+  its first 50,000, and Compare says so instead of saying no words changed.
+  **Restore this version** writes that version back, exactly as it was, and
+  keeps it as a new version, so a restore can be undone the same way.
 - **From the chat.** Ask "what changed in version 3 of my report?" and Jarvis
   answers from its own record, line by line. "Put it back to version 2"
   restores it.
