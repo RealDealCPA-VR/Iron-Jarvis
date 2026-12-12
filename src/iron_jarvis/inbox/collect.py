@@ -1895,14 +1895,14 @@ def _noted(d: Any) -> Read:
         buildable = ""
         if gate is not None and gate.code == SF.OPEN and SF.note_builds_again(fix):
             if tables is False:
-                buildable = M.NOTE_NOT_CHECKED
+                buildable = SF.BUILD_NOT_CHECKED
             else:
                 try:
                     M.note_text(engine, gid, local_only_ok=False, tables=tables)
                 except M.NothingToCopy:
                     buildable = SF.BUILD_NOTHING
                 except Exception:  # noqa: BLE001 — never an open press over an unchecked note
-                    buildable = M.NOTE_NOT_CHECKED
+                    buildable = SF.BUILD_NOT_CHECKED
         return noted_item(view, gate, fix, buildable=buildable)
 
     return Read({KIND_NOTED: (_built(views, build, "note"), total)})

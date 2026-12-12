@@ -122,7 +122,7 @@ def register(app: FastAPI, d) -> None:
             raise
         except Exception:  # noqa: BLE001 — never queued unchecked
             log.warning("Build it tonight could not check its note", exc_info=True)
-            raise HTTPException(503, M.NOTE_NOT_CHECKED) from None
+            raise HTTPException(503, SF.BUILD_NOT_CHECKED) from None
         night_routes.wake_night_loop()
         return out
 
