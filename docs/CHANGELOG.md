@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.728.0
+
+**A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears.
+
 ## v1.727.0
 
 **Before and after pictures under every coding tool, and at night.** The **before and after pictures** you know from Chat › Code (v1.553.0) now also come under a reply of your own coding tool in **Build › Code** (Claude Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in **Last night**.
@@ -77,7 +81,3 @@
 ## v1.709.0
 
 **Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own.** A fix under **Fixes to Iron Jarvis itself** on Improvements can now really be done for you.
-
-## v1.708.0
-
-**Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
