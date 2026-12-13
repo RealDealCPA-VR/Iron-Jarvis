@@ -141,10 +141,11 @@ line.
   folder, when you ask to change, replace, fix or reword words on a slide, in
   a table on a slide or in a slide's speaker notes. The reply names the file
   it wrote (**Saved to:**) and the change is listed with **Undo**.
-- **A copy, unless you ask for the deck itself.** Jarvis writes
-  "Quarterly review (edited).pptx" beside your deck and leaves your deck as it
-  was. Ask it to change the deck itself and it does, but only for a deck in
-  this chat's folder.
+- **A copy, unless you ask for the deck itself.** Jarvis saves
+  "Quarterly review (edited).pptx" in this chat's folder (beside your deck
+  when your deck is in that folder) and leaves your deck as it was. Ask it to
+  change the deck itself and it does, but only for a deck in this chat's
+  folder.
 - **Its look is kept.** Only the slides (or speaker notes) the change touched
   are written again. The theme, the layouts, the master, the pictures and
   every other slide stay the very same bytes as before, and Jarvis reads the
@@ -158,11 +159,18 @@ line.
   under it: change it there (Jarvis can change the deck open in PowerPoint
   too), or close it first. A copy can still be made, from the deck as last
   saved, and Jarvis says so; a copy is never written over a file of the same
-  name that is open in PowerPoint. It also leaves merged table cells, words that
-  hold a link, the slide number, date and footer PowerPoint fills in, words
-  inside a chart, a slide's speaker notes where it has none yet, a .ppt or
-  .odp (convert it to .pptx first), a deck with macros or a template, and a
-  deck locked with a password. It adds and removes no slides.
+  name that is open in PowerPoint. It also leaves alone the slide number,
+  date and footer PowerPoint fills in, words inside a chart, a slide's speaker
+  notes where it has none yet, a .ppt or .odp (convert it to .pptx first), a
+  deck with macros or a template, and a deck locked with a password. It adds
+  and removes no slides.
+- **Words with a link, and merged cells.** Asked to replace some words, Jarvis
+  changes them inside a link (the link stays) and inside a merged table cell
+  (it stays merged). It does not give a whole shape, table cell or set of
+  speaker notes new words when they hold a link or a slide number, date or
+  footer PowerPoint fills in, which new words would lose; it says so, and
+  replacing the words themselves still works. A table cell that a merged cell covers is changed
+  through the merged cell's first cell.
 - **Undo.** Press Undo on the change: a copy Jarvis wrote is taken away, and a
   deck changed in place gets back exactly the bytes it had. A deck that
   changed while Jarvis was getting ready is not written: Jarvis asks you to
@@ -16752,7 +16760,7 @@ Excel. **Stop** switches it off again, and it stays off until you switch it
 on. The switch belongs to that window and lasts until you close it.
 
 **The window beside Excel.** In the desktop app, press **Open beside Excel**
-on that line (or choose Iron Jarvis > Open Chat Beside Excel in the menu). A
+on that line (or choose Iron Jarvis > Open Chat Beside > Excel in the menu). A
 narrow chat window opens at the right edge of the screen and stays on top, so
 it is there while you work in the workbook. In that window the Excel switch
 starts on. Move it where you like: it opens there next time. Jarvis does not

@@ -321,6 +321,40 @@ def test_set_cell_and_set_notes_change_only_their_own_part(deck, tmp_path):
     assert _changed(deck, notes) == {_slide_member(deck, 3, notes=True)}, "the slide itself is untouched"
 
 
+def test_replace_changes_words_inside_a_link_a_merged_cell_and_beside_a_field(deck, tmp_path):
+    """The Handbook's "Words with a link, and merged cells": a replace changes
+    the words it finds inside a link (the link stays), inside a merged cell
+    (the merge stays) and beside a field PowerPoint fills in (the field
+    stays); set_cell reaches a merged cell through its first cell. New words
+    for a whole shape holding a link or a field are refused
+    (``test_what_it_cannot_change_safely_is_refused_in_words``)."""
+    from pptx import Presentation
+
+    out = tmp_path / "links.pptx"
+    lines = edit_pptx(deck, out, [
+        {"op": "replace", "slide": 4, "find": "Read more", "replace": "Read on"},
+        {"op": "replace", "slide": 4, "find": "Merged", "replace": "Joined"},
+        {"op": "replace", "slide": 4, "find": "Printed", "replace": "Made"},
+    ])
+    assert lines == ['replaced "Read more" with "Read on" (1×: slide 4)',
+                     'replaced "Merged" with "Joined" (1×: slide 4)',
+                     'replaced "Printed" with "Made" (1×: slide 4)']
+    s4 = Presentation(str(out)).slides[3]
+    shapes = {sh.name: sh for sh in s4.shapes}
+    (link_run,) = shapes["Link box"].text_frame.paragraphs[0].runs
+    assert link_run.text == "Read on" and link_run.hyperlink.address == "https://example.com/more"
+    (table,) = [sh.table for sh in s4.shapes if sh.has_table]
+    assert table.cell(0, 0).text == "Joined" and table.cell(0, 0).is_merge_origin and table.cell(0, 1).is_spanned
+    footer = shapes["Footer box"].text_frame
+    assert footer.text.startswith("Made ") and len(list(footer._txBody.iter(P._FLD))) == 1, "the field stays"
+    cell = tmp_path / "cell.pptx"
+    assert edit_pptx(deck, cell, [{"op": "set_cell", "slide": 4, "row": 1, "column": 1, "value": "First cell"}]) == [
+        'set table 1, row 1, column 1 on slide 4 to "First cell"']
+    (table,) = [sh.table for sh in Presentation(str(cell)).slides[3].shapes if sh.has_table]
+    assert table.cell(0, 0).text == "First cell" and table.cell(0, 0).is_merge_origin
+    assert _changed(deck, out) == _changed(deck, cell) == {_slide_member(deck, 4)}
+
+
 def test_a_change_to_a_part_no_operation_meant_to_touch_writes_nothing(deck, tmp_path, monkeypatch):
     """The proof the look is kept is code, not care: if anything but the
     touched slides would differ (here a layout), nothing is written."""

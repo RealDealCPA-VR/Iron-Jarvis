@@ -319,6 +319,25 @@ def test_the_users_switch_arms_the_look_whatever_the_words_say(d, monkeypatch):
     assert "slides_live_look" not in _armed(d, "fix this", auto_tools=False, office_now=word_only)
 
 
+def test_words_about_the_open_deck_arm_the_live_look_not_the_saved_deck_editor(d, monkeypatch):
+    """Review note: with a deck open in PowerPoint, "change the title on this
+    slide" is about the OPEN deck: the saved-deck editor is left out, so the
+    model is not handed a tool that writes a copy from the file as last
+    saved. A deck named in the words, or PowerPoint not running, keeps it.
+    Both chat lanes arm through ``_resolve_armed_tools``."""
+    ask = "change the title on this slide to Plan"
+    monkeypatch.setenv(O.SEEN_ENV, "powerpoint")
+    open_deck = _armed(d, ask, auto_tools=True)
+    assert "slides_live_look" in open_deck and "pptx_edit" not in open_deck, open_deck
+    named = _armed(d, "change the title on slide 1 of Deck.pptx to Plan", auto_tools=True)
+    assert "pptx_edit" in named and "slides_live_look" not in named, named
+    switched = _armed(d, "change the title on slide 1 of Deck.pptx to Plan", auto_tools=True, office_now=ON)
+    assert "pptx_edit" in switched and "slides_live_look" in switched, "the switch alone takes nothing away"
+    monkeypatch.setenv(O.SEEN_ENV, "0")
+    closed = _armed(d, ask, auto_tools=True)
+    assert "pptx_edit" in closed and "slides_live_look" not in closed, closed
+
+
 # ------------------------------------------------------- both chat lanes --
 
 

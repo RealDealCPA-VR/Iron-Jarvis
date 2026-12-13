@@ -7705,8 +7705,14 @@ def _resolve_armed_tools(
         from ..documents.office_live import slides_seen
         from ..tools.autoselect import wants_live_slides
 
-        if _slides_on or wants_live_slides(last_user, slides_seen(), bool(getattr(body, "attachments", None))):
+        _live_deck = wants_live_slides(last_user, slides_seen(), bool(getattr(body, "attachments", None)))
+        if _slides_on or _live_deck:
             auto.append("slides_live_look")
+            if _live_deck and "pptx_edit" in auto:
+                # 32-c review: words about the deck OPEN in PowerPoint that
+                # name and attach no file are the live tools'; the saved-deck
+                # editor would write a copy from the file as last saved.
+                auto.remove("pptx_edit")
     # HANDS FOR ANY WINDOW (next leaps 35-a): another program's window on this
     # PC, read through Windows. BOTH lanes arm the list and the look here; the
     # tools themselves run only in a chat-page turn (the POST lane's call is
