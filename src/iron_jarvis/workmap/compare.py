@@ -505,8 +505,21 @@ def only_the_ask(title: object) -> bool:
     the work (:func:`named_before_ask`: "Draft the report and compare it
     with last time"), nor a name cut short inside its ask
     (:func:`unfinished_ask`), nor any other name: those are real names.
-    :func:`_job_of` never guesses the work of a chat so named: it asks."""
-    return bool(asked(title)) and not named_before_ask(title)
+    :func:`_job_of` never guesses the work of a chat so named: it asks.
+
+    Review 10 of H-21 (THE OWNER'S DECISION of 2026-12-13, "Fix first"): so
+    is a name made of an ask's words (:func:`is_ask`) that keeps no word
+    naming work (:func:`name_words`): a first message that is only an ask,
+    over 48 characters, whose cut (the chat's name) keeps no such word
+    ("Can you please compare what we have done so far …"), and a name of an
+    ask's words alone ("Could you do a comparison for me, please?"). An ask
+    that names no work is asked which work, whatever its length (before,
+    such a name was not "only the ask" and said no work, so 04-d's newest
+    other piece stood in for the work: a guessed last time, on its first
+    message too)."""
+    if asked(title) and not named_before_ask(title):
+        return True
+    return is_ask(title) and not name_words(title)[0]
 
 
 def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
@@ -602,6 +615,26 @@ def _fold(text: object) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+_MARK_RX = re.compile(r"[.?!]")
+_END_MARKS_RX = re.compile(r"^[.?!\s]+|[.?!]+$")
+
+
+def choice_name(name: object) -> str:
+    """Review 10 of H-21: a work's name as the line of choices offers it
+    (:func:`_choices`) and as :func:`_copied_cut` reads an answer copied
+    from it. Chats are named by their first message, so a name often holds
+    ".", "?" or "!", which end the words of an ask (:data:`_ASK_RX`): copied
+    into the answer the line suggests, such a name was not read as an ask
+    at all. Each is made a comma when a space follows it ("Sort the garden
+    photos, Then rename them by date"), a space inside a word
+    ("report.docx": "report docx"), and left off at the name's start and
+    end: one character for one inside the name, so a cut name (it ends in
+    "…") keeps its length unless it starts with a mark. Words are unchanged
+    (``keys.words`` reads letters and digits only)."""
+    s = _END_MARKS_RX.sub("", str(name or "").strip())
+    return _MARK_RX.sub(lambda m: "," if m.end() < len(s) and s[m.end()].isspace() else " ", s)
+
+
 def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, Any]]", *,
                 skip: "set[str]", job: "dict[str, Any] | None") -> "tuple[set[str], bool]":
     """Review 9 of H-21 (the owner's decision of 2026-12-12, "One more
@@ -641,9 +674,11 @@ def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, A
             continue
         title = str(r.get("title") or "")
         clip = _block._clip(title, CHOICE_CHARS)
-        if clip != " ".join(title.split()) and said in (_fold(clip), _fold(clip[:-1])):
+        # Review 10: as the line offers it (:func:`choice_name`).
+        offered = choice_name(clip)
+        if clip != " ".join(title.split()) and said in (_fold(offered), _fold(offered[:-1])):
             cut_seen = True
-        elif _fold(title) != said:
+        elif _fold(choice_name(title)) != said:
             continue
         have = name_words(title)[0]
         if have:
@@ -996,7 +1031,11 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: 
     the first message is only an ask is judged there on it UNCUT; a long one
     cut inside its ask is then the chat's name by that cut, a real name, here
     as on its first turn and once saved. The test here reads the chat's NAME
-    as :func:`chat_name` gives it, never the first message.
+    as :func:`chat_name` gives it, never the first message. Review 10 (the
+    owner's decision of 2026-12-13, "Fix first"): such a cut that keeps no
+    word naming work is an ask that names no work (:func:`only_the_ask`), so
+    it is asked which work too, on its first message and on any ask that
+    names no work.
 
     A name that says no work and is not an ask: no thread id with earlier
     messages before the owner's and a first message that is not only an ask
@@ -1039,7 +1078,9 @@ def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> lis
     chat and names that say no work, or only an ask, left out; one name per
     work (:func:`job_words`: "March newsletter" and "April newsletter" are
     one), at most :data:`CHOICES_NAMED`, each cut to :data:`CHOICE_CHARS`,
-    masked and scanned. No date. RAISES when the sources cannot be read."""
+    its ".", "?" and "!" made so it works as the answer (:func:`choice_name`,
+    review 10), masked and scanned. No date. RAISES when the sources cannot
+    be read."""
     from . import block as _block
 
     cands = [r for r in rows if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]
@@ -1054,7 +1095,9 @@ def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> lis
         if got is None or not (reader.allowed(got) and reader.told(got)):
             continue
         key = frozenset(job_words(got.get("title")))
-        name = _block._safe(_block._clip(str(got.get("title") or ""), CHOICE_CHARS)).strip()
+        # Review 10 of H-21: its ".", "?" and "!" made so the name, copied
+        # into the answer the line suggests, is read as an ask.
+        name = _block._safe(choice_name(_block._clip(str(got.get("title") or ""), CHOICE_CHARS))).strip()
         if not name or key in seen:
             continue
         seen.add(key)
@@ -1187,6 +1230,7 @@ __all__ = [
     "COMPARE_NOT_YEAR", "COMPARE_REFUSED",
     "COMPARE_SENTENCE", "COMPARE_WHICH", "COMPARE_WITHHELD", "UNSURE", "WITHHELD", "names_other_work",
     "LAST_TIME", "MIN_DAYS", "YEAR_DAYS", "YEAR_SLACK_DAYS", "asked", "compare_part", "describe", "find",
-    "is_ask", "job_words", "name_words", "named_before_ask", "only_the_ask", "title_to_be", "unfinished_ask",
+    "choice_name", "is_ask", "job_words", "name_words", "named_before_ask", "only_the_ask", "title_to_be",
+    "unfinished_ask",
     "ask_words", "may_compare", "same_job", "same_words", "without_ask",
 ]

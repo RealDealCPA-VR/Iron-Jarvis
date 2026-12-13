@@ -1190,7 +1190,10 @@ counts its work **By month and by year**. You do nothing different.
   one line ("compare Results with last time") and that work's last time is
   told; one word finds only work of exactly that name, never "Survey
   results". A long name is shortened in that list and ends in "…"; copied
-  as it is (with or without the "…"), it finds that work. When two works'
+  as it is (with or without the "…"), it finds that work. A full stop,
+  question mark or exclamation mark in a name is listed as a comma (inside
+  a word, a space; at its start or end, left off), so every name works
+  copied as it is listed. When two works'
   names shorten to the same words, the reply asks you which you mean. An
   ask in such a chat that names no work is asked again. Work
   kept Local only, set aside or another client's is never among the names.
@@ -1209,18 +1212,24 @@ counts its work **By month and by year**. You do nothing different.
   sent with earlier messages before it while the chat is still not saved
   (its first save has not got through) is read the same way when that
   first message is only the ask, however long: the reply is told what the
-  same message is told once the chat is saved (for a short one, it asks you
-  which work you mean unless your message names it; a long one is read by
-  its shortened name, as below). With any other first message Iron Jarvis
-  cannot read the chat's name then, so the newest work in this same folder
-  with a name of its own stands for it: that work's last time is told, or,
+  same message is told once the chat is saved (it asks you which work you
+  mean unless your message names it; a long one whose shortened name keeps
+  a word of the work is read by that name, as below). With any other first
+  message Iron Jarvis cannot read the chat's name then (unless that
+  message is only words of asking, below), so the newest work in this same
+  folder with a name of its own stands for it: that work's last time is told, or,
   when the words inside your ask name other work, the time of that work
   before it. A
   long first message is cut short in the chat's name, and the first reply
   reads that name just as every later one does; when the cut falls inside
   the ask, only work of exactly the words before the cut is found, and
-  with none the reply asks you which work you mean. When it cannot tell
-  which work you mean, the reply asks you.
+  with none the reply asks you which work you mean. When the shortened name
+  keeps no word that names work ("Can you please compare what we have done
+  so far …"), or a chat's name is only words of asking ("Could you do a
+  comparison for me, please?"), it names no work, however long: the reply
+  asks you which work you mean, as for a chat named only by the ask, and
+  never guesses. When it cannot tell which work you mean, the reply asks
+  you.
 - **Local only stays Local only.** Work kept Local only is told only to a
   Local only chat; otherwise the reply says that earlier time is on record
   but cannot be told in this chat, naming nothing of it and never saying
