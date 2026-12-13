@@ -348,6 +348,20 @@ def folder_to_ask(platform: Any, ctx: Any, raw: Any) -> bool:
         return False
 
 
+def _card_folder(platform: Any, ctx: Any, raw: Any) -> str:
+    """H-25 review 2: the folder a command's card names (the page's start
+    command, the check command), or "" when the call's OWN folder text makes
+    ``execute`` refuse it whatever else the round does (a network spelling, a
+    name that is not a full location). No folder named and this chat's
+    project has none YET is NOT that: a call of the same round
+    (``project_update``) may give the project its folder before this call
+    runs, so the card names :data:`PROJECT_FOLDER_WORDS`. Blocking."""
+    folder, problem = resolve_folder(platform, ctx, raw)
+    if not problem:
+        return folder
+    return PROJECT_FOLDER_WORDS if problem == WHICH_FOLDER else ""
+
+
 def _existing_folder(platform: Any, ctx: Any, raw: Any) -> tuple[str, str]:
     """:func:`resolve_folder`, and the folder must exist on this PC. Blocking."""
     folder, problem = resolve_folder(platform, ctx, raw)
@@ -814,6 +828,12 @@ PAGE_START_COST_WORDS = (
     "It runs by itself, from a night task's copy of the folder, only to take that task's picture in the "
     "morning, and is stopped right after."
 )
+
+
+#: H-25 review 2: how a command's card names the folder when the call names
+#: none and this chat's project has none YET (a call of the same round may
+#: give it one before this call runs).
+PROJECT_FOLDER_WORDS = "the folder of this chat's project"
 
 
 def page_start_words(command: str, folder: str) -> str:
@@ -2103,14 +2123,23 @@ class BuildDefaultsSetTool(_FolderTool):
         gets its card with the exact command. And that card is its OWN
         (``once_only``: Allow once or Deny), never one card for a batch of
         this tool's calls — a batch card is drawn from its first call, so a
-        start command behind an address-only call lost its words."""
+        start command behind an address-only call lost its words.
+
+        H-25 review 2: the no-card verdict is given ONLY for a refusal no call
+        of the round can undo — the call's own text and what the app fixed at
+        its launch: the command rule, an address that is not a page of this
+        PC, and the app's FIXED own ports (``page_address`` with no settings:
+        never the port set for the phone, which a ``config_change`` of the
+        same round can move). Everything else a call of the round could change
+        (that port, this chat's project's folder) gets the card with the exact
+        command; ``execute`` then keeps it or refuses it in words."""
         from ..harness import folder_defaults as FD
 
         try:
             if VIEW_OF.get(str(args.get("view") or "").strip()) != FD_PAGE:
                 return None
             address = str(args.get("page_address") or "").strip()
-            if address and not FD.page_address(address, config=getattr(self.platform, "config", None)):
+            if address and not FD.page_address(address):  # the fixed rules alone: no settings read
                 return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
             raw = args.get("page_start")
             if FD.page_start_problem(raw):
@@ -2118,11 +2147,11 @@ class BuildDefaultsSetTool(_FolderTool):
             command = " ".join(str(raw or "").split())  # exactly what ``clean_page`` keeps
             if not command:
                 return None
-            folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
+            folder = await asyncio.to_thread(_card_folder, self.platform, ctx, args.get("folder"))
         except Exception:  # noqa: BLE001 — no opinion: the ordinary card
             return None
-        if problem:
-            return None  # execute refuses in words (the same ``resolve_folder``)
+        if not folder:
+            return None  # the call's own folder text is refused by execute in words
         return SpendCheck(ask=True, words=page_start_words(command, folder), once_only=True, dont_ask_skips=True)
 
     async def _set_page(self, args: dict[str, Any], folder: str) -> ToolResult:
@@ -2512,9 +2541,11 @@ class BuildChecksSetTool(_FolderTool):
             command = " ".join(str(args.get("command") or "").split())
             if args.get("run") is not True or not command:
                 return None
-            folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
-            if problem:
-                return None  # execute refuses in words
+            # H-25 review 2: a folder a call of the same round may still give
+            # (this chat's project's) is never read as refused.
+            folder = await asyncio.to_thread(_card_folder, self.platform, ctx, args.get("folder"))
+            if not folder:
+                return None  # the call's own folder text: execute refuses in words
         except Exception:  # noqa: BLE001 — no opinion: the ordinary card
             return None
         if PROOF.why_not_shown_exactly(command):

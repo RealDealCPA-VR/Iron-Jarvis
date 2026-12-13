@@ -247,6 +247,202 @@ async def test_from_chat_a_check_command_behind_another_call_of_its_tool_gets_it
     assert (kept.get("command") == "npm test") is (decision == "once"), kept
 
 
+class _PostRound:
+    """POST /chat's router stand-in: every call in ONE round, then an answer.
+    Keeps what each round was shown, so the model-facing tool messages can be
+    read."""
+
+    default_provider = "mock"
+
+    def __init__(self, calls: list[tuple[str, dict]]):
+        self.calls = calls
+        self.seen: list[list] = []
+
+    async def complete(self, **kw):
+        from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+        from iron_jarvis.providers.router import RouteResult
+
+        self.seen.append(list(kw.get("messages") or []))
+        if len(self.seen) == 1:
+            return RouteResult(LLMResponse(text="", usage={}, tool_calls=[
+                ToolCall(id=f"c{i}", name=name, arguments=args) for i, (name, args) in enumerate(self.calls)]),
+                "mock", "mock")
+        return RouteResult(LLMResponse(text="Done.", tool_calls=[], usage={}), "mock", "mock")
+
+    def said_to_the_model(self, call_id: str) -> str:
+        """The tool message the model was shown for ``call_id``."""
+        assert len(self.seen) >= 2, "the lane never asked the model for its answer"
+        msgs = [m for m in self.seen[1] if getattr(m, "role", "") == "tool"
+                and getattr(m, "tool_call_id", "") == call_id]
+        assert len(msgs) == 1, [(getattr(m, "tool_call_id", ""), getattr(m, "content", "")) for m in self.seen[1]]
+        return str(msgs[0].content or "")
+
+
+async def _post_round(platform, calls: list[tuple[str, dict]], text: str, posture: str, **extra) -> _PostRound:
+    """One POST /chat turn (``chat_turn.run_chat_turn``, the lane with no
+    card) whose model sends ``calls`` in ONE round."""
+    from iron_jarvis.daemon.chat_turn import run_chat_turn
+    from iron_jarvis.daemon.schemas import ChatBody
+
+    router = _PostRound(calls)
+    platform.router = router
+    body = ChatBody(messages=[{"role": "user", "content": text}], tools=sorted({n for n, _ in calls}),
+                    thread_id="chat_post", approval_mode=posture, **extra)
+    await run_chat_turn(platform, {}, body)
+    return router
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posture", ["always_ask", "approve_for_me", "accept_edits", "auto"])
+async def test_from_the_post_lane_two_calls_in_one_round_never_keep_a_start_command(tmp_path, posture):
+    """H-25 review 2 (review 1's case, the lane with no card): the address,
+    then the start command, as two calls of one round. The start command's
+    call is refused in words (it needs a card this lane cannot show); the
+    address alone is kept."""
+    from iron_jarvis.daemon.chat_turn import ONCE_NOT_ASKED_TAIL
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    router = await _post_round(app.state.platform, [
+        ("build_defaults_set", {"folder": str(folder), "view": "page", "page_address": PAGE}),
+        ("build_defaults_set", {"folder": str(folder), "view": "page", "page_start": "npm run dev"}),
+    ], f"this folder's page is {PAGE}, started with npm run dev ({folder})", posture)
+    said = router.said_to_the_model("c1")
+    kept = FD.read_page(app.state.platform.engine, str(folder)) or {}
+    assert "start" not in kept and "needs your OK" in said, (said, kept)
+    if posture in ("always_ask", "approve_for_me"):  # the others refuse both calls by their own rule first
+        assert ONCE_NOT_ASKED_TAIL.rstrip(".") in said and "`npm run dev`" in said, said
+        assert kept == {"address": PAGE}
+
+
+# --------------------------------------------------------------------------- #
+# H-25 review 2: a call of the SAME round moves the port set for the phone
+# --------------------------------------------------------------------------- #
+MOVED = "http://localhost:9000/"
+
+
+def _move_the_phone_port_then_name_the_page(folder) -> list[tuple[str, dict]]:
+    """The phone's port is 9000; the round moves it to 9001, then names a
+    page on 9000 with a start command. Judged before either runs, the page
+    looked like Iron Jarvis's own; run after the move, it is not."""
+    return [
+        ("config_change", {"key": "phone_port", "value": 9001}),
+        ("build_defaults_set", {"folder": str(folder), "view": "page", "page_address": MOVED,
+                                "page_start": "npm run dev"}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posture", ["always_ask", "approve_for_me"])
+@pytest.mark.parametrize("decision", ["once", "deny"])
+async def test_from_chat_a_port_moved_in_the_same_round_never_keeps_a_start_command_no_card_showed(
+        tmp_path, posture, decision):
+    """Through the REAL stream lane: the no-card verdict reads only what no
+    call of the round can change, so the page's start command gets its OWN
+    card with the exact command; kept only after Allow once."""
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_settings_chat_tools_v1321 import _body
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    platform.config.phone_port = 9000
+    platform.router.stream = _one_round(_move_the_phone_port_then_name_the_page(folder))
+    words = RB.page_start_words("npm run dev", str(folder))
+    asked: list[dict] = []
+
+    async def answer(data):
+        asked.append(dict(data))
+        said = decision if data.get("cost_note") == words else "once"  # the port's own card: Allow once
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": said})
+        assert status == 200
+
+    await _drive_stream(app, _body(f"move the phone to 9001; this folder's page is {MOVED}, started with npm run "
+                                   f"dev ({folder})", posture, tools=["config_change", "build_defaults_set"]), answer)
+    assert platform.config.phone_port == 9001, "the round moved the port before the page call ran"
+    cards = [a for a in asked if a.get("cost_note") == words]
+    kept = FD.read_page(platform.engine, str(folder)) or {}
+    assert len(cards) == 1 and cards[0].get("once_only") is True, (asked, kept)
+    if decision == "once":
+        assert kept == {"address": MOVED, "start": "npm run dev"}
+    else:
+        assert "start" not in kept, kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posture", ["always_ask", "approve_for_me", "accept_edits", "auto"])
+async def test_from_the_post_lane_a_port_moved_in_the_same_round_never_keeps_a_start_command(tmp_path, posture):
+    """The same round through POST /chat: the page call needs the card this
+    lane cannot show, so it is refused in words and nothing is kept."""
+    from iron_jarvis.daemon.chat_turn import ONCE_NOT_ASKED_TAIL
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    platform.config.phone_port = 9000
+    router = await _post_round(platform, _move_the_phone_port_then_name_the_page(folder),
+                               f"move the phone to 9001; this folder's page is {MOVED} ({folder})", posture)
+    said = router.said_to_the_model("c1")
+    assert "start" not in (FD.read_page(platform.engine, str(folder)) or {}), said
+    assert "needs your OK" in said, said
+    if posture in ("always_ask", "approve_for_me"):  # the others refuse it by their own rule first
+        assert ONCE_NOT_ASKED_TAIL.rstrip(".") in said and "`npm run dev`" in said, said
+
+
+# --------------------------------------------------------------------------- #
+# H-25 review 2: a folder the call does not name, given by a call of the round
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,args,words", [
+    ("build_defaults_set", {"view": "page", "page_address": PAGE, "page_start": "npm run dev"},
+     lambda: RB.page_start_words("npm run dev", RB.PROJECT_FOLDER_WORDS)),
+    ("build_checks_set", {"run": True, "command": "npm test"},
+     lambda: RB.chat_checks_words("npm test", RB.PROJECT_FOLDER_WORDS)),
+], ids=["page", "check"])
+async def test_a_command_for_a_project_with_no_folder_yet_still_gets_its_exact_card(app, tmp_path, tool, args, words):
+    """The call names no folder and this chat's project has none YET: a call
+    of the same round (project_update) may give it one before this call
+    runs. The verdict never reads that as "refused": the exact card."""
+    from iron_jarvis.tools.base import spend_checks_for
+
+    ctx = SimpleNamespace(project_id="p-with-no-folder")
+    call = SimpleNamespace(name=tool, arguments=dict(args))
+    for posture in ("always_ask", "approve_for_me", "accept_edits", "auto"):
+        got = (await spend_checks_for(app.state.platform.registry, [call], ctx, approval_mode=posture)).get(id(call))
+        assert got is not None and got.ask and got.once_only and got.words == words(), (posture, got)
+
+
+@pytest.mark.asyncio
+async def test_from_the_post_lane_a_folder_given_in_the_same_round_never_keeps_a_start_command(tmp_path):
+    """POST /chat in a project with no folder: the round gives the project
+    its folder, then names the page with a start command and no folder. The
+    page call needs its card, so it is refused in words; nothing is kept."""
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import Project
+    from iron_jarvis.daemon.chat_turn import ONCE_NOT_ASKED_TAIL
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    with session_scope(platform.engine) as db:
+        db.add(Project(id="p-shop", name="Shop"))
+        db.commit()
+    router = await _post_round(platform, [
+        ("project_update", {"project": "p-shop", "folder": str(folder)}),
+        ("build_defaults_set", {"view": "page", "page_address": PAGE, "page_start": "npm run dev"}),
+    ], f"the Shop project's folder is {folder}; its page is {PAGE}, started with npm run dev", "approve_for_me",
+        project_id="p-shop")
+    said = router.said_to_the_model("c1")
+    with session_scope(platform.engine) as db:
+        assert db.get(Project, "p-shop").root, "the round gave the project its folder"
+    assert "start" not in (FD.read_page(platform.engine, str(folder)) or {}), said
+    assert ONCE_NOT_ASKED_TAIL.rstrip(".") in said and "`npm run dev`" in said, said
+
+
 # --------------------------------------------------------------------------- #
 # the check after each reply, named in chat
 # --------------------------------------------------------------------------- #
@@ -490,8 +686,10 @@ def test_other_computers_files_and_look_alikes_are_still_refused_and_a_dev_serve
 async def test_the_port_set_for_the_phone_is_never_the_folders_page(app, tmp_path, monkeypatch):
     """H-25 review: the phone's door answers on the port set in Settings ›
     Connections › Your phone (``phone_port``), not only on its usual 8789.
-    Moved, that port is refused by the chat card's verdict, by the write, and
-    by the night's own reader of a page kept before."""
+    Moved, that port is refused by the write and by the night's own reader of
+    a page kept before. H-25 review 2: the chat card's verdict does NOT read
+    it (a ``config_change`` of the same round can move it): a start command
+    for a page there gets its exact card, and the write refuses it."""
     platform = app.state.platform
     moved = "http://localhost:9000/"
     assert FD.page_address(moved, config=platform.config) == moved  # the usual port: 9000 is free
@@ -503,7 +701,8 @@ async def test_the_port_set_for_the_phone_is_never_the_folders_page(app, tmp_pat
     tool = _tool(app, "build_defaults_set")
     args = {"folder": str(folder), "view": "page", "page_address": moved, "page_start": "npm run dev"}
     check = await tool.spend_check(args, None)
-    assert check is not None and check.ask is False  # refused by the call's own address: no card
+    assert check is not None and check.ask and check.once_only  # the exact card: the port may move this round
+    assert check.words == RB.page_start_words("npm run dev", str(folder))
     res = await tool.execute(args, None)
     assert not res.ok and res.error == FD.PAGE_OWN_APP.format(port=9000)
     assert FD.read_page(platform.engine, str(folder)) is None
