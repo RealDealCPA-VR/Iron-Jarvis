@@ -276,7 +276,7 @@ Monday at 9."
   and nothing is read or done. The yes for the task lasts 30 days; then the
   row asks again. If the task's steps change, it asks again. Under Settings ›
   Permissions & ledger › Programs, a program with that yes shows **May run
-  with nobody there** with **Turn off**; nothing there turns it on. Switching
+  with nobody there** with **Turn off** (two presses); nothing there turns it on. Switching
   the program to **No** or **Read only**, or adding it to **Never touched**,
   takes the yes back too.
 - **It stops rather than guess.** Before each step it reads the program's

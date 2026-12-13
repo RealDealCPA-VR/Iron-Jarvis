@@ -170,6 +170,10 @@ DESKTOP_READS = {"desktop_windows", "desktop_look", "desktop_programs", "desktop
 DESKTOP_ACTS = {"desktop_press", "desktop_type", "desktop_choose", "desktop_key"}
 #: Next leaps 41-c: sends this chat to a paired computer; it touches no screen.
 OTHER_COMPUTER = {"send_to_computer"}
+#: Next leaps 35-c: saving what the four did in a chat as a recorded task
+#: (it writes a file and touches no window), and the schedule's run of one,
+#: which acts only through the four above.
+DESKTOP_RECORDED = {"desktop_save_task", "desktop_replay"}
 
 
 def test_no_built_in_tool_controls_the_desktop(tmp_path):
@@ -184,9 +188,14 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     }
     # Anti-vacuity: the net catches the web tools that are really there.
     assert {"browser_click", "page_type", "web_look"} <= sounds_like
-    allowed = WEB_ONLY | EXCEL_ITSELF | DESKTOP_READS | DESKTOP_ACTS | OTHER_COMPUTER
+    allowed = WEB_ONLY | EXCEL_ITSELF | DESKTOP_READS | DESKTOP_ACTS | OTHER_COMPUTER | DESKTOP_RECORDED
     assert sounds_like <= allowed, sounds_like - allowed
     assert EXCEL_ITSELF <= names and DESKTOP_READS <= names and DESKTOP_ACTS <= names
+    assert DESKTOP_RECORDED <= names
+    from iron_jarvis.desktop.replay_tool import DesktopReplayTool
+
+    # The run acts only through the four, each on its own path.
+    assert set(DesktopReplayTool.acts_through) == DESKTOP_ACTS
     line = _line("desktop_control")
     # …and the line never claims more than that: an app the user connected
     # could, so "of its own", and the screenshot way in is said.

@@ -12,8 +12,8 @@
  *  - once allowed, no Allow press, the programs are named instead;
  *  - Check it posts the pre-check for the row's task and shows its words;
  *  - a row that runs no desktop task shows nothing and asks nothing;
- *  - Settings shows "May run with nobody there" with Turn off, which sends
- *    `{unattended: false}`; nothing there turns it on.
+ *  - Settings shows "May run with nobody there" with Turn off (two presses),
+ *    which sends `{unattended: false}`; nothing there turns it on.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -172,12 +172,16 @@ describe("May run with nobody there, in Settings › Programs", () => {
     };
   }
 
-  it("is shown with Turn off, which sends unattended false only", async () => {
+  it("is shown with Turn off, which takes two presses and sends unattended false only", async () => {
     programs(true);
     render(<DesktopPrograms />);
     const line = await screen.findByTestId("desktop-program-nobody-notepad.exe");
     expect(line.textContent).toContain("May run with nobody there");
-    fireEvent.click(screen.getByTestId("desktop-program-nobody-off-notepad.exe"));
+    const off = screen.getByTestId("desktop-program-nobody-off-notepad.exe");
+    fireEvent.click(off);
+    await waitFor(() => expect(off.textContent).toBe("Stop that?"));
+    expect(api.patches).toEqual([]);
+    fireEvent.click(off);
     await waitFor(() => expect(api.patches.length).toBe(1));
     expect(api.patches[0]).toEqual({ path: "/desktop/programs", body: { path: NOTEPAD, unattended: false } });
   });

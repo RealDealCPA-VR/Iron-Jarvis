@@ -17,7 +17,7 @@
  *    cannot be switched on: the daemon refuses and its words are shown.
  *  - 35-c: "May run with nobody there" (a recorded task's schedule may act in
  *    it with nobody there) is shown on a program that has it, with Turn off
- *    (PATCH /desktop/programs {path, unattended: false}). It is turned ON only
+ *    (two presses: PATCH /desktop/programs {path, unattended: false}). It is turned ON only
  *    by Allow on a schedule's row, never here.
  *  - Never touched (D-35.1): the fixed classes, in words, and the programs the
  *    user added. Adding is two presses, because there is no way to take one
@@ -189,15 +189,14 @@ export function DesktopPrograms() {
                         data-testid={`desktop-program-nobody-${fileOf(r.program_path)}`}
                       >
                         May run with nobody there (a recorded task on a schedule)
-                        <button
-                          type="button"
-                          className="underline text-zinc-300 disabled:opacity-50"
+                        <ConfirmButton
+                          label="Turn off"
+                          confirmLabel="Stop that?"
+                          title="Press twice to stop. Only a schedule's Allow gives it again."
                           disabled={busy === r.program_path}
-                          onClick={() => void nobodyOff(r)}
-                          data-testid={`desktop-program-nobody-off-${fileOf(r.program_path)}`}
-                        >
-                          Turn off
-                        </button>
+                          testId={`desktop-program-nobody-off-${fileOf(r.program_path)}`}
+                          onConfirm={() => nobodyOff(r)}
+                        />
                       </span>
                     ) : null}
                   </span>
