@@ -590,11 +590,19 @@ async def test_a_try_deleted_with_its_runs_is_recorded_as_not_counted_never_sile
                                     budget=BUDGET, agent_name="team")
     await engine.run_iteration(goal.id)
     (root,) = _tries(platform, goal.id)
+    member_ids = [m.id for m in _members(platform, root.id)]
+    assert member_ids
     _crash_mid_try(platform, goal.id, root.id)
     orchestrator.reconcile_interrupted_sessions()
     orchestrator.delete_session(root.id)
     with session_scope(platform.engine) as db:
         assert db.exec(select(AgentRun).where(AgentRun.session_id == root.id)).first() is None
+        # H-29 review 4: the agents it handed work to keep their own rows and
+        # runs (what they spent is still on record), but nothing links them
+        # to the deleted try any more, so the words must not say that every
+        # record of it was gone.
+        kept_runs = db.exec(select(AgentRun).where(AgentRun.session_id.in_(member_ids))).all()  # type: ignore[attr-defined]
+        assert kept_runs and sum(float(r.cost_usd or 0.0) for r in kept_runs) > 0, kept_runs
     engine.store.set_checkpoint(goal.id, {"running_session_id": root.id})
     with caplog.at_level(logging.WARNING):
         engine.rehydrate()
@@ -608,6 +616,8 @@ async def test_a_try_deleted_with_its_runs_is_recorded_as_not_counted_never_sile
 
     assert checkpoint.get("spend_not_counted") == SPEND_NOT_COUNTED_WORDS, checkpoint
     assert "could not be counted" in SPEND_NOT_COUNTED_WORDS
+    assert "its records were gone" not in SPEND_NOT_COUNTED_WORDS, "a helper's records are still there"
+    assert "handed to other agents can no longer be traced" in SPEND_NOT_COUNTED_WORDS, SPEND_NOT_COUNTED_WORDS
     assert any("could not be counted" in r.getMessage() and root.id in r.getMessage() for r in caplog.records)
 
     # The budget stays short by that try, so the words stay too: the next

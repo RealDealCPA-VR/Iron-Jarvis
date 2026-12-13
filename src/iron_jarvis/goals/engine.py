@@ -222,9 +222,12 @@ _INTERRUPTED_REASON = "stopped when Iron Jarvis restarted"
 #: H-29: what the goal's checkpoint says (``spend_not_counted``) when a try's
 #: session row is gone (or cannot be read) and its run records hold nothing of
 #: it either (deleting a session deletes its runs, and its members can no
-#: longer be found from it): said plainly, never a number made up.
+#: longer be found from it): said plainly, never a number made up. Review 4:
+#: a member keeps its own row and runs after the try is deleted (nothing links
+#: them to it any more), so the words never say that every record was gone.
 SPEND_NOT_COUNTED_WORDS = (
-    "What one try spent could not be counted: its records were gone or could not be read, "
+    "What one try spent could not be counted: its own records were deleted or could not be read, "
+    "and the work it handed to other agents can no longer be traced to it, "
     "so the budget does not include it."
 )
 
@@ -2594,8 +2597,9 @@ class GoalEngine:
         no root row), billed by the one rule (:meth:`_settle_spend`, its own
         row read as nothing) and stamped with ``sid``, once. True when it was
         counted. False when the records hold nothing of it (deleting a
-        session deletes its runs, and then its members cannot be found from
-        it) or cannot be read: the try is still counted as a try (stamped, no
+        session deletes its runs, and then its members, which keep their own
+        rows and runs, cannot be found from it) or cannot be read: the try is
+        still counted as a try (stamped, no
         spend), the log says so, and the caller writes
         :data:`SPEND_NOT_COUNTED_WORDS` on the goal. BLOCKING (SQLite)."""
         from types import SimpleNamespace
@@ -2612,8 +2616,8 @@ class GoalEngine:
             gone = SimpleNamespace(id=sid, input_tokens=0, output_tokens=0, provider="", model="", cost_usd=0.0)
             self._settle_spend(goal, gone, 0.0, members=members)
             return True
-        log.warning("goal %s: what try %s spent could not be counted: its records were gone or could not be read",
-                    goal.id, sid)
+        log.warning("goal %s: what try %s spent could not be counted: its own records were deleted or could "
+                    "not be read, and the work it handed out can no longer be traced to it", goal.id, sid)
         self.store.add_spend(goal.id, iterations=1, session_id=sid)
         return False
 

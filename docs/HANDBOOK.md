@@ -975,8 +975,9 @@ page.
   try sees it. A goal you delete while a try runs and then put back with
   Undo counts that try before its next one. If the try's own run was
   deleted before it was counted, what the records of its runs still hold is
-  counted; when nothing of it is left to read, the try still counts as a
-  try but its spend is not in the budget, and from then on the goal's
+  counted; once its own runs are gone too, neither they nor the runs of
+  the agents it handed work to can be traced to it, so the try counts as a
+  try but none of its spend is in the budget, and from then on the goal's
   record (not its card) says so in words. The
   goal's list is the team's list: every agent of a try works the same items.
   On Autonomy, **Last 24h** counts every agent's run too: a goal's line adds
