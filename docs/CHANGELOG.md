@@ -24,7 +24,7 @@
 
 ## v1.729.0
 
-**Press a time on a recording's card and it plays from there.** A recording you hand to a chat (see *Hand Jarvis a recording*) now plays beside the chat, from the moment that matters.
+**Coding tools in your Build terminals are on the Board.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, the Board's **Coding** view now shows it as a card, beside your coding sessions and night tasks. **Press a time on a recording's card and it plays from there.** A recording you hand to a chat (see *Hand Jarvis a recording*) now plays beside the chat, from the moment that matters.
 
 ## v1.728.0
 
