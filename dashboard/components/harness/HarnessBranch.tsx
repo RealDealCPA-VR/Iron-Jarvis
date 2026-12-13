@@ -12,8 +12,11 @@
  *  - the person's buttons, each a POST to the daemon (routes/build_git.py):
  *    Commit (the session's model drafts the message, the user edits it),
  *    Push (never a force), Create PR (GitHub CLI signed in; otherwise the
- *    compare link opens GitHub's own page), Merge into <base> (two presses;
- *    a refusal is said in words, nothing changed) — then "Remove the
+ *    compare link opens GitHub's own page), Merge into <base>… (25-c: the
+ *    SAME preview and merge as Last night's "Merge all that passed" opens in
+ *    place — its commits, files and clash before any press; "Merge it"
+ *    merges exactly that in a copy with the tests after it, with Undo;
+ *    components/harness/BranchMerge) — then "Remove the
  *    worktree" — and Discard (two presses: the worktree goes to the trash,
  *    the branch stays, the session is archived);
  *  - v1.452.0 (readiness item 43, the owner's decision): ONE press, "Keep
@@ -30,6 +33,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { GitBranch, Loader2, RefreshCw } from "lucide-react";
 import { decodeChanges, type FileChange } from "@/components/chat/ChangedFiles";
 import { ChangesReview } from "@/components/harness/ChangesReview";
+import { BranchMerge } from "@/components/harness/BranchMerge";
+import { sessionCard } from "@/lib/mergeAny";
 import { ConfirmButton } from "@/components/ui";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
@@ -130,6 +135,8 @@ export function BranchView({
   const [pr, setPr] = useState<PrInfo | null>(null);
   const [prUrl, setPrUrl] = useState(git.prUrl);
   const [merged, setMerged] = useState<{ into: string; where: string } | null>(null);
+  // 25-c: the merge card (the preview) is open in place.
+  const [merging, setMerging] = useState(false);
   const [round, setRound] = useState(0);
 
   const removed = git.removed;
@@ -467,21 +474,17 @@ export function BranchView({
           {prPress}
         </button>
         {canMerge ? (
-          <ConfirmButton
-            onConfirm={() =>
-              act("merge", async () => {
-                const done = await mergeBranch(sessionId, root);
-                setMerged({ into: done.into, where: done.where });
-                onChanged?.();
-                return done.where
-                  ? `Merged into ${done.into} in ${done.where}.`
-                  : `Merged into ${done.into}. It is not checked out anywhere, so no folder changed.`;
-              })
-            }
-            label={`Merge into ${base}`}
-            confirmLabel="Confirm merge"
-            title={`A normal merge of ${git.branch} into ${base}. Refused with nothing changed when it cannot go through cleanly.`}
-          />
+          <button
+            type="button"
+            data-testid="branch-merge"
+            aria-expanded={merging}
+            disabled={!!busy}
+            onClick={() => setMerging((v) => !v)}
+            title={`Shows what merging ${git.branch} into ${base} would do (its commits, its files, a clash) before anything is merged.`}
+            className={ACTION}
+          >
+            {`Merge into ${base}…`}
+          </button>
         ) : null}
         <ConfirmButton
           onConfirm={() =>
@@ -497,6 +500,23 @@ export function BranchView({
         />
         {busy ? <Loader2 size={13} aria-label="Working" className="animate-spin text-zinc-500" /> : null}
       </div>
+      {merging && base ? (
+        // 25-c: the same preview and merge as Merge all that passed; it
+        // stays open once merged, so its result line and Undo stay here.
+        <BranchMerge
+          card={sessionCard(sessionId, root)}
+          base={base}
+          onClose={() => setMerging(false)}
+          onChanged={() => {
+            setRound((n) => n + 1);
+            onChanged?.();
+          }}
+          onMerged={(m) => {
+            setMerged({ into: m.base || base, where: "" });
+            setNote(`Merged into ${m.base || base}.`);
+          }}
+        />
+      ) : null}
 
       {mode === "commit" ? (
         <div data-testid="branch-commit-box" className="space-y-1.5 rounded-xl bg-white/[0.03] p-2">

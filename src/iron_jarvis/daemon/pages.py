@@ -66,8 +66,10 @@ PAGES: tuple[Page, ...] = (
          "and checks code in a folder, one coding session each. A chat is renamed, archived or deleted from "
          "its ⋯ menu there, and a coding session is archived or deleted from its menu in Code's list. Code's "
          "Last night view lists the night's tasks, and Merge all that passed merges every branch whose tests "
-         "passed into your main branch, the tests run after each, with Undo; it never pushes, and chat does "
-         "not merge them. A row that would clash there offers Settle it: Iron Jarvis settles the clash on "
+         "passed into your main branch, the tests run after each, with Undo; it never pushes. A coding "
+         "session's own branch merges the same way from its Branch view (Merge into main), and chat merges "
+         "too: 'merge last night's work' shows the same preview on a card and only your yes merges exactly "
+         "that list (Undo it from chat too). A row that would clash there offers Settle it: Iron Jarvis settles the clash on "
          "that task's own branch, runs the tests and asks a reviewer before it commits, so Merge all can "
          "take it; chat does not settle a clash.",
          routes=("chat",)),

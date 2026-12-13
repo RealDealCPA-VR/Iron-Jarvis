@@ -7225,6 +7225,9 @@ const TOOL_WORDS = {
   code_carry_on: "ask on your phone before carrying coding work on in the same session",
   // Next leaps 23-c: the council asked in chat; its card is the start card (pinned equal).
   council_start: "start the council on a coding task in a folder",
+  // 25-c (R5.17): merge from chat (its card is the merge preview), and its Undo (pinned equal).
+  night_land: "merge coding branches that passed into the branch each started from",
+  night_land_undo: "undo a merge of coding branches",
   // 26-a (R2.16): "Stop telling me about comments here" from chat (pinned equal).
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   // 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch from chat (pinned equal).
@@ -7462,6 +7465,9 @@ const TOOL_WORDS_BUILTIN = {
   model_unload: "unload a model",
   multi_edit: "change a file",
   night_issues_set: "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
+  night_land: "merge coding branches that passed into the branch each started from",
+  night_land_preview: "look at what would be merged",
+  night_land_undo: "undo a merge of coding branches",
   night_review_run: "run the night review now",
   night_room_set: "answer whether a folder's night tasks use the sealed room",
   night_task_add: "queue a coding task for tonight",

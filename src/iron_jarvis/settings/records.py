@@ -174,6 +174,12 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     "pr_comments_quiet": "ask",
     # 24-a (R3.6): the board's Coding view in words (read only).
     "coding_board": "allow",
+    # 25-c (R5.17, settings/records_merge): merge from chat. The preview reads;
+    # the merge's card IS the preview, asked every time in every level, and
+    # its Undo asks the same way (D-25.1).
+    "night_land_preview": "allow",
+    "night_land": "ask",
+    "night_land_undo": "ask",
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections):
     # model servers, Iron-Proxy accounts and memory bases — each asks, each
     # has an Undo.

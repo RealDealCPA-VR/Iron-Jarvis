@@ -51,6 +51,10 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       // 23-c (R4.13): the council (it starts coding tools and models on
       // your plans in your folder).
       "council_start",
+      // 25-c (R5.17): a merge from chat, and its Undo (a flagged page must
+      // not move your branch).
+      "night_land",
+      "night_land_undo",
       // 26-a (R2.16): whether you are told about a pull request's new
       // review comments (a flagged comment must not silence the others).
       "pr_comments_quiet",

@@ -53,6 +53,9 @@ PC_ONLY_TOOLS: dict[str, tuple[str, str]] = {
     # accounts (11-a)
     "account_add": ("_ACCOUNTS_WORDS", "an account lets a service in, or sends your data to it"),
     "memory_base_add": ("_ACCOUNTS_WORDS", "a memory base sends what you keep to an outside store"),
+    # merging from chat (25-c, D-25.2): the phone tells you what passed
+    "night_land": ("_MERGE_WORDS", "the phone tells you what passed; you merge in the app (D-25.2)"),
+    "night_land_undo": ("_MERGE_WORDS", "the phone tells you what passed; you merge, and undo, in the app"),
 }
 
 #: Tool name -> (argument, the values that hold it, the name of its words):

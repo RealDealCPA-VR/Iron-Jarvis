@@ -10,8 +10,9 @@
  *  - the Changes pane gains a Branch view: one line for the branch, the whole
  *    diff against the base, and the person's buttons — Commit (the session's
  *    model drafts, the user edits), Push, Create PR (or, signed out / no
- *    GitHub CLI, the compare link), Merge into <base> (two presses, then
- *    "Remove the worktree") and Discard (two presses) — each refusal in the
+ *    GitHub CLI, the compare link), Merge into <base>… (25-c: the merge
+ *    preview in place, then "Merge it", then "Remove the worktree") and
+ *    Discard (two presses) — each refusal in the
  *    daemon's words with git's output folded under Details;
  *  - an agent's commit / push card says why it asks every time;
  *  - nothing pans sideways at 390 px (the rows wrap; long words break).
@@ -406,35 +407,74 @@ describe("the Branch view", () => {
     expect(posted("/build/sessions/s1/git/pr")).toEqual([]);
   });
 
-  it("Merge takes two presses, then offers to remove the worktree (two presses), which archives the session", async () => {
-    api.posts["POST /build/sessions/s1/git/merge"] = { merged: true, into: "main", where: REPO, commit: "aa11", offer_remove: true };
+  // 25-c (R5.17): "Merge into main…" opens the SAME preview as Last night's
+  // Merge all that passed (GET /build/merge?card=code:<id>); "Merge it"
+  // merges exactly that (its id) in a copy with the tests after it; the
+  // record is read while it runs; then the offer to remove the worktree.
+  const LANDING = {
+    id: "prev-1", folder: REPO, folder_key: REPO, folder_name: "shop", base: "main", into: `main in ${REPO}`,
+    command: "", command_words: "Tests run after each: `pytest -q`",
+    steps: [{ task_id: "code:s1", thread_id: "s1", title: "Cart", branch: BRANCH, head: "1a2b3c4d", ready: true,
+              commits: [{ sha: "1a2b3c4", subject: "Add the cart" }], commit_count: 1,
+              files: [{ path: "cart.py", status: "created", added: 2, removed: 0 }], file_count: 1, added: 2,
+              removed: 0, clash: [], clash_words: "" }],
+    left: [], merged: [], ready: 1, green: 1, total: 1, blocked: "", words: "1 of 1 passed their tests.",
+    button: "Merge it",
+  };
+  const RECORD = (state: string) => ({
+    id: "land_1", night: "board", folder: REPO, base: "main", into: `main in ${REPO}`, state,
+    steps: [{ task_id: "code:s1", title: "Cart", branch: BRANCH, state: state === "merged" ? "merged" : "testing" }],
+    merged: state === "merged" ? 1 : 0, words: state === "merged" ? "Merged 1 branch into main." : "Merging…",
+    undo: { how: "put_back", words: "Undo puts main back at abc1234, exactly as it was before.", button: "Undo: put main back at abc1234" },
+  });
+
+  it("Merge into main… shows the preview, Merge it merges exactly it, then offers to remove the worktree", async () => {
+    api.gets["/build/merge?card=code%3As1"] = { night: "", landings: [LANDING], refused: [], merges: [] };
+    api.posts["POST /build/merge"] = { merge: RECORD("running") };
+    api.gets["/build/night/land/land_1"] = RECORD("merged");
     api.posts["POST /build/sessions/s1/git/discard"] = { moved: true, trash: "C:\\home\\trash\\x", note: `The worktree is in Iron Jarvis's trash and the branch ${BRANCH} is kept.` };
     const { onGone } = renderBranch();
     await screen.findByText("cart.py");
-    const merge = screen.getByRole("button", { name: "Merge into main" });
-    fireEvent.click(merge);
+    fireEvent.click(screen.getByRole("button", { name: "Merge into main…" }));
+    const card = await screen.findByTestId("branch-merge-card");
+    // The preview, before any press: its files, its tests, nothing posted.
+    expect(await within(card).findByTestId("merge-files-code:s1")).toHaveTextContent("cart.py");
+    expect(within(card).getByTestId("merge-command")).toHaveTextContent("pytest -q");
+    expect(posted("/build/merge")).toEqual([]);
     expect(posted("/build/sessions/s1/git/merge")).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
-    expect(await screen.findByTestId("branch-note")).toHaveTextContent(`Merged into main in ${REPO}.`);
-    const offer = await screen.findByTestId("branch-merged");
+    fireEvent.click(within(card).getByRole("button", { name: "Merge it" }));
+    await waitFor(() => expect(posted("/build/merge")).toHaveLength(1));
+    expect(posted("/build/merge")[0].body).toEqual({ cards: ["code:s1"], night: "", preview_id: "prev-1" });
+    // The record is read while it runs; merged, the result line and the offer.
+    const offer = await screen.findByTestId("branch-merged", {}, { timeout: 4000 });
+    expect(within(card).getByTestId("merge-result")).toHaveTextContent("Merged 1 branch into main.");
     fireEvent.click(within(offer).getByRole("button", { name: "Remove its copy of the folder" }));
     expect(posted("/build/sessions/s1/git/discard")).toEqual([]);
     fireEvent.click(within(offer).getByRole("button", { name: "Confirm remove" }));
     await waitFor(() => expect(onGone).toHaveBeenCalled());
     expect(posted("/build/sessions/s1/git/discard")[0].body).toEqual({ confirm: true, after_merge: true });
+    // The old one-press git merge is never used by this button.
+    expect(posted("/build/sessions/s1/git/merge")).toEqual([]);
   });
 
-  it("review: Merge is gone as soon as the merge answers, before the branch is read again", async () => {
-    api.posts["POST /build/sessions/s1/git/merge"] = { merged: true, into: "main", where: REPO, commit: "aa11", offer_remove: true };
+  it("review: a branch that moved since the preview is refused in words and the card shows what is true now", async () => {
+    api.gets["/build/merge?card=code%3As1"] = { night: "", landings: [LANDING], refused: [], merges: [] };
+    api.posts["POST /build/merge"] = new api.ApiError("Something changed since you looked at main: nothing was merged.", 409, false, {
+      detail: "Something changed since you looked at main: nothing was merged.",
+      preview: { night: "", landings: [{ ...LANDING, id: "prev-2" }], refused: [], merges: [] },
+    });
     renderBranch();
     await screen.findByText("cart.py");
-    fireEvent.click(screen.getByRole("button", { name: "Merge into main" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
-    await screen.findByTestId("branch-merged");
-    // The stale read still says "1 ahead, not in main" (this fixture never
-    // changes): the button must not come back from it.
-    await waitFor(() => expect(api.calls.filter((c) => c.path === "/build/sessions/s1/git").length).toBeGreaterThan(1));
-    expect(screen.queryByRole("button", { name: "Merge into main" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Merge into main…" }));
+    const card = await screen.findByTestId("branch-merge-card");
+    fireEvent.click(await within(card).findByRole("button", { name: "Merge it" }));
+    expect(await within(card).findByTestId("branch-merge-problem")).toHaveTextContent("Something changed since you looked");
+    expect(screen.queryByTestId("branch-merged")).toBeNull();
+    // The next press is the new preview's id.
+    api.posts["POST /build/merge"] = { merge: RECORD("merged") };
+    fireEvent.click(within(card).getByRole("button", { name: "Merge it" }));
+    await waitFor(() => expect(posted("/build/merge")).toHaveLength(2));
+    expect((posted("/build/merge")[1].body as { preview_id: string }).preview_id).toBe("prev-2");
   });
 
   it("review: Discard's second press says nothing more when everything is committed", async () => {
@@ -523,15 +563,26 @@ describe("the Branch view", () => {
     expect(posted("/build/sessions/s1/git/commit")).toEqual([]);
   });
 
-  it("a refused merge says the daemon's words; nothing else happens", async () => {
-    api.posts["POST /build/sessions/s1/git/merge"] = new api.ApiError("x", 409, false, {
-      detail: "Merging would clash in app.py. Nothing was changed: bring main's changes into this branch and settle them first, then merge.",
-    });
+  it("a clash is said on the preview before any press, and nothing can be pressed", async () => {
+    // 25-c: the preview says the clash (the daemon's words); its landing has
+    // no id, so there is no Merge it.
+    api.gets["/build/merge?card=code%3As1"] = {
+      night: "",
+      landings: [{
+        id: "", folder: REPO, folder_name: "shop", base: "main", into: `main in ${REPO}`, ready: 0, total: 1,
+        steps: [{ task_id: "code:s1", title: "Cart", branch: BRANCH, ready: false, commits: [], files: [],
+                  clash: ["app.py"], clash_words: "Merging would clash in app.py." }],
+        left: [], merged: [], blocked: "", button: "",
+      }],
+      refused: [], merges: [],
+    };
     renderBranch();
     await screen.findByText("cart.py");
-    fireEvent.click(screen.getByRole("button", { name: "Merge into main" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
-    expect(await screen.findByTestId("branch-error")).toHaveTextContent("Merging would clash in app.py. Nothing was changed");
+    fireEvent.click(screen.getByRole("button", { name: "Merge into main…" }));
+    const card = await screen.findByTestId("branch-merge-card");
+    expect(await within(card).findByTestId("merge-clash-code:s1")).toHaveTextContent("Merging would clash in app.py.");
+    expect(within(card).queryByRole("button", { name: "Merge it" })).toBeNull();
+    expect(posted("/build/merge")).toEqual([]);
     expect(screen.queryByTestId("branch-merged")).toBeNull();
   });
 
@@ -540,7 +591,7 @@ describe("the Branch view", () => {
     renderBranch();
     await screen.findByTestId("branch-status");
     await screen.findByText(`0 commits on ${BRANCH} · 2 files not committed · 1 not pushed to origin`);
-    expect(screen.queryByRole("button", { name: "Merge into main" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Merge into main…" })).toBeNull();
   });
 
   it("Discard takes two presses, keeps the branch, and archives the session", async () => {

@@ -225,6 +225,9 @@ const WORDS: Record<string, string> = {
   code_carry_on: "ask on your phone before carrying coding work on in the same session",
   // Next leaps 23-c: the council asked in chat (its card is the start card).
   council_start: "start the council on a coding task in a folder",
+  // 25-c (R5.17): merge from chat (its card is the merge preview), and its Undo.
+  night_land: "merge coding branches that passed into the branch each started from",
+  night_land_undo: "undo a merge of coding branches",
   // 26-a (R2.16): "Stop telling me about comments here" from chat.
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   night_issues_set: "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",

@@ -210,6 +210,9 @@ _NOTICE_DOOR = re.compile(r"/chat\?new=1&folder=[A-Za-z0-9%._~-]{1,1200}")
 _NOTICE_ASK_DOOR = re.compile(r"/chat\?new=1&ask=[A-Za-z0-9%._~-]{1,3600}")
 #: Next leaps 23-c: a Chat › Code session's id (the council's door).
 _SESSION_ID = re.compile(r"chat_[A-Za-z0-9]{4,40}")
+#: 25-c: a night's key (``night_morning.night_key``), the one shape a Last
+#: night door is built from.
+_NIGHT_KEY = re.compile(r"\d{4}-\d{2}-\d{2}")
 #: 22-d: a Build terminal's id (``core/ids.new_id("term")``), the one shape a
 #: terminal door is built from.
 _TERMINAL_ID = re.compile(r"term_[A-Za-z0-9]{4,40}")
@@ -253,6 +256,18 @@ def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
                 return {"href": door, "label": "Open a chat with the request"}
         except Exception:  # noqa: BLE001 — no door beats no reply
             pass
+    if tool_name in ("night_land", "night_land_undo"):
+        # 25-c: the merge's record and its Undo are on Last night (a night's
+        # merge) or in Chat › Code (a session's): built from the night's key
+        # only, never the tool's text as an address.
+        try:
+            data = getattr(result, "data", None)
+            night = str(data.get("night") or "") if isinstance(data, dict) else ""
+            if _NIGHT_KEY.fullmatch(night):
+                return {"href": f"/chat?view=code&night={night}", "label": "Open Last night"}
+        except Exception:  # noqa: BLE001 — no door beats no reply
+            pass
+        return {"href": "/chat?view=code", "label": "Open Chat › Code"}
     if tool_name == "council_start":
         # Next leaps 23-c: the new Chat › Code session the council runs in
         # (its card is there); built from the session's id, never the tool's

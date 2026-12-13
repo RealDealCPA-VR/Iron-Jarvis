@@ -918,6 +918,9 @@ MAKER_FOR = {
     # council tonight") it is queued by night_task_add with ``try_on``, whose
     # words the lookup ranks below the council's own.
     "council_start": "night_task_add",
+    # 25-c: what would be merged brings the merge (it asks on its card, the
+    # preview itself).
+    "night_land_preview": "night_land",
 }
 _COMPANIONS = frozenset(READER_FOR.values()) | frozenset(MAKER_FOR.values())
 

@@ -541,17 +541,33 @@ def phone_lines(rows: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def passed_line(n: int) -> str:
+    """25-c (R5.17, D-25.2): "5 passed: merge them in the app." — what the
+    phone's morning message says of the tasks Merge all that passed would
+    merge; "" when none would. The message merges nothing: you merge in the
+    app (Coding sessions › Last night, or chat on your PC). Pure."""
+    try:
+        k = int(n or 0)
+    except (TypeError, ValueError):
+        return ""
+    if k <= 0:
+        return ""
+    return f"{k} passed: merge {'it' if k == 1 else 'them'} in the app."
+
+
 def phone_message(payload: dict[str, Any]) -> str:
     """The ONE phone message of a night (``comm/notifier.format_event``):
-    the notice's title, a short line per task, and where to act. Pure."""
+    the notice's title, a short line per task, how many passed (25-c), and
+    where to act. Pure."""
     title = str(payload.get("title") or "Last night's tasks ended")
     lines = [str(x) for x in (payload.get("lines") or []) if isinstance(x, str) and x.strip()]
+    passed = passed_line(payload.get("passed") or 0)
     tail = f"Open {PLACE} in Iron Jarvis to push, open a pull request or throw a branch away."
-    return "\n".join([title, *lines, tail])
+    return "\n".join([title, *lines, *([passed] if passed else []), tail])
 
 
 def notice_payload(key: str, rows: list[dict[str, Any]],
-                   answers: "list[dict[str, Any]] | None" = None) -> dict[str, Any]:
+                   answers: "list[dict[str, Any]] | None" = None, passed: int = 0) -> dict[str, Any]:
     """``build.night_summary``'s payload: the night, its label, the words the
     bell / the tray / the phone say, the counts and the phone's task lines.
     Titles and branch names only — never a path, a command or an id.
@@ -559,7 +575,10 @@ def notice_payload(key: str, rows: list[dict[str, Any]],
     one (:func:`shared_row`) — this payload reaches the phone, webhooks, the
     event record and the daemon log. 26-d: ``answers`` — the night's review
     comments answered overnight, in the same one notice (a Local only
-    session's named only as one: ``pr_comments_night.shared_entry``)."""
+    session's named only as one: ``pr_comments_night.shared_entry``).
+    25-c: ``passed`` — how many tasks Merge all that passed would merge now
+    (``routes/night_land.night_land_view``, no git): a count, never a
+    press."""
     from . import pr_comments_night as PN
 
     shared = [shared_row(r) for r in rows]
@@ -582,6 +601,8 @@ def notice_payload(key: str, rows: list[dict[str, Any]],
         # 26-d: how many review comments were answered overnight.
         "answered": PN.answered_count(said),
         "lines": [masked(x) for x in lines],
+        # 25-c (D-25.2): the phone says how many passed; you merge in the app.
+        "passed": max(0, int(passed or 0)),
     }
 
 

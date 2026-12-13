@@ -74,6 +74,7 @@ import { stepTarget } from "./workTarget";
 import { capStepDetails, cleanStepDetail, type StepDetail } from "./stepDetail";
 import { onceReasonOf, type OnceReason } from "./onceReason";
 import { decodeCouncilPlan, type CouncilPlan } from "./council";
+import { decodeMergeAsk, type MergeAsk } from "./mergeAny";
 import { WORK_HISTORY_TOOL, decodeWorkRows, type WorkHistoryRowData } from "./workHistory";
 
 // v1.324.0: type-only re-exports (they erase — a mock of this module with a
@@ -178,6 +179,9 @@ export type SSEEvent =
       /** Next leaps 23-c: the council's start card, shown in full (decoded;
        *  absent on every other card and when it cannot be read). */
       start_card?: CouncilPlan;
+      /** 25-c: chat's merge card (its card IS the merge preview), decoded
+       *  from the same `start_card` field; absent on every other card. */
+      merge_card?: MergeAsk;
       /** H-16: this card names a coding session's changes on this PC's own
        *  screen (`send_to_computer`); a real `true` only, never the names. */
       names_on_pc?: boolean;
@@ -867,6 +871,10 @@ export function sseEventFrom(
       // a card it cannot read is left out, and the words still say it).
       const startCard = data.start_card ? decodeCouncilPlan(data.start_card) : null;
       if (startCard) ev.start_card = startCard;
+      // 25-c: a merge card rides the same field (`kind: "merge"`); each
+      // decoder reads only its own kind.
+      const mergeCard = data.start_card ? decodeMergeAsk(data.start_card) : null;
+      if (mergeCard) ev.merge_card = mergeCard;
       // H-16: a real `true` only (the names themselves never ride a frame).
       if (data.names_on_pc === true) ev.names_on_pc = true;
       return ev;
@@ -1628,6 +1636,9 @@ export interface PendingApproval {
    *  every seat, where it runs and what it costs). Absent on every other
    *  card. */
   startCard?: CouncilPlan;
+  /** 25-c: chat's merge card shown IN FULL (the merge preview). Absent on
+   *  every other card. */
+  mergeCard?: MergeAsk;
   /** H-16: this card names a coding session's changes on this PC's own
    *  screen; when they are no longer kept, the card says so. Absent on
    *  every other card. */
@@ -2319,6 +2330,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 ...(ev.quarantined === true ? { quarantined: true } : {}),
                 ...(ev.use_extension ? { useExtension: ev.use_extension } : {}),
                 ...(ev.start_card ? { startCard: ev.start_card } : {}),
+                ...(ev.merge_card ? { mergeCard: ev.merge_card } : {}),
                 ...(ev.names_on_pc === true ? { namesOnPc: true } : {}),
               };
               if (!replaying) setApproval(pending);

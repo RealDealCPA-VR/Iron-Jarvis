@@ -561,19 +561,102 @@ def preview(engine: Any, night: str, rows: list[dict[str, Any]], facts: dict[str
     clashing step carries ``settle_id``, the consent of its Settle it press;
     and each landing carries ``settles``, the newest settle of each of its
     tasks as the row says it."""
+    return _landings(engine, night, night_entries(rows, facts, positions), stopped_tasks(records), settles or {})
+
+
+# --------------------------------------------------------------------------- #
+# 25-c: the preview of ANY set of branches
+# --------------------------------------------------------------------------- #
+
+
+def night_entries(rows: list[dict[str, Any]], facts: dict[str, "dict[str, str] | None"],
+                  positions: dict[str, int]) -> list[dict[str, Any]]:
+    """A night's summary rows as preview entries, in the order they were
+    QUEUED on Tonight: each keeps its ``row``, so it is green only by
+    :func:`why_not` (Merge all that passed). Pure."""
+    out: list[dict[str, Any]] = []
+    for r in sorted(rows, key=lambda r: _queue_key(r, positions)):
+        tid = str(r.get("thread_id") or "")
+        out.append({"row": r, "task_id": str(r.get("id") or ""), "thread_id": tid,
+                    "title": str(r.get("title") or "Night task"), "facts": facts.get(tid),
+                    "folder": str(r.get("folder") or ""), "self_fix": bool(r.get("self_fix"))})
+    return out
+
+
+def session_entry(card: str, thread_id: str, title: str, facts: "dict[str, str] | None", *,
+                  self_fix: bool = False) -> dict[str, Any]:
+    """25-c: ONE coding session's own branch as a preview entry (no night
+    row): ``card`` is its board card's id (``code:<thread>``,
+    ``tool:<session>``), ``thread_id`` the key its git lock is taken under
+    (a Chat › Code thread, or ``app:<session>`` for Build › Code). Its folder
+    is the folder the session started in. Pure."""
+    f = facts or {}
+    return {"row": None, "task_id": str(card), "thread_id": str(thread_id), "title": str(title or "") or "Session",
+            "facts": facts, "folder": str(f.get("checkout") or f.get("main") or f.get("repo") or ""),
+            "self_fix": bool(self_fix)}
+
+
+#: 25-c: a session named by itself that was merged, then reversed by Undo.
+def _again_words(facts: "dict[str, str] | None") -> str:
+    return reversed_words(facts).replace("Merge all leaves it out", "it cannot be merged again")
+
+
+def session_why(facts: "dict[str, str] | None") -> str:
+    """Why a session named by itself (25-c: the Branch view, the board, chat)
+    cannot be merged, in words; "" when its branch can be: the session still
+    has its branch (not thrown away) and started from a branch. Merged and
+    merged-then-reversed are said by the preview itself. Pure."""
+    if not facts:
+        return "Its session or its branch is gone."
+    if facts.get("removed_at"):
+        return "Its folder was thrown away."
+    if not facts.get("base"):
+        return "It started from a commit, not from a branch, so there is nothing to merge it into."
+    return ""
+
+
+def preview_for(engine: Any, night: str, entries: list[dict[str, Any]], records: list[Any],
+                settles: "dict[str, Any] | None" = None) -> list[dict[str, Any]]:
+    """THE PREVIEW OF ANY SET OF BRANCHES (25-c, "merge from anywhere"):
+    ``entries`` are a night's rows (:func:`night_entries`: green only by
+    :func:`why_not`) and coding sessions named by themselves
+    (:func:`session_entry`: a Chat › Code session's branch, a Build › Code
+    session's own branch, a session holding a council's kept attempt), in
+    that order. A session that is already one of the entries (the same
+    git-lock key: a night task's own session named again) is the earlier
+    entry's. One landing per folder, exactly as Merge all's (:func:`preview`
+    is this with the night's rows only): its steps in the entries' order,
+    each with its commits, its files with lines, its clash said before any
+    press; every entry left out says why; the id (:func:`preview_id`) is a
+    hash of every ready step's task and head, so a press is exactly the
+    list. Reads only. BLOCKING; a folder git cannot read is one landing
+    that says so."""
+    seen: set[str] = set()
+    kept: list[dict[str, Any]] = []
+    for e in entries:
+        tid = str(e.get("thread_id") or "")
+        if tid and tid in seen:
+            continue
+        if tid:
+            seen.add(tid)
+        kept.append(e)
+    return _landings(engine, night, kept, stopped_tasks(records), settles or {})
+
+
+def _landings(engine: Any, night: str, entries: list[dict[str, Any]], stopped: dict[str, dict[str, Any]],
+              settles: dict[str, Any]) -> list[dict[str, Any]]:
+    """One landing per folder of ``entries`` (kept in order). BLOCKING."""
     from .sessions import folder_key
 
-    settles = settles or {}
-    stopped = stopped_tasks(records)
     by_folder: dict[str, list[dict[str, Any]]] = {}
-    for r in sorted(rows, key=lambda r: _queue_key(r, positions)):
-        key = folder_key(str(r.get("folder") or ""))
+    for e in entries:
+        key = folder_key(str(e.get("folder") or ""))
         if key:
-            by_folder.setdefault(key, []).append(r)
+            by_folder.setdefault(key, []).append(e)
     out: list[dict[str, Any]] = []
     for key, group in by_folder.items():
         try:
-            land = _preview_folder(engine, night, key, group, facts, stopped, settles)
+            land = _preview_group(engine, night, key, group, stopped, settles)
         except B.GitRefused as exc:
             folder = str(group[0].get("folder") or "")
             land = {"id": "", "night": night, "folder": folder, "folder_key": key,
@@ -591,20 +674,22 @@ def preview(engine: Any, night: str, rows: list[dict[str, Any]], facts: dict[str
     return out
 
 
-def _preview_folder(engine: Any, night: str, key: str, group: list[dict[str, Any]],
-                    facts: dict[str, "dict[str, str] | None"], stopped: dict[str, dict[str, Any]],
-                    settles: "dict[str, Any] | None" = None) -> dict[str, Any]:
+def _preview_group(engine: Any, night: str, key: str, group: list[dict[str, Any]],
+                   stopped: dict[str, dict[str, Any]], settles: "dict[str, Any] | None" = None) -> dict[str, Any]:
+    """ONE folder's landing of ``group`` (preview entries). BLOCKING; raises
+    ``GitRefused`` when the repository is not there."""
     settles = settles or {}
     folder = str(group[0].get("folder") or "")
     left: list[dict[str, Any]] = []
     merged: list[dict[str, Any]] = []
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     done = 0  # merged (or merged, then reversed): not counted in the head line
-    for r in group:
-        f = facts.get(str(r.get("thread_id") or ""))
-        item = {"task_id": str(r.get("id") or ""), "thread_id": str(r.get("thread_id") or ""),
-                "title": str(r.get("title") or "Night task")}
-        if r.get("self_fix"):
+    for e in group:
+        f = e.get("facts")
+        row = e.get("row")
+        item = {"task_id": str(e.get("task_id") or ""), "thread_id": str(e.get("thread_id") or ""),
+                "title": str(e.get("title") or "Night task")}
+        if e.get("self_fix"):
             # 21-b (D-21.2): listed with why, never a step, never counted.
             done += 1
             left.append({**item, "why": SELF_FIX_WHY})
@@ -612,21 +697,21 @@ def _preview_folder(engine: Any, night: str, key: str, group: list[dict[str, Any
         if f and f.get("merged_at"):
             done += 1
             if merge_reversed(f):
-                left.append({**item, "why": reversed_words(f)})
+                left.append({**item, "why": reversed_words(f) if row is not None else _again_words(f)})
             else:
                 merged.append({**item, "into": f.get("merged_into") or ""})
             continue
-        why = why_not(r, f)
+        why = why_not(row, f) if row is not None else session_why(f)
         if why:
             left.append({**item, "why": why})
             continue
-        candidates.append((r, f))  # type: ignore[arg-type]
+        candidates.append((e, f))  # type: ignore[arg-type]
     land: dict[str, Any] = {
         "night": night, "folder": folder, "folder_key": key,
         "folder_name": os.path.basename(os.path.normpath(folder)) or folder,
         "left": left, "merged": merged, "steps": [], "total": len(group) - done, "blocked": "",
-        "settles": {str(r.get("id") or ""): settle_view(settles[str(r.get("id") or "")])
-                    for r in group if str(r.get("id") or "") in settles},
+        "settles": {str(e.get("task_id") or ""): settle_view(settles[str(e.get("task_id") or "")])
+                    for e in group if e.get("row") is not None and str(e.get("task_id") or "") in settles},
     }
     if not candidates:
         land.update(id="", ready=0, green=0, repo="", base="", base_sha="", command="", command_words="",
@@ -643,15 +728,19 @@ def _preview_folder(engine: Any, night: str, key: str, group: list[dict[str, Any
     land.update(repo=repo, checkout=checkout, base=base, base_sha=base_sha, into=into_words(base, checkout),
                 command=cmd["command"], command_words=cmd["words"], timeout_s=cmd["timeout_s"])
     steps: list[dict[str, Any]] = []
-    for r, f in candidates:
-        item = {"task_id": str(r.get("id") or ""), "thread_id": str(r.get("thread_id") or ""),
-                "title": str(r.get("title") or "Night task"), "branch": f.get("branch", "")}
+    for e, f in candidates:
+        item = {"task_id": str(e.get("task_id") or ""), "thread_id": str(e.get("thread_id") or ""),
+                "title": str(e.get("title") or "Night task"), "branch": f.get("branch", "")}
         other_repo = os.path.normcase(os.path.normpath(f.get("main") or f.get("repo") or "")) != os.path.normcase(
             os.path.normpath(repo))
         if other_repo or (f.get("base") or "") != base:
-            left.append({**item, "why": other_start_words(f.get("base") or "", base, other_repo=other_repo)})
+            why = other_start_words(f.get("base") or "", base, other_repo=other_repo)
+            if e.get("row") is None:
+                # 25-c: a session named by itself is not "Merge all"'s.
+                why = why.replace("so Merge all leaves it out", "so it is not merged with these")
+            left.append({**item, "why": why})
             continue
-        running = settles.get(item["task_id"])
+        running = settles.get(item["task_id"]) if e.get("row") is not None else None
         if running is not None and getattr(running, "state", "") == SETTLE_RUNNING:
             # 25-b: the merge under way in its copy is Iron Jarvis's own.
             left.append({**item, "why": f"Iron Jarvis is settling its clash with {base}."})
@@ -735,55 +824,15 @@ def preview_branch(engine: Any, night: str, item: dict[str, Any], facts: "dict[s
     session's git-lock key, ``title``), into the base it started from. What
     keeps it from being merged is said, with no step: the branch thrown away,
     already merged (or merged and reversed), started from a commit, the
-    repository not there. Reads only. BLOCKING; ``GitRefused`` when git
-    cannot read the repository."""
+    repository not there. 25-c: :func:`preview_for`'s own reader of one
+    folder, with ONE :func:`session_entry`. Reads only. BLOCKING;
+    ``GitRefused`` when git cannot read the repository."""
     from .sessions import folder_key
 
-    f = dict(facts or {})
-    folder = str(f.get("checkout") or "")
-    key = folder_key(folder)
-    land: dict[str, Any] = {
-        "night": night, "folder": folder, "folder_key": key,
-        "folder_name": os.path.basename(os.path.normpath(folder)) or folder,
-        "left": [], "merged": [], "steps": [], "total": 1, "blocked": "", "settles": {},
-    }
-    empty = {"id": "", "ready": 0, "green": 0, "repo": "", "base": "", "base_sha": "", "command": "",
-             "command_words": "", "into": "", "timeout_s": 0}
-    why = ""
-    if not f:
-        why = "Its session or its branch is gone."
-    elif f.get("removed_at"):
-        why = "Its folder was thrown away."
-    elif merge_reversed(f):
-        why = reversed_words(f).replace("Merge all leaves it out", "it cannot be merged again")
-    elif f.get("merged_at"):
-        land["merged"].append({**item, "into": f.get("merged_into") or ""})
-        land.update(empty, total=0)
-        return land
-    elif not f.get("base"):
-        why = "It started from a commit, not from a branch, so there is nothing to merge it into."
-    if why:
-        land["left"].append({**item, "why": why})
-        land.update(empty)
-        return land
-    repo = f.get("main") or f.get("repo") or ""
-    base = f.get("base") or ""
-    if not repo or not Path(repo).is_dir():
-        raise B.GitRefused(f"The repository at {repo or folder} is not there right now, so nothing can be merged.")
-    base_sha = _rev(repo, f"refs/heads/{base}")
-    cmd = command_for(engine, folder or repo)
-    land.update(repo=repo, checkout=folder or repo, base=base, base_sha=base_sha,
-                into=into_words(base, folder or repo), command=cmd["command"], command_words=cmd["words"],
-                timeout_s=cmd["timeout_s"])
-    item = {**item, "branch": f.get("branch", "")}
-    kind, got = _branch_step(repo, base, base_sha, item, f, stopped=stopped_tasks(records), night=night,
-                             key=key, command=cmd["command"])
-    if kind == "left":
-        land["left"].append(got)
-        land.update(id="", ready=0, green=0, blocked=_blocked(repo, base, base_sha), base_short=_short(base_sha))
-        return land
-    return _finish_landing(land, [got], night=night, key=key, repo=repo, base=base, base_sha=base_sha,
-                           command=cmd["command"])
+    entry = session_entry(str(item.get("task_id") or ""), str(item.get("thread_id") or ""),
+                          str(item.get("title") or ""), facts)
+    folder = str(entry.get("folder") or "")
+    return _preview_group(engine, night, folder_key(folder), [entry], stopped_tasks(records), {})
 
 
 def _blocked(repo: str, base: str, base_sha: str) -> str:

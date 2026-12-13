@@ -287,6 +287,11 @@ LETS_RUN: dict[str, str] = {
         "reads Iron Jarvis's own records of the coding work into the board's lanes (24-a); acts "
         "on no card and writes nothing"
     ),
+    "night_land_preview": (
+        "reads git for the merge preview of a night's passing tasks and coding sessions' own "
+        "branches (25-c); merges nothing and moves no branch (a settle left running is put back "
+        "only by a yes); it marks its own merge records a closed Iron Jarvis left running as stopped"
+    ),
     "coding_reply_check": (
         "reads Iron Jarvis's own record of a Build › Code reply's test check and the folder's "
         "check setting (22-a), or of a Build terminal's (22-d); runs no test and writes nothing"

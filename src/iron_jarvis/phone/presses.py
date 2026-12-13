@@ -71,6 +71,8 @@ FRESH_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/build/app/sessions/{sid}/git/merge"): "merge",
     ("POST", "/build/night/summaries/{night}/land"): "merge_all",
     ("POST", "/build/night/land/{record_id}/undo"): "merge_all_undo",
+    # 25-c: the Branch view's Merge, through the preview of any coding branch.
+    ("POST", "/build/merge"): "merge",
     ("POST", "/build/sessions/{thread_id}/pr-comments/send"): "push_and_reply",
 }
 

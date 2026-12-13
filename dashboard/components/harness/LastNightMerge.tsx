@@ -109,7 +109,8 @@ export function PreviewCard({
 }: {
   landing: Landing;
   busy: boolean;
-  onMerge: (l: Landing) => void;
+  /** 25-c: absent on chat's approval card (its "Allow once" is the press). */
+  onMerge?: (l: Landing) => void;
 }) {
   return (
     <div data-testid={`merge-preview-${landing.folderName || landing.folder}`} className="space-y-2 rounded-[10px] bg-white/[0.03] px-3 py-2">
@@ -179,7 +180,7 @@ export function PreviewCard({
           {landing.blocked}
         </p>
       ) : null}
-      {landing.id && landing.button ? (
+      {landing.id && landing.button && onMerge ? (
         <Button
           variant="primary"
           size="sm"

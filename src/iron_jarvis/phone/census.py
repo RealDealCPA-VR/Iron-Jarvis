@@ -168,6 +168,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/build/library/{item_id}'),
     ('POST', '/build/library/{item_id}/accept'),
     ('POST', '/build/library/{item_id}/decline'),
+    ('GET', '/build/merge'),
+    ('POST', '/build/merge'),
     ('GET', '/build/night'),
     ('POST', '/build/night'),
     ('POST', '/build/night/comments'),

@@ -674,6 +674,11 @@ def default_permissions() -> dict[str, str]:
         "pr_comments_quiet": "ask",
         # 24-a (R3.6): the board's Coding view in words (read only).
         "coding_board": "allow",
+        # 25-c (R5.17): merge from chat — the preview reads; the merge (its
+        # card is the preview) and its Undo ask every time.
+        "night_land_preview": "allow",
+        "night_land": "ask",
+        "night_land_undo": "ask",
         "recall_lessons": "allow",
         # Motivation Layer: recording a standing goal is local + reversible and
         # never acts on its own (acting is gated by the autonomy dial + budget +

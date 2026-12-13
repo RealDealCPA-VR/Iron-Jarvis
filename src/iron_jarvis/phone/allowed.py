@@ -446,6 +446,11 @@ _MODEL_SERVERS_WORDS = (
     "Model servers are added, changed and removed on your PC. Open this on your PC: Model servers."
 )
 _ACCOUNTS_WORDS = "Accounts are added on your PC. Open this on your PC: Settings › Connections."
+#: 25-c (D-25.2): a merge from chat waits for the app on your PC.
+_MERGE_WORDS = (
+    "Chat merges branches only in the app on your PC: the phone tells you what passed. Open this on your PC: "
+    "Coding sessions › Last night."
+)
 
 #: Tool name → the words it is refused in when the turn came from a phone.
 PHONE_HELD_TOOLS: dict[str, str] = {
@@ -475,6 +480,10 @@ PHONE_HELD_TOOLS: dict[str, str] = {
     # a key is typed on the PC's secure card only
     "config_secret": _SECRETS,
     "secret_set": _SECRETS,
+    # 25-c (D-25.2): no merge from the phone's chat or a destination's
+    # message: the phone tells you what passed; you merge in the app.
+    "night_land": _MERGE_WORDS,
+    "night_land_undo": _MERGE_WORDS,
 }
 
 #: The record tools a turn from the phone may run (each still asks on its
@@ -503,6 +512,8 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "memory_fix",
     "night_issues_set", "night_room_set", "night_task_add", "night_task_answer", "night_task_cancel",
     "night_task_list", "night_task_move",
+    # 25-c: what would be merged (reads; the merge itself is held, D-25.2).
+    "night_land_preview",
     "peer_allow_off",
     "persona_create", "persona_delete", "persona_update",
     "phone_switch_off",

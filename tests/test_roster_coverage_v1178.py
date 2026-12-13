@@ -355,6 +355,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # its account (a card + Undo where the user is present); chat arms it
     # (records_build.build_tools_for); pinned by tests/test_next_leaps_46b_chat.py.
     "night_task_answer",
+    # 25-c (R5.17): merge from chat — what would be merged, the merge (its
+    # card is the preview, asked every time) and its Undo; chat arms them
+    # (records_merge.merge_tools_for); pinned by tests/test_landing_chat_v1.py.
+    "night_land_preview", "night_land", "night_land_undo",
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections):
     # a model server, its default model, an Iron-Proxy account and a memory
     # base from chat — a card + Undo where the user is present; pinned by

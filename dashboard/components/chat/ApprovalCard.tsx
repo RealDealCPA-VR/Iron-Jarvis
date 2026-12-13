@@ -101,6 +101,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ApprovalPreview } from "@/components/chat/ApprovalPreview";
 import { CouncilStartCard } from "@/components/council/CouncilStartCard";
+import { MergeAskCard } from "@/components/chat/MergeAskCard";
+import { MERGE_CARD_WHY } from "@/lib/mergeAny";
 import { AskCodeNames } from "@/components/chat/SendToComputer";
 import { SEND_TO_COMPUTER_TOOL } from "@/lib/handOver";
 import { Markdown } from "@/components/Markdown";
@@ -390,6 +392,8 @@ export function ApprovalCard({
     : "";
   // Next leaps 23-c: the council's start card, shown in full (one call only).
   const startCard = !batch ? approval.startCard : undefined;
+  // 25-c: chat's merge card, shown in full (the merge preview; one call only).
+  const mergeCard = !batch ? approval.mergeCard : undefined;
   return (
     <div
       role="alertdialog"
@@ -474,8 +478,9 @@ export function ApprovalCard({
           : Object.keys(args).length > 0 && <ApprovalPreview tool={approval.tool} args={args} />}
 
       {startCard ? <CouncilStartCard plan={startCard} /> : null}
+      {mergeCard ? <MergeAskCard ask={mergeCard} /> : null}
 
-      {approval.costNote && !startCard && (
+      {approval.costNote && !startCard && !mergeCard && (
         // v1.381.0 review: a long word (a quoted shell line, a path) wraps
         // instead of widening the card past a phone's 390 px. Next leaps
         // 23-c review 4: its lines stay lines (the council's start card in
@@ -532,7 +537,9 @@ export function ApprovalCard({
               ? PLAN_ASK_SENTENCE
               : startCard
                 ? COUNCIL_CARD_WHY
-                : why}
+                : mergeCard
+                  ? MERGE_CARD_WHY
+                  : why}
           {!planAsk && !buildPlanAsk && undo && (
             <>
               {" "}

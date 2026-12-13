@@ -388,6 +388,10 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   code_carry_on: { did: "Asked on your phone before carrying coding work on in the same session", noun: "carry-on card" },
   // Next leaps 23-c: the council asked in chat.
   council_start: { did: "Started the council on a coding task in a folder", noun: "council" },
+  // 25-c (R5.17): merge from chat.
+  night_land_preview: { did: "Looked at what would be merged", noun: "merge preview" },
+  night_land: { did: "Merged coding branches that passed", noun: "merge" },
+  night_land_undo: { did: "Undid a merge of coding branches", noun: "merge Undo" },
   // 26-a (R2.16): a pull request's review comments.
   pr_comments_list: { did: "Read the review comments on a pull request", noun: "review comments lookup" },
   pr_comments_quiet: { did: "Switched telling you about a pull request's review comments", noun: "review comments switch" },

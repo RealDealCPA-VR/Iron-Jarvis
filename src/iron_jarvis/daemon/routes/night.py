@@ -526,9 +526,11 @@ def _recent(key: str, now: Any) -> bool:
 
 
 async def _announce_night(platform: Any, key: str, rows: list[dict[str, Any]],
-                          answers: "list[dict[str, Any]] | None" = None) -> bool:
+                          answers: "list[dict[str, Any]] | None" = None, passed: int = 0) -> bool:
     """``build.night_summary`` — the night's ONE notice (the bell, the tray,
-    the phone's one message). True when it was published. Never raises."""
+    the phone's one message). True when it was published. Never raises.
+    25-c: ``passed`` — "5 passed: merge them in the app." (it merges
+    nothing, D-25.2)."""
     from ...core.events import EventType
     from ...harness import night_morning as M
 
@@ -536,7 +538,8 @@ async def _announce_night(platform: Any, key: str, rows: list[dict[str, Any]],
         bus = getattr(platform, "event_bus", None)
         if bus is None:
             return False
-        await bus.publish(EventType.BUILD_NIGHT_SUMMARY, M.notice_payload(key, rows, answers), session_id=None)
+        await bus.publish(EventType.BUILD_NIGHT_SUMMARY, M.notice_payload(key, rows, answers, passed),
+                          session_id=None)
         return True
     except Exception:  # noqa: BLE001 — the night's record stands without its notice
         log.warning("announcing night %s's summary failed", key, exc_info=True)
@@ -576,6 +579,19 @@ def _answers_of(engine: Any, key: str) -> list[dict[str, Any]]:
         return []
 
 
+def _passed_of(engine: Any, key: str, rows: list[dict[str, Any]]) -> int:
+    """25-c: how many of night ``key``'s tasks Merge all that passed would
+    merge (``night_land.night_land_view``: no git call; a fix to Iron Jarvis
+    itself never counts). BLOCKING; never raises (0 when unreadable)."""
+    from .night_land import night_land_view
+
+    try:
+        return int(night_land_view(engine, key, rows).get("green") or 0)
+    except Exception:  # noqa: BLE001 — the notice goes without the count
+        log.warning("night %s's passed count could not be read", key, exc_info=True)
+        return 0
+
+
 async def _announce_once(platform: Any, key: str) -> bool:
     """Announce night ``key``'s made summary ONCE, if it was not yet
     (v1.399.0 review). The claim is written FIRST (``claim_notice``: a phone
@@ -596,7 +612,10 @@ async def _announce_once(platform: Any, key: str) -> bool:
     rows = await asyncio.to_thread(_mark_local_only, engine, list(summary.get("rows") or []))
     # 26-d: the night's review comments answered overnight, in the same notice.
     answers = await asyncio.to_thread(_answers_of, engine, key)
-    if await _announce_night(platform, key, rows, answers):
+    # 25-c (R5.17, D-25.2): how many passed, read with no git call (Merge all
+    # that passed's own count): the phone says so and merges nothing.
+    passed = await asyncio.to_thread(_passed_of, engine, key, list(summary.get("rows") or []))
+    if await _announce_night(platform, key, rows, answers, passed):
         return True
     await asyncio.to_thread(M.release_notice, engine, key)
     return False
@@ -2277,6 +2296,10 @@ def register(app: FastAPI, d: Any) -> None:
     from . import night_settle
 
     night_settle.register(app, d)
+    # 25-c: the same preview and merge for any coding branches, with a night's.
+    from . import merge_any
+
+    merge_any.register(app, d)
     # 29-a: the sealed room (how it stands; a folder's answer).
     from . import night_room
 

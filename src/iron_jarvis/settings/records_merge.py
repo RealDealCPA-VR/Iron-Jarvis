@@ -1,0 +1,502 @@
+"""MERGE FROM CHAT (25-c, R5.17 of ``docs/BUILD-OUT-PLAN-2026-11-20.md``;
+idea 25 of ``docs/next-leaps/06-coding-proof-council-board-landing.md``,
+choices D-25.1, D-25.2 and D-25.3): ``night_land_preview``, ``night_land``
+and ``night_land_undo``.
+
+"Merge last night's work" shows the SAME preview Coding sessions › Last
+night shows (``routes/merge_any.look``: one landing per folder, each step
+with its commits, files and lines, a clash said before any press, every task
+left out with why), and the person's yes on that card merges EXACTLY the
+listed heads: the card keeps each landing's id (a hash of every ready step's
+task and head), the yes reads the preview again, and anything that changed
+since refuses in words with nothing merged. A coding session's own branch
+merges the same way, by its board card (``code:<thread>``,
+``tool:<session>``; ``coding_board`` names them).
+
+* ``night_land_preview`` (allow, a reader): the preview in words; merges
+  nothing.
+* ``night_land`` (ask, every time in every level, from an attended chat only
+  — never Don't ask, never Auto): its approval card IS the preview
+  (``SpendCheck.card``; the stream lane shows it whole, the POST lane, which
+  cannot ask, says "NOT RUN" with the same words). The merge is 25-a's own
+  (``night_land.start_landing``: in a copy of the folder, the tests after
+  each, the base moved once); a fix to Iron Jarvis itself is "not merged
+  with the others" (D-21.2). Nothing is ever pushed (D-25.3).
+* ``night_land_undo`` (ask, the same way): its card says which Undo the
+  merge gets (D-25.1: put the base back exactly when nothing came after and
+  it was not pushed, else reverse commits), and the yes runs exactly that.
+
+D-25.2: chat on a paired phone, a destination's message and work nobody at
+this PC started never merge (``phone/allowed.PHONE_HELD_TOOLS``,
+``attended_only``): the phone tells you what passed; you merge in the app.
+
+Both chat lanes arm these through ``records_build.build_tools_for``
+(:func:`merge_tools_for`). Git reads run off the event loop; every git call
+is 25-a's (``core/procs``, bounded, under the session locks).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import threading
+from typing import Any
+
+from ..tools.base import Reversibility, SpendCheck, Tool, ToolContext, ToolResult
+
+log = logging.getLogger("ironjarvis.settings")
+
+PREVIEW = "night_land_preview"
+MERGE = "night_land"
+UNDO = "night_land_undo"
+NAMES: tuple[str, ...] = (PREVIEW, MERGE, UNDO)
+
+NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
+#: The place the person merges from, in the app.
+PLACE = "Coding sessions › Last night"
+NO_CARD = (
+    "Nothing was merged: a merge from chat runs only from its card. Ask again, and say yes on the card that "
+    "shows what would be merged."
+)
+CHANGED = (
+    "Nothing was merged: what would be merged changed since the card was shown ({what}). Ask again to see "
+    "what would be merged now."
+)
+NOTHING_TO_MERGE = "Nothing can be merged right now."
+STILL_MERGING = (
+    "It is still merging (the tests run after each branch). It carries on by itself: its result and its Undo "
+    "are on " + PLACE + "."
+)
+NO_MERGE_YET = "There is no merge to undo."
+NO_UNDO_CARD = "Nothing was undone: an Undo from chat runs only from its card. Ask again, and say yes on its card."
+UNDO_CHANGED = "Nothing was undone: {words}"
+#: How long a yes waits for its merge to end before it says it carries on.
+WAIT_S = 90.0
+#: What the approval card says why it asks (the dashboard's twin is
+#: ``lib/mergeAsk.ts``).
+PUSH_LINE = "Nothing is pushed. Undo puts it back."
+
+_CARDS_MAX = 64
+_MERGE_CARDS: dict[str, list[str]] = {}
+_UNDO_CARDS: dict[str, tuple[str, str]] = {}
+_LOCK = threading.Lock()
+
+
+def _d(platform: Any) -> Any:
+    from . import records as R
+
+    return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
+
+
+def _ask_of(args: Any) -> "tuple[list[str], str]":
+    """``(cards, night)`` asked: the cards cleaned; a night ("last" when
+    nothing at all is named: "merge last night's work"). Pure."""
+    from ..daemon.routes.merge_any import LAST_NIGHT, clean_cards
+
+    a = args if isinstance(args, dict) else {}
+    cards = clean_cards(a.get("cards"))
+    night = " ".join(str(a.get("night") or "").split())[:40]
+    if not cards and not night:
+        night = LAST_NIGHT
+    return cards, night
+
+
+def _key(ctx: Any, args: Any) -> str:
+    cards, night = _ask_of(args)
+    return json.dumps([str(getattr(ctx, "thread_id", "") or ""), night.lower(), cards])
+
+
+def _keep(store: dict[str, Any], key: str, value: Any) -> None:
+    with _LOCK:
+        store.pop(key, None)
+        store[key] = value
+        while len(store) > _CARDS_MAX:
+            store.pop(next(iter(store)))
+
+
+async def _look(platform: Any, args: Any, *, put_back: bool = False) -> "tuple[dict[str, Any] | None, str]":
+    """The preview asked for (fixes to Iron Jarvis itself left out), or
+    ``(None, why)``. A settle a closed Iron Jarvis left running is put back
+    only by a yes (``put_back``; ``merge_any.start`` does it too): the reader
+    and the card move no branch. Off the loop."""
+    from ..daemon.routes import merge_any as MA
+
+    d = _d(platform)
+    if d is None:
+        return None, NEEDS_THE_APP
+    cards, night = _ask_of(args)
+    try:
+        return await MA.look_now(d, cards, night, leave_fixes=True, put_back=put_back), ""
+    except MA._Refusal as r:  # noqa: SLF001 — the route's own refusal, in words
+        return None, r.words
+
+
+def _ready(out: dict[str, Any]) -> list[str]:
+    """The ids of the landings a yes would merge (ready, not blocked)."""
+    return [str(x["id"]) for x in out.get("landings") or [] if x.get("id") and not x.get("blocked")]
+
+
+def _q(title: Any) -> str:
+    t = " ".join(str(title or "").split())
+    return f"'{t[:79]}…'" if len(t) > 80 else f"'{t}'"
+
+
+def preview_words(out: dict[str, Any]) -> str:
+    """The preview in words, one line each (the card's words, the POST
+    lane's refusal and the reader's answer). Names are data. Pure."""
+    lines: list[str] = []
+    for land in out.get("landings") or []:
+        into = str(land.get("into") or land.get("folder") or "")
+        head = str(land.get("words") or "").strip()
+        lines.append(f"Into {into}: {head}" if head and into else (f"Into {into}:" if into else head))
+        if land.get("blocked"):
+            lines.append(f"  It cannot merge now: {land['blocked']}")
+        n = 0
+        for s in land.get("steps") or []:
+            if s.get("ready"):
+                n += 1
+                commits = int(s.get("commit_count") or 0)
+                files = int(s.get("file_count") or 0)
+                lines.append(
+                    f"  {n}. {_q(s.get('title'))} ({s.get('branch') or 'its branch'}): "
+                    f"{commits} commit{'s' if commits != 1 else ''}, {files} file{'s' if files != 1 else ''}, "
+                    f"+{int(s.get('added') or 0)} -{int(s.get('removed') or 0)}")
+            else:
+                lines.append(f"  Not merged: {_q(s.get('title'))}: {s.get('clash_words') or 'it cannot merge now.'}")
+        for x in land.get("left") or []:
+            lines.append(f"  Left out: {_q(x.get('title'))}: {x.get('why') or ''}".rstrip())
+        for x in land.get("merged") or []:
+            lines.append(f"  Already merged: {_q(x.get('title'))} into {x.get('into') or 'its branch'}.")
+        if n and land.get("command_words"):
+            lines.append(f"  After each merge: {land['command_words']}")
+    for r in out.get("refused") or []:
+        lines.append(f"Not merged: {r.get('card')}: {r.get('why')}")
+    if not lines:
+        lines.append(NOTHING_TO_MERGE)
+    return "\n".join(lines)
+
+
+def card_of(out: dict[str, Any]) -> dict[str, Any]:
+    """The approval card (``SpendCheck.card``): the landings as the preview
+    route reads them, ``kind: merge``. The dashboard decodes it
+    (``lib/mergeAsk.ts``); the words say the same."""
+    keep = ("id", "night", "folder", "folder_name", "into", "base", "base_short", "words", "blocked", "steps",
+            "left", "merged", "ready", "green", "total", "command", "command_words")
+    return {"kind": "merge", "night": str(out.get("night") or ""),
+            "landings": [{k: land.get(k) for k in keep if k in land} for land in out.get("landings") or []],
+            "refused": list(out.get("refused") or []), "push_line": PUSH_LINE}
+
+
+# --------------------------------------------------------------------------- #
+# the tools
+# --------------------------------------------------------------------------- #
+
+_ARGS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "night": {"type": "string"},
+        "cards": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    },
+}
+
+_ARGS_WORDS = (
+    "`night`: \"last\" (the newest night with a summary) or a night's date (YYYY-MM-DD); `cards`: board "
+    "card ids of coding sessions on their own branch (code:<id> for Chat › Code, tool:<id> for Build › "
+    "Code; coding_board names them). Nothing named = last night."
+)
+
+
+class NightLandPreviewTool(Tool):
+    """25-c: what a merge would do, in words (read only)."""
+
+    name = PREVIEW
+    description = (
+        "Say what would be merged, without merging anything: last night's coding tasks that passed their "
+        "tests, and/or coding sessions' own branches, into the branch each started from, in the order they "
+        "would merge, each with its commits and files, what would clash, and what is left out with why. "
+        + _ARGS_WORDS
+    )
+    input_schema = _ARGS_SCHEMA
+    reversibility = Reversibility.READONLY
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        out, why = await _look(self.platform, args)
+        if out is None:
+            return ToolResult(ok=False, error=why)
+        ids = _ready(out)
+        tail = (" To merge exactly this, call night_land with the same night and cards: the user says yes on "
+                "its card." if ids else "")
+        return ToolResult(ok=True, output=preview_words(out) + ("\n" + PUSH_LINE + tail if ids else ""),
+                          data={"night": out.get("night") or "", "landings": len(out.get("landings") or []),
+                                "ids": ids,
+                                "ready": sum(int(x.get("ready") or 0) for x in out.get("landings") or []
+                                             if x.get("id") and not x.get("blocked"))})
+
+
+class NightLandTool(Tool):
+    """25-c: merge exactly what its card showed (asks every time)."""
+
+    name = MERGE
+    description = (
+        "Merge: last night's coding tasks that passed, and/or coding sessions' own branches, into the branch "
+        "each started from, exactly as Coding sessions › Last night's Merge all that passed does (in a copy of "
+        "the folder, the tests after each, the branch moved once at the end). The user sees what would be "
+        "merged on the card and says yes before anything merges; nothing is pushed. " + _ARGS_WORDS
+        + " Only when the user asked to merge."
+    )
+    input_schema = _ARGS_SCHEMA
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
+        """The preview IS the card, every time (never skipped by Don't ask or
+        Auto; an unattended run refuses). EVERY check replaces what was kept
+        under its key: the ids of the card it shows, or nothing (23-c review
+        4: a card the user denied is never left for a later call)."""
+        key = _key(ctx, args)
+        try:
+            out, _why = await _look(self.platform, args)
+        except Exception:  # noqa: BLE001 — no card: nothing kept, and execute says why
+            log.warning("the merge card could not be read", exc_info=True)
+            out = None
+        ids = _ready(out) if out is not None else []
+        if out is None or not ids:
+            with _LOCK:
+                _MERGE_CARDS.pop(key, None)
+            return SpendCheck(ask=False)
+        _keep(_MERGE_CARDS, key, ids)
+        return SpendCheck(ask=True, words=preview_words(out) + "\n" + PUSH_LINE, cost_note="",
+                          once_only=True, attended_only=True, card=card_of(out))
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..daemon.routes import merge_any as MA
+
+        with _LOCK:
+            shown = _MERGE_CARDS.pop(_key(ctx, args), None)
+        out, why = await _look(self.platform, args, put_back=bool(shown))
+        if not shown:
+            if out is None:
+                return ToolResult(ok=False, error=why)
+            return ToolResult(ok=False, error=NO_CARD if _ready(out) else preview_words(out))
+        if out is None:
+            return ToolResult(ok=False, error=why)
+        now = _ready(out)
+        if sorted(now) != sorted(shown):
+            what = "a branch moved, merged or clashes now" if now else "nothing can be merged now"
+            return ToolResult(ok=False, error=CHANGED.format(what=what))
+        d = _d(self.platform)
+        cards, night = _ask_of(args)
+        started: list[str] = []
+        refused: list[str] = []
+        for pid in shown:
+            resp = await MA.start(d, cards, night, pid, leave_fixes=True)
+            body = _body(resp)
+            if getattr(resp, "status_code", 0) == 202 and isinstance(body.get("merge"), dict):
+                started.append(str(body["merge"].get("id") or ""))
+            else:
+                refused.append(str(body.get("detail") or "It could not start."))
+        if not started:
+            return ToolResult(ok=False, error="Nothing was merged: " + " ".join(refused))
+        recs = await _wait(self.platform, started)
+        lines = [r.get("words") or "" for r in recs]
+        lines += [f"Undo: {r['undo']['words']}" for r in recs if (r.get("undo") or {}).get("words")]
+        if any(r.get("state") in ("running", "moving") for r in recs):
+            lines.append(STILL_MERGING)
+        lines += [f"Not started: {w}" for w in refused]
+        lines.append("Nothing was pushed.")
+        return ToolResult(ok=True, output="\n".join(x for x in lines if x),
+                          data={"merges": [{k: r.get(k) for k in ("id", "state", "merged", "base", "folder")}
+                                           for r in recs], "night": str(out.get("night") or "")})
+
+
+def _body(resp: Any) -> dict[str, Any]:
+    try:
+        raw = getattr(resp, "body", b"")
+        got = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw or "{}"))
+        return got if isinstance(got, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+async def _wait(platform: Any, record_ids: list[str]) -> list[dict[str, Any]]:
+    """Wait (at most :data:`WAIT_S`) for these merges to end, on their own
+    tasks (no polling), then read their records with their Undo plans."""
+    from ..daemon.routes import night_land as NL
+
+    names = {f"ij-merge-all-{rid}" for rid in record_ids}
+    tasks = [t for t in list(NL._TASKS) if t.get_name() in names]  # noqa: SLF001 — the merges' own tasks
+    if tasks:
+        await asyncio.wait(tasks, timeout=WAIT_S)
+    engine = platform.engine
+    out: list[dict[str, Any]] = []
+    for rid in record_ids:
+        rec = await asyncio.to_thread(NL.record_view, engine, rid)
+        if rec is not None:
+            out.append(rec)
+    return out
+
+
+def _newest_merge(engine: Any) -> str:
+    """The newest merge that can still be undone (any night or session).
+    BLOCKING."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..harness import landing as L
+
+    with session_scope(engine) as db:
+        got = db.exec(
+            select(L.LandRecord.id).where(L.LandRecord.state == L.MERGED).where(
+                L.LandRecord.undone_at.is_(None))  # type: ignore[union-attr]
+            .order_by(L.LandRecord.created_at.desc()).limit(1)  # type: ignore[attr-defined]
+        ).first()
+    return str(got or "")
+
+
+class NightLandUndoTool(Tool):
+    """25-c: Undo a merge the way its plan says (asks every time)."""
+
+    name = UNDO
+    description = (
+        "Undo a merge Iron Jarvis made (Merge all that passed, the board's or chat's): `merge_id` the merge "
+        "(night_land's answer names it; empty = the newest merge that can be undone). The user sees which Undo "
+        "it gets on the card (put the branch back exactly, or add commits that reverse it) and says yes first. "
+        "Only when the user asked to undo a merge."
+    )
+    input_schema = {"type": "object", "properties": {"merge_id": {"type": "string"}}}
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def _plan(self, args: Any) -> "tuple[dict[str, Any] | None, str]":
+        from ..daemon.routes import night_land as NL
+
+        if _d(self.platform) is None:
+            return None, NEEDS_THE_APP
+        engine = self.platform.engine
+        rid = str((args or {}).get("merge_id") or "").strip()[:80] if isinstance(args, dict) else ""
+        if not rid:
+            rid = await asyncio.to_thread(_newest_merge, engine)
+        if not rid:
+            return None, NO_MERGE_YET
+        rec = await asyncio.to_thread(NL.record_view, engine, rid)
+        if rec is None:
+            return None, NL.NO_SUCH_MERGE
+        undo = rec.get("undo") or {}
+        if rec.get("undone"):
+            return None, rec.get("undo_words") or "That merge was undone already."
+        if not undo.get("how") or undo.get("how") == "refused":
+            return None, str(undo.get("words") or "That merge cannot be undone.")
+        return rec, ""
+
+    @staticmethod
+    def _words(rec: dict[str, Any]) -> str:
+        n = int(rec.get("merged") or 0)
+        return (f"Undo the merge of {n} branch{'es' if n != 1 else ''} into {rec.get('into') or rec.get('base')}: "
+                f"{(rec.get('undo') or {}).get('words') or ''}")
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
+        key = json.dumps([str(getattr(ctx, "thread_id", "") or ""),
+                          str((args or {}).get("merge_id") or "").strip() if isinstance(args, dict) else ""])
+        try:
+            rec, _why = await self._plan(args)
+        except Exception:  # noqa: BLE001
+            log.warning("the merge's Undo card could not be read", exc_info=True)
+            rec = None
+        if rec is None:
+            with _LOCK:
+                _UNDO_CARDS.pop(key, None)
+            return SpendCheck(ask=False)
+        _keep(_UNDO_CARDS, key, (str(rec["id"]), str(rec["undo"]["how"])))
+        return SpendCheck(ask=True, words=self._words(rec), once_only=True, attended_only=True)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..daemon.routes import night_land as NL
+
+        key = json.dumps([str(getattr(ctx, "thread_id", "") or ""),
+                          str((args or {}).get("merge_id") or "").strip() if isinstance(args, dict) else ""])
+        with _LOCK:
+            shown = _UNDO_CARDS.pop(key, None)
+        rec, why = await self._plan(args)
+        if shown is None:
+            return ToolResult(ok=False, error=why or NO_UNDO_CARD)
+        if rec is None:
+            return ToolResult(ok=False, error=why)
+        if (str(rec["id"]), str(rec["undo"]["how"])) != shown:
+            return ToolResult(ok=False, error=UNDO_CHANGED.format(words=self._words(rec)))
+        done = await NL.undo(_d(self.platform), shown[0], shown[1])
+        if not isinstance(done, dict):
+            return ToolResult(ok=False, error=str(_body(done).get("detail") or "Nothing was undone."))
+        return ToolResult(ok=True, output=str(done.get("undo_words") or "Undone."),
+                          data={"merge_id": shown[0], "how": shown[1], "night": str(done.get("night") or "")})
+
+
+def merge_tools(platform: Any) -> list[Tool]:
+    return [NightLandPreviewTool(platform), NightLandTool(platform), NightLandUndoTool(platform)]
+
+
+# --------------------------------------------------------------------------- #
+# the words that arm them (pure, linear: bounded repeats)
+# --------------------------------------------------------------------------- #
+
+#: "merge last night's work", "merge what passed", "land last night's work",
+#: "merge the coding session's branch", "merge my branches into main". Never
+#: "merge these PDFs", "merge cells", "merge two spreadsheets", "we land at
+#: nine", "the branch office".
+_MERGE_ASK = re.compile(
+    r"\b(?:merge|land)\b[^\n.?!]{0,60}?"
+    r"\b(?:last\s+night|overnight|night['’]?s\s+(?:work|tasks?|branch(?:es)?)|night\s+(?:tasks?|work|shift)"
+    r"|branch(?:es)?(?!\s+offices?)|coding\s+(?:sessions?|work|tasks?)|(?:what|that|which|tasks?)\s+passed"
+    r"|passing\s+(?:tasks?|branch(?:es)?|work)|ready\s+to\s+review)\b"
+    r"|\bmerge\b[^\n.?!]{0,60}?\binto\s+(?:main|master|develop|dev|trunk)\b"
+    r"|\bmerge\s+all\s+that\s+passed\b",
+    re.IGNORECASE,
+)
+#: "undo the merge", "undo last night's merge", "reverse that merge".
+_UNDO_ASK = re.compile(
+    r"\b(?:undo|revert|reverse|roll\s+back|take\s+back|put\s+back)\b[^\n.?!]{0,40}?\bmerge\b",
+    re.IGNORECASE,
+)
+#: "what would be merged", "what can I merge" — a question about a merge.
+_MERGE_LOOK = re.compile(
+    r"\b(?:what|which|anything)\b[^\n.?!]{0,40}?\b(?:merge|merged|merging)\b",
+    re.IGNORECASE,
+)
+
+
+def merge_tools_for(text: str) -> list[str]:
+    """The merge tools a chat message asks for. An order to merge arms the
+    preview and the merge; an order to undo a merge arms the Undo; a QUESTION
+    keeps only the preview ("what would last night's merge do?"). Never
+    raises; a message with no merge word arms nothing. Pure."""
+    from . import records as R
+
+    try:
+        t = str(text or "")[:4000]
+        if "merg" not in t.lower() and "land" not in t.lower():
+            return []
+        out: list[str] = []
+        question = R.is_question(t)
+        if _UNDO_ASK.search(t) is not None and not question:
+            out.append(UNDO)
+        if _MERGE_ASK.search(t) is not None:
+            out += [PREVIEW] if question else [PREVIEW, MERGE]
+        elif question and _MERGE_LOOK.search(t) is not None and (
+                "night" in t.lower() or "branch" in t.lower() or "coding" in t.lower()):
+            out.append(PREVIEW)
+        return list(dict.fromkeys(out))
+    except Exception:  # noqa: BLE001 — a matcher fault arms nothing
+        log.debug("merge arming failed", exc_info=True)
+        return []
+
+
+__all__ = [
+    "MERGE", "NAMES", "PREVIEW", "UNDO", "NightLandPreviewTool", "NightLandTool", "NightLandUndoTool", "card_of",
+    "merge_tools", "merge_tools_for", "preview_words",
+]

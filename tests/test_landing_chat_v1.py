@@ -1,0 +1,345 @@
+"""25-c (R5.17): MERGE FROM CHAT — ``night_land_preview``, ``night_land``,
+``night_land_undo`` (``settings/records_merge``), and the phone's morning
+line.
+
+Driven through the REAL app factory, the REAL stream lane (``/chat/stream``:
+the approval card, the registry's gate) and the REAL POST lane, on a scratch
+repository with real git. Only the chat's own model is scripted (it calls
+``night_land``).
+
+Pinned:
+* chat arms the merge for an order to merge coding work ("merge last night's
+  work"), only the preview for a question, the Undo for "undo the merge",
+  and nothing for an everyday merge ("merge these PDFs", "merge cells");
+* BOTH chat lanes give the same card: the stream lane's approval card IS the
+  preview (its words, and the landings in full, in every level: Don't ask
+  and Auto too); the POST lane, made to run it, says "NOT RUN" with the same
+  words and merges nothing; Deny merges nothing;
+* a yes merges EXACTLY the listed heads (the night's task and the session
+  named), and a head that moved after the card is refused with nothing
+  merged; a call with no card merges nothing;
+* the Undo from chat asks on its card (its plan in words) and puts the
+  branch back;
+* the phone's morning message says "2 passed: merge them in the app." and
+  merges nothing (D-25.2); from a paired phone the merge is held.
+
+A scratch home; never the running app, a model or a coding tool.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from iron_jarvis.daemon.chat_turn import run_chat_turn
+from iron_jarvis.daemon.routes import merge_any as MA
+from iron_jarvis.daemon.schemas import ChatBody
+from iron_jarvis.harness import night_morning as M
+from iron_jarvis.phone import allowed as PA
+from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+from iron_jarvis.providers.router import RouteResult
+from iron_jarvis.settings import records as REC
+from iron_jarvis.settings import records_build as RB
+from iron_jarvis.settings import records_merge as RM
+from iron_jarvis.tools.base import ToolContext
+from tests.test_build_git_v1375 import git, make_repo, no_real_gh
+from tests.test_chat_turn_stop_v1241 import _asgi_post, _drive_stream
+from tests.test_landing_any_branch_v1 import NIGHT, code_branch, keep_command, land_count, night_task, summary
+
+pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(600)]
+
+ASK = "merge last night's work and my coding session's branch"
+TURN = "turn-merge-chat"
+
+
+@pytest.fixture(autouse=True)
+def _no_gh(monkeypatch):
+    no_real_gh(monkeypatch)
+
+
+@pytest.fixture()
+def app(tmp_path):
+    from iron_jarvis.daemon.app import create_app
+
+    return create_app(str(tmp_path / "home"))
+
+
+@pytest.fixture()
+def repo(tmp_path) -> Path:
+    r = make_repo(tmp_path / "shop")
+    (r / ".gitignore").write_bytes(b"__pycache__/\n")
+    git("add", "-A", cwd=r)
+    git("commit", "-q", "-m", "ignore caches", cwd=r)
+    return r
+
+
+PASSING = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_{n}(self):\n        self.assertTrue(True)\n"
+
+
+async def world(app, repo: Path) -> dict:
+    """A night with one passing task, and a Chat › Code session on its own
+    branch that is not a night task."""
+    keep_command(app, repo)
+    night = await code_branch(app, repo, {"n.py": "N = 1\n", "test_n.py": PASSING.format(n="n")}, "Add n")
+    tid = night_task(app, repo, night, "Add n", position=1)
+    summary(app, [tid])
+    code = await code_branch(app, repo, {"c.py": "C = 1\n", "test_c.py": PASSING.format(n="c")}, "Add c")
+    return {"night": night, "task": tid, "code": code, "call": {"night": "last", "cards": [code["card"]]}}
+
+
+async def expected(app, call: dict) -> tuple[str, dict]:
+    out = await MA.look_now(app.state.d, call["cards"], call["night"], leave_fixes=True, put_back=False)
+    return RM.preview_words(out) + "\n" + RM.PUSH_LINE, out
+
+
+def _names(tools_: Any) -> list[str]:
+    return [getattr(t, "name", None) or (t.get("name") if isinstance(t, dict) else "") for t in tools_ or []]
+
+
+def chat_model(app, monkeypatch, call: dict) -> dict[str, Any]:
+    """The chat's own model: while ``night_land`` is armed, round one calls
+    it; later rounds say "Done."."""
+    router = app.state.platform.router
+    seen: dict[str, Any] = {"rounds": 0, "tools": []}
+
+    async def stream(**kw):
+        names = _names(kw.get("tools"))
+        seen["tools"].append(names)
+        i = seen["rounds"]
+        seen["rounds"] += 1
+        if i == 0 and RM.MERGE in names:
+            resp = LLMResponse(text="", tool_calls=[ToolCall(id="m0", name=RM.MERGE, arguments=dict(call))])
+        else:
+            resp = LLMResponse(text="Done.")
+        yield {"type": "final", "response": resp, "provider": "mock", "model": "mock"}
+
+    monkeypatch.setattr(router, "stream", stream)
+    return seen
+
+
+async def run_stream(app, mode: str, decision: str) -> tuple[list, list]:
+    order: list[dict] = []
+
+    async def on_frame(ev, data):
+        if ev == "approval":
+            order.append(data)
+            status, said = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": decision})
+            assert status == 200, (mode, status, said)
+
+    body = {"messages": [{"role": "user", "content": ASK}], "auto_tools": True, "approval_mode": mode,
+            "turn_id": f"{TURN}-{mode}-{decision}", "mcp_cards": True}
+    frames = await _drive_stream(app, body, on_frame)
+    return frames, order
+
+
+def _ctx(app, thread: str) -> ToolContext:
+    p = app.state.platform
+    return ToolContext(workspace=Path(p.config.home), session_id="chat", agent_run_id="r-25c", config=p.config,
+                       event_bus=p.event_bus, engine=p.engine, thread_id=thread)
+
+
+# --------------------------------------------------------------------------- #
+# arming
+# --------------------------------------------------------------------------- #
+
+
+def test_chat_arms_the_merge_for_coding_work_only():
+    for text in ("merge last night's work", "land last night's work", "Merge all that passed",
+                 "merge my coding session's branch into main", "merge my branches into main",
+                 "merge what passed overnight", ASK):
+        armed = REC.record_tools_for(text)
+        assert RM.MERGE in armed and RM.PREVIEW in armed, text
+        assert RM.MERGE in RB.build_tools_for(text), text
+    for text in ("what would last night's merge do?", "which branches would merge into main?"):
+        armed = REC.record_tools_for(text)
+        assert RM.PREVIEW in armed and RM.MERGE not in armed, text
+    for text in ("undo the merge", "reverse last night's merge", "roll back that merge"):
+        assert RM.UNDO in REC.record_tools_for(text), text
+    for text in ("merge these PDFs into one", "merge cells A1 to C1", "merge the two spreadsheets",
+                 "we land at nine tonight", "merge the branch office contacts", "how do I merge two documents?",
+                 "merge my notes from the meeting"):
+        assert not set(RM.NAMES) & set(REC.record_tools_for(text)), text
+    assert RB.TIERS[RM.MERGE] == REC.RECORD_TOOL_TIERS[RM.MERGE] == "ask"
+    assert RB.TIERS[RM.UNDO] == REC.RECORD_TOOL_TIERS[RM.UNDO] == "ask"
+    assert RB.TIERS[RM.PREVIEW] == REC.RECORD_TOOL_TIERS[RM.PREVIEW] == "allow"
+    # D-25.2: from a paired phone (and a destination's message) it is held.
+    assert PA.PHONE_HELD_TOOLS[RM.MERGE] == PA.PHONE_HELD_TOOLS[RM.UNDO]
+    assert RM.PREVIEW in PA.PHONE_SAFE_RECORD_TOOLS
+
+
+# --------------------------------------------------------------------------- #
+# both lanes give the same card; a yes merges exactly the listed heads
+# --------------------------------------------------------------------------- #
+
+
+async def test_both_lanes_give_the_same_card_and_a_yes_merges_exactly_the_listed_heads(app, repo, monkeypatch):
+    w = await world(app, repo)
+    words, out = await expected(app, w["call"])
+    [land] = out["landings"]
+    assert [s["task_id"] for s in land["steps"]] == [w["task"], w["code"]["card"]], land
+    assert "'Add n'" in words and "'Add c'" in words and RM.PUSH_LINE in words, words
+    before = git("rev-parse", "main", cwd=repo)
+
+    # The stream lane: the card IS the preview, in every level; Deny merges nothing.
+    for mode in ("always_ask", "auto", "yolo"):
+        seen = chat_model(app, monkeypatch, w["call"])
+        frames, order = await run_stream(app, mode, "deny")
+        assert seen["tools"] and RM.MERGE in seen["tools"][0], mode
+        assert len(order) == 1, (mode, order)
+        frame = order[0]
+        assert frame["tool"] == RM.MERGE and frame["once_only"] is True, mode
+        assert frame["cost_note"] == words, (mode, frame["cost_note"])
+        card = frame["start_card"]
+        assert card["kind"] == "merge" and [x["id"] for x in card["landings"]] == [land["id"]], mode
+        assert [s["task_id"] for s in card["landings"][0]["steps"]] == [w["task"], w["code"]["card"]]
+        assert frame.get("can_always") is False, mode
+        assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0, mode
+
+    # The POST lane: never armed by the sentence (the ask tier); armed by
+    # name, the same card in words and nothing merged.
+    platform = app.state.platform
+    real_router = platform.router
+
+    class _PostModel:
+        default_provider = "mock"
+
+        def __init__(self) -> None:
+            self.rounds: list[dict] = []
+
+        async def complete(self, **kw):
+            self.rounds.append({"tools": _names(kw.get("tools")), "messages": list(kw.get("messages") or [])})
+            if len(self.rounds) == 1 and RM.MERGE in self.rounds[0]["tools"]:
+                return RouteResult(LLMResponse(text="", tool_calls=[ToolCall(id="p0", name=RM.MERGE,
+                                                                             arguments=dict(w["call"]))], usage={}),
+                                   "mock", "mock")
+            return RouteResult(LLMResponse(text="Done.", usage={}), "mock", "mock")
+
+    try:
+        model = _PostModel()
+        platform.router = model
+        await run_chat_turn(platform, {}, ChatBody(messages=[{"role": "user", "content": ASK}], auto_tools=True,
+                                                   thread_id="chat_post"))
+        assert RM.MERGE not in model.rounds[0]["tools"]
+        model = _PostModel()
+        platform.router = model
+        await run_chat_turn(platform, {}, ChatBody(messages=[{"role": "user", "content": ASK}], tools=[RM.MERGE],
+                                                   thread_id="chat_post"))
+    finally:
+        platform.router = real_router
+    told = [m for m in model.rounds[1]["messages"] if getattr(m, "role", "") == "tool"]
+    assert len(told) == 1
+    content = str(told[0].content)
+    assert content.startswith("NOT RUN: ") and words in content, content
+    assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+    # The yes: exactly the listed heads, merged; nothing pushed.
+    chat_model(app, monkeypatch, w["call"])
+    frames, order = await run_stream(app, "approve_for_me", "once")
+    assert len(order) == 1 and order[0]["cost_note"] == words
+    assert land_count(app) == 1, frames[-5:]
+    for name in ("n.py", "c.py"):
+        assert (repo / name).is_file(), name
+    assert len(git("rev-list", "--first-parent", f"{before}..main", cwd=repo).split()) == 2
+    assert git("remote", cwd=repo) == ""
+    # The reply is told what the record says (the ledger's row).
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ToolInvocation
+
+    with session_scope(platform.engine) as db:
+        rows = [r for r in db.exec(select(ToolInvocation).where(ToolInvocation.tool == RM.MERGE)) if r.ok]
+    assert len(rows) == 1 and "Nothing was pushed." in rows[0].output, [r.output for r in rows]
+    assert "Undo puts main back" in rows[0].output, rows[0].output
+
+    # The Undo from chat: its card says the plan; the yes puts main back.
+    undo = app.state.platform.registry.get(RM.UNDO)
+    ctx = _ctx(app, "chat_undo")
+    check = await undo.spend_check({}, ctx)
+    assert check is not None and check.ask is True and check.once_only is True, check
+    assert f"Undo puts main back at {before[:7]}" in check.words, check.words
+    res = await undo.execute({}, ctx)
+    assert res.ok, res.error
+    assert git("rev-parse", "main", cwd=repo) == before
+    # Nothing more to undo: no card, said in words.
+    check = await undo.spend_check({}, ctx)
+    assert check is not None and check.ask is False
+    res = await undo.execute({}, ctx)
+    assert not res.ok and res.error
+
+
+async def test_a_head_that_moved_after_the_card_is_refused_and_no_card_merges_nothing(app, repo):
+    w = await world(app, repo)
+    tool = app.state.platform.registry.get(RM.MERGE)
+    ctx = _ctx(app, "chat_moved")
+    before = git("rev-parse", "main", cwd=repo)
+    # No card shown first: nothing merges.
+    res = await tool.execute(w["call"], ctx)
+    assert not res.ok and res.error == RM.NO_CARD, res
+    # The card, then the session's head moves: refused, nothing merged.
+    check = await tool.spend_check(w["call"], ctx)
+    assert check is not None and check.ask is True and check.card["kind"] == "merge"
+    (w["code"]["wt"] / "c.py").write_bytes(b"C = 2\n")
+    git("commit", "-q", "-am", "more", cwd=w["code"]["wt"])
+    res = await tool.execute(w["call"], ctx)
+    assert not res.ok and res.error.startswith("Nothing was merged: what would be merged changed"), res
+    assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+    # The card is used once: the same call again has no card.
+    res = await tool.execute(w["call"], ctx)
+    assert not res.ok and res.error == RM.NO_CARD
+    assert land_count(app) == 0
+
+
+async def test_the_reader_merges_nothing_and_says_the_list(app, repo):
+    w = await world(app, repo)
+    reader = app.state.platform.registry.get(RM.PREVIEW)
+    before = git("rev-parse", "main", cwd=repo)
+    res = await reader.execute(w["call"], _ctx(app, "chat_read"))
+    assert res.ok, res.error
+    assert "'Add n'" in res.output and "'Add c'" in res.output and RM.PUSH_LINE in res.output
+    assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+
+# --------------------------------------------------------------------------- #
+# the phone line: what passed, and nothing merged (D-25.2)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_phone_line_counts_and_says_merge_in_the_app():
+    assert M.passed_line(0) == ""
+    assert M.passed_line(1) == "1 passed: merge it in the app."
+    assert M.passed_line(5) == "5 passed: merge them in the app."
+    payload = M.notice_payload(NIGHT, [], passed=5)
+    assert payload["passed"] == 5
+    assert "5 passed: merge them in the app." in M.phone_message(payload).splitlines()
+    assert "passed:" not in M.phone_message(M.notice_payload(NIGHT, []))
+
+
+async def test_the_morning_message_says_how_many_passed_and_merges_nothing(app, repo, monkeypatch):
+    from iron_jarvis.core.events import EventType
+    from iron_jarvis.daemon.routes import night as NR
+
+    keep_command(app, repo)
+    a = await code_branch(app, repo, {"a.py": "A = 1\n", "test_a.py": PASSING.format(n="a")}, "Add a")
+    b = await code_branch(app, repo, {"b.py": "B = 1\n", "test_b.py": PASSING.format(n="b")}, "Add b")
+    summary(app, [night_task(app, repo, a, "Add a", position=1), night_task(app, repo, b, "Add b", position=2)])
+    before = git("rev-parse", "main", cwd=repo)
+    platform = app.state.platform
+    sent: list[dict] = []
+    real = platform.event_bus.publish
+
+    async def publish(kind, payload, **kw):
+        if kind == EventType.BUILD_NIGHT_SUMMARY:
+            sent.append(payload)
+        return await real(kind, payload, **kw)
+
+    monkeypatch.setattr(platform.event_bus, "publish", publish)
+    assert await NR._announce_once(platform, NIGHT) is True  # noqa: SLF001
+    [payload] = sent
+    assert payload["passed"] == 2
+    message = M.phone_message(payload)
+    assert "2 passed: merge them in the app." in message.splitlines(), message
+    # It merges nothing.
+    assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0

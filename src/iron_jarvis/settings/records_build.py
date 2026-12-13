@@ -151,9 +151,12 @@ ISSUE_TOOLS: tuple[str, ...] = ("night_issues_set",)
 #: Next leaps 46-b (R3.31): the answer to a night task held because it would
 #: run its account out (Start anyway / Wait for the reset).
 ANSWER_TOOLS: tuple[str, ...] = ("night_task_answer",)
+#: 25-c (R5.17): merge from chat — what would be merged, the merge (its card
+#: is the preview) and its Undo (``settings/records_merge``).
+MERGE_TOOLS: tuple[str, ...] = ("night_land_preview", "night_land", "night_land_undo")
 #: The ones that only READ: a question still arms them.
 READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
-                     "coding_board", "code_list"})
+                     "coding_board", "code_list", "night_land_preview"})
 #: Each tool's default permission (``core/config.py`` holds the same rows).
 TIERS: dict[str, str] = {
     # 12-a: allow — it starts nothing; the sender's own Start on its card does.
@@ -186,6 +189,11 @@ TIERS: dict[str, str] = {
     # 46-b: Start anyway starts unattended work on an account the look ahead
     # says will likely run out: the user says yes on a card (with an Undo).
     "night_task_answer": "ask",
+    # 25-c: the preview reads; the merge and its Undo ask on their card every
+    # time, in every level (``records_merge``).
+    "night_land_preview": "allow",
+    "night_land": "ask",
+    "night_land_undo": "ask",
 }
 #: The record kinds this module's Undo serves (``records.restore``).
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
@@ -4093,7 +4101,10 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The twenty-two tools, for ``records.record_tools``."""
+    """The twenty-five tools, for ``records.record_tools`` (25-c: the three
+    merge tools of ``records_merge``)."""
+    from .records_merge import merge_tools
+
     return [
         CodeStartTool(platform),
         CodeListTool(platform),
@@ -4117,6 +4128,7 @@ def build_record_tools(platform: Any) -> list[Tool]:
         CodingSessionSealedTool(platform),
         NightIssuesSetTool(platform),
         NightTaskAnswerTool(platform),
+        *merge_tools(platform),
     ]
 
 
@@ -4702,6 +4714,11 @@ def build_tools_for(text: str) -> list[str]:
         # start (its card is the start card; only the yes starts it).
         if _COUNCIL_ASK.search(t) is not None:
             out.append("council_start")
+        # 25-c (R5.17): "merge last night's work" arms the merge (its card is
+        # the preview); a question only the preview; "undo the merge" the Undo.
+        from .records_merge import merge_tools_for
+
+        out += merge_tools_for(t)
         nightish = any(w in low for w in ("tonight", "night", "overnight", "task", "queue", "sleep", "move", "bump"))
         # 22-a (R1.9): the check after each Build › Code reply.
         checkish = "test" in low or "check" in low
@@ -4781,7 +4798,8 @@ def build_tools_for(text: str) -> list[str]:
 
 
 __all__ = [
-    "ANSWER_TOOLS", "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS",
+    "ANSWER_TOOLS", "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS", "MERGE_TOOLS", "NIGHT_TOOLS",
+    "PHONE_TOOLS",
     "READERS",
     "ROOM_TOOLS",
     "SNAP", "TIERS",

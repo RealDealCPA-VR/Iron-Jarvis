@@ -462,6 +462,9 @@ ASK_WORDS: dict[str, str] = {
     "code_carry_on": "ask on your phone before carrying coding work on in the same session",
     # Next leaps 23-c: the council asked in chat.
     "council_start": "start the council on a coding task in a folder",
+    # 25-c: merge from chat, and its Undo.
+    "night_land": "merge coding branches that passed into the branch each started from",
+    "night_land_undo": "undo a merge of coding branches",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
     "night_issues_set": "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
     # Next leaps 46-b: the Tonight row's two presses on a task held for its account.
@@ -863,6 +866,10 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "code_carry_on": ("asked on your phone before carrying coding work on in the same session", "carry-on card"),
     # Next leaps 23-c: the council asked in chat. Twin: lib/runWords.ts.
     "council_start": ("started the council on a coding task in a folder", "council"),
+    # 25-c: merge from chat. Twin: lib/runWords.ts.
+    "night_land_preview": ("looked at what would be merged", "merge preview"),
+    "night_land": ("merged coding branches that passed", "merge"),
+    "night_land_undo": ("undid a merge of coding branches", "merge Undo"),
     # 26-a (R2.16): a pull request's review comments. Twin: lib/runWords.ts.
     "pr_comments_list": ("read the review comments on a pull request", "review comments lookup"),
     "pr_comments_quiet": ("switched telling you about a pull request's review comments", "review comments switch"),

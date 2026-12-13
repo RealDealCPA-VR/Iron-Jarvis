@@ -116,6 +116,10 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         # 23-c: nor the council (a flagged page must not start coding tools
         # and models on the user's plans in their folder).
         "council_start",
+        # 25-c: nor a merge or its Undo (a flagged page must not move the
+        # user's branch).
+        "night_land",
+        "night_land_undo",
         # 26-c: nor a folder's "Queue issues labelled jarvis" switch (a flagged
         # page must not start unattended work from GitHub).
         "night_issues_set",
