@@ -91,8 +91,14 @@ function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").
   const started = !r.error && !/error while loading shared libraries/.test(err);
   const lib = started ? (err.match(HOLD_HOOK_MISSING_LIB) || [])[1] || "" : "";
   // The toolkit's no-screen words, from a program that started and was
-  // ended by them (exit 1, its error handler's own code), nothing else.
-  const noScreen = started && r.status === 1 && HOLD_HOOK_NO_SCREEN.test(err);
+  // ended by them (exit 1, its error handler's own code), and nothing else
+  // wrong: either the probe said the hook loaded first (the words then came
+  // as the library closed), or they are all it said. A broken module also
+  // loads the native library, whose closing then says the same words and
+  // turns its exit into 1, so its own error line keeps it a failure.
+  const errLines = err.split(/\r?\n/).filter((l) => l.trim());
+  const onlyNoScreen = errLines.length > 0 && errLines.every((l) => HOLD_HOOK_NO_SCREEN.test(l));
+  const noScreen = started && r.status === 1 && HOLD_HOOK_NO_SCREEN.test(err) && (out.includes(HOLD_HOOK_LOADS) || onlyNoScreen);
   return { ok: false, detail, missingLib: lib, noScreen };
 }
 
