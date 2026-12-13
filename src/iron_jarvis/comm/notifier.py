@@ -258,7 +258,7 @@ EVENT_WORDS: dict[str, str] = {
     "browser.navigation_completed": "A browser tab finished loading a page",
     "browser.tab_removed": "A browser tab was closed",
     "browser.download_completed": "A browser download finished",
-    "browser.replay_finished": "A recorded task ran in the Jarvis browser",
+    "browser.replay_finished": "A recorded task ran",
     "desktop.reading": "Jarvis read a program's window",
     "desktop.acting": "Jarvis acted in a program's window",
     "detection.finding": "A safety check flagged something",
@@ -980,7 +980,9 @@ def is_woken_goal_run(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get("woken") is True
 
 
-#: Next leaps 07-b: ``browser/replay.EVENT_FINISHED`` (a recorded task's run).
+#: Next leaps 07-b: ``browser/replay.EVENT_FINISHED`` (a recorded task's run;
+#: 35-c: a recorded task in a program's window says it too, ``where:
+#: "desktop"``, so the bell, the tray and the phone say both the same way).
 REPLAY_FINISHED = "browser.replay_finished"
 
 

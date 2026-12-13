@@ -46,6 +46,7 @@ import type { Schedule, ScheduleScript } from "@/lib/types";
 import { Modal } from "@/components/Modal";
 import { HeldOks } from "@/components/workflow/HeldOks";
 import { RecordedTaskRow } from "@/components/schedules/RecordedTaskRow";
+import { DesktopTaskRow } from "@/components/schedules/DesktopTaskRow";
 import { JarvisBrowserUse } from "@/components/browser/JarvisBrowserUse";
 import { ReportsTo } from "@/components/ReportsTo";
 import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/FolderChip";
@@ -1242,6 +1243,15 @@ export default function SchedulesPage() {
                                   name={s.name}
                                   skill={s.replay}
                                   browser={s.browser}
+                                  proof={s.proof}
+                                  onChanged={reload}
+                                />
+                                {/* Next leaps 35-c: a recorded task in a
+                                    program's window: its proof, its picture,
+                                    Allow (naming each program) and Check it. */}
+                                <DesktopTaskRow
+                                  name={s.name}
+                                  task={s.desktop}
                                   proof={s.proof}
                                   onChanged={reload}
                                 />

@@ -35,14 +35,14 @@ class DesktopReplayTool(Tool):
 
     name = "desktop_replay"
     description = (
-        "Run a task saved from a chat in another program's window, step by step by code, and check what "
+        "Run a recorded task in another program's window (saved from a chat), step by step by code, and check what "
         "shows it worked. Used by a schedule; it asks before it runs."
     )
     permission_key = "desktop_replay"
     input_schema = {
         "type": "object",
         "properties": {
-            "task": {"type": "string", "description": "The saved task's name."},
+            "task": {"type": "string", "description": "The recorded task's name."},
             "steps": {"type": "string", "description": "The hash of its steps.json."},
         },
         "required": ["task", "steps"],
@@ -79,7 +79,7 @@ class DesktopReplayTool(Tool):
         live = R._live_of(ctx)
         if live is not None and live.emergency():
             return refused(
-                "Emergency stop is on, so the saved desktop task did not run. Nothing was done.", status=R.CANCELLED
+                "Emergency stop is on, so the recorded task did not run. Nothing was done.", status=R.CANCELLED
             )
         try:
             task = await asyncio.to_thread(load_task, self.home, str(args.get("task") or ""))

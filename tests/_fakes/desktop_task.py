@@ -61,6 +61,8 @@ class FakeDesk:
         self.acts: list[dict[str, Any]] = []
         #: Called with each act request before it is answered.
         self.on_act: Any = None
+        #: Called with each look request (and how many looks so far) first.
+        self.on_look: Any = None
 
     def ops(self) -> list[str]:
         return [str(r.get("op")) for r in self.asks]
@@ -71,6 +73,8 @@ class FakeDesk:
         if op == "windows":
             return {"ok": True, "windows": [dict(w) for w in self.windows]}
         if op == "look":
+            if self.on_look is not None:
+                self.on_look(request, self.ops().count("look"))
             target = next((w for w in self.windows if w["id"] == request.get("window")), None)
             if target is None:
                 return {"ok": False, "code": "gone", "error": "That window is not open any more."}

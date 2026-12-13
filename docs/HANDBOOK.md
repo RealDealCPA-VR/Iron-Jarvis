@@ -250,6 +250,59 @@ Nothing to set up: there is no new setting and no new page.
 
 ---
 
+## A task Jarvis did in a program's window can run on a schedule while you are away (v1.737.0)
+
+When Jarvis has done something in a program's window in a chat while you
+watched (pressed a button, typed in a box, chose an item, pressed a key), you
+can keep it as a **recorded task** and put it on a schedule. It then runs in
+that program by itself, with nobody there, and each run shows where it
+finished. "Save what you just did in Notepad as Weekly note, and run it every
+Monday at 9."
+
+- **Save it from the same chat.** Ask Jarvis to save it, with a name and what
+  shows it worked: the window's title contains some words, the window shows
+  some words, or it shows a button (or another control) by its name. At
+  least one check is needed. Jarvis lists the steps it kept, like **press the
+  menu item “Word wrap” in Notepad**, and where the task was kept on this PC.
+  Each step keeps the control by its kind and its name, never what was typed
+  in the chat. A typing step needs the text to type there every time, said by
+  you for the task; text that looks like a password or a key is refused. A
+  control whose name reads like instructions to the AI is not kept.
+- **Allow it.** On **Schedules** its row says **Runs the recorded task
+  “Weekly note” in Notepad.** and has **Allow**. The first press names every
+  program the task works in; the second says yes for those programs and for
+  this task. Jarvis must already be allowed to act in each program (the
+  program's own **Read and act**). Until then a run stops with "Needs you"
+  and nothing is read or done. The yes for the task lasts 30 days; then the
+  row asks again. If the task's steps change, it asks again. Under Settings ›
+  Permissions & ledger › Programs, a program with that yes shows **May run
+  with nobody there** with **Turn off**; nothing there turns it on. Switching
+  the program to **No** or **Read only**, or adding it to **Never touched**,
+  takes the yes back too.
+- **It stops rather than guess.** Before each step it reads the program's
+  window again and finds the control by its kind and name (and the program's
+  own id for it). If it is not there, or two match, the run stops at that
+  step and says which; it never clicks a place on the screen. A program with
+  no window open stops it "Needs you". Anything that reads as deleting,
+  sending, paying or confirming (and Enter in a box) needs your OK, and with
+  nobody there the run stops with "Needs you" and does nothing in that step.
+  Saving a file goes only into the folder of the chat the task was saved
+  from, as in a chat. The orange border and **Stop Jarvis** show while it
+  acts, and the Stop key works; **Emergency stop** stops a run before its next
+  step. It acts only while the Iron Jarvis app is open on this PC.
+- **Done only with proof.** A run says **Done** only when every check passed
+  on one last read of the window. A picture of the window as it finished is
+  kept: **Picture** on the schedule's row and on the bell's line, and its
+  place on this PC in the schedule's notice. A run that did not end Done is
+  counted on the bell and said once on this PC.
+- **Check it** on the row finds the program's window and the first control
+  the task needs, and changes nothing. A rehearsal of the schedule does the
+  same.
+- **Where it runs.** A recorded task in a program's window runs only from its
+  schedule, on Windows. A chat or an agent run cannot start one.
+
+---
+
 ## Change the words of a saved deck, and chat beside Word or PowerPoint (v1.736.0)
 
 Say "change the date on slide 3 of Quarterly review.pptx" in Chat about a deck

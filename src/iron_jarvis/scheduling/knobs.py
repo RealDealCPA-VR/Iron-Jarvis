@@ -334,10 +334,10 @@ def validate_knobs(
         # and its checks as saved) is read by ``desktop/replay.check_schedule_knob``.
         raw_desktop = payload.get("desktop")
         if not isinstance(raw_desktop, str) or not raw_desktop.strip():
-            raise KnobError("desktop must name the saved desktop task to run")
+            raise KnobError("desktop must name the recorded task to run in a program's window")
         if "browser" in payload or "replay" in payload:
             raise KnobError(
-                "A schedule runs either a recorded task in the Jarvis browser or a saved desktop task, not both."
+                "A schedule runs either a recorded task in the Jarvis browser or one in a program's window, not both."
             )
 
 

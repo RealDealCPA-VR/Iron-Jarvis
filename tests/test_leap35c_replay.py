@@ -220,6 +220,8 @@ def test_emergency_stop_stops_the_run_before_the_next_step(platform, desk, tmp_p
         platform.config.autonomy_kill_switch = False
     assert status == BR.CANCELLED and words.startswith("Emergency stop was turned on"), words
     assert [r["action"] for r in desk.acts] == ["set_value"] and row["steps_done"] == 1
+    # Read before the next step: its window is not even read again.
+    assert desk.ops().count("look") == 1
 
 
 def test_emergency_stops_press_reaches_a_run_in_flight(platform, desk, tmp_path):
@@ -233,6 +235,7 @@ def test_emergency_stops_press_reaches_a_run_in_flight(platform, desk, tmp_path)
     status, words, row = T.fire(platform)
     assert seen and len(seen[0]) == 1 and seen[0][0].startswith(DR.SESSION_PREFIX)
     assert status == BR.CANCELLED, words
+    assert words.startswith("Emergency stop was turned on") or "may already have happened" in words, words
     assert len(desk.acts) == 1 and row["steps_done"] <= 1
 
 
@@ -300,3 +303,91 @@ def test_a_rehearsal_is_the_pre_check(platform, desk, tmp_path):
     assert out["ok"] is True and out["detail"].startswith("Ready: "), out
     assert desk.acts == []
     assert DR.last_runs(platform.engine, [T.SCHEDULE]) == {}
+
+
+def test_a_check_that_does_not_pass_is_not_done_and_keeps_its_picture(platform, desk, tmp_path):
+    T.save_default(platform, tmp_path, checks=[{"kind": "text_present", "value": "Saved to the team folder"}])
+    T.add_schedule(platform)
+    T.allow(platform)
+    status, words, row = T.fire(platform)
+    assert status == BR.NOT_PROVED
+    assert words.startswith("Could not prove it finished: the window shows “Saved to the team folder” was not true")
+    assert row["checks"] == [{"kind": "text_present", "value": "Saved to the team folder", "passed": False}]
+    assert Path(row["picture_path"]).is_file() and row["steps_done"] == 2
+
+
+def test_the_stop_button_stops_a_run_and_a_step_cut_off_may_have_happened(platform, desk, tmp_path):
+    from iron_jarvis.desktop import acting
+
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    hold = {"n": 0}
+
+    async def stop_now(request):
+        hold["n"] += 1
+        acting.stop(None)  # the desktop app's Stop button (no turn named)
+        await asyncio.sleep(0)
+
+    desk.on_act = stop_now
+    status, words, row = T.fire(platform)
+    assert status == BR.CANCELLED, words
+    assert "may already have happened" in words or words.startswith("You pressed Stop"), words
+    # Step 2 is never sent; step 1 either finished first or was cut off.
+    assert hold["n"] == 1 and len(desk.acts) == 1 and row["steps_done"] <= 1
+
+
+def test_a_programs_yes_taken_back_during_a_run_stops_it_before_the_next_step(platform, desk, tmp_path):
+    """The program's answer is read again, under its lock, by the look and the
+    act of every step: the tool's own first check is not the only one."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    desk.on_act = lambda request: platform.desktop_programs.unattended_off(T.NOTEPAD["path"])
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and "Notepad may not run with nobody there" in words, words
+    assert [r["action"] for r in desk.acts] == ["set_value"] and row["steps_done"] == 1
+    # The look's own answer check refused it: the window was not read again.
+    assert desk.ops().count("look") == 1
+
+
+def test_a_programs_yes_taken_back_after_a_look_stops_the_act(platform, desk, tmp_path):
+    """And the act's own answer check, read under the program's lock after
+    the look: a yes taken back between the two stops the step undone."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+
+    def off_on_second_look(request, looks):
+        if looks == 2:
+            platform.desktop_programs.unattended_off(T.NOTEPAD["path"])
+
+    desk.on_look = off_on_second_look
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and "Notepad may not run with nobody there" in words, words
+    assert [r["action"] for r in desk.acts] == ["set_value"] and row["steps_done"] == 1
+    assert desk.ops().count("look") == 2
+
+
+def test_the_tool_itself_refuses_steps_that_are_not_the_ones_allowed(platform, desk, tmp_path):
+    """Even with its ask lifted for one call, a run does only the exact task
+    its OK names: another hash asks again, nothing read or done."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    from iron_jarvis.tools.base import ToolContext
+
+    ctx = ToolContext(workspace=tmp_path, session_id=DR.SESSION_PREFIX + "t", agent_run_id="t",
+                      turn_id=DR.TURN_PREFIX + "t", cannot_ask=True, config=platform.config,
+                      event_bus=platform.event_bus, engine=platform.engine)
+    DR._register(ctx.session_id, DR._Live(platform.config, ctx.turn_id, unattended=True))
+    try:
+        out = asyncio.run(platform.registry.invoke(
+            DR.REPLAY_TOOL, DR.replay_args(T.TASK, "0" * 64), ctx, platform.permissions,
+            session_allow=[DR.REPLAY_TOOL],
+        ))
+    finally:
+        DR._unregister(ctx.session_id)
+    assert not out.ok and "changed since it was allowed" in (out.error or "")
+    assert (out.data or {}).get("status") == BR.NEEDS_YOU
+    assert desk.asks == [] and desk.acts == []

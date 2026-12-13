@@ -127,7 +127,7 @@ def test_the_standing_ok_is_for_the_exact_name_and_hash(platform, desk, tmp_path
     task = REC.load_task(platform.config.home, T.TASK)
     held = _grants(platform)
     assert len(held) == 1 and held[0].tool == DR.REPLAY_TOOL
-    assert held[0].label == f"Run the saved task “{T.TASK}” in Notepad with nobody there"
+    assert held[0].label == f"Run the recorded task “{T.TASK}” in Notepad with nobody there"
     assert held[0].args_hash == args_hash(DR.REPLAY_TOOL, {"task": T.TASK, "steps": task.sha})
     assert round((held[0].expires_at - held[0].created_at).total_seconds() / 86400) == 30
     state = DR.consent_state(platform, T.SCHEDULE)
@@ -179,8 +179,13 @@ def test_settings_turns_nobody_there_off_never_on(tmp_path, monkeypatch):
     p.desktop_programs.mark_unattended({T.NOTEPAD["path"]: T.NOTEPAD["publisher"]})
     h = {"Authorization": "Bearer test-bearer-35c"}
     c = TestClient(app)
-    on = c.patch("/desktop/programs", json={"path": T.NOTEPAD["path"], "unattended": True}, headers=h)
-    assert on.status_code == 400
+    p.desktop_programs.unattended_off(T.NOTEPAD["path"])
+    for body in ({"path": T.NOTEPAD["path"], "unattended": True},
+                 {"path": T.NOTEPAD["path"], "access": "act", "unattended": True}):
+        on = c.patch("/desktop/programs", json=body, headers=h)
+        assert on.status_code == 400 and "never here" in on.json()["detail"]
+        assert p.desktop_programs.get(T.NOTEPAD["path"])["unattended"] is False
+    p.desktop_programs.mark_unattended({T.NOTEPAD["path"]: T.NOTEPAD["publisher"]})
     off = c.patch("/desktop/programs", json={"path": T.NOTEPAD["path"], "unattended": False}, headers=h)
     assert off.status_code == 200 and off.json()["program"]["unattended"] is False
     assert off.json()["program"]["access"] == "act"
@@ -280,8 +285,8 @@ def test_the_schedule_knob_is_checked(platform, desk, tmp_path, monkeypatch):
     T.save_default(platform, tmp_path)
     for payload, words in (
         ({"task": "x", "desktop": T.TASK, "browser": "jarvis"}, "not both"),
-        ({"task": "x", "desktop": "No such task"}, "no saved task called"),
-        ({"task": "x", "desktop": ""}, "must name the saved desktop task"),
+        ({"task": "x", "desktop": "No such task"}, "no recorded task called"),
+        ({"task": "x", "desktop": ""}, "must name the recorded task"),
     ):
         with pytest.raises(ScheduleRefused) as err:
             check_payload(platform, "s2", "task", payload)
@@ -323,3 +328,33 @@ def test_saving_is_only_from_the_chat_on_this_pc(platform, desk, tmp_path):
         {"name": "Away", "checks": T.CHECKS}, ctx))
     assert not away.ok and away.error == REC.NOT_HERE
     assert REC.has_steps(REC.chat_key(ctx))
+
+
+def test_the_chat_offers_saving_only_after_jarvis_acted_in_a_program_in_it(tmp_path, monkeypatch):
+    """Both chat lanes' shared arming (``chat_turn._resolve_armed_tools``):
+    ``desktop_save_task`` is offered in a chat that did something in a
+    program's window (the recorder holds its steps), never in another one."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.daemon import chat_turn as CT
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.daemon.schemas import ChatBody
+    from iron_jarvis.desktop import client as desktop_client
+
+    d = SimpleNamespace(platform=create_app(str(tmp_path / "home")).state.platform)
+    monkeypatch.setattr(desktop_client, "available", lambda: True)
+    REC._reset_for_tests()
+
+    def armed(thread: str) -> list[str]:
+        body = ChatBody(messages=[{"role": "user", "content": "save that as Weekly note and run it every Monday"}],
+                        auto_tools=True, thread_id=thread)
+        return list(CT._resolve_armed_tools(d, body)[0])
+
+    assert "desktop_save_task" not in armed("thread-a")
+    ctx = T.chat_ctx(d.platform, tmp_path, "turn-a", thread="thread-a")
+    T.note_steps(ctx, ("press", "Word wrap", {}))
+    assert "desktop_save_task" in armed("thread-a")
+    assert "desktop_save_task" not in armed("thread-b")
+    monkeypatch.setattr(desktop_client, "available", lambda: False)
+    assert "desktop_save_task" not in armed("thread-a")
+    REC._reset_for_tests()

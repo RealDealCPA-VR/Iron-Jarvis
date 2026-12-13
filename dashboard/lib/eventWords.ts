@@ -171,7 +171,7 @@ export const EVENT_WORDS: Record<string, string> = {
   "browser.navigation_completed": "A browser tab finished loading a page",
   "browser.tab_removed": "A browser tab was closed",
   "browser.download_completed": "A browser download finished",
-  "browser.replay_finished": "A recorded task ran in the Jarvis browser",
+  "browser.replay_finished": "A recorded task ran",
   "desktop.reading": "Jarvis read a program's window",
   "desktop.acting": "Jarvis acted in a program's window",
   "detection.finding": "A safety check flagged something",

@@ -15,6 +15,10 @@
  *    with off, read or act). Choosing here is an answer: Read only means
  *    Jarvis does not ask about acting again. A program on the never list
  *    cannot be switched on: the daemon refuses and its words are shown.
+ *  - 35-c: "May run with nobody there" (a recorded task's schedule may act in
+ *    it with nobody there) is shown on a program that has it, with Turn off
+ *    (PATCH /desktop/programs {path, unattended: false}). It is turned ON only
+ *    by Allow on a schedule's row, never here.
  *  - Never touched (D-35.1): the fixed classes, in words, and the programs the
  *    user added. Adding is two presses, because there is no way to take one
  *    off again (no route, no tool, no button).
@@ -38,6 +42,8 @@ export interface DesktopProgramRow {
   name: string;
   access: "off" | "read" | "act" | string;
   last_used_at: string | null;
+  /** 35-c: a recorded task's schedule may act in it with nobody there. */
+  unattended?: boolean;
 }
 
 export interface DesktopProgramsState {
@@ -109,6 +115,19 @@ export function DesktopPrograms() {
     }
   }
 
+  async function nobodyOff(row: DesktopProgramRow) {
+    setBusy(row.program_path);
+    setError(null);
+    try {
+      await patch("/desktop/programs", { path: row.program_path, unattended: false });
+      reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function addNever() {
     const wanted = name.trim();
     if (!wanted) return;
@@ -164,6 +183,23 @@ export function DesktopPrograms() {
                       {r.publisher ? `${r.publisher} · ` : ""}
                       {r.program_path}
                     </span>
+                    {r.unattended === true && r.access === "act" ? (
+                      <span
+                        className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400"
+                        data-testid={`desktop-program-nobody-${fileOf(r.program_path)}`}
+                      >
+                        May run with nobody there (a recorded task on a schedule)
+                        <button
+                          type="button"
+                          className="underline text-zinc-300 disabled:opacity-50"
+                          disabled={busy === r.program_path}
+                          onClick={() => void nobodyOff(r)}
+                          data-testid={`desktop-program-nobody-off-${fileOf(r.program_path)}`}
+                        >
+                          Turn off
+                        </button>
+                      </span>
+                    ) : null}
                   </span>
                   <span className={`shrink-0 text-[11px] ${on ? "text-tone-success" : "text-zinc-400"}`}>
                     {accessWords(r.access)}

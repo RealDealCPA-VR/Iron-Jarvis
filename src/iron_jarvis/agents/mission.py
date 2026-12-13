@@ -797,8 +797,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "desktop_choose": ("chose an item in a program's window", "program window choice"),
     "desktop_key": ("pressed a key in a program's window", "program window key"),
     # Next leaps 35-c: a saved desktop task. Twin: lib/runWords.ts AGENT_TOOLS.
-    "desktop_save_task": ("saved a task done in a program's window", "saved desktop task"),
-    "desktop_replay": ("ran a saved task in a program's window", "saved task run"),
+    "desktop_save_task": ("saved a recorded task from a program's window", "recorded task"),
+    "desktop_replay": ("ran a recorded task in a program's window", "recorded task run"),
     # Next leaps 11-a: the paired phones. Twin: lib/runWords.ts AGENT_TOOLS.
     "phone_status": ("looked at your paired phones", "paired phones list"),
     "phone_switch_off": ("switched off a paired phone", "paired phone switch"),

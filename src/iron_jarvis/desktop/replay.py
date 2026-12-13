@@ -90,7 +90,7 @@ KNOB = "desktop"
 REPLAY_DEADLINE_S = 15 * 60
 
 NOT_FROM_HERE = (
-    "A saved desktop task runs from its schedule. Ask in chat to put it on a schedule; Run now in its "
+    "A recorded task in a program's window runs from its schedule. Ask in chat to put it on a schedule; Run now in its "
     "row's menu on the Schedules page then runs it. Nothing was done."
 )
 CHANGED = (
@@ -102,7 +102,7 @@ CONSENT_NEEDED = (
     "each program first."
 )
 DENIED = (
-    "Running saved desktop tasks is set to Deny in Settings › Permissions, so “{name}” did not run. "
+    "Running recorded tasks in programs' windows is set to Deny in Settings › Permissions, so “{name}” did not run. "
     "Nothing was done."
 )
 STEP_DENIED = (
@@ -113,7 +113,7 @@ _STEP_DENIED_WHAT: dict[str, str] = {
     "desktop_press": "Pressing", "desktop_type": "Typing", "desktop_choose": "Choosing",
     "desktop_key": "Pressing a key",
 }
-NOT_WINDOWS = "A saved desktop task runs only on Windows, so “{name}” did not run. Nothing was done."
+NOT_WINDOWS = "A recorded task in a program's window runs only on Windows, so “{name}” did not run. Nothing was done."
 STOPPED = "The task was stopped before it finished."
 STOPPED_BY_SWITCH = (
     "Emergency stop was turned on, so the task stopped before {before}. {done} of {total} steps were done; "
@@ -665,7 +665,7 @@ def _schedule_task(platform: Any, schedule: str) -> tuple[Any, dict[str, Any]]:
     payload = row.decoded_payload() if hasattr(row, "decoded_payload") else {}
     payload = payload if isinstance(payload, dict) else {}
     if not isinstance(payload.get(KNOB), str) or not payload.get(KNOB):
-        raise ReplayRefused(f"The schedule “{_flat(schedule, 80)}” does not run a saved desktop task.")
+        raise ReplayRefused(f"The schedule “{_flat(schedule, 80)}” does not run a recorded task in a program's window.")
     return row, payload
 
 
@@ -741,7 +741,7 @@ def allow_schedule(platform: Any, schedule: str, programs: Iterable[str]) -> dic
         args = replay_args(task.name, task.sha)
         grant = grants.create(
             "schedule", schedule, REPLAY_TOOL, args_hash(REPLAY_TOOL, args),
-            _flat(f"Run the saved task “{task.name}” in {', '.join(p['name'] for p in wanted.values())} "
+            _flat(f"Run the recorded task “{task.name}” in {', '.join(p['name'] for p in wanted.values())} "
                   "with nobody there", 160),
         )
         try:
@@ -786,10 +786,10 @@ def check_schedule_knob(platform: Any, payload: Mapping[str, Any]) -> None:
     if KNOB not in payload:
         return
     if "browser" in payload or "replay" in payload:
-        raise KnobError("A schedule runs either a recorded task in the Jarvis browser or a saved desktop task, not both.")
+        raise KnobError("A schedule runs either a recorded task in the Jarvis browser or one in a program's window, not both.")
     name = payload.get(KNOB)
     if not isinstance(name, str) or not name.strip():
-        raise KnobError("desktop must name the saved desktop task to run")
+        raise KnobError("desktop must name the recorded task to run in a program's window")
     if not client.available():
         raise KnobError(NOT_WINDOWS.format(name=_flat(name, 80)))
     try:
@@ -909,7 +909,7 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
     cancelled = False
     name = str(payload.get(KNOB) or "") if isinstance(payload, Mapping) else ""
     sha = ""
-    result = ReplayResult(FAILED, "The saved desktop task did not run.")
+    result = ReplayResult(FAILED, "The recorded task did not run.")
     try:
         await asyncio.to_thread(check_schedule_knob, platform, payload if isinstance(payload, Mapping) else {})
         task = await asyncio.to_thread(load_task, _home(platform), name)
@@ -919,7 +919,7 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
         cancelled = True
         result = ReplayResult(FAILED, STOPPED)
     except Exception as exc:  # noqa: BLE001 — every run writes a result
-        result = ReplayResult(FAILED, f"The saved desktop task could not run ({type(exc).__name__}).")
+        result = ReplayResult(FAILED, f"The recorded task could not run ({type(exc).__name__}).")
     else:
         sha = task.sha
         try:
@@ -955,7 +955,7 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
                 else:
                     status = FAILED
             result = ReplayResult(
-                status, words or "The saved desktop task did not run.",
+                status, words or "The recorded task did not run.",
                 step=int(data.get("step") or 0), steps_done=int(data.get("steps_done") or 0),
                 total=int(data.get("total") or 0),
                 checks=list(data.get("checks") or []) if isinstance(data.get("checks"), list) else [],
@@ -967,7 +967,7 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
             result = ReplayResult(FAILED, STOPPED)
         except Exception as exc:  # noqa: BLE001 — every run writes a result
             log.warning("a saved desktop task's run raised", exc_info=True)
-            result = ReplayResult(FAILED, f"The saved desktop task could not run ({type(exc).__name__}).")
+            result = ReplayResult(FAILED, f"The recorded task could not run ({type(exc).__name__}).")
     try:
         row = await asyncio.to_thread(write_run, platform.engine, run_id, schedule, name, sha, result)
     except Exception:  # noqa: BLE001

@@ -165,7 +165,7 @@ REFUSED: tuple[Refusal, ...] = (
     # 35-c: a saved desktop task's pre-check reads a program's window on this
     # PC, and its yes to run with nobody there is answered there too.
     _r("programs", {"POST"}, r"^/desktop/precheck$",
-       "A saved desktop task is checked on your PC, where its program's window is. Open this on your PC: "
+       "A recorded task in a program's window is checked on your PC, where its program's window is. Open this on your PC: "
        "Schedules.", "/schedules"),
     _r("cards", WRITES, r"^/desktop/replays/\{schedule\}/allow$",
        "This is answered on your PC: open Iron Jarvis there.", "/schedules"),

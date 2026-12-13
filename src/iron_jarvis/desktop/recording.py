@@ -363,13 +363,13 @@ def load_task(home: Any, name: str) -> DesktopTask:
     try:
         data = path.read_bytes()
     except OSError:
-        raise TaskRefused(f"There is no saved task called “{want}”.") from None
+        raise TaskRefused(f"There is no recorded task called “{want}”.") from None
     try:
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise TaskRefused(f"The steps of “{want}” could not be read. Save it again.") from None
     if not isinstance(doc, dict) or _flat(doc.get("name"), NAME_MAX).casefold() != want.casefold():
-        raise TaskRefused(f"There is no saved task called “{want}”.")
+        raise TaskRefused(f"There is no recorded task called “{want}”.")
     steps = clean_steps(doc.get("steps"))
     checks = clean_checks(doc.get("checks"))
     return DesktopTask(name=_flat(doc.get("name"), NAME_MAX), steps=steps, checks=checks,
@@ -477,7 +477,7 @@ def save_task(
         except (OSError, ValueError):
             same = False
         if not replace or not same:
-            raise TaskRefused(f"You already have a saved task called “{title}”. Use another name. Nothing was saved.")
+            raise TaskRefused(f"You already have a recorded task called “{title}”. Use another name. Nothing was saved.")
     doc = {
         "version": STEPS_VERSION,
         "name": title,
@@ -513,7 +513,7 @@ class DesktopSaveTaskTool(Tool):
     name = "desktop_save_task"
     description = (
         "Save what Jarvis just did in another program's window in this chat (its presses, typing, choices and "
-        "keys, while the user watched) as a task that can run on a schedule with nobody there. `name`: the "
+        "keys, while the user watched) as a recorded task that can run on a schedule with nobody there. `name`: the "
         "task's name. `checks` (at least one): what shows it worked, each {kind, value}: kind "
         "\"title_contains\" (the window's title contains the words), \"text_present\" (the window shows the "
         "words) or \"element_present\" (the window shows a control by its name; add `role`, like \"button\"). "
@@ -583,7 +583,7 @@ class DesktopSaveTaskTool(Tool):
         except TaskRefused as exc:
             text = str(exc)
             return ToolResult(ok=False, error=text, output=text)
-        lines = [f"Saved the task “{saved.name}” ({len(saved.steps)} step{'s' if len(saved.steps) != 1 else ''}):"]
+        lines = [f"Saved the recorded task “{saved.name}” ({len(saved.steps)} step{'s' if len(saved.steps) != 1 else ''}):"]
         for n, step in enumerate(saved.steps, start=1):
             lines.append(f"{n}. {step_words(step)}")
         progs = ", ".join(sorted({s["program"]["name"] for s in saved.steps}))

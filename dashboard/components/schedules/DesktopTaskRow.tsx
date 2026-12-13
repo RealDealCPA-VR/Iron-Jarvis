@@ -1,0 +1,163 @@
+"use client";
+
+/**
+ * A RECORDED TASK IN A PROGRAM'S WINDOW, ON A SCHEDULE'S ROW (next leaps 35-c).
+ *
+ * A schedule whose knobs say `desktop: <task>` runs a task Jarvis did in a
+ * program's window in a chat (saved there) with nobody there. Its row shows:
+ *
+ *  - the last run's proof: its words (Done only with every check passed, from
+ *    the daemon's own run record) and a Picture link to the window as it
+ *    finished;
+ *  - Allow: the person's yes to running it with nobody there. The press names
+ *    each program first (`GET /desktop/replays/{name}`), and the second press
+ *    sends exactly those programs (`POST /desktop/replays/{name}/allow`): each
+ *    program "may run with nobody there" and the schedule gets a standing OK
+ *    for this exact task. A changed task asks again.
+ *  - Check it: the pre-check (`POST /desktop/precheck`) finds the first
+ *    window and the control its first step needs, and changes nothing.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, get, post } from "@/lib/api";
+import { pictureHref } from "@/lib/replayPicture";
+import { ConfirmButton } from "@/components/ui";
+import { replayProofOf } from "@/components/schedules/RecordedTaskRow";
+
+export interface DesktopConsent {
+  task?: string;
+  programs?: { path: string; name: string; may_act?: boolean; allowed: boolean }[];
+  allowed?: boolean;
+  ok_live?: boolean;
+}
+
+const TONE: Record<string, string> = {
+  done: "text-tone-success",
+  needs_you: "text-tone-warn",
+  not_proved: "text-tone-danger",
+  failed: "text-tone-danger",
+};
+
+export function DesktopTaskRow({
+  name,
+  task,
+  proof,
+  onChanged,
+}: {
+  /** The schedule's name. */
+  name: string;
+  /** The recorded task it runs (the row's `desktop` knob). */
+  task: unknown;
+  proof: unknown;
+  onChanged?: () => void;
+}) {
+  const [consent, setConsent] = useState<DesktopConsent | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"allow" | "check" | null>(null);
+  const recorded = typeof task === "string" && task.trim() !== "";
+  const last = replayProofOf(proof);
+
+  const load = useCallback(async () => {
+    try {
+      setConsent(await get<DesktopConsent>(`/desktop/replays/${encodeURIComponent(name)}`));
+    } catch (err) {
+      setConsent(null);
+      setNote(err instanceof ApiError ? err.message : String(err));
+    }
+  }, [name]);
+
+  useEffect(() => {
+    if (recorded) void load();
+  }, [recorded, load, last?.words]);
+
+  if (!recorded) return null;
+  const programs = consent?.programs ?? [];
+  const href = pictureHref(last?.picture_url);
+
+  async function allow() {
+    setBusy("allow");
+    setNote(null);
+    try {
+      await post(`/desktop/replays/${encodeURIComponent(name)}/allow`, {
+        programs: programs.map((p) => p.path),
+      });
+      await load();
+      onChanged?.();
+    } catch (err) {
+      setNote(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function check() {
+    setBusy("check");
+    setNote(null);
+    try {
+      const out = await post<{ ok?: boolean; words?: string }>("/desktop/precheck", { task });
+      setNote(out?.words || null);
+    } catch (err) {
+      setNote(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const programWords = programs.map((p) => p.name).join(", ");
+  return (
+    <div data-testid={`desktop-task-${name}`} className="mt-1 space-y-1 text-[11px]">
+      <span className="block break-words text-zinc-500">
+        Runs the recorded task “{String(task)}”{programWords ? ` in ${programWords}` : " in a program's window"}.
+      </span>
+      {last?.words ? (
+        <span className="flex flex-wrap items-center gap-2" data-testid={`desktop-task-proof-${name}`}>
+          <span className={`min-w-0 break-words ${TONE[last.status ?? ""] ?? "text-zinc-300"}`}>{last.words}</span>
+          {href ? (
+            <a
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              className="underline text-zinc-300"
+              title={last.picture_path || "Where it finished"}
+              data-testid={`desktop-task-picture-${name}`}
+            >
+              Picture
+            </a>
+          ) : null}
+        </span>
+      ) : null}
+      <span className="flex flex-wrap items-center gap-2">
+        {consent && !consent.allowed && programs.length > 0 ? (
+          <ConfirmButton
+            onConfirm={allow}
+            label={busy === "allow" ? "Allowing…" : "Allow"}
+            confirmLabel={`Allow in ${programWords}?`}
+            disabled={busy !== null}
+            testId={`desktop-task-allow-${name}`}
+            title={`Once allowed, it may run with nobody there in ${programWords}. Anything risky still stops and waits. A changed task asks again.`}
+          />
+        ) : null}
+        {consent?.allowed ? (
+          <span className="text-zinc-500" data-testid={`desktop-task-allowed-${name}`}>
+            May run with nobody there in {programWords}
+          </span>
+        ) : null}
+        <button
+          type="button"
+          className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+          onClick={() => void check()}
+          disabled={busy !== null}
+          data-testid={`desktop-task-check-${name}`}
+          title="Find its program's window and the first thing it presses. Changes nothing."
+        >
+          {busy === "check" ? "Checking…" : "Check it"}
+        </button>
+      </span>
+      {note ? (
+        <span className="block break-words text-zinc-400" data-testid={`desktop-task-note-${name}`}>
+          {note}
+        </span>
+      ) : null}
+    </div>
+  );
+}
