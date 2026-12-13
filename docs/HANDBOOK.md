@@ -151,7 +151,7 @@ merges, so nothing else changes its branch meanwhile. Nothing is ever
 pushed: you push.
 
 **From chat.** Say *"merge last night's work"*, or name coding sessions too
-(*"merge last night's work and my Build session's branch"*). Chat shows the
+(*"merge last night's work and my Build › Code session's branch"*). Chat shows the
 same preview on its card: every branch in the order it would merge, its
 commits and files, what would clash and what is left out, and why. **Allow
 once** merges exactly that list; if anything moved since the card was shown,

@@ -1243,7 +1243,7 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'land the overnight tasks into main',
         "merge my coding session's branch into main",
         'put the passing branches into main',
-        "merge the Build session and last night's work together",
+        "merge the Build › Code session and last night's work together",
         'bring the finished branches into my main branch',
         'merge what is ready to review',
     ),

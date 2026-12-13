@@ -166,7 +166,7 @@ def test_chat_arms_the_merge_for_coding_work_only():
     # A merge that names a session or a branch brings the board's reader,
     # which names the card of each one that can be merged; a night alone
     # does not need it.
-    for text in ("merge my coding session's branch into main", "merge the Build session's branch",
+    for text in ("merge my coding session's branch into main", "merge the Build › Code session's branch",
                  "which branches would merge into main?"):
         assert RM.BOARD in RB.build_tools_for(text), text
     assert RM.BOARD not in RB.build_tools_for("merge last night's work")
