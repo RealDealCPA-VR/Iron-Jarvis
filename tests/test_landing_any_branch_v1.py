@@ -234,6 +234,31 @@ async def test_a_build_code_branch_a_chat_code_branch_and_a_night_task_merge_tog
         await stop_all(app)
 
 
+async def test_a_session_merged_from_its_branch_view_is_never_pushed(app, repo, tmp_path):
+    """D-25.3: with a real remote that holds main, merging a session's
+    branch moves main on this PC only; the remote's main is unchanged."""
+    keep_command(app, repo)
+    bare = tmp_path / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
+    git("remote", "add", "origin", str(bare), cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    remote_before = git("rev-parse", "main", cwd=bare)
+    code = await code_branch(app, repo, {"p.py": "P = 1\n", "test_p.py": PASSING.format(n="p")}, "Add p")
+    status, look = await asgi(app, "GET", url([code["card"]]))
+    assert status == 200, look
+    [land] = look["landings"]
+    assert land["button"] == "Merge it" and land["id"], land
+    status, started = await asgi(app, "POST", "/build/merge", {"cards": [code["card"]], "preview_id": land["id"]})
+    assert status == 202, started
+    rec = await finished(app, started["merge"]["id"])
+    assert rec["state"] == L.MERGED and rec["merged"] == 1, rec
+    assert rec["night"] == L.BOARD_NIGHT
+    assert (repo / "p.py").is_file()
+    assert git("rev-parse", "main", cwd=repo) != remote_before
+    assert git("rev-parse", "main", cwd=bare) == remote_before
+    assert git("rev-parse", "origin/main", cwd=repo) == remote_before
+
+
 async def test_a_head_that_moved_after_the_preview_is_refused_with_nothing_merged(app, repo):
     keep_command(app, repo)
     code = await code_branch(app, repo, {"a.py": "A = 1\n", "test_a.py": PASSING.format(n="a")}, "Add a")

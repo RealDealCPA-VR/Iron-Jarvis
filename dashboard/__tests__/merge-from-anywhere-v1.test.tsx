@@ -104,7 +104,8 @@ describe("chat's merge card", () => {
     expect(ev.merge_card).toEqual(decodeMergeAsk(CARD));
     expect(decodeCouncilPlan(CARD)).toBeNull();
     // Junk, a council's card, or a merge card with nothing in it: no merge card.
-    for (const raw of [{ kind: "council" }, "a card", null, { kind: "merge", landings: [] }]) {
+    for (const raw of [{ kind: "council" }, { ...CARD, kind: "council" }, { ...CARD, kind: undefined }, "a card", null,
+                       { kind: "merge", landings: [] }]) {
       expect(decodeMergeAsk(raw)).toBeNull();
     }
   });

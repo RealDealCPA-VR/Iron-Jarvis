@@ -153,7 +153,8 @@ def test_chat_arms_the_merge_for_coding_work_only():
         armed = REC.record_tools_for(text)
         assert RM.MERGE in armed and RM.PREVIEW in armed, text
         assert RM.MERGE in RB.build_tools_for(text), text
-    for text in ("what would last night's merge do?", "which branches would merge into main?"):
+    for text in ("what would last night's merge do?", "which branches would merge into main?",
+                 "What would be merged from last night?"):
         armed = REC.record_tools_for(text)
         assert RM.PREVIEW in armed and RM.MERGE not in armed, text
     for text in ("undo the merge", "reverse last night's merge", "roll back that merge"):
@@ -389,6 +390,20 @@ async def test_a_schedule_or_a_rule_never_merges(app, repo, monkeypatch, origin)
     (row,) = [r for r in _invocations(p.engine, session.id) if r.tool == RM.MERGE]
     assert row.ok is False and row.output.endswith(NOBODY_WATCHING), row.output
     assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+
+def test_the_merges_door_is_built_from_the_nights_key_only():
+    """The reply's door after a merge or its Undo: Last night for a night's
+    key, else Chat › Code — never the tool's own text as an address."""
+    from iron_jarvis.daemon.doors import door_for
+    from iron_jarvis.tools.base import ToolResult
+
+    for name in (RM.MERGE, RM.UNDO):
+        door = door_for(name, ToolResult(ok=True, output="", data={"night": NIGHT}))
+        assert door == {"href": f"/chat?view=code&night={NIGHT}", "label": "Open Last night"}, door
+        for odd in ("board", "javascript:alert(1)", "2026-11-21&x=1", "https://example.com", ""):
+            door = door_for(name, ToolResult(ok=True, output="", data={"night": odd}))
+            assert door == {"href": "/chat?view=code", "label": "Open Chat › Code"}, (odd, door)
 
 
 def test_the_board_names_the_cards_that_can_be_merged():
