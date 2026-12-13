@@ -729,6 +729,7 @@ WRITE_ARGS: dict[str, tuple[tuple[str, ...], ...]] = {
     "excel_edit": (("path",),),
     "excel_apply_spec": (("path",),),
     "docx_edit": (("output", "path"),),
+    "pptx_edit": (("output", "path"),),
     "pdf_form_fill": (("output", "path"),),
     "pdf_split": (("out_dir",),),
     "pdf_arrange": (("output",),),

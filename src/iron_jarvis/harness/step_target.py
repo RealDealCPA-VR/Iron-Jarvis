@@ -52,6 +52,7 @@ KIND_OF: dict[str, str] = {
     "redact_pii": "make",
     "edit_file": "change",
     "docx_edit": "change",
+    "pptx_edit": "change",
     "excel_edit": "change",
     "excel_apply_spec": "change",
     "rename_file": "change",

@@ -740,13 +740,19 @@ LIVE_VERBS: dict[str, LiveVerbs] = {
         ("pdf_arrange", "pdf_split", "pdf_form_fill"),
     ),
     ".docx": _DOCX,
+    # Idea 32-c: `pptx_edit` leads, for `docx_edit`'s reason: it is the one
+    # that keeps the deck the user's (its theme, layouts and pictures).
     ".pptx": LiveVerbs(
         "read_document with page_range",
-        ("convert_document", "write_document"),
+        (
+            "pptx_edit (changes the words and keeps the theme, layouts and pictures)",
+            "convert_document",
+            "write_document",
+        ),
         _DERIVED_TARGET,
         False,
         ("read_document",),
-        ("convert_document", "write_document"),
+        ("pptx_edit", "convert_document", "write_document"),
     ),
 }
 

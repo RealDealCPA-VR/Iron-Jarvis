@@ -68,7 +68,7 @@ STOP_AFTER_FAILURES = 5
 #: entry) and works only on files under the app's own file rules.
 BATCH_TOOLS: frozenset[str] = frozenset({
     "rename_file", "write_document", "write_file", "edit_file", "multi_edit",
-    "docx_edit", "pdf_form_fill", "pdf_split", "pdf_arrange",
+    "docx_edit", "pptx_edit", "pdf_form_fill", "pdf_split", "pdf_arrange",
     "excel_edit", "excel_apply_spec", "redact_pii",
 })
 
@@ -98,6 +98,7 @@ _VERBS: dict[str, str] = {
     "edit_file": "Edit",
     "multi_edit": "Edit",
     "docx_edit": "Edit",
+    "pptx_edit": "Edit the deck",
     "pdf_form_fill": "Fill the form in",
     "pdf_split": "Split",
     "pdf_arrange": "Rearrange the pages of",

@@ -421,6 +421,9 @@ def default_permissions() -> dict[str, str]:
         # the same three facts that put excel_edit here. compare_documents and
         # pdf_form_fields only read, through the same fs policy as read_document.
         "docx_edit": "allow",
+        # Idea 32-c: a saved deck's words, on docx_edit's facts (a copy by
+        # default, TX-01 undoable, workspace-confined).
+        "pptx_edit": "allow",
         "compare_documents": "allow",
         "pdf_form_fields": "allow",
         "pdf_form_fill": "allow",

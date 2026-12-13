@@ -48,6 +48,7 @@ FROM_SCRIPT_ARGS: dict[str, frozenset[str]] = {
     "excel_edit": frozenset({"edits", "add_sheets"}),
     "excel_apply_spec": frozenset({"spec"}),
     "docx_edit": frozenset({"operations"}),
+    "pptx_edit": frozenset({"operations"}),
     "pdf_form_fill": frozenset({"values"}),
     "multi_edit": frozenset({"edits"}),
     "apply_changes": frozenset({"changes"}),

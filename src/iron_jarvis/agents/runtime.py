@@ -1491,6 +1491,8 @@ _WRITE_TIER: frozenset[str] = frozenset(
         # files and are auto-armable, so a read-only REVIEWER/SUPERVISOR must
         # not gain them off its task text.
         "docx_edit",
+        # Idea 32-c: a saved deck's words, on the docx_edit facts and pair.
+        "pptx_edit",
         "pdf_form_fill",
         # Idea 34-a: a pair with `tools/autoselect.AUTO_SAFE_TOOLS`, as docx_edit.
         "restore_document_version",

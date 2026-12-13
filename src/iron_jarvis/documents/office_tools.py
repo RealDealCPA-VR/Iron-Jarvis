@@ -15,6 +15,7 @@ this file is the agent-facing surface only.
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -360,6 +361,191 @@ class DocxEditTool(Tool):
                 "version": getattr(row, "n", None),
                 **({"figure_links": kept} if kept else {}),
             },
+        )
+
+
+#: Idea 32-c: what each ``pptx_edit`` call's Undo saw of the file it writes,
+#: by the call's own arguments object (the registry hands ``capture_undo``
+#: and ``execute`` the same one, the H-16 rule). The write checks, under the
+#: file's one lock, that the file is still what Undo will put back.
+_PPTX_SEEN: "dict[int, tuple[dict[str, Any], str, str]]" = {}
+_PPTX_SEEN_MAX = 64
+_PPTX_SEEN_LOCK = threading.Lock()
+
+
+def _file_sha(path: Path) -> str:
+    """The file's sha256, or "" when there is no file."""
+    try:
+        return sha256_bytes(path.read_bytes()) if path.is_file() else ""
+    except OSError:
+        return "?"
+
+
+class PptxEditTool(Tool):
+    """Idea 32-c: change the words of a SAVED deck and keep its look."""
+
+    name = "pptx_edit"
+    workspace_paths = ('output',)
+    reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes / created file
+    risk_class = RiskClass.PAGE_ACTION
+    description = (
+        "Edit a SAVED PowerPoint deck (.pptx) while keeping how it looks: its theme, "
+        "layouts, master and pictures are kept byte for byte (write_document would "
+        "retype the deck and lose them). Operations: `replace` (swap exact text on "
+        "every slide and in its speaker notes, or only on one `slide`; formatting kept "
+        "even when the text is split across runs), `set_text` (one shape's words: "
+        "`slide` plus `shape`, its name or \"title\", and/or `expect`, its words now), "
+        "`set_cell` (one table cell: slide, table, row, column, 1-based), `set_notes` "
+        "(a slide's speaker notes, when it has some). Read one slide first with "
+        "read_document and page_range (\"3\" is slide 3). Saves a copy named "
+        "'<name> (edited).pptx' in the workspace unless `in_place` is true, which is "
+        "allowed only for a deck already in the workspace. If any operation finds "
+        "nothing the whole call FAILS and no file is written: never report such a call "
+        "as done. Undoable. Slides are not added, copied, moved or removed here; a deck "
+        "OPEN in PowerPoint is changed there with slides_live_edit (this tool changes "
+        "the file as last saved)."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "The .pptx to edit (absolute or workspace-relative)."},
+            "operations": {
+                "type": "array",
+                "description": (
+                    "In order. {op:'replace', find, replace, slide?, count?('all'|n), "
+                    "match_case?} | {op:'set_text', slide, shape?, expect?, text} | "
+                    "{op:'set_cell', slide, table?, row, column, value} | "
+                    "{op:'set_notes', slide, text}. Slides are numbered from 1 as "
+                    "read_document's page_range numbers them; a new line in text is a "
+                    "new paragraph."
+                ),
+                "items": {"type": "object"},
+            },
+            "output": {
+                "type": "string",
+                "description": "Optional workspace-relative name for the edited copy.",
+            },
+            "in_place": {
+                "type": "boolean",
+                "description": "Overwrite the deck itself (workspace files only).",
+            },
+        },
+        "required": ["path", "operations"],
+    }
+
+    def _paths(self, args: dict[str, Any], ctx: ToolContext) -> tuple[Path, Path]:
+        source = _resolve_read_path(str(args.get("path") or ""), ctx)
+        workspace = Path(ctx.workspace)
+        if bool(args.get("in_place")):
+            return source, safe_path(workspace, str(source))
+        wanted = str(args.get("output") or "").strip() or f"{source.stem} (edited).pptx"
+        return source, safe_path(workspace, wanted)
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        try:
+            _source, target = self._paths(args, ctx)
+        except Exception:  # noqa: BLE001 — execute reports the real reason
+            return None
+        undo = await _capture_output_undo(target, _rel(target, ctx), ctx)
+        if undo is not None:
+            # What this Undo will put back: the write refuses if the file is
+            # no longer that by the time it runs (a change made in between
+            # would otherwise be lost by an Undo of this one).
+            seen = undo.get("pre_sha256") if undo.get("kind") == "file_restore" else ""
+            with _PPTX_SEEN_LOCK:
+                while len(_PPTX_SEEN) >= _PPTX_SEEN_MAX:
+                    _PPTX_SEEN.pop(next(iter(_PPTX_SEEN)))
+                _PPTX_SEEN[id(args)] = (args, str(target), str(seen or ""))
+        return undo
+
+    @staticmethod
+    def _take_seen(args: dict[str, Any], target: Path) -> "str | None":
+        """What the Undo captured for THIS call saw of *target* ("" = no file),
+        or None when no capture was made for it."""
+        with _PPTX_SEEN_LOCK:
+            kept = _PPTX_SEEN.pop(id(args), None)
+        if kept is None or kept[0] is not args or kept[1] != str(target):
+            return None
+        return kept[2]
+
+    async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        return await revert_workspace_file(undo, ctx)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from . import versions
+        from .office_live import deck_has_open
+        from .pptx_edit import SUFFIXES, PptxEditError, edit_pptx
+
+        operations = [op for op in (args.get("operations") or []) if isinstance(op, dict)]
+        if not operations:
+            return ToolResult(ok=False, error="pass at least one operation (replace, set_text, set_cell, set_notes)")
+        try:
+            source, target = self._paths(args, ctx)
+        except PermissionError:
+            return ToolResult(
+                ok=False,
+                error=(
+                    "in_place can only edit a deck that is already in this conversation's "
+                    "folder — leave it out and an edited copy is saved there instead"
+                ) if args.get("in_place") else "the output path escapes the workspace",
+            )
+        except Exception as exc:  # noqa: BLE001
+            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+        allowed, reason = fs_read_ok(source)
+        if not allowed:
+            return ToolResult(ok=False, error=reason)
+        if not source.is_file():
+            return ToolResult(ok=False, error=f"no such deck: {args.get('path')}")
+        if source.suffix.lower() not in SUFFIXES:
+            extra = (
+                " — convert it to .pptx first with convert_document"
+                if source.suffix.lower() in (".ppt", ".odp") else
+                " (a deck with macros or a template is not changed here)"
+                if source.suffix.lower() in (".pptm", ".potx", ".potm", ".ppsx", ".ppsm") else ""
+            )
+            return ToolResult(ok=False, error=f"pptx_edit only edits .pptx decks, not {source.suffix or source.name}{extra}")
+        if target.suffix.lower() != ".pptx":
+            return ToolResult(ok=False, error="the output name must end in .pptx")
+        seen = self._take_seen(args, target)
+
+        def _edit() -> "tuple[list[str], bool, bool]":
+            # The check and the write under the file's ONE lock (the canvas's
+            # writers take it too), so nothing writes the deck in between.
+            with versions.file_lock(target):
+                open_now = deck_has_open(source)
+                if open_now and versions._lock_key(source) == versions._lock_key(target):
+                    raise PptxEditError(
+                        f"{source.name} is open in PowerPoint, so nothing was changed here. Change it there "
+                        "(slides_live_edit changes the open deck), or close it in PowerPoint first"
+                    )
+                if seen is not None and _file_sha(target) != seen:
+                    raise PptxEditError(
+                        f"{target.name} changed while this change was being prepared, so nothing was changed. "
+                        "Read it again and ask once more"
+                    )
+                existed = target.is_file()
+                return edit_pptx(source, target, operations), open_now, existed
+
+        try:
+            lines, open_now, existed = await asyncio.to_thread(_edit)
+        except PptxEditError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        except PermissionError as exc:
+            return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
+        except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
+            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+        abs_path = str(target.resolve())
+        note = (
+            f"\nNote: {source.name} is open in PowerPoint; this copy was made from the file as last saved, "
+            "so changes not saved there are not in it."
+        ) if open_now else ""
+        return ToolResult(
+            ok=True,
+            output=f"edited {source.name}: " + "; ".join(lines)
+            + ". Its theme, layouts, master and pictures are unchanged."
+            + f"\nSaved to: {abs_path}" + note,
+            data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines},
+            created_paths=None if existed else [abs_path],
         )
 
 
@@ -788,4 +974,5 @@ def office_tools() -> list[Tool]:
     return [
         DocxEditTool(), CompareDocumentsTool(), PdfFormFieldsTool(), PdfFormFillTool(),
         DocumentVersionsTool(), RestoreDocumentVersionTool(),
+        PptxEditTool(),  # idea 32-c: a saved deck's words, its look kept
     ]

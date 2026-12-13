@@ -957,6 +957,7 @@ _MUTATING_TOOLS: frozenset[str] = frozenset({
     "redact_pii", "pdf_arrange", "pdf_split",
     "excel_edit", "excel_apply_spec", "batch_documents",
     "docx_edit", "pdf_form_fill",
+    "pptx_edit",  # idea 32-c
     "image_convert", "image_resize",
     "pixio_generate",
     # the IJ harness (v1.364.0): its editors, and a long-running program

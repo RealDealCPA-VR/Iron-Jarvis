@@ -108,7 +108,7 @@ UNJOURNALED_TOOLS = frozenset({
 JOURNALED_TOOLS = frozenset({
     "write_file", "edit_file", "multi_edit", "apply_patch", "notebook_edit",
     "write_document", "convert_document", "redact_pii", "pdf_arrange", "pdf_split",
-    "excel_edit", "excel_apply_spec", "batch_documents", "docx_edit", "pdf_form_fill",
+    "excel_edit", "excel_apply_spec", "batch_documents", "docx_edit", "pptx_edit", "pdf_form_fill",
     "image_convert", "image_resize", "pixio_generate",
 })
 

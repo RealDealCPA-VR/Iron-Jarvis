@@ -228,6 +228,29 @@ def word_has_open(path: "str | Path") -> bool:
         return False
 
 
+#: The files PowerPoint opens that ``pptx_edit`` may be asked to write (32-c).
+DECK_SUFFIXES = (".pptx", ".pptm", ".ppt", ".potx", ".ppsx")
+
+
+def deck_has_open(path: "str | Path") -> bool:
+    """Idea 32-c: whether PowerPoint has the deck *path* open now, so a saved
+    deck is never written under it (``pptx_edit`` says "change it there").
+    The same rule as :func:`word_has_open`: PowerPoint's owner file (``~$``
+    and the name, every spelling Word uses too) beside the deck AND PowerPoint
+    running now; ``IRONJARVIS_OFFICE_SEEN`` decides when set (tests). A false
+    "open" refuses a write, never loses one. BLOCKING; never raises."""
+    try:
+        if Path(str(path)).suffix.lower() not in DECK_SUFFIXES:
+            return False
+        if not any(c.is_file() for c in word_owner_files(path)):
+            return False
+        if (os.environ.get(SEEN_ENV) or "").strip():
+            return slides_seen()
+        return bool(apps_running().get("powerpoint"))
+    except Exception:  # noqa: BLE001 — a check that cannot answer says no
+        return False
+
+
 # -------------------------------------------------------------------- folders --
 
 

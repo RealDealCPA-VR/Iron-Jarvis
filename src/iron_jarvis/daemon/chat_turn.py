@@ -8667,6 +8667,8 @@ _DOC_WRITING_TOOLS = {
     # escalation that hands the job away and discards what it had already done.
     "docx_edit",
     "pdf_form_fill",
+    # Idea 32-c: a saved deck's words, its look kept.
+    "pptx_edit",
     # Idea 34-a: puts an earlier version of a document back over the file.
     "restore_document_version",
 }
@@ -11723,6 +11725,9 @@ _FILE_WRITING_TOOLS = frozenset(
         # the gate, the honesty note and the created-files report all read.
         "docx_edit",
         "pdf_form_fill",
+        # Idea 32-c: a saved deck's words (a copy by default), carded by
+        # the strict gate like docx_edit.
+        "pptx_edit",
         # Idea 34-a: writes an earlier version back over the file, so the
         # strict ask-before-file-edits gate cards it like docx_edit.
         "restore_document_version",

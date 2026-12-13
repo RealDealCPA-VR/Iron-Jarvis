@@ -1,0 +1,594 @@
+"""Edit a SAVED PowerPoint deck and keep its look (idea 32, phase 32-c).
+
+``write_document`` builds a NEW deck from markdown, so "change the date on
+slide 3 of this deck" on a saved file used to have no honest answer: the deck
+would come back retyped, its theme, layouts and pictures gone. This module
+changes the words of the deck python-pptx OPENED, on the ``docx_edit``
+contract, and proves the rest of the file is untouched:
+
+* ``replace`` swaps exact text run by run through the SAME helper redaction
+  uses (:func:`.redact._redact_runs`), so a bold figure stays bold; it looks in
+  every slide's shapes (groups and table cells included) and their speaker
+  notes, or only in one slide (``slide``), never across a line break or a
+  field;
+* ``set_text`` / ``set_cell`` / ``set_notes`` give one shape, one table cell or
+  one slide's notes new words, each line a paragraph that keeps the look of
+  the first paragraph and its first run.
+
+THE FILE IS WRITTEN FROM THE ORIGINAL BYTES. Only the parts an operation
+changed (a slide, or a slide's notes) are written anew; every other part of
+the file (the theme, the layouts, the master, the pictures, the deck's own
+list of slides) is copied byte for byte from the original, and a change to
+any part no operation meant to touch writes NOTHING (``_changed_parts``). The
+written file is read back before it takes the file's place: every part it was
+not meant to change is compared with the original, and the deck must open.
+
+HONESTY, as in ``docx_edit``: a replacement that matches nothing is an ERROR
+naming the text (and, when the words are a date or number PowerPoint fills in
+itself, or sit in a layout or the master, it says so), never "Done" over an
+unchanged file; and a batch with any failing operation writes NOTHING.
+
+Known limits, stated rather than hidden: words inside charts, SmartArt and
+pictures are not searched; slides are not added, copied, moved or removed here
+(the deck open in PowerPoint can be: ``slides_live_edit``); notes are changed
+only on a slide that already has notes.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+import zipfile
+from copy import deepcopy
+from pathlib import Path
+from typing import Any, Iterator
+
+#: Operations per call, as ``docx_edit``.
+MAX_OPERATIONS = 200
+
+OPS = ("replace", "set_text", "set_cell", "set_notes")
+
+#: The deck types this edits: the file python-pptx opens as a deck. A macro
+#: deck (.pptm), an old .ppt and a template are refused in words.
+SUFFIXES = (".pptx",)
+
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_R, _BR, _FLD = f"{_A}r", f"{_A}br", f"{_A}fld"
+_LINKS = (f"{_A}hlinkClick", f"{_A}hlinkMouseOver")
+
+
+class PptxEditError(ValueError):
+    """An operation that could not be applied. The message is shown to the
+    model (and relayed to the user), so it names what was not found."""
+
+
+# --------------------------------------------------------------- traversal ---
+
+
+def _shapes(shapes: Any) -> Iterator[Any]:
+    """Every shape in *shapes*, the members of groups included."""
+    for shape in shapes:
+        yield shape
+        if _is_group(shape):
+            yield from _shapes(shape.shapes)
+
+
+def _is_group(shape: Any) -> bool:
+    try:
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        return shape.shape_type == MSO_SHAPE_TYPE.GROUP
+    except Exception:  # noqa: BLE001 — an unknown shape is not a group
+        return False
+
+
+def _txbody(el: Any) -> Any:
+    """The ``txBody`` element of a shape or a table cell, WITHOUT making one
+    (python-pptx's ``text_frame`` adds a body to a cell that has none, which
+    would change a slide no operation meant to change)."""
+    for child in el.iterchildren():
+        if child.tag.endswith("}txBody"):
+            return child
+    return None
+
+
+def _frames(slide: Any) -> Iterator["tuple[str, Any]"]:
+    """(where, txBody) for every shape and table cell on *slide* that holds
+    words, in the order the slide lists them."""
+    for shape in _shapes(slide.shapes):
+        if getattr(shape, "has_table", False):
+            for r, row in enumerate(shape.table.rows, 1):
+                for c, cell in enumerate(row.cells, 1):
+                    body = _txbody(cell._tc)
+                    if body is not None:
+                        yield f"table '{shape.name}' row {r} column {c}", body
+            continue
+        if getattr(shape, "has_text_frame", False):
+            body = _txbody(shape._element)
+            if body is not None:
+                yield f"'{shape.name}'", body
+
+
+def _notes_body(slide: Any) -> Any:
+    """The speaker notes' body of *slide*, or None (never makes notes)."""
+    if not slide.has_notes_slide:
+        return None
+    tf = slide.notes_slide.notes_text_frame
+    return None if tf is None else tf._txBody
+
+
+def _segments(body: Any) -> Iterator["list[Any]"]:
+    """The runs of *body* as python-pptx run objects, in groups that a line
+    break or a field ends: a phrase never matches across either."""
+    from pptx.text.text import _Run
+
+    for p in body.iterchildren(f"{_A}p"):
+        group: list[Any] = []
+        for child in p.iterchildren():
+            if child.tag == _R:
+                group.append(_Run(child, None))
+            elif child.tag in (_BR, _FLD):
+                if group:
+                    yield group
+                group = []
+        if group:
+            yield group
+
+
+def _plain(body: Any) -> str:
+    """The words of *body*, paragraphs on lines, fields included."""
+    lines = []
+    for p in body.iterchildren(f"{_A}p"):
+        parts = []
+        for child in p.iterchildren():
+            if child.tag in (_R, _FLD):
+                t = child.find(f"{_A}t")
+                parts.append("" if t is None or t.text is None else t.text)
+            elif child.tag == _BR:
+                parts.append("\n")
+        lines.append("".join(parts))
+    return "\n".join(lines)
+
+
+def _fields(body: Any) -> str:
+    return " ".join(
+        (t.text or "") for f in body.iter(_FLD) for t in f.iterchildren(f"{_A}t")
+    )
+
+
+def _has_link(body: Any) -> bool:
+    return any(True for tag in _LINKS for _ in body.iter(tag))
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+# ---------------------------------------------------------------- the ops ---
+
+
+class _Edit:
+    """One call's operations on one opened deck: which parts they touched."""
+
+    def __init__(self, prs: Any, name: str) -> None:
+        self.prs, self.name = prs, name
+        self.slides = list(prs.slides)
+        self.touched: set[Any] = set()
+
+    def slide(self, n: int, op_no: int) -> Any:
+        if not 1 <= n <= len(self.slides):
+            raise PptxEditError(
+                f"operation {op_no}: there is no slide {n} — {self.name} has {len(self.slides)} slide(s)"
+            )
+        return self.slides[n - 1]
+
+    # -- replace --
+
+    def replace(self, find: str, repl: str, *, match_case: bool, limit: "int | None",
+                only: "int | None", op_no: int) -> str:
+        from .redact import _redact_runs
+
+        rx = re.compile(re.escape(find), 0 if match_case else re.IGNORECASE)
+        remaining: list["int | None"] = [limit]
+        total = 0
+        places: list[str] = []
+        numbers = [only] if only is not None else list(range(1, len(self.slides) + 1))
+
+        def spans_for(text: str) -> "list[tuple[int, int, str, str]]":
+            out: list[tuple[int, int, str, str]] = []
+            for m in rx.finditer(text):
+                if remaining[0] is not None:
+                    if remaining[0] <= 0:
+                        break
+                    remaining[0] -= 1
+                out.append((m.start(), m.end(), "replace", repl))
+            return out
+
+        def in_body(body: Any, part: Any, where: str) -> None:
+            nonlocal total
+            got = 0
+            for runs in _segments(body):
+                if remaining[0] is not None and remaining[0] <= 0:
+                    break
+                if not rx.search("".join(r.text or "" for r in runs)):
+                    continue
+                got += _redact_runs(runs, spans_for).get("replace", 0)
+            if got:
+                total += got
+                self.touched.add(part)
+                if where not in places:
+                    places.append(where)
+
+        for n in numbers:
+            slide = self.slide(n, op_no)
+            for _where, body in _frames(slide):
+                in_body(body, slide.part, f"slide {n}")
+            notes = _notes_body(slide)
+            if notes is not None:
+                in_body(notes, slide.notes_slide.part, f"the notes of slide {n}")
+        if total == 0:
+            raise PptxEditError(f"operation {op_no}: " + self._not_found(find, rx, numbers))
+        return f"replaced \"{find}\" with \"{repl}\" ({total}×: {', '.join(places)})"
+
+    def _not_found(self, find: str, rx: "re.Pattern[str]", numbers: "list[int]") -> str:
+        where = f"slide {numbers[0]} of {self.name}" if len(numbers) == 1 else self.name
+        for n in numbers:
+            slide = self.slides[n - 1]
+            bodies = [b for _w, b in _frames(slide)]
+            notes = _notes_body(slide)
+            if notes is not None:
+                bodies.append(notes)
+            if any(rx.search(_fields(b)) for b in bodies):
+                return (
+                    f"\"{find}\" on slide {n} is a date, slide number or footer that PowerPoint fills in "
+                    "by itself, so it was not changed (PowerPoint's Insert > Header & Footer sets it) — "
+                    "nothing was changed or saved"
+                )
+            if any(rx.search(_plain(b).replace("\n", " ")) for b in bodies):
+                return (
+                    f"\"{find}\" on slide {n} runs across a line break, so it was not changed: replace the "
+                    "words on each side of the break, or give the shape new words with set_text — "
+                    "nothing was changed or saved"
+                )
+        for owner in (*self.prs.slide_layouts, *self.prs.slide_masters):
+            if any(rx.search(_plain(b)) for _w, b in _frames(owner)):
+                return (
+                    f"\"{find}\" is in the deck's master or one of its layouts, which this keeps exactly "
+                    "as it is (it is the deck's look) — nothing was changed or saved"
+                )
+        return f"\"{find}\" was not found in {where} — nothing was changed or saved"
+
+    # -- set_text / set_cell / set_notes --
+
+    def set_text(self, n: int, shape: str, expect: str, text: str, op_no: int) -> str:
+        slide = self.slide(n, op_no)
+        found = []
+        for sh in _shapes(slide.shapes):
+            if getattr(sh, "has_table", False) or not getattr(sh, "has_text_frame", False):
+                continue
+            body = _txbody(sh._element)
+            if body is None:
+                continue
+            if shape:
+                if shape.strip().lower() == "title":
+                    if not _is_title(sh):
+                        continue
+                elif sh.name != shape and sh.name.casefold() != shape.strip().casefold():
+                    continue
+            if expect and _norm(_plain(body)) != _norm(expect):
+                continue
+            found.append((sh, body))
+        if not found:
+            names = ", ".join(f"'{sh.name}'" for sh in _shapes(slide.shapes)
+                              if getattr(sh, "has_text_frame", False) and not getattr(sh, "has_table", False))
+            asked = " and ".join(x for x in (f"named '{shape}'" if shape else "",
+                                            f"holding \"{expect}\"" if expect else "") if x)
+            raise PptxEditError(
+                f"operation {op_no}: slide {n} has no shape {asked} (its shapes with words: "
+                f"{names or 'none'}) — nothing was changed or saved"
+            )
+        if len(found) > 1:
+            raise PptxEditError(
+                f"operation {op_no}: more than one shape on slide {n} fits "
+                f"({', '.join(repr(sh.name) for sh, _b in found)}); give `shape` (its name) and `expect` "
+                "(its words now) — nothing was changed or saved"
+            )
+        sh, body = found[0]
+        self._guard(body, f"'{sh.name}' on slide {n}", op_no)
+        _set_body_text(body, text)
+        self.touched.add(slide.part)
+        return f"set the words of '{sh.name}' on slide {n} to \"{_short(text)}\""
+
+    def set_cell(self, n: int, table: int, row: int, column: int, value: str, op_no: int) -> str:
+        slide = self.slide(n, op_no)
+        tables = [sh for sh in _shapes(slide.shapes) if getattr(sh, "has_table", False)]
+        if not 1 <= table <= len(tables):
+            raise PptxEditError(
+                f"operation {op_no}: there is no table {table} on slide {n} — it has {len(tables)} table(s)"
+            )
+        t = tables[table - 1].table
+        rows = list(t.rows)
+        if not 1 <= row <= len(rows):
+            raise PptxEditError(f"operation {op_no}: table {table} on slide {n} has {len(rows)} row(s), not {row}")
+        cells = list(rows[row - 1].cells)
+        if not 1 <= column <= len(cells):
+            raise PptxEditError(
+                f"operation {op_no}: row {row} of table {table} on slide {n} has {len(cells)} column(s), not {column}"
+            )
+        cell = cells[column - 1]
+        if cell.is_spanned:
+            raise PptxEditError(
+                f"operation {op_no}: row {row}, column {column} of table {table} on slide {n} is covered by a "
+                "merged cell; change the merged cell's first cell — nothing was changed or saved"
+            )
+        body = _txbody(cell._tc)
+        if body is None:
+            raise PptxEditError(
+                f"operation {op_no}: row {row}, column {column} of table {table} on slide {n} holds no words "
+                "this can change — nothing was changed or saved"
+            )
+        self._guard(body, f"row {row}, column {column} of table {table} on slide {n}", op_no)
+        _set_body_text(body, value)
+        self.touched.add(slide.part)
+        return f"set table {table}, row {row}, column {column} on slide {n} to \"{_short(value)}\""
+
+    def set_notes(self, n: int, text: str, op_no: int) -> str:
+        slide = self.slide(n, op_no)
+        body = _notes_body(slide)
+        if body is None:
+            raise PptxEditError(
+                f"operation {op_no}: slide {n} has no speaker notes yet, and notes are added only to a deck "
+                "open in PowerPoint (slides_live_edit) — nothing was changed or saved"
+            )
+        self._guard(body, f"the notes of slide {n}", op_no)
+        _set_body_text(body, text)
+        self.touched.add(slide.notes_slide.part)
+        return f"set the notes of slide {n} to \"{_short(text)}\""
+
+    @staticmethod
+    def _guard(body: Any, where: str, op_no: int) -> None:
+        if any(True for _ in body.iter(_FLD)):
+            raise PptxEditError(
+                f"operation {op_no}: {where} holds a date, slide number or footer that PowerPoint fills in "
+                "by itself, so its words are not replaced whole; use replace for the other words — "
+                "nothing was changed or saved"
+            )
+        if _has_link(body):
+            raise PptxEditError(
+                f"operation {op_no}: {where} holds a link, which new words would lose or move; use replace "
+                "for the words around it — nothing was changed or saved"
+            )
+
+
+def _is_title(shape: Any) -> bool:
+    try:
+        if not shape.is_placeholder:
+            return False
+        from pptx.enum.shapes import PP_PLACEHOLDER
+
+        return shape.placeholder_format.type in (PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _short(text: str, cap: int = 80) -> str:
+    one = " ".join(str(text or "").split())
+    return one if len(one) <= cap else one[: cap - 1] + "…"
+
+
+def _set_body_text(body: Any, text: str) -> None:
+    """New words for *body*, one paragraph per line, each keeping the FIRST
+    paragraph's look (its own paragraph settings and the look its first run
+    wears): the font a title or a cell already uses is the one the new words
+    should wear."""
+    from pptx.oxml.xmlchemy import OxmlElement
+
+    paras = list(body.iterchildren(f"{_A}p"))
+    first = paras[0] if paras else None
+    ppr = None if first is None else first.find(f"{_A}pPr")
+    run = None if first is None else first.find(_R)
+    rpr = None if run is None else run.find(f"{_A}rPr")
+    end = None if first is None else first.find(f"{_A}endParaRPr")
+    for p in paras:
+        body.remove(p)
+    for line in str(text).split("\n"):
+        p = OxmlElement("a:p")
+        if ppr is not None:
+            p.append(deepcopy(ppr))
+        if line:
+            r = p.add_r()
+            if rpr is not None:
+                r.insert(0, deepcopy(rpr))
+            r.text = line
+        if end is not None:
+            p.append(deepcopy(end))
+        body.append(p)
+
+
+# ------------------------------------------------------------------ write ---
+
+
+def _part_bytes(part: Any) -> bytes:
+    """What *part* would be written as: its XML as python-pptx serializes it,
+    or its own bytes for a part that is not XML."""
+    el = getattr(part, "_element", None)
+    if el is None:
+        return bytes(part.blob)
+    from pptx.opc.oxml import serialize_part_xml
+
+    return serialize_part_xml(el)
+
+
+def _rels_bytes(part: Any) -> bytes:
+    try:
+        return bytes(part.rels.xml)
+    except Exception:  # noqa: BLE001 — a part with no rels has none to change
+        return b""
+
+
+def _snapshot(prs: Any) -> "dict[str, tuple[Any, bytes, bytes]]":
+    return {
+        str(part.partname): (part, _part_bytes(part), _rels_bytes(part))
+        for part in prs.part.package.iter_parts()
+    }
+
+
+def _changed_parts(prs: Any, before: "dict[str, tuple[Any, bytes, bytes]]", touched: "set[Any]",
+                   names: "set[str]") -> "dict[str, bytes]":
+    """The zip members to write anew: the parts an operation changed, each
+    one a slide or a slide's notes an operation touched. Anything else that
+    changed (a new part, a part gone, a link list, any other part's XML) is
+    refused, so nothing but those slides can differ from the original."""
+    from pptx.parts.slide import NotesSlidePart, SlidePart
+
+    out: dict[str, bytes] = {}
+    after = {str(p.partname): p for p in prs.part.package.iter_parts()}
+    if set(after) != set(before):
+        raise PptxEditError("the change would add or remove a part of the deck — nothing was changed or saved")
+    for name, (part, was, rels) in before.items():
+        now = _part_bytes(part)
+        if _rels_bytes(part) != rels:
+            raise PptxEditError(
+                f"the change would alter the links of {name} — nothing was changed or saved"
+            )
+        if now == was:
+            continue
+        if part not in touched or not isinstance(part, (SlidePart, NotesSlidePart)):
+            raise PptxEditError(
+                f"the change would alter {name}, which no operation meant to change — nothing was changed or saved"
+            )
+        member = part.partname.membername
+        if member not in names:
+            raise PptxEditError(f"{name} is not where the deck's file lists it — nothing was changed or saved")
+        out[member] = now
+    return out
+
+
+def _write(src_name: str, infos: "list[zipfile.ZipInfo]", members: "dict[str, bytes]",
+           changed: "dict[str, bytes]", dst: Path) -> None:
+    """Write *dst* from the original file's members, in their order, with
+    only *changed* written anew; read it back before it takes *dst*'s place."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}")
+    try:
+        with zipfile.ZipFile(tmp, "w") as out:
+            for info in infos:
+                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                zi.compress_type = (info.compress_type if info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                                    else zipfile.ZIP_DEFLATED)
+                zi.external_attr = info.external_attr
+                out.writestr(zi, changed.get(info.filename, members[info.filename]))
+        _prove(src_name, tmp, members, changed)
+        os.replace(tmp, dst)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _prove(src_name: str, written: Path, members: "dict[str, bytes]", changed: "dict[str, bytes]") -> None:
+    """Read the written file back: the same members, each one the original's
+    bytes unless an operation changed it, and a deck that opens."""
+    from pptx import Presentation
+
+    with zipfile.ZipFile(written) as z:
+        got = {i.filename: z.read(i) for i in z.infolist()}
+    if set(got) != set(members):
+        raise PptxEditError(f"the written copy of {src_name} did not hold the same parts — nothing was saved")
+    for name, body in got.items():
+        if body != changed.get(name, members[name]):
+            raise PptxEditError(f"the written copy of {src_name} differed in {name} — nothing was saved")
+    try:
+        Presentation(str(written))
+    except Exception as exc:  # noqa: BLE001
+        raise PptxEditError(f"the written copy of {src_name} did not open as a deck ({exc}) — nothing was saved") from exc
+
+
+# ------------------------------------------------------------------ entry ---
+
+
+def _as_int(value: Any, what: str, op_no: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise PptxEditError(f"operation {op_no}: `{what}` must be a number") from exc
+
+
+def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list[str]":
+    """Apply *operations* to the deck *src* and save to *dst* (which may be
+    *src*).
+
+    Returns one plain line per operation. Raises :class:`PptxEditError`, with
+    NOTHING written, when any operation cannot be applied or the written file
+    would differ from the original anywhere an operation did not change."""
+    from pptx import Presentation
+
+    from .readers import _guard_office_encrypted
+
+    if not operations:
+        raise PptxEditError("nothing to do — pass at least one operation")
+    if len(operations) > MAX_OPERATIONS:
+        raise PptxEditError(f"too many operations ({len(operations)}); the limit is {MAX_OPERATIONS}")
+    try:
+        _guard_office_encrypted(src)
+    except ValueError as exc:
+        raise PptxEditError(str(exc)) from exc
+    original = src.read_bytes()
+    try:
+        with zipfile.ZipFile(io.BytesIO(original)) as z:
+            infos = z.infolist()
+            members = {i.filename: z.read(i) for i in infos}
+    except zipfile.BadZipFile as exc:
+        raise PptxEditError(f"{src.name} is not a PowerPoint deck this can open — nothing was changed") from exc
+    if len(members) != len(infos):
+        raise PptxEditError(f"{src.name} lists one of its parts twice — nothing was changed")
+    try:
+        prs = Presentation(io.BytesIO(original))
+    except Exception as exc:  # noqa: BLE001
+        raise PptxEditError(f"{src.name} did not open as a deck ({exc}) — nothing was changed") from exc
+    before = _snapshot(prs)
+    edit = _Edit(prs, src.name)
+    lines: list[str] = []
+    for n, op in enumerate(operations, 1):
+        if not isinstance(op, dict):
+            raise PptxEditError(f"operation {n} is not an object")
+        kind = str(op.get("op") or "").strip().lower()
+        slide = op.get("slide")
+        if kind == "replace":
+            find = str(op.get("find") or "")
+            if not find:
+                raise PptxEditError(f"operation {n}: replace needs the `find` text")
+            raw_count = op.get("count")
+            lines.append(edit.replace(
+                find, "" if op.get("replace") is None else str(op.get("replace")),
+                match_case=op.get("match_case", True) is not False,
+                limit=None if raw_count in (None, "", "all") else _as_int(raw_count, "count", n),
+                only=None if slide in (None, "", "all") else _as_int(slide, "slide", n),
+                op_no=n,
+            ))
+        elif kind == "set_text":
+            shape = str(op.get("shape") or "").strip()
+            expect = str(op.get("expect") or "")
+            if not shape and not expect.strip():
+                raise PptxEditError(
+                    f"operation {n}: set_text needs `shape` (its name, or \"title\") or `expect` (its words now)"
+                )
+            lines.append(edit.set_text(_as_int(slide, "slide", n), shape, expect,
+                                       "" if op.get("text") is None else str(op.get("text")), n))
+        elif kind == "set_cell":
+            lines.append(edit.set_cell(
+                _as_int(slide, "slide", n), _as_int(op.get("table", 1), "table", n),
+                _as_int(op.get("row"), "row", n), _as_int(op.get("column"), "column", n),
+                "" if op.get("value") is None else str(op.get("value")), n,
+            ))
+        elif kind == "set_notes":
+            lines.append(edit.set_notes(_as_int(slide, "slide", n),
+                                        "" if op.get("text") is None else str(op.get("text")), n))
+        else:
+            raise PptxEditError(f"operation {n}: unknown op \"{kind}\" — use one of {', '.join(OPS)}")
+    changed = _changed_parts(prs, before, edit.touched, set(members))
+    _write(src.name, infos, members, changed, dst)
+    return lines

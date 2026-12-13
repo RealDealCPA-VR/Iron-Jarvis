@@ -1696,6 +1696,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'swap this phrase in my Word doc',
         'put a new line after this paragraph',
     ),
+    'pptx_edit': (
+        'change the date on slide 3 of my saved deck',
+        'fix a typo in my PowerPoint file',
+        'replace a name everywhere in my presentation file',
+        'edit a pptx without opening PowerPoint',
+        'update the words on a slide in my deck file',
+        'change a table cell on a slide',
+        'rewrite the speaker notes in my saved presentation',
+        'edit my slides but keep the theme and pictures',
+    ),
     'document_versions': (
         'what versions of this document are there',
         'show the earlier versions of my report',

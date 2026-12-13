@@ -1,0 +1,568 @@
+"""Idea 32, phase 32-c: a CLOSED deck can be edited, and keeps its look.
+
+"Change the date on slide 3 of this deck" on a saved .pptx had no honest
+answer: ``write_document`` makes a NEW deck and the theme, layouts and
+pictures were gone. ``documents/pptx_edit.py`` (tool ``pptx_edit``) changes
+the words of the deck python-pptx opened, on the ``docx_edit`` contract:
+
+* a copy unless ``in_place`` (only for a deck in the chat's folder), all or
+  nothing, a ``replace`` that finds nothing fails and writes nothing;
+* the file is written FROM THE ORIGINAL BYTES: only the slides (or notes) an
+  operation changed are written anew, every other part (theme, layouts,
+  master, pictures, the deck's own list of slides) is byte-equal, and a
+  change to any part no operation meant to touch writes nothing;
+* Undo puts the file back (TX-01), and a deck open in PowerPoint is never
+  written under it.
+
+No test here starts PowerPoint: the deck is built with python-pptx.
+"""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from iron_jarvis.documents import pptx_edit as P
+from iron_jarvis.documents.pptx_edit import PptxEditError, edit_pptx
+from iron_jarvis.tools.base import ToolContext
+
+# ------------------------------------------------------------------ a deck --
+
+
+def _png() -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (6, 4), (200, 30, 30)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _field(paragraph, text: str) -> None:
+    """A date PowerPoint fills in by itself (``a:fld``), as Insert > Date makes."""
+    from lxml import etree
+
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    fld = etree.SubElement(paragraph._p, f"{{{a}}}fld", id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}", type="datetime1")
+    etree.SubElement(fld, f"{{{a}}}rPr", lang="en-US")
+    etree.SubElement(fld, f"{{{a}}}t").text = text
+
+
+def _deck(path: Path) -> Path:
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.util import Inches, Pt
+
+    prs = Presentation()
+    s1 = prs.slides.add_slide(prs.slide_layouts[0])
+    s1.shapes.title.text = "Quarterly Review"
+    s1.placeholders[1].text = "Northwind team"
+
+    s2 = prs.slides.add_slide(prs.slide_layouts[5])
+    s2.shapes.title.text = "The numbers"
+    s2.shapes.add_picture(io.BytesIO(_png()), Inches(1), Inches(2), Inches(1), Inches(1))
+    box = s2.shapes.add_textbox(Inches(3), Inches(2), Inches(4), Inches(1))
+    p = box.text_frame.paragraphs[0]
+    p.add_run().text = "Revenue grew "
+    bold = p.add_run()
+    bold.text = "12%"
+    bold.font.bold = True
+
+    s3 = prs.slides.add_slide(prs.slide_layouts[5])
+    title = s3.shapes.title
+    title.text = "Schedule"
+    title.text_frame.paragraphs[0].runs[0].font.size = Pt(40)
+    box = s3.shapes.add_textbox(Inches(1), Inches(2), Inches(6), Inches(1))
+    box.name = "When"
+    p = box.text_frame.paragraphs[0]
+    p.add_run().text = "Meeting on "
+    date = p.add_run()
+    date.text = "March 3, 2026"
+    date.font.bold = True
+    date.font.color.rgb = RGBColor(0x1F, 0x4E, 0x79)
+    table = s3.shapes.add_table(2, 2, Inches(1), Inches(4), Inches(4), Inches(1)).table
+    for (r, c), text in {(0, 0): "Item", (0, 1): "Date", (1, 0): "Kickoff", (1, 1): "March 3"}.items():
+        table.cell(r, c).text = text
+    s3.notes_slide.notes_text_frame.text = "Remember March 3"
+
+    s4 = prs.slides.add_slide(prs.slide_layouts[6])
+    group = s4.shapes.add_group_shape()
+    group.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = "Due March 3"
+    footer = s4.shapes.add_textbox(Inches(1), Inches(6), Inches(3), Inches(1))
+    footer.name = "Footer box"
+    fp = footer.text_frame.paragraphs[0]
+    fp.add_run().text = "Printed "
+    _field(fp, "3/3/2026")
+    link = s4.shapes.add_textbox(Inches(5), Inches(6), Inches(3), Inches(1))
+    link.name = "Link box"
+    run = link.text_frame.paragraphs[0].add_run()
+    run.text = "Read more"
+    run.hyperlink.address = "https://example.com/more"
+    lines = s4.shapes.add_textbox(Inches(5), Inches(1), Inches(3), Inches(1))
+    lines.name = "Two lines"
+    lp = lines.text_frame.paragraphs[0]
+    lp.add_run().text = "Line one"
+    lp.add_line_break()
+    lp.add_run().text = "line two"
+    merged = s4.shapes.add_table(1, 2, Inches(1), Inches(3), Inches(4), Inches(1)).table
+    merged.cell(0, 0).merge(merged.cell(0, 1))
+    merged.cell(0, 0).text = "Merged"
+    prs.save(str(path))
+    return path
+
+
+def _members(path: Path) -> "dict[str, bytes]":
+    with zipfile.ZipFile(path) as z:
+        return {i.filename: z.read(i) for i in z.infolist()}
+
+
+def _names(path: Path) -> "list[str]":
+    with zipfile.ZipFile(path) as z:
+        return [i.filename for i in z.infolist()]
+
+
+def _slide_member(path: Path, n: int, notes: bool = False) -> str:
+    from pptx import Presentation
+
+    slide = Presentation(str(path)).slides[n - 1]
+    part = slide.notes_slide.part if notes else slide.part
+    return part.partname.membername
+
+
+def _changed(a: Path, b: Path) -> "set[str]":
+    ma, mb = _members(a), _members(b)
+    assert set(ma) == set(mb), "the same parts, none added or taken away"
+    return {k for k in ma if ma[k] != mb[k]}
+
+
+@pytest.fixture()
+def deck(tmp_path: Path) -> Path:
+    return _deck(tmp_path / "Deck.pptx")
+
+
+# ----------------------------------------------------- the engine: its look --
+
+
+def test_a_saved_decks_slide_text_changes_and_its_look_is_byte_equal_elsewhere(deck, tmp_path):
+    """The phase's own "done when": a slide's words change, and the theme, the
+    layouts and the pictures (every other part) are byte-equal."""
+    from pptx import Presentation
+
+    before = deck.read_bytes()
+    out = tmp_path / "out" / "Deck (edited).pptx"
+    lines = edit_pptx(deck, out, [{"op": "replace", "slide": 3, "find": "March 3, 2026", "replace": "March 10, 2026"}])
+    assert lines == ['replaced "March 3, 2026" with "March 10, 2026" (1×: slide 3)']
+    assert deck.read_bytes() == before, "the deck itself is untouched; a copy was written"
+    assert _changed(deck, out) == {_slide_member(deck, 3)}, "only slide 3 is written anew"
+    names = _names(out)
+    assert names == _names(deck), "the parts keep their order"
+    kinds = {"theme": "ppt/theme/", "layout": "ppt/slideLayouts/", "master": "ppt/slideMasters/", "picture": "ppt/media/"}
+    for what, prefix in kinds.items():
+        assert any(n.startswith(prefix) for n in names), f"the deck has a {what}"
+    runs = [r for sh in Presentation(str(out)).slides[2].shapes if sh.name == "When"
+            for r in sh.text_frame.paragraphs[0].runs]
+    assert [r.text for r in runs] == ["Meeting on ", "March 10, 2026"]
+    assert runs[1].font.bold is True and str(runs[1].font.color.rgb) == "1F4E79", "the date keeps its look"
+
+
+def test_replace_reaches_every_slide_its_groups_tables_and_notes(deck, tmp_path):
+    out = tmp_path / "all.pptx"
+    lines = edit_pptx(deck, out, [{"op": "replace", "find": "March 3", "replace": "March 10"}])
+    assert lines == ['replaced "March 3" with "March 10" (4×: slide 3, the notes of slide 3, slide 4)']
+    assert _changed(deck, out) == {_slide_member(deck, 3), _slide_member(deck, 3, notes=True), _slide_member(deck, 4)}
+    from pptx import Presentation
+
+    s3 = Presentation(str(out)).slides[2]
+    assert s3.notes_slide.notes_text_frame.text == "Remember March 10"
+    one = tmp_path / "one.pptx"
+    assert edit_pptx(deck, one, [{"op": "replace", "find": "March 3", "replace": "X", "count": 1}]) == [
+        'replaced "March 3" with "X" (1×: slide 3)']
+
+
+def test_any_failing_operation_writes_nothing(deck, tmp_path):
+    before = deck.read_bytes()
+    out = tmp_path / "never.pptx"
+    with pytest.raises(PptxEditError, match="was not found in Deck.pptx — nothing was changed or saved"):
+        edit_pptx(deck, out, [{"op": "replace", "find": "Schedule", "replace": "Plan"},
+                              {"op": "replace", "find": "No such words", "replace": "x"}])
+    assert not out.exists()
+    with pytest.raises(PptxEditError):
+        edit_pptx(deck, deck, [{"op": "replace", "find": "Schedule", "replace": "Plan"},
+                               {"op": "set_text", "slide": 9, "shape": "title", "text": "x"}])
+    assert deck.read_bytes() == before, "in place too: nothing written"
+    assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name], "no half-written file is left"
+
+
+@pytest.mark.parametrize(
+    ("find", "slide", "says"),
+    [
+        ("3/3/2026", None, "PowerPoint fills in by itself"),
+        ("Click to edit Master title style", None, "master or one of its layouts"),
+        ("Line one line two", None, "runs across a line break"),
+        ("Schedule", 1, "was not found in slide 1 of Deck.pptx"),
+    ],
+)
+def test_words_it_does_not_change_are_named_and_nothing_is_written(deck, tmp_path, find, slide, says):
+    out = tmp_path / "x.pptx"
+    op = {"op": "replace", "find": find, "replace": "y", **({"slide": slide} if slide else {})}
+    with pytest.raises(PptxEditError, match=says):
+        edit_pptx(deck, out, [op])
+    assert not out.exists()
+
+
+def test_set_text_gives_a_shape_new_words_in_its_first_runs_look(deck, tmp_path):
+    from pptx import Presentation
+
+    out = tmp_path / "t.pptx"
+    lines = edit_pptx(deck, out, [
+        {"op": "set_text", "slide": 3, "shape": "title", "text": "New schedule\nSecond line"},
+        {"op": "set_text", "slide": 2, "expect": "Revenue  grew 12%", "text": "Revenue grew 15%"},
+    ])
+    assert lines == ["set the words of 'Title 1' on slide 3 to \"New schedule Second line\"",
+                     "set the words of 'TextBox 3' on slide 2 to \"Revenue grew 15%\""]
+    prs = Presentation(str(out))
+    paras = prs.slides[2].shapes.title.text_frame.paragraphs
+    assert [p.text for p in paras] == ["New schedule", "Second line"]
+    assert all(p.runs[0].font.size.pt == 40 for p in paras), "each line wears the first run's look"
+    assert _changed(deck, out) == {_slide_member(deck, 2), _slide_member(deck, 3)}
+
+
+@pytest.mark.parametrize(
+    ("op", "says"),
+    [
+        ({"op": "set_text", "slide": 4, "shape": "Link box", "text": "x"}, "holds a link"),
+        ({"op": "set_text", "slide": 4, "shape": "Footer box", "text": "x"}, "PowerPoint fills in"),
+        ({"op": "set_text", "slide": 3, "shape": "Nope", "text": "x"}, "has no shape named 'Nope'"),
+        ({"op": "set_text", "slide": 3, "text": "x"}, "needs `shape`"),
+        ({"op": "set_cell", "slide": 4, "row": 1, "column": 2, "value": "x"}, "covered by a merged cell"),
+        ({"op": "set_cell", "slide": 3, "table": 2, "row": 1, "column": 1, "value": "x"}, "no table 2 on slide 3"),
+        ({"op": "set_notes", "slide": 1, "text": "x"}, "has no speaker notes yet"),
+        ({"op": "move_slide", "slide": 1}, "unknown op"),
+    ],
+)
+def test_what_it_cannot_change_safely_is_refused_in_words(deck, tmp_path, op, says):
+    out = tmp_path / "r.pptx"
+    with pytest.raises(PptxEditError, match=says):
+        edit_pptx(deck, out, [op])
+    assert not out.exists()
+
+
+def test_set_cell_and_set_notes_change_only_their_own_part(deck, tmp_path):
+    from pptx import Presentation
+
+    out = tmp_path / "c.pptx"
+    edit_pptx(deck, out, [{"op": "set_cell", "slide": 3, "row": 2, "column": 2, "value": "March 10"}])
+    assert Presentation(str(out)).slides[2].shapes[2].table.cell(1, 1).text == "March 10"
+    assert _changed(deck, out) == {_slide_member(deck, 3)}
+    notes = tmp_path / "n.pptx"
+    edit_pptx(deck, notes, [{"op": "set_notes", "slide": 3, "text": "Bring the plan"}])
+    assert Presentation(str(notes)).slides[2].notes_slide.notes_text_frame.text == "Bring the plan"
+    assert _changed(deck, notes) == {_slide_member(deck, 3, notes=True)}, "the slide itself is untouched"
+
+
+def test_a_change_to_a_part_no_operation_meant_to_touch_writes_nothing(deck, tmp_path, monkeypatch):
+    """The proof the look is kept is code, not care: if anything but the
+    touched slides would differ (here a layout), nothing is written."""
+    real = P._Edit.set_text
+
+    def and_the_layout(self, *a, **k):
+        out = real(self, *a, **k)
+        self.prs.slide_layouts[0].name = "Changed unasked"
+        return out
+
+    monkeypatch.setattr(P._Edit, "set_text", and_the_layout)
+    out = tmp_path / "l.pptx"
+    with pytest.raises(PptxEditError, match="which no operation meant to change"):
+        edit_pptx(deck, out, [{"op": "set_text", "slide": 3, "shape": "title", "text": "x"}])
+    assert not out.exists()
+
+
+def test_a_slide_changed_by_no_operation_is_never_written(deck, tmp_path, monkeypatch):
+    real = P._Edit.replace
+
+    def and_slide_one(self, *a, **k):
+        out = real(self, *a, **k)
+        self.slides[0].shapes.title.text_frame.paragraphs[0].runs[0].text = "Changed unasked"
+        return out
+
+    monkeypatch.setattr(P._Edit, "replace", and_slide_one)
+    out = tmp_path / "s.pptx"
+    with pytest.raises(PptxEditError, match="which no operation meant to change"):
+        edit_pptx(deck, out, [{"op": "replace", "slide": 3, "find": "Schedule", "replace": "Plan"}])
+    assert not out.exists()
+
+
+def test_the_written_file_is_read_back_before_it_takes_the_place(deck, tmp_path, monkeypatch):
+    """A written member that is not what was meant stops the write."""
+    real = zipfile.ZipFile.writestr
+
+    def wrong(self, zinfo, data, *a, **k):
+        if str(getattr(zinfo, "filename", zinfo)).startswith("ppt/theme/"):
+            data = bytes(data) + b" "
+        return real(self, zinfo, data, *a, **k)
+
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", wrong)
+    before = deck.read_bytes()
+    with pytest.raises(PptxEditError, match="differed in ppt/theme/"):
+        edit_pptx(deck, deck, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
+    assert deck.read_bytes() == before
+    assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
+
+
+@pytest.mark.parametrize(("body", "says"), [(b"not a deck", "is not a PowerPoint deck"),
+                                            (bytes.fromhex("d0cf11e0a1b11ae1") + b"\0" * 64, "password-protected")])
+def test_a_file_that_is_not_an_open_deck_is_refused(tmp_path, body, says):
+    f = tmp_path / "Bad.pptx"
+    f.write_bytes(body)
+    with pytest.raises(PptxEditError, match=says):
+        edit_pptx(f, tmp_path / "o.pptx", [{"op": "replace", "find": "a", "replace": "b"}])
+
+
+# ------------------------------------------------------------- the tool ----
+
+
+def _ctx(platform, workspace: Path) -> ToolContext:
+    workspace.mkdir(parents=True, exist_ok=True)
+    return ToolContext(
+        workspace=workspace, session_id="chat", agent_run_id="deck-r1",
+        config=platform.config, event_bus=platform.event_bus, engine=platform.engine,
+    )
+
+
+def _tool():
+    from iron_jarvis.documents.tools import document_tools
+
+    return next(t for t in document_tools() if t.name == "pptx_edit")
+
+
+async def test_the_tool_saves_an_edited_copy_says_where_and_undo_removes_it(platform, tmp_path):
+    ws = tmp_path / "ws"
+    (tmp_path / "uploads").mkdir()
+    src = _deck(tmp_path / "uploads" / "Deck.pptx")
+    ctx, tool = _ctx(platform, ws), _tool()
+    args = {"path": str(src), "operations": [{"op": "replace", "slide": 3, "find": "March 3, 2026", "replace": "March 10, 2026"}]}
+    undo = await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert res.ok is True, res.error
+    out = ws / "Deck (edited).pptx"
+    assert res.data["abs_path"] == str(out.resolve()) and Path(res.data["abs_path"]).is_absolute()
+    assert f"Saved to: {out.resolve()}" in res.output and "theme, layouts, master and pictures are unchanged" in res.output
+    assert res.created_paths == [str(out.resolve())]
+    assert _changed(src, out) == {_slide_member(src, 3)}
+    back = await tool.revert(undo, ctx)
+    assert back.ok is True and not out.exists(), "Undo takes the new copy away"
+
+
+async def test_in_place_only_in_the_chats_folder_and_undo_puts_the_bytes_back(platform, tmp_path):
+    ws = tmp_path / "ws"
+    ctx, tool = _ctx(platform, ws), _tool()
+    outside = _deck(tmp_path / "Outside.pptx")
+    res = await tool.execute({"path": str(outside), "in_place": True,
+                              "operations": [{"op": "replace", "find": "Schedule", "replace": "Plan"}]}, ctx)
+    assert res.ok is False and "already in this conversation's folder" in res.error
+    inside = _deck(ws / "Deck.pptx")
+    before = inside.read_bytes()
+    args = {"path": "Deck.pptx", "in_place": True, "operations": [{"op": "replace", "find": "Schedule", "replace": "Plan"}]}
+    undo = await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert res.ok is True, res.error
+    assert res.created_paths is None, "it already existed: nothing was created"
+    assert inside.read_bytes() != before
+    back = await tool.revert(undo, ctx)
+    assert back.ok is True and inside.read_bytes() == before, "Undo puts back the exact bytes"
+
+
+@pytest.mark.parametrize(("name", "says"), [("Old.ppt", "convert it to .pptx first"),
+                                            ("Macro.pptm", "not changed here"),
+                                            ("Notes.docx", "only edits .pptx decks")])
+async def test_other_files_are_refused_with_the_way_forward(platform, tmp_path, name, says):
+    ws = tmp_path / "ws"
+    ctx, tool = _ctx(platform, ws), _tool()
+    (ws / name).write_bytes(b"x")
+    res = await tool.execute({"path": name, "operations": [{"op": "replace", "find": "a", "replace": "b"}]}, ctx)
+    assert res.ok is False and says in res.error
+
+
+async def test_a_deck_open_in_powerpoint_is_never_written_under_it(platform, tmp_path, monkeypatch):
+    from iron_jarvis.documents import office_live
+
+    ws = tmp_path / "ws"
+    ctx, tool = _ctx(platform, ws), _tool()
+    deck = _deck(ws / "Deck.pptx")
+    (ws / "~$Deck.pptx").write_bytes(b"owner")
+    monkeypatch.setenv(office_live.SEEN_ENV, "powerpoint")
+    before = deck.read_bytes()
+    ops = [{"op": "replace", "find": "Schedule", "replace": "Plan"}]
+    res = await tool.execute({"path": "Deck.pptx", "in_place": True, "operations": ops}, ctx)
+    assert res.ok is False and "open in PowerPoint" in res.error and "slides_live_edit" in res.error
+    assert deck.read_bytes() == before
+    copy = await tool.execute({"path": "Deck.pptx", "operations": ops}, ctx)
+    assert copy.ok is True and "made from the file as last saved" in copy.output
+    monkeypatch.setenv(office_live.SEEN_ENV, "word")
+    assert office_live.deck_has_open(deck) is False, "PowerPoint not running: an owner file left behind does not count"
+    monkeypatch.setenv(office_live.SEEN_ENV, "powerpoint")
+    (ws / "~$Deck.pptx").unlink()
+    assert office_live.deck_has_open(deck) is False, "no owner file: not open"
+
+
+async def test_a_file_changed_after_undo_was_taken_is_not_written(platform, tmp_path):
+    """The check and the write are under the file's one lock, and they check
+    the file is still what this call's Undo will put back."""
+    ws = tmp_path / "ws"
+    ctx, tool = _ctx(platform, ws), _tool()
+    deck = _deck(ws / "Deck.pptx")
+    args = {"path": "Deck.pptx", "in_place": True, "operations": [{"op": "replace", "find": "Schedule", "replace": "Plan"}]}
+    assert await tool.capture_undo(args, ctx) is not None
+    from pptx import Presentation
+
+    prs = Presentation(str(deck))
+    prs.slides[0].shapes.title.text = "The user's own change"
+    prs.save(str(deck))
+    theirs = deck.read_bytes()
+    res = await tool.execute(args, ctx)
+    assert res.ok is False and "changed while this change was being prepared" in res.error
+    assert deck.read_bytes() == theirs, "the user's change is kept"
+    again = {**args}
+    assert await tool.capture_undo(again, ctx) is not None
+    assert (await tool.execute(again, ctx)).ok is True, "a fresh call goes ahead"
+
+
+def test_a_pptx_edit_leaves_an_undo_row_the_chat_rail_can_join_to_the_file(tmp_path):
+    from iron_jarvis.platform import build_platform
+    from tests.test_office_tools import _assert_offerable, _chat_ctx, _chat_invoke, _rail_row
+
+    platform = build_platform(str(tmp_path / "root"))
+    ws = tmp_path / "Board deck"
+    ctx = _chat_ctx(platform, ws)
+    _deck(ws / "Deck.pptx")
+    res = _chat_invoke(platform, ctx, "pptx_edit", {
+        "path": "Deck.pptx", "operations": [{"op": "replace", "find": "Schedule", "replace": "Plan"}]})
+    assert res.ok is True, res.error
+    _assert_offerable(_rail_row(platform, "pptx_edit"), Path(res.data["abs_path"]), ws)
+
+
+# ------------------------------------------------- every door docx_edit has --
+
+#: Every list a file-changing Office tool must be in, and where it lives. The
+#: KIND: wherever ``docx_edit`` is listed, ``pptx_edit`` is listed too (a tool
+#: absent from one of these is unarmed, unrecorded, ungated or unworded
+#: somewhere). Deliberately NOT here: ``doc_links.WRITERS`` (figure links
+#: beside a written file are 30-c's, for .docx and workbooks) and the canvas
+#: arming (``docx_edit`` with ``scope_blocks``: the canvas opens no deck).
+def _doors() -> "dict[str, object]":
+    from iron_jarvis.agents import mission
+    from iron_jarvis.agents.runtime import _WRITE_TIER
+    from iron_jarvis.agents.types import _DOCUMENT_TOOLS
+    from iron_jarvis.daemon import chat_turn
+    from iron_jarvis.deliverables.scope import WRITE_ARGS
+    from iron_jarvis.detections.ledger import FILE_WRITE_TOOLS
+    from iron_jarvis.harness.folder_changes import JOURNALED_TOOLS
+    from iron_jarvis.harness.step_target import KIND_OF
+    from iron_jarvis.tools import apply_changes, autoselect, rehearsal, registry, script_values
+
+    return {
+        "agents/runtime._WRITE_TIER": _WRITE_TIER,
+        "agents/types._DOCUMENT_TOOLS": _DOCUMENT_TOOLS,
+        "agents/mission._TOOL_WORDS": mission._TOOL_WORDS,
+        "agents/mission._STEP_KIND": mission._STEP_KIND,
+        "deliverables/scope.WRITE_ARGS": WRITE_ARGS,
+        "chat_turn._DOC_WRITING_TOOLS": chat_turn._DOC_WRITING_TOOLS,
+        "chat_turn._FILE_WRITING_TOOLS": chat_turn._FILE_WRITING_TOOLS,
+        "chat_turn.STRICT_ASK_TOOLS": chat_turn.STRICT_ASK_TOOLS,
+        "detections/ledger.FILE_WRITE_TOOLS": FILE_WRITE_TOOLS,
+        "harness/folder_changes.JOURNALED_TOOLS": JOURNALED_TOOLS,
+        "harness/step_target.KIND_OF": KIND_OF,
+        "tools/apply_changes.BATCH_TOOLS": apply_changes.BATCH_TOOLS,
+        "tools/apply_changes._VERBS": apply_changes._VERBS,
+        "tools/autoselect.AUTO_SAFE_TOOLS": autoselect.AUTO_SAFE_TOOLS,
+        "tools/autoselect._CHANGE_TOOLS": autoselect._CHANGE_TOOLS,
+        "tools/autoselect._FIGURE_CARRIERS": autoselect._FIGURE_CARRIERS,
+        "tools/rehearsal._CHANGES": rehearsal._CHANGES,
+        "tools/registry._MUTATING_TOOLS": registry._MUTATING_TOOLS,
+        "tools/script_values.FROM_SCRIPT_ARGS": script_values.FROM_SCRIPT_ARGS,
+    }
+
+
+def test_wherever_docx_edit_is_listed_pptx_edit_is_too():
+    missing = [where for where, names in _doors().items() if "docx_edit" in names and "pptx_edit" not in names]
+    assert missing == [], f"pptx_edit is missing from {missing}"
+    assert all("docx_edit" in names for names in _doors().values()), "every door listed still lists docx_edit"
+
+
+def test_it_is_registered_allowed_and_offered_by_the_attachment_line(platform):
+    from iron_jarvis.documents.attachment_rag import change_verbs_wanted, live_verbs_for
+
+    assert platform.registry.get("pptx_edit") is not None
+    assert platform.config.permissions.get("pptx_edit") == "allow"
+    verbs = live_verbs_for(".pptx")
+    assert verbs.change_phrases[0] == "pptx_edit (changes the words and keeps the theme, layouts and pictures)"
+    assert verbs.change.startswith("pptx_edit (changes the words"), "the attachment line names it first"
+    assert verbs.change_tools[0] == "pptx_edit"
+    assert "pptx_edit" in change_verbs_wanted(".pptx", "change the date on slide 3", attachments=["Deck.pptx"])
+    assert change_verbs_wanted(".pptx", "why did you change the date on slide 3?", attachments=["Deck.pptx"]) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "attachments", "armed"),
+    [
+        ("change the date on slide 3", ["Board deck.pptx"], True),
+        ("replace Smith with Jones", ["Board deck.pptx"], True),
+        ("change the date on slide 3 of the deck", None, True),
+        ("update the title of my presentation", None, True),
+        ("why did you change the date on slide 3?", ["Board deck.pptx"], False),
+        ("summarize this", ["Board deck.pptx"], False),
+        ("replace Smith with Jones", ["letter.docx"], False),
+        ("replace Smith with Jones", None, False),
+    ],
+)
+def test_a_change_to_a_deck_arms_the_deck_editor_and_a_question_arms_nothing(text, attachments, armed):
+    from iron_jarvis.tools.autoselect import select_auto_tools
+
+    got = select_auto_tools(text, attachments=attachments, cap=99)
+    assert ("pptx_edit" in got) is armed, got
+    if attachments and attachments[0].endswith(".pptx"):
+        assert "docx_edit" not in got, "a deck never arms the Word editor"
+
+
+def test_the_tool_runs_off_the_event_loop():
+    """Every blocking step of execute is in ONE hop (asyncio.to_thread)."""
+    import inspect
+
+    from iron_jarvis.documents.office_tools import PptxEditTool
+
+    src = inspect.getsource(PptxEditTool.execute)
+    assert "await asyncio.to_thread(_edit)" in src
+    assert "edit_pptx(" in src.split("def _edit()")[1].split("try:")[0]
+
+
+def test_capture_and_execute_share_one_arguments_object_through_the_registry(tmp_path):
+    """The check against Undo's capture needs the registry to hand both the
+    SAME arguments (the H-16 rule); a copy would make the check silent."""
+    from iron_jarvis.platform import build_platform
+    from tests.test_office_tools import _chat_ctx, _chat_invoke
+
+    platform = build_platform(str(tmp_path / "root"))
+    ws = tmp_path / "w"
+    ctx = _chat_ctx(platform, ws)
+    _deck(ws / "Deck.pptx")
+    from iron_jarvis.documents import office_tools as OT
+
+    seen: list[object] = []
+    real = OT.PptxEditTool._take_seen
+
+    def spy(args, target):
+        got = real(args, target)
+        seen.append(got)
+        return got
+
+    original = OT.PptxEditTool._take_seen
+    OT.PptxEditTool._take_seen = staticmethod(spy)
+    try:
+        res = _chat_invoke(platform, ctx, "pptx_edit", {
+            "path": "Deck.pptx", "in_place": True, "operations": [{"op": "replace", "find": "Schedule", "replace": "Plan"}]})
+    finally:
+        OT.PptxEditTool._take_seen = original
+    assert res.ok is True, res.error
+    assert seen and isinstance(seen[0], str) and seen[0], "the write found this call's capture"

@@ -142,6 +142,8 @@ _DOCUMENT_TOOLS = [
     # A tool absent from these lists reaches no session (this file's header
     # lesson), and every one of these is work an agent run is asked for.
     "docx_edit", "compare_documents", "pdf_form_fields", "pdf_form_fill",
+    # Idea 32-c: a saved deck's words, its look kept.
+    "pptx_edit",
     # Idea 34-a: the versions the canvas keeps, listed and put back.
     "document_versions", "restore_document_version",
 ]

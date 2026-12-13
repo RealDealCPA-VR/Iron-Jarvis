@@ -196,6 +196,9 @@ AUTO_SAFE_TOOLS: frozenset[str] = frozenset(
         "compare_documents",
         "pdf_form_fields",
         "pdf_form_fill",
+        # Idea 32-c: a saved deck's words, on docx_edit's three facts; a pair
+        # with `agents/runtime._WRITE_TIER` and `_CHANGE_TOOLS` below.
+        "pptx_edit",
         # Idea 34-a: the versions the canvas keeps, from chat. `document_versions`
         # only READS (Iron Jarvis's own record), the tier of `compare_documents`.
         # `restore_document_version` writes a workspace-confined, REVERSIBLE file
@@ -344,6 +347,8 @@ _COMPARE_RX = re.compile(
     re.IGNORECASE,
 )
 _WORD_EXT_RX = re.compile(r"\.docx?$", re.IGNORECASE)
+#: Idea 32-c: a saved deck the user handed over (`pptx_edit` changes only .pptx).
+_DECK_EXT_RX = re.compile(r"\.pptx$", re.IGNORECASE)
 _PDF_EXT_RX = re.compile(r"\.pdf$", re.IGNORECASE)
 
 _URL_RX = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -420,6 +425,8 @@ _CHANGE_TOOLS: frozenset[str] = frozenset({
     # need the same imperative-position gate every other mutator here has —
     # "why did you change the fee in the letter?" must arm nothing.
     "docx_edit", "pdf_form_fill",
+    # Idea 32-c: writes a deck for the user (a copy by default).
+    "pptx_edit",
     # Idea 34-a: puts an earlier version back over the file itself.
     "restore_document_version",
     # v1.196.0 round 5. `redact_pii` writes a NEW `.redacted` file and is a
@@ -2218,6 +2225,21 @@ _RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
         ),
         {"docx_edit": 9, "read_document": 4},
     ),
+    # --- PowerPoint decks: change the words, keep the look (idea 32-c) ----
+    # `pptx_edit` keeps a saved deck's theme, layouts and pictures byte for
+    # byte; `write_document` would retype it. Imperative-gated like the Word
+    # rule above ("why did you change slide 3?" arms nothing). A deck OPEN in
+    # PowerPoint is the live tools' (`wants_live_slides`, armed by the lanes).
+    (
+        re.compile(
+            _imperative()
+            + r"(?:change|replace|update|edit|amend|revise|correct|fix|swap|"
+            r"substitute|reword|retitle)\b[^.!?]{0,80}?"
+            r"\b(?:slides?|deck|presentation|pptx|powerpoint)\b",
+            re.IGNORECASE,
+        ),
+        {"pptx_edit": 9, "read_document": 4},
+    ),
     # --- put a document's earlier version back (idea 34-a) ----------------
     # The versions the canvas keeps. Imperative-gated like every writer here
     # ("why did you restore version 1 of the report?" arms nothing), and it
@@ -3553,6 +3575,8 @@ def select_auto_tools(
 
         if any(_WORD_EXT_RX.search(n) for n in atts) and _asked(_EDIT_VERB_RX):
             bump({"docx_edit": 6})
+        if any(_DECK_EXT_RX.search(n) for n in atts) and _asked(_EDIT_VERB_RX):
+            bump({"pptx_edit": 6})  # idea 32-c: the same gate, for a deck
         if any(_PDF_EXT_RX.search(n) for n in atts) and _asked(_FILL_VERB_RX):
             bump({"pdf_form_fill": 6, "pdf_form_fields": 4})
         if _COMPARE_RX.search(msg) and (
@@ -3588,7 +3612,7 @@ def select_auto_tools(
 
 #: Tools whose turn states figures: a document being written or read.
 _FIGURE_CARRIERS = frozenset({
-    "write_document", "docx_edit", "read_document", "excel_query", "excel_read",
+    "write_document", "docx_edit", "pptx_edit", "read_document", "excel_query", "excel_read",
     "excel_edit", "excel_profile", "excel_apply_spec",
 })
 

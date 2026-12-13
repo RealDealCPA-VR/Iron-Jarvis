@@ -123,6 +123,7 @@ FILE_WRITE_TOOLS = frozenset(
         "rename_file",
         "write_document",
         "docx_edit",
+        "pptx_edit",  # idea 32-c: a saved deck
         "excel_edit",
         "excel_apply_spec",
         "pdf_arrange",

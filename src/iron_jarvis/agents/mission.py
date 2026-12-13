@@ -236,6 +236,7 @@ _TOOL_WORDS: dict[str, tuple[str, str]] = {
     "edit_file": ("edited {x}", "could not edit {x}"),
     "rename_file": ("renamed {x}", "could not rename {x}"),
     "docx_edit": ("edited {x}", "could not edit {x}"),
+    "pptx_edit": ("edited the deck {x}", "could not edit the deck {x}"),  # idea 32-c
     "excel_edit": ("updated the workbook {x}", "could not update the workbook {x}"),
     "excel_read": ("read the workbook {x}", "could not read the workbook {x}"),
     "web_search": ("searched the web for “{q}”", "searched the web without a result"),
@@ -888,7 +889,7 @@ _STEP_KIND: dict[str, str] = {
         ("write_file", "write_document", "convert_document", "image_convert",
          "image_resize", "pdf_split", "redact_pii"), "make"),
     **dict.fromkeys(
-        ("edit_file", "docx_edit", "excel_edit", "excel_apply_spec", "rename_file",
+        ("edit_file", "docx_edit", "pptx_edit", "excel_edit", "excel_apply_spec", "rename_file",
          "pdf_arrange", "pdf_form_fill", "multi_edit", "notebook_edit"), "change"),
     **dict.fromkeys(("list_files", "list_folder"), "folder"),
     **dict.fromkeys(("grep", "glob"), "search"),
