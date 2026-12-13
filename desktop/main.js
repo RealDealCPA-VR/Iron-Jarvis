@@ -4993,17 +4993,27 @@ function writeHoldReport() {
 
 //: The words the doctor shows for a session the hook cannot hear.
 const KEY_HOOK_UNSUPPORTED_DETAIL = "this Linux desktop is a Wayland session, where a held key cannot be heard";
+//: ... and for a Linux desktop that gives the app no X display (H-27).
+const KEY_HOOK_NO_DISPLAY_DETAIL = "this Linux desktop gives the app no X11 display, where a held key cannot be heard";
 
-//: Can the keyboard hook NOT hear a held key here? On Linux in a Wayland
-//: session: the hook reads X11 only, and under Wayland it starts but never
-//: hears another program's keys, so Settings would say it works while it
-//: does nothing. Every other system, and an X11 session, can. Pure.
+//: Why the keyboard hook can NOT hear a held key here, or "" when it can.
+//: Linux only. "wayland" in a Wayland session: the hook reads X11 only, and
+//: under Wayland it starts but never hears another program's keys, so
+//: Settings would say it works while it does nothing. "no-display" with no
+//: X display (DISPLAY empty): loaded there, its start fails ("Failed to
+//: open X11 display."), so Settings and the doctor would say to restart or
+//: reinstall, which cannot help, and when the app ends, the hook's X
+//: toolkit ends it with exit 1 (libXt's "Couldn't find per display
+//: information": GitHub's screenless Linux builder, run 49018793271), which
+//: no try/catch here could stop. Every other system, and an X11 session
+//: with a display, can. Pure.
 function keyHookUnsupported(platform, env) {
-  if (platform !== "linux") return false;
+  if (platform !== "linux") return "";
   const e = env && typeof env === "object" ? env : {};
   const session = String(e.XDG_SESSION_TYPE || "").toLowerCase();
-  if (session === "wayland") return true;
-  return session !== "x11" && !!e.WAYLAND_DISPLAY;
+  if (session === "wayland") return "wayland";
+  if (session !== "x11" && e.WAYLAND_DISPLAY) return "wayland";
+  return String(e.DISPLAY || "").trim() ? "" : "no-display";
 }
 
 //: Hold to talk as the setting `on` says: the hook in while it is on AND a
@@ -5015,16 +5025,17 @@ function applyTalkHold(on) {
   holdState.wanted = on === true;
   const want = holdState.wanted && talkLadder(choice).length > 0;
   const key = `${want}|${choice}`;
+  const unsupported = want ? keyHookUnsupported(process.platform, process.env) : "";
   if (!want) {
     stopKeyHook();
     holdState.why = holdState.wanted ? "no-key" : null;
     holdState.detail = "";
-  } else if (keyHookUnsupported(process.platform, process.env)) {
+  } else if (unsupported) {
     // Never loaded here: the talk key keeps working by pressing it twice,
     // at once (no wait for a hook that would never speak).
     stopKeyHook();
     holdState.why = "unsupported";
-    holdState.detail = KEY_HOOK_UNSUPPORTED_DETAIL;
+    holdState.detail = unsupported === "no-display" ? KEY_HOOK_NO_DISPLAY_DETAIL : KEY_HOOK_UNSUPPORTED_DETAIL;
   } else if (!holdState.live && !(holdState.why === "failed" && holdState.failedKey === key)) {
     if (!startKeyHook()) holdState.failedKey = key;
   }

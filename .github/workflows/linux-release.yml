@@ -349,6 +349,18 @@ jobs:
           curl -fsSL --retry 3 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
           unzip -q vosk.zip && mv vosk-model-small-en-us-0.15 vosk-model && rm vosk.zip
           test -d vosk-model/am
+      # H-27: the builder's afterPack step starts the packed program to prove
+      # Hold to talk's keyboard hook LOADS from it, and the hook's X11 toolkit
+      # needs a screen. This machine has none, so v1.732.0's build failed
+      # with "Couldn't find per display information" (run 49018793271). Both
+      # builder runs go under xvfb-run, so the proof is real here as on a PC.
+      - name: A virtual screen, so the packed app's checks run as on a PC
+        run: |
+          for try in 1 2 3; do
+            if sudo apt-get update -qq && sudo apt-get install -y -qq xvfb > /dev/null; then break; fi
+            echo "apt try $try failed"; sleep 20
+          done
+          command -v xvfb-run
       # ONE BUILDER RUN PER FILE, the single file first: built together, the
       # note that says "this copy is a package" would sit in both, and the
       # single file would then try to update itself as a package. The Linux
@@ -366,10 +378,10 @@ jobs:
                   "-c.linux.maintainer=RealDealCPA.Ai LLC" -c.extraMetadata.homepage=https://realdealcpa.ai/IJ/
                   '-c.linux.artifactName=Iron-Jarvis-${arch}.${ext}')
           mkdir -p out
-          pnpm exec electron-builder --linux AppImage "${common[@]}" -c.toolsets.appimage=1.0.3
+          xvfb-run -a pnpm exec electron-builder --linux AppImage "${common[@]}" -c.toolsets.appimage=1.0.3
           test ! -e release/linux-unpacked/resources/package-type
           mv "release/$APPIMAGE" out/ && mv release/latest-linux.yml out/appimage.yml
-          pnpm exec electron-builder --linux deb "${common[@]}"
+          xvfb-run -a pnpm exec electron-builder --linux deb "${common[@]}"
           test "$(cat release/linux-unpacked/resources/package-type)" = "deb"
           mv "release/$DEB" out/ && mv release/latest-linux.yml out/deb.yml
           cd .. && uv run --no-project python scripts/linux_update_manifest.py desktop/out/latest-linux.yml \

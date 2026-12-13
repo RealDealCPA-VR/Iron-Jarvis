@@ -54,6 +54,7 @@ def _hold_decls() -> list[str]:
         _decl("_keyHookHandlers"),
         _decl("_holdReported"),
         _decl("KEY_HOOK_UNSUPPORTED_DETAIL"),
+        _decl("KEY_HOOK_NO_DISPLAY_DETAIL"),
     ]
 
 
@@ -81,9 +82,11 @@ def _hold_funcs() -> list[str]:
 # ---------------------------------------------------------------------------
 
 _LOAD = """
-// A system whose hook hears keys, whatever desktop runs these tests.
+// A system whose hook hears keys, whatever desktop runs these tests (on
+// Linux: an X display, and no Wayland session).
 delete process.env.XDG_SESSION_TYPE;
 delete process.env.WAYLAND_DISPLAY;
+process.env.DISPLAY = ":0";
 const fs = require("fs");
 const path = require("path");
 const HOME = process.argv[2];
@@ -209,6 +212,7 @@ def test_the_hook_loads_only_while_hold_to_talk_is_on_and_a_talk_key_is_picked(t
 _FAIL = """
 delete process.env.XDG_SESSION_TYPE;
 delete process.env.WAYLAND_DISPLAY;
+process.env.DISPLAY = ":0";
 const fs = require("fs");
 const path = require("path");
 const HOME = process.argv[2];
@@ -309,6 +313,8 @@ const cases = JSON.parse(process.argv[3]);
   out.presses = presses;
   // An X11 session on the same system: the hook loads.
   process.env.XDG_SESSION_TYPE = "x11";
+  delete process.env.WAYLAND_DISPLAY;
+  process.env.DISPLAY = ":0";
   out.x11 = applyTalkHold(true);
   out.requestedX11 = requested.length;
   console.log(JSON.stringify(out));
@@ -331,21 +337,21 @@ def test_a_wayland_session_never_loads_the_hook_and_says_pressing_twice_works(tm
     f = tmp_path / "wayland.js"
     f.write_text(_WAYLAND.replace("__LIFTED__", lifted), encoding="utf-8")
     cases = [
-        ["linux", {"XDG_SESSION_TYPE": "wayland"}],
-        ["linux", {"XDG_SESSION_TYPE": "Wayland"}],
-        ["linux", {"WAYLAND_DISPLAY": "wayland-0"}],
-        ["linux", {"XDG_SESSION_TYPE": "x11", "WAYLAND_DISPLAY": "wayland-0"}],
-        ["linux", {"XDG_SESSION_TYPE": "x11"}],
-        ["linux", {}],
+        ["linux", {"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":0"}],
+        ["linux", {"XDG_SESSION_TYPE": "Wayland", "DISPLAY": ":0"}],
+        ["linux", {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}],
+        ["linux", {"XDG_SESSION_TYPE": "x11", "WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}],
+        ["linux", {"XDG_SESSION_TYPE": "x11", "DISPLAY": ":0"}],
+        ["linux", {"DISPLAY": ":0"}],
         ["win32", {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-0"}],
         ["darwin", {"XDG_SESSION_TYPE": "wayland"}],
-        ["linux", None],
+        ["linux", {"XDG_SESSION_TYPE": "wayland"}],
     ]
     proc = subprocess.run(["node", str(f), str(home), json.dumps(cases)], capture_output=True, text=True,
                           encoding="utf-8", timeout=60)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out["pure"] == [True, True, True, False, False, False, False, False, False]
+    assert out["pure"] == ["wayland", "wayland", "wayland", "", "", "", "", "", "wayland"]
     # Never required, never started; why says so, for Settings and the doctor.
     assert out["started"] is False and out["requested"] == 0 and out["starts"] == 0
     assert out["state"]["live"] is False and out["state"]["why"] == "unsupported"
@@ -356,6 +362,100 @@ def test_a_wayland_session_never_loads_the_hook_and_says_pressing_twice_works(tm
     assert out["shortcut"] == "open" and out["presses"] == 1
     # An X11 session loads it.
     assert out["x11"] is True and out["requestedX11"] == 1
+
+
+_NO_X_DISPLAY = """
+const fs = require("fs");
+const path = require("path");
+const HOME = process.argv[2];
+const requested = [];
+// The real module with no X display (libuiohook's own source): it loads, its
+// start fails, and when the process ends its X toolkit ends it with exit 1
+// (libXt: "Couldn't find per display information").
+function fakeRequire(name) {
+  requested.push(name);
+  process.on("exit", () => { console.error("Error: Couldn't find per display information"); process.exitCode = 1; });
+  return { uIOhook: { on() {}, removeListener() {}, start() { throw new Error("Failed to open X11 display."); }, stop() {} } };
+}
+const cases = JSON.parse(process.argv[3]);
+(function (require) {
+  function desktopLog() {}
+  function updateChannelHome() { return HOME; }
+  let presses = 0;
+  function pressTalkKey() { presses += 1; return "open"; }
+  function liveQuickAnswer() { return null; }
+  function sendToQuickAnswer() { return false; }
+  let quickHeld = false, quickListenWanted = false, quickListenActive = false, quickMicOpen = false, quickStopPending = false;
+  const hotkeyState = { talk: "CommandOrControl+Alt+Space", talkChoice: "ctrl+alt+space" };
+  __LIFTED__
+  const out = {};
+  out.pure = cases.map(([platform, env]) => keyHookUnsupported(platform, env));
+  // This process as a Linux desktop that gives the app no X display, and is
+  // not a Wayland session by its own words either.
+  Object.defineProperty(process, "platform", { value: "linux" });
+  delete process.env.XDG_SESSION_TYPE;
+  delete process.env.WAYLAND_DISPLAY;
+  delete process.env.DISPLAY;
+  out.started = applyTalkHold(true);
+  applyTalkHold(true);
+  out.state = { live: holdState.live, why: holdState.why, detail: holdState.detail };
+  out.requested = requested.length;
+  out.report = JSON.parse(fs.readFileSync(path.join(HOME, "hold-to-talk.json"), "utf8"));
+  out.shell = voiceSwitchState().talkHold;
+  out.shortcut = talkShortcutPressed(1000);
+  out.presses = presses;
+  console.log(JSON.stringify(out));
+})(fakeRequire);
+"""
+
+
+@requires_node
+def test_a_linux_desktop_with_no_x_display_never_loads_the_hook_and_says_so(tmp_path):
+    """The hook reads X11 only. Loaded on a Linux desktop that gives the app
+    no X display, its start fails, so Settings and the doctor would say
+    "could not start", restart or reinstall (neither can help), and when the
+    app ends the hook's X toolkit ends it with exit 1 (libXt's "Couldn't find
+    per display information", the words GitHub's screenless Linux builder
+    printed in run 49018793271). So with no DISPLAY it is never loaded:
+    Settings says Hold to talk does not work on this desktop, the doctor
+    names why, the talk key presses at once, and the app ends cleanly."""
+    lifted = "\n".join(
+        _hold_decls()
+        + [_decl("TALK_KEY_ACCELERATORS"), _lift("function talkLadder(")]
+        + _hold_funcs()
+        + [_decl("WAKE_TRAY_LINE"), _decl("WAKE_LOW_BATTERY"), _decl("WAKE_CRASHES_MAX"), _decl("WAKE_LOCK_PLATFORMS"),
+           _decl("wakeState"), _lift("function wakePauseWhy("), _lift("function wakeSignOn("),
+           _lift("function voiceSwitchState(")]
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    f = tmp_path / "nodisplay.js"
+    f.write_text(_NO_X_DISPLAY.replace("__LIFTED__", lifted), encoding="utf-8")
+    cases = [
+        ["linux", {}],
+        ["linux", {"XDG_SESSION_TYPE": "x11"}],
+        ["linux", {"XDG_SESSION_TYPE": "tty", "DISPLAY": ""}],
+        ["linux", {"DISPLAY": "   "}],
+        ["linux", None],
+        ["linux", {"DISPLAY": ":1"}],
+        ["win32", {}],
+        ["darwin", {}],
+    ]
+    proc = subprocess.run(["node", str(f), str(home), json.dumps(cases)], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["started"] is False and out["requested"] == 0, out
+    # Never loaded, so nothing of it ends the app with an error.
+    assert proc.returncode == 0, proc.stderr
+    assert out["pure"] == ["no-display", "no-display", "no-display", "no-display", "no-display", "", "", ""]
+    assert out["state"]["live"] is False and out["state"]["why"] == "unsupported"
+    assert "no X11 display" in out["state"]["detail"] and "Wayland" not in out["state"]["detail"]
+    assert out["report"]["on"] is True and out["report"]["why"] == "unsupported"
+    assert "no X11 display" in out["report"]["detail"]
+    # Settings says Hold to talk does not work on this desktop ("unsupported");
+    # the talk key presses at once, the press-twice way.
+    assert out["shell"] == {"on": True, "live": False, "why": "unsupported"}
+    assert out["shortcut"] == "open" and out["presses"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -840,14 +940,18 @@ for (const c of cases) {
   const warn = console.warn;
   console.warn = (...m) => warned.push(m.join(" "));
   const calls = [];
-  const spawn = (exe, args) => { calls.push(exe); return c.answer; };
+  const screens = [];
+  const spawn = (exe, args, opts) => { calls.push(exe); screens.push(opts.env.DISPLAY === undefined ? null : opts.env.DISPLAY);
+    return c.answer; };
   const ctx = { appOutDir: c.app, electronPlatformName: c.system, arch: 1,
     packager: { appInfo: { productFilename: "Iron Jarvis", version: "0.0.0" }, executableName: "iron-jarvis" } };
+  const deps = { spawn, platform: c.system, arch: "x64" };
+  if (c.env) deps.env = c.env;
   try {
-    const r = a.checkHoldToTalkPacked(ctx, { spawn, platform: c.system, arch: "x64" });
-    out.push({ ok: true, r, warned, calls: calls.length });
+    const r = a.checkHoldToTalkPacked(ctx, deps);
+    out.push({ ok: true, r, warned, calls: calls.length, screens });
   } catch (e) {
-    out.push({ ok: false, error: String(e.message), warned, calls: calls.length });
+    out.push({ ok: false, error: String(e.message), warned, calls: calls.length, screens });
   } finally {
     console.warn = warn;
   }
@@ -901,6 +1005,70 @@ def test_on_linux_a_system_library_the_build_machine_lacks_is_named_and_anything
         assert o["ok"] is False, o
         assert "does not load from the packed app" in o["error"] and said in o["error"], (said, o["error"])
         assert o["warned"] == []
+
+
+# libXt's own error when the hook's X11 toolkit finds no screen: the words GitHub's
+# Linux builder printed in Linux release run 49018793271 (v1.732.0), which failed
+# the build for a reason that says nothing about the package.
+_NO_SCREEN = "Error: Couldn't find per display information"
+
+
+@requires_node
+def test_on_linux_a_build_machine_with_no_screen_warns_and_any_other_load_failure_still_fails(tmp_path):
+    """A build machine with no screen (no X display) cannot prove the hook
+    loads: its X11 toolkit has no display to open and ends the check with
+    exit 1. That is the MACHINE's, not the package's, so on Linux it is said
+    in plain words ("not proven here") and the build goes on. A screen that
+    WAS there, any other failure, a time-out, and anything at all on Windows
+    still fail the build; and the check runs the probe with the environment
+    it judged, so a virtual screen (xvfb-run) reaches the packed program."""
+    apps = {s: _packed_app(tmp_path / s, system=s) for s in ("linux", "win32")}
+    loads = {"status": 0, "stdout": "hold-to-talk-hook-loads\n", "stderr": ""}
+    cases = [
+        # 0-2: no screen and the toolkit's no-screen words: said, not proven, the build goes on.
+        ("linux", {"PATH": "/usr/bin"}, {"status": 1, "stdout": "", "stderr": _NO_SCREEN}),
+        ("linux", {}, {"status": 1, "stdout": "hold-to-talk-hook-loads\n", "stderr": "[eval]:1\n" + _NO_SCREEN}),
+        ("linux", {"DISPLAY": "  "}, {"status": 1, "stdout": "", "stderr": "Error: Can't open display: "}),
+        # 3: a screen WAS there and the same words: the build fails.
+        ("linux", {"DISPLAY": ":99"}, {"status": 1, "stdout": "", "stderr": _NO_SCREEN}),
+        # 4-9: no screen, but the load failed for another reason: the build fails.
+        ("linux", {}, {"status": 1, "stdout": "", "stderr": "Error: Cannot find module '/x/resources/app.asar/node_modules/uiohook-napi'"}),
+        ("linux", {}, {"status": 1, "stdout": "", "stderr": "Error: /x/prebuilds/linux-x64/uiohook-napi.node: invalid ELF header"}),
+        ("linux", {}, {"status": 3, "stdout": "", "stderr": "uiohook-napi loaded with no hook in it"}),
+        ("linux", {}, {"status": 127, "stdout": "", "stderr": "/x/iron-jarvis: error while loading shared libraries: libgtk-3.so.0: cannot open shared object file: No such file or directory\n" + _NO_SCREEN}),
+        ("linux", {}, {"status": None, "stdout": "", "stderr": _NO_SCREEN, "error": {"message": "spawnSync ETIMEDOUT"}}),
+        ("linux", {}, {"status": 0, "stdout": "", "stderr": _NO_SCREEN}),
+        # 10: Windows is never let off, screen or not.
+        ("win32", {}, {"status": 1, "stdout": "", "stderr": _NO_SCREEN}),
+        # 11-12: exit 1 from a program that did not start, or a spawn that failed: the build fails.
+        ("linux", {}, {"status": 1, "stdout": "", "stderr": "/x/iron-jarvis: error while loading shared libraries: libnss3.so: cannot open shared object file: No such file or directory\n" + _NO_SCREEN}),
+        ("linux", {}, {"status": 1, "stdout": "", "stderr": _NO_SCREEN, "error": {"message": "spawnSync ENOBUFS"}}),
+        # 13: under a virtual screen it loads: proven, nothing said, and the probe got that screen.
+        ("linux", {"DISPLAY": ":99"}, loads),
+    ]
+    f = tmp_path / "packed.js"
+    f.write_text(_HOLD_PACKED, encoding="utf-8")
+    arg = json.dumps([{"system": s, "app": str(apps[s]), "env": e, "answer": a} for s, e, a in cases])
+    proc = subprocess.run(["node", str(f), str(ROOT / "desktop" / "afterPack.js"), arg],
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert [o["calls"] for o in out] == [1] * len(cases)
+    for o in out[:3]:
+        assert o["ok"] is True, o
+        assert o["r"] == {"checked": True, "loads": "not-proven", "noScreen": True}
+        assert len(o["warned"]) == 1, o["warned"]
+        said = o["warned"][0]
+        assert "no screen" in said and "not proven here" in said and "xvfb-run" in said, said
+    assert "Couldn't find per display information" in out[0]["warned"][0]
+    assert "Can't open display" in out[2]["warned"][0]
+    for i, o in enumerate(out[3:13], start=3):
+        assert o["ok"] is False, (i, o)
+        assert "does not load from the packed app" in o["error"], (i, o["error"])
+        assert o["warned"] == [], (i, o["warned"])
+    assert out[13]["ok"] is True and out[13]["r"] == {"checked": True, "loads": "yes"} and out[13]["warned"] == []
+    # The probe runs with the environment the check judged (no screen stays none).
+    assert [o["screens"] for o in out] == [[None], [None], ["  "], [":99"]] + [[None]] * 9 + [[":99"]]
 
 
 _PROBE = """

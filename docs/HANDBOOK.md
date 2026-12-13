@@ -405,9 +405,10 @@ both are in the desktop app only.
   While Hold to talk is on, Iron Jarvis watches the keyboard for the talk key
   only; no other key is read or kept. If it cannot start on your PC, the line
   under the Desktop app section says so, and the talk key keeps working by
-  pressing it twice. On a Linux desktop that runs Wayland it does not work
-  yet (a held key cannot be heard there), so it never starts, and the line
-  says pressing twice is how the key works. On Linux it also needs the
+  pressing it twice. On a Linux desktop that runs Wayland, or that gives the
+  app no X11 display, it does not work yet (a held key cannot be heard
+  there), so it never starts, and the line says pressing twice is how the
+  key works. On Linux it also needs the
   libxt6 library, which the .deb package asks for. Turn it off and the
   keyboard is not watched at all.
 - **"Hey Jarvis".** Turn on **Voice: listen for "Hey Jarvis"** in

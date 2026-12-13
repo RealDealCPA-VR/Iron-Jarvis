@@ -191,6 +191,27 @@ def test_each_file_is_built_alone_proven_and_started_the_way_a_person_would():
         assert said in check, said
 
 
+def test_the_packed_apps_hold_to_talk_check_runs_with_a_virtual_screen():
+    """H-27: afterPack starts the packed program to prove Hold to talk's hook
+    LOADS from it, and the hook's X11 toolkit needs a screen. GitHub's Linux
+    builder has none, so Linux release run 49018793271 (v1.732.0) failed the
+    build with "Couldn't find per display information". Both builder runs go
+    under a virtual screen, installed in an earlier step, so the proof stays
+    real on Linux (afterPack only warns when no screen is there at all)."""
+    steps = _doc()["jobs"]["build"]["steps"]
+    names = [s.get("name") for s in steps]
+    pack = names.index("Package the single-file app, then the package")
+    run = str(steps[pack]["run"])
+    assert run.count("xvfb-run -a pnpm exec electron-builder --linux") == 2, run
+    assert "electron-builder" not in run.replace("xvfb-run -a pnpm exec electron-builder", ""), run
+    screen = names.index("A virtual screen, so the packed app's checks run as on a PC")
+    assert screen < pack
+    install = str(steps[screen]["run"])
+    assert "sudo apt-get install -y -qq xvfb" in install and "command -v xvfb-run" in install
+    assert "for try in 1 2 3; do" in install  # apt on GitHub's machine fails now and then
+    assert "working-directory" not in steps[screen] and "env" not in steps[screen]
+
+
 def test_the_dashboard_build_gets_a_4_gb_heap():
     """v1.714.1: ``next build``'s type check ran out of Node's ~2 GB Linux heap
     (Linux release 48742782519). Its worker keeps NODE_OPTIONS, so the step sets it."""

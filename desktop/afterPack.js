@@ -67,10 +67,17 @@ const HOLD_HOOK_PROBE =
 // the build's fault). The packed program itself failing to start ("error while
 // loading shared libraries") is never this.
 const HOLD_HOOK_MISSING_LIB = /(?:^|[\s:])(lib[\w+.-]*\.so(?:\.\d+)*): cannot open shared object file/m;
-function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").spawnSync) {
+// What the hook's X11 toolkit says when there is no screen to open (H-27):
+// libXt's own error, which then ends the process with exit 1 ("Couldn't
+// find per display information": GitHub's Linux builder, run 49018793271),
+// or X's "Can't open display". Only words about the screen: a packing fault
+// (a missing or broken file, a missing module) never says them, and to get
+// this far the native file was found and its libraries were loaded.
+const HOLD_HOOK_NO_SCREEN = /Couldn't find per display information|[Cc]an(?:no|')t open display/;
+function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").spawnSync, env = process.env) {
   const mod = path.join(resourcesDir, "app.asar", "node_modules", "uiohook-napi");
   const r = spawn(exe, ["-e", HOLD_HOOK_PROBE, mod], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
     encoding: "utf8",
     timeout: 60000,
     windowsHide: true,
@@ -81,8 +88,12 @@ function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").
   const err = String(r.stderr || "").trim();
   const said = (err.split(/\r?\n/).find((l) => /\b\w*Error\b:/.test(l)) || err.slice(-600)).trim();
   const detail = r.error ? String(r.error.message || r.error) : `exit ${r.status}${r.signal ? ` (${r.signal})` : ""}: ${said}`;
-  const lib = !r.error && !/error while loading shared libraries/.test(err) ? (err.match(HOLD_HOOK_MISSING_LIB) || [])[1] || "" : "";
-  return { ok: false, detail, missingLib: lib };
+  const started = !r.error && !/error while loading shared libraries/.test(err);
+  const lib = started ? (err.match(HOLD_HOOK_MISSING_LIB) || [])[1] || "" : "";
+  // The toolkit's no-screen words, from a program that started and was
+  // ended by them (exit 1, its error handler's own code), nothing else.
+  const noScreen = started && r.status === 1 && HOLD_HOOK_NO_SCREEN.test(err);
+  return { ok: false, detail, missingLib: lib, noScreen };
 }
 
 // Hold to talk's part of the packed app (next leaps 37-c): the native file
@@ -93,8 +104,17 @@ function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").
 // HOLD_HOOK_MISSING_LIB) is said and the build goes on: the file is there
 // and is the right kind, the .deb recommends the library (libxt6:
 // package.json build.deb), and a PC without it is told Hold to talk could
-// not start while the talk key works by pressing it twice. Anything else
-// that keeps it from loading still fails the build, on every system.
+// not start while the talk key works by pressing it twice. On Linux a build
+// machine with NO SCREEN (no X display: GitHub's Linux builder, unless the
+// build runs under xvfb-run, as .github/workflows/linux-release.yml does)
+// cannot prove the load either: the hook's X11 toolkit has no display to
+// open and ends the check (HOLD_HOOK_NO_SCREEN, exit 1). That is said in
+// plain words ("not proven here") and the build goes on, but only when this
+// machine has no DISPLAY: with a screen there, those words fail the build.
+// A desktop with no X display never loads the hook (desktop/main.js
+// keyHookUnsupported). Anything else that keeps it from loading still fails
+// the build, on every system. `deps.env`: the environment the check judges
+// and the probe runs with (this process's, by default).
 function checkHoldToTalkPacked(context, deps = {}) {
   const platform = context.electronPlatformName;
   if (platform !== "win32" && platform !== "linux") return { checked: false };
@@ -127,7 +147,8 @@ function checkHoldToTalkPacked(context, deps = {}) {
     return { checked: true, loads: "not-tried" };
   }
   const exe = packedExecutable(context);
-  const loaded = checkHoldHookLoads(exe, path.join(context.appOutDir, "resources"), deps.spawn);
+  const env = deps.env || process.env;
+  const loaded = checkHoldHookLoads(exe, path.join(context.appOutDir, "resources"), deps.spawn, env);
   if (loaded.ok) {
     console.log(`[afterPack] Hold to talk's hook loads from the packed app -> ${exe}`);
     return { checked: true, loads: "yes" };
@@ -135,6 +156,10 @@ function checkHoldToTalkPacked(context, deps = {}) {
   if (platform === "linux" && loaded.missingLib) {
     console.warn(`[afterPack] Hold to talk's hook is in the packed app, but this build machine has no ${loaded.missingLib}, which it needs, so its load is not proven here. The .deb recommends libxt6; a PC without the library is told Hold to talk could not start, and the talk key works by pressing it twice.`);
     return { checked: true, loads: "not-proven", missingLib: loaded.missingLib };
+  }
+  if (platform === "linux" && loaded.noScreen && !String(env.DISPLAY || "").trim()) {
+    console.warn(`[afterPack] Hold to talk's hook is in the packed app, but this build machine has no screen (no X display), so its load is not proven here (it said: ${loaded.detail}). Package under a virtual screen (xvfb-run, as .github/workflows/linux-release.yml does) to prove it. A PC with no X display never loads the hook: Settings says Hold to talk does not work on that desktop, and the talk key works by pressing it twice.`);
+    return { checked: true, loads: "not-proven", noScreen: true };
   }
   throw new Error(`[afterPack] Hold to talk's keyboard hook does not load from the packed app (${exe}): ${loaded.detail}`);
 }
