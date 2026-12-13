@@ -50,6 +50,7 @@ into a phone chat, a file and its follow-up line), so they carry no link.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 import unicodedata
@@ -588,29 +589,260 @@ def _stands_in(part: str) -> bool:
     return cat in "LN" or (cat in "SP" and not part.isascii())
 
 
-def _fold(text: str) -> tuple[str, list[int]]:
-    """``text`` as letters a-z (NFKD, look-alikes read as the letter they
-    look like both as written and casefolded) and :data:`_ANY` for any other
-    character that could stand for a letter (:func:`_stands_in`); everything
-    else (spaces, the keyboard's own punctuation, marks, invisible
-    characters) falls out. With it, for each one the index of the character
-    it came from."""
+class _ByCode(dict):
+    """A ``str.translate`` table filled on first use: code point -> what
+    ``make`` says of its character. Bounded, so text of every character
+    there is never grows it past ``limit``."""
+
+    def __init__(self, make: Any, limit: int = 65536) -> None:
+        super().__init__()
+        self._make = make
+        self._limit = limit
+
+    def __missing__(self, key: int) -> str:
+        value = self._make(chr(key))
+        if len(self) < self._limit:
+            self[key] = value
+        return value
+
+
+def _fold_char(ch: str) -> str:
+    """One character as :func:`_fold` reads it: its letters a-z (NFKD,
+    look-alikes read as the letter they look like both as written and
+    casefolded), :data:`_ANY` for each part that could stand for a letter
+    (:func:`_stands_in`), "" when it falls out (a space, the keyboard's own
+    punctuation, a mark, an invisible character)."""
+    out: list[str] = []
+    for part in unicodedata.normalize("NFKD", ch):
+        seen = _LOOKALIKE.get(part)
+        latin = False
+        for letter in seen if seen is not None else part.casefold():
+            letter = _LOOKALIKE.get(letter, letter)
+            if "a" <= letter <= "z":
+                out.append(letter)
+                latin = True
+        if not latin and _stands_in(part):
+            out.append(_ANY)
+    return "".join(out)
+
+
+_FOLDS = _ByCode(_fold_char)
+
+
+def _fold(text: str, order: "list[int] | None" = None) -> tuple[str, list[int]]:
+    """``text`` as letters a-z and :data:`_ANY` (:func:`_fold_char`), read in
+    ``order`` (indices of ``text``; None: as stored), and for each one the
+    index of the character it came from."""
     out: list[str] = []
     origin: list[int] = []
-    for k, ch in enumerate(text):
-        for part in unicodedata.normalize("NFKD", ch):
-            seen = _LOOKALIKE.get(part)
-            latin = False
-            for letter in seen if seen is not None else part.casefold():
-                letter = _LOOKALIKE.get(letter, letter)
-                if "a" <= letter <= "z":
-                    out.append(letter)
-                    origin.append(k)
-                    latin = True
-            if not latin and _stands_in(part):
-                out.append(_ANY)
-                origin.append(k)
+    for k in range(len(text)) if order is None else order:
+        got = _FOLDS[ord(text[k])]
+        if got:
+            out.append(got)
+            origin.extend([k] * len(got))
     return "".join(out), origin
+
+
+def _folded(text: str, order: "list[int] | None" = None) -> str:
+    """Only the letters of :func:`_fold` (one ``str.translate``): enough to
+    tell whether a reading holds a copy at all."""
+    return (text if order is None else "".join(map(text.__getitem__, order))).translate(_FOLDS)
+
+
+# --------------------------------------------------------------------------- #
+# H-29: the order a phone DRAWS a line in
+# --------------------------------------------------------------------------- #
+
+#: Every character that sets the order a line is drawn in (Unicode's
+#: explicit direction controls): the embeddings and overrides U+202A-U+202E,
+#: the isolates U+2066-U+2069, the left-to-right and right-to-left marks
+#: U+200E and U+200F, and the Arabic letter mark U+061C. A right-to-left
+#: override draws ":sivraJ norI ni nepO" as "Open in Iron Jarvis:" (the
+#: validator's probe, V2 H24). :func:`defang` drops every one from an alert's
+#: text before anything else, so a phone draws the text as it is stored.
+DIRECTION_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+_NO_DIRECTION_CONTROLS = {ord(c): None for c in DIRECTION_CONTROLS}
+#: Each bidirectional class (UAX #9) as one letter, so a paragraph's classes
+#: are one string: L, R, A (AL), E (EN), + (ES), $ (ET), N (AN), "," (CS),
+#: m (NSM), b (BN, and the embeddings and overrides X9 removes), B, S,
+#: W (WS), O (ON, and the isolates, neutral here).
+_CODE_OF = {"L": "L", "R": "R", "AL": "A", "EN": "E", "ES": "+", "ET": "$", "AN": "N", "CS": ",", "NSM": "m",
+            "BN": "b", "B": "B", "S": "S", "WS": "W", "ON": "O", "LRE": "b", "LRO": "b", "RLE": "b",
+            "RLO": "b", "PDF": "b", "LRI": "O", "RLI": "O", "FSI": "O", "PDI": "O"}
+_CODES = _ByCode(lambda ch: _CODE_OF.get(unicodedata.bidirectional(ch) or "L", "O"))
+#: The classes that are neutral for rules N1 and N2.
+_NEUTRAL = frozenset("BSWO")
+#: A paragraph that holds one of these is drawn in another order even from
+#: the left (right-to-left letters, Arabic numbers).
+_RIGHT_TO_LEFT = re.compile(r"[RAN]")
+#: One run of one class; and the spaces between two left-to-right letters
+#: (rule N1 makes them left-to-right: folded in before the runs are read).
+_RUN = re.compile(r"((.)\2*)")
+_SPACES_BETWEEN_LETTERS = re.compile(r"(?<=L)[WO]+(?=L)")
+
+
+def _drawn_runs(codes: str, rtl: bool) -> list[tuple[int, int, int]]:
+    """One paragraph's ``(start, end, level)`` runs (UAX #9's rules W1-W7,
+    N1-N2, I1-I2 and L1, read run by run; the explicit rules have nothing to
+    do: :func:`defang` drops every direction control first). ``codes``: the
+    paragraph's classes (:data:`_CODES`), no paragraph separator inside;
+    ``rtl``: the paragraph is drawn from the right. Pure."""
+    base = 1 if rtl else 0
+    edge = "R" if rtl else "L"
+    codes = _SPACES_BETWEEN_LETTERS.sub(lambda m: "L" * len(m.group()), codes)
+    found = _RUN.findall(codes)  # [(the run, its class)], in C
+    ends = list(itertools.accumulate(len(r) for r, _c in found))
+    runs = [(c, e - len(r), e) for (r, c), e in zip(found, ends)]
+    keep = [j for j, r in enumerate(runs) if r[0] != "b"]
+    t = [runs[j][0] for j in keep]
+    size = [runs[j][2] - runs[j][1] for j in keep]
+    m = len(t)
+    prev = edge  # W1: a mark takes the class of the character before it
+    for k in range(m):
+        if t[k] == "m":
+            t[k] = prev
+        prev = t[k]
+    last = edge  # W2, W3
+    for k in range(m):
+        c = t[k]
+        if c in "LRA":
+            last = c
+            if c == "A":
+                t[k] = "R"
+        elif c == "E" and last == "A":
+            t[k] = "N"
+
+    for k in range(1, m - 1):  # W4: a single separator between two numbers of one kind
+        if size[k] == 1 and t[k] in "+," and t[k - 1] == t[k + 1] and (
+                t[k - 1] == "E" or (t[k] == "," and t[k - 1] == "N")):
+            t[k] = t[k - 1]
+    k = 0
+    while k < m:  # W5: terminators beside a European number
+        if t[k] != "$":
+            k += 1
+            continue
+        j = k
+        while j < m and t[j] == "$":
+            j += 1
+        if (k > 0 and t[k - 1] == "E") or (j < m and t[j] == "E"):
+            t[k:j] = ["E"] * (j - k)
+        k = j
+    last = edge
+    for k in range(m):  # W6, W7
+        c = t[k]
+        if c in "+$,":
+            t[k] = "O"
+        elif c in "LR":
+            last = c
+        elif c == "E" and last == "L":
+            t[k] = "L"
+    k = 0
+    while k < m:  # N1, N2 (a number counts as R)
+        if t[k] not in _NEUTRAL:
+            k += 1
+            continue
+        j = k
+        while j < m and t[j] in _NEUTRAL:
+            j += 1
+        before = edge if k == 0 else ("L" if t[k - 1] == "L" else "R")
+        after = edge if j == m else ("L" if t[j] == "L" else "R")
+        t[k:j] = [before if before == after else edge] * (j - k)
+        k = j
+    level = [base] * len(runs)
+    for j, c in zip(keep, t):  # I1, I2
+        level[j] = (0 if c == "L" else 1 if c == "R" else 2) if not rtl else (1 if c == "R" else 2)
+    for j in range(1, len(runs)):  # a removed character (X9) sits at the level before it
+        if runs[j][0] == "b":
+            level[j] = level[j - 1]
+    trailing = True  # L1: separators, and the spaces before them or at the end
+    for j in range(len(runs) - 1, -1, -1):
+        c = runs[j][0]
+        if c in "BS":
+            level[j], trailing = base, True
+        elif c in "Wb" and trailing:
+            level[j] = base
+        else:
+            trailing = False
+    return [(r[1], r[2], lv) for r, lv in zip(runs, level)]
+
+
+def _drawn_paragraph(codes: str, start: int, rtl: bool) -> "list[int] | None":
+    """The indices (from ``start``) of one paragraph in the order a phone
+    draws them, left to right (UAX #9's rule L2), or None when that is the
+    order they are stored in."""
+    if not rtl and not _RIGHT_TO_LEFT.search(codes):
+        return None
+    segs: list[list[int]] = []  # [start, end, level, drawn backwards]
+    for a, b, lv in _drawn_runs(codes, rtl):
+        if segs and segs[-1][2] == lv and segs[-1][1] == a:
+            segs[-1][1] = b
+        else:
+            segs.append([a, b, lv, 0])
+    top = max((s[2] for s in segs), default=0)
+    odd = [s[2] for s in segs if s[2] % 2]
+    for lv in range(top, (min(odd) if odd else top + 1) - 1, -1):
+        k = 0
+        while k < len(segs):
+            if segs[k][2] < lv:
+                k += 1
+                continue
+            j = k
+            while j < len(segs) and segs[j][2] >= lv:
+                j += 1
+            segs[k:j] = segs[k:j][::-1]
+            for s in segs[k:j]:
+                s[3] ^= 1
+            k = j
+    order: list[int] = []
+    for a, b, _lv, back in segs:
+        order.extend(range(start + b - 1, start + a - 1, -1) if back else range(start + a, start + b))
+    return None if order == list(range(start, start + len(codes))) else order
+
+
+#: How :func:`_copy_spans` reads a text as a phone may draw it: every
+#: paragraph from the left; every one from the right (a phone set to a
+#: right-to-left language); each by its first letter that has a direction (as
+#: phones draw a message: UAX #9's rules P2 and P3), one with none from the
+#: left; and the same with one with none from the right.
+_DRAWN_WAYS = ("ltr", "rtl", "first", "first-rtl")
+
+
+def _drawn_orders(text: str) -> list[list[int]]:
+    """Every distinct order (indices of ``text``, left to right, paragraph
+    by paragraph) a phone may draw ``text`` in (:data:`_DRAWN_WAYS`) that is
+    not the order it is stored in. ``text`` holds no direction control.
+    Pure; its work grows in step with the text."""
+    codes = text.translate(_CODES)
+    paras: list[tuple[int, int, str]] = []  # start, end, its first direction
+    start = 0
+    for sep in [m.start() for m in re.finditer("B", codes)] + [len(codes)]:
+        first = re.search("[LRA]", codes[start:sep])
+        paras.append((start, sep, first.group() if first else ""))
+        start = sep + 1
+    drawn: dict[tuple[int, bool], "list[int] | None"] = {}
+
+    def para(i: int, rtl: bool) -> "list[int] | None":
+        if (i, rtl) not in drawn:
+            a, b, _f = paras[i]
+            drawn[(i, rtl)] = _drawn_paragraph(codes[a:b], a, rtl)
+        return drawn[(i, rtl)]
+
+    out: list[list[int]] = []
+    for how in _DRAWN_WAYS:
+        ways = [how == "rtl" if not how.startswith("first") else (f in "RA" if f else how == "first-rtl")
+                for _a, _b, f in paras]
+        if not any(para(i, rtl) is not None for i, rtl in enumerate(ways)):
+            continue
+        order: list[int] = []
+        for i, rtl in enumerate(ways):
+            a, b, _f = paras[i]
+            got = para(i, rtl)
+            order.extend(range(a, b) if got is None else got)
+            if b < len(text):
+                order.append(b)  # the separator ends its paragraph
+        if order not in out:
+            out.append(order)
+    return out
 
 
 def _masks(word: str) -> dict[str, int]:
@@ -657,19 +889,40 @@ def _copy_ends(folded: str, masks: dict[str, int], first: str) -> Iterator[int]:
             rows = [0] * (k + 1)
 
 
-def _word_spans(text: str) -> list[tuple[int, int]]:
-    """Where ``text`` spells the link's words (:func:`_copy_ends`), as
-    (start, end) of its own characters. Each copy's start is found by
-    reading back from its end, never past the copy before it, so the work
-    stays in step with the text."""
-    folded, origin = _fold(text)
+def _word_spans(text: str, order: "list[int] | None" = None) -> list[tuple[int, int]]:
+    """Where ``text`` spells the link's words (:func:`_copy_ends`) when read
+    in ``order`` (None: as stored; else one of :func:`_drawn_orders`), as (start,
+    end) of its own characters: the first and last character, as stored, of
+    each copy. Each copy's start is found by reading back from its end,
+    never past the copy before it, so the work stays in step with the text."""
+    folded, origin = _fold(text, order)
     spans: list[tuple[int, int]] = []
     low = 0
     for end in _copy_ends(folded, _MASKS, _WORDS_FOLDED[0]):
         back = next(_copy_ends(folded[low:end + 1][::-1], _MASKS_BACK, _WORDS_FOLDED[-1]), end - low)
-        spans.append((origin[end - back], origin[end] + 1))
+        took = origin[end - back:end + 1]
+        spans.append((min(took), max(took) + 1))
         low = end + 1
     return spans
+
+
+def _copy_spans(text: str) -> list[tuple[int, int]]:
+    """H-29: every copy of the link's words in ``text`` read as it is stored
+    AND as a phone draws it (:data:`_DRAWN_WAYS`; ``text`` holds no direction
+    control), as (start, end) of its own characters, overlapping ones
+    joined, in order. A copy only the drawn order makes is taken from its
+    first character to its last as stored."""
+    found: list[tuple[int, int]] = []
+    for order in [None, *_drawn_orders(text)]:
+        if next(_copy_ends(_folded(text, order), _MASKS, _WORDS_FOLDED[0]), None) is not None:
+            found += _word_spans(text, order)
+    joined: list[tuple[int, int]] = []
+    for a, b in sorted(found):
+        if joined and a < joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], b))
+        else:
+            joined.append((a, b))
+    return joined
 
 
 def _untappable(token: str) -> str:
@@ -695,16 +948,21 @@ def defang(text: str) -> str:
     ``] (``) and nothing in the text can be tapped (:func:`_untappable`);
     in such text the invisible characters (Unicode's format characters:
     zero-width spaces and joiners, direction marks) are dropped first, so
-    none can split a name and hide it. Any other text comes back as it is.
+    none can split a name and hide it. Any other text comes back as it is,
+    but for H-29's one change to every text: each direction control
+    (:data:`DIRECTION_CONTROLS`) is dropped FIRST, before the copy check
+    and so before it is sent, and the check reads the text both as stored
+    and as a phone draws it (:func:`_copy_spans`: right-to-left letters
+    draw the runs beside them in another order).
     Pure; its work grows in step with the text (every pattern it runs has
     bounded repeats), but it reads every character, so an async caller runs
     it off the event loop. Never raises."""
     try:
-        s = str(text if text is not None else "")
-        if not _word_spans(s):
+        s = str(text if text is not None else "").translate(_NO_DIRECTION_CONTROLS)
+        if not _copy_spans(s):
             return s
         seen = "".join(c for c in s if unicodedata.category(c) != "Cf")
-        spans = _word_spans(seen)
+        spans = _copy_spans(seen)
         if not spans or not (_TAPPABLE.search(seen) or "<" in seen or "](" in seen):
             return s
         s = seen
@@ -719,4 +977,7 @@ def defang(text: str) -> str:
         return re.sub(r"\S+", lambda m: _untappable(m.group(0)), out)
     except Exception:  # noqa: BLE001 — never hold an alert back over this
         log.warning("an alert's text could not be checked for a copy of the link", exc_info=True)
-        return str(text if text is not None else "")
+        try:
+            return str(text if text is not None else "").translate(_NO_DIRECTION_CONTROLS)
+        except Exception:  # noqa: BLE001
+            return ""

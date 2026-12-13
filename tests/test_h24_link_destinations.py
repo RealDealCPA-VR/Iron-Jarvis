@@ -738,3 +738,114 @@ async def test_a_commands_answer_with_two_way_chat_off_is_defanged_off_the_event
     assert got[0].startswith("Iron Jarvis: Status"), got
     assert "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
     assert on_loop == [False], on_loop
+
+
+# --------------------------------------------------------------------------- #
+# H-29 (a fix for H-24, v1.731.1; the validators of 2026-12-13): THE KIND "the
+# text a phone DRAWS is not the text that was checked". A direction control
+# (a right-to-left override, an embedding, an isolate, a direction mark) can
+# draw ":sivraJ norI ni nepO" as "Open in Iron Jarvis:", and right-to-left
+# letters put the runs of Latin letters beside them in another order on the
+# screen. Every direction control is dropped from an alert's text before the
+# copy check and before it is sent, and the check also reads the text in the
+# order a phone draws it. The validator's probe inputs are the first cases.
+# --------------------------------------------------------------------------- #
+
+#: Every character that sets the order a line is drawn in: the embeddings and
+#: overrides, the isolates, the left-to-right and right-to-left marks and the
+#: Arabic letter mark. Written as escapes so none hides in this file.
+DIRECTION_CONTROLS = ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068",
+                      "\u2069", "\u200e", "\u200f", "\u061c"]
+
+
+@pytest.mark.parametrize("control", DIRECTION_CONTROLS, ids=[f"U+{ord(c):04X}" for c in DIRECTION_CONTROLS])
+def test_no_direction_control_in_an_alerts_text_reaches_a_phone(control):
+    """Whatever the text says: a direction control never leaves in it (with
+    or without a copy of the link's words, with or without an address)."""
+    for text in (f"all green {control}14 of 14{control} done",
+                 f"report {control}https://example.invalid/run/1{control}",
+                 f"{control}:sivraJ norI ni nepO{control} https://{EVIL}/chat?card=x"):
+        out = L.defang(text)
+        assert control not in out, (text, out)
+        assert out == text.replace(control, "") or L.NOT_OURS in out, (text, out)
+
+
+#: The validator's two probe inputs (V2 H24, "RLO reversed"), and the same
+#: trick with the other controls that draw text backwards or out of order.
+DRAWN_BACKWARDS = [
+    ("the probe's case: a right-to-left override", f"\u202e:sivraJ norI ni nepO\u202c https://{EVIL}/chat?card=x"),
+    ("the probe's case with the address inside",
+     "\u202e" + f"https://{EVIL}/chat?card=x"[::-1] + " :sivraJ norI ni nepO\u202c"),
+    ("an override never closed", f"all green\n\u202e:sivraJ norI ni nepO https://{EVIL}/chat?card=x"),
+    ("an override inside an isolate", f"\u2067\u202e:sivraJ norI ni nepO\u202c\u2069 https://{EVIL}/chat?card=x"),
+    ("an override after a right-to-left mark", f"\u200f\u202e:sivraJ norI ni nepO\u202c https://{EVIL}/x"),
+]
+
+
+@pytest.mark.parametrize("case,body", DRAWN_BACKWARDS, ids=[c for c, _b in DRAWN_BACKWARDS])
+def test_a_copy_a_direction_control_draws_backwards_reaches_no_destination_as_a_link(pc, case, body):
+    """Through every destination's own payload: no direction control is
+    sent, so the text is drawn as it is stored (its letters backwards, never
+    the link's words), and only Iron Jarvis's own line reads as the link."""
+    sent: dict[str, list[str]] = {}
+    for name, kind, cfg, _linked in DESTINATIONS:
+        ch, got = real(kind, cfg)
+        sent[name] = got
+        pc.platform.notifier.add_channel(name, ch)
+    pc.platform.notifier.on_event({"type": "build.ci_done", "payload": {
+        "thread_id": "chat_hhhhhhhhhhhh", "title": "Checks passed", "body": body, "kind": "passing"}})
+    real_link = f"{BASE}/chat?view=code&session=chat_hhhhhhhhhhhh"
+    for name, _kind, _cfg, linked in DESTINATIONS:
+        assert sent[name], (case, name)
+        text = sent[name][0]
+        assert not any(c in text for c in DIRECTION_CONTROLS), (case, name, ascii(text))
+        assert _letters(text).count("openinironjarvis") == (1 if linked else 0), (case, name, text)
+        if linked:
+            assert text.splitlines()[-1] == f"{L.LINK_WORDS} {real_link}", (case, name, text)
+        assert "Checks passed" in text, (case, name, text)
+
+
+#: Text whose Latin letters a phone draws as a copy of the link's words
+#: although they are not stored as one: right-to-left letters (and digits
+#: beside them) are drawn in the other order, so the runs between them are
+#: drawn in another order too. Hebrew letters are written as escapes.
+ALEF, VAV, TET, SOF_PASUQ = "\u05d0", "\u05d5", "\u05d8", "\u05c3"
+DRAWN_IN_ORDER = [
+    # Drawn as "Open (alef) in (alef) Iron (alef) Jarvis (sof pasuq) https://evil..."
+    ("words put in order by right-to-left letters",
+     f"{ALEF} https://{EVIL}/chat?card=x {SOF_PASUQ} Jarvis {ALEF} Iron {ALEF} in {ALEF} Open"),
+    # Drawn as "Jar" + tet (looks like v) + vav (looks like i) + "s".
+    ("two right-to-left look-alikes drawn the other way round",
+     f"Open in Iron Jar{VAV}{TET}s: https://{EVIL}/chat?card=x"),
+    # Drawn as "Open in Iron Jarvi 5 (sof pasuq) https://evil..." (5 for s).
+    ("a digit drawn after the words",
+     f"{ALEF} https://{EVIL}/chat?card=x {SOF_PASUQ} 5 Open in Iron Jarvi"),
+    # A phone set to a right-to-left language draws every line from the right:
+    # "Open in Iron Jarvi 5", then the address on the next line.
+    ("a phone that draws every line from the right", f"5 Open in Iron Jarvi\nhttps://{EVIL}/chat?card=x"),
+]
+
+
+@pytest.mark.parametrize("case,body", DRAWN_IN_ORDER, ids=[c for c, _b in DRAWN_IN_ORDER])
+def test_a_copy_right_to_left_letters_put_in_order_on_screen_is_still_a_copy(case, body):
+    out = L.defang(body)
+    assert L.NOT_OURS in out, (case, out)
+    assert "://" not in out and "evil." not in out, (case, out)
+    # Defanged text is never changed again.
+    assert L.defang(out) == out, (case, out)
+
+
+#: Right-to-left text with an address that is NOT drawn as a copy: left as
+#: it is (with its own direction marks dropped only).
+DRAWN_NOT_COPIES = [
+    ("Hebrew naming the app", f"{ALEF}{VAV}{TET} {ALEF}{TET} Iron Jarvis: https://example.invalid/run/1"),
+    ("Arabic with numbers", "\u062a\u0645 \u0627\u062c\u062a\u064a\u0627\u0632 14 \u0645\u0646 14: "
+                            "https://example.invalid/run/1"),
+    ("Hebrew beside open and Iron Jarvis apart", f"Open {ALEF}{TET}{VAV} the report later in Iron Jarvis "
+                                                 "https://example.invalid/run/1"),
+]
+
+
+@pytest.mark.parametrize("case,text", DRAWN_NOT_COPIES, ids=[c for c, _t in DRAWN_NOT_COPIES])
+def test_right_to_left_text_with_an_address_that_draws_no_copy_is_left_as_it_is(case, text):
+    assert L.defang(text) == text, case
