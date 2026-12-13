@@ -130,6 +130,32 @@ def start_folder_off_words(caller: str) -> str:
     return f"This folder is no longer one {caller} may start coding work in, so it did not start."
 
 
+#: H-30: this computer's Emergency stop could not be read. Never read as off:
+#: work sent from the phone to another computer would start unasked.
+EMERGENCY_UNREADABLE = (
+    "Iron Jarvis could not read whether Emergency stop is on, so nothing was asked of your other computer "
+    "and nothing started. Try again."
+)
+
+
+def stop_problem(platform: Any) -> str:
+    """THIS computer's Emergency stop (H-30), read live: 12-a's own refusal
+    (``orchestrator.EMERGENCY_STOP_REFUSAL``: phone tasks cannot start) when
+    it is on, :data:`EMERGENCY_UNREADABLE` when it cannot be read (no
+    settings, or reading them fails: never taken as off), else "". Read
+    right before the card and right before Start is sent. Never raises."""
+    from ..agents.orchestrator import EMERGENCY_STOP_REFUSAL
+
+    try:
+        config = platform.config
+        if config is None:
+            return EMERGENCY_UNREADABLE
+        on = config.autonomy_kill_switch
+    except Exception:  # noqa: BLE001 — unreadable: refused, never off
+        return EMERGENCY_UNREADABLE
+    return EMERGENCY_STOP_REFUSAL if on is True else ""
+
+
 def off_the_wire(text: Any, *paths: Any) -> str:
     """``text`` with every absolute path in it cut to its last two parts
     (``phone_code.where_words``): first each of ``paths`` exactly (a folder
@@ -371,6 +397,11 @@ async def propose(platform: Any, who: Any, computer: Any, folder: Any, words: st
         return PC.Card(ok=False, words=PC.NO_WORDS)
     if len(text) > PC.MAX_PHONE_WORDS:
         return PC.Card(ok=False, words=PC.TOO_LONG)
+    # H-30: Emergency stop here holds it before the other computer is asked
+    # anything (and again right before the card, :func:`_card`).
+    stopped = stop_problem(platform)
+    if stopped:
+        return PC.Card(ok=False, words=stopped)
     if who.store is None:
         return PC.Card(ok=False, words=PC.NOT_ON_PHONE)
     peer = await asyncio.to_thread(find_peer, platform, computer)
@@ -433,6 +464,11 @@ async def _card(platform: Any, who: Any, peer: Any, folder: dict[str, str], text
     card = str(mask(str(answer.get("card") or "")))[:CARD_CHARS].strip()
     if not card:
         return PC.Card(ok=False, words=older_words(peer.name))
+    # H-30: read again RIGHT BEFORE the card (the other computer's answer
+    # took time): turned on meanwhile, no card is kept or shown.
+    stopped = stop_problem(platform)
+    if stopped:
+        return PC.Card(ok=False, words=stopped)
     await asyncio.to_thread(PC._close_open_cards, who)  # noqa: SLF001 — one card to answer
     rec = await asyncio.to_thread(
         who.store.register, PC.CODE_START_KIND,
@@ -540,6 +576,12 @@ async def start(platform: Any, who: Any, prompt: Any) -> tuple[str, str]:
         name = str(ref.get("name") or "the folder")
         words = " ".join(str(ref.get("words") or "").split())
         when = _norm_when(ref.get("when"))
+        # H-30: Emergency stop here (12-a's rule: phone tasks cannot start),
+        # read before anything is opened, kept or sent, and again right
+        # before the request goes.
+        stopped = stop_problem(platform)
+        if stopped:
+            return f"Nothing was started: {stopped}", "refused"
         peer = await asyncio.to_thread(lambda: _store(platform).get_by_id(str(ref.get("peer") or "")))
         if peer is None:
             return unpaired_words(computer), "refused"
@@ -573,6 +615,10 @@ async def start(platform: Any, who: Any, prompt: Any) -> tuple[str, str]:
             "conversation_id": kwargs.get("conversation_id", ""), "reply_to": kwargs.get("reply_to", ""),
             "reply_token": kwargs.get("reply_token", ""),
         }
+        stopped = stop_problem(platform)
+        if stopped:
+            await asyncio.to_thread(_set_state, platform.engine, row_id, REFUSED)
+            return f"Nothing was started: {stopped}", "refused"
         try:
             status, answer = await L.code(peer.address, token, body)
         except L.LinkFailed as exc:
@@ -1038,8 +1084,8 @@ def stop_work_of(d: Any, peer: Any, *, limit: int = 200) -> list[str]:
 
 
 __all__ = [
-    "CARD_CHARS", "ENDED", "REFUSED", "SENDING", "SENT", "after_pick", "clean_computer_name",
+    "CARD_CHARS", "EMERGENCY_UNREADABLE", "ENDED", "REFUSED", "SENDING", "SENT", "after_pick", "clean_computer_name",
     "ending_came_home", "ending_rung", "find_peer", "folder_id", "is_peer_task", "is_remote_ref",
     "is_this_pc", "listed_folders", "match_folders", "owed_pass", "propose", "read_folders", "send_ending",
-    "split_on_computer", "start", "start_problem", "start_send", "stop_work_of",
+    "split_on_computer", "start", "start_problem", "start_send", "stop_problem", "stop_work_of",
 ]
