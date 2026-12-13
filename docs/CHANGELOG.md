@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.734.0
+
+**Start coding work on another of your computers.** Coding work you start from your phone can now run on another computer you paired with this one.
+
 ## v1.733.0
 
 **Figures in a document Iron Jarvis wrote link to where they were read.** When Iron Jarvis writes a document from files it read, the figures it copied into the document are links in the file beside the chat, the same as a figure in a reply (v1.549.0).
@@ -77,7 +81,3 @@
 ## v1.715.0
 
 **Check a coding tool's work in a Build terminal.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, Iron Jarvis can now check its work the way it checks a Build › Code reply.
-
-## v1.714.0
-
-**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
