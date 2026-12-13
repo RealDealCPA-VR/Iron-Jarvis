@@ -89,6 +89,9 @@ NOT_FOR_CHAT = frozenset({
     # Next leaps 07-b: a recorded task runs only from its schedule's run
     # (``browser/replay.fire``); a chat asks for a schedule instead.
     "browser_replay",
+    # Next leaps 35-c: the same for a task saved from a program's window
+    # (``desktop/replay.fire``).
+    "desktop_replay",
 })
 
 #: Tools that read and change nothing although they do not declare themselves

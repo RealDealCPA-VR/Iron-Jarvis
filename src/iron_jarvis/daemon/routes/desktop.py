@@ -7,7 +7,9 @@ Permissions & ledger › Programs.
 * ``PATCH /desktop/programs``  ``{path, access}``: a program's switch: ``off``
   (No), ``read`` (Read only) or ``act`` (Read and act, 35-b). Only a program
   that has a row (it was asked about); a program on the never list cannot be
-  switched on. One transaction (``DesktopPrograms.switch``).
+  switched on. One transaction (``DesktopPrograms.switch``). 35-c:
+  ``{path, unattended: false}`` takes back "may run with nobody there"; this
+  route never turns it ON (only a schedule's Allow does, below).
 * ``POST  /desktop/never``     ``{name}``: add a program to the list Jarvis
   never touches (its name or its program file). There is no route that takes
   one off (D-35.1): the press says so before it is made.
@@ -16,6 +18,14 @@ Permissions & ledger › Programs.
   chat turn, or all of them) is cancelled, its helper killed, and every later
   desktop action of those turns is refused. The desktop app's Stop button and
   its hotkey call it; so does a chat's own Stop (``routes/chat.py``).
+* ``GET   /desktop/replays/{schedule}`` 35-c: what running a schedule's saved
+  desktop task with nobody there still needs: each program by name, and
+  whether its standing OK for the task as it is now is live.
+* ``POST  /desktop/replays/{schedule}/allow`` ``{programs}``: 35-c. The
+  person's yes, naming every program the task works in
+  (``desktop/replay.allow_schedule``).
+* ``POST  /desktop/precheck`` ``{task}``: 35-c. A saved task's pre-check: find
+  its first window and the control its first step needs. Reads only.
 * ``POST  /desktop/acting/shown`` ``{id}``: H-15. The desktop app's word that
   the Stop button and the Stop key are up for the action ``id`` (it sends it
   once it shows them for the action's start frame). Jarvis does nothing in
@@ -42,13 +52,32 @@ NO_STORE = "This install cannot keep which programs Jarvis may read."
 NO_ROW = "Jarvis has not asked about that program yet. It asks once, by name, the first time it needs to read it."
 NEVER_ON = "That program is on the list of programs Jarvis never touches, so it cannot be switched on."
 NOT_YET = "A program's switch is No, Read only, or Read and act."
+ONLY_OFF = (
+    "“May run with nobody there” is given on a schedule's row (Allow), never here; it can only be turned "
+    "off here."
+)
+ALLOW_FAILED = "That yes could not be kept. Nothing was changed."
 
 
 class ProgramBody(BaseModel):
     """``PATCH /desktop/programs``."""
 
     path: str
-    access: str
+    access: str | None = None
+    #: 35-c: only False (take back "may run with nobody there").
+    unattended: bool | None = None
+
+
+class AllowBody(BaseModel):
+    """``POST /desktop/replays/{schedule}/allow``: every program named."""
+
+    programs: list[str]
+
+
+class PrecheckBody(BaseModel):
+    """``POST /desktop/precheck``."""
+
+    task: str
 
 
 class StopBody(BaseModel):
@@ -95,6 +124,17 @@ def register(app: FastAPI, d: Any) -> None:
         store = _store(d)
         if store is None:
             raise HTTPException(status_code=404, detail=NO_STORE)
+        if body.unattended is True:
+            raise HTTPException(status_code=400, detail=ONLY_OFF)
+        if body.access is None and body.unattended is False:
+
+            def off() -> dict[str, Any]:
+                try:
+                    return store.unattended_off(body.path)
+                except KeyError:
+                    raise HTTPException(status_code=404, detail=NO_ROW) from None
+
+            return {"program": await asyncio.to_thread(off)}
         access = str(body.access or "").strip().lower()
         if access not in SETTABLE:
             raise HTTPException(status_code=400, detail=NOT_YET)
@@ -128,6 +168,33 @@ def register(app: FastAPI, d: Any) -> None:
 
         # On the loop, no I/O: wakes the action waiting for its Stop control.
         return {"ok": acting.stop_shown(str(body.id or "").strip()[:64])}
+
+    @app.get("/desktop/replays/{schedule}")
+    async def desktop_replay_state(schedule: str) -> dict[str, Any]:
+        from ...desktop.replay import ReplayRefused, consent_state  # noqa: PLC0415
+
+        try:
+            return await asyncio.to_thread(consent_state, d.platform, schedule)
+        except ReplayRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/desktop/replays/{schedule}/allow")
+    async def desktop_replay_allow(schedule: str, body: AllowBody) -> dict[str, Any]:
+        from ...desktop.replay import ReplayRefused, allow_schedule  # noqa: PLC0415
+
+        try:
+            return await asyncio.to_thread(allow_schedule, d.platform, schedule, body.programs)
+        except ReplayRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ValueError:
+            # The standing OK could not be made (nothing was written).
+            raise HTTPException(status_code=409, detail=ALLOW_FAILED) from None
+
+    @app.post("/desktop/precheck")
+    async def desktop_precheck(body: PrecheckBody) -> dict[str, Any]:
+        from ...desktop.replay import precheck  # noqa: PLC0415
+
+        return await precheck(d.platform, body.task)
 
     @app.post("/desktop/never")
     async def desktop_never_add(body: NeverBody) -> dict[str, Any]:

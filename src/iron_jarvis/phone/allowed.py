@@ -162,6 +162,13 @@ REFUSED: tuple[Refusal, ...] = (
     _r("programs", WRITES, r"^/desktop/(programs|never)$",
        "Which programs Jarvis may read is set on your PC. Open this on your PC: Settings › Permissions.",
        "/settings?section=permissions-programs"),
+    # 35-c: a saved desktop task's pre-check reads a program's window on this
+    # PC, and its yes to run with nobody there is answered there too.
+    _r("programs", {"POST"}, r"^/desktop/precheck$",
+       "A saved desktop task is checked on your PC, where its program's window is. Open this on your PC: "
+       "Schedules.", "/schedules"),
+    _r("cards", WRITES, r"^/desktop/replays/\{schedule\}/allow$",
+       "This is answered on your PC: open Iron Jarvis there.", "/schedules"),
     _r("other_doors", {"POST"}, r"^/system/idle$",
        "That door is for this PC's own app, not for your phone.", "/settings"),
     # H-15: the desktop app's word that its Stop button and key are up.

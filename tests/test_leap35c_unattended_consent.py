@@ -1,0 +1,325 @@
+"""Next leaps 35-c: a saved desktop task runs with nobody there only with BOTH
+yeses, every run (D-35.3: "Only in programs you marked for it, only recorded
+tasks, and anything risky still stops and waits").
+
+* No yes at all: it asks (Needs you), and no window is read or touched.
+* Each program "may run with nobody there" but no standing OK for the
+  schedule: the REAL registry refuses (its ask has nobody to answer it).
+* The standing OK but a program without its yes: refused by name, nothing
+  read. Switching the program, or adding it to the never list, takes the
+  yes back.
+* An edited ``steps.json`` (a new hash): the old OK covers nothing.
+* The yes names every program; each must already let Jarvis act in it; one
+  transaction, and a failure leaves nothing behind.
+* Settings can turn "may run with nobody there" off, never on.
+* A run never asks about a program; only a run this module started gets
+  through the reading and acting doors.
+* A Deny on the task's tool or on a step's tool is never lifted.
+* Asked for in chat, the schedule goes through the same checks, and its first
+  run still asks for Allow.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from iron_jarvis.browser import replay as BR
+from iron_jarvis.core.grants import args_hash
+from iron_jarvis.desktop import recording as REC
+from iron_jarvis.desktop import replay as DR
+from iron_jarvis.scheduling.checks import ScheduleRefused, check_payload
+from iron_jarvis.tools.base import ToolContext
+
+from ._fakes import desktop_task as T
+from ._fakes.desktop_host import stop_control
+
+
+@pytest.fixture
+def desk(platform, monkeypatch):
+    desk = T.install(monkeypatch, T.FakeDesk())
+    stop_control(platform.event_bus)
+    T.allow_acting(platform)
+    yield desk
+    with DR._LIVE_LOCK:
+        DR._LIVE.clear()
+    REC._reset_for_tests()
+
+
+def _grants(platform):
+    return [g for g in platform.grants.list("schedule") if g.scope_id == T.SCHEDULE]
+
+
+def _row(platform):
+    return platform.desktop_programs.get(T.NOTEPAD["path"])
+
+
+def _ready(platform, tmp_path, *, allow: bool = True):
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    if allow:
+        T.allow(platform)
+
+
+def test_with_no_yes_it_asks_and_touches_nothing(platform, desk, tmp_path):
+    _ready(platform, tmp_path, allow=False)
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU and words == DR.CONSENT_NEEDED.format(name=T.SCHEDULE)
+    assert desk.asks == [] and desk.acts == []
+
+
+def test_the_programs_yes_alone_is_not_enough_the_registry_refuses(platform, desk, tmp_path):
+    _ready(platform, tmp_path, allow=False)
+    platform.desktop_programs.mark_unattended({T.NOTEPAD["path"]: T.NOTEPAD["publisher"]})
+    assert _row(platform)["unattended"] is True
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU and words == DR.CONSENT_NEEDED.format(name=T.SCHEDULE)
+    assert desk.asks == [] and desk.acts == []
+
+
+def test_the_standing_ok_without_the_programs_yes_is_refused_by_name(platform, desk, tmp_path):
+    _ready(platform, tmp_path)
+    platform.desktop_programs.unattended_off(T.NOTEPAD["path"])
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU and words == DR.NOBODY_THERE.format(name="Notepad")
+    assert desk.asks == [] and desk.acts == []
+
+
+@pytest.mark.parametrize("how", ["read", "off", "never"])
+def test_switching_the_program_or_the_never_list_takes_the_yes_back(platform, desk, tmp_path, how):
+    _ready(platform, tmp_path)
+    assert _row(platform)["unattended"] is True
+    if how == "never":
+        platform.desktop_programs.never_add("notepad.exe")
+    else:
+        platform.desktop_programs.switch(T.NOTEPAD["path"], how)
+    assert _row(platform)["unattended"] is False
+    if how == "read":
+        # Read and act again: the old yes does not come back by itself.
+        platform.desktop_programs.switch(T.NOTEPAD["path"], "act")
+        assert _row(platform)["unattended"] is False
+    status, _words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU
+    assert desk.acts == []
+
+
+def test_an_edited_task_asks_again(platform, desk, tmp_path):
+    _ready(platform, tmp_path)
+    task = REC.load_task(platform.config.home, T.TASK)
+    doc = json.loads(task.path.read_text(encoding="utf-8"))
+    doc["steps"][0]["text"] = "Another note for the team"
+    task.path.write_text(json.dumps(doc), encoding="utf-8")
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU and words == DR.CONSENT_NEEDED.format(name=T.SCHEDULE)
+    assert desk.acts == []
+    # Allowed again, it runs: the OK names the new hash, and the old one goes.
+    T.allow(platform)
+    assert len(_grants(platform)) == 1
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.DONE, words
+    assert desk.acted("set_value")[0]["value"] == "Another note for the team"
+
+
+def test_the_standing_ok_is_for_the_exact_name_and_hash(platform, desk, tmp_path):
+    _ready(platform, tmp_path)
+    task = REC.load_task(platform.config.home, T.TASK)
+    held = _grants(platform)
+    assert len(held) == 1 and held[0].tool == DR.REPLAY_TOOL
+    assert held[0].label == f"Run the saved task “{T.TASK}” in Notepad with nobody there"
+    assert held[0].args_hash == args_hash(DR.REPLAY_TOOL, {"task": T.TASK, "steps": task.sha})
+    assert round((held[0].expires_at - held[0].created_at).total_seconds() / 86400) == 30
+    state = DR.consent_state(platform, T.SCHEDULE)
+    assert state["allowed"] is True and state["programs"] == [
+        {"path": T.NOTEPAD["path"].lower(), "name": "Notepad", "may_act": True, "allowed": True},
+    ]
+
+
+def test_the_yes_must_name_every_program(platform, desk, tmp_path):
+    _ready(platform, tmp_path, allow=False)
+    for named in ([], [r"C:\Programs\Other\other.exe"], [T.NOTEPAD["path"], r"C:\Programs\Other\other.exe"]):
+        with pytest.raises(DR.ReplayRefused):
+            DR.allow_schedule(platform, T.SCHEDULE, named)
+    assert _grants(platform) == [] and _row(platform)["unattended"] is False
+    assert DR.consent_state(platform, T.SCHEDULE)["allowed"] is False
+
+
+@pytest.mark.parametrize("how", ["read", "never", "publisher"])
+def test_a_program_jarvis_may_not_act_in_cannot_be_allowed_and_nothing_is_left(platform, desk, tmp_path, how):
+    _ready(platform, tmp_path, allow=False)
+    if how == "read":
+        platform.desktop_programs.switch(T.NOTEPAD["path"], "read")
+    elif how == "never":
+        platform.desktop_programs.never_add("Notepad")
+    else:
+        task = REC.load_task(platform.config.home, T.TASK)
+        doc = json.loads(task.path.read_text(encoding="utf-8"))
+        for step in doc["steps"]:
+            step["program"]["publisher"] = "Someone Else"
+        task.path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(DR.ReplayRefused) as err:
+        T.allow(platform)
+    assert "Nothing was changed" in str(err.value)
+    # The standing OK made first was taken back; no program row changed.
+    assert _grants(platform) == []
+    assert _row(platform)["unattended"] is False
+
+
+def test_settings_turns_nobody_there_off_never_on(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", "test-bearer-35c")
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    T.install(monkeypatch, T.FakeDesk())
+    T.allow_acting(p)
+    p.desktop_programs.mark_unattended({T.NOTEPAD["path"]: T.NOTEPAD["publisher"]})
+    h = {"Authorization": "Bearer test-bearer-35c"}
+    c = TestClient(app)
+    on = c.patch("/desktop/programs", json={"path": T.NOTEPAD["path"], "unattended": True}, headers=h)
+    assert on.status_code == 400
+    off = c.patch("/desktop/programs", json={"path": T.NOTEPAD["path"], "unattended": False}, headers=h)
+    assert off.status_code == 200 and off.json()["program"]["unattended"] is False
+    assert off.json()["program"]["access"] == "act"
+    missing = c.patch("/desktop/programs", json={"path": r"C:\Programs\Other\other.exe", "unattended": False},
+                      headers=h)
+    assert missing.status_code == 404
+    # The yes itself is the schedule's row's (its route), naming each program.
+    T.save_default(p, tmp_path)
+    T.add_schedule(p)
+    wrong = c.post(f"/desktop/replays/{T.SCHEDULE}/allow", json={"programs": []}, headers=h)
+    assert wrong.status_code == 409
+    right = c.post(f"/desktop/replays/{T.SCHEDULE}/allow", json={"programs": [T.NOTEPAD["path"]]}, headers=h)
+    assert right.status_code == 200, right.text
+    state = c.get(f"/desktop/replays/{T.SCHEDULE}", headers=h).json()
+    assert state["allowed"] is True and state["programs"][0]["name"] == "Notepad"
+
+
+def test_a_run_never_asks_about_a_program(platform, desk, tmp_path):
+    """The program's own answer is read under its lock, and with nobody
+    there it is never asked: a program Jarvis may only read stops the run
+    before anything is read, and its row is unchanged."""
+    _ready(platform, tmp_path)
+    platform.desktop_programs.switch(T.NOTEPAD["path"], "read")
+    before = _row(platform)
+    # The schedule's OK is still live; only the program's answer is missing.
+    task = REC.load_task(platform.config.home, T.TASK)
+    platform.grants.create("schedule", T.SCHEDULE, DR.REPLAY_TOOL,
+                           args_hash(DR.REPLAY_TOOL, DR.replay_args(task.name, task.sha)), "x")
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU and "may not run with nobody there" in words
+    assert desk.acts == [] and "look" not in desk.ops()
+    assert _row(platform) == before
+
+
+def test_the_look_and_act_doors_refuse_a_run_they_did_not_see_start(platform, desk, tmp_path):
+    _ready(platform, tmp_path)
+    task = REC.load_task(platform.config.home, T.TASK)
+
+    def ctx(session: str, turn: str, *, cannot_ask: bool = True) -> ToolContext:
+        return ToolContext(workspace=tmp_path, session_id=session, agent_run_id="r", turn_id=turn,
+                           cannot_ask=cannot_ask, config=platform.config, event_bus=platform.event_bus,
+                           engine=platform.engine)
+
+    async def tries() -> list:
+        out = []
+        for c in (ctx("chat", "t1"), ctx(DR.SESSION_PREFIX + "made-up", DR.TURN_PREFIX + "made-up"),
+                  ctx("mcp:outside", "t2")):
+            out.append(await platform.registry.invoke(
+                DR.REPLAY_TOOL, DR.replay_args(task.name, task.sha), c, platform.permissions,
+                session_allow=[DR.REPLAY_TOOL],
+            ))
+            out.append(await platform.registry.get("desktop_look").execute({"program": "Notepad"}, c))
+        return out
+
+    results = asyncio.run(tries())
+    assert all(not r.ok for r in results)
+    assert results[0].error.startswith(DR.NOT_FROM_HERE) and results[2].error.startswith(DR.NOT_FROM_HERE)
+    assert desk.asks == [] and desk.acts == []
+    # A registered run's session, but another turn: still refused.
+    live = DR._Live(platform.config, DR.TURN_PREFIX + "real", unattended=True)
+    DR._register(DR.SESSION_PREFIX + "real", live)
+    try:
+        wrong_turn = asyncio.run(platform.registry.get("desktop_look").execute(
+            {"program": "Notepad"}, ctx(DR.SESSION_PREFIX + "real", "some-other-turn")))
+        could_ask = asyncio.run(platform.registry.get("desktop_look").execute(
+            {"program": "Notepad"}, ctx(DR.SESSION_PREFIX + "real", DR.TURN_PREFIX + "real", cannot_ask=False)))
+    finally:
+        DR._unregister(DR.SESSION_PREFIX + "real")
+    assert not wrong_turn.ok and not could_ask.ok
+    assert desk.asks == []
+
+
+def test_a_deny_on_the_task_or_a_step_is_never_lifted(platform, desk, tmp_path):
+    _ready(platform, tmp_path)
+    platform.config.permissions[DR.REPLAY_TOOL] = "deny"
+    platform.permissions._base[DR.REPLAY_TOOL] = "deny"  # as settings/writer sets it
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.FAILED and words == DR.DENIED.format(name=T.TASK)
+    platform.permissions._base[DR.REPLAY_TOOL] = "allow"
+    platform.config.permissions[DR.REPLAY_TOOL] = "allow"
+    platform.permissions._base["desktop_type"] = "deny"
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.FAILED and words == DR.STEP_DENIED.format(what="Typing", name=T.TASK)
+    assert desk.asks == [] and desk.acts == []
+    # An Allow on the task's tool is lowered to ask: only the standing OK lifts it.
+    platform.permissions._base["desktop_type"] = "ask"
+    for g in _grants(platform):
+        platform.grants.revoke(g.id)
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU and words == DR.CONSENT_NEEDED.format(name=T.SCHEDULE)
+    assert desk.acts == []
+
+
+def test_the_schedule_knob_is_checked(platform, desk, tmp_path, monkeypatch):
+    from iron_jarvis.desktop import client as desktop_client
+
+    T.save_default(platform, tmp_path)
+    for payload, words in (
+        ({"task": "x", "desktop": T.TASK, "browser": "jarvis"}, "not both"),
+        ({"task": "x", "desktop": "No such task"}, "no saved task called"),
+        ({"task": "x", "desktop": ""}, "must name the saved desktop task"),
+    ):
+        with pytest.raises(ScheduleRefused) as err:
+            check_payload(platform, "s2", "task", payload)
+        assert words in err.value.detail, err.value.detail
+    check_payload(platform, "s3", "task", {"task": "x", "desktop": T.TASK})
+    monkeypatch.setattr(desktop_client, "available", lambda: False)
+    with pytest.raises(ScheduleRefused) as err:
+        check_payload(platform, "s4", "task", {"task": "x", "desktop": T.TASK})
+    assert "only on Windows" in err.value.detail
+
+
+def test_a_schedule_asked_for_in_chat_still_asks_on_its_first_run(platform, desk, tmp_path):
+    T.save_default(platform, tmp_path)
+    ctx = ToolContext(workspace=tmp_path, session_id="chat-1", agent_run_id="r", config=platform.config,
+                      event_bus=platform.event_bus, engine=platform.engine)
+    made = asyncio.run(platform.registry.invoke(
+        "schedule_create",
+        {"name": "from-chat", "cron": "0 7 * * 1", "task": "Run my weekly note", "payload": {"desktop": T.TASK}},
+        ctx, platform.permissions, session_allow=["schedule_create"],
+    ))
+    assert made.ok, made.error
+    status, words, _row_ = T.fire(platform, "from-chat")
+    assert status == BR.NEEDS_YOU and words == DR.CONSENT_NEEDED.format(name="from-chat")
+    assert desk.acts == []
+
+
+def test_the_phone_cannot_give_the_yes_or_read_a_window():
+    from iron_jarvis.phone.allowed import refusal_for
+
+    assert refusal_for("POST", "/desktop/replays/{schedule}/allow") is not None
+    assert refusal_for("POST", "/desktop/precheck") is not None
+    assert refusal_for("GET", "/desktop/replays/{schedule}") is None
+
+
+def test_saving_is_only_from_the_chat_on_this_pc(platform, desk, tmp_path):
+    ctx = T.chat_ctx(platform, tmp_path, "turn-35c-away")
+    T.note_steps(ctx, ("press", "Word wrap", {}))
+    away = asyncio.run(platform.registry.get("desktop_save_task").execute(
+        {"name": "Away", "checks": T.CHECKS}, ctx))
+    assert not away.ok and away.error == REC.NOT_HERE
+    assert REC.has_steps(REC.chat_key(ctx))

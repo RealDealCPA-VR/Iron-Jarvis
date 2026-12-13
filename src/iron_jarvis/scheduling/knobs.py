@@ -63,6 +63,8 @@ KNOB_KEYS: tuple[str, ...] = (
     # Next leaps 07-b: a recorded task run in the Jarvis browser.
     "browser",
     "replay",
+    # Next leaps 35-c: a task saved from a chat's work in a program's window.
+    "desktop",
     # 10-c: "Send its files to my phone" (off unless ticked).
     "send_files",
 )
@@ -190,6 +192,8 @@ def decode_knobs(payload: Any) -> dict[str, Any]:
         # 07-b: "jarvis" and the recorded task's name, or "" (never coerced).
         "browser": _str_or_empty(p.get("browser")),
         "replay": _str_or_empty(p.get("replay")),
+        # 35-c: the saved desktop task's name, or "" (never coerced).
+        "desktop": _str_or_empty(p.get("desktop")),
         # 10-c: True only when ticked (never coerced). Review 3: and only
         # when its run really sends them (never beside "Don't notify").
         "send_files": p.get("send_files") is True and not silent_files_problem(p),
@@ -325,6 +329,16 @@ def validate_knobs(
         # Next leaps 07-c: ``browser: "jarvis"`` alone lets the schedule's
         # agent use the Jarvis browser with nobody there, inside each site's
         # consent (``browser/unattended``).
+    if "desktop" in payload:
+        # 35-c: a saved desktop task, by its name; the rest (Windows, the task
+        # and its checks as saved) is read by ``desktop/replay.check_schedule_knob``.
+        raw_desktop = payload.get("desktop")
+        if not isinstance(raw_desktop, str) or not raw_desktop.strip():
+            raise KnobError("desktop must name the saved desktop task to run")
+        if "browser" in payload or "replay" in payload:
+            raise KnobError(
+                "A schedule runs either a recorded task in the Jarvis browser or a saved desktop task, not both."
+            )
 
 
 def merge_payload(current: Any, payload_set: Any, payload_unset: Any) -> dict[str, Any]:

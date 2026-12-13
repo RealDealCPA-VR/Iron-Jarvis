@@ -76,6 +76,8 @@ _MUST_NEVER_BE_ALLOW = DENY_FLOOR_TOOLS | {"tool_create", "tool_delete", "create
     # Next leaps 07-b: a recorded task run with nobody there; only the
     # schedule's standing OK for the recording as it is lifts its ask.
     "browser_replay",
+    # Next leaps 35-c: the same for a task saved from a program's window.
+    "desktop_replay",
 }
 
 

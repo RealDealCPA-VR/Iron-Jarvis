@@ -155,6 +155,9 @@ NOT_FROM_A_SCRIPT: frozenset[str] = frozenset({
     "desktop_windows", "desktop_look",
     # Next leaps 35-b: and acting there (each asks, and Stop must reach it).
     "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
+    # Next leaps 35-c: a saved task is the chat's own steps, and its run is a
+    # schedule's.
+    "desktop_save_task", "desktop_replay",
     # v1.479.0: a lookup brings tools into the reply; a script must not make
     # them (its nested calls are not the turn's own).
     "find_capability",

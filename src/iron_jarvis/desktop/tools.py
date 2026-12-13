@@ -93,9 +93,13 @@ def _outside(ctx: Any) -> bool:
 
 
 def _chat_page(ctx: Any) -> bool:
+    """A chat on this PC (where it can ask and be stopped), or 35-c: a saved
+    desktop task's run that ``desktop/replay`` started itself (its own
+    session, registered while it runs; nothing else is let through)."""
     from ..browser.tools import _from_a_chat_page  # noqa: PLC0415
+    from .replay import in_flight  # noqa: PLC0415
 
-    return _from_a_chat_page(ctx)
+    return _from_a_chat_page(ctx) or in_flight(ctx)
 
 
 def program_name(facts: dict[str, Any]) -> str:
@@ -313,6 +317,13 @@ class DesktopLookTool(_DesktopTool):
         publisher = str(target.get("publisher") or "")
         async with _lock_for(path):
             row = await asyncio.to_thread(self.programs.get, path)
+            # 35-c: a saved task's run with nobody there reads only a program
+            # the person allowed for that, and never asks.
+            from .replay import nobody_there_refusal  # noqa: PLC0415
+
+            refusal = nobody_there_refusal(ctx, row if same_program(row, target) else None, name)
+            if refusal is not None:
+                return refusal
             if same_program(row, target):
                 if may_read(row, target):
                     return None

@@ -469,6 +469,12 @@ _OFF_ROSTER_BY_DESIGN = {
     # deny floor; chat arms them through autoselect.wants_desktop_act). An
     # agent run's roster never carries them. Pinned by tests/test_leap35b_*.
     "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
+    # Next leaps 35-c: a task saved from what Jarvis did there, from the chat
+    # it was done in (the owner watched it), and its run, only through its
+    # schedule's door (desktop/replay.fire, with nobody there and both
+    # yeses). An agent run's roster never carries them. Pinned by
+    # tests/test_leap35c_*.
+    "desktop_save_task", "desktop_replay",
     # Next leaps 11-a: the paired phones, shown and switched OFF from chat,
     # where the owner is present (letting one in again is the owner's own
     # press on the PC); chat arms them (settings.records_phone). An agent

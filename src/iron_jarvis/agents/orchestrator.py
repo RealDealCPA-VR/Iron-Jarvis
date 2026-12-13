@@ -2196,6 +2196,15 @@ class Orchestrator:
             stopped.extend(_stop_replays(self.p))
         except Exception:  # noqa: BLE001 — the rest of the stop still happened
             log.exception("Emergency stop could not stop the recorded tasks")
+        # 35-c: and a saved desktop task running from its schedule: it stops
+        # before its next step (its acting child, if one runs, is cut off by
+        # the acting tools' own Emergency stop read), and its row says so.
+        try:
+            from ..desktop.replay import stop_all as _stop_desktop_tasks
+
+            stopped.extend(_stop_desktop_tasks(self.p))
+        except Exception:  # noqa: BLE001 — the rest of the stop still happened
+            log.exception("Emergency stop could not stop the saved desktop tasks")
         # v1.406.0 part 3: a REVIEW of a pull request's check fix in flight
         # (its fix turn is stopped above, as a "ci" turn): cancelled, so the
         # fix is neither committed nor pushed.

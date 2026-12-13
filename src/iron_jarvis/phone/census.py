@@ -366,6 +366,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/creative/transcode'),
     ('POST', '/creative/upload'),
     ('GET', '/desktop/programs'),
+    ('GET', '/desktop/replays/{schedule}'),
     ('POST', '/desktop/stop'),
     ('GET', '/detections/findings'),
     ('GET', '/detections/rules'),

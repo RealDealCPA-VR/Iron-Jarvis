@@ -136,6 +136,9 @@ OWN_PLACE = frozenset({
     # only on what a look in the same reply read, asks once per program, and
     # passes the one risk door.
     "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
+    # Next leaps 35-c: what Jarvis did there saved as a task, armed in a chat
+    # that did something in a program's window (desktop/recording).
+    "desktop_save_task",
     # Next leaps 11-a: the paired phones (settings/records_phone), armed by
     # its words through chat_turn.settings_ask_tools.
     "phone_status",

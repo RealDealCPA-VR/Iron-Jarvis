@@ -330,6 +330,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   desktop_type: { did: "Typed in a program's window", noun: "program window typing" },
   desktop_choose: { did: "Chose an item in a program's window", noun: "program window choice" },
   desktop_key: { did: "Pressed a key in a program's window", noun: "program window key" },
+  // Next leaps 35-c: a saved desktop task (mission.py is the twin).
+  desktop_save_task: { did: "Saved a task done in a program's window", noun: "saved desktop task" },
+  desktop_replay: { did: "Ran a saved task in a program's window", noun: "saved task run" },
   // Next leaps 11-a: your paired phones (mission.py is the twin).
   phone_status: { did: "Looked at your paired phones", noun: "paired phones list" },
   phone_switch_off: { did: "Switched off a paired phone", noun: "paired phone switch" },

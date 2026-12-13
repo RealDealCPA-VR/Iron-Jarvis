@@ -337,6 +337,15 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
         )
     except knobs.KnobError as exc:
         raise ScheduleRefused(status_code=exc.status, detail=exc.detail) from None
+    if isinstance(payload, dict) and "desktop" in payload:
+        # 35-c: a saved desktop task, on Windows, its steps and checks read
+        # and checked again (``desktop/replay.check_schedule_knob``).
+        from ..desktop.replay import check_schedule_knob as _desktop_knob
+
+        try:
+            _desktop_knob(platform, payload)
+        except knobs.KnobError as exc:
+            raise ScheduleRefused(status_code=exc.status, detail=exc.detail) from None
     if isinstance(payload, dict) and ("browser" in payload or "replay" in payload):
         # 07-b: the Jarvis browser on, a recording with a check, no value
         # asked each time (``browser/replay.check_schedule_knob``).

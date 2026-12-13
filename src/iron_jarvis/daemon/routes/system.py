@@ -818,6 +818,15 @@ def register(app: FastAPI, d) -> None:
             for r in rows:
                 if r.get("browser") == "jarvis":
                     r["proof"] = proofs.get(r["name"])
+        # Next leaps 35-c: a saved desktop task's last run, the same way.
+        on_desktop = [r["name"] for r in rows if r.get("desktop")]
+        if on_desktop:
+            from ...desktop.replay import last_runs as desktop_runs
+
+            proofs = desktop_runs(d.platform.engine, on_desktop)
+            for r in rows:
+                if r.get("desktop"):
+                    r["proof"] = proofs.get(r["name"])
         return {"schedules": rows}
 
     def _check_schedule_payload(name: str, kind: str, payload: dict) -> None:

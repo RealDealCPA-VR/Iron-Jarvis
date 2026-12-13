@@ -1,0 +1,997 @@
+"""A saved desktop task, run on a schedule with nobody there, step by step BY
+CODE (next leaps 35-c, idea 35; D-35.3).
+
+It follows the recorded browser task's contract (``browser/replay.py``,
+07-b), in another program's window:
+
+* WHAT RUNS: ``steps.json`` (``desktop/recording.py``): each step names the
+  program (its file and publisher), the control by its ROLE and NAME (and the
+  program's own id for it), and what to do; never a typed value but the text
+  the person said to type every time. :func:`run_steps` does each step
+  itself, never a model choosing a press.
+* RE-FOUND, NEVER GUESSED: before each step the program's window is found
+  among the open windows (its file and publisher; one window, or the one with
+  the recorded title), READ again through ``desktop_look``'s own path (the
+  never list, the program's answer, the border), and the control found by
+  its exact role and name: none, or more than one, stops the run at that
+  step and says which. A program with no window open stops it "Needs you".
+* THE SAME ONE PATH: each step is done through the shipped acting tool
+  (``desktop/acting._ActTool.execute``) on what that look read: the never
+  list, the program's own act answer, a Save dialog's path checked by code
+  against the task's folder, THE ONE RISK DOOR (anything that reads as
+  deleting, sending, paying or confirming, and Enter in a box, needs an OK:
+  with nobody there to give it the run stops "Needs you" and nothing is
+  done), the border, the pointer and the Stop button, the child that uses
+  the program's own controls, a lost answer never retried. Those tools let
+  a call through from a chat on this PC, or from a run THIS module started
+  (:func:`in_flight`), never anything else.
+* BOTH YESES, EVERY RUN (:func:`fire`): ``desktop_replay`` is called through
+  the REAL registry with the run's own ask and the schedule's standing OKs,
+  so it runs only when every program the task works in "may run with nobody
+  there" (``desktopapp.unattended``, given by the person's Allow on the
+  schedule's row naming each program: :func:`allow_schedule`; read again
+  under each program's lock before each step) AND the schedule holds a
+  standing OK for these EXACT arguments: the task's name and the hash of its
+  ``steps.json`` (:func:`replay_args`), so an edited task asks again.
+* PROOF: after the last step the window is read once more and the checks run
+  on it; a picture of the window is saved through the artifact store, with
+  its absolute path. "Done" is said only when every check passed.
+* STOPS: Emergency stop, the Stop button and the Stop key are read before
+  every step (a step already sent finishes first, or is cut off and said
+  "may already have happened").
+
+Every run writes one :class:`DesktopReplayRun` row and publishes the recorded
+task's ONE event (``browser/replay.EVENT_FINISHED``, with ``where:
+"desktop"``), so the bell, the tray, the phone and the chat that set it up
+say it once, as they do for a recorded browser task. A step that raises is a
+failed step. Functions marked BLOCKING touch SQLite or the disk.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+from sqlmodel import Field, Session, SQLModel, select
+
+from ..browser.replay import (
+    CANCELLED,
+    DONE,
+    EVENT_FINISHED,
+    FAILED,
+    NEEDS_YOU,
+    NOT_PROVED,
+    OUTCOMES,
+    ReplayResult,
+    picture_url,
+)
+from ..core.ids import new_id, utcnow
+from ..core.logging import get_logger
+from . import client
+from .recording import CHECK_KINDS, ELEMENT, STEP_TOOL, TEXT, TITLE, DesktopTask, TaskRefused, load_task, step_words
+
+log = get_logger("desktop.replay")
+
+#: The tool a schedule runs a saved desktop task through.
+REPLAY_TOOL = "desktop_replay"
+#: Each step runs as one of these: a Deny on any refuses the whole run
+#: (``registry.invoke`` reads ``acts_through``).
+ACTS_THROUGH: tuple[str, ...] = ("desktop_press", "desktop_type", "desktop_choose", "desktop_key")
+#: The ledger's session for a schedule's run, and the turn its steps act in.
+SESSION_PREFIX = "dreplay:"
+TURN_PREFIX = "dreplay-"
+#: The schedule's knob: ``{"desktop": <the task's name>}``.
+KNOB = "desktop"
+#: A whole run may take this long at most.
+REPLAY_DEADLINE_S = 15 * 60
+
+NOT_FROM_HERE = (
+    "A saved desktop task runs from its schedule. Ask in chat to put it on a schedule; Run now in its "
+    "row's menu on the Schedules page then runs it. Nothing was done."
+)
+CHANGED = (
+    "The task “{name}” changed since it was allowed to run with nobody there, so it did not run. Allow it "
+    "again on its schedule's row."
+)
+CONSENT_NEEDED = (
+    "Needs you: let “{name}” run with nobody there. Press Allow on its row on the Schedules page; it names "
+    "each program first."
+)
+DENIED = (
+    "Running saved desktop tasks is set to Deny in Settings › Permissions, so “{name}” did not run. "
+    "Nothing was done."
+)
+STEP_DENIED = (
+    "{what} in a program's window is set to Deny in Settings › Permissions, so “{name}” did not run. "
+    "Nothing was done."
+)
+_STEP_DENIED_WHAT: dict[str, str] = {
+    "desktop_press": "Pressing", "desktop_type": "Typing", "desktop_choose": "Choosing",
+    "desktop_key": "Pressing a key",
+}
+NOT_WINDOWS = "A saved desktop task runs only on Windows, so “{name}” did not run. Nothing was done."
+STOPPED = "The task was stopped before it finished."
+STOPPED_BY_SWITCH = (
+    "Emergency stop was turned on, so the task stopped before {before}. {done} of {total} steps were done; "
+    "nothing more was done."
+)
+STOPPED_BY_YOU = (
+    "You pressed Stop, so the task stopped at step {n}. {done} of {total} steps were done; nothing more "
+    "was done."
+)
+#: A stop that landed while a step was being done: it may have happened.
+STOPPED_MIDWAY = (
+    "The task was stopped while step {n} ({said}) was being done, so it may already have happened. {done} "
+    "of {total} steps were done before it; nothing more was done."
+)
+NOBODY_THERE = (
+    "Needs you: {name} may not run with nobody there. Press Allow on the schedule's row on the Schedules "
+    "page. Nothing was done."
+)
+NO_PICTURE = "No picture could be saved."
+
+
+class ReplayRefused(ValueError):
+    """A yes or a check that cannot be given, with one plain sentence why."""
+
+
+# --------------------------------------------------------------------------- #
+# The run's record
+# --------------------------------------------------------------------------- #
+
+
+class DesktopReplayRun(SQLModel, table=True):
+    """One run of a saved desktop task (35-c)."""
+
+    __tablename__ = "desktopreplayrun"
+
+    id: str = Field(primary_key=True)
+    schedule: str = Field(default="", index=True)
+    task: str = ""
+    steps_hash: str = ""
+    status: str = ""
+    words: str = ""
+    step: int = 0
+    steps_done: int = 0
+    checks_json: str = "[]"
+    picture_path: str = ""
+    picture_name: str = ""
+    started_at: datetime = Field(default_factory=utcnow)
+    ended_at: datetime | None = None
+
+
+def _run_row(rec: DesktopReplayRun) -> dict[str, Any]:
+    try:
+        checks = json.loads(rec.checks_json or "[]")
+    except ValueError:
+        checks = []
+    return {
+        "id": rec.id,
+        "schedule": rec.schedule,
+        "task": rec.task,
+        "status": rec.status,
+        "words": rec.words,
+        "step": rec.step,
+        "steps_done": rec.steps_done,
+        "checks": checks if isinstance(checks, list) else [],
+        "picture_path": rec.picture_path,
+        "picture_url": picture_url(rec.picture_name),
+        "started_at": rec.started_at.isoformat() if rec.started_at else None,
+        "ended_at": rec.ended_at.isoformat() if rec.ended_at else None,
+    }
+
+
+def write_run(engine: Any, run_id: str, schedule: str, task: str, sha: str, result: ReplayResult) -> dict[str, Any]:
+    """Write one run's result in ONE transaction. BLOCKING."""
+    with Session(engine) as db:
+        rec = db.get(DesktopReplayRun, run_id)
+        if rec is None:
+            rec = DesktopReplayRun(id=run_id, schedule=schedule, task=task, steps_hash=sha)
+        rec.status = result.status
+        rec.words = result.words[:500]
+        rec.step = int(result.step or 0)
+        rec.steps_done = int(result.steps_done or 0)
+        rec.checks_json = json.dumps(result.checks, ensure_ascii=False)
+        rec.picture_path = result.picture_path
+        rec.picture_name = result.picture_name
+        rec.ended_at = utcnow()
+        db.add(rec)
+        db.commit()
+        db.refresh(rec)
+        return _run_row(rec)
+
+
+def last_runs(engine: Any, schedules: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """The newest run of each named schedule. BLOCKING. Never raises."""
+    names = [str(n) for n in schedules if n]
+    if not names:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        with Session(engine) as db:
+            rows = db.exec(
+                select(DesktopReplayRun)
+                .where(DesktopReplayRun.schedule.in_(names))  # type: ignore[attr-defined]
+                .order_by(DesktopReplayRun.started_at.desc())  # type: ignore[attr-defined]
+            ).all()
+            for rec in rows:
+                out.setdefault(rec.schedule, _run_row(rec))
+    except Exception:  # noqa: BLE001 — no table yet: no runs
+        log.debug("desktop replay runs not readable", exc_info=True)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# The runs in flight: who the acting tools let through, and their stops
+# --------------------------------------------------------------------------- #
+
+
+class _Live:
+    """One run in flight: its stop flag, its turn (the Stop button and key
+    stop it, ``desktop/acting.stop``), whether it is the nobody-there run of
+    a schedule (``unattended``; the pre-check reads only), and the settings
+    Emergency stop is read from live."""
+
+    __slots__ = ("config", "flag", "turn", "unattended")
+
+    def __init__(self, config: Any, turn: str, *, unattended: bool) -> None:
+        self.flag = threading.Event()
+        self.config = config
+        self.turn = turn
+        self.unattended = unattended
+
+    def emergency(self) -> bool:
+        from ..agents.orchestrator import emergency_stop_on  # noqa: PLC0415
+
+        try:
+            return bool(emergency_stop_on(self.config))
+        except Exception:  # noqa: BLE001 — unreadable reads as off, as the scheduler reads it
+            return False
+
+    def stopped(self) -> bool:
+        from . import acting  # noqa: PLC0415
+
+        return self.flag.is_set() or self.emergency() or acting.stopped(self.turn)
+
+
+_LIVE_LOCK = threading.Lock()
+#: The runs in flight, by their ledger session (``dreplay:<run id>``).
+_LIVE: dict[str, _Live] = {}
+
+
+def _live_of(ctx: Any) -> _Live | None:
+    """The run in flight ``ctx`` belongs to: a session THIS module made
+    (:data:`SESSION_PREFIX`, registered in :data:`_LIVE`), with nobody to
+    ask, acting in its own turn. Anything else is None."""
+    session = str(getattr(ctx, "session_id", "") or "")
+    if not session.startswith(SESSION_PREFIX) or not getattr(ctx, "cannot_ask", False):
+        return None
+    with _LIVE_LOCK:
+        live = _LIVE.get(session)
+    if live is None or str(getattr(ctx, "turn_id", "") or "") != live.turn:
+        return None
+    return live
+
+
+def in_flight(ctx: Any) -> bool:
+    """Whether ``ctx`` is a saved desktop task's run (or its pre-check)
+    started by this module: the one door, besides a chat on this PC, the
+    desktop reading and acting tools let through (``desktop/tools._chat_page``)."""
+    return _live_of(ctx) is not None
+
+
+def with_nobody_there(ctx: Any) -> bool:
+    """Whether ``ctx`` is a schedule's run with nobody there: then a program
+    must also "may run with nobody there" (``desktopapp.unattended``), read
+    under its lock by the look's and the act's own answer checks."""
+    live = _live_of(ctx)
+    return live is not None and live.unattended
+
+
+def nobody_there_refusal(ctx: Any, row: Mapping[str, Any] | None, name: str) -> Any:
+    """For a schedule's run with nobody there (:func:`with_nobody_there`):
+    the refusal unless the program's saved answer (``row``, the same
+    publisher's, read under the program's lock) is act AND "may run with
+    nobody there". None for every other call. It never asks."""
+    if not with_nobody_there(ctx):
+        return None
+    if row is not None and str(row.get("access") or "") == "act" and bool(row.get("unattended")):
+        return None
+    from ..tools.base import ToolResult  # noqa: PLC0415
+
+    text = NOBODY_THERE.format(name=name)
+    return ToolResult(ok=False, error=text, output=text, data={"program": name, "nobody_there": True})
+
+
+def stop_all(platform: Any = None) -> list[str]:
+    """Emergency stop's part (``Orchestrator.stop_unattended``): every saved
+    desktop task in flight stops before its next step, its run row still
+    written. Thread-safe; never raises."""
+    with _LIVE_LOCK:
+        items = list(_LIVE.items())
+    from . import acting  # noqa: PLC0415
+
+    for _sid, live in items:
+        live.flag.set()
+        try:
+            # A step being done now is cut off, its child killed.
+            acting.stop(live.turn)
+        except Exception:  # noqa: BLE001 — the flag still stops the next step
+            log.debug("a saved desktop task's step could not be cut off", exc_info=True)
+    return [sid for sid, _live in items]
+
+
+def _register(session: str, live: _Live) -> None:
+    with _LIVE_LOCK:
+        _LIVE[session] = live
+
+
+def _unregister(session: str) -> None:
+    with _LIVE_LOCK:
+        _LIVE.pop(session, None)
+
+
+# --------------------------------------------------------------------------- #
+# Finding the window and the control
+# --------------------------------------------------------------------------- #
+
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def pick_window(windows: Iterable[Mapping[str, Any]], step: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """The window a step works in: the program's file and publisher as
+    recorded; one window, else the one whose title is the recorded one.
+    ``(window, "")`` or ``(None, "none" | "several")``."""
+    from .programs import clean_path  # noqa: PLC0415
+
+    prog = step.get("program") or {}
+    path = clean_path(prog.get("path"))
+    publisher = str(prog.get("publisher") or "")
+    mine = [
+        dict(w) for w in windows or ()
+        if isinstance(w, Mapping) and clean_path(w.get("path")) == path
+        and str(w.get("publisher") or "") == publisher
+    ]
+    if not mine:
+        return None, "none"
+    if len(mine) == 1:
+        return mine[0], ""
+    titled = [w for w in mine if _norm(w.get("title")) == _norm(step.get("title"))]
+    if len(titled) == 1:
+        return titled[0], ""
+    return None, "several"
+
+
+def find_controls(nodes: Iterable[Mapping[str, Any]], control: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The controls a look read that ARE the recorded one: the exact role and
+    name (white space and case aside), and, when the recording kept the
+    program's own id for it, that id too. Only controls a step can be done
+    on (with a look id)."""
+    role, name, aid = _norm(control.get("role")), _norm(control.get("name")), str(control.get("aid") or "")
+    out = [
+        dict(n) for n in nodes or ()
+        if isinstance(n, Mapping) and n.get("id")
+        and _norm(n.get("role")) == role and _norm(n.get("name")) == name
+    ]
+    if aid:
+        out = [n for n in out if str(n.get("aid") or "") == aid]
+    return out
+
+
+def run_checks(checks: Iterable[Mapping[str, Any]], *, title: str, nodes: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Each check against ONE read of the window: ``{kind, value, passed}``.
+    A blank value never passes (``browser/endstate``'s rules)."""
+    from ..browser.endstate import element_present, text_present  # noqa: PLC0415
+
+    rows = [dict(n) for n in nodes or () if isinstance(n, Mapping)]
+    words = " ".join(
+        " ".join(str(x) for x in (n.get("name"), n.get("value")) if x and x != "(not read)") for n in rows
+    )
+    out: list[dict[str, Any]] = []
+    for check in checks or ():
+        kind, value = str(check.get("kind") or ""), str(check.get("value") or "")
+        if kind == TITLE:
+            passed = bool(value.strip()) and value.casefold() in str(title or "").casefold()
+        elif kind == TEXT:
+            passed = text_present(words, value)
+        elif kind == ELEMENT:
+            passed = element_present(rows, {"role": check.get("role") or "", "name": value})
+        else:
+            passed = False
+        row: dict[str, Any] = {"kind": kind, "value": value, "passed": bool(passed)}
+        if check.get("role"):
+            row["role"] = str(check.get("role"))
+        out.append(row)
+    return out
+
+
+def check_words(row: Mapping[str, Any]) -> str:
+    kind, value = str(row.get("kind") or ""), str(row.get("value") or "")
+    if kind == TITLE:
+        return f"the window's title contains “{value}”"
+    if kind == TEXT:
+        return f"the window shows “{value}”"
+    role = str(row.get("role") or "").strip()
+    return f"the window shows the {role} “{value}”" if role else f"the window shows “{value}”"
+
+
+# --------------------------------------------------------------------------- #
+# Running the steps
+# --------------------------------------------------------------------------- #
+
+
+def _flat(text: Any, limit: int = 160) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
+async def run_steps(
+    task: DesktopTask,
+    tools: Mapping[str, Any],
+    ctx: Any,
+    *,
+    stopped: Callable[[], bool] | None = None,
+    artifacts: Any = None,
+    programs: Any = None,
+) -> ReplayResult:
+    """Do ``task``'s steps in the programs' windows, then its checks, and
+    save the picture. ``tools``: the registry's ``desktop_windows`` /
+    ``desktop_look`` and the four acting tools. Never raises but for a
+    cancel: a step that raises is a failed step, with its number."""
+    from . import acting  # noqa: PLC0415
+
+    steps = list(task.steps)
+    total = len(steps)
+    done = 0
+    last_window: dict[str, Any] | None = None
+    reading_checks = False
+    look_tool = tools.get("desktop_look")
+
+    def halted() -> bool:
+        if stopped is None:
+            return False
+        try:
+            return bool(stopped())
+        except Exception:  # noqa: BLE001 — unreadable reads as off
+            return False
+
+    def stop(status: str, n: int, words: str) -> ReplayResult:
+        return ReplayResult(status=status, words=words, step=n, steps_done=done, total=total)
+
+    def halt_words(n: int, before: str) -> ReplayResult:
+        live = _live_of(ctx)
+        if live is not None and (live.flag.is_set() or live.emergency()):
+            return stop(CANCELLED, n, STOPPED_BY_SWITCH.format(before=before, done=done, total=total))
+        return stop(CANCELLED, n, STOPPED_BY_YOU.format(n=n, done=done, total=total))
+
+    async def windows() -> list[dict[str, Any]]:
+        out = await client.ask({"op": "windows"}, client.WINDOWS_S)
+        if not out.get("ok"):
+            raise _StepError(str(out.get("error") or "The open windows could not be listed."))
+        rows = out.get("windows")
+        return [dict(w) for w in rows] if isinstance(rows, list) else []
+
+    async def read(n: int, step: Mapping[str, Any]) -> tuple[dict[str, Any] | None, ReplayResult | None]:
+        """Find the step's window and read it through ``desktop_look``'s own
+        path. ``(seen, None)`` or ``(None, the stop)``."""
+        nonlocal last_window
+        name = str((step.get("program") or {}).get("name") or "the program")
+        window, why = pick_window(await windows(), step)
+        if window is None:
+            if why == "several":
+                return None, stop(FAILED, n, (
+                    f"Step {n} did not match: more than one window of {name} is open and none has the title it "
+                    "had when it was saved, so the run stopped there. Nothing was done in it."
+                ))
+            return None, stop(NEEDS_YOU, n, (
+                f"Needs you: {name} has no window open, and step {n} ({step_words(step)}) works in it. Open it "
+                "and run the task again. Nothing was done in it."
+            ))
+        if look_tool is None:
+            return None, stop(FAILED, n, "Reading program windows is not available on this install.")
+        res = await look_tool.execute({"window": str(window.get("id") or "")}, ctx)
+        if not res.ok:
+            data = res.data if isinstance(res.data, Mapping) else {}
+            words = _flat(res.error or res.output, 300)
+            if data.get("nobody_there") or data.get("door"):
+                text = words if words.startswith("Needs you") else f"Needs you: {words}"
+                return None, stop(NEEDS_YOU, n, text)
+            return None, stop(FAILED, n, f"Step {n} could not read {name}'s window: {words}")
+        seen = acting._seen(str(getattr(ctx, "turn_id", "") or ""), "", str(window.get("id") or ""))
+        if seen is None:
+            return None, stop(FAILED, n, f"Step {n} could not read {name}'s window.")
+        last_window = dict(window)
+        return seen, None
+
+    async def steps_then_checks() -> ReplayResult:
+        nonlocal done, reading_checks
+        if total == 0:
+            return stop(FAILED, 0, "This task has no steps.")
+        for n, step in enumerate(steps, start=1):
+            if halted():
+                return halt_words(n, f"step {n}")
+            seen, away = await read(n, step)
+            if away is not None:
+                return away
+            assert seen is not None
+            said = step_words(step)
+            hits = find_controls(seen["nodes"], step.get("control") or {})
+            if not hits:
+                return stop(FAILED, n, f"Step {n} did not match: {said} is not in the window now.")
+            if len(hits) > 1:
+                ctl = step.get("control") or {}
+                return stop(FAILED, n, (
+                    f"Step {n} did not match: more than one {_flat(ctl.get('role'), 30)} “{_flat(ctl.get('name'))}” "
+                    "is in the window now."
+                ))
+            if halted():
+                return halt_words(n, f"step {n}")
+            tool = tools.get(STEP_TOOL.get(str(step.get("kind") or ""), ""))
+            if tool is None:
+                return stop(FAILED, n, f"Step {n} is not a step Iron Jarvis knows.")
+            args: dict[str, Any] = {"window": str(seen["window"].get("id") or ""), "control": str(hits[0]["id"])}
+            kind = step.get("kind")
+            if kind == "type":
+                args["text"] = str(step.get("text") or "")
+            elif kind == "choose":
+                args["option"] = str(step.get("option") or "")
+            elif kind == "key":
+                args["key"] = str(step.get("key") or "")
+            res = await tool.execute(args, ctx)
+            if res.ok:
+                done += 1
+                continue
+            data = res.data if isinstance(res.data, Mapping) else {}
+            words = _flat(res.error or res.output, 300)
+            if data.get("outcome") == "unknown" and halted():
+                return stop(CANCELLED, n, STOPPED_MIDWAY.format(n=n, said=said, done=done, total=total))
+            if data.get("outcome") == "stopped" or halted():
+                return halt_words(n, f"step {n}")
+            if words == _flat(acting.EMERGENCY, 300):
+                return stop(CANCELLED, n, STOPPED_BY_SWITCH.format(before=f"step {n}", done=done, total=total))
+            if data.get("status") == "denied":
+                return stop(NEEDS_YOU, n, (
+                    f"Needs you: step {n} ({said}) needs your OK, and nobody was there to give it. Nothing was "
+                    "done in it."
+                ))
+            if data.get("outcome") == "unknown":
+                return stop(FAILED, n, (
+                    f"Step {n} ({said}) got no answer in time, so it is not known whether it was done. It was not "
+                    "tried again."
+                ))
+            if data.get("nobody_there") or data.get("door"):
+                return stop(NEEDS_YOU, n, words if words.startswith("Needs you") else f"Needs you: {words}")
+            return stop(FAILED, n, f"Step {n} ({said}) could not be done: {words}")
+        # The checks, on one more read of the last step's window.
+        if halted():
+            return halt_words(total, "its checks")
+        reading_checks = True
+        seen, away = await read(total, steps[-1])
+        if away is not None:
+            return stop(FAILED, 0, f"Every step was done, but its checks could not be read: {away.words}")
+        assert seen is not None
+        checks = run_checks(task.checks, title=str(seen["window"].get("title") or ""), nodes=seen["nodes"])
+        failed = [c for c in checks if not c.get("passed")]
+        if not checks:
+            return ReplayResult(NOT_PROVED, "Could not prove it finished: this task has nothing to check it by.",
+                                0, done, total, checks)
+        if failed:
+            return ReplayResult(NOT_PROVED, f"Could not prove it finished: {check_words(failed[0])} was not true.",
+                                0, done, total, checks)
+        return ReplayResult(DONE, "Done: " + "; ".join(check_words(c) for c in checks[:3]) + ".", 0, done, total, checks)
+
+    try:
+        result = await steps_then_checks()
+    except asyncio.CancelledError:
+        raise
+    except _StepError as exc:
+        n = 0 if reading_checks else max(1, min(done + 1, total))
+        lead = "Every step was done, but its checks could not be read" if reading_checks else f"Step {n} could not be done"
+        result = stop(FAILED, n, f"{lead}: {exc}")
+    except Exception as exc:  # noqa: BLE001 — a step that raises is a failed step
+        log.warning("a saved desktop task's step raised", exc_info=True)
+        n = 0 if reading_checks else max(1, min(done + 1, total))
+        lead = "Every step was done, but its checks could not be read" if reading_checks else f"Step {n} could not be done"
+        result = stop(FAILED, n, f"{lead} ({type(exc).__name__}).")
+    await take_picture(result, last_window, ctx, artifacts=artifacts, programs=programs)
+    return result
+
+
+class _StepError(Exception):
+    """A child that could not list the windows: the step fails, in words."""
+
+
+async def take_picture(
+    result: ReplayResult, window: dict[str, Any] | None, ctx: Any, *, artifacts: Any, programs: Any
+) -> None:
+    """A picture of the last window the run READ (never one it did not),
+    through the reading child with the never list, saved in the artifact
+    store; its absolute path goes on ``result``. None saved: the words say so."""
+    if window is not None and artifacts is not None:
+        from ..browser.screenshot import save_capture  # noqa: PLC0415
+        from .never import own_pids  # noqa: PLC0415
+
+        try:
+            extra = await asyncio.to_thread(programs.never_names) if programs is not None else []
+            mine = await asyncio.to_thread(own_pids)
+            out = await client.ask({
+                "op": "picture", "window": window.get("id"), "pid": window.get("pid"), "path": window.get("path"),
+                "never": extra, "own_pids": sorted(mine),
+            }, client.PICTURE_S)
+            if out.get("ok") and out.get("png"):
+                turn = str(getattr(ctx, "turn_id", "") or "turn")
+                saved = await save_capture(
+                    artifacts, str(out["png"]), name=f"desktop/{turn}/proof", filename="window.png",
+                    session_id=str(getattr(ctx, "session_id", "") or "") or None,
+                )
+                result.picture_path = str(saved.abs_path)
+                result.picture_name = str(saved.name)
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — the outcome stands
+            log.info("a saved desktop task's picture could not be saved", exc_info=True)
+    said = result.words.strip()
+    if said and said[-1] not in ".!?":
+        said += "."
+    result.words = (said + " " + NO_PICTURE).strip()
+
+
+def replay_args(task: str, sha: str) -> dict[str, str]:
+    """The EXACT arguments a schedule runs a task with, which its standing OK
+    is minted for: the task's name and the hash of ``steps.json``."""
+    return {"task": str(task), "steps": str(sha)}
+
+
+# --------------------------------------------------------------------------- #
+# Consent for running with nobody there (D-35.3): once per program, by name
+# --------------------------------------------------------------------------- #
+
+#: ONE lock for every consent check and write (the programs' rows and the
+#: schedule's standing OK are written together, never half).
+_CONSENT_LOCK = threading.Lock()
+
+
+def _schedule_task(platform: Any, schedule: str) -> tuple[Any, dict[str, Any]]:
+    sched = getattr(platform, "scheduler", None)
+    row = sched.get(schedule) if sched is not None else None
+    if row is None:
+        raise ReplayRefused(f"There is no schedule called “{_flat(schedule, 80)}”.")
+    payload = row.decoded_payload() if hasattr(row, "decoded_payload") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    if not isinstance(payload.get(KNOB), str) or not payload.get(KNOB):
+        raise ReplayRefused(f"The schedule “{_flat(schedule, 80)}” does not run a saved desktop task.")
+    return row, payload
+
+
+def _home(platform: Any) -> Path:
+    return Path(getattr(getattr(platform, "config", None), "home", "") or ".")
+
+
+def _load(platform: Any, name: str) -> DesktopTask:
+    try:
+        return load_task(_home(platform), name)
+    except TaskRefused as exc:
+        raise ReplayRefused(str(exc)) from None
+
+
+def consent_state(platform: Any, schedule: str) -> dict[str, Any]:
+    """What running ``schedule`` with nobody there still needs: each program
+    by name (allowed or not, and whether Jarvis may act in it at all) and
+    whether its standing OK for THIS task is live. BLOCKING."""
+    from ..core.grants import args_hash  # noqa: PLC0415
+
+    _row, payload = _schedule_task(platform, schedule)
+    task = _load(platform, str(payload.get(KNOB)))
+    store = getattr(platform, "desktop_programs", None)
+    rows = []
+    for path, prog in task.programs.items():
+        saved = store.get(path) if store is not None else None
+        same = saved is not None and str(saved.get("publisher") or "") == prog["publisher"]
+        rows.append({
+            "path": path,
+            "name": prog["name"],
+            "may_act": bool(same and saved.get("access") == "act"),
+            "allowed": bool(same and saved.get("access") == "act" and saved.get("unattended")),
+        })
+    grants = getattr(platform, "grants", None)
+    live = False
+    if grants is not None:
+        args = replay_args(task.name, task.sha)
+        hit = grants.match([("schedule", schedule)], REPLAY_TOOL, args, touch=False)
+        live = hit is not None and hit.args_hash == args_hash(REPLAY_TOOL, args)
+    return {
+        "schedule": schedule,
+        "task": task.name,
+        "programs": rows,
+        "allowed": live and all(r["allowed"] for r in rows),
+        "ok_live": live,
+    }
+
+
+def allow_schedule(platform: Any, schedule: str, programs: Iterable[str]) -> dict[str, Any]:
+    """The person's yes to running ``schedule``'s task with nobody there.
+    ``programs`` must name EVERY program the task works in (by its file; the
+    card names each one); each gets "may run with nobody there" and the
+    schedule a standing OK for the exact arguments (:func:`replay_args`).
+    Every program must already let Jarvis act in it (its own answer, kept).
+    The check and both writes happen under one lock; the programs' rows are
+    written in one transaction (``DesktopPrograms.mark_unattended``), and a
+    failed write takes the OK back. BLOCKING."""
+    from ..core.grants import args_hash  # noqa: PLC0415
+    from .programs import clean_path  # noqa: PLC0415
+
+    named = sorted({clean_path(p) for p in (programs or ()) if clean_path(p)})
+    with _CONSENT_LOCK:
+        _row, payload = _schedule_task(platform, schedule)
+        task = _load(platform, str(payload.get(KNOB)))
+        wanted = task.programs
+        if named != sorted(wanted):
+            names = ", ".join(p["name"] for p in wanted.values())
+            raise ReplayRefused(f"The programs named are not the ones this task works in ({names}). Nothing was changed.")
+        store = getattr(platform, "desktop_programs", None)
+        grants = getattr(platform, "grants", None)
+        if store is None or grants is None:
+            raise ReplayRefused("This install cannot keep that yes. Nothing was changed.")
+        args = replay_args(task.name, task.sha)
+        grant = grants.create(
+            "schedule", schedule, REPLAY_TOOL, args_hash(REPLAY_TOOL, args),
+            _flat(f"Run the saved task “{task.name}” in {', '.join(p['name'] for p in wanted.values())} "
+                  "with nobody there", 160),
+        )
+        try:
+            store.mark_unattended({path: prog["publisher"] for path, prog in wanted.items()})
+        except (LookupError, PermissionError) as exc:
+            grants.revoke(grant.id)
+            key = str(exc.args[0] if exc.args else "")
+            who = wanted.get(key, {}).get("name") or "one of its programs"
+            if isinstance(exc, PermissionError):
+                raise ReplayRefused(
+                    f"{who} is on the list of programs Jarvis never touches, so it cannot run there. Nothing was changed."
+                ) from None
+            raise ReplayRefused(
+                f"Jarvis may not act in {who} yet (or it changed since the task was saved). Let Jarvis act there "
+                "in a chat first, or choose Read and act for it under Settings › Permissions & ledger › Programs. "
+                "Nothing was changed."
+            ) from None
+        except Exception:
+            grants.revoke(grant.id)
+            raise
+        # An OK for an older version of the task runs nothing (the hash
+        # differs); it is taken back so the row lists one.
+        for old in grants.list("schedule", schedule):
+            if old.tool == REPLAY_TOOL and old.id != grant.id:
+                grants.revoke(old.id)
+    return {"schedule": schedule, "task": task.name, "programs": named, "grant_id": grant.id}
+
+
+# --------------------------------------------------------------------------- #
+# The schedule's knob (checked at add, at patch and at each run)
+# --------------------------------------------------------------------------- #
+
+
+def check_schedule_knob(platform: Any, payload: Mapping[str, Any]) -> None:
+    """Refuse a schedule that runs a saved desktop task when it cannot
+    (raises ``scheduling.knobs.KnobError``): not Windows, no such task (its
+    steps and checks read and checked again), or a recorded browser task
+    beside it. Local only work may run one: no model is used and nothing
+    leaves this PC. BLOCKING."""
+    from ..scheduling.knobs import KnobError  # noqa: PLC0415
+
+    if KNOB not in payload:
+        return
+    if "browser" in payload or "replay" in payload:
+        raise KnobError("A schedule runs either a recorded task in the Jarvis browser or a saved desktop task, not both.")
+    name = payload.get(KNOB)
+    if not isinstance(name, str) or not name.strip():
+        raise KnobError("desktop must name the saved desktop task to run")
+    if not client.available():
+        raise KnobError(NOT_WINDOWS.format(name=_flat(name, 80)))
+    try:
+        load_task(_home(platform), name)
+    except TaskRefused as exc:
+        raise KnobError(str(exc)) from None
+
+
+# --------------------------------------------------------------------------- #
+# The pre-check (changes nothing): the row's Check it, and a rehearsal
+# --------------------------------------------------------------------------- #
+
+
+def tools_of(reg: Any) -> dict[str, Any]:
+    """The registry's own reading and acting tools a run goes through."""
+    out: dict[str, Any] = {}
+    for name in ("desktop_windows", "desktop_look", *ACTS_THROUGH):
+        tool = reg.get(name) if reg is not None else None
+        if tool is not None:
+            out[name] = tool
+    return out
+
+
+async def precheck(platform: Any, name: str) -> dict[str, Any]:
+    """Find the task's first window, read it through ``desktop_look``'s own
+    path (the never list, the program's answer, the border) and say whether
+    the controls its first steps need are there. Reads only: nothing is
+    pressed, typed, chosen or keyed (no acting tool is called)."""
+    from ..tools.base import ToolContext  # noqa: PLC0415
+
+    try:
+        task = await asyncio.to_thread(load_task, _home(platform), name)
+    except TaskRefused as exc:
+        return {"ok": False, "words": str(exc)}
+    if not client.available():
+        return {"ok": False, "words": NOT_WINDOWS.format(name=task.name)}
+    look = tools_of(getattr(platform, "registry", None)).get("desktop_look")
+    if look is None:
+        return {"ok": False, "words": "Reading program windows is not available on this install."}
+    first = task.steps[0]
+    prog = str(first["program"]["path"])
+    wanted = [s for s in task.steps if s["program"]["path"] == prog]
+    run_id = new_id("dcheck")
+    ctx = ToolContext(
+        workspace=_home(platform), session_id=SESSION_PREFIX + run_id, agent_run_id=run_id,
+        turn_id=TURN_PREFIX + run_id, config=getattr(platform, "config", None),
+        event_bus=getattr(platform, "event_bus", None), engine=getattr(platform, "engine", None), cannot_ask=True,
+    )
+    _register(ctx.session_id, _Live(getattr(platform, "config", None), ctx.turn_id, unattended=False))
+    try:
+        out = await client.ask({"op": "windows"}, client.WINDOWS_S)
+        if not out.get("ok"):
+            return {"ok": False, "words": str(out.get("error") or "The open windows could not be listed.")}
+        window, why = pick_window(out.get("windows") or [], first)
+        who = first["program"]["name"]
+        if window is None:
+            if why == "several":
+                return {"ok": False, "words": f"More than one window of {who} is open; close the others first."}
+            return {"ok": False, "words": f"{who} has no window open. Open it, then check again."}
+        res = await look.execute({"window": str(window.get("id") or "")}, ctx)
+        if not res.ok:
+            return {"ok": False, "words": _flat(res.error or res.output, 300)}
+        from . import acting  # noqa: PLC0415
+
+        seen = acting._seen(ctx.turn_id, "", str(window.get("id") or ""))
+        nodes = seen["nodes"] if seen else []
+        missing = [s for s in wanted[:1] if len(find_controls(nodes, s["control"])) != 1]
+        if missing:
+            ctl = missing[0]["control"]
+            return {"ok": False, "words": (
+                f"{who} is open, but its window does not show exactly one {_flat(ctl.get('role'), 30)} "
+                f"“{_flat(ctl.get('name'))}”, which the first step needs."
+            )}
+        return {"ok": True, "words": f"Ready: {who} is open, and its window has what the first step needs. Nothing was changed."}
+    finally:
+        _unregister(ctx.session_id)
+
+
+# --------------------------------------------------------------------------- #
+# A schedule's run, with nobody there
+# --------------------------------------------------------------------------- #
+
+
+def _step_denied_words(platform: Any, name: str) -> str:
+    from ..tools.permissions import PermissionMode  # noqa: PLC0415
+
+    for tool in ACTS_THROUGH:
+        try:
+            if platform.permissions.mode_for(tool) is PermissionMode.DENY:
+                return STEP_DENIED.format(what=_STEP_DENIED_WHAT[tool], name=name)
+        except Exception:  # noqa: BLE001
+            continue
+    return STEP_DENIED.format(what="A step of it", name=name)
+
+
+def _from_tool(result: Any) -> tuple[str, str, dict[str, Any]]:
+    data = dict(result.data) if isinstance(getattr(result, "data", None), Mapping) else {}
+    status = str(data.get("status") or "")
+    words = str(result.output or result.error or "").strip()
+    if status in OUTCOMES:
+        return status, str(data.get("words") or words), data
+    if status == "refused":
+        return FAILED, words, data
+    return "", words, data
+
+
+async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tuple[str, str, dict[str, Any]]:
+    """Run ``schedule``'s saved desktop task with nobody there, through the
+    real registry. Returns ``(status, words, run row)``; every run writes its
+    row and publishes the recorded task's event. Never raises (a cancel
+    still writes the row, then goes on)."""
+    from ..scheduling.knobs import KnobError  # noqa: PLC0415
+    from ..tools.base import ToolContext  # noqa: PLC0415
+    from ..tools.permissions import PermissionMode  # noqa: PLC0415
+
+    run_id = new_id("dreplay")
+    cancelled = False
+    name = str(payload.get(KNOB) or "") if isinstance(payload, Mapping) else ""
+    sha = ""
+    result = ReplayResult(FAILED, "The saved desktop task did not run.")
+    try:
+        await asyncio.to_thread(check_schedule_knob, platform, payload if isinstance(payload, Mapping) else {})
+        task = await asyncio.to_thread(load_task, _home(platform), name)
+    except (KnobError, TaskRefused) as exc:
+        result = ReplayResult(FAILED, str(getattr(exc, "detail", "") or exc))
+    except asyncio.CancelledError:
+        cancelled = True
+        result = ReplayResult(FAILED, STOPPED)
+    except Exception as exc:  # noqa: BLE001 — every run writes a result
+        result = ReplayResult(FAILED, f"The saved desktop task could not run ({type(exc).__name__}).")
+    else:
+        sha = task.sha
+        try:
+            base_denied = platform.permissions.mode_for(REPLAY_TOOL) is PermissionMode.DENY
+            folder = Path(task.folder) if task.folder else _home(platform)
+            ctx = ToolContext(
+                workspace=folder, session_id=SESSION_PREFIX + run_id, agent_run_id=run_id,
+                turn_id=TURN_PREFIX + run_id, config=platform.config, event_bus=platform.event_bus,
+                engine=platform.engine, cannot_ask=True,
+            )
+            _register(ctx.session_id, _Live(platform.config, ctx.turn_id, unattended=True))
+            try:
+                answer = await platform.registry.invoke(
+                    REPLAY_TOOL, replay_args(task.name, task.sha), ctx, platform.permissions,
+                    # The run's own ask: no setting lifts it, only the
+                    # schedule's standing OK for these exact arguments; a
+                    # Deny stays a Deny.
+                    {REPLAY_TOOL: PermissionMode.DENY.value if base_denied else PermissionMode.ASK.value},
+                    grants=getattr(platform, "grants", None),
+                    scopes=[("schedule", schedule)],
+                    deadline_s=REPLAY_DEADLINE_S,
+                )
+            finally:
+                _unregister(ctx.session_id)
+            status, words, data = _from_tool(answer)
+            if not status and base_denied:
+                status, words = FAILED, DENIED.format(name=task.name)
+            if not status:
+                if "set to Deny" in words:
+                    status, words = FAILED, _step_denied_words(platform, task.name)
+                elif str(getattr(answer, "error", "") or "").startswith("permission denied"):
+                    status, words = NEEDS_YOU, CONSENT_NEEDED.format(name=schedule)
+                else:
+                    status = FAILED
+            result = ReplayResult(
+                status, words or "The saved desktop task did not run.",
+                step=int(data.get("step") or 0), steps_done=int(data.get("steps_done") or 0),
+                total=int(data.get("total") or 0),
+                checks=list(data.get("checks") or []) if isinstance(data.get("checks"), list) else [],
+                picture_path=str(data.get("picture_path") or ""),
+                picture_name=str(data.get("picture_name") or ""),
+            )
+        except asyncio.CancelledError:
+            cancelled = True
+            result = ReplayResult(FAILED, STOPPED)
+        except Exception as exc:  # noqa: BLE001 — every run writes a result
+            log.warning("a saved desktop task's run raised", exc_info=True)
+            result = ReplayResult(FAILED, f"The saved desktop task could not run ({type(exc).__name__}).")
+    try:
+        row = await asyncio.to_thread(write_run, platform.engine, run_id, schedule, name, sha, result)
+    except Exception:  # noqa: BLE001
+        log.warning("a saved desktop task's run could not be written", exc_info=True)
+        row = {"id": run_id, "status": result.status, "words": result.words,
+               "picture_path": result.picture_path, "picture_url": picture_url(result.picture_name)}
+    try:
+        bus = getattr(platform, "event_bus", None)
+        if bus is not None:
+            maybe = bus.publish(EVENT_FINISHED, {
+                "schedule": schedule, "status": result.status, "words": result.words[:300],
+                "picture_url": row.get("picture_url") or "", "run_id": run_id, "where": "desktop",
+            })
+            if asyncio.iscoroutine(maybe):
+                await maybe
+    except Exception:  # noqa: BLE001
+        log.debug("the desktop task's bell event was not published", exc_info=True)
+    if cancelled:
+        raise asyncio.CancelledError
+    return result.status, result.words, row
+
+
+__all__ = [
+    "ACTS_THROUGH", "CHECK_KINDS", "DesktopReplayRun", "KNOB", "REPLAY_TOOL", "ReplayRefused", "allow_schedule",
+    "check_schedule_knob", "consent_state", "fire", "find_controls", "in_flight", "last_runs", "pick_window",
+    "precheck", "replay_args", "run_checks", "run_steps", "stop_all", "with_nobody_there",
+]

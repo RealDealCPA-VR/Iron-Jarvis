@@ -1596,6 +1596,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'which apps did I say no to',
         'list programs Jarvis asked about',
     ),
+    'desktop_save_task': (
+        'save what you just did in that program as a task',
+        'keep those steps in the app so they can run again',
+        'make the steps you did in my program a task I can schedule',
+        'save that as a task to run every Monday by itself',
+        'remember how you did that in the window for next time',
+        'turn what you just clicked in that app into a routine',
+        'save the steps in Notepad so they run while I am away',
+        'record that task in the program for a schedule',
+    ),
     'desktop_type': (
         'type the date into the box in my program',
         'fill in the form in my other program',

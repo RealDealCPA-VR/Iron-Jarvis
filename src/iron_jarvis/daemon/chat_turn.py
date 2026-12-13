@@ -7765,6 +7765,14 @@ def _resolve_armed_tools(
                 _dwant = ("desktop_windows", "desktop_look", *_DESKTOP_ACTING_TOOLS_ORDER)
             elif wants_desktop(last_user):
                 _dwant = ("desktop_windows", "desktop_look")
+            # Next leaps 35-c: once Jarvis did something in a program's
+            # window in THIS chat (noted in memory, never a typed value), the
+            # chat may save it as a task a schedule can run with nobody
+            # there. No I/O: the recorder is a dict in memory.
+            from ..desktop.recording import chat_key as _desk_chat, has_steps as _desk_noted
+
+            if _desk_noted(_desk_chat(body)):
+                _dwant = (*_dwant, "desktop_save_task")
         if _dwant:
             for _dname in _dwant:
                 if (
@@ -12079,6 +12087,8 @@ _CHANGES_A_FILE_UNNAMED = frozenset(
         "desktop_type",
         "desktop_choose",
         "desktop_key",
+        # Next leaps 35-c: a saved desktop task's steps.json.
+        "desktop_save_task",
     }
 )
 

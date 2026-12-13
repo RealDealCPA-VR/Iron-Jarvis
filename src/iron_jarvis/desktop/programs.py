@@ -15,8 +15,11 @@ One row per program, keyed by its program file's full path (lower case):
 * ``publisher``: the company the program names itself after, as it was when
   the user answered. A program whose publisher changed, or the same name from
   a NEW path (a new row), is asked about again.
-* ``unattended``: "may run with nobody there" (35-c); nothing in 35-a writes
-  it, and it is cleared with anything but ``act``.
+* ``unattended``: "may run with nobody there" (35-c). Only the person's Allow
+  on a schedule's row turns it on (:meth:`DesktopPrograms.mark_unattended`,
+  every program of the task in one transaction); every switch, answer and
+  never-list addition clears it, and Settings can only turn it off
+  (:meth:`DesktopPrograms.unattended_off`).
 
 A program with NO row is asked about once, by name, the first time Jarvis
 needs to read it ("Let Jarvis read windows of Notepad?"); Allow writes
@@ -313,6 +316,52 @@ class DesktopPrograms:
             rec.access = access
             if access == ACCESS_ACT or (answers_act and access == ACCESS_READ):
                 rec.act_asked = True
+            rec.unattended = False
+            db.add(rec)
+            db.commit()
+            db.refresh(rec)
+            return _row(rec)
+
+    def mark_unattended(self, programs: dict[str, str]) -> list[dict[str, Any]]:
+        """35-c: the person's yes on a schedule's row: every program named
+        (``{path: publisher as the task recorded it}``) "may run with nobody
+        there". ONE transaction for all of them, holding the writer slot from
+        its first read: each row must exist, be ``act`` and be the same
+        publisher's, and the never list (the user's additions read inside it)
+        must not name it; otherwise nothing at all is written and
+        ``LookupError`` (no row, not ``act``, another publisher) or
+        ``PermissionError`` (the never list) names the first program that
+        failed. Returns the rows written."""
+        keys = {clean_path(p): str(pub or "") for p, pub in (programs or {}).items() if clean_path(p)}
+        if not keys:
+            raise LookupError("")
+        with _writing(self._engine) as db:
+            recs: list[DesktopApp] = []
+            for key, publisher in sorted(keys.items()):
+                rec = db.get(DesktopApp, key)
+                if rec is None or rec.access != ACCESS_ACT or str(rec.publisher or "") != publisher:
+                    raise LookupError(key)
+                _refuse_never(db, rec.program_path, rec.name, rec.publisher)
+                recs.append(rec)
+            for rec in recs:
+                rec.unattended = True
+                db.add(rec)
+            db.commit()
+            out = []
+            for rec in recs:
+                db.refresh(rec)
+                out.append(_row(rec))
+            return out
+
+    def unattended_off(self, path: Any) -> dict[str, Any]:
+        """35-c: "may run with nobody there" taken back (Settings › Programs,
+        a failed yes put back). Never turns it ON. Raises ``KeyError`` for no
+        row. One transaction."""
+        key = clean_path(path)
+        with _writing(self._engine) as db:
+            rec = db.get(DesktopApp, key) if key else None
+            if rec is None:
+                raise KeyError(key)
             rec.unattended = False
             db.add(rec)
             db.commit()

@@ -769,6 +769,14 @@ def default_permissions() -> dict[str, str]:
         # it is (``browser/replay.fire`` lowers any other setting to ask);
         # Deny here refuses every run.
         "browser_replay": "ask",
+        # Next leaps 35-c: a task saved from a chat's work in a program's
+        # window, run from its schedule. It runs only under the schedule's
+        # standing OK for the task as it is (``desktop/replay.fire`` lowers
+        # any other setting to ask); Deny here refuses every run.
+        "desktop_replay": "ask",
+        # 35-c: saving that task from the chat writes its steps file only;
+        # nothing runs until the person presses Allow on its schedule's row.
+        "desktop_save_task": "allow",
     }
 
 

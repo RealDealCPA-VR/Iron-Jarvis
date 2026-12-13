@@ -264,6 +264,12 @@ SITES: dict[tuple[str, str], Site] = {
         (CANNOT_REACH,), why="the one tool name browser_replay (replay.REPLAY_TOOL), which has no check of its own",
         cards=(NO_GRANT,),
     ),
+    # Next leaps 35-c: a schedule's saved desktop task (`desktop/replay.fire`):
+    # the one tool desktop_replay (proved below), the same way.
+    ("desktop/replay.py", "fire"): Site(
+        (CANNOT_REACH,), why="the one tool name desktop_replay (replay.REPLAY_TOOL), which has no check of its own",
+        cards=(NO_GRANT,),
+    ),
     # A workflow's tool step (PG2): the refusal is recorded through the deny
     # seam, then the real call runs only when the check did not ask.
     ("workflows/engine.py", "WorkflowEngine._run_tool_step"): Site(
@@ -331,8 +337,9 @@ def test_every_registry_invoke_is_in_the_table_and_no_entry_is_stale():
     # 14 since the sorting plan's Confirm (v1.564.0, idea 31-a); 15 since a
     # schedule's recorded task (next leaps 07-b, ``browser/replay.fire``);
     # 16 and 17 since a folder plan's Confirm and its "Sort it into
-    # documents" (idea 31-b).
-    assert sum(registry_sites.values()) == 17
+    # documents" (idea 31-b); 18 since a schedule's saved desktop task (next
+    # leaps 35-c, ``desktop/replay.fire``).
+    assert sum(registry_sites.values()) == 18
 
 
 @pytest.mark.parametrize("key", sorted(SITES), ids=lambda k: f"{k[0]}::{k[1]}")
@@ -540,6 +547,20 @@ def test_a_schedules_recorded_task_reaches_only_browser_replay_and_it_has_no_che
     assert firsts == ["REPLAY_TOOL"] and RP.REPLAY_TOOL == "browser_replay"
     assert platform.registry.get(RP.REPLAY_TOOL) is not None
     assert _can_ask(platform.registry, RP.REPLAY_TOOL) == ""
+
+
+def test_a_schedules_saved_desktop_task_reaches_only_desktop_replay_and_it_has_no_check(platform):
+    """35-c: ``desktop/replay.fire`` calls the gate with ``REPLAY_TOOL`` only,
+    and that tool (the real registry's) has no check of its own."""
+    from iron_jarvis.desktop import replay as DR
+
+    tree = _tree("desktop/replay.py")
+    firsts = [
+        ast.unparse(c.args[0]) for f, c, r in _invoke_calls(tree) if f == "fire" and _is_registry(r)
+    ]
+    assert firsts == ["REPLAY_TOOL"] and DR.REPLAY_TOOL == "desktop_replay"
+    assert platform.registry.get(DR.REPLAY_TOOL) is not None
+    assert _can_ask(platform.registry, DR.REPLAY_TOOL) == ""
 
 
 def test_a_tool_script_cannot_reach_a_file_edit_the_guard_reads(platform):

@@ -281,6 +281,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     # programs
     ('POST', '/desktop/never'): 'programs',
     ('PATCH', '/desktop/programs'): 'programs',
+    ('POST', '/desktop/precheck'): 'programs',  # 35-c: a saved task's pre-check reads a window on the PC
     # phones
     ('GET', '/phone'): 'phones',
     ('POST', '/phone/code'): 'phones',
@@ -302,6 +303,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/update/stable-hold'): 'updates',
     # cards
     ('POST', '/browser/jarvis/replays/{schedule}/allow'): 'cards',
+    ('POST', '/desktop/replays/{schedule}/allow'): 'cards',  # 35-c: the yes to run with nobody there
     ('DELETE', '/browser/jarvis/sites/{host}'): 'cards',
     ('PATCH', '/browser/jarvis/sites/{host}'): 'cards',
     ('POST', '/computeruse/approvals/{approval_id}/approve'): 'cards',

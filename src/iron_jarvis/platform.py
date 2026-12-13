@@ -1367,6 +1367,16 @@ def build_platform(
 
     for tool in acting_tools(desktop_programs, event_bus, config=config, artifacts=artifacts):
         registry.register(tool)
+    # Next leaps 35-c: what Jarvis did there, saved from its chat as a task
+    # (desktop/recording), and that task run by a schedule with nobody there
+    # (desktop/replay: its schedule's door only, through the four above).
+    from .desktop.recording import DesktopSaveTaskTool
+    from .desktop.replay_tool import DesktopReplayTool
+
+    registry.register(DesktopSaveTaskTool(config.home))
+    registry.register(DesktopReplayTool(
+        home=config.home, programs=desktop_programs, registry=registry, artifacts=artifacts,
+    ))
     # v1.444.0: the browser's downloads, REMEMBERED (on disk, bounded) from the
     # verified ``browser.download_completed`` events, so a later turn can list
     # them and download_manage can rename / move / copy one; only a file this
@@ -2745,6 +2755,36 @@ def build_platform(
         so every call that would change something is held, the pre-run
         script NOT run (one rehearsed row says it would), no memory review
         recorded. Only a task schedule is rehearsed (``_rehearse_scheduled``)."""
+        if task.kind == "task" and "desktop" in payload:
+            # Next leaps 35-c: a task SAVED from a chat's work in a program's
+            # window, run there by code (``desktop/replay.fire``), never a
+            # model. It runs only with each program's "may run with nobody
+            # there" and the schedule's standing OK for the task as it is now;
+            # Done only from a passed check, with the picture's path. A
+            # rehearsal is its pre-check: it finds the first window and its
+            # control and changes nothing.
+            from .browser import replay as _replay
+            from .desktop import replay as _dreplay
+
+            if rehearsal_id:
+                checked = await _dreplay.precheck(platform, str(payload.get("desktop") or ""))
+                if not checked.get("ok"):
+                    raise _ScheduleRefused(str(checked.get("words") or "the pre-check could not run"))
+                return str(checked.get("words") or "")
+            r_status, r_words, r_row = await _dreplay.fire(platform, task.name, payload)
+            fired["replay"] = r_row
+            fired["replay_rings"] = _bell_pings(
+                {"type": _replay.EVENT_FINISHED, "payload": {"status": r_status}}
+            )
+            if r_status == _replay.DONE:
+                return r_words
+            if r_status == _replay.NEEDS_YOU:
+                fired["outcome"] = _run_outcome.STATUS_NEEDS_YOU
+                return r_words
+            if r_status == _replay.CANCELLED:
+                fired["outcome"] = _run_outcome.STATUS_CANCELLED
+                return r_words
+            raise _ScheduledRunFailed(r_words)
         if task.kind == "task" and "replay" in payload:
             # Next leaps 07-b: a RECORDED task run in the Jarvis browser by code
             # (``browser/replay.fire``), never a model and never Your browser.

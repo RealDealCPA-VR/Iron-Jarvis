@@ -1539,6 +1539,18 @@ class _ActTool(Tool):
             typed = str((request.get("dialog") or {}).get("checked") or args.get("text") or "")
             boxes = gov["boxes"] if gov is not None and idx in gov["boxes"] else [idx]
             _note_typed(seen, boxes, typed)
+        # 35-c: a chat's action is noted for a task it may save (never the
+        # text typed); a saved task's own run is not noted again.
+        from . import recording, replay  # noqa: PLC0415
+
+        if not replay.in_flight(ctx):
+            recording.note(
+                ctx, target, node, self.action, option=str(args.get("option") or ""),
+                key=str(self._payload(args).get("key") or "") if self.action == "key" else "",
+                path_box=self.action == "set_value" and (
+                    rule == D.PATH or bool((request.get("dialog") or {}).get("checked"))
+                ),
+            )
         lines = [f"Done: {doing} in {name}."]
         if out.get("busy"):
             lines.append(f"{name} is still busy with it (it may show a dialog).")
@@ -1579,6 +1591,15 @@ class _ActTool(Tool):
                 return _refused(READ_FIRST.format(name=name), program=name)
             assert row is not None
             access = row["access"]
+            # 35-c: a saved task's run with nobody there acts only in a
+            # program the person allowed for that ("may run with nobody
+            # there", only ever with act), read here under its lock; it
+            # never asks.
+            from .replay import nobody_there_refusal  # noqa: PLC0415
+
+            refusal = nobody_there_refusal(ctx, row, name)
+            if refusal is not None:
+                return refusal
             if access == ACCESS_ACT:
                 return None
             if access == ACCESS_OFF:
