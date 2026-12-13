@@ -21,7 +21,17 @@ the file (the theme, the layouts, the master, the pictures, the deck's own
 list of slides) is copied byte for byte from the original, and a change to
 any part no operation meant to touch writes NOTHING (``_changed_parts``). The
 written file is read back before it takes the file's place: every part it was
-not meant to change is compared with the original, and the deck must open.
+not meant to change is compared with the original, the deck must open, and
+each slide it SHOWS, in the order it shows them, must be the slide the edit
+made (``_prove``).
+
+THE SLIDE FILES' NAMES ARE NEVER TRUSTED TO MATCH THE ORDER. A deck's slide
+files need not be numbered as they are shown (a slide moved by a program that
+does not renumber, or a slide removed without renumbering). python-pptx's
+``Presentation.slides`` renames every slide part to its place in the deck, so
+this module never reads it: it walks the deck's own list of slides
+(``_shown_slides``), keys every part by the part ITSELF, and writes each one
+under the file name it was read from.
 
 HONESTY, as in ``docx_edit``: a replacement that matches nothing is an ERROR
 naming the text (and, when the words are a date or number PowerPoint fills in
@@ -165,6 +175,18 @@ def _norm(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
+def _shown_slides(prs: Any) -> "list[Any]":
+    """The deck's slides in the order it SHOWS them, read from its own list of
+    slides WITHOUT renaming a part. ``prs.slides`` (python-pptx) renames each
+    slide part to match its place, so in a deck whose slide files are not
+    numbered in that order the part read as slide3.xml would be written back
+    as slide1.xml: over another slide."""
+    lst = prs.part._element.sldIdLst
+    if lst is None:
+        return []
+    return [prs.part.related_slide(sld.rId) for sld in lst.sldId_lst]
+
+
 # ---------------------------------------------------------------- the ops ---
 
 
@@ -173,7 +195,7 @@ class _Edit:
 
     def __init__(self, prs: Any, name: str) -> None:
         self.prs, self.name = prs, name
-        self.slides = list(prs.slides)
+        self.slides = _shown_slides(prs)  # never prs.slides: it renames parts
         self.touched: set[Any] = set()
 
     def slide(self, n: int, op_no: int) -> Any:
@@ -427,46 +449,63 @@ def _rels_bytes(part: Any) -> bytes:
         return b""
 
 
-def _snapshot(prs: Any) -> "dict[str, tuple[Any, bytes, bytes]]":
-    return {
-        str(part.partname): (part, _part_bytes(part), _rels_bytes(part))
+def _snapshot(prs: Any) -> "list[tuple[Any, str, bytes, bytes]]":
+    """Every part as the deck was opened: the part ITSELF, the zip member it
+    was read from, its bytes and its links. Keyed by the part, never by its
+    name, which python-pptx can change (``prs.slides`` renames slides)."""
+    return [
+        (part, part.partname.membername, _part_bytes(part), _rels_bytes(part))
         for part in prs.part.package.iter_parts()
-    }
+    ]
 
 
-def _changed_parts(prs: Any, before: "dict[str, tuple[Any, bytes, bytes]]", touched: "set[Any]",
+def _changed_parts(prs: Any, before: "list[tuple[Any, str, bytes, bytes]]", touched: "set[Any]",
                    names: "set[str]") -> "dict[str, bytes]":
-    """The zip members to write anew: the parts an operation changed, each
-    one a slide or a slide's notes an operation touched. Anything else that
-    changed (a new part, a part gone, a link list, any other part's XML) is
-    refused, so nothing but those slides can differ from the original."""
+    """The zip members to write anew, each under the name its part was READ
+    from: the parts an operation changed, each one a slide or a slide's notes
+    an operation touched. Anything else that changed (a new part, a part
+    gone, a part renamed, a link list, any other part's XML) is refused, so
+    nothing but those slides can differ from the original."""
     from pptx.parts.slide import NotesSlidePart, SlidePart
 
     out: dict[str, bytes] = {}
-    after = {str(p.partname): p for p in prs.part.package.iter_parts()}
-    if set(after) != set(before):
+    after = {id(p) for p in prs.part.package.iter_parts()}
+    if after != {id(part) for part, *_rest in before}:
         raise PptxEditError("the change would add or remove a part of the deck — nothing was changed or saved")
-    for name, (part, was, rels) in before.items():
+    for part, member, was, rels in before:
+        if part.partname.membername != member:
+            raise PptxEditError(
+                f"the change would rename {member} — nothing was changed or saved"
+            )
         now = _part_bytes(part)
         if _rels_bytes(part) != rels:
             raise PptxEditError(
-                f"the change would alter the links of {name} — nothing was changed or saved"
+                f"the change would alter the links of {member} — nothing was changed or saved"
             )
         if now == was:
             continue
         if part not in touched or not isinstance(part, (SlidePart, NotesSlidePart)):
             raise PptxEditError(
-                f"the change would alter {name}, which no operation meant to change — nothing was changed or saved"
+                f"the change would alter {member}, which no operation meant to change — nothing was changed or saved"
             )
-        member = part.partname.membername
         if member not in names:
-            raise PptxEditError(f"{name} is not where the deck's file lists it — nothing was changed or saved")
+            raise PptxEditError(f"{member} is not where the deck's file lists it — nothing was changed or saved")
         out[member] = now
     return out
 
 
+def _shown(prs: Any) -> "list[tuple[bytes, bytes | None]]":
+    """Each slide the deck shows, in order: its XML and its notes' XML (None
+    when it has none), as written. What the read-back compares."""
+    out: list[tuple[bytes, bytes | None]] = []
+    for slide in _shown_slides(prs):
+        notes = slide.notes_slide.part if slide.has_notes_slide else None
+        out.append((_part_bytes(slide.part), None if notes is None else _part_bytes(notes)))
+    return out
+
+
 def _write(src_name: str, infos: "list[zipfile.ZipInfo]", members: "dict[str, bytes]",
-           changed: "dict[str, bytes]", dst: Path) -> None:
+           changed: "dict[str, bytes]", dst: Path, shown: "list[tuple[bytes, bytes | None]]") -> None:
     """Write *dst* from the original file's members, in their order, with
     only *changed* written anew; read it back before it takes *dst*'s place."""
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -479,7 +518,7 @@ def _write(src_name: str, infos: "list[zipfile.ZipInfo]", members: "dict[str, by
                                     else zipfile.ZIP_DEFLATED)
                 zi.external_attr = info.external_attr
                 out.writestr(zi, changed.get(info.filename, members[info.filename]))
-        _prove(src_name, tmp, members, changed)
+        _prove(src_name, tmp, members, changed, shown)
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
@@ -489,9 +528,14 @@ def _write(src_name: str, infos: "list[zipfile.ZipInfo]", members: "dict[str, by
                 pass
 
 
-def _prove(src_name: str, written: Path, members: "dict[str, bytes]", changed: "dict[str, bytes]") -> None:
+def _prove(src_name: str, written: Path, members: "dict[str, bytes]", changed: "dict[str, bytes]",
+           shown: "list[tuple[bytes, bytes | None]]") -> None:
     """Read the written file back: the same members, each one the original's
-    bytes unless an operation changed it, and a deck that opens."""
+    bytes unless an operation changed it, a deck that opens, and, through
+    the written deck's OWN list of slides and links (not the names this
+    module wrote under), every slide it shows, in order, with its notes, the
+    very slide the edit made: changed words written under another slide's
+    file name cannot pass."""
     from pptx import Presentation
 
     with zipfile.ZipFile(written) as z:
@@ -502,9 +546,16 @@ def _prove(src_name: str, written: Path, members: "dict[str, bytes]", changed: "
         if body != changed.get(name, members[name]):
             raise PptxEditError(f"the written copy of {src_name} differed in {name} — nothing was saved")
     try:
-        Presentation(str(written))
+        back = _shown(Presentation(str(written)))
     except Exception as exc:  # noqa: BLE001
         raise PptxEditError(f"the written copy of {src_name} did not open as a deck ({exc}) — nothing was saved") from exc
+    if len(back) != len(shown):
+        raise PptxEditError(f"the written copy of {src_name} did not show the same slides — nothing was saved")
+    for n, (got_slide, meant) in enumerate(zip(back, shown), 1):
+        if got_slide != meant:
+            raise PptxEditError(
+                f"the written copy of {src_name} would not show slide {n} as changed — nothing was saved"
+            )
 
 
 # ------------------------------------------------------------------ entry ---
@@ -562,10 +613,16 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
             if not find:
                 raise PptxEditError(f"operation {n}: replace needs the `find` text")
             raw_count = op.get("count")
+            limit = None if raw_count in (None, "", "all") else _as_int(raw_count, "count", n)
+            if limit is not None and limit < 1:
+                raise PptxEditError(
+                    f"operation {n}: `count` must be 1 or more, or \"all\" (it was {limit}) — "
+                    "nothing was changed or saved"
+                )
             lines.append(edit.replace(
                 find, "" if op.get("replace") is None else str(op.get("replace")),
                 match_case=op.get("match_case", True) is not False,
-                limit=None if raw_count in (None, "", "all") else _as_int(raw_count, "count", n),
+                limit=limit,
                 only=None if slide in (None, "", "all") else _as_int(slide, "slide", n),
                 op_no=n,
             ))
@@ -590,5 +647,5 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
         else:
             raise PptxEditError(f"operation {n}: unknown op \"{kind}\" — use one of {', '.join(OPS)}")
     changed = _changed_parts(prs, before, edit.touched, set(members))
-    _write(src.name, infos, members, changed, dst)
+    _write(src.name, infos, members, changed, dst, _shown(prs))
     return lines

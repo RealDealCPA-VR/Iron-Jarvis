@@ -297,6 +297,8 @@ def test_set_text_gives_a_shape_new_words_in_its_first_runs_look(deck, tmp_path)
         ({"op": "set_cell", "slide": 3, "table": 2, "row": 1, "column": 1, "value": "x"}, "no table 2 on slide 3"),
         ({"op": "set_notes", "slide": 1, "text": "x"}, "has no speaker notes yet"),
         ({"op": "move_slide", "slide": 1}, "unknown op"),
+        ({"op": "replace", "find": "Schedule", "replace": "x", "count": 0}, "`count` must be 1 or more"),
+        ({"op": "replace", "find": "Schedule", "replace": "x", "count": "-2"}, r"or \"all\" \(it was -2\)"),
     ],
 )
 def test_what_it_cannot_change_safely_is_refused_in_words(deck, tmp_path, op, says):
@@ -364,6 +366,170 @@ def test_the_written_file_is_read_back_before_it_takes_the_place(deck, tmp_path,
     before = deck.read_bytes()
     with pytest.raises(PptxEditError, match="differed in ppt/theme/"):
         edit_pptx(deck, deck, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
+    assert deck.read_bytes() == before
+    assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
+
+
+# ------------------------------------- slide files not numbered as shown --
+
+
+_PML = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
+def _shown_members(path: Path) -> "list[str]":
+    """The zip member of each slide in the order the deck SHOWS them, read
+    with zipfile and lxml from the deck's own list of slides and its links
+    (python-pptx's ``slides`` renames the parts, so it cannot say this)."""
+    from lxml import etree
+
+    with zipfile.ZipFile(path) as z:
+        pres = etree.fromstring(z.read("ppt/presentation.xml"))
+        rels = etree.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
+    target = {rel.get("Id"): rel.get("Target") for rel in rels}
+    return ["ppt/" + target[s.get(f"{_REL}id")] for s in pres.iter(f"{_PML}sldId")]
+
+
+def _notes_member(path: Path, slide_member: str) -> str:
+    import posixpath
+
+    from lxml import etree
+
+    folder, name = posixpath.split(slide_member)
+    with zipfile.ZipFile(path) as z:
+        rels = etree.fromstring(z.read(f"{folder}/_rels/{name}.rels"))
+    (target,) = [r.get("Target") for r in rels if r.get("Type", "").endswith("/notesSlide")]
+    return posixpath.normpath(posixpath.join(folder, target))
+
+
+def _words_shown(path: Path) -> "list[tuple[list[str], str | None, int]]":
+    """Each slide as the deck shows it: its words (shapes, then table cells),
+    its notes' words (None: no notes) and how many pictures it holds."""
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    out = []
+    for s in Presentation(str(path)).slides:
+        words = [sh.text_frame.text for sh in s.shapes if sh.has_text_frame]
+        words += [c.text for sh in s.shapes if sh.has_table for row in sh.table.rows for c in row.cells]
+        notes = s.notes_slide.notes_text_frame.text if s.has_notes_slide else None
+        out.append((words, notes, sum(1 for sh in s.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE)))
+    return out
+
+
+def _moved_deck(path: Path) -> Path:
+    """Three slides saved as slide1/2/3.xml with the THIRD shown first, as a
+    program that moves a slide without renumbering its files leaves a deck:
+    shown C (slide3.xml, a picture and notes), A (slide1.xml, a table), B."""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    prs = Presentation()
+    a = prs.slides.add_slide(prs.slide_layouts[6])
+    a.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = "Words of A"
+    a.shapes.add_table(1, 2, Inches(1), Inches(3), Inches(4), Inches(1)).table.cell(0, 0).text = "Cell of A"
+    b = prs.slides.add_slide(prs.slide_layouts[6])
+    b.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = "Words of B"
+    c = prs.slides.add_slide(prs.slide_layouts[6])
+    c.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = "Words of C"
+    c.shapes.add_picture(io.BytesIO(_png()), Inches(1), Inches(3), Inches(1), Inches(1))
+    c.notes_slide.notes_text_frame.text = "Notes of C"
+    lst = prs.part._element.sldIdLst
+    third = lst.sldId_lst[2]
+    lst.remove(third)
+    lst.insert(0, third)
+    prs.save(str(path))  # never prs.slides after the move: it would renumber the files
+    return path
+
+
+def test_a_deck_whose_slide_files_are_not_numbered_as_shown_changes_the_slide_shown(tmp_path):
+    """Review finding (blocking): python-pptx's ``prs.slides`` renames each
+    slide part to its place, so slide3.xml, shown first, was written back as
+    slide1.xml, over another slide, and the edit said slide 1 changed. Every
+    kind of operation now lands on the slide SHOWN at its number, under the
+    file it was read from, and every other member stays byte-equal."""
+    src = _moved_deck(tmp_path / "Moved.pptx")
+    shown = _shown_members(src)
+    assert shown == ["ppt/slides/slide3.xml", "ppt/slides/slide1.xml", "ppt/slides/slide2.xml"], shown
+    before = _words_shown(src)
+    assert before[0] == (["Words of C"], "Notes of C", 1)
+    out = tmp_path / "Moved (edited).pptx"
+    lines = edit_pptx(src, out, [
+        {"op": "replace", "slide": 1, "find": "Words of C", "replace": "C changed"},
+        {"op": "set_cell", "slide": 2, "row": 1, "column": 1, "value": "Cell changed"},
+        {"op": "set_notes", "slide": 1, "text": "Notes changed"},
+    ])
+    assert lines[0] == 'replaced "Words of C" with "C changed" (1×: slide 1)'
+    notes = _notes_member(src, "ppt/slides/slide3.xml")
+    assert _changed(src, out) == {"ppt/slides/slide3.xml", "ppt/slides/slide1.xml", notes}, (
+        "each change under the file it was read from; slide2.xml (shown third) and every other member byte-equal")
+    assert _shown_members(out) == shown
+    assert _words_shown(out) == [(["C changed"], "Notes changed", 1),
+                                 (["Words of A", "Cell changed", ""], None, 0),
+                                 before[2]]
+    named = tmp_path / "Named.pptx"
+    edit_pptx(src, named, [{"op": "set_text", "slide": 3, "expect": "Words of B", "text": "B changed"}])
+    assert _changed(src, named) == {"ppt/slides/slide2.xml"}
+    assert _words_shown(named) == [*before[:2], (["B changed"], None, 0)]
+
+
+def test_a_deck_whose_slide_files_skip_a_number_edits_normally(tmp_path):
+    """A slide removed by a program that does not renumber leaves slide1.xml
+    and slide3.xml: the edit goes ahead (it was refused as "add or remove a
+    part"), and only slide3.xml is written anew."""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    prs = Presentation()
+    for i in range(3):
+        prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_textbox(
+            Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = f"Words {i + 1}"
+    lst = prs.part._element.sldIdLst
+    middle = lst.sldId_lst[1]
+    lst.remove(middle)
+    prs.part.drop_rel(middle.rId)
+    gap = tmp_path / "Gap.pptx"
+    prs.save(str(gap))
+    assert _shown_members(gap) == ["ppt/slides/slide1.xml", "ppt/slides/slide3.xml"]
+    out = tmp_path / "g.pptx"
+    lines = edit_pptx(gap, out, [{"op": "replace", "slide": 2, "find": "Words 3", "replace": "Changed"}])
+    assert lines == ['replaced "Words 3" with "Changed" (1×: slide 2)']
+    assert _changed(gap, out) == {"ppt/slides/slide3.xml"}
+    assert [w for w, _n, _p in _words_shown(out)] == [["Words 1"], ["Changed"]]
+
+
+def test_a_slide_file_renamed_while_editing_writes_nothing(tmp_path, monkeypatch):
+    """A part whose name changed while the edit ran (``prs.slides`` renames
+    every slide part to its place) is refused: nothing is written."""
+    src = _moved_deck(tmp_path / "Moved.pptx")
+    real = P._Edit.replace
+
+    def and_renumber(self, *a, **k):
+        out = real(self, *a, **k)
+        list(self.prs.slides)
+        return out
+
+    monkeypatch.setattr(P._Edit, "replace", and_renumber)
+    out = tmp_path / "r.pptx"
+    with pytest.raises(PptxEditError, match="would rename ppt/slides/slide"):
+        edit_pptx(src, out, [{"op": "replace", "slide": 1, "find": "Words of C", "replace": "x"}])
+    assert not out.exists()
+
+
+def test_the_read_back_refuses_a_change_written_under_another_slides_file(deck, tmp_path, monkeypatch):
+    """The read-back walks the WRITTEN deck's own list of slides and links,
+    not the names the write used: a changed slide put under another slide's
+    file name stops the write, and the deck keeps its bytes."""
+    real = P._changed_parts
+
+    def under_another_name(*a, **k):
+        return {name.replace("slides/slide3.xml", "slides/slide1.xml"): body
+                for name, body in real(*a, **k).items()}
+
+    monkeypatch.setattr(P, "_changed_parts", under_another_name)
+    before = deck.read_bytes()
+    with pytest.raises(PptxEditError, match="would not show slide 1 as changed"):
+        edit_pptx(deck, deck, [{"op": "replace", "slide": 3, "find": "Schedule", "replace": "Plan"}])
     assert deck.read_bytes() == before
     assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
 
