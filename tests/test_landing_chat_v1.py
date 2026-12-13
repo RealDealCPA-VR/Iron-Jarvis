@@ -312,6 +312,79 @@ async def test_the_reader_merges_nothing_and_says_the_list(app, repo):
     assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
 
 
+async def local_only_world(app, repo: Path) -> dict:
+    """:func:`world`, with the night task queued inside Local only work
+    (H-1) and the Chat › Code session running Local only."""
+    import json
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import night as N
+
+    keep_command(app, repo)
+    engine = app.state.platform.engine
+    night = await code_branch(app, repo, {"n.py": "N = 1\n", "test_n.py": PASSING.format(n="n")}, "Add n")
+    tid = night_task(app, repo, night, "Add n", position=1)
+    with session_scope(engine) as db:
+        t = db.get(N.NightTaskRecord, tid)
+        t.local_only = True
+        db.add(t)
+        db.commit()
+    summary(app, [tid])
+    code = await code_branch(app, repo, {"c.py": "C = 1\n", "test_c.py": PASSING.format(n="c")}, "Add c")
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, code["sid"])
+        setup = json.loads(r.setup_json or "{}")
+        setup["local_only"] = True
+        r.setup_json = json.dumps(setup)
+        db.add(r)
+        db.commit()
+    return {"night": night, "task": tid, "code": code, "call": {"night": "last", "cards": [code["card"]]}}
+
+
+def _says_no_local_only_name(text: str, w: dict, repo: Path) -> None:
+    for secret in ("Add n", "Add c", w["night"]["branch"], w["code"]["branch"], str(repo), repo.name):
+        assert secret not in text, (secret, text)
+
+
+async def test_local_only_work_is_named_only_as_one_in_a_turn_that_may_leave(app, repo):
+    """H-1 / v1.399.0 ("Local only stays absolute"): in a turn that does not
+    stay on this network, the reader, the card's words (the POST lane's NOT
+    RUN), the yes's answer and the Undo card name a Local only task or
+    session only as one — no title, branch or folder. The card on screen
+    still shows them; a Local only turn hears them."""
+    from iron_jarvis.providers.egress import local_only_scope
+
+    w = await local_only_world(app, repo)
+    reader = app.state.platform.registry.get(RM.PREVIEW)
+    tool = app.state.platform.registry.get(RM.MERGE)
+    ctx = _ctx(app, "chat_private")
+    res = await reader.execute(w["call"], ctx)
+    assert res.ok, res.error
+    _says_no_local_only_name(res.output, w, repo)
+    assert res.output.count(RM.LOCAL_ONLY_NAME) == 2 and RM.LOCAL_ONLY_SEE in res.output, res.output
+    check = await tool.spend_check(w["call"], ctx)
+    assert check is not None and check.ask is True
+    _says_no_local_only_name(check.words, w, repo)
+    # The card on screen is the preview whole.
+    titles = [s["title"] for land in check.card["landings"] for s in land["steps"]]
+    assert sorted(titles) == ["Add c", "Add n"], titles
+    with local_only_scope(True):
+        heard = await reader.execute(w["call"], ctx)
+    assert "'Add n'" in heard.output and "'Add c'" in heard.output, heard.output
+    done = await tool.execute(w["call"], ctx)
+    assert done.ok, done.error
+    _says_no_local_only_name(done.output, w, repo)
+    assert "Merged 2 into main." in done.output, done.output
+    assert "folder" not in done.data["merges"][0]
+    assert (repo / "n.py").is_file() and (repo / "c.py").is_file()
+    undo = app.state.platform.registry.get(RM.UNDO)
+    ucheck = await undo.spend_check({}, ctx)
+    assert ucheck is not None and ucheck.ask is True
+    _says_no_local_only_name(ucheck.words, w, repo)
+    assert RM.LOCAL_ONLY_FOLDER in ucheck.words, ucheck.words
+
+
 async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):
     w = await world(app, repo)
     platform = app.state.platform

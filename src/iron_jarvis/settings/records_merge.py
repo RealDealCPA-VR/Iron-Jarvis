@@ -147,38 +147,83 @@ def _q(title: Any) -> str:
 EMERGENCY_LOOK = "Emergency stop is on, so nothing can be merged now. Turn it off first."
 
 
-def preview_words(out: dict[str, Any]) -> str:
+#: H-1 / v1.399.0 ("Local only stays absolute"): how a Local only night
+#: task or Chat › Code session is named in words a model reads, when the
+#: turn itself does not stay on this network (``records_build.
+#: _withhold_local_only``, the work record's rule). Its title, branch, folder
+#: and why stay on this PC; the card on screen shows them.
+LOCAL_ONLY_NAME = "A Local only task"
+LOCAL_ONLY_FOLDER = "a folder with Local only work"
+LOCAL_ONLY_SEE = "Names of Local only work stay on this PC: they are on the card, and on " + PLACE + "."
+
+
+def _withhold() -> bool:
+    """True when this turn may NOT hear a Local only task's words (unsure:
+    True, fail closed)."""
+    try:
+        from .records_build import _withhold_local_only
+
+        return bool(_withhold_local_only())
+    except Exception:  # noqa: BLE001 — unsure: keep it home
+        return True
+
+
+def _private(land: dict[str, Any]) -> bool:
+    """The landing holds Local only work (a step, one left out or one
+    already merged)."""
+    return any(isinstance(x, dict) and x.get("local_only")
+               for k in ("steps", "left", "merged") for x in land.get(k) or [])
+
+
+def preview_words(out: dict[str, Any], *, hide: bool = False) -> str:
     """The preview in words, one line each (the card's words, the POST
-    lane's refusal and the reader's answer). Names are data. Pure."""
+    lane's refusal and the reader's answer). Names are data. ``hide``: a
+    Local only task's title, branch and why, and its folder, are left out
+    (:data:`LOCAL_ONLY_NAME`). Pure."""
     lines: list[str] = []
     if out.get("emergency_stop"):
         lines.append(EMERGENCY_LOOK)
+    withheld = False
     for land in out.get("landings") or []:
+        private = hide and _private(land)
+        withheld = withheld or private
         into = str(land.get("into") or land.get("folder") or "")
+        if private:
+            base = str(land.get("base") or "")
+            into = f"{base} in {LOCAL_ONLY_FOLDER}" if base else LOCAL_ONLY_FOLDER
         head = str(land.get("words") or "").strip()
         lines.append(f"Into {into}: {head}" if head and into else (f"Into {into}:" if into else head))
         if land.get("blocked"):
-            lines.append(f"  It cannot merge now: {land['blocked']}")
+            lines.append("  It cannot merge now" + (f": see why on {PLACE}." if private else f": {land['blocked']}"))
+
+        def name(x: dict[str, Any]) -> str:
+            return LOCAL_ONLY_NAME if hide and x.get("local_only") else _q(x.get("title"))
+
         n = 0
         for s in land.get("steps") or []:
+            mine = hide and s.get("local_only")
             if s.get("ready"):
                 n += 1
                 commits = int(s.get("commit_count") or 0)
                 files = int(s.get("file_count") or 0)
                 lines.append(
-                    f"  {n}. {_q(s.get('title'))} ({s.get('branch') or 'its branch'}): "
+                    f"  {n}. {name(s)}" + ("" if mine else f" ({s.get('branch') or 'its branch'})") + ": "
                     f"{commits} commit{'s' if commits != 1 else ''}, {files} file{'s' if files != 1 else ''}, "
                     f"+{int(s.get('added') or 0)} -{int(s.get('removed') or 0)}")
             else:
-                lines.append(f"  Not merged: {_q(s.get('title'))}: {s.get('clash_words') or 'it cannot merge now.'}")
+                why = "it cannot merge now." if mine else (s.get("clash_words") or "it cannot merge now.")
+                lines.append(f"  Not merged: {name(s)}: {why}")
         for x in land.get("left") or []:
-            lines.append(f"  Left out: {_q(x.get('title'))}: {x.get('why') or ''}".rstrip())
+            why = "it is left out." if hide and x.get("local_only") else (x.get("why") or "")
+            lines.append(f"  Left out: {name(x)}: {why}".rstrip())
         for x in land.get("merged") or []:
-            lines.append(f"  Already merged: {_q(x.get('title'))} into {x.get('into') or 'its branch'}.")
+            lines.append(f"  Already merged: {name(x)} into {x.get('into') or 'its branch'}.")
         if n and land.get("command_words"):
             lines.append(f"  After each merge: {land['command_words']}")
     for r in out.get("refused") or []:
         lines.append(f"Not merged: {r.get('card')}: {r.get('why')}")
+    if withheld:
+        lines.append(LOCAL_ONLY_SEE)
     if not lines:
         lines.append(NOTHING_TO_MERGE)
     return "\n".join(lines)
@@ -237,7 +282,7 @@ class NightLandPreviewTool(Tool):
         ids = _ready(out)
         tail = (" To merge exactly this, call night_land with the same night and cards: the user says yes on "
                 "its card." if ids and not out.get("emergency_stop") else "")
-        return ToolResult(ok=True, output=preview_words(out) + ("\n" + PUSH_LINE + tail if ids else ""),
+        return ToolResult(ok=True, output=preview_words(out, hide=_withhold()) + ("\n" + PUSH_LINE + tail if ids else ""),
                           data={"night": out.get("night") or "", "landings": len(out.get("landings") or []),
                                 "ids": ids,
                                 "ready": sum(int(x.get("ready") or 0) for x in out.get("landings") or []
@@ -278,7 +323,7 @@ class NightLandTool(Tool):
                 _MERGE_CARDS.pop(key, None)
             return SpendCheck(ask=False)
         _keep(_MERGE_CARDS, key, ids)
-        return SpendCheck(ask=True, words=preview_words(out) + "\n" + PUSH_LINE, cost_note="",
+        return SpendCheck(ask=True, words=preview_words(out, hide=_withhold()) + "\n" + PUSH_LINE, cost_note="",
                           once_only=True, attended_only=True, card=card_of(out))
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -294,7 +339,7 @@ class NightLandTool(Tool):
         if not shown:
             if out is None:
                 return ToolResult(ok=False, error=why)
-            return ToolResult(ok=False, error=NO_CARD if _ready(out) else preview_words(out))
+            return ToolResult(ok=False, error=NO_CARD if _ready(out) else preview_words(out, hide=_withhold()))
         if out is None:
             return ToolResult(ok=False, error=why)
         now = _ready(out)
@@ -315,15 +360,44 @@ class NightLandTool(Tool):
         if not started:
             return ToolResult(ok=False, error="Nothing was merged: " + " ".join(refused))
         recs = await _wait(self.platform, started)
-        lines = [r.get("words") or "" for r in recs]
-        lines += [f"Undo: {r['undo']['words']}" for r in recs if (r.get("undo") or {}).get("words")]
+        hide = _withhold()
+        lines = [result_line(r, hide=hide) for r in recs]
+        lines += [f"Undo: {r['undo']['words']}" for r in recs if (r.get("undo") or {}).get("words")
+                  and not (hide and _record_private(r) and r["undo"].get("how") not in ("put_back", "reverse"))]
         if any(r.get("state") in ("running", "moving") for r in recs):
             lines.append(STILL_MERGING)
         lines += [f"Not started: {w}" for w in refused]
+        if hide and any(_record_private(r) for r in recs):
+            lines.append(LOCAL_ONLY_SEE.replace("on the card, and ", ""))
         lines.append("Nothing was pushed.")
+        keep = ("id", "state", "merged", "base") if hide else ("id", "state", "merged", "base", "folder")
         return ToolResult(ok=True, output="\n".join(x for x in lines if x),
-                          data={"merges": [{k: r.get(k) for k in ("id", "state", "merged", "base", "folder")}
-                                           for r in recs], "night": str(out.get("night") or "")})
+                          data={"merges": [{k: r.get(k) for k in keep} for r in recs],
+                                "night": str(out.get("night") or "")})
+
+
+def _record_private(rec: dict[str, Any]) -> bool:
+    return any(isinstance(s, dict) and s.get("local_only") for s in rec.get("steps") or [])
+
+
+def result_line(rec: dict[str, Any], *, hide: bool = False) -> str:
+    """A merge record's result line for a model's words: 25-a's own words,
+    or, with ``hide`` and Local only work among its steps, counts only (the
+    stopped task's title and why stay on this PC). Pure."""
+    from ..harness import landing as L
+
+    if not (hide and _record_private(rec)):
+        return str(rec.get("words") or "")
+    n = int(rec.get("merged") or 0)
+    base = str(rec.get("base") or "its branch")
+    state = rec.get("state")
+    if state == L.MERGED and not rec.get("stopped"):
+        return f"Merged {n} into {base}. {L.PUSH_WORDS.format(base=base)}"
+    if state in ("running", "moving"):
+        return ""
+    if n:
+        return f"Merged {n} into {base}, then it stopped: see why on {PLACE}."
+    return f"Nothing was merged into {base}: see why on {PLACE}."
 
 
 def _body(resp: Any) -> dict[str, Any]:
@@ -409,7 +483,10 @@ class NightLandUndoTool(Tool):
     @staticmethod
     def _words(rec: dict[str, Any]) -> str:
         n = int(rec.get("merged") or 0)
-        return (f"Undo the merge of {n} branch{'es' if n != 1 else ''} into {rec.get('into') or rec.get('base')}: "
+        into = rec.get("into") or rec.get("base")
+        if _record_private(rec) and _withhold():
+            into = f"{rec.get('base') or 'its branch'} in {LOCAL_ONLY_FOLDER}"
+        return (f"Undo the merge of {n} branch{'es' if n != 1 else ''} into {into}: "
                 f"{(rec.get('undo') or {}).get('words') or ''}")
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":

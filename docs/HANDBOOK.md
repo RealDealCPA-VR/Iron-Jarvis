@@ -162,7 +162,10 @@ merge together, from one preview. To merge a session's branch, chat reads
 the board, which names each card that can be merged. *"What would be merged
 from last night?"* only shows the list. *"Undo the merge"* shows a card that
 says which Undo it gets, and only your yes runs it. While Emergency stop is
-on, chat shows no merge card and merges nothing.
+on, chat shows no merge card and merges nothing. Work that is Local only
+keeps its name, branch and folder on this PC: unless the chat is Local only
+itself, chat's model hears it only as *A Local only task*, while the card on
+your screen shows it whole.
 
 **On your phone.** The night's message now says how many passed: *5 passed:
 merge them in the app.* It merges nothing, and neither does a reply to it:

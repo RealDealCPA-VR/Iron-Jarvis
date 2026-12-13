@@ -158,8 +158,21 @@ def entries_for(d: Any, cards: list[str], *, leave_fixes: bool) -> "tuple[list[d
             refused.append({"card": card, "why": BA.MERGE_NO_BRANCH})
             continue
         entries.append(L.session_entry(f"{kind}:{cid}", key, BA._title(row.title), facts,  # noqa: SLF001
-                                       self_fix=kind == "code" and cid in fixes))
+                                       self_fix=kind == "code" and cid in fixes,
+                                       local_only=kind == "code" and _local_only_setup(row)))
     return entries, refused
+
+
+def _local_only_setup(row: Any) -> bool:
+    """A Chat › Code session that runs Local only (a setup that cannot be
+    read counts as Local only: H-17, fail closed). A Build › Code session
+    has no Local only switch."""
+    try:
+        from ...providers.egress import setup_local_only_or_unread
+
+        return setup_local_only_or_unread(getattr(row, "setup_json", None))
+    except Exception:  # noqa: BLE001 — unsure: keep it home
+        return True
 
 
 def _night_part(engine: Any, night: str) -> "tuple[list[dict[str, Any]], dict[str, Any]]":

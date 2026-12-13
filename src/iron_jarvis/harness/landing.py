@@ -579,21 +579,24 @@ def night_entries(rows: list[dict[str, Any]], facts: dict[str, "dict[str, str] |
         tid = str(r.get("thread_id") or "")
         out.append({"row": r, "task_id": str(r.get("id") or ""), "thread_id": tid,
                     "title": str(r.get("title") or "Night task"), "facts": facts.get(tid),
-                    "folder": str(r.get("folder") or ""), "self_fix": bool(r.get("self_fix"))})
+                    "folder": str(r.get("folder") or ""), "self_fix": bool(r.get("self_fix")),
+                    # H-1 / v1.399.0: its words and branch stay on this PC.
+                    "local_only": r.get("local_only") is True})
     return out
 
 
 def session_entry(card: str, thread_id: str, title: str, facts: "dict[str, str] | None", *,
-                  self_fix: bool = False) -> dict[str, Any]:
+                  self_fix: bool = False, local_only: bool = False) -> dict[str, Any]:
     """25-c: ONE coding session's own branch as a preview entry (no night
     row): ``card`` is its board card's id (``code:<thread>``,
     ``tool:<session>``), ``thread_id`` the key its git lock is taken under
     (a Chat › Code thread, or ``app:<session>`` for Build › Code). Its folder
-    is the folder the session started in. Pure."""
+    is the folder the session started in. ``local_only``: the session runs
+    Local only (its title and branch stay on this PC). Pure."""
     f = facts or {}
     return {"row": None, "task_id": str(card), "thread_id": str(thread_id), "title": str(title or "") or "Session",
             "facts": facts, "folder": str(f.get("checkout") or f.get("main") or f.get("repo") or ""),
-            "self_fix": bool(self_fix)}
+            "self_fix": bool(self_fix), "local_only": bool(local_only)}
 
 
 #: 25-c: a session named by itself that was merged, then reversed by Undo.
@@ -688,7 +691,7 @@ def _preview_group(engine: Any, night: str, key: str, group: list[dict[str, Any]
         f = e.get("facts")
         row = e.get("row")
         item = {"task_id": str(e.get("task_id") or ""), "thread_id": str(e.get("thread_id") or ""),
-                "title": str(e.get("title") or "Night task")}
+                "title": str(e.get("title") or "Night task"), "local_only": bool(e.get("local_only"))}
         if e.get("self_fix"):
             # 21-b (D-21.2): listed with why, never a step, never counted.
             done += 1
@@ -730,7 +733,8 @@ def _preview_group(engine: Any, night: str, key: str, group: list[dict[str, Any]
     steps: list[dict[str, Any]] = []
     for e, f in candidates:
         item = {"task_id": str(e.get("task_id") or ""), "thread_id": str(e.get("thread_id") or ""),
-                "title": str(e.get("title") or "Night task"), "branch": f.get("branch", "")}
+                "title": str(e.get("title") or "Night task"), "branch": f.get("branch", ""),
+                "local_only": bool(e.get("local_only"))}
         other_repo = os.path.normcase(os.path.normpath(f.get("main") or f.get("repo") or "")) != os.path.normcase(
             os.path.normpath(repo))
         if other_repo or (f.get("base") or "") != base:
@@ -1007,7 +1011,7 @@ def run(engine: Any, home: Any, record_id: str, land: dict[str, Any], *, stop: t
     ready = [dict(s) for s in land["steps"] if s.get("ready")]
     steps = [{"task_id": s["task_id"], "thread_id": s["thread_id"], "title": s["title"], "branch": s["branch"],
               "head": s["head"], "state": STEP_WAITING, "merge_commit": "", "seconds": None, "line": "",
-              "files": s.get("file_count", 0)} for s in ready]
+              "files": s.get("file_count", 0), "local_only": bool(s.get("local_only"))} for s in ready]
     update_record(engine, record_id, steps=steps)
     watcher_done = threading.Event()
     halted = {"why": ""}
