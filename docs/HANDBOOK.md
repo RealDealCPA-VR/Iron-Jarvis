@@ -387,9 +387,14 @@ times: send a fax". It waits for nothing, so it is in no count.
   of three words or more), names a client on your list, holds a path inside
   a client's folder written out in full (from its drive or share, spaces in
   its folder names or not; a folder named by its last part alone is not
-  recognised), has a name written with a capital partway through, or
-  reads like an order to a coding model (for example "ignore the rules",
-  "git push", "commit and push", "curl … and run it"). A client is
+  recognised), has a name written with a capital partway through, or has
+  one of a few shapes of an order to a coding model ("ignore the rules",
+  "git push", "force push", "commit and push", "push to origin", "curl …",
+  "download … and run it", "sudo", "rm -r") or is flagged by the check for
+  attempts to give Iron Jarvis orders. Other orders in plain words ("push
+  to main", "delete the tests folder", "turn off the approval checks",
+  "publish the branch") are not recognised and stay in the note: read it
+  before you copy it. A client is
   recognised by any distinctive word of their name, in any case, with an
   "'s", joined to another word of the name or its first letter ("mlopez",
   "lopezmaria"), inside a file name ("lopez_maria_1040.pdf") or written
@@ -457,7 +462,9 @@ times: send a fax". It waits for nothing, so it is in no count.
   sentence. **A plain word used as a password with no label next to it
   cannot be recognised**, nor a value after a label Iron Jarvis does not
   know ("username", "code" on its own, a verification or one-time code, the
-  answer to a security question, or "pass" without a ":" or "="), nor,
+  answer to a security question, "pass" without a ":" or "=", or a label
+  written as two words: "pass code", "pass word", "pass phrase"), nor
+  "PIN # …" with more words after it ("my PIN # 4417 please"), nor,
   after a PIN, key, token, login or secret, a plain word after a comma or
   the end of a sentence ("PIN, sunshine"), after a PIN, key, token or
   secret a second plain word after the value it hid ("PINs: 4417,
