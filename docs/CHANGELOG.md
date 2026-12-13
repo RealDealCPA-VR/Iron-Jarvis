@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.735.0
+
+**Coding tools in your Build terminals are on the Board.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, the Board's **Coding** view now shows it as a card, beside your coding sessions and night tasks.
+
 ## v1.734.0
 
 **Start coding work on another of your computers.** Coding work you start from your phone can now run on another computer you paired with this one.
@@ -24,7 +28,7 @@
 
 ## v1.729.0
 
-**Coding tools in your Build terminals are on the Board.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, the Board's **Coding** view now shows it as a card, beside your coding sessions and night tasks. **Press a time on a recording's card and it plays from there.** A recording you hand to a chat (see *Hand Jarvis a recording*) now plays beside the chat, from the moment that matters.
+**Press a time on a recording's card and it plays from there.** A recording you hand to a chat (see *Hand Jarvis a recording*) now plays beside the chat, from the moment that matters.
 
 ## v1.728.0
 
@@ -77,7 +81,3 @@
 ## v1.716.0
 
 **Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.
-
-## v1.715.0
-
-**Check a coding tool's work in a Build terminal.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, Iron Jarvis can now check its work the way it checks a Build › Code reply.

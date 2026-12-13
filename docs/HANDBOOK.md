@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.734.3 (2026-11-19).*
+holds itself to. Current as of v1.735.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Coding tools in your Build terminals are on the Board (v1.734.0)
+## Coding tools in your Build terminals are on the Board (v1.735.0)
 
 When you run Claude Code, Codex or another coding tool yourself in a Build
 terminal, the Board's **Coding** view now shows it as a card, beside your
