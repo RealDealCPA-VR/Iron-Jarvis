@@ -145,14 +145,28 @@ test("a session on its own branch: commit, push, merge, remove the worktree", as
   await expect(page.getByTestId("pane-branch")).toBeVisible();
   await noSidewaysPan(page);
   if (process.env.IJ_E2E_SHOTS) await page.screenshot({ path: join(process.env.IJ_E2E_SHOTS, "ij-git-390.png"), fullPage: true });
-  await page.setViewportSize({ width: 1440, height: 900 });
 
   // Merge into main… (25-c): the merge card shows what would be merged
   // (its files) before anything is; Merge it merges exactly that in a copy
-  // of the folder, then the main checkout gets the file.
+  // of the folder, then the main checkout gets the file. Looked at first at
+  // 390 px (nothing pans sideways, the card and its press inside the
+  // window), then at desktop width.
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Merge into main…" }).click();
   const mergeCard = page.getByTestId("branch-merge-card");
   await expect(mergeCard.getByText("RESULT.md")).toBeVisible({ timeout: 30_000 });
+  await expect(mergeCard.getByRole("button", { name: "Merge it" })).toBeVisible();
+  await noSidewaysPan(page);
+  for (const box of [await mergeCard.boundingBox(), await mergeCard.getByRole("button", { name: "Merge it" }).boundingBox()]) {
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+  }
+  if (process.env.IJ_E2E_SHOTS) await page.screenshot({ path: join(process.env.IJ_E2E_SHOTS, "ij-git-merge-card-390.png"), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(mergeCard.getByText("RESULT.md")).toBeVisible();
+  await noSidewaysPan(page);
+  if (process.env.IJ_E2E_SHOTS) await page.screenshot({ path: join(process.env.IJ_E2E_SHOTS, "ij-git-merge-card-1440.png") });
   expect(git(["rev-parse", "main"], repo)).toBe(mainBefore);
   await mergeCard.getByRole("button", { name: "Merge it" }).click();
   await expect(page.getByTestId("branch-note")).toContainText("Merged into main", { timeout: 90_000 });

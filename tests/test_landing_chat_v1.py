@@ -334,6 +334,18 @@ async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):
         assert "call night_land" not in said.output
     finally:
         platform.config.autonomy_kill_switch = False
+    # Every check replaces what was kept: a card, then a check that shows
+    # none (Emergency stop on), then off again — that first card is no yes.
+    check = await tool.spend_check(w["call"], ctx)
+    assert check is not None and check.ask is True
+    platform.config.autonomy_kill_switch = True
+    try:
+        check = await tool.spend_check(w["call"], ctx)
+        assert check is not None and check.ask is False
+    finally:
+        platform.config.autonomy_kill_switch = False
+    res = await tool.execute(w["call"], ctx)
+    assert not res.ok and res.error == RM.NO_CARD, res
     assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
 
 
