@@ -41,11 +41,20 @@ _FINDS = frozenset({"op", "find", "anchor", "block", "table", "row", "column", "
                     "count", "match_case", "style"})
 
 
-def _written_operations(operations: "list[dict[str, Any]]") -> "list[dict[str, Any]]":
+#: What a ``pptx_edit`` operation FINDS or names (32-c review 4): its
+#: ``find``, the ``slide``, ``shape`` and table cell it names, and the words it
+#: ``expect``s there must still match the deck, so only what it writes
+#: (``replace``, ``text``, ``value``) is cleaned.
+_DECK_FINDS = frozenset({"op", "find", "slide", "shape", "expect", "table", "row", "column", "count",
+                         "match_case"})
+
+
+def _written_operations(operations: "list[dict[str, Any]]",
+                        finds: "frozenset[str]" = _FINDS) -> "list[dict[str, Any]]":
     """Idea 30-c (D-30.2): each operation with any figure link a model put in
-    the words it WRITES turned back into those words (what it finds is left
-    alone: it must match the file)."""
-    return [{k: (v if k in _FINDS else _doc_links.clean(v)) for k, v in op.items()} for op in operations]
+    the words it WRITES turned back into those words (what it finds, *finds*,
+    is left alone: it must match the file). BLOCKING: on the worker thread."""
+    return [{k: (v if k in finds else _doc_links.clean(v)) for k, v in op.items()} for op in operations]
 
 
 def _rel(target: Path, ctx: ToolContext) -> str:
@@ -535,6 +544,9 @@ class PptxEditTool(Tool):
         seen = self._take_seen(args, target)
 
         def _edit() -> "tuple[list[str], bool, bool]":
+            # A figure link a model put in the words an operation writes goes
+            # in as its words (the 30-c rule: a written file keeps none in it).
+            written = _written_operations(operations, _DECK_FINDS)
             # The check and the write under the file's ONE lock (the canvas's
             # writers take it too), so nothing writes the deck in between.
             with versions.file_lock(target):
@@ -565,7 +577,7 @@ class PptxEditTool(Tool):
                         "Read it again and ask once more"
                     )
                 existed = target.is_file()
-                return edit_pptx(source, target, operations), open_now, existed
+                return edit_pptx(source, target, written), open_now, existed
 
         try:
             lines, open_now, existed = await asyncio.to_thread(_edit)

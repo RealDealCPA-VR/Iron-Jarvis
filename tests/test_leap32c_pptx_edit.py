@@ -19,6 +19,7 @@ No test here starts PowerPoint: the deck is built with python-pptx.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import zipfile
 from pathlib import Path
@@ -942,6 +943,131 @@ async def test_a_deck_open_in_powerpoint_is_never_written_under_it(platform, tmp
     monkeypatch.setenv(office_live.SEEN_ENV, "powerpoint")
     (ws / "~$Deck.pptx").unlink()
     assert office_live.deck_has_open(deck) is False, "no owner file: not open"
+
+
+async def test_powerpoint_is_looked_for_now_and_only_beside_an_owner_file(platform, tmp_path, monkeypatch):
+    """Review 4 (should): on the user's PC ``IRONJARVIS_OFFICE_SEEN`` is not
+    set, so PowerPoint looked for NOW (``apps_running``) is all that decides
+    whether a deck is open in it. The twin of Word's
+    ``test_word_is_looked_for_now_and_only_beside_an_owner_file``: the
+    background answer (``slides_seen``) can be seconds old and never decides;
+    with no owner file no process listing runs at all; an owner file a closed
+    PowerPoint left behind does not count, Word running or not. Then the tool
+    through that same path, each of its three uses of ``deck_has_open``: the
+    deck itself refused, a copy made from the deck as last saved and said so,
+    a copy never written over its own name open in PowerPoint; and once
+    PowerPoint has closed, the deck itself changed."""
+    from iron_jarvis.documents import office_live as L
+
+    monkeypatch.delenv(L.SEEN_ENV, raising=False)
+    monkeypatch.setattr(L, "slides_seen", lambda: False)  # the old background answer
+    looked: list[int] = []
+    running = {"excel": False, "word": False, "powerpoint": True}
+    monkeypatch.setattr(L, "apps_running", lambda: looked.append(1) or dict(running))
+    ws = tmp_path / "ws"
+    ctx, tool = _ctx(platform, ws), _tool()
+    deck = _deck(ws / "Deck.pptx")
+    assert L.deck_has_open(deck) is False and looked == [], "no owner file: nothing is looked up"
+    (ws / "~$Deck.pptx").write_bytes(b"\x05owner")
+    assert L.deck_has_open(deck) is True and looked == [1], "PowerPoint is looked for now, once"
+    running.update(powerpoint=False, word=True)
+    assert L.deck_has_open(deck) is False, "an owner file a closed PowerPoint left behind does not count"
+    running.update(powerpoint=True, word=False)
+
+    before = deck.read_bytes()
+    ops = [{"op": "replace", "find": "Schedule", "replace": "Plan"}]
+    looked.clear()
+    res = await tool.execute({"path": "Deck.pptx", "in_place": True, "operations": ops}, ctx)
+    assert res.ok is False and "Deck.pptx is open in PowerPoint" in res.error, res.error
+    assert deck.read_bytes() == before and looked, "refused by PowerPoint looked for now"
+    copy = await tool.execute({"path": "Deck.pptx", "operations": ops}, ctx)
+    assert copy.ok is True and "made from the file as last saved" in copy.output, copy.error
+    made = ws / "Deck (edited).pptx"
+    was = made.read_bytes()
+    (ws / "~$Deck (edited).pptx").write_bytes(b"\x05owner")
+    again = await tool.execute({"path": "Deck.pptx", "operations": ops}, ctx)
+    assert again.ok is False and "Deck (edited).pptx is open in PowerPoint" in again.error, again.error
+    assert made.read_bytes() == was
+    running.update(powerpoint=False)
+    done = await tool.execute({"path": "Deck.pptx", "in_place": True, "operations": ops}, ctx)
+    assert done.ok is True and deck.read_bytes() != before, done.error
+    assert "made from the file as last saved" not in done.output
+
+
+def _named_deck(path: Path, name: str, words: str) -> Path:
+    """One blank slide with one text box called *name* holding *words*."""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    prs = Presentation()
+    box = prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(1))
+    box.name = name
+    box.text_frame.text = words
+    prs.save(str(path))
+    return path
+
+
+def _box_words(path: Path) -> str:
+    from pptx import Presentation
+
+    return Presentation(str(path)).slides[0].shapes[0].text_frame.text
+
+
+async def test_a_figure_link_a_model_wrote_goes_into_the_deck_as_its_words(platform, tmp_path, monkeypatch):
+    """Review 4 (note): the 30-c rule, a document Iron Jarvis writes keeps no
+    figure link in it. What a ``pptx_edit`` operation WRITES (``replace``,
+    ``text``, ``value``, and ``set_notes``' ``text``) is cleaned of a link a
+    model put there, on the worker thread; what it FINDS or names (``find``,
+    ``expect``, ``shape``) is left as it is, since it must match the deck."""
+    from pptx import Presentation
+
+    from iron_jarvis.documents import doc_links
+
+    calls: list[str] = []
+    on_loop: list[str] = []
+    real = doc_links.clean
+
+    def watched(value):
+        calls.append("clean")
+        try:
+            asyncio.get_running_loop()
+            on_loop.append("clean")
+        except RuntimeError:
+            pass
+        return real(value)
+
+    monkeypatch.setattr(doc_links, "clean", watched)
+    link = "[48,210](#source/src_0a1b2c3d)"
+    ws = tmp_path / "ws"
+    ctx, tool = _ctx(platform, ws), _tool()
+    _deck(ws / "Deck.pptx")
+    res = await tool.execute({"path": "Deck.pptx", "operations": [
+        {"op": "replace", "find": "Schedule", "replace": f"Plan {link}"},
+        {"op": "set_text", "slide": 1, "shape": "title", "text": f"Review of {link}"},
+        {"op": "set_cell", "slide": 3, "row": 2, "column": 2, "value": link},
+        {"op": "set_notes", "slide": 3, "text": f"Bring {link}"},
+    ]}, ctx)
+    assert res.ok is True, res.error
+    out = Path(res.data["abs_path"])
+    prs = Presentation(str(out))
+    assert prs.slides[2].shapes.title.text_frame.text == "Plan 48,210"
+    assert prs.slides[0].shapes.title.text_frame.text == "Review of 48,210"
+    assert prs.slides[2].shapes[2].table.cell(1, 1).text == "48,210"
+    assert prs.slides[2].notes_slide.notes_text_frame.text == "Bring 48,210"
+    assert not [n for n, b in _members(out).items() if b"#source/" in b], "no figure link anywhere in the deck"
+    assert "#source/" not in res.output, "the reply names the words written"
+    assert calls and on_loop == [], "cleaned, and never on the daemon's loop"
+
+    # What an operation finds or names keeps its link: it must match the deck.
+    for op, made in (
+        ({"op": "replace", "find": link, "replace": "48,210"}, "Total 48,210"),
+        ({"op": "set_text", "slide": 1, "expect": f"Total {link}", "text": "Done"}, "Done"),
+        ({"op": "set_text", "slide": 1, "shape": f"Box {link}", "text": "Done"}, "Done"),
+    ):
+        src = _named_deck(ws / "Linked.pptx", f"Box {link}", f"Total {link}")
+        got = await tool.execute({"path": "Linked.pptx", "in_place": True, "operations": [op]}, ctx)
+        assert got.ok is True, (op, got.error)
+        assert _box_words(src) == made, op
 
 
 async def test_a_file_changed_after_undo_was_taken_is_not_written(platform, tmp_path):
