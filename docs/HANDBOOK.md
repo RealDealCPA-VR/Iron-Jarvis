@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Coding tools in your Build terminals are on the Board (v1.729.0)
+## Coding tools in your Build terminals are on the Board (v1.734.0)
 
 When you run Claude Code, Codex or another coding tool yourself in a Build
 terminal, the Board's **Coding** view now shows it as a card, beside your
@@ -186,14 +186,15 @@ terminal's limit, still on its screen, until you close that terminal.
 that resumes a Build › Code session yourself, Iron Jarvis can tell the
 terminal has that conversation only from the command on its screen. Codex,
 Pi, OpenCode, Grok and Antigravity typed with the session's id (`codex resume
-<id>`, say) make one card while that command is still in the terminal's
-recent output (about the last 32 KB it printed). Once the tool has printed
-past it, the board shows the session's own card and a **Terminal (Codex)**
-card beside it. Claude Code resumed by hand (`claude --resume <id>`) and
-`codex resume --last` show as two cards from the start. Build › Code reads
-it the same way: while there are two cards, it does not know the terminal
-has the conversation either. To keep one card, press **Open in terminal**
-on the session instead.
+<id>`, say) are the session's own card while that command is still in the
+terminal's recent output (about the last 32 KB it printed). Once the tool has
+printed past it, the board shows a **Terminal (Codex)** card, beside the
+session's own card when the session has work of its own on the board. Claude
+Code resumed by hand (`claude --resume <id>`) and `codex resume --last` get a
+terminal card of their own from the start. Build › Code reads it the same
+way: while the terminal has a card of its own, Build › Code does not know the
+terminal has the conversation either. To keep the terminal on the session's
+own card, press **Open in terminal** on the session instead.
 
 **Setting up is not on the board.** A terminal opened by **Download a starter
 model**, **Install Claude Code for me** (or Codex), an app's **Sign in** or a
