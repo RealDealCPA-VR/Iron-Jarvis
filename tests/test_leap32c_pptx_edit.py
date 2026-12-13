@@ -838,6 +838,81 @@ async def test_other_files_are_refused_with_the_way_forward(platform, tmp_path, 
     assert res.ok is False and says in res.error
 
 
+def _note(path: Path) -> Path:
+    import docx
+
+    doc = docx.Document()
+    doc.add_paragraph("Meeting on March 3")
+    doc.save(str(path))
+    return path
+
+
+#: The two editors of a saved file, each with a file it edits and an operation
+#: that would change it.
+_EDITORS = {
+    "pptx_edit": (_deck, "Deck.pptx", [{"op": "replace", "find": "Schedule", "replace": "Plan"}]),
+    "docx_edit": (_note, "Note.docx", [{"op": "replace", "find": "March 3", "replace": "March 10"}]),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_EDITORS))
+async def test_a_file_jarvis_may_not_read_is_refused_and_nothing_is_written(platform, tmp_path, monkeypatch, name):
+    """Review finding (should): the tool reads its source from anywhere, and
+    its read gate (``fs_read_ok``) is the one check that keeps a deck in a
+    protected folder, or in a folder outside the ones Jarvis may read, from
+    being opened and copied into the chat's folder. The REAL policy refuses
+    here (nothing stands in for it): a protected folder, and a folder outside
+    the folders Jarvis may read, in copy mode; the chat's own folder outside
+    them, in place. Each call goes through the tool's Undo hook first, as the
+    registry runs it. ``docx_edit``, the twin editor, keeps the same gate."""
+    from iron_jarvis.core import fs_policy
+    from iron_jarvis.documents.tools import document_tools
+
+    make, file, ops = _EDITORS[name]
+    tool = next(t for t in document_tools() if t.name == name)
+    ws = tmp_path / "ws"
+    ctx = _ctx(platform, ws)
+
+    async def call(args):
+        await tool.capture_undo(args, ctx)
+        return await tool.execute(args, ctx)
+
+    for folder in ("Locked", "Private", "Shared"):
+        (tmp_path / folder).mkdir()
+    # A protected folder, in copy mode.
+    locked = make(tmp_path / "Locked" / file)
+    fs_policy.register_protected_root(tmp_path / "Locked")
+    was = locked.read_bytes()
+    res = await call({"path": str(locked), "operations": ops})
+    assert res.ok is False and res.error == "path is a protected secrets/key directory and is not readable", res.error
+    assert list(ws.iterdir()) == [] and locked.read_bytes() == was
+
+    # A folder outside the ones Jarvis may read, in copy mode.
+    private = make(tmp_path / "Private" / file)
+    was = private.read_bytes()
+    monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", f"{tmp_path / 'Shared'},{ws}")
+    res = await call({"path": str(private), "operations": ops})
+    assert res.ok is False and res.error == fs_policy.READ_REFUSAL_INSTALL, res.error
+    assert list(ws.iterdir()) == [] and private.read_bytes() == was
+
+    # In place: the chat's own folder is not one Jarvis may read.
+    inside = make(ws / file)
+    here = inside.read_bytes()
+    monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", str(tmp_path / "Shared"))
+    res = await call({"path": file, "in_place": True, "operations": ops})
+    assert res.ok is False and res.error == fs_policy.READ_REFUSAL_INSTALL, res.error
+    assert [p.name for p in ws.iterdir()] == [file] and inside.read_bytes() == here
+
+    # The same calls with the folders readable go ahead: the folder is what
+    # refused them, not the file.
+    monkeypatch.delenv("IRONJARVIS_FS_ALLOWLIST")
+    copy = await call({"path": str(private), "operations": ops})
+    assert copy.ok is True, copy.error
+    assert private.read_bytes() == was and Path(copy.data["abs_path"]).parent == ws.resolve()
+    again = await call({"path": file, "in_place": True, "operations": ops})
+    assert again.ok is True and inside.read_bytes() != here, again.error
+
+
 async def test_a_deck_open_in_powerpoint_is_never_written_under_it(platform, tmp_path, monkeypatch):
     from iron_jarvis.documents import office_live
 

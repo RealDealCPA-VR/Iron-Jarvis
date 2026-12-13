@@ -162,7 +162,8 @@ line.
   name that is open in PowerPoint. It also leaves alone the slide number,
   date and footer PowerPoint fills in, words inside a chart, a slide's speaker
   notes where it has none yet, a .ppt or .odp (convert it to .pptx first), a
-  deck with macros or a template, and a deck locked with a password. It adds
+  deck with macros or a template, a deck locked with a password, and a deck
+  in a folder Jarvis may not read (nothing is copied from it). It adds
   and removes no slides. A deck larger than 100 MB, as saved or once its
   parts are unpacked, is not changed, and Jarvis says so; a deck up to that
   size, videos and all, is changed holding about one copy of it in memory,
@@ -190,7 +191,9 @@ line.
   with PowerPoint: slide 3 of Deck.pptx**, and Jarvis may look at the open
   deck to answer and asks before it changes it. Only the deck's name and the
   slide number go with a message, never the slide's words; what Jarvis then
-  reads from the deck goes to the model that answers.
+  reads from the deck goes to the model that answers. A deck open from a
+  folder Jarvis may not read is shown as open from such a folder, and nothing
+  of it goes with a message.
 
 The deck editor works on any computer; the window beside a program and the
 **In front** line need the Windows desktop app with Office installed.

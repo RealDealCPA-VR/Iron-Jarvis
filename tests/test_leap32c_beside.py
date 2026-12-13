@@ -280,6 +280,45 @@ def test_the_line_finds_powerpoint_as_the_look_does(monkeypatch):
     assert W._powerpoint_now() == {"ok": True, "open": False}
 
 
+async def test_a_deck_open_from_a_folder_jarvis_may_not_read_is_not_named_on_the_line(tmp_path, monkeypatch):
+    """Review finding (should): before 32-c no deck was on the "In front"
+    line. Now ``_powerpoint_now_of``'s folder check is the one thing that
+    keeps a deck opened from a folder Jarvis may not read off the line, and so
+    out of what a chat sends to the model once "Use it in this chat" is on
+    (by the user's press, or by the window beside PowerPoint). Word's twin is
+    pinned in ``test_leap32a_word_live``, Excel's in
+    ``test_excel_beside_v1468``. The REAL policy refuses here: a folder outside
+    the ones Jarvis may read, and a protected folder inside them."""
+    from iron_jarvis.core import fs_policy
+
+    shared, private, locked = tmp_path / "Shared", tmp_path / "Private", tmp_path / "Locked"
+    monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", f"{shared},{locked}")
+    fs_policy.register_protected_root(locked)
+    monkeypatch.setattr(O, "apps_running", lambda: {"excel": False, "word": False, "powerpoint": True})
+    deck = {"ok": True, "open": True, "presentation": "Deck.pptx", "path": "", "slide": 3, "unsaved": False, "others": 0}
+    asked: list[dict] = []
+
+    def child(request, timeout):
+        asked.append(request)
+        return {"ok": True, "powerpoint": dict(deck)}
+
+    monkeypatch.setattr(O, "_ask_worker", child)
+    for folder in (private, locked):
+        deck["path"] = str(folder / "Deck.pptx")
+        out = await O.now()
+        assert out == {"excel": {"open": False}, "word": {"open": False},
+                       "powerpoint": {"open": False, "busy": "Deck.pptx is open from a folder that is not one Jarvis may read."}}, \
+            folder.name
+    assert asked == [{"op": "now", "apps": ["powerpoint"]}] * 2
+    # The same deck in a folder Jarvis may read is named: the folder is what
+    # refused it, not the deck.
+    named = {"open": True, "presentation": "Deck.pptx", "slide": 3, "unsaved": False, "others": 0}
+    deck["path"] = str(shared / "Deck.pptx")
+    assert (await O.now())["powerpoint"] == named
+    deck["path"] = ""
+    assert (await O.now())["powerpoint"] == named, "a deck never saved has no folder to judge"
+
+
 def test_the_deck_is_said_as_data_and_only_a_slide_number_gets_through():
     body = ChatBody(messages=[], office_now=ON)
     text = asyncio.run(CT._page_context_section(None, body))
