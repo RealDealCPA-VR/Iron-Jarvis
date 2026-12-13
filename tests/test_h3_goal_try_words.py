@@ -316,6 +316,8 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("agents/runtime.py", "_keep_used"): (_MATCH + " (what memory gave beyond the task)",),
     ("agents/runtime.py", "_settle_used"): (_MATCH + " (what memory gave beyond the task)",),
     ("agents/runtime.py", "run_story_wall"): (_MATCH + " (the client wall)",),
+    # Idea 31-c: a file rule's task is matched to arm the two sorting tools.
+    ("agents/runtime.py", "sort_rule_tools"): (_MATCH + " (does a file rule sort what arrives)",),
     ("assignments/dispatcher.py", "_start"): (_NOT_A_RUN,),
     # Next leaps 46-b review: an agent's QUEUED task (not a run) named on the
     # row of the task behind it, and in chat's answer to a held task.
