@@ -29,6 +29,7 @@ and cost on every call.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -253,6 +254,63 @@ async def test_a_left_marker_already_counted_is_never_counted_again_at_the_gate(
     assert len(_tries(platform, goal.id)) == 2, "the next try ran"
     spent = engine.store.get(goal.id).decoded_spent()
     assert spent["dollars"] == pytest.approx(2 * TEAM_DOLLARS) and spent["iterations"] == 2, spent
+
+
+async def test_a_second_start_while_a_try_runs_with_its_marker_up_is_refused_and_keeps_the_claim(
+    engine, platform, monkeypatch
+):
+    """Review 6: the gate counts a left marker only when NO try of this daemon
+    holds the goal (``goal.id not in self._iterating``). A try's marker is up
+    the whole time it runs, so without that condition a second start ran the
+    gate, the gate's ``finally`` released the RUNNING try's claim, and a
+    second try started against the same budget row (the double try 08-a round
+    3 closed). Here the first try is held inside ``run_session`` after its
+    marker is up: the second start is refused as already running, starts no
+    session, and the first try's claim and marker stay as they were. No sleep:
+    each wait ends on an event (the 60 s is a hang bound only). MUTATION
+    (red): that condition dropped (a second session starts)."""
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget=BUDGET)
+    real = engine.orch.run_session
+    first_in, second_in, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    held: list[str] = []
+
+    async def held_run(session_id, **kw):
+        if not release.is_set():
+            held.append(session_id)
+            (second_in if first_in.is_set() else first_in).set()
+            await release.wait()
+        return await real(session_id, **kw)
+
+    monkeypatch.setattr(engine.orch, "run_session", held_run)
+    first = asyncio.ensure_future(engine.run_iteration(goal.id))
+    tasks = [first]
+    try:
+        await asyncio.wait_for(first_in.wait(), 60)
+        marker = engine.store.get(goal.id).decoded_checkpoint().get("running_session_id")
+        assert marker and marker == held[0], "the first try's marker is up while it runs"
+
+        second = asyncio.ensure_future(engine.run_iteration(goal.id))
+        second_started = asyncio.ensure_future(second_in.wait())
+        tasks += [second, second_started]
+        await asyncio.wait({second, second_started}, timeout=60, return_when=asyncio.FIRST_COMPLETED)
+        assert not second_in.is_set(), f"a second try started while the first ran: sessions {held}"
+        assert second.done(), "the second start answered while the first try ran"
+        refused = second.result()
+        assert refused.get("refused") is True, refused
+        assert refused["reason"] == "an iteration is already running for this goal", refused
+        assert goal.id in engine._iterating, "the running try's claim was released by the second start"
+        assert len(_tries(platform, goal.id)) == 1
+        assert engine.store.get(goal.id).decoded_checkpoint().get("running_session_id") == marker, (
+            "the running try's marker is left as it is"
+        )
+    finally:
+        release.set()
+        for task in tasks[2:]:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert first.result().get("ok") is True, first.result()
+    assert held == [marker] and len(_tries(platform, goal.id)) == 1
 
 
 @pytest.mark.parametrize("who", ["team", "one agent"])
