@@ -1270,7 +1270,7 @@ def acts_of(kind: str, lane: str, *, own_branch: bool = False, base: str = "", m
 def words(view: dict[str, Any], *, folder: str = "") -> str:
     """The board in a few sentences, by lane with counts (chat's
     ``coding_board``); a card that can go on Tonight's list names its id
-    (24-b). Pure."""
+    (24-b), and so does a card that can be merged (25-c). Pure."""
     counts = view.get("counts") or {}
     total = sum(int(counts.get(lane) or 0) for lane in LANES)
     where = f" in {folder}" if folder else ""
@@ -1297,6 +1297,12 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
     if able:
         said.append("Can go on Tonight's list: " + "; ".join(
             f"\"{c.get('title')}\" is card {c.get('id')}" for c in able) + ".")
+    # 25-c: the ids of the cards that can be merged (``acts_of``'s ``merge``),
+    # so a chat can merge one (``night_land``'s ``cards``).
+    mergeable = [c for c in view.get("cards") or [] if c.get("merge") and c.get("id") not in parents][:10]
+    if mergeable:
+        said.append("Can be merged: " + "; ".join(
+            f"\"{c.get('title')}\" is card {c.get('id')}" for c in mergeable) + ".")
     return " ".join(said) + hidden
 
 

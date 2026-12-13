@@ -36,6 +36,7 @@ import pytest
 from iron_jarvis.daemon.chat_turn import run_chat_turn
 from iron_jarvis.daemon.routes import merge_any as MA
 from iron_jarvis.daemon.schemas import ChatBody
+from iron_jarvis.harness import landing as L
 from iron_jarvis.harness import night_morning as M
 from iron_jarvis.phone import allowed as PA
 from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
@@ -161,6 +162,14 @@ def test_chat_arms_the_merge_for_coding_work_only():
                  "we land at nine tonight", "merge the branch office contacts", "how do I merge two documents?",
                  "merge my notes from the meeting"):
         assert not set(RM.NAMES) & set(REC.record_tools_for(text)), text
+    # A merge that names a session or a branch brings the board's reader,
+    # which names the card of each one that can be merged; a night alone
+    # does not need it.
+    for text in ("merge my coding session's branch into main", "merge the Build session's branch",
+                 "which branches would merge into main?"):
+        assert RM.BOARD in RB.build_tools_for(text), text
+    assert RM.BOARD not in RB.build_tools_for("merge last night's work")
+    assert RM.BOARD not in RB.build_tools_for("undo the merge")
     assert RB.TIERS[RM.MERGE] == REC.RECORD_TOOL_TIERS[RM.MERGE] == "ask"
     assert RB.TIERS[RM.UNDO] == REC.RECORD_TOOL_TIERS[RM.UNDO] == "ask"
     assert RB.TIERS[RM.PREVIEW] == REC.RECORD_TOOL_TIERS[RM.PREVIEW] == "allow"
@@ -300,6 +309,46 @@ async def test_the_reader_merges_nothing_and_says_the_list(app, repo):
     assert res.ok, res.error
     assert "'Add n'" in res.output and "'Add c'" in res.output and RM.PUSH_LINE in res.output
     assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+
+async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):
+    w = await world(app, repo)
+    platform = app.state.platform
+    tool = platform.registry.get(RM.MERGE)
+    ctx = _ctx(app, "chat_stop")
+    before = git("rev-parse", "main", cwd=repo)
+    # A card shown before Emergency stop went on is not a yes after it.
+    check = await tool.spend_check(w["call"], ctx)
+    assert check is not None and check.ask is True
+    platform.config.autonomy_kill_switch = True
+    try:
+        res = await tool.execute(w["call"], ctx)
+        assert not res.ok and res.error == L.EMERGENCY_ON, res
+        # While it is on: no card, the reader says so first, nothing merged.
+        check = await tool.spend_check(w["call"], ctx)
+        assert check is not None and check.ask is False, check
+        res = await tool.execute(w["call"], ctx)
+        assert not res.ok and res.error == L.EMERGENCY_ON, res
+        said = await platform.registry.get(RM.PREVIEW).execute(w["call"], ctx)
+        assert said.ok and said.output.splitlines()[0] == RM.EMERGENCY_LOOK, said.output
+        assert "call night_land" not in said.output
+    finally:
+        platform.config.autonomy_kill_switch = False
+    assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+
+def test_the_board_names_the_cards_that_can_be_merged():
+    """``coding_board``'s words name each card that can be merged by its id
+    (``night_land``'s ``cards``), as they name the cards for Tonight."""
+    from iron_jarvis.harness import board as BD
+
+    card = {"lane": BD.READY, "folder_name": "shop", "why": "Its tests passed.", "tonight": False}
+    view = {"counts": {BD.READY: 2}, "parents": {},
+            "cards": [{**card, "id": "code:chat_a", "title": "Add c", "merge": True},
+                      {**card, "id": "tool:app_b", "title": "Add t", "merge": False}]}
+    said = BD.words(view)
+    assert 'Can be merged: "Add c" is card code:chat_a.' in said, said
+    assert "tool:app_b" not in said
 
 
 # --------------------------------------------------------------------------- #

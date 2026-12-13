@@ -143,10 +143,16 @@ def _q(title: Any) -> str:
     return f"'{t[:79]}…'" if len(t) > 80 else f"'{t}'"
 
 
+#: Emergency stop is on: nothing merges, and no card is shown for a merge.
+EMERGENCY_LOOK = "Emergency stop is on, so nothing can be merged now. Turn it off first."
+
+
 def preview_words(out: dict[str, Any]) -> str:
     """The preview in words, one line each (the card's words, the POST
     lane's refusal and the reader's answer). Names are data. Pure."""
     lines: list[str] = []
+    if out.get("emergency_stop"):
+        lines.append(EMERGENCY_LOOK)
     for land in out.get("landings") or []:
         into = str(land.get("into") or land.get("folder") or "")
         head = str(land.get("words") or "").strip()
@@ -230,7 +236,7 @@ class NightLandPreviewTool(Tool):
             return ToolResult(ok=False, error=why)
         ids = _ready(out)
         tail = (" To merge exactly this, call night_land with the same night and cards: the user says yes on "
-                "its card." if ids else "")
+                "its card." if ids and not out.get("emergency_stop") else "")
         return ToolResult(ok=True, output=preview_words(out) + ("\n" + PUSH_LINE + tail if ids else ""),
                           data={"night": out.get("night") or "", "landings": len(out.get("landings") or []),
                                 "ids": ids,
@@ -266,7 +272,8 @@ class NightLandTool(Tool):
             log.warning("the merge card could not be read", exc_info=True)
             out = None
         ids = _ready(out) if out is not None else []
-        if out is None or not ids:
+        if out is None or not ids or out.get("emergency_stop"):
+            # No card: nothing ready, or Emergency stop is on (execute says so).
             with _LOCK:
                 _MERGE_CARDS.pop(key, None)
             return SpendCheck(ask=False)
@@ -280,6 +287,10 @@ class NightLandTool(Tool):
         with _LOCK:
             shown = _MERGE_CARDS.pop(_key(ctx, args), None)
         out, why = await _look(self.platform, args, put_back=bool(shown))
+        if out is not None and out.get("emergency_stop"):
+            from ..harness.landing import EMERGENCY_ON
+
+            return ToolResult(ok=False, error=EMERGENCY_ON)
         if not shown:
             if out is None:
                 return ToolResult(ok=False, error=why)
@@ -468,13 +479,21 @@ _MERGE_LOOK = re.compile(
     r"\b(?:what|which|anything)\b[^\n.?!]{0,40}?\b(?:merge|merged|merging)\b",
     re.IGNORECASE,
 )
+#: A merge that names a coding session or a branch (not only a night): the
+#: board's reader comes too, because it names each card that can be merged
+#: (``harness/board.words``), and a session is merged by its card.
+_NAMES_A_SESSION = re.compile(r"\b(?:sessions?|branch(?:es)?|build|ready\s+to\s+review)\b", re.IGNORECASE)
+#: The board's reader (``records_build.CodingBoardTool``).
+BOARD = "coding_board"
 
 
 def merge_tools_for(text: str) -> list[str]:
     """The merge tools a chat message asks for. An order to merge arms the
     preview and the merge; an order to undo a merge arms the Undo; a QUESTION
-    keeps only the preview ("what would last night's merge do?"). Never
-    raises; a message with no merge word arms nothing. Pure."""
+    keeps only the preview ("what would last night's merge do?"). A merge
+    that names a session or a branch also arms the board's reader
+    (``coding_board``), which names the card of each one that can be merged.
+    Never raises; a message with no merge word arms nothing. Pure."""
     from . import records as R
 
     try:
@@ -490,6 +509,8 @@ def merge_tools_for(text: str) -> list[str]:
         elif question and _MERGE_LOOK.search(t) is not None and (
                 "night" in t.lower() or "branch" in t.lower() or "coding" in t.lower()):
             out.append(PREVIEW)
+        if PREVIEW in out and _NAMES_A_SESSION.search(t) is not None:
+            out.append(BOARD)
         return list(dict.fromkeys(out))
     except Exception:  # noqa: BLE001 — a matcher fault arms nothing
         log.debug("merge arming failed", exc_info=True)
