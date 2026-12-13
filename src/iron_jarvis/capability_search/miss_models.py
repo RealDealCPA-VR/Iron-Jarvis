@@ -47,6 +47,13 @@ class CapabilityMiss(SQLModel, table=True):
       query may still hold a value the mask hid, maybe from an earlier
       message never kept ("Copy for the makers" then leaves out every way
       of it: ``misses.note_text``).
+    * ``secrets_checked`` (H-28): True when ``misses.keep`` ALSO read the
+      owner's texts with the wider rules (``detections/redact.said_secrets``:
+      a password said in words, a key pasted bare), hid every value they
+      found in the query, and found no label followed by a word they could
+      not judge ("password sunshine"); False when it found one (or had
+      nothing to check); None for an ask kept before those rules. "Copy for
+      the makers" leaves out every way of an ask that is not True.
     """
 
     __tablename__ = "capabilitymiss"
@@ -63,6 +70,7 @@ class CapabilityMiss(SQLModel, table=True):
     group_id: str = Field(default="", index=True)
     created_at: datetime = Field(default_factory=utcnow, index=True)
     query_checked: bool | None = None
+    secrets_checked: bool | None = None
 
 
 class MissGroup(SQLModel, table=True):

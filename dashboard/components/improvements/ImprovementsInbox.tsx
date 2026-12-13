@@ -75,6 +75,9 @@ import {
   FIXED_SEEN_PATH,
   IMPROVEMENT_EVENT_TYPES,
   NIGHT_OFFER_NO,
+  MAKERS_HIDE,
+  MAKERS_NOT_SHOWN,
+  MAKERS_SHOW,
   NIGHT_OFFER_OFF,
   NIGHT_OFFER_ON,
   NIGHT_OFFER_TITLE,
@@ -270,38 +273,79 @@ function CopySelfFixReportButton({ path, label, busy }: { path: string; label: s
   );
 }
 
-/** Next leaps 20-c: "Copy for the makers" on a kept note for the next
- *  version. Reads the note's own text (a GET: the request, its count and the
- *  lookup's own words) only when pressed, and copies it; nothing is sent and
- *  nothing changes. A refusal says the daemon's one sentence. */
+/** Next leaps 20-c: the note for the makers on a kept note for the next
+ *  version. H-28: shown before it is copied. "Show the note" reads the note's
+ *  own text (a GET: the request, its count and the lookup's own words) only
+ *  when pressed and shows it; only then is "Copy for the makers" offered, and
+ *  it copies exactly the text shown (held here, never read again); nothing is
+ *  sent and nothing changes. A refusal says the daemon's one sentence. */
 function CopyMakersNoteButton({ path, label, busy }: { path: string; label: string; busy: boolean }) {
-  const [state, setState] = useState<"" | "reading" | "yes" | "no">("");
+  const [state, setState] = useState<"" | "reading" | "shown" | "refused">("");
+  const [shown, setShown] = useState("");
+  const [copied, setCopied] = useState<"" | "yes" | "no">("");
   const [said, setSaid] = useState("");
-  async function copy() {
+  async function show() {
+    if (state === "shown") {
+      setState("");
+      setShown("");
+      setCopied("");
+      return;
+    }
     setState("reading");
     setSaid("");
+    setCopied("");
     try {
       const note = selfFixReportText(await get<unknown>(path));
       if (!note) throw new Error("no note");
-      await navigator.clipboard.writeText(note);
-      setState("yes");
+      setShown(note);
+      setState("shown");
     } catch (e) {
-      setState("no");
+      setShown("");
+      setState("refused");
       const words = e instanceof Error && "status" in e ? String(e.message || "").slice(0, 300) : "";
       setSaid(words);
     }
   }
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(shown);
+      setCopied("yes");
+    } catch {
+      setCopied("no");
+    }
+  }
+  const open = state === "shown" && !!shown;
   return (
     <>
       <button
         type="button"
-        data-testid="improvement-makers-copy"
+        data-testid="improvement-makers-show"
+        aria-expanded={open}
         disabled={busy || state === "reading"}
-        onClick={() => void copy()}
+        onClick={() => void show()}
         className={DECLINE_CLASS}
       >
-        {state === "yes" ? "Copied" : state === "no" ? "Could not copy" : label}
+        {open ? MAKERS_HIDE : state === "refused" ? MAKERS_NOT_SHOWN : MAKERS_SHOW}
       </button>
+      {open ? (
+        <button
+          type="button"
+          data-testid="improvement-makers-copy"
+          disabled={busy}
+          onClick={() => void copy()}
+          className={DECLINE_CLASS}
+        >
+          {copied === "yes" ? "Copied" : copied === "no" ? "Could not copy" : label}
+        </button>
+      ) : null}
+      {open ? (
+        <pre
+          data-testid="improvement-makers-preview"
+          className="max-h-60 w-full overflow-auto whitespace-pre-wrap rounded-lg bg-black/30 px-3 py-2 font-mono text-[11px] text-zinc-300 [overflow-wrap:anywhere]"
+        >
+          {shown}
+        </pre>
+      ) : null}
       {said ? (
         <p data-testid="improvement-makers-said" className="w-full text-[12px] text-tone-warn [overflow-wrap:anywhere]">
           {said}

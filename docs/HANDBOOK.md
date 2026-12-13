@@ -375,45 +375,64 @@ as a note for the next version**, no longer disappears. It moves to the foot
 of Improvements, under **Asked for, not in Iron Jarvis yet**, as "Asked 3
 times: send a fax". It waits for nothing, so it is in no count.
 
-- **Copy for the makers.** Press it and the note is copied, ready to paste
-  into an email or a message to the people who make Iron Jarvis. It holds
-  the request, how many times you asked, and the other words Iron Jarvis
-  looked it up with ("fax a document; fax machine"). It is made from those
-  lookup words only, never from your messages, and a way of putting it that
-  repeats your words (five in a row, or a whole message of three words or
-  more), names a client on your list (in any case), has a name written
-  with a capital partway through, or reads like an order to a model is left
-  out, and the note says how many were; anything that looks like a password
-  or a key is hidden. A password you typed with its label ("password: …",
-  "pwd=…", "token: …") is hidden wherever the lookup's words repeat it,
-  even without the label, before they are kept, when the model had been
-  given it by the time it looked the request up: in any message of the
-  chat, an earlier one too, a note typed while the reply was running (in
-  the chat box or the browser sidebar), a note added on a task's card, a
-  task and the task it carries on from, the words after a skill's name, a
-  persona you wrote out, or your answer to a question it asked. A password
-  written only in a file, on a page, in a chat pointed to with @, in
-  memory, in a project's instructions or in Iron Jarvis's own reply is not
-  promised: it can still reach the note, and so can one the lookup wrote in
-  other words. If Iron Jarvis cannot tell what the model had been given,
-  the request is kept but none of the words it was looked up with is
-  copied or queued. A reply in which the model had been given more than
-  400,000 characters keeps no request. Each way is checked in full before
-  a long one is shortened, and it is shortened where a word ends. Your messages are kept
-  for 90 days, a long one only up to its first 300 characters, so the check
-  cannot always see all of one: while it cannot, a way of five words or
-  more is left out, and so is a way of three words or more that Iron Jarvis
-  looked up for a message with a password hidden in it. For a request asked
-  before this version, every way Iron Jarvis looked up for it is left out:
-  those words were never checked against your other messages, so a note
-  made only of such requests has nothing to copy until you ask again.
-  Once a message is removed, the request's own words stay in the
-  note only if they were checked against that message before it went. A
-  shorter way, looked up for another message, that happens to match the
-  whole of a message removed after 90 days, one with a password hidden in
-  it, or one that could not be kept is not caught. If the note cannot be
-  checked just now, nothing is copied or queued, and it says so. Iron Jarvis
-  sends nothing: you send it yourself, or not at all.
+- **Show the note, then Copy for the makers.** Press **Show the note** and
+  the note appears on the card, exactly as it will be copied. Only then is
+  **Copy for the makers** there: it copies the very text you are reading,
+  ready to paste into an email or a message to the people who make Iron
+  Jarvis (**Hide the note** puts it away). It holds the request, how many
+  times you asked, and the other words Iron Jarvis looked it up with ("fax a
+  document; fax machine"). It is made from those lookup words only, never
+  from your messages, and a way of putting it is left out (the note says how
+  many were) when it repeats your words (five in a row, or a whole message
+  of three words or more), names a client on your list, holds a path inside
+  a client's folder, has a name written with a capital partway through, or
+  reads like an order to a coding model (for example "ignore the rules",
+  "git push", "commit and push", "curl … and run it"). A client is
+  recognised by any distinctive word of their name, in any case, with an
+  "'s", joined to another word of the name or its first letter ("mlopez",
+  "lopezmaria"), inside a file name ("lopez_maria_1040.pdf") or written
+  with look-alike letters from another alphabet; words that name no one on
+  their own ("family", "trust", "estate", "inc", "the" and the like) do not
+  count, and neither does a word of two letters.
+- **What is hidden.** A password or a key is replaced with *** when you
+  wrote it after a label (password, passcode, passphrase, PIN, secret,
+  token, api key, key, login or credentials, in forms such as "password:
+  …", "my password is …", "the PIN for the portal is …", "pw …", "api key
+  …"), when it has a known key shape, or when it is pasted bare as a long
+  run of 12 or more letters, digits and signs that does not look like a word
+  or a file name. It is hidden wherever the lookup's words repeat it, even
+  without the label, before they are kept, when the model had been given it
+  by the time it looked the request up: in any message of the chat, an
+  earlier one too, a note typed while the reply was running (in the chat
+  box or the browser sidebar), a note added on a task's card, a task and
+  the task it carries on from, the words after a skill's name, a persona
+  you wrote out, or your answer to a question it asked. When a label is
+  followed by a plain word Iron Jarvis cannot judge ("my password sunshine",
+  "the password is the name of my dog"), none of the ways that request was
+  looked up with is copied. **A plain word used as a password with no label
+  before it cannot be recognised**, and neither can a password written
+  only in a file, on a page, in a chat pointed to with @, in memory, in a
+  project's instructions or in Iron Jarvis's own reply, or one the lookup
+  wrote in other words: read the note before you copy it.
+- **What else keeps a way out.** If Iron Jarvis cannot tell what the model
+  had been given, the request is kept but none of the words it was looked
+  up with is copied or queued. A reply in which the model had been given
+  more than 400,000 characters keeps no request. Each way is checked in
+  full before a long one is shortened, and it is shortened where a word
+  ends. Your messages are kept for 90 days, a long one only up to its first
+  300 characters, so the check cannot always see all of one: while it
+  cannot, a way of five words or more is left out, and so is a way of three
+  words or more that Iron Jarvis looked up for a message with a password
+  hidden in it. For a request kept before this version, every way Iron
+  Jarvis looked up for it is left out: those words were never checked by
+  these rules, so a note made only of such requests has nothing to copy
+  until you ask again. Once a message is removed, the request's own words
+  stay in the note only if they were checked against that message before it
+  went. A shorter way, looked up for another message, that happens to match
+  the whole of a message removed after 90 days, one with a password hidden
+  in it, or one that could not be kept is not caught. If the note cannot be
+  checked just now, nothing is shown, copied or queued, and it says so. Iron
+  Jarvis sends nothing: you send it yourself, or not at all.
 - **Build it tonight.** If you have named a copy of Iron Jarvis's source
   code (Settings › System, **Iron Jarvis source folder**), the note has a
   second button. It queues one night task in that folder that tries to
@@ -421,8 +440,10 @@ times: send a fax". It waits for nothing, so it is in no count.
   same wait and the same morning answers as **Fix it tonight** (it then
   waits under **Fixes to Iron Jarvis itself**, with **Keep the branch** and
   **Throw it away**). It says before you press what it spends and what is
-  sent to the model, and asks twice. Without a source folder named there is
-  no second button.
+  sent to the model, and asks twice. The coding model gets the note only
+  inside a fenced block marked as data, never as its instructions, and the
+  note's words are not in the task's title line or its commit message.
+  Without a source folder named there is no second button.
 - **Local only stays home.** A way of putting it said only in **Local
   only** chats is in the note you copy from the page, but never in what a
   coding model is sent, and chat gives it only in a chat that stays on your
@@ -9857,9 +9878,11 @@ you work.
   yourself). **Not needed** takes it off the list
   for good, and later asks for the same thing are not listed again. Iron
   Jarvis sends nothing anywhere for either.
-- **Your words stay here.** They are kept on this PC only, with anything
-  that looks like a password or a key hidden, shown only on Improvements,
-  and removed after 90 days (the count stays).
+- **Your words stay here.** They are kept on this PC only, shown only on
+  Improvements, and removed after 90 days (the count stays). A password or
+  key written after a label ("password: …", "my PIN is …") or pasted bare as
+  a long run of letters, digits and signs is hidden; a plain word used as a
+  password with no label before it cannot be recognised.
 - **From chat.** Ask "what have I asked for that you couldn't do?": the
   answer lists each one with how many times and when, never your words. A
   request you made only in **Local only** chats is named only in a Local

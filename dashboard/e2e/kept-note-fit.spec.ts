@@ -14,10 +14,12 @@ import { expect, test, type Page } from "@playwright/test";
  * ("Maria"), so Copy for the makers is refused in the daemon's own sentence.
  *
  *  1. No source folder named (what someone who does nothing sees): the
- *     daemon's OWN `GET /improvements`. Each note has Copy for the makers only.
- *     Copy on "send a fax" puts the daemon's own note on the clipboard (read
- *     back and compared with `note-text`); Copy on the Maria note shows the
- *     refusal paragraph (`improvement-makers-said`).
+ *     daemon's OWN `GET /improvements`. Each note has Show the note only (H-28:
+ *     the note is shown before it can be copied). Show the note on "send a
+ *     fax" shows the daemon's own note on the card (compared with
+ *     `note-text`), measured; Copy for the makers then puts exactly the text
+ *     shown on the clipboard (read back); Show the note on the Maria note
+ *     shows the refusal paragraph (`improvement-makers-said`) and no Copy.
  *  2. A source folder named: the page's read of `/improvements` is the
  *     daemon's own with each note's Build it tonight added in its wire shape
  *     (`collect.noted_item`: open with what it does, spends and sends; blocked
@@ -50,13 +52,14 @@ const BUILD_SAYS =
   "uses for that folder (a pay-per-use model only within your monthly limit), and the note for the makers, " +
   "Local only ways left out, is sent to that model.";
 const BUILD_NOTHING =
-  "Every way this request was put was said only in Local only chats, names someone or may repeat your " +
-  "own words, so there is nothing a coding model may be sent.";
+  "Every way this request was put was said only in Local only chats, names someone, may hold a password " +
+  "or your own words, or reads as an order, so there is nothing a coding model may be sent.";
 const BUILD_NO_FOLDER =
   "Build it tonight needs the source folder: name the folder that holds Iron Jarvis's source code, or copy " +
   "the note for the makers.";
 const NOTHING_TO_COPY =
-  "Every way this request was put names someone or may repeat your own words, so there is nothing to copy.";
+  "Every way this request was put names someone, may hold a password or your own words, or reads as an " +
+  "order, so there is nothing to copy.";
 
 const SEED_PY = `
 import json, sys
@@ -68,7 +71,9 @@ eng = make_engine(sys.argv[1])
 def kept(asks, queries, unknown):
     gid = ""
     for n, (words, query) in enumerate(zip(asks, queries)):
-        gid = M.keep(eng, words=words, query=query, kind="unknown", unknown=[unknown],
+        # seen: what the model was handed (here the ask itself), so the ask is
+        # checked; an ask kept with no seen is unchecked and gives no way.
+        gid = M.keep(eng, seen=[words], words=words, query=query, kind="unknown", unknown=[unknown],
                      thread_id="note-fit-" + unknown + str(n), surface="chat",
                      now=utcnow() - timedelta(days=len(asks) - n))
     M.answer(eng, gid, M.NOTED)
@@ -200,7 +205,7 @@ for (const size of SIZES) {
   test.describe(`${size.width} × ${size.height}`, () => {
     test.use({ viewport: size });
 
-    test("no source folder named: the notes at the foot, Copy for the makers copies and refuses in words", async ({ page, context, request }) => {
+    test("no source folder named: the notes at the foot, the note shown before Copy for the makers copies it, refused in words", async ({ page, context, request }) => {
       await context.grantPermissions(["clipboard-read", "clipboard-write"]);
       await page.goto("/improvements");
       const group = page.getByTestId("improvements-group-missing_note");
@@ -209,24 +214,37 @@ for (const size of SIZES) {
       await expect(page.locator(CARD(ids.fax))).toContainText("Asked 3 times: send a fax");
       for (const ref of [ids.fax, ids.long, ids.maria]) {
         await expect(page.locator(`${CARD(ref)} [data-testid="improvement-accept"]`)).toHaveCount(0);
-        await expect(page.locator(`${CARD(ref)} [data-testid="improvement-makers-copy"]`)).toHaveText("Copy for the makers");
+        await expect(page.locator(`${CARD(ref)} [data-testid="improvement-makers-show"]`)).toHaveText("Show the note");
+        await expect(page.locator(`${CARD(ref)} [data-testid="improvement-makers-copy"]`)).toHaveCount(0);
       }
       await group.scrollIntoViewIfNeeded();
       const f = await fit(page, [...PARTS(ids.fax), ...PARTS(ids.long), ...PARTS(ids.maria)]);
       await save(page, `no-folder-${size.width}`, f);
       inside(f, "no source folder");
 
+      await page.locator(`${CARD(ids.fax)} [data-testid="improvement-makers-show"]`).click();
+      const preview = page.locator(`${CARD(ids.fax)} [data-testid="improvement-makers-preview"]`);
+      const want = ((await (await request.get(`${DAEMON}/capability/misses/${ids.fax}/note-text`)).json()) as { text: string }).text;
+      await expect(preview).toHaveText(want, { useInnerText: true });
+      await expect(page.locator(`${CARD(ids.fax)} [data-testid="improvement-makers-show"]`)).toHaveText("Hide the note");
+      await page.locator(CARD(ids.fax)).scrollIntoViewIfNeeded();
+      const s = await fit(page, [...PARTS(ids.fax), `${CARD(ids.fax)} [data-testid="improvement-makers-preview"]`]);
+      await save(page, `note-shown-${size.width}`, s);
+      inside(s, "note shown");
       await page.locator(`${CARD(ids.fax)} [data-testid="improvement-makers-copy"]`).click();
       await expect(page.locator(`${CARD(ids.fax)} [data-testid="improvement-makers-copy"]`)).toHaveText("Copied");
-      const want = ((await (await request.get(`${DAEMON}/capability/misses/${ids.fax}/note-text`)).json()) as { text: string }).text;
       // Windows' clipboard hands lines back with CRLF: line ends normalized at the reader.
       const copied = await page.evaluate(() => navigator.clipboard.readText());
-      expect(copied.replace(/\r\n/g, "\n")).toBe(want);
+      const shown = await preview.evaluate((el) => el.textContent ?? "");
+      expect(copied.replace(/\r\n/g, "\n")).toBe(shown);
+      expect(shown).toBe(want);
       expect(want.split("\n")[0]).toBe("A request for the next version of Iron Jarvis: send a fax");
 
-      await page.locator(`${CARD(ids.maria)} [data-testid="improvement-makers-copy"]`).click();
+      await page.locator(`${CARD(ids.maria)} [data-testid="improvement-makers-show"]`).click();
       const said = page.locator(`${CARD(ids.maria)} [data-testid="improvement-makers-said"]`);
       await expect(said).toHaveText(NOTHING_TO_COPY);
+      await expect(page.locator(`${CARD(ids.maria)} [data-testid="improvement-makers-show"]`)).toHaveText("Could not show the note");
+      await expect(page.locator(`${CARD(ids.maria)} [data-testid="improvement-makers-copy"]`)).toHaveCount(0);
       await page.locator(CARD(ids.maria)).scrollIntoViewIfNeeded();
       const g = await fit(page, [...PARTS(ids.maria), `${CARD(ids.maria)} [data-testid="improvement-makers-said"]`]);
       await save(page, `copy-refused-${size.width}`, g);

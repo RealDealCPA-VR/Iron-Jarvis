@@ -72,9 +72,10 @@ names the database of a daemon started on its own root.
 `e2e/kept-note-fit.spec.ts` (next leaps 20-c) opens "Asked for, not in Iron
 Jarvis yet" at the foot of Improvements at 390 × 844 and 1280 × 900, with
 three notes kept into the fresh database by the real `misses.keep` and
-`answer`: with no source folder named (the daemon's own read), Copy for the
-makers puts the daemon's own note on the clipboard and a note whose every
-way names someone shows the refusal in the daemon's sentence; with a source
+`answer`: with no source folder named (the daemon's own read), Show the note
+shows the daemon's own note on the card (measured), Copy for the makers then
+puts exactly the text shown on the clipboard, and a note whose every way
+names someone shows the refusal in the daemon's sentence and no Copy; with a source
 folder named (each note's Build it tonight added in its wire shape), Build
 it tonight says what it does, a note with nothing to send is blocked in
 words, and two presses reach the scratch daemon, which refuses in its own

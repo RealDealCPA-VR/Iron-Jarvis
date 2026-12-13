@@ -6,9 +6,10 @@
  *  - a thing you asked for that you kept as a note waits at the foot, under
  *    "Asked for, not in Iron Jarvis yet", a quiet group in no count, never
  *    "answered where it lives";
- *  - "Copy for the makers" reads the note's own text (a GET of its own
- *    address, only when pressed) and copies it, posting nothing; a refusal
- *    says the daemon's sentence;
+ *  - "Show the note" reads the note's own text (a GET of its own address,
+ *    only when pressed) and shows it; only then is "Copy for the makers"
+ *    offered, and it copies exactly the text shown (no second read), posting
+ *    nothing; a refusal says the daemon's sentence (H-28: show before copy);
  *  - with a source folder named, "Build it tonight" says what it does,
  *    spends and sends before the press, asks twice, and posts only the
  *    note's own `/build`; blocked, it says why and posts nothing;
@@ -26,13 +27,17 @@ const NOTE =
 const SAYS =
   "Queues one night task in your source folder that tries to build it on a branch of its own; Iron Jarvis commits it there and nothing is merged or pushed. It spends the plan usage of the model the night shift uses for that folder (a pay-per-use model only within your monthly limit), and the note for the makers, Local only ways left out, is sent to that model.";
 const NOTHING =
-  "Every way this request was put names someone or may repeat your own words, so there is nothing to copy.";
+  "Every way this request was put names someone, may hold a password or your own words, or reads as an order, so there is nothing to copy.";
+/** The daemon's note when it is read a second time (it may change between
+ *  two reads: a new ask kept, a client added). */
+const NOTE_LATER = `${NOTE}; fax service`;
 
 const H = vi.hoisted(() => ({
   inbox: {} as unknown,
   posts: [] as string[],
   gets: [] as string[],
   refuse: "" as string,
+  reads: 0,
 }));
 
 vi.mock("@/lib/api", () => {
@@ -50,7 +55,9 @@ vi.mock("@/lib/api", () => {
       if (path === "/improvements/night") return { offer: null, night: null };
       if (path === `/capability/misses/${GID}/note-text`) {
         if (H.refuse) throw new ApiError(H.refuse, 409);
-        return { id: GID, text: NOTE, chars: NOTE.length };
+        H.reads += 1;
+        const text = H.reads === 1 ? NOTE : NOTE_LATER;
+        return { id: GID, text, chars: text.length };
       }
       return JSON.parse(JSON.stringify(H.inbox));
     }),
@@ -85,7 +92,7 @@ function note(accept: Record<string, unknown> | null = null, extra: Record<strin
     ref: GID,
     title: "Asked 3 times: send a fax",
     about: "",
-    why: "Kept as a note for the next version on 20 November. Copy for the makers copies the request, how many times you asked and the words Iron Jarvis looked it up with, not your messages, and you send it yourself: Iron Jarvis sends nothing.",
+    why: "Kept as a note for the next version on 20 November. Show the note to read exactly what Copy for the makers copies: the request, how many times you asked and the words Iron Jarvis looked it up with, not your messages. You send it yourself: Iron Jarvis sends nothing.",
     evidence: [],
     created_at: "2026-11-20T10:00:00",
     detail: null,
@@ -120,6 +127,7 @@ beforeEach(() => {
   H.posts = [];
   H.gets = [];
   H.refuse = "";
+  H.reads = 0;
   H.inbox = inbox([note()]);
   copied = [];
   Object.assign(navigator, { clipboard: { writeText: vi.fn(async (t: string) => void copied.push(t)) } });
@@ -142,23 +150,58 @@ describe("a note for the next version", () => {
     expect(shown.map((g) => [g.kind, g.quiet, g.waiting])).toEqual([["missing_note", true, 1]]);
   });
 
-  it("Copy for the makers reads the note's own text only when pressed and copies it, posting nothing", async () => {
+  it("Show the note reads the note's own text only when pressed and shows it; Copy for the makers copies those same bytes, posting nothing", async () => {
     render(<ImprovementsInbox />);
-    const copy = await screen.findByTestId("improvement-makers-copy");
-    expect(copy.textContent).toBe("Copy for the makers");
+    const show = await screen.findByTestId("improvement-makers-show");
+    expect(show.textContent).toBe("Show the note");
+    // Nothing is copied before it is read: no Copy press, no read yet.
+    expect(screen.queryByTestId("improvement-makers-copy")).toBeNull();
+    expect(screen.queryByTestId("improvement-makers-preview")).toBeNull();
     expect(H.gets).not.toContain(`/capability/misses/${GID}/note-text`);
+    fireEvent.click(show);
+    const preview = await screen.findByTestId("improvement-makers-preview");
+    expect(preview.textContent).toBe(NOTE);
+    const copy = screen.getByTestId("improvement-makers-copy");
+    expect(copy.textContent).toBe("Copy for the makers");
     fireEvent.click(copy);
-    await waitFor(() => expect(copied).toEqual([NOTE]));
+    await waitFor(() => expect(copied).toEqual([preview.textContent]));
     await screen.findByText("Copied");
+    // The copy is the text shown: the note was read once, never again.
+    expect(H.gets.filter((g) => g === `/capability/misses/${GID}/note-text`)).toHaveLength(1);
     expect(H.posts).toEqual([]);
   });
 
-  it("a note with nothing to copy says the daemon's sentence and copies nothing", async () => {
+  it("copies the text it showed even when the daemon's note has changed since", async () => {
+    render(<ImprovementsInbox />);
+    fireEvent.click(await screen.findByTestId("improvement-makers-show"));
+    expect((await screen.findByTestId("improvement-makers-preview")).textContent).toBe(NOTE);
+    // A read now would answer NOTE_LATER; the press copies what the owner read.
+    fireEvent.click(screen.getByTestId("improvement-makers-copy"));
+    await waitFor(() => expect(copied).toEqual([NOTE]));
+    expect(copied).not.toContain(NOTE_LATER);
+  });
+
+  it("Hide the note takes the note and its Copy press away", async () => {
+    render(<ImprovementsInbox />);
+    fireEvent.click(await screen.findByTestId("improvement-makers-show"));
+    await screen.findByTestId("improvement-makers-preview");
+    const hide = screen.getByTestId("improvement-makers-show");
+    expect(hide.textContent).toBe("Hide the note");
+    fireEvent.click(hide);
+    await waitFor(() => expect(screen.queryByTestId("improvement-makers-preview")).toBeNull());
+    expect(screen.queryByTestId("improvement-makers-copy")).toBeNull();
+    expect(screen.getByTestId("improvement-makers-show").textContent).toBe("Show the note");
+    expect(copied).toEqual([]);
+  });
+
+  it("a note with nothing to copy says the daemon's sentence, shows nothing and offers no copy", async () => {
     H.refuse = NOTHING;
     render(<ImprovementsInbox />);
-    fireEvent.click(await screen.findByTestId("improvement-makers-copy"));
+    fireEvent.click(await screen.findByTestId("improvement-makers-show"));
     expect((await screen.findByTestId("improvement-makers-said")).textContent).toBe(NOTHING);
-    expect(screen.getByTestId("improvement-makers-copy").textContent).toBe("Could not copy");
+    expect(screen.getByTestId("improvement-makers-show").textContent).toBe("Could not show the note");
+    expect(screen.queryByTestId("improvement-makers-preview")).toBeNull();
+    expect(screen.queryByTestId("improvement-makers-copy")).toBeNull();
     expect(copied).toEqual([]);
   });
 

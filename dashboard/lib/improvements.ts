@@ -317,6 +317,13 @@ export function makersNote(item: ImprovementItem): { path: string; label: string
 /** 20-c: the press's words when the daemon did not send its own. */
 export const MAKERS_COPY = "Copy for the makers";
 
+/** H-28: the note for the makers is shown before it can be copied: the
+ *  press that shows it (and hides it again), and its words when the daemon
+ *  refused (its own sentence is said beside it). */
+export const MAKERS_SHOW = "Show the note";
+export const MAKERS_HIDE = "Hide the note";
+export const MAKERS_NOT_SHOWN = "Could not show the note";
+
 /** 20-c: a kept note for the next version waits for nothing: Copy for the
  *  makers is its use, and Build it tonight (with a source folder named) its
  *  one press. Never "answered where it lives". */

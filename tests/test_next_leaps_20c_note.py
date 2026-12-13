@@ -229,7 +229,8 @@ def _add_row(engine, gid: str, query: str, *, words: str = "fax it") -> None:
     values the mask hid in the owner's messages: ``query_checked``)."""
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words=words, query=M._clean(query, M.QUERY_CHARS), kind="unknown", unknown="fax",
-                              group_id=gid, created_at=utcnow().replace(tzinfo=None), query_checked=True))
+                              group_id=gid, created_at=utcnow().replace(tzinfo=None), query_checked=True,
+                              secrets_checked=True))
         db.commit()
 
 
@@ -327,7 +328,7 @@ def test_a_secret_in_the_lookups_words_is_masked_again(desk):
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words="fax it", query=f"fax with token {key} / send a fax", kind="unknown",
                               unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None),
-                              query_checked=True))
+                              query_checked=True, secrets_checked=True))
         db.commit()
     text = _copy(client, gid).json()["text"]
     assert FILL[:20] not in text, text
@@ -346,7 +347,7 @@ def test_each_query_is_masked_whole_before_it_is_split_into_ways(desk):
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words="fax it", query=f"fax it to {address} / send a fax", kind="unknown",
                               unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None),
-                              query_checked=True))
+                              query_checked=True, secrets_checked=True))
         db.commit()
     assert secret not in M._clean(address, M.MASK_CHARS), "the shared mask hides it on the whole address"
     text = _copy(client, gid).json()["text"]
@@ -397,8 +398,9 @@ def test_a_short_way_of_an_ask_whose_words_are_not_kept_whole_is_left_out(desk, 
     secret = FILL[:16].lower()
     words, query = {
         # The mask hides the value after "pwd:" in the message; the lookup
-        # wrote it without the colon, so its own mask leaves it.
-        "masked": (f"pwd: {secret} fax", f"pwd {secret} fax / fax it over"),
+        # wrote it with no label at all, so no mask can see it (H-28: "pwd X"
+        # without the colon is masked now; a plain run with no label is not).
+        "masked": (f"pwd: {secret} fax", f"send {secret} by fax / fax it over"),
         "nothing_kept": ("", "fax my lease papers / fax it over"),
         "long_few_words": ("fax " + "-" * 300 + " my lease papers", "fax my lease papers / fax it over"),
     }[case]
@@ -1422,7 +1424,8 @@ def test_every_way_of_an_ask_kept_before_the_check_is_left_out(desk, tmp_path, c
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words=kept_words, query=f"fax over a line / {way}", kind="unknown", unknown="fax",
                               group_id=gid, created_at=utcnow().replace(tzinfo=None),
-                              query_checked=True if case == "checked" else None))
+                              query_checked=True if case == "checked" else None,
+                              secrets_checked=True if case == "checked" else None))
         db.commit()
     text = _copy(client, gid).json()["text"]
     lines = text.splitlines()
@@ -1487,7 +1490,7 @@ def test_a_title_one_of_whose_asks_was_kept_before_the_check_is_not_vouched_for_
                      now=utcnow() - timedelta(days=2 - k))
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words=words, query=f"{title} / fax machine", kind="unknown",
-                              unknown="fax", group_id=gid, query_checked=checked,
+                              unknown="fax", group_id=gid, query_checked=checked, secrets_checked=checked,
                               created_at=(utcnow() - timedelta(days=100)).replace(tzinfo=None)))
         group = db.get(MissGroup, gid)
         assert (group.title, group.title_clear) == (title, True)
@@ -1840,12 +1843,14 @@ def test_build_it_tonight_queues_one_fix_and_one_night_task_through_21bs_queue(d
     assert Path(task.folder).resolve() == source.resolve()
     # The night task's words: the title line, the rules for a build, the
     # fenced note (data); never the owner's words, never a Local only way.
-    assert task.words.startswith(f"{SF.TASK_HEAD}{fix.title}\n\n{SF.BUILD_RULES}\n\n{SF.MISSING_REPORT_HEAD}")
+    # H-28: the title line names no word of the note (it is in the fence).
+    head = SF.TASK_HEAD + SF.BUILD_TASK_TITLE.format(times="3 times")
+    assert task.words.startswith(f"{head}\n\n{SF.BUILD_RULES}\n\n{SF.MISSING_REPORT_HEAD}")
     assert "A request for the next version of Iron Jarvis: send a fax" in task.words
     assert SF.FENCE in task.words and len(task.words) < 20_000
     for piece in ("accountant", "signed lease", "Elm Street", "downstairs", "fax sending", "fax a file"):
         assert piece not in task.words, piece
-    assert SF.commit_words({"source": task.source, "words": task.words}) == f"{SF.TASK_HEAD}{fix.title}"
+    assert SF.commit_words({"source": task.source, "words": task.words}) == head
     # The note now says where its build stands, with no second press; the
     # fix waits under Fixes to Iron Jarvis itself as any queued fix does.
     (it,) = _items(client)

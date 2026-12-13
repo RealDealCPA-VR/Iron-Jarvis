@@ -1807,9 +1807,9 @@ def _missing(d: Any) -> Read:
 #: Next leaps 20-c: a kept note for the next version.
 NOTED_COPY_LABEL = "Copy for the makers"
 NOTED_WHY = (
-    "Kept as a note for the next version on {day}. Copy for the makers copies the request, how many times you "
-    "asked and the words Iron Jarvis looked it up with, not your messages, and you send it yourself: Iron "
-    "Jarvis sends nothing."
+    "Kept as a note for the next version on {day}. Show the note to read exactly what Copy for the makers "
+    "copies: the request, how many times you asked and the words Iron Jarvis looked it up with, not your "
+    "messages. You send it yourself: Iron Jarvis sends nothing."
 )
 NOTED_BUILD_STATE = "Its build is under Fixes to Iron Jarvis itself: {words}"
 NOTED_BUILD_KEPT = "Its build was kept: the branch {branch} stays in your source folder."

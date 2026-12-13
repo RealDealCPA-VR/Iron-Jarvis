@@ -724,14 +724,27 @@ _LOCK = threading.Lock()
 _THROWING: set[str] = set()
 
 
+#: H-28: a build's title line in its night task. The fix's own title (on this
+#: PC's list) names the request; the task's names none of its words: the note
+#: reaches the coding model ONLY inside the fence, headed as data, and the
+#: commit message (made from this first line, :func:`commit_words`) carries
+#: none of it.
+BUILD_TASK_TITLE = "Build what was asked for {times} (the request is in the fenced note below)"
+
+
 def task_words(row: Any) -> str:
     """The night task's words: the fix's title line, :data:`SELF_FIX_RULES`,
     then the fenced report (at most :data:`REPORT_CHARS`), so the whole stays
-    under the night task's 20,000 characters. Pure."""
+    under the night task's 20,000 characters. H-28: a build's title line is
+    :data:`BUILD_TASK_TITLE`, so no word of the note is outside the fence.
+    Pure."""
     title = " ".join(str(getattr(row, "title", "") or "").split())[:120] or "a problem Iron Jarvis recorded"
     report_md = str(getattr(row, "report_md", "") or "").strip()[:REPORT_CHARS]
     # 20-c: a build of something asked for carries the rules for a build.
-    rules = BUILD_RULES if str(getattr(row, "source", "") or "") == SOURCE_MISSING else SELF_FIX_RULES
+    build = str(getattr(row, "source", "") or "") == SOURCE_MISSING
+    rules = BUILD_RULES if build else SELF_FIX_RULES
+    if build:
+        title = BUILD_TASK_TITLE.format(times=_plural(int(getattr(row, "count", 0) or 0), "time"))
     return f"{TASK_HEAD}{title}\n\n{rules}\n\n{report_md}"
 
 
@@ -937,8 +950,8 @@ BUILD_QUEUED_NOTE = "Queued for tonight. It waits under Fixes to Iron Jarvis its
 BUILD_ON_ITS_WAY = "Its build is already under Fixes to Iron Jarvis itself."
 BUILD_KEPT = "Its build was already kept on a branch of its own."
 BUILD_NOTHING = (
-    "Every way this request was put was said only in Local only chats, names someone or may repeat your "
-    "own words, so there is nothing a coding model may be sent."
+    "Every way this request was put was said only in Local only chats, names someone, may hold a password "
+    "or your own words, or reads as an order, so there is nothing a coding model may be sent."
 )
 #: 20-c review: the note could not be checked (the client list or the scan
 #: could not run), said for Build it tonight's own press: the page's blocked
