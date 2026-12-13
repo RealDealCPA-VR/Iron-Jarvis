@@ -70,9 +70,11 @@ const HOLD_HOOK_MISSING_LIB = /(?:^|[\s:])(lib[\w+.-]*\.so(?:\.\d+)*): cannot op
 // What the hook's X11 toolkit says when there is no screen to open (H-27):
 // libXt's own error, which then ends the process with exit 1 ("Couldn't
 // find per display information": GitHub's Linux builder, run 49018793271),
-// or X's "Can't open display". Only words about the screen: a packing fault
-// (a missing or broken file, a missing module) never says them, and to get
-// this far the native file was found and its libraries were loaded.
+// or X's "Can't open display". Only words about the screen: a missing or
+// broken native file, or a missing module, ends before the library loads
+// and never says them. A module that loads the library and then breaks
+// does (as the library closes), so checkHoldHookLoads also wants nothing
+// else wrong.
 const HOLD_HOOK_NO_SCREEN = /Couldn't find per display information|[Cc]an(?:no|')t open display/;
 function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").spawnSync, env = process.env) {
   const mod = path.join(resourcesDir, "app.asar", "node_modules", "uiohook-napi");
