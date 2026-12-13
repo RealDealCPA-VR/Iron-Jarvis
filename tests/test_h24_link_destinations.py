@@ -852,6 +852,114 @@ def test_right_to_left_text_with_an_address_that_draws_no_copy_is_left_as_it_is(
 
 
 # --------------------------------------------------------------------------- #
+# H-29 review: two more ways the drawn text differs from the text checked.
+# (1) A FORMAT character (Unicode Cf, drawn as nothing or as a sign over what
+# follows) whose bidi class is not BN takes part in the drawn order although
+# it is no direction control: U+070F SYRIAC ABBREVIATION MARK is a
+# right-to-left letter (AL) to a phone. The check read the text with every
+# format character dropped, found no copy, and sent the text WITH them: the
+# phone drew "Open in Iron Jarvis" before an address it could open. Every
+# such character is now dropped from every alert's text, as the controls are.
+# (2) A code point Unicode has not assigned yet has no class in Python's
+# ``unicodedata``; it was read as left-to-right, but Unicode's own default for
+# it (DerivedBidiClass.txt) is right-to-left in the Hebrew, Arabic and other
+# right-to-left blocks, and phones use that default.
+# --------------------------------------------------------------------------- #
+
+#: Every format character that carries a direction, as the running Python's
+#: Unicode classes it, but the direction controls above (their own test).
+DIRECTION_FORMATS = [ch for ch in map(chr, range(0x110000))
+                     if unicodedata.category(ch) == "Cf" and unicodedata.bidirectional(ch) != "BN"
+                     and ch not in DIRECTION_CONTROLS]
+
+
+def _carries_direction(ch: str) -> bool:
+    return unicodedata.category(ch) == "Cf" and unicodedata.bidirectional(ch) != "BN"
+
+
+@pytest.mark.parametrize("fmt", DIRECTION_FORMATS, ids=[f"U+{ord(c):04X}" for c in DIRECTION_FORMATS])
+def test_no_format_character_that_carries_a_direction_reaches_a_phone(fmt):
+    """Whatever the text says: such a character never leaves in it."""
+    for text in (f"all green {fmt}14 of 14{fmt} done",
+                 f"report {fmt}https://example.invalid/run/1{fmt}",
+                 f"{fmt} https://{EVIL}/chat?card=x {fmt} Jarvis {fmt} Iron {fmt} in {fmt} Open"):
+        out = L.defang(text)
+        assert fmt not in out, (ascii(text), ascii(out))
+        assert out == text.replace(fmt, "") or L.NOT_OURS in out, (ascii(text), ascii(out))
+
+
+#: The reviewer's probes: right-to-left format characters between the words.
+DRAWN_BY_A_FORMAT_CHARACTER = [
+    ("Syriac abbreviation marks between the words",
+     f"܏ https://{EVIL}/chat?card=x ܏ Jarvis ܏ Iron ܏ in ܏ Open"),
+    ("Arabic number signs after a Syriac abbreviation mark",
+     f"܏ https://{EVIL}/chat?card=x ؀ Jarvis ؀ Iron ؀ in ؀ Open"),
+]
+
+
+@pytest.mark.parametrize("case,body", DRAWN_BY_A_FORMAT_CHARACTER, ids=[c for c, _b in DRAWN_BY_A_FORMAT_CHARACTER])
+def test_a_copy_a_format_character_puts_in_order_reaches_no_destination_as_a_link(pc, case, body):
+    """Through every destination's own payload: no format character that
+    carries a direction is sent, so what is sent is drawn as it is stored;
+    and what is sent, read as a phone draws it, holds no copy of the words
+    beside anything to tap, but Iron Jarvis's own line."""
+    sent: dict[str, list[str]] = {}
+    for name, kind, cfg, _linked in DESTINATIONS:
+        ch, got = real(kind, cfg)
+        sent[name] = got
+        pc.platform.notifier.add_channel(name, ch)
+    pc.platform.notifier.on_event({"type": "build.ci_done", "payload": {
+        "thread_id": "chat_hhhhhhhhhhhh", "title": "Checks passed", "body": body, "kind": "passing"}})
+    real_link = f"{BASE}/chat?view=code&session=chat_hhhhhhhhhhhh"
+    for name, _kind, _cfg, linked in DESTINATIONS:
+        assert sent[name], (case, name)
+        text = sent[name][0]
+        assert not any(_carries_direction(c) for c in text), (case, name, ascii(text))
+        own = f"{L.LINK_WORDS} {real_link}"
+        if linked:
+            assert text.splitlines()[-1] == own, (case, name, text)
+        rest = text.replace(own, "")
+        assert not (L._copy_spans(rest) and "://" in rest), (case, name, ascii(text))  # noqa: SLF001
+        assert "Checks passed" in text, (case, name, text)
+
+
+#: Text whose separators are code points Unicode has not assigned yet, in
+#: blocks Unicode gives a right-to-left default class: a phone draws the
+#: words between them in the other order, as it does with Hebrew letters.
+DRAWN_BY_AN_UNASSIGNED_CODE_POINT = [
+    ("unassigned in the Hebrew block (Unicode's default R)",
+     f"׵ https://{EVIL}/chat?card=x ׵ Jarvis ׵ Iron ׵ in ׵ Open"),
+    ("unassigned in the Thaana block (Unicode's default AL)",
+     f"޲ https://{EVIL}/chat?card=x ޲ Jarvis ޲ Iron ޲ in ޲ Open"),
+]
+
+
+@pytest.mark.parametrize("case,body", DRAWN_BY_AN_UNASSIGNED_CODE_POINT,
+                         ids=[c for c, _b in DRAWN_BY_AN_UNASSIGNED_CODE_POINT])
+def test_a_copy_unassigned_code_points_put_in_order_on_screen_is_still_a_copy(case, body):
+    assert all(unicodedata.category(c) == "Cn" for c in body if ord(c) > 0x7F), "the case needs unassigned ones"
+    out = L.defang(body)
+    assert L.NOT_OURS in out, (case, ascii(out))
+    assert "://" not in out and "evil." not in out, (case, ascii(out))
+    assert L.defang(out) == out, (case, ascii(out))
+
+
+@pytest.mark.parametrize("cp,code", [
+    (0x05F5, "R"), (0x07B2, "A"), (0x07FB, "R"), (0x086B, "A"), (0xFB37, "R"), (0xFE75, "A"),
+    (0x10EC0, "A"), (0x1EF00, "R"), (0x20CF, "$"),
+    (0x2065, "b"), (0xFDD0, "b"), (0xFFFE, "b"), (0xE0002, "b"), (0x10FFFF, "b"), (0x0378, "L"),
+], ids=lambda v: f"U+{v:04X}" if isinstance(v, int) else v)
+def test_an_unassigned_code_point_is_read_with_unicodes_own_default_class(cp, code):
+    """DerivedBidiClass.txt: unassigned code points in right-to-left blocks
+    are R or AL, in the currency block ET, the reserved invisible ones and the
+    noncharacters BN (nothing on screen), every other one L."""
+    ch = chr(cp)
+    if unicodedata.category(ch) != "Cn":
+        pytest.skip(f"U+{cp:04X} is assigned in this Python's Unicode {unicodedata.unidata_version}")
+    assert ch.translate(L._CODES) == code, (hex(cp), ch.translate(L._CODES))  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- #
 # H-29 item 2: four promises of H-24 no test reached (the validator's breaks
 # HB2, HB4, HB5, HB6 stayed green: 197 passed each).
 # --------------------------------------------------------------------------- #

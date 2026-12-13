@@ -661,7 +661,64 @@ def _folded(text: str, order: "list[int] | None" = None) -> str:
 #: validator's probe, V2 H24). :func:`defang` drops every one from an alert's
 #: text before anything else, so a phone draws the text as it is stored.
 DIRECTION_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
-_NO_DIRECTION_CONTROLS = {ord(c): None for c in DIRECTION_CONTROLS}
+
+
+def carries_direction(ch: str) -> bool:
+    """H-29 review: is ``ch`` a FORMAT character (Unicode's Cf: drawn as
+    nothing, or as a sign over what follows) that takes part in the order a
+    line is drawn in (its bidi class is not BN, the class UAX #9's rule X9
+    removes)? Every direction control is (:data:`DIRECTION_CONTROLS`), and so
+    are the Arabic number signs U+0600-U+0605 and U+0890-U+0891 and the end
+    of ayah U+06DD and U+08E2 (Arabic numbers, AN), the Syriac abbreviation
+    mark U+070F (a right-to-left letter, AL), the interlinear annotation
+    characters U+FFF9-U+FFFB (neutral), the Kaithi number signs and the
+    Egyptian hieroglyph format controls (left-to-right). Read from Python's
+    ``unicodedata``, so a new one is covered as its Unicode is."""
+    return unicodedata.category(ch) == "Cf" and unicodedata.bidirectional(ch) != "BN"
+
+
+#: :func:`defang`'s first step on every text: each character that
+#: :func:`carries_direction` dropped (``str.translate``), the rest kept.
+_NO_DIRECTION = _ByCode(lambda ch: None if carries_direction(ch) else ch)
+#: H-29 review: the bidi class Unicode gives a code point no character is
+#: assigned to yet (DerivedBidiClass.txt's defaults, Unicode 15.0), which
+#: Python's ``unicodedata`` leaves blank and phones' text engines use: R or
+#: AL in the blocks of right-to-left scripts, ET in the currency symbols,
+#: and (:func:`_bidi_class`) BN for the reserved invisible ones and the
+#: noncharacters; L for every other one.
+_UNASSIGNED_CLASSES = (
+    (0x0590, 0x05FF, "R"), (0x0600, 0x07BF, "AL"), (0x07C0, 0x085F, "R"), (0x0860, 0x08FF, "AL"),
+    (0x20A0, 0x20CF, "ET"), (0xFB1D, 0xFB4F, "R"), (0xFB50, 0xFDCF, "AL"), (0xFDF0, 0xFDFF, "AL"),
+    (0xFE70, 0xFEFF, "AL"), (0x10800, 0x10CFF, "R"), (0x10D00, 0x10D3F, "AL"), (0x10D40, 0x10EBF, "R"),
+    (0x10EC0, 0x10EFF, "AL"), (0x10F00, 0x10F2F, "R"), (0x10F30, 0x10F6F, "AL"), (0x10F70, 0x10FFF, "R"),
+    (0x1E800, 0x1EC6F, "R"), (0x1EC70, 0x1ECBF, "AL"), (0x1ECC0, 0x1ECFF, "R"), (0x1ED00, 0x1ED4F, "AL"),
+    (0x1ED50, 0x1EDFF, "R"), (0x1EE00, 0x1EEFF, "AL"), (0x1EF00, 0x1EFFF, "R"),
+)
+#: The unassigned code points that are Default_Ignorable_Code_Point
+#: (DerivedCoreProperties.txt, Unicode 15.0): BN, nothing on screen.
+_UNASSIGNED_INVISIBLE = ((0x2065, 0x2065), (0xFFF0, 0xFFF8), (0xE0000, 0xE0000), (0xE0002, 0xE001F),
+                         (0xE0080, 0xE00FF), (0xE01F0, 0xE0FFF))
+
+
+def _bidi_class(ch: str) -> str:
+    """``ch``'s bidi class: Python's ``unicodedata``, or for a code point
+    with none (unassigned in its Unicode) Unicode's own default for it
+    (:data:`_UNASSIGNED_CLASSES`; a noncharacter or a reserved invisible
+    one BN), never L for a code point in a right-to-left block."""
+    got = unicodedata.bidirectional(ch)
+    if got:
+        return got
+    cp = ord(ch)
+    if unicodedata.category(ch) != "Cn":
+        return "L"
+    if 0xFDD0 <= cp <= 0xFDEF or (cp & 0xFFFE) == 0xFFFE or any(a <= cp <= b for a, b in _UNASSIGNED_INVISIBLE):
+        return "BN"
+    for a, b, got in _UNASSIGNED_CLASSES:
+        if a <= cp <= b:
+            return got
+    return "L"
+
+
 #: Each bidirectional class (UAX #9) as one letter, so a paragraph's classes
 #: are one string: L, R, A (AL), E (EN), + (ES), $ (ET), N (AN), "," (CS),
 #: m (NSM), b (BN, and the embeddings and overrides X9 removes), B, S,
@@ -669,7 +726,7 @@ _NO_DIRECTION_CONTROLS = {ord(c): None for c in DIRECTION_CONTROLS}
 _CODE_OF = {"L": "L", "R": "R", "AL": "A", "EN": "E", "ES": "+", "ET": "$", "AN": "N", "CS": ",", "NSM": "m",
             "BN": "b", "B": "B", "S": "S", "WS": "W", "ON": "O", "LRE": "b", "LRO": "b", "RLE": "b",
             "RLO": "b", "PDF": "b", "LRI": "O", "RLI": "O", "FSI": "O", "PDI": "O"}
-_CODES = _ByCode(lambda ch: _CODE_OF.get(unicodedata.bidirectional(ch) or "L", "O"))
+_CODES = _ByCode(lambda ch: _CODE_OF.get(_bidi_class(ch), "O"))
 #: The classes that are neutral for rules N1 and N2.
 _NEUTRAL = frozenset("BSWO")
 #: A paragraph that holds one of these is drawn in another order even from
@@ -949,22 +1006,29 @@ def defang(text: str) -> str:
     in such text the invisible characters (Unicode's format characters:
     zero-width spaces and joiners, direction marks) are dropped first, so
     none can split a name and hide it. Any other text comes back as it is,
-    but for H-29's one change to every text: each direction control
-    (:data:`DIRECTION_CONTROLS`) is dropped FIRST, before the copy check
-    and so before it is sent, and the check reads the text both as stored
-    and as a phone draws it (:func:`_copy_spans`: right-to-left letters
-    draw the runs beside them in another order).
+    but for H-29's one change to every text: each format character that
+    takes part in the drawn order (:func:`carries_direction`: every
+    direction control, :data:`DIRECTION_CONTROLS`, and the others, such as
+    U+070F) is dropped FIRST, before the copy check and so before it is
+    sent, and the check reads the text both as stored and as a phone draws
+    it (:func:`_copy_spans`: right-to-left letters draw the runs beside them
+    in another order). What it then reads and what it sends differ only by
+    format characters of class BN, which UAX #9 removes before anything is
+    ordered, so the text checked is drawn as the text sent.
     Pure; its work grows in step with the text (every pattern it runs has
     bounded repeats), but it reads every character, so an async caller runs
     it off the event loop. Never raises."""
     try:
-        s = str(text if text is not None else "").translate(_NO_DIRECTION_CONTROLS)
+        s = str(text if text is not None else "").translate(_NO_DIRECTION)
         if not _copy_spans(s):
             return s
         seen = "".join(c for c in s if unicodedata.category(c) != "Cf")
-        spans = _copy_spans(seen)
-        if not spans or not (_TAPPABLE.search(seen) or "<" in seen or "](" in seen):
+        if not (_TAPPABLE.search(seen) or "<" in seen or "](" in seen):
             return s
+        # A copy found in ``s`` is a copy in ``seen`` (they differ only by
+        # characters of class BN, read as nothing either way); were it ever
+        # not, nothing in the text is left to tap all the same.
+        spans = _copy_spans(seen)
         s = seen
         parts: list[str] = []
         last = 0
@@ -978,6 +1042,6 @@ def defang(text: str) -> str:
     except Exception:  # noqa: BLE001 — never hold an alert back over this
         log.warning("an alert's text could not be checked for a copy of the link", exc_info=True)
         try:
-            return str(text if text is not None else "").translate(_NO_DIRECTION_CONTROLS)
+            return str(text if text is not None else "").translate(_NO_DIRECTION)
         except Exception:  # noqa: BLE001
             return ""

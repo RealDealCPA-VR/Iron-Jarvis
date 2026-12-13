@@ -850,11 +850,12 @@ screen with its own icon.
   script or for any sign an English keyboard does not have, such as a
   circle for an o) and holds an address, those words become **Not Iron
   Jarvis's link** and nothing in it can be tapped, so the link Iron Jarvis
-  adds is always the last line. The characters that set which way a line is
-  drawn (they can make letters stored backwards show as the link's words)
-  are taken out of every alert, and the words are also looked for in the
-  order your phone draws them beside right-to-left writing such as Hebrew or
-  Arabic. A copy with more of its letters swapped is
+  adds is always the last line. The formatting characters that take part
+  in which way a line is drawn (they can make letters stored backwards, or
+  words stored out of order, show as the link's words) are taken out of
+  every alert, and the words are also looked for in the order your phone
+  draws them beside right-to-left writing such as Hebrew or Arabic. A copy
+  with more of its letters swapped is
   read as text in that other script and left as it is, and so is one with a
   letter drawn from two keyboard characters (`\/` for a v). The same goes
   for replies and questions on your phone. It holds the
