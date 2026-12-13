@@ -888,13 +888,18 @@ def prepare(root: Path, config: Any = None, *, home: Any = None, only: "Iterable
         entries = read_heads(walked, config, home=home)
         return Prepared(entries=entries, dups=duplicates(entries), skipped=walked.skipped,
                         taken=walked.taken, offers=pile_offers(root, entries), blocked=walked.blocked, root=root)
-    wanted = {r.casefold() for r in only}
-    mine = Walked(files=[f for f in walked.files if f.rel.casefold() in wanted], skipped=[],
+    from ..core import pathcase
+
+    # Names compared as the disk compares them (``pathcase.fold``): on a
+    # disk that tells cases apart, an arrival "report.pdf" never takes in a
+    # "Report.pdf" the user already had.
+    wanted = {pathcase.fold(r) for r in only}
+    mine = Walked(files=[f for f in walked.files if pathcase.fold(f.rel) in wanted], skipped=[],
                   taken=walked.taken, blocked=walked.blocked)
-    skipped = [s for s in walked.skipped if str(s.get("rel") or "").casefold() in wanted]
+    skipped = [s for s in walked.skipped if pathcase.fold(str(s.get("rel") or "")) in wanted]
     entries = read_heads(mine, config, home=home)
     dups = duplicates(entries)
-    dups.update(copies_of_others(entries, [f for f in walked.files if f.rel.casefold() not in wanted], dups))
+    dups.update(copies_of_others(entries, [f for f in walked.files if pathcase.fold(f.rel) not in wanted], dups))
     return Prepared(entries=entries, dups=dups, skipped=skipped, taken=walked.taken,
                     offers=pile_offers(root, entries), blocked=walked.blocked, root=root)
 

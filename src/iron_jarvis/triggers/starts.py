@@ -374,21 +374,36 @@ def _written_files(kind: str, meta: Any, post: Any) -> list[tuple[str, str, Any]
     return out
 
 
-def _put_back_files(kind: str, meta: Any) -> list[tuple[str, str, Any]]:
-    """Idea 31-c (review): every file the Undo of ONE ``files_move`` row put
-    back where it was, as ``(old place, mode, the bytes it had when it was
-    planned)``, a copy set aside included (None when the plan did not read
-    its bytes: then the place alone tells it). The rule's watcher forgets a
-    file once it leaves the folder, so without this the file an Undo puts
-    back is new to it and the rule sorts it again, taking the Undo away.
-    Never raises."""
-    from ..tools import undo as _undo
+#: Idea 31-c (review 2): the Undo journal kinds whose Undo puts a file back
+#: where it was, so a file can come back into a watched folder: a
+#: ``files_move`` row (a sort's, a chat's or a rule's run's: each move's old
+#: place) and a ``rename_file`` row (its old name, which may be in another
+#: folder). Every other kind's Undo removes a file it made or restores the
+#: bytes of a file that never left (the watcher counts only NEW files).
+PUT_BACK_KINDS = ("files_rename", "file_rename")
 
-    moves = meta.get("moves") if isinstance(meta, dict) else None
-    if kind != _undo.MOVES_UNDO_KIND or not isinstance(moves, list):
+
+def _put_back_files(kind: str, meta: Any) -> list[tuple[str, str, Any]]:
+    """Idea 31-c (review): every file the Undo of ONE row of
+    :data:`PUT_BACK_KINDS` put back where it was, as ``(old place, mode,
+    the bytes it had when it was planned)``: a ``files_move`` row's old
+    places, a copy set aside included (None when its plan did not read its
+    bytes: then the place alone tells it); a ``rename_file`` row's old name
+    (no bytes are kept for a rename: the place alone). A rule's watcher
+    forgets a file once it leaves the folder, so without this the file an
+    Undo puts back is new to it, and a sorting rule moves it again, taking
+    the Undo away. Never raises."""
+    if not isinstance(meta, dict):
         return []
-    return [(str(m["from"]), "raw", m.get("sha256") or None) for m in moves
-            if isinstance(m, dict) and isinstance(m.get("from"), str) and m["from"]]
+    if kind == PUT_BACK_KINDS[0]:
+        moves = meta.get("moves")
+        if not isinstance(moves, list):
+            return []
+        return [(str(m["from"]), "raw", m.get("sha256") or None) for m in moves
+                if isinstance(m, dict) and isinstance(m.get("from"), str) and m["from"]]
+    if kind == PUT_BACK_KINDS[1] and isinstance(meta.get("rename_from"), str) and meta["rename_from"]:
+        return [(str(meta["rename_from"]), "raw", None)]
+    return []
 
 
 def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
@@ -399,9 +414,12 @@ def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
     pausing). Read from the Undo journal of the rule's recent runs (each
     file a run's tools wrote, with the hash of what they left): a file counts
     only when its path AND its bytes are what the run wrote, so a file the
-    user drops is never taken for one. Idea 31-c (review): so is a file the
-    Undo of a rule's sorting move put back where it was (an Undo made in the
-    last ``OWN_RUNS_DAYS`` days, of a run of any age): the Undo stays done.
+    user drops is never taken for one. Idea 31-c (review 2): so is a file
+    ANY Undo made in the last ``OWN_RUNS_DAYS`` days put back where it was
+    (:data:`PUT_BACK_KINDS`: the rule's own sorting move, a sort made in a
+    chat, a rename, another run's move; of a change of any age), with the
+    bytes it was planned with when they were read: the Undo stays done, and
+    a sorting rule never moves that file again.
     Returns the normalized paths. Never raises (``set()``). BLOCKING."""
     rid = str(getattr(rule, "id", "") or "")
     if engine is None or not rid or not paths:
@@ -439,40 +457,24 @@ def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
             for sid, workspace, run_origin, options in rows:
                 if _mine(run_origin, options):
                     runs[sid] = str(workspace or "")
-            recent = set(runs)
-            # The sorting moves UNDONE lately, whatever the age of their run
-            # (an Undo can come days after the move): the rule's own put
-            # their files back, so they start nothing.
+            entries = (db.exec(select(UndoJournal).where(UndoJournal.session_id.in_(list(runs)))).all()  # type: ignore[attr-defined]
+                       if runs else [])
+            # Idea 31-c (review 2): every Undo made lately that put a file
+            # back, WHOEVER made the change (this rule's run, a sort in a
+            # chat, a rename, another run; an Undo can come days after it):
+            # the watcher forgets a file that left its folder, so the file an
+            # Undo puts back is new to it, and a sorting rule would move it
+            # again, taking the Undo away.
             undone = db.exec(
                 select(UndoJournal)
-                .where(UndoJournal.kind == _undo.MOVES_UNDO_KIND)
+                .where(UndoJournal.kind.in_(PUT_BACK_KINDS))  # type: ignore[attr-defined]
                 .where(UndoJournal.applied_at >= since)  # type: ignore[operator]
                 .order_by(UndoJournal.applied_at.desc())  # type: ignore[union-attr]
                 .limit(OWN_RUNS_MAX)
             ).all()
-            older = {j.session_id for j in undone} - set(runs)
-            if older:
-                for sid, workspace, run_origin, options in db.exec(
-                    select(Session.id, Session.workspace_path, Session.origin, Session.options_json)
-                    .where(Session.id.in_(list(older)))  # type: ignore[attr-defined]
-                ).all():
-                    if _mine(run_origin, options):
-                        runs[sid] = str(workspace or "")
-            if not runs:
-                return set()
-            entries = db.exec(select(UndoJournal).where(UndoJournal.session_id.in_(list(runs)))).all()  # type: ignore[attr-defined]
             written: list[tuple[str, str, Any]] = []  # (normalized path, mode, post hash)
-            for j in entries:
-                meta = _undo.read_envelope({"pre_inline": j.pre_inline})
-                # The folder the tool wrote against, as the registry stamped
-                # it on the row; else the run's own folder.
-                base = str((meta.get("workspace") if isinstance(meta, dict) else "") or runs.get(j.session_id, ""))
-                found = (_written_files(j.kind, meta, getattr(j, "post_sha256", None))
-                         if j.session_id in recent else [])
-                if j.applied_at is not None:
-                    # Undone (a run of the last days, or one whose Undo the
-                    # query above found lately).
-                    found += _put_back_files(j.kind, meta)
+
+            def _add(found: list[tuple[str, str, Any]], base: str) -> None:
                 for rel, mode, post in found:
                     if not rel:
                         continue
@@ -480,6 +482,16 @@ def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
                     if not full.is_absolute() and base:
                         full = Path(base) / full
                     written.append((_norm(str(full)), str(mode), post))
+
+            for j in entries:
+                meta = _undo.read_envelope({"pre_inline": j.pre_inline})
+                # The folder the tool wrote against, as the registry stamped
+                # it on the row; else the run's own folder.
+                base = str((meta.get("workspace") if isinstance(meta, dict) else "") or runs.get(j.session_id, ""))
+                _add(_written_files(j.kind, meta, getattr(j, "post_sha256", None)), base)
+            for j in undone:
+                meta = _undo.read_envelope({"pre_inline": j.pre_inline})
+                _add(_put_back_files(j.kind, meta), str((meta.get("workspace") if isinstance(meta, dict) else "") or ""))
         out: set[str] = set()
         for key, mode, post in written:
             if key not in wanted or key in out:
@@ -577,7 +589,8 @@ def file_rule_fire(
         from ..reflex.router import file_context
 
         # Review (05-a): a file the rule's own work wrote is decided (seen)
-        # and starts nothing — the rule never starts itself on its results.
+        # and starts nothing — the rule never starts itself on its results;
+        # nor (idea 31-c) does a file an Undo put back.
         own = own_output(getattr(store, "engine", None), rule,
                          [str(it.get("path") or "") for it in items]) if rule is not None else set()
         answers: dict[int, bool] = {}
@@ -591,7 +604,7 @@ def file_rule_fire(
             norm = _norm(str(it.get("path") or ""))
             if own and norm in own:
                 answers[i] = True
-                log.info("rule %s: %s was written by its own work, so it starts nothing",
+                log.info("rule %s: %s was written by its own work or put back by an Undo, so it starts nothing",
                          rule_id, Path(str(it.get("path") or "")).name)
                 continue
             with lock:

@@ -13,10 +13,15 @@ folder can only come from Iron Jarvis's own record:
   keeps the model's folder;
 * an Undo un-teaches it; a folder that is gone is never made again from
   memory; a folder outside the one being sorted is not used;
-* a sort made in Local only work teaches only Local only plans;
+* a sort made in Local only work (a folder's or a scan's) teaches only
+  Local only plans; only a call that succeeded, was not undone and was not a
+  rehearsal teaches; a "Not sure" document is never filed from memory; a
+  learned folder a scan's plan would spell another way is not used;
 * the client wall: a document that names a confirmed client goes into that
-  client's folder; a learned folder inside a client's folder is never used
-  for a document that does not name that client.
+  client's folder; a learned folder inside a client's folder (a confirmed
+  client's, or a name under a Clients folder) is never used for a document
+  that does not name that client, unless the folder being sorted is inside
+  that same folder.
 """
 
 from __future__ import annotations
@@ -421,6 +426,136 @@ def test_a_scan_keeps_its_learned_folder_after_more_pages_are_read(desk, monkeyp
     assert res.status_code == 200, res.text
     assert res.json()["read"] == 1 and res.json()["card"]["unread"] == []
     assert [d["folder"] for d in res.json()["card"]["documents"]] == ["Money/Northwind", "Bills"]
+
+
+def _edits(card: dict, folder: str = "Money/Northwind") -> list:
+    """The card's documents with the first (the statement) moved to ``folder``."""
+    return [{"pages": d["pages"], "name": d["name"], "folder": folder if i == 0 else d["folder"]}
+            for i, d in enumerate(card["documents"])]
+
+
+def _folders(card: dict) -> list:
+    return [d["folder"] for d in card["documents"]]
+
+
+def test_a_scan_sorted_in_local_only_work_teaches_only_local_only_plans(desk, monkeypatch):
+    """Review 2: a scan's documents written for a plan made in Local only
+    work (Confirm on its card), or written in a Local only turn, teach only
+    Local only plans."""
+    p, client, ws, _planner = desk
+    monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
+    (ws / "Money" / "Northwind").mkdir(parents=True)  # there before: an Undo leaves it
+    # Planned in Local only work, written by Confirm on its card.
+    with egress.local_only_scope(True):
+        first = _plan(p, ws, path=_scan(ws / "scan_jan.pdf", "January"), turn_id="turn-1")
+    res = client.post(f"/documents/stack/{first['plan_id']}/apply", json={"documents": _edits(first)})
+    assert res.status_code == 200, res.text
+    feb = _scan(ws / "scan_feb.pdf", "February")
+    assert _folders(_plan(p, ws, path=feb, turn_id="turn-2")) == ["Statements", "Bills"]
+    with egress.local_only_scope(True):
+        assert _folders(_plan(p, ws, path=feb, turn_id="turn-3")) == ["Money/Northwind", "Bills"]
+    assert client.post(f"/documents/stack/{first['plan_id']}/undo").status_code == 200
+
+    # Planned outside it, written in a Local only turn.
+    second = _plan(p, ws, path=feb, turn_id="turn-4")
+    assert _folders(second) == ["Statements", "Bills"], "the Undo un-taught it"
+    with egress.local_only_scope(True):
+        r = asyncio.run(p.registry.invoke(
+            "stack_apply", {"plan_id": second["plan_id"], "documents": _edits(second)}, _ctx(p, ws, "turn-5"),
+            p.permissions, None, session_allow={"stack_apply"}, allowed_names={"stack_apply"},
+        ))
+    assert r.ok, r.error
+    mar = _scan(ws / "scan_mar.pdf", "March")
+    assert _folders(_plan(p, ws, path=mar, turn_id="turn-6")) == ["Statements", "Bills"]
+    with egress.local_only_scope(True):
+        assert _folders(_plan(p, ws, path=mar, turn_id="turn-7")) == ["Money/Northwind", "Bills"]
+
+
+def test_a_learned_folder_a_scans_plan_would_spell_another_way_is_never_used(desk, monkeypatch):
+    """Review 2: a folder's plan keeps "_", a scan's writes it as a space. A
+    folder learned from a folder's sort that a scan's plan would respell is
+    never used by the scan (it would write into a NEW look-alike folder)."""
+    p, client, ws, _planner = desk
+    _write(ws, "nw_jan.txt")
+    card = _plan(p, ws, turn_id="turn-1")
+    _confirm(client, card, [{"from": "nw_jan.txt", "to": "Money/North_wind/nw_jan.txt"}])
+    assert (ws / "Money" / "North_wind" / "nw_jan.txt").is_file()
+    _write(ws, "nw_feb.txt")
+    assert _row(_plan(p, ws, turn_id="turn-2"), "nw_feb.txt")["to"] == "Money/North_wind/nw_feb.txt"
+    monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
+    scan = _plan(p, ws, path=_scan(ws / "scan_jan.pdf", "January"), turn_id="turn-3")
+    assert _folders(scan) == ["Statements", "Bills"]
+
+
+class OneDocumentPlanner:
+    """A scan's planning call that places only the statement (pages 1-2):
+    pages 3-4 become a "Not sure" document."""
+
+    def __init__(self) -> None:
+        self.manager = None
+
+    async def complete(self, *, system="", messages=None, tools=None, **kw):
+        return RouteResult(LLMResponse(text=json.dumps({"documents": SCAN_ANSWER["documents"][:1]})),
+                           "anthropic", "planner-model")
+
+
+def test_a_not_sure_document_is_never_filed_from_memory(desk, monkeypatch):
+    """Review 2: pages the model could not place stay in the chat's folder
+    for the user to look at, even when their words name a client."""
+    p, client, ws, _planner = desk
+    _confirmed_client(p, ws / "Clients" / "Hartley")
+    monkeypatch.setattr(p.router, "complete", OneDocumentPlanner().complete)
+    card = _plan(p, ws, path=_scan(ws / "scan_jan.pdf", "January", "Prepared for Hartley"), turn_id="turn-1")
+    assert [(d["pages"], d["folder"]) for d in card["documents"]] == [
+        ([1, 2], "Clients/Hartley/Statements"), ([3, 4], ""),
+    ], card["documents"]
+
+
+def test_only_a_sort_that_succeeded_was_kept_and_was_not_a_rehearsal_teaches(desk):
+    """Review 2: ``learned_places`` reads a row only when its call succeeded,
+    neither mark of an Undo is on it (each read alone), and it was not a
+    rehearsal."""
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.core.models import ToolInvocation, UndoJournal
+
+    p, _client, ws, _planner = desk
+    folder = str(ws / "Money" / "Northwind")
+    cases = {
+        "kept": {},
+        "failed": {"ok": False},
+        "undone": {"undone_at": utcnow()},
+        "consumed": {"applied_at": utcnow()},
+        "rehearsed": {"rehearsed": True},
+    }
+    with session_scope(p.engine) as db:
+        for name, marks in cases.items():
+            inv = ToolInvocation(session_id="chat", agent_run_id="chat", tool="files_move",
+                                 **{k: v for k, v in marks.items() if k != "applied_at"})
+            db.add(inv)
+            db.add(UndoJournal(action_id=inv.id, session_id="chat", tool="files_move", kind="files_rename",
+                               applied_at=marks.get("applied_at"),
+                               pre_inline=json.dumps({"placed": [{"key": f"bank statement|{name}", "folder": folder,
+                                                                  "local_only": False}]})))
+        db.commit()
+    assert M.learned_places(p.engine, local_only=False) == {"bank statement|kept": [folder]}
+
+
+def test_a_folder_under_a_clients_folder_is_used_only_when_sorting_inside_it(desk):
+    """Review 2: the client wall for a folder nobody confirmed (a name under
+    a Clients-type folder, as a waiting name's home is read too): a folder
+    learned inside it is used when the folder being sorted is inside that
+    same folder, and never from outside it."""
+    p, client, ws, _planner = desk
+    morgan = ws / "Clients" / "Morgan"
+    _write(ws, "nw_jan.txt")
+    card = _plan(p, ws, turn_id="turn-1")
+    _confirm(client, card, [{"from": "nw_jan.txt", "to": "Clients/Morgan/Bank/nw_jan.txt"}])
+    assert (morgan / "Bank" / "nw_jan.txt").is_file()
+    _write(ws, "nw_feb.txt")
+    assert _row(_plan(p, ws, turn_id="turn-2"), "nw_feb.txt")["to"] == "Statements/nw_feb.txt"
+    _write(morgan, "nw_mar.txt")
+    inside = _plan(p, ws, path=morgan, turn_id="turn-3")
+    assert _row(inside, "nw_mar.txt")["to"] == "Bank/nw_mar.txt", inside["rows"]
 
 
 def test_a_clients_folder_the_plan_would_spell_another_way_is_never_used(desk, monkeypatch):

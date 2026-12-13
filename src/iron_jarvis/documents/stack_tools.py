@@ -310,9 +310,11 @@ class StackPlanTool(Tool):
             )
             if not prep.entries:
                 left = "; ".join(f"{s['rel']}: {s['reason']}" for s in prep.skipped[:5])
-                what = "those files" if rels is not None else "files"
+                # Files named (a rule's arrivals): gone, or left alone.
+                said = (f"None of those files can be sorted in {root}." if rels is not None
+                        else f"There are no files to sort in {root}.")
                 return ToolResult(ok=False, error=(
-                    f"There are no {what} to sort in {root}." + (f" Left as they are: {left}." if left else "")
+                    said + (f" Left as they are: {left}." if left else "")
                     + (" Nothing was moved." if rels is not None else "")
                 ))
             learned = await asyncio.to_thread(lambda: learned_of(ctx.engine, local_only=local_only))

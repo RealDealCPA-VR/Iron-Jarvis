@@ -165,8 +165,10 @@ next file that arrives: its report says what it would do ("This would move
 1 group of files.") and moves nothing. Press **Keep it**, and from then on
 each new file is planned the same way and moved with nobody there:
 
-- only the file that arrived is planned; the rest of the folder, and the
-  files you filed in its folders, stay as they are;
+- only the file that arrived is planned, and the rest of the folder stays
+  as it is. So do the files you file in its folders, when the rule watches
+  the folder itself. A rule that also watches the folders inside it sees a
+  file you file there by hand as new, and sorts it like any other;
 - it carries out only the plan it made itself, moves files only as that
   plan says, and only inside the folders its Limits allow; a move outside
   them stops the run, and the rule's row says **Needs you**;
@@ -176,7 +178,9 @@ each new file is planned the same way and moved with nobody there:
 - a file with the same bytes as one already in the folder is set aside in
   Iron Jarvis's trash, never deleted;
 - its moves are kept like any sort's, with one Undo that puts every file
-  back, and the rule does not move again a file its Undo put back;
+  back. A file an Undo puts back in the folder is not new, so the rule
+  does not move it again: an Undo of the rule's own sort, of a sort you
+  made in a chat, or of a rename;
 - a file the rule's own sort moved never starts the rule again.
 
 Nothing to set up: there is no new setting and no new page.

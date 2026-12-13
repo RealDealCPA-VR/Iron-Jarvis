@@ -8,8 +8,9 @@ nobody there:
 * the whole path, end to end: the rule fires on a new statement, its run
   plans it into the folder the last one went to and moves it there (the
   user's yes was the rule's kept OK); the rule's own move never starts it
-  again, a file the user drops in its place does; a file its Undo puts back
-  does not start it either;
+  again, a file the user drops in its place does; a file any Undo puts back
+  (of its own sort, a sort made in a chat, a rename) does not start it
+  either;
 * only a rule's OWN run (read from the run's row) skips "the user has not
   seen the plan": a chat still is refused; a rule's run is refused a move
   with no plan, a plan it did not make, a move its plan does not hold, and
@@ -30,6 +31,7 @@ import json
 import re
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -193,6 +195,9 @@ def test_a_watched_folder_sorts_a_new_statement_where_the_last_one_went(desk):
 
     # The rule's own move never starts it again; a file the user drops there does.
     assert starts.own_output(p.engine, rule, [str(moved)]) == {starts._norm(str(moved))}  # noqa: SLF001
+    # Only THIS rule's runs: what it moved there is new to another rule.
+    other = SimpleNamespace(id="rule_other", name="Intake summaries")
+    assert starts.own_output(p.engine, other, [str(moved)]) == set()
     moved.write_text("a file the user dropped with this name", encoding="utf-8")
     assert starts.own_output(p.engine, rule, [str(moved)]) == set()
 
@@ -271,6 +276,10 @@ def test_a_rules_run_plans_and_moves_only_the_files_whose_arrival_started_it(des
     # A rule's run with no file recorded plans nothing.
     none = _invoke(p, "stack_plan", {"path": str(ws)}, _run_ctx(p, ws, _run_row(p, ws, arrived=[])))
     assert not none.ok and none.error == FM.RULE_NO_ARRIVALS
+    # Nor does one whose file is gone before it plans it, said in plain words.
+    gone = _invoke(p, "stack_plan", {"path": str(ws)}, _run_ctx(p, ws, _run_row(p, ws, arrived=[ws / "gone.txt"])))
+    assert not gone.ok and gone.error.startswith("None of those files can be sorted in "), gone.error
+    assert gone.error.endswith(" Nothing was moved."), gone.error
 
     # Even a plan of this run that held the user's files (made any other way)
     # moves none of them: every move is of a file that arrived.
@@ -399,6 +408,78 @@ def test_an_undo_of_a_sorting_rules_move_stays_undone(desk):
     arrived.write_text("a file the user dropped with this name", encoding="utf-8")
     copy.write_text("another file the user dropped", encoding="utf-8")
     assert starts.own_output(p.engine, rule, [str(arrived), str(copy)]) == set()
+
+
+def test_a_file_any_undo_puts_back_in_the_watched_folder_starts_nothing(desk):
+    """Review 2 (idea 31-c): the watcher forgets a file that left its folder,
+    so a file ANY Undo puts back is new to it, and a sorting rule would move
+    it again, taking the Undo away. Every door of that kind: a sort made in a
+    chat undone from the chat (``/undo``) or from its card, and a rename
+    undone. A file the user drops with other bytes in a place a sort's Undo
+    freed still starts the rule; an Undo older than the days read does not
+    count."""
+    from datetime import timedelta
+
+    from iron_jarvis.core.ids import utcnow
+
+    _app, p, client, ws, _planner = desk
+    rule = SimpleNamespace(id="rule_sorter", name="Intake sorter")
+    norm = starts._norm  # noqa: SLF001
+    assert starts.PUT_BACK_KINDS[0] == FM.UNDO_KIND
+
+    def _action(tool: str) -> str:
+        with session_scope(p.engine) as db:
+            rows = [r for r in db.exec(select(ToolInvocation)).all() if r.tool == tool and r.undone_at is None]
+        return rows[-1].id
+
+    # A sort made in a chat (Confirm on its card), undone from the chat.
+    _first_sort(p, client, ws)
+    jan = ws / "nw_jan.txt"
+    assert client.post(f"/undo/{_action('files_move')}").status_code == 200
+    assert jan.is_file()
+    # The same sort's card, Confirm then the card's own Undo.
+    feb = _write(ws, "nw_feb.txt")
+    card = _invoke(p, "stack_plan", {"path": str(ws), "files": [str(feb)]}, _chat_ctx(p, ws, "turn-2")).data["stack_plan"]
+    assert client.post(f"/documents/stack/{card['plan_id']}/move", json={}).status_code == 200
+    assert not feb.exists()
+    assert client.post(f"/documents/stack/{card['plan_id']}/undo").status_code == 200
+    assert feb.is_file()
+    # A rename into another folder, undone.
+    bill = _write(ws, "cp_jan.txt")
+    (ws / "Bills").mkdir()
+    renamed = _invoke(p, "rename_file", {"path": "cp_jan.txt", "new_path": "Bills/cp_jan.txt"}, _chat_ctx(p, ws, "turn-3"))
+    assert renamed.ok and not bill.exists(), renamed.error
+    assert client.post(f"/undo/{_action('rename_file')}").status_code == 200
+    assert bill.is_file()
+
+    put_back = [str(jan), str(feb), str(bill)]
+    assert starts.own_output(p.engine, rule, put_back) == {norm(x) for x in put_back}
+    # The user's own file in a place a sort's Undo freed: other bytes, new.
+    jan.write_text("a file the user dropped with this name", encoding="utf-8")
+    assert starts.own_output(p.engine, rule, put_back) == {norm(str(feb)), norm(str(bill))}
+    # An Undo older than the days read: new again, as any file is.
+    with session_scope(p.engine) as db:
+        for j in db.exec(select(UndoJournal).where(UndoJournal.applied_at.is_not(None))).all():  # type: ignore[union-attr]
+            j.applied_at = utcnow() - timedelta(days=starts.OWN_RUNS_DAYS + 1)
+            db.add(j)
+        db.commit()
+    assert starts.own_output(p.engine, rule, put_back) == set()
+
+
+def test_an_arrival_takes_in_only_a_file_of_its_own_name_as_the_disk_compares_names(tmp_path, monkeypatch):
+    """Review 2 (idea 31-c): the files that arrived are matched by name the
+    way the disk compares names. On a disk that tells cases apart (Linux's),
+    an arrival "report.txt" never takes in a "Report.txt" the user had."""
+    import os
+
+    from iron_jarvis.core import pathcase
+    from iron_jarvis.documents import folder_sort as F
+
+    (tmp_path / "Report.txt").write_text("the user's own report", encoding="utf-8")
+    planned = [e.rel for e in F.prepare(tmp_path, None, only=["report.txt"]).entries]
+    assert planned == (["Report.txt"] if os.name == "nt" else []), "this disk's own comparison"
+    monkeypatch.setattr(pathcase, "fold", lambda text: str(text))  # a disk that tells cases apart
+    assert F.prepare(tmp_path, None, only=["report.txt"]).entries == []
 
 
 def test_a_file_outside_the_folder_is_never_planned_with_it(desk):
