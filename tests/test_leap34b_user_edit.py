@@ -722,7 +722,7 @@ def test_a_kept_version_of_a_file_the_app_may_not_read_is_never_shown_or_restore
     assert len(V.versions_of(platform.engine, p)) == 1
 
 
-W_NS ="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 WML = "application/vnd.openxmlformats-officedocument.wordprocessingml."
