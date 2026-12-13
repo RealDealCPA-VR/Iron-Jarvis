@@ -832,6 +832,10 @@ DRAWN_IN_ORDER = [
     ("the same on a phone that draws every line from the right",
      f"https://{EVIL}/x {ALEF} Jarvis (Iron {ALEF}) in {ALEF} Open"),
     ("brackets around in", f"{ALEF} https://{EVIL}/x {ALEF} Jarvis {ALEF} Iron (in {ALEF}) Open"),
+    # H-29 review 3: the reviewer's probe with the angle brackets U+2329 and
+    # U+232A, a pair only when each is read as its canonical equivalent.
+    ("the reviewer's probe in angle brackets",
+     f"{ALEF} https://{EVIL}/x {ALEF} Jarvis 〈Iron {ALEF}〉 in {ALEF} Open"),
     # A phone whose text engine has no limit on how many brackets are open
     # at once (ICU: Android, Chrome) still pairs the brackets after 63 that
     # never close; one that keeps to UAX #9's 63 stops there.
@@ -908,6 +912,11 @@ PAIRED_BRACKETS = [
     ("a mark after a bracket", f"{ALEF} ({BET})́ a", False, f"́){BET}( {ALEF} a"),
     # U+2329 and U+3009 are a pair: U+2329 is canonically U+3008.
     ("a pair of canonically equivalent brackets", f"{ALEF} 〈{BET}〉 a", False, f"〉{BET}〈 {ALEF} a"),
+    # H-29 review 3: the closing side too. U+2329 and U+232A, the plain pair
+    # (each canonically U+3008 and U+3009) ...
+    ("the plain pair U+2329 and U+232A", f"{ALEF} 〈{BET}〉 a", False, f"〉{BET}〈 {ALEF} a"),
+    # ... and U+3008 closed by U+232A (canonically U+3009).
+    ("U+3008 closed by U+232A", f"{ALEF} 〈{BET}〉 a", False, f"〉{BET}〈 {ALEF} a"),
     # BD16: a closing bracket pairs with the nearest opening one that waits
     # for it, even under one that does not ("[" here, left unpaired).
     ("a closing bracket pairs under an unpaired opening one", f"{ALEF} ({BET}[) a", False, f")[{BET}( {ALEF} a"),
