@@ -1048,7 +1048,11 @@ def test_on_linux_a_build_machine_with_no_screen_warns_and_any_other_load_failur
         # end, and the exit becomes 1), but the module is broken: never let off.
         ("linux", {}, {"status": 1, "stdout": "", "stderr": "uiohook-napi loaded with no hook in it\n" + _NO_SCREEN}),
         ("linux", {}, {"status": 1, "stdout": "", "stderr": "[eval]:1\nTypeError: Cannot read properties of undefined (reading 'uIOhook')\n" + _NO_SCREEN}),
-        # 15: under a virtual screen it loads: proven, nothing said, and the probe got that screen.
+        # 15-16: the probe said the hook loaded, then exit 1 with no words
+        # about a screen (another error, or nothing at all): never let off.
+        ("linux", {}, {"status": 1, "stdout": "hold-to-talk-hook-loads\n", "stderr": "Error: something else went wrong"}),
+        ("linux", {}, {"status": 1, "stdout": "hold-to-talk-hook-loads\n", "stderr": ""}),
+        # 17: under a virtual screen it loads: proven, nothing said, and the probe got that screen.
         ("linux", {"DISPLAY": ":99"}, loads),
     ]
     f = tmp_path / "packed.js"
@@ -1067,13 +1071,14 @@ def test_on_linux_a_build_machine_with_no_screen_warns_and_any_other_load_failur
         assert "no screen" in said and "not proven here" in said and "xvfb-run" in said, said
     assert "Couldn't find per display information" in out[0]["warned"][0]
     assert "Can't open display" in out[2]["warned"][0]
-    for i, o in enumerate(out[3:15], start=3):
+    for i, o in enumerate(out[3:17], start=3):
         assert o["ok"] is False, (i, o)
         assert "does not load from the packed app" in o["error"], (i, o["error"])
         assert o["warned"] == [], (i, o["warned"])
-    assert out[15]["ok"] is True and out[15]["r"] == {"checked": True, "loads": "yes"} and out[15]["warned"] == []
+    assert "something else went wrong" in out[15]["error"]
+    assert out[17]["ok"] is True and out[17]["r"] == {"checked": True, "loads": "yes"} and out[17]["warned"] == []
     # The probe runs with the environment the check judged (no screen stays none).
-    assert [o["screens"] for o in out] == [[None], [None], ["  "], [":99"]] + [[None]] * 11 + [[":99"]]
+    assert [o["screens"] for o in out] == [[None], [None], ["  "], [":99"]] + [[None]] * 13 + [[":99"]]
 
 
 _PROBE = """

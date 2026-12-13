@@ -1560,8 +1560,10 @@ def check_hold_to_talk(platform, *, executable: str | None = None) -> dict:
                        fix="Pick a talk key in Settings, System, Desktop app.", level=RECOMMENDED)
     detail = str(report.get("detail") or "")[:200]
     if report.get("why") == "unsupported":
-        # A Linux Wayland session: the desktop app never loads the hook there
-        # (desktop/main.js keyHookUnsupported); restarting changes nothing.
+        # A Linux Wayland session, or a Linux desktop with no X display: the
+        # desktop app never loads the hook there (desktop/main.js
+        # keyHookUnsupported, which sends why in `detail`); restarting
+        # changes nothing.
         return _result(
             name, False,
             "Hold to talk is on, but it does not work on this desktop"
