@@ -830,6 +830,7 @@ async def test_in_place_only_in_the_chats_folder_and_undo_puts_the_bytes_back(pl
                                             ("Open.odp", "convert it to .pptx first"),
                                             ("Macro.pptm", "not changed here"),
                                             ("Template.potx", "not changed here"),
+                                            ("Show.ppsx", "a slide show is not changed here"),
                                             ("Notes.docx", "only edits .pptx decks")])
 async def test_other_files_are_refused_with_the_way_forward(platform, tmp_path, name, says):
     ws = tmp_path / "ws"

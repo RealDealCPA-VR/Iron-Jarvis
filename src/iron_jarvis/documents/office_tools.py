@@ -535,7 +535,7 @@ class PptxEditTool(Tool):
             extra = (
                 " — convert it to .pptx first with convert_document"
                 if source.suffix.lower() in (".ppt", ".odp") else
-                " (a deck with macros or a template is not changed here)"
+                " (a deck with macros, a template or a slide show is not changed here)"
                 if source.suffix.lower() in (".pptm", ".potx", ".potm", ".ppsx", ".ppsm") else ""
             )
             return ToolResult(ok=False, error=f"pptx_edit only edits .pptx decks, not {source.suffix or source.name}{extra}")

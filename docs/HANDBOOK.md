@@ -162,9 +162,9 @@ line.
   name that is open in PowerPoint. It also leaves alone the slide number,
   date and footer PowerPoint fills in, words inside a chart, a slide's speaker
   notes where it has none yet, a .ppt or .odp (convert it to .pptx first), a
-  deck with macros or a template, a deck locked with a password, and a deck
-  in a folder Jarvis may not read (nothing is copied from it). It adds
-  and removes no slides. A deck larger than 100 MB, as saved or once its
+  deck with macros, a template or a slide show, a deck locked with a password,
+  and a deck in a folder Jarvis may not read (nothing is copied from it). It
+  adds and removes no slides. A deck larger than 100 MB, as saved or once its
   parts are unpacked, is not changed, and Jarvis says so; a deck up to that
   size, videos and all, is changed holding about one copy of it in memory,
   not several.
