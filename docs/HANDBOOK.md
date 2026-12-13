@@ -129,6 +129,53 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Sorting learns where things go, and a folder can sort itself (v1.736.0)
+
+The second time you sort, things go where you put them the first time. When
+you sort a scanned pile or a messy folder and press **Confirm**, Iron Jarvis
+keeps where each kind of document from each sender went, with the changes
+you made on the card. The next plan puts a document of the same kind from
+the same sender into that same folder by itself. On a folder's card the row
+says why: **Where the last one of this kind from this sender went.** You can
+still change it before you press Confirm.
+
+- **Both have to match.** A statement from another bank, or a letter from
+  the same bank, is placed the usual way.
+- **Undo forgets it.** Undo on a sort also forgets where that sort put
+  things.
+- **A folder you removed is not made again** from what it remembers, and a
+  remembered folder is used only inside the folder being sorted.
+- **Your clients' folders.** A document that names one of your clients goes
+  into that client's folder: **In Hartley's folder, since it names them.** A
+  folder inside one client's folder is used only for a document that names
+  that client, so the same bank's statement for someone else never goes
+  there. If Iron Jarvis cannot read its list of clients, it uses no
+  remembered folder at all.
+- **Local only.** Where things went in Local only work is used only by Local
+  only work.
+
+**A watched folder can sort itself.** In a chat, say "whenever a file lands
+in my Intake folder, sort it into its folder". The rule rehearses first on
+the next file that arrives: its report says what it would do ("This would
+move 1 group of files.") and moves nothing. Press **Keep it**, and from then
+on each new file is planned the same way and moved with nobody there:
+
+- only the file that arrived is planned; the rest of the folder stays as it
+  is;
+- it moves files only as its own plan says, and only inside the folders its
+  Limits allow; a move outside them stops the run, and the rule's row says
+  **Needs you**;
+- a PDF is moved whole, never split (sorting a scan into its documents is
+  done on its card in a chat); a file with the same bytes as one already in
+  the folder is set aside in Iron Jarvis's trash, never deleted;
+- its moves are kept like any sort's, with one Undo that puts every file
+  back;
+- a file the rule's own sort moved never starts the rule again.
+
+Nothing to set up: there is no new setting and no new page.
+
+---
+
 ## Change the words of a saved deck, and chat beside Word or PowerPoint (v1.736.0)
 
 Say "change the date on slide 3 of Quarterly review.pptx" in Chat about a deck

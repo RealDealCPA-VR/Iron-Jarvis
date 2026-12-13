@@ -898,7 +898,9 @@ def prepare(root: Path, config: Any = None, *, home: Any = None, only: "Iterable
 def rel_of_only(root: Path, paths: "Iterable[Any]") -> "tuple[list[str], list[str]]":
     """``(rels, outside)``: each of ``paths`` (absolute, or relative to
     ``root``) as its place in ``root`` (``a/b.pdf``), and the ones that are
-    not inside it (as the disk reads names). Pure."""
+    not inside it (as the disk reads names). Each path's FOLDER is resolved
+    the way ``root`` was (a short or linked spelling of the same folder is
+    inside); the file itself is never followed. BLOCKING."""
     from ..core import pathcase
 
     rels: list[str] = []
@@ -911,6 +913,11 @@ def rel_of_only(root: Path, paths: "Iterable[Any]") -> "tuple[list[str], list[st
         if not p.is_absolute():
             p = root / p
         p = Path(os.path.normpath(str(p)))
+        try:
+            p = p.parent.resolve() / p.name
+        except (OSError, RuntimeError, ValueError):
+            outside.append(text)
+            continue
         if not pathcase.within(p, root) or p == root:
             outside.append(text)
             continue

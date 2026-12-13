@@ -44,7 +44,7 @@ def learned_of(engine: Any, *, local_only: bool) -> "tuple[dict[str, list[str]],
 
 
 def learn_documents(docs: "list[dict[str, Any]]", page_text: "dict[int, str]", engine: Any, base: Path, *,
-            local_only: bool) -> "dict[str, int]":
+                    local_only: bool) -> "dict[str, int]":
     """A scan's documents put where earlier sorts put their kind and sender,
     or into the folder of the client they name. ``{"place": n, "client": n}``.
     BLOCKING."""
@@ -283,7 +283,7 @@ class StackPlanTool(Tool):
             return ToolResult(ok=False, error="No model is set up to plan where the files go.")
         rels: "list[str] | None" = None
         if only is not None:
-            rels, outside = F.rel_of_only(root, only)
+            rels, outside = await asyncio.to_thread(F.rel_of_only, root, only)
             if outside:
                 return ToolResult(ok=False, error=(
                     f"{outside[0]} is not inside {root}, so it is not sorted with it. Nothing was planned or moved."

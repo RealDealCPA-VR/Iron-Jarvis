@@ -62,6 +62,8 @@ class SortPlanner:
         self.calls: list[dict] = []
         self.answers: list[list[dict]] = []
         self.manager = None
+        #: Files the model says to leave where they are.
+        self.stay: set[str] = set()
 
     async def complete(self, *, system="", messages=None, tools=None, **kw):
         prompt = messages[0].content if messages else ""
@@ -73,7 +75,7 @@ class SortPlanner:
             if what is None:
                 continue
             out.append({"n": int(n), "folder": what[2], "name": name.rsplit(".", 1)[0], "kind": what[0],
-                        "sender": what[1], "reason": "by what it is"})
+                        "sender": what[1], "reason": "by what it is", "stay": name in self.stay})
         self.answers.append(out)
         return RouteResult(LLMResponse(text=json.dumps({"files": out})), "anthropic", "planner-model")
 
@@ -188,12 +190,25 @@ def test_the_same_kind_from_another_sender_or_another_kind_from_the_same_sender_
     assert _row(card, "nw_feb.txt")["to"] == "Money/Northwind/nw_feb.txt"
 
 
+def test_a_file_the_model_leaves_where_it_is_is_never_moved_from_memory(desk):
+    p, client, ws, planner = desk
+    _first_sort(p, client, ws)
+    _write(ws, "nw_feb.txt")
+    planner.stay = {"nw_feb.txt"}
+    card = _plan(p, ws, turn_id="turn-2")
+    assert _row(card, "nw_feb.txt")["to"] == "nw_feb.txt"
+    assert _row(card, "nw_feb.txt")["reason"] != M.LEARNED_REASON
+
+
 def test_an_undo_unteaches_it(desk):
     p, client, ws, _planner = desk
+    # The folder was there before the sort, so the Undo leaves it: only the
+    # record of the sort is gone.
+    (ws / "Money" / "Northwind").mkdir(parents=True)
     first = _first_sort(p, client, ws)
     res = client.post(f"/documents/stack/{first['plan_id']}/undo")
     assert res.status_code == 200, res.text
-    assert (ws / "nw_jan.txt").is_file()
+    assert (ws / "nw_jan.txt").is_file() and (ws / "Money" / "Northwind").is_dir()
     _write(ws, "nw_feb.txt")
     card = _plan(p, ws, turn_id="turn-2")
     assert _row(card, "nw_feb.txt")["to"] == "Statements/nw_feb.txt"
@@ -323,6 +338,7 @@ class ScanPlanner:
 def test_a_scans_statement_goes_where_the_last_one_went_and_an_undo_unteaches_it(desk, monkeypatch):
     p, client, ws, _planner = desk
     monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
+    (ws / "Money" / "Northwind").mkdir(parents=True)  # there before: the Undo leaves it
     first = _plan(p, ws, path=_scan(ws / "scan_jan.pdf", "January"), turn_id="turn-1")
     docs = first["documents"]
     assert [d["folder"] for d in docs] == ["Statements", "Bills"]
@@ -337,5 +353,6 @@ def test_a_scans_statement_goes_where_the_last_one_went_and_an_undo_unteaches_it
 
     res = client.post(f"/documents/stack/{first['plan_id']}/undo")
     assert res.status_code == 200, res.text
+    assert (ws / "Money" / "Northwind").is_dir()
     third = _plan(p, ws, path=ws / "scan_feb.pdf", turn_id="turn-3")
     assert [d["folder"] for d in third["documents"]] == ["Statements", "Bills"]

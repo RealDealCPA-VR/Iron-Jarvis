@@ -4302,7 +4302,8 @@ _ARRIVAL_SORT_RX = re.compile(
     r"(?i)\b(?:(?:sort(?:\s+out)?|organi[sz]e|tidy(?:\s+up)?)\s+(?:it|them|this|these|that|those|each|every"
     r"|any|all|the|new|incoming|arriving|arrived|files?|documents?|docs|scans?|pdfs?|statements?|bills?)\b"
     r"|file\s+(?:it|them|each|every|away)\b"
-    r"|put\s+(?:it|them|each\s+(?:one|file))\s+(?:away|where\s+(?:it|they)\s+belongs?|in\s+(?:its|their)\s+(?:place|folder)s?)\b)"
+    r"|put\s+(?:it|them|each\s+(?:one|file))\s+(?:away|where\s+(?:it|they)\s+belongs?|in\s+(?:its|their)\s+(?:place|folder)s?)\b"
+    r"|move\s+(?:it|them|each(?:\s+(?:one|file|new\s+file))?)\s+(?:in)?to\s+(?:its|their|the\s+right)\s+(?:place|folder)s?\b)"
 )
 
 
