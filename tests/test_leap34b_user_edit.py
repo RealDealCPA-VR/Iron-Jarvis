@@ -695,7 +695,34 @@ def test_the_lines_routes_keep_the_canvas_gates(app, tmp_path):
     assert re.fullmatch(r"[0-9a-f]{64}", got["unread"])
 
 
-W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+@pytest.mark.parametrize("gate", ["the file policy", "a protected folder"])
+def test_a_kept_version_of_a_file_the_app_may_not_read_is_never_shown_or_restored(app, monkeypatch, gate):
+    """H-29 (the validator's break VB4 stayed green: 115 passed): the version
+    routes read the path gate of the file the version was kept of, each
+    time. Once the app may not read that file (the file policy refuses it, or
+    it is in a protected folder) its kept versions are neither shown, nor
+    compared, nor written back over it."""
+    from iron_jarvis.core import fs_policy
+    from iron_jarvis.daemon.routes import documents as routes
+
+    a, platform, _ctx, p = app
+    client = TestClient(a)
+    V.record(platform.engine, platform.config.home, p, p.read_bytes(), made_by="you", words=V.FIRST_WORDS)
+    vid = V.versions_of(platform.engine, p)[0].id
+    assert client.get(f"/documents/versions/{vid}/lines").status_code == 200
+    before = p.read_bytes()
+    if gate == "the file policy":
+        monkeypatch.setattr(routes, "fs_read_ok", lambda path: (False, "That folder is not one Iron Jarvis may read."))
+    else:
+        monkeypatch.setattr(fs_policy, "is_protected_path", lambda path: Path(path) == p)
+    for method, route in (("get", "blocks"), ("get", "lines"), ("post", "restore")):
+        got = getattr(client, method)(f"/documents/versions/{vid}/{route}")
+        assert got.status_code == 403, (route, got.status_code, got.text[:200])
+    assert p.read_bytes() == before
+    assert len(V.versions_of(platform.engine, p)) == 1
+
+
+W_NS ="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 WML = "application/vnd.openxmlformats-officedocument.wordprocessingml."

@@ -1180,3 +1180,62 @@ def test_the_page_words_main_accepts_are_the_pages_own():
 
     page_words = re.findall(r':\s*"([a-z_-]+)"', page[page.index("const WHY = Object.freeze({") :].split("\n")[0])
     assert sorted(page_words) == sorted(re.findall(r'"([a-z_-]+)"', main_why))
+
+
+# ---------------------------------------------------------------------------
+# H-29 (the validator's breaks c7 and c3 stayed green: 32 passed each)
+# ---------------------------------------------------------------------------
+
+
+def test_what_the_recognizer_heard_is_written_nowhere(monkeypatch, capsys):
+    """``feed`` gives back only yes or no: none of the words a frame held
+    reaches a log (any logger, any level: every one is read here as if it
+    were on) or the console."""
+    import logging
+
+    written: list[str] = []
+
+    def handle(self, record):  # every record any logger makes, never passed on
+        written.append(record.getMessage())
+        written.extend(str(a) for a in (record.args or ()) if not isinstance(record.args, dict))
+
+    monkeypatch.setattr(logging.Logger, "isEnabledFor", lambda self, level: True)
+    monkeypatch.setattr(logging.Logger, "handle", handle)
+    rec = _Rec(None, voice_wake.SAMPLE_RATE, voice_wake.grammar_json())
+    heard = ["the blue bicycle", "[unk] hey jarvis", "an umbrella by the door"]
+    got = [voice_wake.feed(rec, b"P" + heard[0].encode()), voice_wake.feed(rec, b"F" + heard[1].encode()),
+           voice_wake.feed(rec, b"F" + heard[2].encode())]
+    assert [hit for hit, _cpu in got] == [False, True, False]
+    out = capsys.readouterr()
+    for words in heard:
+        for line in written + [out.out, out.err]:
+            assert words not in line, (words, line)
+        assert words.split()[-1] not in " ".join(written + [out.out, out.err]), words
+
+
+@requires_node
+def test_the_listener_is_off_unless_it_was_turned_on_and_nothing_else_says_why(tmp_path):
+    """``wakePauseWhy``'s own first answer: not wanted (or wanted by anything
+    but a plain yes) is "off", before any other reason, on a PC where it
+    could otherwise listen; turned on there, nothing pauses it."""
+    script = "\n".join([
+        _decl("WAKE_LOW_BATTERY"),
+        _decl("WAKE_CRASHES_MAX"),
+        _decl("WAKE_LOCK_PLATFORMS"),
+        _lift("function wakePauseWhy("),
+        "const ready = {platform: WAKE_LOCK_PLATFORMS[0], crashes: 0, emergency: false, locked: false,",
+        "               battery: {charging: true, level: 1}};",
+        "const out = {",
+        "  none: wakePauseWhy(null),",
+        "  notWanted: wakePauseWhy({...ready, wanted: false}),",
+        "  unsaid: wakePauseWhy({...ready}),",
+        "  saidInWords: wakePauseWhy({...ready, wanted: 'true'}),",
+        "  saidAsOne: wakePauseWhy({...ready, wanted: 1}),",
+        "  offAndBroken: wakePauseWhy({...ready, wanted: false, crashes: 99, emergency: true, locked: true}),",
+        "  on: wakePauseWhy({...ready, wanted: true}),",
+        "};",
+        "console.log(JSON.stringify(out));",
+    ])
+    out = _run(script, tmp_path, "wake_pause_off")
+    assert out == {"none": "off", "notWanted": "off", "unsaid": "off", "saidInWords": "off", "saidAsOne": "off",
+                   "offAndBroken": "off", "on": None}, out
