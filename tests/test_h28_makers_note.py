@@ -215,9 +215,30 @@ def test_a_way_holding_a_password_said_in_words_is_masked_again_or_left_out(desk
     assert "fax it, pin is ***" in text, text
 
 
+def _best_time(text: str) -> float:
+    """The faster of two reads of *text* (a busy runner's pauses left out)."""
+    times = []
+    for _ in range(2):
+        started = time.perf_counter()
+        M.hidden_runs(text)
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
+#: Below this a read is too short to time against another: a quadratic read
+#: of the larger text would take seconds.
+LINEAR_FLOOR_S = 0.1
+
+
 def test_the_wider_rules_are_linear_on_long_input():
     """The owner's texts are read whole (up to 400,000 characters): label
-    after label, separators and runs of signs, each well under a second."""
+    after label, separators and runs of signs. H-28 review round 4: the
+    test measures how the time GROWS (50,000 then 100,000 characters: at
+    most three times the time, where a linear read takes twice and a
+    quadratic one four times), not a
+    wall-clock limit a slower runner could cross (the slowest piece, "pin
+    no. ", took 1.6 s over 400,000 characters on this PC with other work
+    running)."""
     pieces = ("password is ", "pin: ", "my api key ", "a" * 11 + " ", "-" * 30, "token is the ", "key " * 3,
               "x1" * 40 + " ",
               # H-28 review: a clause after a label, a word that names the
@@ -231,12 +252,17 @@ def test_the_wider_rules_are_linear_on_long_input():
               # label, a no-break space, a quote never closed
               "password, ", "is my password ", "password\u00a0", "password for the ", "password? ",
               'password: "a ', "pin no. ", "the pin for the gate, ", "password is currently a ",
-              "the password? It is ", "the password, which ", "test_a_password_in_a_")
+              "the password? It is ", "the password, which ", "test_a_password_in_a_",
+              # H-28 review round 4: a second value after a comma, "and" or
+              # "/", and a value before "as the password" or "(my password)"
+              "passwords: a1, ", "my passwords are a1 and ", "login: a / ", "a1 as the password ",
+              "a1 (my password) ", "a1 for the PIN ")
+    half = M.HIDDEN_SCAN_CHARS // 8
     for piece in pieces:
-        text = (piece * (M.HIDDEN_SCAN_CHARS // len(piece)))[:M.HIDDEN_SCAN_CHARS - 10]
-        started = time.perf_counter()
-        M.hidden_runs(text)
-        assert time.perf_counter() - started < 3.0, piece
+        small = (piece * (half // len(piece) + 1))[:half]
+        large = (piece * (2 * half // len(piece) + 1))[:2 * half]
+        t_small, t_large = _best_time(small), _best_time(large)
+        assert t_large < LINEAR_FLOOR_S or t_large < 3.0 * t_small, (piece, t_small, t_large)
 
 
 #: H-28 review: plain words with no digit, sign or capital inside (built from
@@ -471,6 +497,77 @@ def test_a_password_label_closed_by_a_new_sentence_or_a_thing_is_judged(phrase):
     from iron_jarvis.detections.redact import said_secrets
 
     assert said_secrets(phrase) == (phrase, False), phrase
+
+
+#: H-28 review round 4: a user name, and a second PIN, built from pieces.
+USER = "j" + "doe"
+PIN2 = "93" + "05"
+#: H-28 review round 4 (the reviewer's probe_e2e_r4): ``(what follows "please
+#: fax the lease, ", the value)``: a second value after a comma, "and", "or"
+#: or a "/" next to a password, login or credentials label, and a value
+#: written before "as the password", "for the PIN" or "(my password)". Each
+#: reached the note with the ask vouched for.
+ROUND4_FORMS = [
+    ("use " + PLAIN + " as the password", PLAIN), ("use " + VAL + " as the password", VAL),
+    ("enter " + PIN + " as the PIN", PIN), (PIN + " for the PIN", PIN), (VAL + " (my password)", VAL),
+    ("my passwords are " + VAL + " and " + PLAIN, PLAIN), ("passwords: " + VAL + ", " + PLAIN, PLAIN),
+    ("credentials: " + USER + " / " + PLAIN, PLAIN), ("credentials: " + USER + " / " + VAL, VAL),
+    ("login: " + USER + " / " + VAL, VAL), ("my login and password are " + USER + " / " + PLAIN, PLAIN),
+    # the same families in other words
+    ("my passwords are " + PLAIN + " and " + PLAIN2, PLAIN2), ("my password is " + VAL + " or " + PLAIN, PLAIN),
+    ('passwords: "' + VAL + '", "' + PLAIN + '"', PLAIN), ("use " + VAL + " for the password", VAL),
+    (PLAIN + " (my password)", PLAIN), ("enter " + PLAIN + " as my bank PIN", PLAIN),
+    (VAL + " (password)", VAL), ("the PIN is " + PIN + " / " + PIN2, PIN2), ("PINs: " + PIN + ", " + PIN2, PIN2),
+]
+
+
+@pytest.mark.parametrize(("lead", "value"), ROUND4_FORMS)
+def test_a_second_value_or_a_value_before_as_the_password_never_reaches_the_note(desk, lead, value):
+    """H-28 review round 4: the value is hidden in the lookup's words before
+    they are kept, or the ask is not vouched for and none of its ways is
+    copied. The lookup's way is two words ("X portal"), so the rule that
+    leaves out a way of three words or more of an ask with a password hidden
+    in it cannot hide the leak."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = "please fax the lease, " + lead
+    gid = _kept(engine, words, f"send a fax / {value} portal", seen=[words])
+    row = _last_row(engine, gid)
+    assert value not in row.query or row.secrets_checked is False, (lead, row.query)
+    text = _note(client, gid)
+    assert value not in text, (lead, text)
+
+
+@pytest.mark.parametrize("phrase", [
+    "fax the lease and ask for the password", "fax it, thanks for the PIN", "look for the password on the form",
+    "fax the lease, the rules for the password are on the page", "fax it, such as the password",
+    "my password is " + VAL + ". Can you fax it", "the PIN is " + PIN + " and the gate is open",
+    "fax it, the same as the password", "fax it, then ask him for the password",
+])
+def test_a_password_label_after_as_or_for_in_an_ordinary_sentence_is_judged(phrase):
+    """The guard for the rules above: an everyday word before "for the
+    password" or "as the password" ("ask for", "thanks for", "such as") is
+    judged, a hidden value followed by a new sentence is judged, and after a
+    PIN a plain word after "and" is an ordinary sentence."""
+    from iron_jarvis.detections.redact import said_secrets
+
+    got, unjudged = said_secrets(phrase)
+    assert unjudged is False, phrase
+    assert got == phrase.replace(VAL, "***").replace(PIN, "***"), (phrase, got)
+
+
+@pytest.mark.parametrize(("phrase", "shown"), [
+    ("my portal login is " + USER + ", password: " + VAL, "my portal login is ***, password: ***"),
+    ("login: " + USER + ", the PIN is " + PIN, "login: ***, the PIN is ***"),
+    ("credentials: " + USER + " and my password is " + VAL, "credentials: *** and my password is ***"),
+])
+def test_another_label_after_the_first_value_reads_its_own_value_and_is_judged(phrase, shown):
+    """The guard for the second-value rule: after a comma or "and", another
+    label (after a determiner at most) is not a second value of the first:
+    it reads its own, and the ask stays vouched for."""
+    from iron_jarvis.detections.redact import said_secrets
+
+    assert said_secrets(phrase) == (shown, False), phrase
 
 
 # --------------------------------------------------------------------------- #

@@ -226,7 +226,7 @@ _SAID_VALUE = re.compile(r"[\"'“‘(\[<]?(?P<x>[^\s\"'”’)\]>,;]{1,200})")
 _VALUE_SIGNS = frozenset("!@#$%^&*+=~_/\\|<>{}[]")
 #: Words that are never a value: what a sentence is made of.
 _FUNCTION_WORDS = frozenset(
-    "a an the my your our their his her its this that these those it i me we you they he she us them "
+    "a an the my your our their his her its this that these those it i me we you they he she us them him "
     "to for of on in at by with from into onto about as and or but so if then than not no nor too also "
     "please now here there just only still every each all any some same other another one none "
     "is are was were be been being am do does did done have has had get gets got can could will would "
@@ -482,8 +482,54 @@ _RELATIVE = frozenset({"which", "that", "who", "whom", "whose"})
 _COPULA = frozenset({"is", "was", "are", "were"})
 
 
-def _run_on(text: str, start: int, stop: int, *, strong: bool,
-            runs: bool) -> "tuple[list[tuple[int, int]], bool]":
+#: H-28 review round 4: the labels after which a second value may follow
+#: the first ("login: jdoe / X", "credentials: jdoe, X"), as after a
+#: password label: any word after a comma, "and", "or" or a word of signs
+#: cannot be judged.
+_PAIR_LABELS = frozenset({"login", "log-in", "logon", "credential"})
+#: The words that join a second value to the first ("X and Y", "X or Y").
+_LIST_WORDS = frozenset({"and", "or"})
+#: What ends a value and may be followed by a second one ("X, Y", "X; Y").
+_LIST_STOPS = frozenset(",;")
+
+
+def _label_at(text: str, pos: int) -> bool:
+    """Does a label (not "pass", which is one only before ``:`` or ``=``)
+    start at *pos*, or after a determiner there ("the password")?"""
+    m = _SAID_LABEL.match(text, pos)
+    if m is None:
+        got = _value_at(text, pos)
+        if got is None or got[2].casefold() not in _DETERMINERS:
+            return False
+        m = _SAID_LABEL.match(text, _H_RUN.match(text, got[1]).end())
+        if m is None:
+            return False
+    return m.group(1).casefold() != "pass"
+
+
+def _more_after(text: str, at: int, pair: bool) -> bool:
+    """H-28 review round 4: is the hidden value, followed at *at* by a
+    comma, "and", "or" or a word of signs, followed on its line by another
+    word that may be a second value? After a password, login or credentials
+    label (*pair*) any word ("passwords: X, sunshine", "credentials: jdoe /
+    sunshine"); after any other label a word with a value's shape ("PINs:
+    4417, 9305"). Only says so (the ask is not vouched for): the word is not
+    hidden, so a "/" between two ways of the lookup never joins them.
+    Another label next, after a determiner at most, is judged: it reads its
+    own value ("my login is bob, password: X", "login: bob, the PIN is X")."""
+    pos = _H_RUN.match(text, at).end()
+    if pos >= len(text) or _LINE_BREAK.match(text, pos):
+        return False
+    if _label_at(text, pos):
+        return False
+    if pair:
+        return True
+    got = _value_at(text, pos)
+    return got is not None and MASK not in got[2] and _value_shaped(got[2])
+
+
+def _run_on(text: str, start: int, stop: int, *, strong: bool, runs: bool,
+            pair: bool = False) -> "tuple[list[tuple[int, int]], bool]":
     """H-28 review round 3: ``(spans to hide, unjudged)`` for the value hidden
     at *start*..*stop* and what runs on from it on its line. A value opened
     with a quote or a bracket runs to its closing sign (all of it hidden:
@@ -495,7 +541,10 @@ def _run_on(text: str, start: int, stop: int, *, strong: bool,
     "my passphrase is: correct horse X"): unjudged after every label but
     key (*runs*). A value already masked (``***``, "glpat-***") is left as
     it is, and what runs on from it is read the same way. A word of signs
-    only ("/" between two ways of the lookup) ends the value."""
+    only ("/" between two ways of the lookup) ends the value. H-28 review
+    round 4: a comma, "and", "or" or a word of signs after the value, then
+    another word on the same line, may be a second value (:func:`_more_after`,
+    *pair*: the label is a password, login or credentials label)."""
     masked = MASK in text[start:stop]
     spans = [] if masked else [(start, stop)]
     close = _CLOSER.get(text[start - 1]) if start > 0 else None
@@ -506,11 +555,22 @@ def _run_on(text: str, start: int, stop: int, *, strong: bool,
             return spans, True  # where the value ends cannot be told
         if at > stop:
             spans = [(start, at)]  # 'password: "sunshine moonlight"' is one value
+        # H-28 review round 4: 'passwords: "X", "Y"'
+        after = _H_RUN.match(text, at + 1).end()
+        if after < len(text) and text[after] in _LIST_STOPS:
+            return spans, _more_after(text, after + 1, pair)
+        got = _value_at(text, after) if after < len(text) else None
+        if got is not None and (_sign_only(got[2]) or got[2].casefold() in _LIST_WORDS):
+            return spans, _more_after(text, got[1], pair)
         return spans, False
     pos = stop
     for _ in range(4):
         pos = _H_RUN.match(text, pos).end()
-        if pos >= len(text) or _LINE_BREAK.match(text, pos) or text[pos] in _TAIL_STOPS or text[pos] in _CLOSING:
+        if pos >= len(text) or _LINE_BREAK.match(text, pos):
+            return spans, False
+        if text[pos] in _LIST_STOPS:
+            return spans, _more_after(text, pos + 1, pair)  # "passwords: X, Y"
+        if text[pos] in _TAIL_STOPS or text[pos] in _CLOSING:
             return spans, False
         got = _value_at(text, pos)
         if got is None:
@@ -518,7 +578,7 @@ def _run_on(text: str, start: int, stop: int, *, strong: bool,
         s, e, word = got
         folded = word.casefold().strip("'’")
         if _sign_only(word):
-            return spans, False
+            return spans, _more_after(text, e, pair)  # "credentials: jdoe / X"
         if MASK in word:
             pos = e
             continue
@@ -526,6 +586,8 @@ def _run_on(text: str, start: int, stop: int, *, strong: bool,
             spans.append((s, e))
             pos = e
             continue
+        if folded in _LIST_WORDS:
+            return spans, _more_after(text, e, pair)  # "my passwords are X and Y"
         if (folded in _FUNCTION_WORDS or folded in _THING_WORDS or _SAID_LABEL.fullmatch(word)
                 or (not strong and folded in _FOLLOWER_WORDS)):
             return spans, False
@@ -533,7 +595,8 @@ def _run_on(text: str, start: int, stop: int, *, strong: bool,
     return spans, False
 
 
-def _tail(text: str, at: int, strong: bool, thing: bool = False) -> "tuple[list[tuple[int, int]], bool]":
+def _tail(text: str, at: int, strong: bool, thing: bool = False,
+          pair: bool = False) -> "tuple[list[tuple[int, int]], bool]":
     """H-28 review round 3: ``(spans to hide, unjudged)`` for a label's tail,
     read from *at* when no rule above hid a value after the label: at most
     :data:`_TAIL_TOKENS` words and signs, across line breaks.
@@ -623,11 +686,11 @@ def _tail(text: str, at: int, strong: bool, thing: bool = False) -> "tuple[list[
         if sym:
             if folded in _FUNCTION_WORDS:
                 return spans, True  # "password for the county site: the …"
-            hidden, unsure = _run_on(text, start, stop, strong=strong, runs=True)
+            hidden, unsure = _run_on(text, start, stop, strong=strong, runs=True, pair=pair)
             return spans + hidden, unsure
         if _value_shaped(word):
             if strong or boundary or fresh or _TAIL_END.match(text, stop):
-                hidden, unsure = _run_on(text, start, stop, strong=strong, runs=True)
+                hidden, unsure = _run_on(text, start, stop, strong=strong, runs=True, pair=pair)
                 return spans + hidden, unsure
             continue  # "pin this chat for 2 days"
         if _SAID_LABEL.fullmatch(word):
@@ -669,6 +732,45 @@ _DETERMINERS = frozenset("my the our your his her their its a an this that".spli
 _BEFORE_LABELS = frozenset({"pin", "pins"})
 
 
+#: H-28 review round 4: everyday words before "as the password" ("such as
+#: the password", "it was saved as the PIN") and before "for the password"
+#: ("ask for the password", "thanks for the PIN"): judged. Any other plain
+#: word there cannot be ("use sunshine as the password").
+_AS_EVERYDAY = frozenset(
+    "such well known soon long much far good used saved stored listed shown written given entered typed sent "
+    "kept set marked labelled labeled named".split()
+)
+_FOR_EVERYDAY = frozenset(
+    "ask asks asked asking look looks looked looking search searches searched searching wait waits waited "
+    "waiting thanks thank check checked checking reach reached request requested prompt prompted reason "
+    "need needs needed room hint thing".split()
+)
+#: The signs that open a label in brackets ("X (my password)").
+_OPENERS = "(["
+
+
+def _judge_before(text: str, head: int, at: int, raw: str,
+                  everyday: frozenset) -> "tuple[tuple[int, int] | None, bool]":
+    """``(span to hide, unjudged)`` for the word *raw* that starts at *at*,
+    written before a password or PIN label (:func:`_before_label`): a value's
+    shape is hidden; a function word, or a word of *everyday*, is judged;
+    any other word cannot be."""
+    if at == head and head > 0 and not text[head - 1].isspace():
+        return None, True  # the word was cut: it cannot be read whole
+    if raw[-1:] in ".,;:!?…":
+        return None, False  # "… done. Is my password …"
+    value = raw.strip("\"'“”‘’()[]<>")
+    if not value:
+        return None, False
+    if _value_shaped(value):
+        start = at + raw.index(value)
+        return (start, start + len(value)), False
+    folded = value.casefold()
+    if folded in _FUNCTION_WORDS or folded in everyday:
+        return None, False
+    return None, True
+
+
 def _before_label(text: str, label_at: int) -> "tuple[tuple[int, int] | None, bool]":
     """H-28 review round 3: ``(span to hide, unjudged)`` for a value written
     before a password or PIN label: "X is my password", "X was the PIN", "X
@@ -677,12 +779,34 @@ def _before_label(text: str, label_at: int) -> "tuple[tuple[int, int] | None, bo
     ("what is my password", "this is the PIN", "it's my password") is
     judged; any other word cannot be judged ("sunshine is the password").
     A word that ends a clause ("done. Is my password …") is not read as
-    such a value. Bounded: at most :data:`_BEFORE_CHARS` characters."""
-    if label_at == 0 or not text[label_at - 1].isspace():
+    such a value. H-28 review round 4: also "X as the password" / "use X as
+    my bank PIN" and "X for the PIN" (an everyday word before "as" or "for"
+    is judged: "such as", "ask for", :data:`_AS_EVERYDAY`,
+    :data:`_FOR_EVERYDAY`, and a thing, a follower or a word that names a
+    value), and the label in brackets after the value: "X (my password)",
+    "X (password)". Bounded: at most :data:`_BEFORE_CHARS` characters."""
+    if label_at == 0 or not (text[label_at - 1].isspace() or text[label_at - 1] in _OPENERS):
         return None, False
     head = max(0, label_at - _BEFORE_CHARS)
     toks = list(_BEFORE_TOKEN.finditer(text, head, label_at))[-4:]
     words = [t.group(0) for t in toks]
+    # H-28 review round 4: "X (my password)", "X (the bank PIN)", "X (password)"
+    for skip in (0, 1, 2):
+        j = len(words) - 1 - skip
+        if j < 0:
+            break
+        opened = max(words[j].rfind(c) for c in _OPENERS)
+        if opened < 0:
+            continue
+        inner = [w.casefold() for w in ([words[j][opened + 1:]] if words[j][opened + 1:] else []) + words[j + 1:]]
+        if (any(not w.isalpha() for w in inner) or len(inner) > 2
+                or (len(inner) == 2 and inner[0] not in _DETERMINERS)):
+            break
+        if opened > 0:
+            return _judge_before(text, head, toks[j].start(), words[j][:opened], frozenset())  # "X(my password)"
+        if j == 0:
+            return None, False
+        return _judge_before(text, head, toks[j - 1].start(), words[j - 1], frozenset())
     for skip in (0, 1, 2):
         j = len(words) - 1 - skip
         if j < 0:
@@ -691,27 +815,20 @@ def _before_label(text: str, label_at: int) -> "tuple[tuple[int, int] | None, bo
         if any(not w.isalpha() for w in between) or (skip == 2 and between[0] not in _DETERMINERS):
             continue
         cand = words[j].casefold()
-        if cand in ("is", "was"):
+        everyday: frozenset = frozenset()
+        if cand in ("is", "was", "as", "for"):
             if j == 0:
                 return None, False
             tok, raw = toks[j - 1], words[j - 1]
+            if cand == "as":
+                everyday = _AS_EVERYDAY | _THING_WORDS | _FOLLOWER_WORDS
+            elif cand == "for":
+                everyday = _FOR_EVERYDAY | _THING_WORDS | _FOLLOWER_WORDS | _COMPOUND_WORDS
         elif cand.endswith(("'s", "’s")) and len(cand) > 2 and between and between[0] in _DETERMINERS:
             tok, raw = toks[j], words[j][:-2]
         else:
             continue
-        if tok.start() == head and head > 0 and not text[head - 1].isspace():
-            return None, True  # the word was cut: it cannot be read whole
-        if raw[-1:] in ".,;:!?…":
-            return None, False  # "… done. Is my password …"
-        value = raw.strip("\"'“”‘’()[]<>")
-        if not value:
-            return None, False
-        if _value_shaped(value):
-            start = tok.start() + raw.index(value)
-            return (start, start + len(value)), False
-        if value.casefold() in _FUNCTION_WORDS:
-            return None, False
-        return None, True
+        return _judge_before(text, head, tok.start(), raw, everyday)
     return None, False
 
 
@@ -816,6 +933,8 @@ def _read_label(text: str, label_at: int, end: int, label: str,
     no value is written before it either."""
     plural = label.endswith("s")
     runs = label not in _NO_RUN_ON
+    # H-28 review round 4: a second value may follow the first
+    pair = strong or label.rstrip("s") in _PAIR_LABELS
     spans: list[tuple[int, int]] = []
     named = False
     # Twice at most: the label, then the label with a word that names the
@@ -888,22 +1007,14 @@ def _read_label(text: str, label_at: int, end: int, label: str,
                 else:
                     span = (start, stop)  # "PIN sunshine", "login jdoe"
         if span is not None:
-            hidden, more = _run_on(text, span[0], span[1], strong=strong, runs=runs)
+            hidden, more = _run_on(text, span[0], span[1], strong=strong, runs=runs, pair=pair)
             spans.extend(hidden)
             unsure = unsure or more
         elif tail is not None and not unsure:
-            hidden, unsure = _tail(text, tail[0], strong, thing=tail[1])
+            hidden, unsure = _tail(text, tail[0], strong, thing=tail[1], pair=pair)
             spans.extend(hidden)
         return spans, unsure, phrase or named
     return spans, False, named
-
-
-def mask_said(value):
-    """H-28: :func:`mask`, then :func:`said_secrets`: the stricter level for
-    text copied out of the PC. Non-strings pass through untouched."""
-    if not isinstance(value, str) or not value:
-        return value
-    return said_secrets(mask(value))[0]
 
 
 #: The evidence fields that can carry a secret.

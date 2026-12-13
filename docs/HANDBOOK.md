@@ -414,7 +414,8 @@ times: send a fax". It waits for nothing, so it is in no count.
   "PIN …", "PIN no. …", "login name …", "api key …", with any kind of space
   between (a no-break space too), on the line after the label, or every
   word of a value in quotes ('password: "two words"'); before a password or
-  PIN label, as in "4417 is my PIN" ("to" after a PIN, key, token,
+  PIN label, as in "4417 is my PIN", "use 4417 as the PIN", "4417 for the
+  PIN" or "4417 (my PIN)" ("to" after a PIN, key, token,
   login or secret counts only when a word such as set, change or reset
   comes before it: "set the PIN to …", never "the key to success"); when it
   has a known key shape; or when it is pasted bare as a long run of 12 or
@@ -434,10 +435,20 @@ times: send a fax". It waits for nothing, so it is in no count.
   a plain word after the label ("my password sunshine", "the password,
   sunshine", "the password? sunshine", "password for the portal
   sunshine"), more words after the one it hid ("my password is currently
-  …", a passphrase of several words), a plain word before "is my password"
-  (or "is my PIN"), or words it cannot follow ("the password is the name
-  of my dog", "the password will remain …", "send the password to my
-  accountant"). That
+  …", a passphrase of several words), any word after a comma, "and", "or"
+  or a "/" that follows the value it hid on the same line ("passwords: …,
+  …", "my passwords are … and …", "my password is …, can you fax it"; the
+  same after a login or credentials label: "login: jdoe / …"; another
+  label there reads its own value: "my login is jdoe, password: …"), a plain
+  word before "is my password", "as the password", "for the password" or
+  "(my password)" (or the same with PIN: "use sunshine as the PIN"; an
+  everyday word there, as in "ask for the password" or "such as the
+  password", is read as an ordinary sentence), or words it cannot follow
+  ("the password is the name of my dog", "the password will remain …",
+  "send the password to my accountant"). After a PIN, key, token or
+  secret, a second value with a digit or a sign after a comma, "and", "or"
+  or a "/" ("PINs: 4417, 9305") is not hidden but counts the same way.
+  That
   word stays in your words on this PC, and none of the ways that request
   was looked up with is copied. A password label at the end of what you
   wrote, or followed by a new sentence ("I forgot my password. Can you …"),
@@ -448,9 +459,14 @@ times: send a fax". It waits for nothing, so it is in no count.
   know ("username", "code" on its own, a verification or one-time code, the
   answer to a security question, or "pass" without a ":" or "="), nor,
   after a PIN, key, token, login or secret, a plain word after a comma or
-  the end of a sentence ("PIN, sunshine"), after a few words ("the PIN for
+  the end of a sentence ("PIN, sunshine"), after a PIN, key, token or
+  secret a second plain word after the value it hid ("PINs: 4417,
+  sunshine"), after a few words ("the PIN for
   the gate sunshine", "the PIN to sunshine" with no word of setting before
-  it) or joined to the label by a sign ("login-jdoe"), nor a password in a
+  it) or joined to the label by a sign ("login-jdoe"), nor a value written
+  before a label in another form ("4417 - my PIN", "jdoe is my login"),
+  nor an everyday word used as a password before "as" or "for" ("use link
+  as the password"), nor a password in a
   later sentence that does not say what it is ("I forgot my password. Can
   you use sunshine"), and neither can a password written only in a file,
   on a page, in a chat pointed to with @, in memory, in a project's
