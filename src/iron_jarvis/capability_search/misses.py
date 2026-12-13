@@ -1248,13 +1248,25 @@ def _name_words_of(spelling: str) -> tuple[frozenset[str], frozenset[str], froze
     return distinctive, frozenset(words), frozenset(w[0] for w in words if w)
 
 
+#: H-28 review: a distinctive word of a client's name this long or longer
+#: is caught joined to ANY letters before or after it ("lopezreturn.pdf",
+#: "thelopez"); a shorter one only joined to the name's own words, their
+#: first letters, a number or a plural s, as an ordinary word may hold it
+#: ("transfer" for a client named Tran, "kitchen" for one named Chen).
+NAME_JOINED_MIN = 5
+
+
 def _holds_a_name_word(way: str, wall: Any) -> bool:
     """H-28: does *way* hold a distinctive word of a client's name, in any
     case, accent or look-alike letter: as a word ("lopez's form", "LOPEZ",
     "m lopez", "lopez_maria_1040.pdf"), with a plural "s", or joined to the
     name's other words, their first letters or a number ("lopezmaria",
-    "mlopez2024")? A word that mixes Latin letters with another script's
-    cannot be judged: True."""
+    "mlopez2024"); H-28 review: or, for a word of :data:`NAME_JOINED_MIN`
+    letters or more, at the start or the end of any longer word
+    ("lopezreturn.pdf", "thelopez form": an everyday word that starts or
+    ends with it is left out too, "purchase" for a client named Chase)? A
+    word that mixes Latin letters with another script's cannot be judged:
+    True."""
     names = getattr(wall, "names", None) or []
     words, mixed = _folded_words(way)
     if mixed:
@@ -1267,6 +1279,8 @@ def _holds_a_name_word(way: str, wall: Any) -> bool:
             continue
         for distinctive, every, initials in names:
             for w in distinctive:
+                if len(w) >= NAME_JOINED_MIN and (core.startswith(w) or core.endswith(w)):
+                    return True
                 at = core.find(w)
                 if at < 0:
                     continue

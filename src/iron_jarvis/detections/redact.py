@@ -205,8 +205,43 @@ _THING_WORDS = frozenset(
     "wrong incorrect invalid valid broken lost forgotten stolen weak strong correct right missing "
     "different saved stored encrypted hidden visible needed new old same unknown blank empty".split()
 )
-#: The space between a label and the word straight after it.
-_GAP = re.compile(r"[ \t]{1,8}")
+#: H-28 review: words that follow key, pin, token, secret, login or
+#: credentials in an ordinary phrase ("key points", "token count", "secret
+#: sauce"): after those labels a plain word NOT among these (nor a function
+#: word or a thing word) is hidden, so this list only keeps ordinary words.
+_FOLLOWER_WORDS = frozenset(
+    "point points takeaway takeaways idea ideas feature features term terms date dates "
+    "finding findings metric metrics figure figures fact facts step "
+    "steps part parts area areas question questions people person player players factor factors moment "
+    "moments item items topic topics theme themes lesson lessons result results goal goals element elements "
+    "component components insight insights highlight highlights decision decisions event events task tasks "
+    "concept concepts message messages sauce santa menu recipe recipes ingredient ingredients "
+    "count counts budget budgets cost costs price prices spend spending pad pads board boards button buttons "
+    "link links flow flows portal portals method methods process attempt "
+    "attempts window windows url urls site sites website websites tab tabs session sessions card cards chain "
+    "chains ring rings fob fobs role roles shortcut shortcuts combination combinations press presses stroke "
+    "strokes binding bindings frame frames map maps drop drops location locations store stores time times "
+    "difference differences reason reasons thing things".split()
+)
+#: H-28 review: words that, said after a label, name the value that follows
+#: ("login name X", "the secret word is X", "login details: X"): the label
+#: and the word are read as one label.
+_COMPOUND_WORDS = frozenset(
+    "id ids name names email emails detail details info information number numbers code codes value values "
+    "word words phrase phrases".split()
+)
+#: The space between a label and the word straight after it: spaces and
+#: tabs, or (H-28 review) up to three line breaks, as in a pasted block
+#: with the label on one line and the value on the next.
+_GAP = re.compile(r"[ \t]{1,8}(?:\r?\n[ \t]{0,8}){0,3}|(?:\r?\n[ \t]{0,8}){1,3}")
+#: H-28 review: a clause between a label and its "is" / ":" that the
+#: separator does not know ("the password I use for the portal is X"): up
+#: to six words on the same line, none ending in a sentence mark or a comma.
+_SAID_CLAUSE = re.compile(
+    r"(?:[ \t]{1,8}[^\s:=]{0,39}[^\s:=.!?;,]){1,6}?"
+    r"(?:[ \t]{0,8}(?P<sym>[:=])|[ \t]{1,8}(?P<word>is|was|are|were)\b)[ \t]{0,8}",
+    re.IGNORECASE,
+)
 #: A run that may be a key pasted bare: letters, digits and signs, 12 or
 #: more (a run of 11 or fewer is read again from each of its characters at
 #: most, so a search is linear).
@@ -273,6 +308,25 @@ def _value_at(text: str, at: int) -> "tuple[int, int, str] | None":
     return start, start + len(trimmed), trimmed
 
 
+def _judged(text: str, at: int, strong: bool, *, sym: bool, dash: bool,
+            word: bool) -> "tuple[tuple[int, int] | None, bool]":
+    """``(span to hide, unjudged)`` for the value that starts at *at*, after
+    a label and its separator (*sym*: ``:`` ``=`` ``->`` ``=>``; *dash*; *word*:
+    is / was / are / were)."""
+    got = _value_at(text, at)
+    if got is None:
+        return None, strong and not sym  # "my password is" and nothing after it
+    start, end, value = got
+    if MASK in value:
+        return None, False
+    folded = value.casefold()
+    if folded in _FUNCTION_WORDS:
+        return None, strong or sym or dash
+    if word and not _value_shaped(value) and folded in _THING_WORDS:
+        return None, False  # "my password is expired", "the token is invalid"
+    return (start, end), False
+
+
 def said_secrets(value: str) -> tuple[str, bool]:
     """H-28: ``(text, unjudged)``: *value* (text :func:`mask` has read) with
     what a person SAYS is a password or a key hidden as ``***`` too, and
@@ -282,19 +336,27 @@ def said_secrets(value: str) -> tuple[str, bool]:
       the next word is hidden, whatever it is, unless it is a function word
       ("password: the …" cannot be judged).
     * A label then "is" / "was" / "are" (after up to three words such as
-      "for the portal"): the next word is hidden, unless it is a function
-      word: then, after a password label (:data:`_STRONG`), it cannot be
-      judged ("my password is the name of my dog").
-    * A label then a word straight after: hidden when it looks like a value
-      (a digit, a sign, a capital inside: :func:`_value_shaped`); a function
-      word or a thing a password has ("password manager") is left as it is;
-      any other plain word after a password label cannot be judged
-      ("password sunshine"); after key, pin, login, token, secret or
-      credentials it is an ordinary phrase ("key points").
+      "for the portal"; H-28 review: or, when a function word follows the
+      label, after up to six words on the same line, :data:`_SAID_CLAUSE`,
+      "the password I use for the portal is X"): the next word is hidden,
+      unless it is a function word: then, after a password label
+      (:data:`_STRONG`), it cannot be judged ("my password is the name of
+      my dog").
+    * A label then a word straight after (spaces, or up to three line
+      breaks: a pasted block): hidden when it looks like a value (a digit, a
+      sign, a capital inside: :func:`_value_shaped`); a function word, a
+      thing a password has ("password manager") or an ordinary follower
+      ("key points", :data:`_FOLLOWER_WORDS`) is left as it is; a word that
+      names the value ("login name", :data:`_COMPOUND_WORDS`) is read as part
+      of the label; any other plain word cannot be judged after a singular
+      password label ("password sunshine") and is HIDDEN after every other
+      label (H-28 review: "PIN sunshine", "login jdoe", "token sunshine",
+      "credentials jdoe", "passwords sunshine").
     * A run of 12 or more letters, digits and signs that is key-shaped
       (:func:`key_shaped`) is hidden whole, wherever it is.
 
-    A value already masked is left. Linear in the text. Pure."""
+    A value already masked is left. Linear in the text (each label reads a
+    bounded stretch after it). Pure."""
     if not isinstance(value, str) or not value:
         return (value if isinstance(value, str) else ""), False
     text = value
@@ -303,48 +365,46 @@ def said_secrets(value: str) -> tuple[str, bool]:
     for m in _SAID_LABEL.finditer(text):
         label = " ".join(m.group(1).casefold().split())
         strong = label.rstrip("s") in _STRONG or label in _STRONG
-        sep = _SAID_SEP.match(text, m.end())
-        if sep is not None:
-            if label == "pass" and not sep.group("sym"):
-                continue  # "pass is …": the verb, not a label
-            got = _value_at(text, sep.end())
-            if got is None:
-                if strong and not sep.group("sym"):
-                    unjudged = True  # "my password is" and nothing after it
-                continue
-            start, end, word = got
-            if MASK in word:
-                continue
-            folded = word.casefold()
-            if folded in _FUNCTION_WORDS:
-                if strong or sep.group("sym") or sep.group("dash"):
-                    unjudged = True
-                continue
-            if sep.group("word") and not _value_shaped(word) and folded in _THING_WORDS:
-                continue  # "my password is expired", "the token is invalid"
-            spans.append((start, end))
-            continue
-        if label == "pass" or label.endswith("s"):
-            # "pass" (the verb) or a plural said straight before a word is an
-            # ordinary phrase ("pass the salt", "the keys go back").
-            continue
-        gap = _GAP.match(text, m.end())
-        if gap is None:
-            continue
-        got = _value_at(text, gap.end())
-        if got is None:
-            continue
-        start, end, word = got
-        if MASK in word:
-            continue
-        if _value_shaped(word):
-            spans.append((start, end))
-            continue
-        folded = word.casefold().strip("'’")
-        if folded in _FUNCTION_WORDS or folded in _THING_WORDS or _SAID_LABEL.fullmatch(word):
-            continue
-        if strong:
-            unjudged = True
+        plural = label.endswith("s")
+        end = m.end()
+        # Twice at most: the label, then the label with a word that names
+        # the value ("login name", "the secret word").
+        for again in (False, True):
+            span: "tuple[int, int] | None" = None
+            unsure = False
+            sep = _SAID_SEP.match(text, end)
+            if sep is not None:
+                if label == "pass" and not sep.group("sym"):
+                    break  # "pass is …": the verb, not a label
+                span, unsure = _judged(text, sep.end(), strong, sym=sep.group("sym") is not None,
+                                       dash=sep.group("dash") is not None, word=sep.group("word") is not None)
+            elif label != "pass":  # "pass" is a label only before ":" or "=" ("pass the salt")
+                gap = _GAP.match(text, end)
+                got = _value_at(text, gap.end()) if gap is not None else None
+                if got is not None and MASK not in got[2]:
+                    start, stop, word = got
+                    folded = word.casefold().strip("'’")
+                    if _value_shaped(word):
+                        span = (start, stop)
+                    elif folded in _FUNCTION_WORDS:
+                        clause = _SAID_CLAUSE.match(text, end)
+                        if clause is not None:
+                            span, unsure = _judged(text, clause.end(), strong,
+                                                   sym=clause.group("sym") is not None, dash=False,
+                                                   word=clause.group("word") is not None)
+                    elif folded in _COMPOUND_WORDS and not again:
+                        end = stop
+                        continue  # "login name …": read on from the word
+                    elif folded in _THING_WORDS or folded in _FOLLOWER_WORDS or _SAID_LABEL.fullmatch(word):
+                        pass  # "password manager", "key points", "pin code"
+                    elif strong and not plural:
+                        unsure = True  # "password sunshine": it may be the password
+                    else:
+                        span = (start, stop)  # "PIN sunshine", "login jdoe"
+            if span is not None:
+                spans.append(span)
+            unjudged = unjudged or unsure
+            break
     for m in _KEY_RUN.finditer(text):
         if key_shaped(m.group(0)):
             core = m.group(0).strip("._-")

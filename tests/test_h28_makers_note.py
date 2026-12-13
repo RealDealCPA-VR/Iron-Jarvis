@@ -34,7 +34,6 @@ import time
 
 import pytest
 from sqlalchemy import text as sql
-from sqlmodel import select
 
 from iron_jarvis.capability_search import misses as M
 from iron_jarvis.capability_search.miss_models import CapabilityMiss
@@ -220,12 +219,116 @@ def test_the_wider_rules_are_linear_on_long_input():
     """The owner's texts are read whole (up to 400,000 characters): label
     after label, separators and runs of signs, each well under a second."""
     pieces = ("password is ", "pin: ", "my api key ", "a" * 11 + " ", "-" * 30, "token is the ", "key " * 3,
-              "x1" * 40 + " ")
+              "x1" * 40 + " ",
+              # H-28 review: a clause after a label, a word that names the
+              # value, and line breaks after a label
+              "password I use for the ", "the password a b c d e f g ", "login name ", "pin\n", "key\r\n\r\n")
     for piece in pieces:
         text = (piece * (M.HIDDEN_SCAN_CHARS // len(piece)))[:M.HIDDEN_SCAN_CHARS - 10]
         started = time.perf_counter()
         M.hidden_runs(text)
         assert time.perf_counter() - started < 3.0, piece
+
+
+#: H-28 review: plain words with no digit, sign or capital inside (built from
+#: pieces), as a word after a label the reviewer's probe X1 sent.
+PLAIN = "sun" + "shine"
+UNAME = "j" + "doe" + "smith"
+
+
+@pytest.mark.parametrize("value", [PLAIN, UNAME])
+@pytest.mark.parametrize("label", [
+    "token ", "secret ", "PIN ", "pin ", "login ", "key ", "credentials ", "my portal login ", "logon ",
+    "the token ", "api token ",
+])
+def test_a_plain_word_straight_after_a_label_that_is_not_a_password_label_is_hidden(desk, label, value):
+    """H-28 review (probe X1): after PIN, secret, token, key, login, logon or
+    credentials with nothing between, a plain word (no digit, sign or capital
+    inside) reached the note. It is hidden like any value after a label: the
+    lookup's way repeating it is masked, the ask stays vouched for, and the
+    note never holds it."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = f"please fax the form to the bank, {label}{value}"
+    gid = _kept(engine, words, f"send a fax / {value} portal / fax machine", seen=[words])
+    row = _last_row(engine, gid)
+    assert value not in row.query and value not in row.words, (label, row.query, row.words)
+    assert row.secrets_checked is True, label
+    text = _note(client, gid)
+    assert value not in text, (label, text)
+    assert "*** portal" in text, (label, text)
+
+
+@pytest.mark.parametrize("lead", ["login name ", "my login id ", "login details: ", "the secret word is ",
+                                  "the token value "])
+def test_a_word_that_names_the_value_is_read_with_its_label(desk, lead):
+    """"login name X", "login details: X", "the secret word is X": the word
+    after the label names the value, so the value after it is hidden, not
+    that word."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = f"please fax the form to the bank, {lead}{UNAME}"
+    gid = _kept(engine, words, f"send a fax / {UNAME} portal / fax machine", seen=[words])
+    row = _last_row(engine, gid)
+    assert UNAME not in row.query and row.secrets_checked is True, (lead, row.query)
+    assert "*** portal" in _note(client, gid), lead
+
+
+@pytest.mark.parametrize("phrase", [
+    "the key points", "key takeaways", "pin this chat", "pin it", "the login page", "login with google",
+    "my login keeps failing", "token count", "token usage", "the secret sauce", "secret santa",
+    "credentials manager", "the keys go back", "logon screen", "key dates", "key people",
+])
+def test_an_ordinary_word_after_such_a_label_is_not_hidden(phrase):
+    """The guard against hiding too much: a function word, a thing a key or a
+    login has, or an ordinary follower ("key points", "token count") stays."""
+    from iron_jarvis.detections.redact import said_secrets
+
+    assert said_secrets(phrase) == (phrase, False), phrase
+
+
+@pytest.mark.parametrize("value", [VAL, PLAIN])
+@pytest.mark.parametrize("lead", [
+    "portal password\n", "Password\r\n", "password\n\n", "PIN\n", "login\n", "pin\r\n\r\n",
+    "the password I use for the portal is ", "the password that we set up last year was ",
+])
+def test_a_value_on_the_next_line_or_after_a_clause_is_never_in_the_note(desk, lead, value):
+    """H-28 review (probe_newline): a label with its value on the next line
+    (a pasted block of credentials), or a password label and its value split
+    by a clause the separator does not know ("the password I use for the
+    portal is X"), reached the note. Now the value is hidden, or, after a
+    password label followed by a plain word, the ask is not vouched for and
+    every way its lookup put is left out."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = "please fax the lease, " + lead + value
+    gid = _kept(engine, words, f"send a fax / {value} portal / fax machine", seen=[words])
+    row = _last_row(engine, gid)
+    text = _note(client, gid)
+    assert value not in text, (lead, text)
+    if value == PLAIN and lead.casefold().strip().endswith("password"):
+        # a password label, then a plain word on the next line: it cannot be
+        # judged, so the ask is not vouched for and no way of it is copied
+        assert row.secrets_checked is False, (lead, row.query)
+        assert "portal" not in text, (lead, text)
+    else:
+        assert value not in row.query and row.secrets_checked is True, (lead, row.query)
+        assert "*** portal" in text, (lead, text)
+
+
+@pytest.mark.parametrize("words", [
+    "I forgot my password\nCan you fax it", "the password you gave me is wrong, fax it",
+    "my password manager is open, fax it", "the password reset is done, fax it",
+])
+def test_a_password_label_in_an_ordinary_sentence_keeps_its_ways(desk, words):
+    """The guard for the two rules above: a password label at the end of a
+    line followed by a function word, or a clause ending in a thing said of
+    a password ("is wrong"), is judged and keeps its ways."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _kept(engine, words, "send it by fax / fax it over", seen=[words])
+    assert _last_row(engine, gid).secrets_checked is True, words
+    assert "fax it over" in _note(client, gid), words
 
 
 # --------------------------------------------------------------------------- #
@@ -237,6 +340,9 @@ CLIENT_WAYS = [
     # no list of look-alikes holds (Armenian oh): a word mixing scripts.
     "fax mari\u0430 form", "fax maria-lopez", "fax mlopez2024 papers", "fax l\u043epez papers",
     "fax l\u0585pez papers",
+    # H-28 review (probe X3): a name word of 5 letters or more joined to a
+    # word that is not part of the name, before it or after it.
+    "fax lopezreturn.pdf", "fax lopezw2.pdf", "fax thelopez form", "fax lopezforms", "fax returnlopez.pdf",
 ]
 
 
@@ -250,6 +356,24 @@ def test_a_way_holding_a_distinctive_word_of_a_clients_name_is_left_out(desk, wa
     text = _note(client, gid)
     assert way not in text and "lopez" not in text.casefold(), (way, text)
     assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", (way, text)
+
+
+def test_a_short_name_word_inside_an_ordinary_word_is_not_taken_for_the_client(desk):
+    """The guard for the joined-word rule: a name word of 3 or 4 letters
+    joined to letters that are not part of the name is an ordinary word
+    ("transfer" for a client named Tran, "kitchen" for one named Chen), so a
+    way holding it stays; the name word alone is still left out."""
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, "Kim Tran")
+    _client(engine, "Lu Chen")
+    gid = _noted(engine, (FAX_ASKS[0], FAX_ASKS[1], "fax it"),
+                 (FAX_QUERIES[0], FAX_QUERIES[1], "send a fax / fax a transfer form / fax the kitchen menu / "
+                                                    "fax tran papers"))
+    text = _note(client, gid)
+    assert "fax a transfer form" in text and "fax the kitchen menu" in text, text
+    assert "tran papers" not in text, text
+    assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", text
 
 
 def test_a_word_spelled_wholly_in_look_alike_letters_is_read_as_the_name(desk):

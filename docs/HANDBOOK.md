@@ -391,29 +391,41 @@ times: send a fax". It waits for nothing, so it is in no count.
   recognised by any distinctive word of their name, in any case, with an
   "'s", joined to another word of the name or its first letter ("mlopez",
   "lopezmaria"), inside a file name ("lopez_maria_1040.pdf") or written
-  with look-alike letters from another alphabet; words that name no one on
-  their own ("family", "trust", "estate", "inc", "the" and the like) do not
-  count, and neither does a word of two letters.
+  with look-alike letters from another alphabet. A word of five letters or
+  more is also recognised at the start or the end of any longer word
+  ("lopezreturn.pdf", "thelopez"), so an everyday word that starts or ends
+  with it is left out too ("purchase", for a client named Chase); a shorter
+  one joined to other letters ("tranforms", for a client named Tran) is
+  not. Words that name no one on their own ("family", "trust", "estate",
+  "inc", "the" and the like) do not count, and neither does a word of two
+  letters.
 - **What is hidden.** A password or a key is replaced with *** when you
   wrote it after a label (password, passcode, passphrase, PIN, secret,
-  token, api key, key, login or credentials, in forms such as "password:
-  …", "my password is …", "the PIN for the portal is …", "pw …", "api key
-  …"), when it has a known key shape, or when it is pasted bare as a long
-  run of 12 or more letters, digits and signs that does not look like a word
-  or a file name. It is hidden wherever the lookup's words repeat it, even
-  without the label, before they are kept, when the model had been given it
-  by the time it looked the request up: in any message of the chat, an
-  earlier one too, a note typed while the reply was running (in the chat
-  box or the browser sidebar), a note added on a task's card, a task and
-  the task it carries on from, the words after a skill's name, a persona
-  you wrote out, or your answer to a question it asked. When a label is
-  followed by a plain word Iron Jarvis cannot judge ("my password sunshine",
-  "the password is the name of my dog"), none of the ways that request was
-  looked up with is copied. **A plain word used as a password with no label
-  before it cannot be recognised**, and neither can a password written
-  only in a file, on a page, in a chat pointed to with @, in memory, in a
-  project's instructions or in Iron Jarvis's own reply, or one the lookup
-  wrote in other words: read the note before you copy it.
+  token, api key, key, login, logon or credentials), in forms such as
+  "password: …", "my password is …", "the PIN for the portal is …", "the
+  password I use for the portal is …", "PIN …", "login name …", "api key
+  …", or on the line after the label; when it has a known key shape; or
+  when it is pasted bare as a long run of 12 or more letters, digits and
+  signs that does not look like a word or a file name. A word that usually
+  follows such a label is not taken for a value ("key points", "login page",
+  "token count", "password manager"). It is hidden wherever the lookup's
+  words repeat it, even without the label, before they are kept, when the
+  model had been given it by the time it looked the request up: in any
+  message of the chat, an earlier one too, a note typed while the reply was
+  running (in the chat box or the browser sidebar), a note added on a
+  task's card, a task and the task it carries on from, the words after a
+  skill's name, a persona you wrote out, or your answer to a question it
+  asked. When a password label (password, passcode, passphrase, pw, api
+  key and the like) is followed by a plain word Iron Jarvis cannot judge
+  ("my password sunshine", "the password is the name of my dog"), that
+  word stays in your words on this PC, and none of the ways that request
+  was looked up with is copied. **A plain word used as a password with no
+  label before it cannot be recognised**, nor a value after a label Iron
+  Jarvis does not know ("username", "code" on its own, or "pass" without a
+  ":" or "="), and neither can a password written only in a file, on a
+  page, in a chat pointed to with @, in memory, in a project's
+  instructions or in Iron Jarvis's own reply, or one the lookup wrote in
+  other words: read the note before you copy it.
 - **What else keeps a way out.** If Iron Jarvis cannot tell what the model
   had been given, the request is kept but none of the words it was looked
   up with is copied or queued. A reply in which the model had been given
@@ -9881,8 +9893,9 @@ you work.
 - **Your words stay here.** They are kept on this PC only, shown only on
   Improvements, and removed after 90 days (the count stays). A password or
   key written after a label ("password: …", "my PIN is …") or pasted bare as
-  a long run of letters, digits and signs is hidden; a plain word used as a
-  password with no label before it cannot be recognised.
+  a long run of letters, digits and signs is hidden; a plain word straight
+  after a password label ("my password sunshine") is not, and a plain word
+  used as a password with no label before it cannot be recognised.
 - **From chat.** Ask "what have I asked for that you couldn't do?": the
   answer lists each one with how many times and when, never your words. A
   request you made only in **Local only** chats is named only in a Local
