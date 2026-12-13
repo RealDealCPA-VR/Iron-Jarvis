@@ -167,13 +167,50 @@ _STRONG = frozenset({
 #: What may stand between a label and its value: ``:`` ``=`` ``->`` ``=>`` a
 #: dash between spaces, or "is" / "was" / "are" / "were" ("my password is
 #: X"), after an optional "for / of / on / to / at / in / with / from" and
-#: up to three words ("the password for the portal is X").
+#: up to three words ("the password for the portal is X"). H-28 review round
+#: 2: "'s" straight after the label is read as "is" ("my password's X"), and
+#: "is" / "was" followed by ``:`` ``=`` or a dash ("the PIN is: X") is read
+#: as ``:`` (the value is hidden after every label, whatever it is).
 _SAID_SEP = re.compile(
     r"(?:\s{1,8}(?:for|of|on|to|at|in|with|from)(?:\s{1,8}[^\s:=]{1,40}){1,3}?)?"
-    r"(?:\s{0,8}(?P<sym>->|=>|[:=])|\s{1,8}(?P<dash>[-–—])(?=\s)|\s{1,8}(?P<word>is|was|are|were)\b)"
+    r"(?:\s{0,8}(?P<sym>->|=>|[:=])|\s{1,8}(?P<dash>[-–—])(?=\s)"
+    r"|(?:\s{1,8}(?P<word>is|was|are|were)\b|(?P<poss>['’]s)\b)(?:[ \t]{0,8}(?P<wsym>[:=]|[-–—](?=\s)))?)"
     r"\s{0,8}",
     re.IGNORECASE,
 )
+#: H-28 review round 2: a label, then words of a verb, then "to" / "be" and
+#: the value ("I set my password to X", "my password was changed to X", "the
+#: PIN is set to X", "the password should be X", "the new password will be
+#: X", "the password has been reset to X"). ``mid``: up to four of these
+#: words; ``term``: what the value follows. "be" and "as" count only after
+#: a word of ``mid`` ("should be", "saved as").
+_SAID_VERB = re.compile(
+    r"(?P<mid>(?:[ \t]{1,8}(?:is|was|are|were|has|have|had|been|will|would|should|must|shall|can|could|may|"
+    r"might|needs?|needed|got|gets|now|just|then|already|also|still|currently|temporarily|always|soon|going|"
+    r"set|reset|changed|updated|rotated|saved)\b){0,4})"
+    r"[ \t]{1,8}(?P<term>to[ \t]{1,8}be|to|be|become|becomes|became|equals|as)\b"
+    r"(?:[ \t]{0,8}(?P<sym>[:=]))?[ \t]{0,8}",
+    re.IGNORECASE,
+)
+#: Words of ``_SAID_VERB``'s ``mid`` that say the value was SET ("changed
+#: to", "is set to"): after them "to" introduces the value for every label.
+_SET_MID = frozenset({"set", "reset", "changed", "updated", "rotated", "saved"})
+#: A word of setting up to four words BEFORE a label ("I set my portal
+#: password to X", "set the PIN to X", "change my login to X"): then "to"
+#: after the label introduces the value for every label (without it, "the
+#: key to success" and "login to the portal" are ordinary phrases). Read on
+#: at most :data:`_SET_BEFORE_CHARS` characters before the label.
+_SET_BEFORE = re.compile(
+    r"\b(?:set|sets|setting|change|changes|changed|changing|reset|resets|resetting|update|updates|updated|"
+    r"updating|make|makes|made|switch|switched|rotate|rotated|choose|chose|chosen|pick|picked)\b"
+    r"(?:[ \t]{1,8}[^\s]{1,30}){0,4}[ \t]{1,8}\Z",
+    re.IGNORECASE,
+)
+_SET_BEFORE_CHARS = 200
+#: H-28 review round 2: a password label followed by one of these on the same
+#: line with no value the rules can read ("the password will remain X", "my
+#: password should work") cannot be judged.
+_MODAL_AFTER = re.compile(r"[ \t]{1,8}(?:should|will|must|would|shall|to)\b", re.IGNORECASE)
 #: The value after a label: one run of non-space characters (an opening
 #: quote or bracket left out), at most 200.
 _SAID_VALUE = re.compile(r"[\"'“‘(\[<]?(?P<x>[^\s\"'”’)\]>,;]{1,200})")
@@ -203,7 +240,10 @@ _THING_WORDS = frozenset(
     "login sign signin sharing share shared protected rules "
     # what is said of one with "is" / "was" ("my password is expired")
     "wrong incorrect invalid valid broken lost forgotten stolen weak strong correct right missing "
-    "different saved stored encrypted hidden visible needed new old same unknown blank empty".split()
+    "different saved stored encrypted hidden visible needed new old same unknown blank empty "
+    # H-28 review round 2: said with "should be" / "will be" ("passwords
+    # should be rotated", "the token will be revoked")
+    "rotated renewed revoked updated unique long longer short shorter secure complex".split()
 )
 #: H-28 review: words that follow key, pin, token, secret, login or
 #: credentials in an ordinary phrase ("key points", "token count", "secret
@@ -237,9 +277,15 @@ _GAP = re.compile(r"[ \t]{1,8}(?:\r?\n[ \t]{0,8}){0,3}|(?:\r?\n[ \t]{0,8}){1,3}"
 #: H-28 review: a clause between a label and its "is" / ":" that the
 #: separator does not know ("the password I use for the portal is X"): up
 #: to six words on the same line, none ending in a sentence mark or a comma.
+#: H-28 review round 2: or its "should be" / "will be" / "must be", or its
+#: "is set to" / "was changed to" / "has been reset to" ("the password we use
+#: should be X", "the password I had was changed to X").
 _SAID_CLAUSE = re.compile(
     r"(?:[ \t]{1,8}[^\s:=]{0,39}[^\s:=.!?;,]){1,6}?"
-    r"(?:[ \t]{0,8}(?P<sym>[:=])|[ \t]{1,8}(?P<word>is|was|are|were)\b)[ \t]{0,8}",
+    r"(?:[ \t]{0,8}(?P<sym>[:=])"
+    r"|[ \t]{1,8}(?P<verb>(?:should|will|must|would|shall)[ \t]{1,8}be"
+    r"|(?:is|was|has[ \t]{1,8}been)[ \t]{1,8}(?:set|reset|changed|updated)[ \t]{1,8}to)\b"
+    r"|[ \t]{1,8}(?P<word>is|was|are|were)\b)[ \t]{0,8}",
     re.IGNORECASE,
 )
 #: A run that may be a key pasted bare: letters, digits and signs, 12 or
@@ -322,8 +368,52 @@ def _judged(text: str, at: int, strong: bool, *, sym: bool, dash: bool,
     folded = value.casefold()
     if folded in _FUNCTION_WORDS:
         return None, strong or sym or dash
-    if word and not _value_shaped(value) and folded in _THING_WORDS:
-        return None, False  # "my password is expired", "the token is invalid"
+    if word and not _value_shaped(value) and (
+            folded in _THING_WORDS or (not strong and folded in _FOLLOWER_WORDS)):
+        return None, False  # "my password is expired", "the token is invalid", "the key's location"
+    return (start, end), False
+
+
+def _said_verb(text: str, label_at: int, end: int, strong: bool) -> "tuple[re.Match[str], bool] | None":
+    """H-28 review round 2: ``(match, set)`` of :data:`_SAID_VERB` after a
+    label that ends at *end*, or None when it does not apply; *set*: the
+    value was SET ("changed to", "set my password to"). "be" and "as" need a
+    word before them ("should be"). A bare "to" after a label that is not a
+    password label needs a word of setting before the label (:data:`_SET_BEFORE`:
+    "set the PIN to X"; "the key to success" is not a value)."""
+    v = _SAID_VERB.match(text, end)
+    if v is None:
+        return None
+    mid = v.group("mid").casefold().split()
+    term = v.group("term").casefold().split()
+    if term[0] in ("be", "as") and not mid:
+        return None
+    setting = any(w in _SET_MID for w in mid)
+    if term == ["to"] and not setting:
+        setting = _SET_BEFORE.search(text[max(0, label_at - _SET_BEFORE_CHARS):label_at]) is not None
+        if not strong and not setting:
+            return None
+    return v, setting or term != ["to"]
+
+
+def _verb_judged(text: str, v: "re.Match[str]", strong: bool,
+                 setting: bool) -> "tuple[tuple[int, int] | None, bool]":
+    """``(span to hide, unjudged)`` for the value after :func:`_said_verb`'s
+    match: hidden unless it is a function word (after a password label that
+    was SET, or "should be", it cannot be judged: "change my password to the
+    one we use"; after a bare "to" it is an ordinary phrase: "send the
+    password to my accountant") or a thing said of one ("should be reset")."""
+    got = _value_at(text, v.end())
+    if got is None:
+        return None, strong  # "change my password to" and nothing after it
+    start, end, value = got
+    if MASK in value:
+        return None, False
+    folded = value.casefold()
+    if folded in _FUNCTION_WORDS:
+        return None, strong and (setting or v.group("sym") is not None)
+    if not _value_shaped(value) and (folded in _THING_WORDS or (not strong and folded in _FOLLOWER_WORDS)):
+        return None, False
     return (start, end), False
 
 
@@ -341,7 +431,19 @@ def said_secrets(value: str) -> tuple[str, bool]:
       "the password I use for the portal is X"): the next word is hidden,
       unless it is a function word: then, after a password label
       (:data:`_STRONG`), it cannot be judged ("my password is the name of
-      my dog").
+      my dog"). H-28 review round 2: "'s" is read as "is" ("my password's
+      X"), "is:" / "was:" as ``:`` ("the PIN is: X").
+    * H-28 review round 2: a label then "to" or "should / will / must be"
+      (:data:`_SAID_VERB`, after up to four words such as "was changed" or
+      "is set"; or, after a clause, :data:`_SAID_CLAUSE`'s "should be" and
+      "was changed to"): the next word is hidden, unless it is a function
+      word (after a password label that was SET or "should be", it cannot
+      be judged) or a thing said of a password ("should be reset"). A bare
+      "to" after a label that is not a password label counts only after a
+      word of setting before the label ("set the PIN to X", never "the key
+      to success"). A password label followed on its line by should / will
+      / must / would / shall / to with no value read cannot be judged ("the
+      password will remain X").
     * A label then a word straight after (spaces, or up to three line
       breaks: a pasted block): hidden when it looks like a value (a digit, a
       sign, a capital inside: :func:`_value_shaped`); a function word, a
@@ -373,11 +475,25 @@ def said_secrets(value: str) -> tuple[str, bool]:
             span: "tuple[int, int] | None" = None
             unsure = False
             sep = _SAID_SEP.match(text, end)
-            if sep is not None:
-                if label == "pass" and not sep.group("sym"):
-                    break  # "pass is …": the verb, not a label
-                span, unsure = _judged(text, sep.end(), strong, sym=sep.group("sym") is not None,
-                                       dash=sep.group("dash") is not None, word=sep.group("word") is not None)
+            # H-28 review round 2: "to" / "should be" after the label ("set my
+            # password to X", "my password was changed to X"); "pass" is a
+            # label only before ":" or "=".
+            verb = _said_verb(text, m.start(), end, strong) if label != "pass" else None
+            if sep is not None or verb is not None:
+                if sep is not None:
+                    if label == "pass" and not sep.group("sym"):
+                        break  # "pass is …": the verb, not a label
+                    span, unsure = _judged(text, sep.end(), strong,
+                                           sym=sep.group("sym") is not None or sep.group("wsym") is not None,
+                                           dash=sep.group("dash") is not None,
+                                           word=sep.group("word") is not None or sep.group("poss") is not None)
+                if verb is not None:
+                    # Both are read: "my password was updated to X" hides
+                    # "updated" (after "was") and X (after "to"); the verb's
+                    # reading decides whether the label could be judged.
+                    if span is not None:
+                        spans.append(span)
+                    span, unsure = _verb_judged(text, verb[0], strong, verb[1])
             elif label != "pass":  # "pass" is a label only before ":" or "=" ("pass the salt")
                 gap = _GAP.match(text, end)
                 got = _value_at(text, gap.end()) if gap is not None else None
@@ -391,7 +507,13 @@ def said_secrets(value: str) -> tuple[str, bool]:
                         if clause is not None:
                             span, unsure = _judged(text, clause.end(), strong,
                                                    sym=clause.group("sym") is not None, dash=False,
-                                                   word=clause.group("word") is not None)
+                                                   word=clause.group("word") is not None
+                                                   or clause.group("verb") is not None)
+                        if span is None and not unsure and strong and _MODAL_AFTER.match(text, end):
+                            # H-28 review round 2: "the password will remain
+                            # X", "my password should work": not read, so
+                            # not judged (fail closed).
+                            unsure = True
                     elif folded in _COMPOUND_WORDS and not again:
                         end = stop
                         continue  # "login name …": read on from the word

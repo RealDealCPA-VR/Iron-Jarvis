@@ -126,9 +126,12 @@ NOTE_LEAD = ("The note for the makers, the same text Copy for the makers gives o
              "to the user whole, in one block they can copy: the user sends it themselves, Iron Jarvis sends "
              "nothing.")
 NOTE_GONE = "No note for the next version {!r} is on the list now, so there is nothing to copy."
+#: H-28 review round 2: said only when the ways held back are Local only ones
+#: (the same note, with Local only ways allowed, has something to copy);
+#: any other reason gives ``misses.NOTHING_TO_COPY``, which names them all.
 NOTE_HOME_ONLY = (
-    "Every way this request was put was said only in Local only chats, names someone or repeats the user's own "
-    "words, so it cannot be given here. Copy for the makers on the Improvements page gives it to the user."
+    "The ways this request was put that can be copied were said only in Local only chats, so they cannot be "
+    "given here. Copy for the makers on the Improvements page gives it to the user."
 )
 NOTE_NO_DECLINE = ("{} is a note the user kept for the next version: it has no Not needed. Its one answer is "
                    "accept (Build it tonight).")
@@ -528,7 +531,21 @@ class SuggestionListTool(Tool):
             text = await asyncio.to_thread(functools.partial(
                 M.note_text, self.platform.engine, str(it.get("ref") or ""), local_only_ok=home))
         except M.NothingToCopy:
-            return ToolResult(ok=False, error=M.NOTHING_TO_COPY if home else NOTE_HOME_ONLY, data={"door": HREF})
+            if home:
+                return ToolResult(ok=False, error=M.NOTHING_TO_COPY, data={"door": HREF})
+            # H-28 review round 2: the page is named only when Local only ways
+            # are what was held back (with them, the same note has something
+            # to copy); the text read here is never handed on.
+            try:
+                await asyncio.to_thread(functools.partial(
+                    M.note_text, self.platform.engine, str(it.get("ref") or ""), local_only_ok=True))
+            except M.NothingToCopy:
+                return ToolResult(ok=False, error=M.NOTHING_TO_COPY, data={"door": HREF})
+            except (M.NotFound, M.NotNoted):
+                return ToolResult(ok=False, error=NOTE_GONE.format(nid), data={"door": HREF})
+            except Exception:  # noqa: BLE001 — never a reason given unchecked
+                return ToolResult(ok=False, error=M.NOTE_NOT_CHECKED, data={"door": HREF})
+            return ToolResult(ok=False, error=NOTE_HOME_ONLY, data={"door": HREF})
         except (M.NotFound, M.NotNoted):
             return ToolResult(ok=False, error=NOTE_GONE.format(nid), data={"door": HREF})
         except Exception:  # noqa: BLE001 — never a note given unchecked

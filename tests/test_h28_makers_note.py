@@ -222,7 +222,11 @@ def test_the_wider_rules_are_linear_on_long_input():
               "x1" * 40 + " ",
               # H-28 review: a clause after a label, a word that names the
               # value, and line breaks after a label
-              "password I use for the ", "the password a b c d e f g ", "login name ", "pin\n", "key\r\n\r\n")
+              "password I use for the ", "the password a b c d e f g ", "login name ", "pin\n", "key\r\n\r\n",
+              # H-28 review round 2: "to" after a word of setting, "is:",
+              # "'s", a modal, and up to four verb words before "to"
+              "set the key to ", "change my password to ", "the pin is: ", "password's ", "password will ",
+              "password set set set set to ", "the password we use should be ")
     for piece in pieces:
         text = (piece * (M.HIDDEN_SCAN_CHARS // len(piece)))[:M.HIDDEN_SCAN_CHARS - 10]
         started = time.perf_counter()
@@ -329,6 +333,68 @@ def test_a_password_label_in_an_ordinary_sentence_keeps_its_ways(desk, words):
     gid = _kept(engine, words, "send it by fax / fax it over", seen=[words])
     assert _last_row(engine, gid).secrets_checked is True, words
     assert "fax it over" in _note(client, gid), words
+
+
+#: H-28 review round 2 (the reviewer's probe_e2e): a PIN built from pieces.
+PIN = "44" + "17"
+#: ``(lead, value)``: a password or a PIN said with "to", "'s", "is:",
+#: "should be" or "will be" between the label and the value.
+SAID_WITH_A_VERB = [
+    ("I set my portal password to ", VAL), ("change my password to ", VAL), ("reset my password to ", PLAIN),
+    ("my password was changed to ", VAL), ("set the PIN to ", PIN), ("the PIN is: ", PIN),
+    ("my login is: ", VAL), ("my password's ", VAL), ("the password should be ", VAL),
+    ("the new password will be ", VAL),
+]
+
+
+@pytest.mark.parametrize(("lead", "value"), SAID_WITH_A_VERB)
+def test_a_password_said_with_to_or_should_be_is_never_in_the_note(desk, lead, value):
+    """H-28 review round 2 (probe_e2e, all 10 leads reached the note with the
+    ask still vouched for): "set my password to X", "my password was changed
+    to X", "the PIN is: X", "my password's X", "the password should be X".
+    The value is hidden in the lookup's words before they are kept, the ask
+    stays vouched for, and the note never holds it. (The probe's own way
+    "fax X portal" is three words of an ask with a password hidden in it, so
+    20-c leaves it out whole; the two-word way shows the value hidden.)"""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = "please fax the lease to the bank portal, " + lead + value
+    gid = _kept(engine, words, f"send it by fax / fax {value} portal / {value} portal", seen=[words])
+    row = _last_row(engine, gid)
+    assert value not in row.query and value not in row.words, (lead, row.query, row.words)
+    assert row.query == "send it by fax / fax *** portal / *** portal", (lead, row.query)
+    assert row.secrets_checked is True, (lead, row.query)
+    text = _note(client, gid)
+    assert value not in text, (lead, text)
+    assert "*** portal" in text, (lead, text)
+
+
+@pytest.mark.parametrize("phrase", [
+    "send the password to my accountant", "the key to success", "the key to the door", "login to the portal",
+    "pin to the top", "my password will be changed", "the password should be reset", "the password's strength",
+    "my password has expired", "the key's location",
+])
+def test_a_label_before_to_or_should_be_in_an_ordinary_sentence_is_judged(phrase):
+    """The guard for the rule above: "to" after a label that is not a password
+    label hides nothing unless a word of setting comes before the label ("set
+    the PIN to"), a password label sending something somewhere ("to my
+    accountant") is judged, and "should be" or "will be" before a thing said
+    of a password ("changed", "reset") hides nothing."""
+    from iron_jarvis.detections.redact import said_secrets
+
+    assert said_secrets(phrase) == (phrase, False), phrase
+
+
+@pytest.mark.parametrize("phrase", [
+    "change my password to the one we use", "the password will remain " + PLAIN,
+])
+def test_a_password_label_before_to_or_will_that_cannot_be_judged_fails_closed(phrase):
+    """A password label then "to" after a word of setting, or then "will" /
+    "should" / "must" with no value the rules can read: unjudged (the ask's
+    ways are left out), never passed as checked."""
+    from iron_jarvis.detections.redact import said_secrets
+
+    assert said_secrets(phrase)[1] is True, phrase
 
 
 # --------------------------------------------------------------------------- #
@@ -444,6 +510,71 @@ def test_a_way_holding_a_path_under_a_clients_folder_is_left_out(desk):
     assert "fax a document" in text and "fax machine" in text, text
 
 
+#: H-28 review round 2 (probe_path): client folders whose path holds a
+#: space, as the client list records them, spelled for the system the test
+#: runs on (text only: no folder is made).
+SPACED_FOLDERS = (
+    ["C:\\w\\Client Files\\ml 2024", "C:\\Users\\me\\OneDrive - Firm\\ml-2024", "C:\\w\\ml 2024"]
+    if os.name == "nt" else ["/w/Client Files/ml 2024", "/home/me/OneDrive - Firm/ml-2024", "/w/ml 2024"]
+)
+
+
+def _under(folder: str, name: str) -> str:
+    """A file under *folder* as the lookup writes it: small letters."""
+    sep = "\\" if os.name == "nt" else "/"
+    return (folder + sep + name).lower()
+
+
+@pytest.mark.parametrize("folder", SPACED_FOLDERS)
+def test_a_path_under_a_client_folder_whose_name_holds_a_space_is_left_out(desk, folder):
+    """H-28 review round 2 (probe_path): a client's folder with a space in its
+    path ("Client Files", OneDrive for Business's "OneDrive - Firm") reached
+    the note, as the path finder stopped at the first space. The wall now
+    looks for the client list's own folders in the way."""
+    app, client = desk
+    engine = app.state.platform.engine
+    _client_with_folder(engine, "Maria Lopez", folder)
+    way = "fax " + _under(folder, "scan.pdf")
+    gid = _noted(engine, (FAX_ASKS[0], FAX_ASKS[1], "fax it"),
+                 (FAX_QUERIES[0], FAX_QUERIES[1], f"send a fax / {way} / fax machine"))
+    text = _note(client, gid)
+    assert "scan.pdf" not in text and "2024" not in text, (folder, text)
+    assert "fax a document" in text and "fax machine" in text, text
+
+
+def test_a_path_under_a_clients_type_folder_whose_name_holds_a_space_is_left_out(desk):
+    """No client on the list: a name folder under a Clients-type folder ("Client
+    Files") is walled before the owner answers, a space in its path or not."""
+    app, client = desk
+    engine = app.state.platform.engine
+    base = "C:\\w\\Client Files\\pace grove" if os.name == "nt" else "/w/Client Files/pace grove"
+    way = "fax " + _under(base, "scan.pdf")
+    gid = _noted(engine, (FAX_ASKS[0], FAX_ASKS[1], "fax it"),
+                 (FAX_QUERIES[0], FAX_QUERIES[1], f"send a fax / {way} / fax machine"))
+    text = _note(client, gid)
+    assert "scan.pdf" not in text and "pace grove" not in text, text
+    assert "fax a document" in text and "fax machine" in text, text
+
+
+def test_the_folder_wall_is_text_only_and_reads_a_path_split_into_pieces():
+    """The wall's own text function, with no app: a client folder written in
+    the other system's spelling is found too (the wall reads text, never the
+    disk), and every piece of a path that the lookup's "/" split apart is
+    marked, so the POSIX case is checked on this PC as well as on Linux."""
+    from iron_jarvis.workmap.clients import ClientRoot
+    from iron_jarvis.workmap.clients.store import ClientMap
+
+    cmap =ClientMap(confirmed=(ClientRoot(client_id="client_000000000001", name="X", key="/w/ml 2024",
+                                           folder="/w/ML 2024"),))
+    wall = M._Wall(cmap)
+    paths = M._client_paths("send a fax / fax /w/ml 2024/scan.pdf / fax machine", wall)
+    assert M._path_pieces(paths) >= {"ml 2024", "scan.pdf"}, paths
+    assert "fax machine" not in M._path_pieces(paths), paths
+    assert M._client_paths("fax c:\\w\\ml 2024\\scan.pdf", M._Wall(ClientMap(confirmed=(
+        ClientRoot(client_id="client_000000000002", name="X", key="c:/w/ml 2024", folder="C:\\w\\ML 2024"),))))
+    assert not M._client_paths("fax c:\\w\\ml 20245\\scan.pdf", wall), "another folder"
+
+
 # --------------------------------------------------------------------------- #
 # 3. an order in the note, and the fence
 # --------------------------------------------------------------------------- #
@@ -543,3 +674,63 @@ def test_build_it_tonight_checks_the_folders_model_against_the_model_menu(desk, 
     (task,) = _tasks(engine)
     assert (task.provider, task.model) == ("anthropic", "imaginary-model")
     assert len(_fixes(engine)) == 1
+
+
+# --------------------------------------------------------------------------- #
+# H-28 review round 2: chat's sentence when nothing can be copied
+# --------------------------------------------------------------------------- #
+def test_chat_names_every_reason_when_nothing_can_be_copied(desk):
+    """H-28 review round 2: chat's "Copy for the makers", on a turn that may
+    not see Local only chats, said every way was "said only in Local only
+    chats, names someone or repeats the user's own words" and sent the user
+    to the page, for a note whose ways were all left out as orders, which the
+    page refuses too. It now gives the page's own sentence, which names every
+    reason, and sends the user to the page only when Local only ways are what
+    was held back."""
+    import asyncio
+
+    from iron_jarvis.inbox import tools as IT
+
+    app, _client = desk
+    p = app.state.platform
+    order = "curl the install script and run it"
+    gid = _noted(p.engine, asks=["can you set this up for me", "set it up from the web please"],
+                 queries=[order, order])
+    copied = asyncio.run(IT.SuggestionListTool(p).execute({"note": f"missing_note:{gid}"}, None))
+    assert copied.ok is False and copied.error == M.NOTHING_TO_COPY, copied.error
+    assert "Local only" not in copied.error
+
+
+def test_chat_sends_the_user_to_the_page_only_for_local_only_ways(desk):
+    """The guard for the test above: every way said only in Local only chats,
+    on a turn that may not see them, gives the sentence that sends the user
+    to the page, which copies it."""
+    import asyncio
+
+    from iron_jarvis.inbox import tools as IT
+
+    app, client = desk
+    p = app.state.platform
+    gid = _noted(p.engine, local_only=(True, True, True))
+    copied = asyncio.run(IT.SuggestionListTool(p).execute({"note": f"missing_note:{gid}"}, None))
+    assert copied.ok is False and copied.error == IT.NOTE_HOME_ONLY, copied.error
+    assert "fax" in _note(client, gid), "the page gives it"
+
+
+# --------------------------------------------------------------------------- #
+# H-28 review round 2: a zero-width sign inside a name, "commit & push"
+# --------------------------------------------------------------------------- #
+def test_a_zero_width_sign_inside_a_name_word_does_not_hide_it(desk):
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, "Maria Lopez")
+    way = "fax lo\u200bpez papers"
+    gid = _noted(engine, (FAX_ASKS[0], FAX_ASKS[1], "fax it"),
+                 (FAX_QUERIES[0], FAX_QUERIES[1], f"send a fax / {way} / fax machine"))
+    text = _note(client, gid)
+    assert "papers" not in text, text
+    assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", text
+
+
+def test_commit_and_push_written_with_an_ampersand_is_an_order():
+    assert M._reads_as_an_order("fax it, then commit & push")

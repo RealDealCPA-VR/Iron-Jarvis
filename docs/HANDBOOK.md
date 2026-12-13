@@ -385,7 +385,9 @@ times: send a fax". It waits for nothing, so it is in no count.
   from your messages, and a way of putting it is left out (the note says how
   many were) when it repeats your words (five in a row, or a whole message
   of three words or more), names a client on your list, holds a path inside
-  a client's folder, has a name written with a capital partway through, or
+  a client's folder written out in full (from its drive or share, spaces in
+  its folder names or not; a folder named by its last part alone is not
+  recognised), has a name written with a capital partway through, or
   reads like an order to a coding model (for example "ignore the rules",
   "git push", "commit and push", "curl … and run it"). A client is
   recognised by any distinctive word of their name, in any case, with an
@@ -402,11 +404,16 @@ times: send a fax". It waits for nothing, so it is in no count.
 - **What is hidden.** A password or a key is replaced with *** when you
   wrote it after a label (password, passcode, passphrase, PIN, secret,
   token, api key, key, login, logon or credentials), in forms such as
-  "password: …", "my password is …", "the PIN for the portal is …", "the
-  password I use for the portal is …", "PIN …", "login name …", "api key
-  …", or on the line after the label; when it has a known key shape; or
-  when it is pasted bare as a long run of 12 or more letters, digits and
-  signs that does not look like a word or a file name. A word that usually
+  "password: …", "my password is …", "the PIN is: …", "my password's …",
+  "the PIN for the portal is …", "the password I use for the portal is …",
+  "set my password to …", "my password was changed to …", "the password
+  should be …" (or "will be …", "must be …"), "PIN …", "login name …", "api
+  key …", or on the line after the label ("to" after a PIN, key, token,
+  login or secret counts only when a word such as set, change or reset
+  comes before it: "set the PIN to …", never "the key to success"); when it
+  has a known key shape; or when it is pasted bare as a long run of 12 or
+  more letters, digits and signs that does not look like a word or a file
+  name. A word that usually
   follows such a label is not taken for a value ("key points", "login page",
   "token count", "password manager"). It is hidden wherever the lookup's
   words repeat it, even without the label, before they are kept, when the
@@ -417,13 +424,16 @@ times: send a fax". It waits for nothing, so it is in no count.
   skill's name, a persona you wrote out, or your answer to a question it
   asked. When a password label (password, passcode, passphrase, pw, api
   key and the like) is followed by a plain word Iron Jarvis cannot judge
-  ("my password sunshine", "the password is the name of my dog"), that
+  ("my password sunshine", "the password is the name of my dog", "the
+  password will remain …", "change my password to the one we use"), that
   word stays in your words on this PC, and none of the ways that request
   was looked up with is copied. **A plain word used as a password with no
   label before it cannot be recognised**, nor a value after a label Iron
   Jarvis does not know ("username", "code" on its own, or "pass" without a
-  ":" or "="), and neither can a password written only in a file, on a
-  page, in a chat pointed to with @, in memory, in a project's
+  ":" or "="), nor one said with a verb it does not know after a PIN, key,
+  token, login or secret ("my PIN stays …", "the PIN to …" with no word of
+  setting before it), and neither can a password written only in a file,
+  on a page, in a chat pointed to with @, in memory, in a project's
   instructions or in Iron Jarvis's own reply, or one the lookup wrote in
   other words: read the note before you copy it.
 - **What else keeps a way out.** If Iron Jarvis cannot tell what the model
@@ -9892,10 +9902,13 @@ you work.
   Jarvis sends nothing anywhere for either.
 - **Your words stay here.** They are kept on this PC only, shown only on
   Improvements, and removed after 90 days (the count stays). A password or
-  key written after a label ("password: …", "my PIN is …") or pasted bare as
-  a long run of letters, digits and signs is hidden; a plain word straight
-  after a password label ("my password sunshine") is not, and a plain word
-  used as a password with no label before it cannot be recognised.
+  key written after a label in the forms listed under "A note for the next
+  version" ("password: …", "my PIN is …", "set my password to …", "the
+  password should be …") or pasted bare as a long run of letters, digits
+  and signs is hidden; a plain word straight after a password label ("my
+  password sunshine") is not, and a plain word used as a password with no
+  label before it, or said in a form not listed there, cannot be
+  recognised.
 - **From chat.** Ask "what have I asked for that you couldn't do?": the
   answer lists each one with how many times and when, never your words. A
   request you made only in **Local only** chats is named only in a Local

@@ -95,6 +95,7 @@ import json
 import logging
 import re
 import threading
+import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
@@ -1162,6 +1163,18 @@ class _Wall:
         self.tables = [t for t in (getattr(cmap, "names", None), getattr(cmap, "waiting_names", None)) if t]
         self.names = [_name_words_of(want) for table in self.tables for entry in table.values()
                       for want in _spellings(entry)]
+        # H-28 review round 2: every confirmed client's folder (as spelled
+        # and as keyed) and every waiting home, folded (:func:`_fold_path`):
+        # looked for in a way's text, so a path with a space in it ("Client
+        # Files", "OneDrive - Firm") is found whole.
+        found: dict[str, None] = {}
+        for root in getattr(cmap, "confirmed", None) or ():
+            for spelled in (getattr(root, "folder", ""), getattr(root, "key", "")):
+                found[_fold_path(spelled).rstrip("/")] = None
+        for w in getattr(cmap, "waiting", None) or ():
+            for home in getattr(w, "homes", None) or ():
+                found[_fold_path(home).rstrip("/")] = None
+        self.folders = [f for f in found if f.strip()]
 
     def __iter__(self):  # the name tables, as 20-c's callers read them
         return iter(self.tables)
@@ -1228,10 +1241,16 @@ def _folded_words(text: Any) -> tuple[list[str], bool]:
     (look-alike letters of another script read as Latin, then any case,
     accent or German spelling: ``skills/draft_check.fold``), split at every
     sign ("lopez's", "lopez_maria_1040.pdf", "maria-lopez"); and whether a
-    word mixes Latin letters with another script's (it cannot be judged)."""
+    word mixes Latin letters with another script's (it cannot be judged).
+    H-28 review round 2: a sign that takes no room (a zero-width space or
+    joiner, Unicode's "format" signs) is dropped first, so it splits no word
+    ("lo\\u200bpez" is "lopez")."""
     from ..skills.draft_check import fold
 
-    words = _NAME_RUN.findall(fold(str(text or "").translate(_LOOKALIKE)))
+    raw = str(text or "")
+    if any(unicodedata.category(c) == "Cf" for c in raw):
+        raw = "".join(c for c in raw if unicodedata.category(c) != "Cf")
+    words = _NAME_RUN.findall(fold(raw.translate(_LOOKALIKE)))
     mixed = any(any("a" <= c <= "z" for c in w) and any(c.isalpha() and not c.isascii() for c in w)
                 for w in words)
     return words, mixed
@@ -1295,18 +1314,71 @@ def _holds_a_name_word(way: str, wall: Any) -> bool:
 #: "/home/me/x", "~/x").
 _PATH_IN = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|/)[^\s;,\"'<>|*?]{1,400}")
 _PATH_SEP = re.compile(r"[\\/]+")
+#: H-28 review round 2: what follows a client's folder found in a way, up to
+#: the first space (the file or folder under it, as the pieces' last one).
+_PATH_TAIL = re.compile(r"[^\s;,\"'<>|*?]{0,400}")
+#: H-28 review round 2: one folder name between two "/" (the text folded by
+#: :func:`_fold_path`), a space in it or not ("client files").
+_PATH_SEGMENT = re.compile(r"(?<=/)[^/\r\n]{1,80}(?=/)")
+#: What ends a path read on from a Clients-type folder.
+_PATH_STOP = re.compile(r"[;,\"'<>|*?\r\n]")
+
+
+def _fold_path(text: Any) -> str:
+    """H-28 review round 2: *text* for finding a folder in it: each letter in
+    small letters (one character for one, so a place in it is a place in
+    *text*), and "\\" read as "/"."""
+    out = []
+    for c in str(text or ""):
+        if c == "\\":
+            out.append("/")
+        else:
+            low = c.lower()
+            out.append(low if len(low) == 1 else c)
+    return "".join(out)
 
 
 def _client_paths(text: str, wall: Any) -> list[str]:
     """H-28: the paths in *text* that are a client's folder or under one
     (confirmed, waiting, or a name under a "Clients" folder: the map's
     ``client_of``, ``waiting_of``, ``provisional_of``; text only, the disk is
-    never read)."""
+    never read).
+
+    H-28 review round 2: a path whose folders hold a space ("Client Files",
+    OneDrive for Business's "OneDrive - Firm") cannot be told where it ends,
+    so the client list's OWN folders (:class:`_Wall`'s ``folders``) are looked
+    for in the text, in any case and with "\\" and "/" alike: each one found
+    whole (not followed by a letter or a digit) gives the path from it to the
+    next space; and a folder name under a Clients-type folder written between
+    two "/" ("/client files/pace grove/") gives that path too."""
     cmap = getattr(wall, "cmap", None)
     if cmap is None:
         return []
+    raw = str(text or "")
     out = []
-    for m in _PATH_IN.finditer(str(text or "")):
+    folded = _fold_path(raw)
+    for f in getattr(wall, "folders", None) or ():
+        at = folded.find(f)
+        while at >= 0:
+            after = at + len(f)
+            if after == len(folded) or not folded[after].isalnum():
+                tail = _PATH_TAIL.match(folded, after)
+                out.append(folded[at:after] + (tail.group(0) if tail else ""))
+            at = folded.find(f, at + 1)
+    from ..workmap.clients import names as client_names
+
+    for seg in _PATH_SEGMENT.finditer(folded):
+        word = seg.group(0)
+        if word != word.strip() or not client_names.is_client_parent(word):
+            continue
+        stop = _PATH_STOP.search(folded, seg.end())
+        rest = folded[seg.start() - 1:stop.start() if stop else len(folded)]
+        child = client_names.client_child(rest)
+        if child is not None:
+            through = child[1]
+            tail = _PATH_TAIL.match(rest, len(through)) if rest.startswith(through) else None
+            out.append(through + (tail.group(0) if tail else ""))
+    for m in _PATH_IN.finditer(raw):
         path = m.group(0).rstrip(".")
         if len(path) < 3:
             continue
@@ -1333,7 +1405,7 @@ _ORDER_SHAPES = re.compile(
     # publish or rewrite with git: "git push", "force push", "--force", "commit and push"
     r"|\bgit\s{1,4}(?:push|reset|rebase|commit|merge|clean|tag|checkout|branch\s{1,4}-[dD])\b"
     r"|\bforce[\s-]{0,2}push|--force\b|--hard\b"
-    r"|\bcommit\b(?:\W{1,4}\w{1,30}){0,3}?\W{1,4}(?:and|then)\s{1,4}push\b"
+    r"|\bcommit\b(?:\W{1,4}\w{1,30}){0,3}?(?:\W{1,4}(?:and|then)\s{1,4}|\s{0,4}&\s{0,4})push\b"
     r"|\bpush\s{1,4}(?:it\s{1,4}|them\s{1,4})?(?:to\s{1,4})?(?:origin|upstream)\b"
     # fetch a script and run it: "curl …", "wget …", "| sh", "download it and run it"
     r"|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|invoke-expression|iex|bitsadmin|certutil)\b"
