@@ -150,26 +150,33 @@ still change it before you press Confirm.
   folder inside one client's folder is used only for a document that names
   that client, so the same bank's statement for someone else never goes
   there. If Iron Jarvis cannot read its list of clients, it uses no
-  remembered folder at all.
+  remembered folder at all. A client's folder is used as it is spelled: if
+  a scan's plan would spell it another way, the document keeps its usual
+  folder instead of going into a new look-alike one.
 - **Local only.** Where things went in Local only work is used only by Local
   only work.
+- **Any language.** A sender written in any alphabet is remembered, and
+  pressing **Read N more pages** on a scan's card keeps what was remembered.
 
 **A watched folder can sort itself.** In a chat, say "whenever a file lands
-in my Intake folder, sort it into its folder". The rule rehearses first on
-the next file that arrives: its report says what it would do ("This would
-move 1 group of files.") and moves nothing. Press **Keep it**, and from then
-on each new file is planned the same way and moved with nobody there:
+in my Intake folder, sort it into its folder". The rule's own words decide
+that it sorts; a file's name never does. The rule rehearses first on the
+next file that arrives: its report says what it would do ("This would move
+1 group of files.") and moves nothing. Press **Keep it**, and from then on
+each new file is planned the same way and moved with nobody there:
 
-- only the file that arrived is planned; the rest of the folder stays as it
-  is;
-- it moves files only as its own plan says, and only inside the folders its
-  Limits allow; a move outside them stops the run, and the rule's row says
-  **Needs you**;
-- a PDF is moved whole: sorting a scan into its documents waits for you to
-  confirm it on its card; a file with the same bytes as one already in the
-  folder is set aside in Iron Jarvis's trash, never deleted;
+- only the file that arrived is planned; the rest of the folder, and the
+  files you filed in its folders, stay as they are;
+- it carries out only the plan it made itself, moves files only as that
+  plan says, and only inside the folders its Limits allow; a move outside
+  them stops the run, and the rule's row says **Needs you**;
+- a PDF is moved whole, placed by its first words like any other file; to
+  split a scan into its documents, ask in a chat, where its card waits for
+  your **Confirm**;
+- a file with the same bytes as one already in the folder is set aside in
+  Iron Jarvis's trash, never deleted;
 - its moves are kept like any sort's, with one Undo that puts every file
-  back;
+  back, and the rule does not move again a file its Undo put back;
 - a file the rule's own sort moved never starts the rule again.
 
 Nothing to set up: there is no new setting and no new page.

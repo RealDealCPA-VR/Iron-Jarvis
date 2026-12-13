@@ -411,7 +411,7 @@ def test_a_file_outside_the_folder_is_never_planned_with_it(desk):
     assert stray.exists()
 
 
-def test_a_sorting_rule_moves_a_pdf_whole_and_reads_none_of_its_pages(desk, monkeypatch):
+def test_a_sorting_rule_moves_a_pdf_whole_and_never_reads_it_page_by_page(desk, monkeypatch):
     from fpdf import FPDF
 
     from .test_leap31c_learned_folder import ScanPlanner

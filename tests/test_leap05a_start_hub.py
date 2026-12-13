@@ -938,9 +938,17 @@ def test_the_many_files_a_split_or_a_sort_writes_in_its_folder_start_nothing(des
     invoke("pdf_split", {"path": "scan.pdf", "every": 20}, "turn-1")
     parts = sorted(x.name for x in folder.glob("scan-part*.pdf"))
     assert len(parts) == 3, parts
-    # ... and the scan sorted into eight documents in their own folders.
+    # ... and the scan sorted into eight documents in their own folders. A
+    # rule's run makes no scan plan (idea 31-c: nobody sees its card), so the
+    # plan is a chat's in the same folder; the run writes it.
     monkeypatch.setattr(p.router, "complete", Planner(model_plan(forget=(), double=False)).complete)
-    plan = invoke("stack_plan", {"path": "scan.pdf"}, "turn-2").data["stack_plan"]
+    in_chat = ToolContext(workspace=Path(run.workspace_path), session_id="chat", agent_run_id="chat",
+                          config=p.config, event_bus=p.event_bus, engine=p.engine,
+                          source_turn=SourceTurn(turn_id="turn-2", engine=p.engine))
+    made = asyncio.run(p.registry.invoke("stack_plan", {"path": "scan.pdf"}, in_chat, p.permissions,
+                                         session_allow=["stack_plan"]))
+    assert made.ok, made.error
+    plan = made.data["stack_plan"]
     invoke("stack_apply", {"plan_id": plan["plan_id"]}, "turn-3")
     sorted_docs = [x for x in folder.rglob("*.pdf") if x.parent != folder]
     assert len(sorted_docs) == 8, sorted_docs
