@@ -422,6 +422,16 @@ def register(app: FastAPI, d) -> None:
         except Exception:  # noqa: BLE001 - a status read never fails on this
             return False
 
+    def _powerpoint_open() -> bool:
+        # Idea 32-c: PowerPoint running, never waiting (the "In front" line
+        # names the deck in front only while this says so).
+        try:
+            from ...documents.office_live import slides_seen
+
+            return bool(slides_seen())
+        except Exception:  # noqa: BLE001 - a status read never fails on this
+            return False
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         # The ACTIVE project (context spine) rides along so the UI can show
@@ -473,6 +483,7 @@ def register(app: FastAPI, d) -> None:
             # whether to ask what is in front in Excel at all.
             "excel_open": _excel_open(),
             "word_open": _word_open(),
+            "powerpoint_open": _powerpoint_open(),
         }
 
     @app.get("/system/activity")

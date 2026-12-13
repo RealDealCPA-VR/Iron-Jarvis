@@ -5774,6 +5774,17 @@ async def chat_stream(
             and d.platform.registry.get("word_live_edit") is not None
         ):
             ask_armed.append("word_live_edit")
+        # "Use it in this chat" for PowerPoint (idea 32-c): the same, for the
+        # deck open in PowerPoint. VISIBLE, never granted (the tool's own check
+        # cards a removal every time).
+        if (
+            "powerpoint" in (_chat_turn.office_now_of(body) or {})
+            and "slides_live_look" in armed
+            and "slides_live_edit" not in armed
+            and "slides_live_edit" not in ask_armed
+            and d.platform.registry.get("slides_live_edit") is not None
+        ):
+            ask_armed.append("slides_live_edit")
         # NO MEDIA SERVICE, KEY UP FRONT (v1.353.0, G40): a sentence that
         # ask-armed `generate_media` on an install with no media service gets
         # `app_connect` in its place — its pixio branch answers with the

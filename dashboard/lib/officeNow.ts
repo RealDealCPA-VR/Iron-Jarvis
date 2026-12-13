@@ -15,11 +15,16 @@
  *   document's name as `office_now`, and the daemon lets that turn look at the
  *   open document (and ask before changing it).
  *
+ * POWERPOINT, RIGHT NOW (idea 32, phase 32-c): the line names the deck open in
+ * PowerPoint too, and the slide shown ("slide 3 of Deck.pptx"), from the same
+ * read, under the same switch. The window opened beside Word or PowerPoint
+ * starts on for that program alone.
+ *
  * The page never subscribes to this store: it reads `officeNowForSend()` at
  * the moment a message goes out (the composer-store rule).
  */
 
-import { excelUseByUser } from "@/lib/excelNow";
+import { excelUseOnFor } from "@/lib/excelNow";
 
 export type WordNow = {
   open: boolean;
@@ -30,10 +35,21 @@ export type WordNow = {
   busy: string;
 };
 
+export type SlidesNow = {
+  open: boolean;
+  presentation: string;
+  slide: number;
+  unsaved: boolean;
+  others: number;
+  busy: string;
+};
+
 export const WORD_OFF_LINE = "Word is open";
 export const WORD_ON_LEAD = "Working with Word";
+export const SLIDES_OFF_LINE = "PowerPoint is open";
+export const SLIDES_ON_LEAD = "Working with PowerPoint";
 export const IN_FRONT_USE_TITLE =
-  "Jarvis may look at what is open in Excel and Word to answer in this chat, and asks before any change. What it reads goes to the model that answers.";
+  "Jarvis may look at what is open in Excel, Word and PowerPoint to answer in this chat, and asks before any change. What it reads goes to the model that answers.";
 
 const NOT_OPEN: WordNow = { open: false, document: "", words: 0, unsaved: false, others: 0, busy: "" };
 
@@ -55,6 +71,30 @@ export function decodeWordNow(raw: unknown): WordNow {
   return { open: true, document, words: count(r.words), unsaved: r.unsaved === true, others: count(r.others), busy: "" };
 }
 
+const NO_DECK: SlidesNow = { open: false, presentation: "", slide: 0, unsaved: false, others: 0, busy: "" };
+
+/** The daemon's PowerPoint answer, whitelisted: the deck's name and the slide
+ *  shown. Anything unexpected reads as not open. */
+export function decodeSlidesNow(raw: unknown): SlidesNow {
+  if (!raw || typeof raw !== "object") return NO_DECK;
+  const r = raw as Record<string, unknown>;
+  if (r.open !== true) return { ...NO_DECK, busy: text(r.busy, 300) };
+  const presentation = text(r.presentation, 260);
+  if (!presentation) return NO_DECK;
+  return { open: true, presentation, slide: count(r.slide), unsaved: r.unsaved === true, others: count(r.others), busy: "" };
+}
+
+/** "slide 3" (the only place in a deck a message ever carries), or "". */
+export function slideShownWords(now: SlidesNow): string {
+  return now.slide > 0 ? `slide ${now.slide}` : "";
+}
+
+/** "slide 3 of Deck.pptx", or the name alone. */
+export function slidesNowWords(now: SlidesNow): string {
+  const shown = slideShownWords(now);
+  return shown ? `${shown} of ${now.presentation}` : now.presentation;
+}
+
 /** "6 words selected" (the only selection a message ever carries), or "". */
 export function wordSelectionWords(now: WordNow): string {
   return now.words > 0 ? `${now.words} word${now.words === 1 ? "" : "s"} selected` : "";
@@ -68,21 +108,39 @@ export function wordNowWords(now: WordNow): string {
 
 // ------------------------------------------------------------------ store --
 let current: WordNow = NOT_OPEN;
+let deck: SlidesNow = NO_DECK;
 
 export function noteWordNow(now: WordNow): void {
   current = now;
 }
 
+export function noteSlidesNow(now: SlidesNow): void {
+  deck = now;
+}
+
+type OfficeNowSend = {
+  word?: { document: string; selection: string };
+  powerpoint?: { document: string; selection: string };
+};
+
 /** What a message carries: the document's name (and the words-selected
- *  count), only while the user switched "Use it in this chat" on BY THEIR OWN
- *  PRESS (the window beside Excel turns it on by itself for Excel alone) AND
- *  Word showed a document at the last read. */
-export function officeNowForSend(): { word: { document: string; selection: string } } | null {
-  if (!excelUseByUser() || !current.open) return null;
-  return { word: { document: current.document, selection: wordSelectionWords(current) } };
+ *  count) and the deck's name (and the slide shown), each only while
+ *  "Use it in this chat" is on for that program (by the user's own press, or
+ *  by itself in the window beside THAT program: the window beside Excel never
+ *  sends Word's or PowerPoint's) AND it showed a file at the last read. */
+export function officeNowForSend(): OfficeNowSend | null {
+  const out: OfficeNowSend = {};
+  if (excelUseOnFor("word") && current.open) {
+    out.word = { document: current.document, selection: wordSelectionWords(current) };
+  }
+  if (excelUseOnFor("powerpoint") && deck.open) {
+    out.powerpoint = { document: deck.presentation, selection: slideShownWords(deck) };
+  }
+  return out.word || out.powerpoint ? out : null;
 }
 
 /** Tests only: back to a fresh window. */
 export function resetOfficeNowForTests(): void {
   current = NOT_OPEN;
+  deck = NO_DECK;
 }

@@ -292,15 +292,19 @@ def test_its_place_is_remembered_under_its_own_key(tmp_path):
 
 def test_main_opens_it_only_for_a_trusted_sender_and_never_touches_excel():
     src = (_ROOT / "desktop" / "main.js").read_text(encoding="utf-8").replace("\r\n", "\n")
-    at = src.index('ipcMain.handle("excel:openBeside"')
+    # Idea 32-c: one window for Excel, Word and PowerPoint (``openBeside``);
+    # tests/test_leap32c_beside.py runs it in node.
+    at = src.index('ipcMain.handle("office:openBeside"')
     assert "isTrustedDashboardSender(event)" in src[at: at + 200]
-    start = src.index("function openBesideExcel(")
+    start = src.index("function openBeside(")
     body = src[start: src.index("\n}\n", start)]
     assert 'openPopout("/chat")' in body, "it is the ordinary chat pop-out, with every guard that has"
     assert "win.setAlwaysOnTop(true" in body and "windowState.besidePlacement(" in body
     assert "windowState.savePopoutBounds(userDataDir, windowState.BESIDE_KEY, win.getBounds());" in src,         "its rectangle is kept under its own key, never the chat pop-out's"
     pre = (_ROOT / "desktop" / "preload.js").read_text(encoding="utf-8")
-    assert 'openBeside: () => ipcRenderer.invoke("excel:openBeside")' in pre and "beside: () => besideExcel" in pre
+    assert 'ipcRenderer.invoke("office:openBeside", typeof app === "string" ? app : "excel")' in pre, \
+        "no program named is Excel"
+    assert "beside: () => besideExcel" in pre
 
 
 def test_a_workbook_in_a_folder_jarvis_may_not_read_is_not_named_with_its_selection(client, monkeypatch):

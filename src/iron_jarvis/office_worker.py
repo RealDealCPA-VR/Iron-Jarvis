@@ -629,7 +629,10 @@ def _word_now() -> dict:
 
 
 def _powerpoint_now() -> dict:
-    app = _active("PowerPoint.Application")
+    # Idea 32-c: the deck is on the "In front" line now, so PowerPoint is
+    # found as the look finds it (``_ppt``): through the table of running
+    # objects when ``GetActiveObject`` does not answer.
+    app = _active("PowerPoint.Application") or _rot_powerpoint()
     if app is None:
         return {"ok": True, "open": False}
     try:

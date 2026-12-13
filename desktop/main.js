@@ -6811,16 +6811,19 @@ function installSpotlightIpc() {
     if (!isTrustedDashboardSender(event)) return null;
     return openPopout(rawPath);
   });
-  // v1.468.0: the chat window beside Excel. Sender-checked like every
-  // window-opening call; refused = null.
-  ipcMain.handle("excel:openBeside", (event) => {
+  // v1.468.0: the chat window beside Excel; idea 32-c: beside Word or
+  // PowerPoint too (``app``: "excel", "word", "powerpoint", or "" for beside
+  // several, none switched on by itself). Sender-checked like every
+  // window-opening call; refused = null; a program not on the list opens
+  // nothing.
+  ipcMain.handle("office:openBeside", (event, app) => {
     if (!isTrustedDashboardSender(event)) return null;
-    return openBesideExcel(BrowserWindow.fromWebContents(event.sender));
+    return openBeside(app, BrowserWindow.fromWebContents(event.sender));
   });
   ipcMain.handle("excel:isBeside", (event) => {
     if (!isTrustedDashboardSender(event)) return null;
     const win = BrowserWindow.fromWebContents(event.sender);
-    return !!(win && besideExcelWins.has(win));
+    return !!(win && besideWins.has(win));
   });
   ipcMain.handle("popout:list", (event) => {
     if (!isTrustedDashboardSender(event)) return null;
@@ -9663,9 +9666,14 @@ function buildMenu() {
         },
         {
           // v1.468.0: a narrow chat window that stays on top at the edge of
-          // the screen, for working beside a workbook.
-          label: "Open Chat Beside Excel",
-          click: () => openBesideExcel(mainWin),
+          // the screen, for working beside a workbook; idea 32-c: beside a
+          // document or a deck the same way.
+          label: "Open Chat Beside",
+          submenu: [
+            { label: "Excel", click: () => openBeside("excel", mainWin) },
+            { label: "Word", click: () => openBeside("word", mainWin) },
+            { label: "PowerPoint", click: () => openBeside("powerpoint", mainWin) },
+          ],
         },
         { type: "separator" },
         {
@@ -10880,9 +10888,10 @@ function openPopout(rawPath) {
     saveTimer = setTimeout(() => {
       saveTimer = null;
       if (userDataDir && !win.isDestroyed() && win.isVisible()) {
-        // v1.468.0: the narrow window beside Excel keeps its own rectangle;
-        // saved under the route it would replace the chat pop-out's.
-        if (besideExcelWins.has(win)) {
+        // v1.468.0: the narrow window beside Excel (or Word or PowerPoint,
+        // idea 32-c) keeps its own rectangle; saved under the route it would
+        // replace the chat pop-out's.
+        if (besideWins.has(win)) {
           windowState.savePopoutBounds(userDataDir, windowState.BESIDE_KEY, win.getBounds());
         } else {
           windowState.savePopoutBounds(userDataDir, route, win.getBounds());
@@ -10903,28 +10912,43 @@ function openPopout(rawPath) {
   return { ok: true, path: route, reused: false, secondary: !!placed.secondary };
 }
 
-// THE CHAT BESIDE EXCEL (v1.468.0). The chat's pop-out window, made narrow,
-// kept on top and put at the right edge of the screen the press came from
-// (or where the user last left it), so it sits beside the workbook like a
-// panel. It is the ordinary /chat pop-out: the same page, the same guards.
-// Excel itself is never moved or resized. The page is told ("excel:beside")
-// so its "Working with Excel" line starts switched on.
-const besideExcelWins = new WeakSet();
+// THE CHAT BESIDE EXCEL, WORD OR POWERPOINT (v1.468.0; idea 32-c). The
+// chat's pop-out window, made narrow, kept on top and put at the right edge
+// of the screen the press came from (or where the user last left it), so it
+// sits beside the workbook, the document or the deck like a panel. It is the
+// ordinary /chat pop-out: the same page, the same guards, ONE placement rule
+// and one remembered rectangle for all three. The program itself is never
+// moved or resized. The page is told ("excel:beside", with the program) so
+// its "Working with ..." line starts switched on for THAT program alone.
+const BESIDE_APPS = ["excel", "word", "powerpoint"];
+const besideWins = new WeakMap(); // window -> the program it sits beside ("" = several)
 
-function tellBesideExcel(win) {
+/** The program a press asks the window to sit beside: one of BESIDE_APPS,
+ *  "" (beside several, none switched on by itself), or null (not a program
+ *  this opens beside: nothing is opened). */
+function besideAppOf(app) {
+  if (app === "") return "";
+  return typeof app === "string" && BESIDE_APPS.includes(app) ? app : null;
+}
+
+function tellBeside(win) {
   try {
-    if (!win.isDestroyed()) win.webContents.send("excel:beside", besideExcelWins.has(win));
+    if (!win.isDestroyed()) {
+      win.webContents.send("excel:beside", besideWins.has(win), besideWins.has(win) ? besideWins.get(win) : "");
+    }
   } catch {
     /* the window is closing */
   }
 }
 
-function openBesideExcel(fromWin) {
+function openBeside(app, fromWin) {
+  const which = besideAppOf(app);
+  if (which === null) return { ok: false };
   const opened = openPopout("/chat");
   const win = opened && opened.ok ? livePopout("/chat") : null;
   if (!win) return { ok: false };
-  const first = !besideExcelWins.has(win);
-  besideExcelWins.add(win);
+  const first = !besideWins.has(win);
+  besideWins.set(win, which);
   let point = null;
   try {
     const src = fromWin && !fromWin.isDestroyed() ? fromWin.getBounds() : null;
@@ -10941,10 +10965,10 @@ function openBesideExcel(fromWin) {
     else win.setSize(placed.width, placed.height);
     win.setAlwaysOnTop(true, "floating");
   } catch (e) {
-    desktopLog("warn", `[beside-excel] could not place the window: ${e && e.message}`);
+    desktopLog("warn", `[beside] could not place the window: ${e && e.message}`);
   }
-  if (first) win.webContents.on("did-finish-load", () => tellBesideExcel(win));
-  tellBesideExcel(win);
+  if (first) win.webContents.on("did-finish-load", () => tellBeside(win));
+  tellBeside(win);
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.show();
   win.focus();

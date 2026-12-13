@@ -29,9 +29,24 @@ export type ExcelNow = {
 };
 
 export const EXCEL_USE_KEY = "ij.excel.use";
-/** "1" while the switch is on only because this is the window beside Excel
- *  (idea 32-a): that covers Excel alone; Word waits for the user's own press. */
+/** Set while the switch is on only because this is the window opened beside
+ *  a program: "1" beside Excel (idea 32-a), "word" or "powerpoint" beside
+ *  those (idea 32-c). That covers that program alone; every other one waits
+ *  for the user's own press. */
 export const EXCEL_USE_BESIDE_KEY = "ij.excel.use.beside";
+
+/** The programs a chat window can be opened beside (idea 32-c). */
+export type BesideApp = "excel" | "word" | "powerpoint";
+export const BESIDE_APPS: readonly BesideApp[] = ["excel", "word", "powerpoint"];
+export const BESIDE_NAMES: Record<BesideApp, string> = { excel: "Excel", word: "Word", powerpoint: "PowerPoint" };
+/** The press when the line names more than one program (no program is
+ *  switched on by itself in that window). */
+export const IN_FRONT_BESIDE_LABEL = "Open beside";
+
+function besideAppOf(v: unknown): BesideApp | "" {
+  if (v === "1") return "excel";
+  return typeof v === "string" && (BESIDE_APPS as readonly string[]).includes(v) ? (v as BesideApp) : "";
+}
 export const EXCEL_NOW_MIN_GAP_MS = 2500;
 
 export const EXCEL_OFF_LINE = "Excel is open";
@@ -39,7 +54,6 @@ export const EXCEL_USE_LABEL = "Use it in this chat";
 export const EXCEL_ON_LEAD = "Working with Excel";
 export const EXCEL_STOP_LABEL = "Stop";
 export const EXCEL_REFRESH_LABEL = "Read the selection again";
-export const EXCEL_BESIDE_LABEL = "Open beside Excel";
 export const EXCEL_USE_TITLE =
   "Jarvis may look at the open workbook to answer in this chat, and asks before any change. What it reads goes to the model that answers.";
 export const EXCEL_BESIDE_TITLE = "A narrow chat window that stays on top, at the edge of the screen";
@@ -79,6 +93,7 @@ let current: ExcelNow = NOT_OPEN;
 let on = false;
 let chosen = false;
 let byBeside = false;
+let besideApp: BesideApp | "" = "";
 let loaded = false;
 
 // The key holds "1" (on), "0" (the user pressed Stop in this window) or
@@ -91,11 +106,13 @@ function loadOn(): void {
     const kept = window.sessionStorage.getItem(EXCEL_USE_KEY);
     on = kept === "1";
     chosen = kept === "1" || kept === "0";
-    byBeside = on && window.sessionStorage.getItem(EXCEL_USE_BESIDE_KEY) === "1";
+    besideApp = on ? besideAppOf(window.sessionStorage.getItem(EXCEL_USE_BESIDE_KEY)) : "";
+    byBeside = besideApp !== "";
   } catch {
     on = false;
     chosen = false;
     byBeside = false;
+    besideApp = "";
   }
 }
 
@@ -117,16 +134,32 @@ export function excelUseByUser(): boolean {
   return on && !byBeside;
 }
 
-/** `how` "beside": the window beside Excel turned it on by itself (for
- *  Excel only). Any other call is the user's own press. */
-export function setExcelUse(next: boolean, how?: "beside"): void {
+/** The program the switch is on for BY ITSELF (the window opened beside
+ *  it), or "" when it is off or on by the user's own press (idea 32-c). */
+export function excelUseBesideApp(): BesideApp | "" {
+  loadOn();
+  return on && byBeside ? besideApp : "";
+}
+
+/** Whether what is in front in *app* may go out with a message: the switch
+ *  is on by the user's own press, or by itself in the window beside *app*
+ *  (idea 32-c: one program's beside window never sends another's names). */
+export function excelUseOnFor(app: BesideApp): boolean {
+  loadOn();
+  return on && (!byBeside || besideApp === app);
+}
+
+/** `how` "beside": the window beside *app* (Excel unless named) turned it on
+ *  by itself, for that program only. Any other call is the user's own press. */
+export function setExcelUse(next: boolean, how?: "beside", app: BesideApp = "excel"): void {
   loaded = true;
   on = next;
   chosen = true;
   byBeside = next && how === "beside";
+  besideApp = byBeside ? app : "";
   try {
     window.sessionStorage.setItem(EXCEL_USE_KEY, next ? "1" : "0");
-    if (byBeside) window.sessionStorage.setItem(EXCEL_USE_BESIDE_KEY, "1");
+    if (byBeside) window.sessionStorage.setItem(EXCEL_USE_BESIDE_KEY, app === "excel" ? "1" : app);
     else window.sessionStorage.removeItem(EXCEL_USE_BESIDE_KEY);
   } catch {
     /* a private window: the choice lasts while the page does */
@@ -138,10 +171,12 @@ export function noteExcelNow(now: ExcelNow): void {
 }
 
 /** What a message carries: the three names, only while the user switched it
- *  on AND Excel showed a workbook at the last read. */
+ *  on (or it is the window beside Excel) AND Excel showed a workbook at the
+ *  last read. The window beside Word or PowerPoint sends no workbook name
+ *  until the user's own press (idea 32-c). */
 export function excelNowForSend(): { workbook: string; sheet: string; selection: string } | null {
   loadOn();
-  if (!on || !current.open) return null;
+  if (!excelUseOnFor("excel") || !current.open) return null;
   return { workbook: current.workbook, sheet: current.sheet, selection: current.selection };
 }
 
@@ -151,15 +186,34 @@ export function resetExcelNowForTests(): void {
   on = false;
   chosen = false;
   byBeside = false;
+  besideApp = "";
   loaded = false;
 }
 
 // ----------------------------------------------------------- desktop shell --
 export type ExcelShellBridge = {
-  openBeside: () => Promise<{ ok: boolean } | null>;
+  /** Idea 32-c: the program to sit beside ("" = none switched on by itself);
+   *  an older desktop app takes no argument and sits beside Excel. */
+  openBeside: (app?: BesideApp | "") => Promise<{ ok: boolean } | null>;
   beside: () => boolean;
-  onBeside: (cb: (beside: boolean) => void) => () => void;
+  /** Idea 32-c: the program this window was opened beside; an older desktop
+   *  app has none, and its beside window is Excel's. */
+  besideApp?: () => string;
+  onBeside: (cb: (beside: boolean, app?: string) => void) => () => void;
 };
+
+/** The program the window was opened beside, from the bridge: Excel when the
+ *  bridge cannot say (the v1.468.0 contract), "" when it says none. */
+export function besideAppOfShell(shell: ExcelShellBridge, said?: unknown): BesideApp | "" {
+  if (said !== undefined) return said === "" ? "" : besideAppOf(said) || "excel";
+  if (typeof shell.besideApp !== "function") return "excel";
+  try {
+    const got = shell.besideApp();
+    return got === "" ? "" : besideAppOf(got) || "excel";
+  } catch {
+    return "excel";
+  }
+}
 
 /** The desktop app's "beside Excel" bridge, or null in a browser or on an
  *  older desktop app. */

@@ -221,7 +221,8 @@ describe("the page and the narrow screen", () => {
   it("wraps at 390 px: every part may shrink and the line wraps", () => {
     const src = readFileSync(join(DASH, "components/chat/InFrontStrip.tsx"), "utf-8");
     expect(src).toContain('className="flex w-full min-w-0 flex-wrap');
-    expect(src.match(/min-w-0 truncate/g)?.length).toBe(4);
+    // Two per program (off and on): Excel, Word and, since 32-c, PowerPoint.
+    expect(src.match(/min-w-0 truncate/g)?.length).toBe(6);
     expect(src).not.toMatch(/\bw-\[\d+px\]/);
   });
 });

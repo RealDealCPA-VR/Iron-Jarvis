@@ -1266,7 +1266,8 @@ type ChatRequestBody = {
   pick_up_item?: string; // next leaps 04-b: the open item a per-item Continue picked
   compare_with?: string; // next leaps 04-d: the earlier piece of work the card's Compare named
   excel_now?: { workbook: string; sheet: string; selection: string }; // v1.468.0: "Use Excel in this chat"
-  office_now?: { word: { document: string; selection: string } }; // idea 32-a: the document open in Word, same switch
+  // idea 32-a: the document open in Word; idea 32-c: the deck open in PowerPoint, same switch
+  office_now?: { word?: { document: string; selection: string }; powerpoint?: { document: string; selection: string } };
   canvas?: { path: string; block_ids: string[]; text: string; sha256: string }; // next leaps 34-a: the part selected on the canvas
   thread_refs?: string[]; // v1.328.0: "@" → saved chats read as reference material (≤ 3 ids)
   local_only?: boolean; // v1.332.0: this chat is "local only" (sent every turn)
@@ -10825,7 +10826,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // "Use it in this chat" on (read from the strip's store at send time).
     const excelNow = excelNowForSend();
     if (excelNow) body.excel_now = excelNow;
-    // Idea 32-a: and the document open in Word, under the same switch.
+    // Idea 32-a: and the document open in Word (32-c: and the deck open in
+    // PowerPoint), under the same switch.
     const officeNow = officeNowForSend();
     if (officeNow) body.office_now = officeNow;
     // Next leaps 34-a: the part the user selected on the canvas beside the

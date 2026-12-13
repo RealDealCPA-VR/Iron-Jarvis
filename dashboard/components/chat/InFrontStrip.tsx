@@ -2,27 +2,30 @@
 
 /**
  * The "In front" line above the message box: what is open in Excel
- * (v1.468.0, lib/excelNow.ts) and in Word (idea 32-a, lib/officeNow.ts).
- * Quiet, one line, and nothing at all while neither runs or shows a file.
+ * (v1.468.0, lib/excelNow.ts), in Word (idea 32-a, lib/officeNow.ts) and in
+ * PowerPoint (idea 32-c, lib/officeNow.ts). Quiet, one line, and nothing at
+ * all while none of them runs or shows a file.
  *
- * It owns its reads and its ONE switch ("Use it in this chat", for both; the
- * window beside Excel turns it on by itself for Excel only, and Word's name
- * waits for the user's own press there), and writes them into the two stores; the chat page only reads those stores when
- * a message goes out, so this line never re-renders the page.
+ * It owns its reads and its ONE switch ("Use it in this chat", for all three;
+ * the window opened beside one program turns it on by itself for THAT program
+ * only, and the others wait for the user's own press there), and writes them
+ * into the stores; the chat page only reads those stores when a message goes
+ * out, so this line never re-renders the page.
  *
  * Reads at Excel's pace: when the app starts, when the window gains focus and
- * on a press, never on a timer. While Word runs, ONE helper answers for Excel,
- * Word and PowerPoint (GET /office/live/now); while only Excel runs, Excel's
- * own read is asked, exactly as before (GET /excel/live/now).
+ * on a press, never on a timer. While Word or PowerPoint runs, ONE helper
+ * answers for Excel, Word and PowerPoint (GET /office/live/now); while only
+ * Excel runs, Excel's own read is asked, exactly as before (GET /excel/live/now).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileText, PanelRightOpen, RefreshCw, Sheet } from "lucide-react";
+import { FileText, PanelRightOpen, Presentation, RefreshCw, Sheet } from "lucide-react";
 import { get } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
 import {
+  BESIDE_NAMES,
+  besideAppOfShell,
   decodeExcelNow,
-  EXCEL_BESIDE_LABEL,
   EXCEL_BESIDE_TITLE,
   EXCEL_NOW_MIN_GAP_MS,
   EXCEL_OFF_LINE,
@@ -33,45 +36,63 @@ import {
   EXCEL_USE_TITLE,
   excelNowWords,
   excelShellBridge,
+  excelUseBesideApp,
   excelUseByUser,
   excelUseChosen,
   excelUseOn,
+  IN_FRONT_BESIDE_LABEL,
   noteExcelNow,
   setExcelUse,
+  type BesideApp,
   type ExcelNow,
 } from "@/lib/excelNow";
 import {
+  decodeSlidesNow,
   decodeWordNow,
   IN_FRONT_USE_TITLE,
+  noteSlidesNow,
   noteWordNow,
+  SLIDES_OFF_LINE,
+  SLIDES_ON_LEAD,
+  slidesNowWords,
   WORD_OFF_LINE,
   WORD_ON_LEAD,
   wordNowWords,
+  type SlidesNow,
   type WordNow,
 } from "@/lib/officeNow";
 
+type Health = { excel_open?: boolean; word_open?: boolean; powerpoint_open?: boolean } | null | undefined;
+
 export function InFrontStrip() {
-  const health = useDaemon().health as { excel_open?: boolean; word_open?: boolean } | null | undefined;
+  const health = useDaemon().health as Health;
   const excelRunning = health?.excel_open === true;
   const wordRunning = health?.word_open === true;
+  const slidesRunning = health?.powerpoint_open === true;
   const [now, setNow] = useState<ExcelNow | null>(null);
   const [word, setWord] = useState<WordNow | null>(null);
+  const [deck, setDeck] = useState<SlidesNow | null>(null);
   const [on, setOn] = useState(false);
-  // On by the user's own press (not only as the window beside Excel): Word's
-  // name and selection go out only then.
+  // On by the user's own press (not only as the window beside one program):
+  // every program's name goes out only then.
   const [byUser, setByUser] = useState(false);
+  // The program the switch is on for by itself (this window was opened
+  // beside it), or "".
+  const [besideFor, setBesideFor] = useState<BesideApp | "">("");
   const [beside, setBeside] = useState(false);
   const [canBeside, setCanBeside] = useState(false);
   const inFlight = useRef(false);
   const lastAt = useRef(0);
-  const running = useRef({ excel: excelRunning, word: wordRunning });
-  running.current = { excel: excelRunning, word: wordRunning };
+  const running = useRef({ excel: excelRunning, word: wordRunning, slides: slidesRunning });
+  running.current = { excel: excelRunning, word: wordRunning, slides: slidesRunning };
 
-  const take = useCallback((xl: ExcelNow, wd: WordNow) => {
+  const take = useCallback((xl: ExcelNow, wd: WordNow, dk: SlidesNow) => {
     noteExcelNow(xl);
     setNow(xl);
     noteWordNow(wd);
     setWord(wd);
+    noteSlidesNow(dk);
+    setDeck(dk);
   }, []);
 
   const read = useCallback(async (force: boolean) => {
@@ -79,59 +100,69 @@ export function InFrontStrip() {
     if (!force && Date.now() - lastAt.current < EXCEL_NOW_MIN_GAP_MS) return;
     inFlight.current = true;
     lastAt.current = Date.now();
-    const { excel, word: wordOn } = running.current;
+    const { excel, word: wordOn, slides } = running.current;
     try {
-      if (wordOn) {
+      if (wordOn || slides) {
         // One helper answers all three apps (names only).
         const raw = (await get("/office/live/now")) as Record<string, unknown> | null;
-        take(excel ? decodeExcelNow(raw?.excel) : decodeExcelNow(null), decodeWordNow(raw?.word));
+        take(
+          excel ? decodeExcelNow(raw?.excel) : decodeExcelNow(null),
+          wordOn ? decodeWordNow(raw?.word) : decodeWordNow(null),
+          slides ? decodeSlidesNow(raw?.powerpoint) : decodeSlidesNow(null),
+        );
       } else {
-        take(decodeExcelNow(await get("/excel/live/now")), decodeWordNow(null));
+        take(decodeExcelNow(await get("/excel/live/now")), decodeWordNow(null), decodeSlidesNow(null));
       }
     } catch {
-      take(decodeExcelNow(null), decodeWordNow(null));
+      take(decodeExcelNow(null), decodeWordNow(null), decodeSlidesNow(null));
     } finally {
       inFlight.current = false;
     }
   }, [take]);
 
-  // The switch and the shell's "this is the window beside Excel" fact.
+  // The switch and the shell's "this is the window beside a program" fact.
   useEffect(() => {
     setOn(excelUseOn());
     setByUser(excelUseByUser());
+    setBesideFor(excelUseBesideApp());
     const shell = excelShellBridge();
     setCanBeside(shell !== null);
     if (!shell) return;
-    const besideNow = (b: boolean) => {
+    const besideNow = (b: boolean, said?: string) => {
       setBeside(b);
-      if (b && !excelUseChosen()) {
-        // The window opened to sit beside Excel is for Excel: on from the
-        // start. Only while this window never chose: the app says "beside"
-        // again after every page load, and this line is drawn anew whenever
-        // the user comes back to the chat, so a Stop the user pressed must
-        // hold or their workbook's names go out again without a press. For
-        // Excel ONLY: Word's document waits for the user's own press.
-        setExcelUse(true, "beside");
+      const app = b ? besideAppOfShell(shell, said) : "";
+      const was = excelUseBesideApp();
+      if (b && app && (!excelUseChosen() || (was !== "" && was !== app))) {
+        // The window opened to sit beside one program is for that program:
+        // on from the start. Only while this window never chose (or it was
+        // on by itself for another program, and is now moved beside this
+        // one): the app says "beside" again after every page load, and this
+        // line is drawn anew whenever the user comes back to the chat, so a
+        // Stop the user pressed must hold or the file's names go out again
+        // without a press. For THAT program ONLY: the others wait for the
+        // user's own press.
+        setExcelUse(true, "beside", app);
         setOn(true);
         setByUser(false);
+        setBesideFor(app);
       }
     };
     besideNow(shell.beside() === true);
     return shell.onBeside(besideNow);
   }, []);
 
-  // Excel or Word started or stopped (/health): read once, or forget what was read.
+  // A program started or stopped (/health): read once, or forget what was read.
   useEffect(() => {
-    if (excelRunning || wordRunning) {
+    if (excelRunning || wordRunning || slidesRunning) {
       void read(true);
     } else {
-      take(decodeExcelNow(null), decodeWordNow(null));
+      take(decodeExcelNow(null), decodeWordNow(null), decodeSlidesNow(null));
     }
-  }, [excelRunning, wordRunning, read, take]);
+  }, [excelRunning, wordRunning, slidesRunning, read, take]);
 
-  // The user came back from Excel or Word to this window: the selection has moved.
+  // The user came back from a program to this window: the selection has moved.
   useEffect(() => {
-    if (!excelRunning && !wordRunning) return;
+    if (!excelRunning && !wordRunning && !slidesRunning) return;
     const again = () => {
       if (document.visibilityState === "visible") void read(false);
     };
@@ -141,17 +172,29 @@ export function InFrontStrip() {
       window.removeEventListener("focus", again);
       document.removeEventListener("visibilitychange", again);
     };
-  }, [excelRunning, wordRunning, read]);
+  }, [excelRunning, wordRunning, slidesRunning, read]);
 
   const excelShown = excelRunning && !!now?.open;
   const wordShown = wordRunning && !!word?.open;
-  if (!excelShown && !wordShown) return null;
-  const wordOn = on && byUser;
+  const slidesShown = slidesRunning && !!deck?.open;
+  if (!excelShown && !wordShown && !slidesShown) return null;
+  const onFor = (app: BesideApp) => on && (byUser || besideFor === app);
+  const excelOn = onFor("excel");
+  const wordOn = onFor("word");
+  const slidesOn = onFor("powerpoint");
+  const shown: BesideApp[] = [
+    ...(excelShown ? (["excel"] as const) : []),
+    ...(wordShown ? (["word"] as const) : []),
+    ...(slidesShown ? (["powerpoint"] as const) : []),
+  ];
+  const besideApp: BesideApp | "" = shown.length === 1 ? shown[0] : "";
+  const someOff = (excelShown && !excelOn) || (wordShown && !wordOn) || (slidesShown && !slidesOn);
 
   const turn = (next: boolean) => {
     setExcelUse(next);
     setOn(next);
     setByUser(next);
+    setBesideFor("");
     if (next) void read(true);
   };
 
@@ -159,7 +202,7 @@ export function InFrontStrip() {
     <button
       type="button"
       data-testid="excel-now-use"
-      title={wordShown ? IN_FRONT_USE_TITLE : EXCEL_USE_TITLE}
+      title={wordShown || slidesShown ? IN_FRONT_USE_TITLE : EXCEL_USE_TITLE}
       onClick={() => turn(true)}
       className="rounded-full px-2 py-0.5 text-[12px] font-medium text-tone-success hover:bg-white/[0.05]"
     >
@@ -172,12 +215,13 @@ export function InFrontStrip() {
       data-testid="in-front-strip"
       data-on={on ? "true" : "false"}
       data-word-on={wordOn ? "true" : "false"}
+      data-slides-on={slidesOn ? "true" : "false"}
       className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-2 text-[12px] text-zinc-400"
     >
       {excelShown && now && (
         <span data-testid="in-front-excel" className="inline-flex min-w-0 max-w-full items-center gap-1.5">
-          <Sheet size={12} className={on ? "shrink-0 text-tone-success" : "shrink-0 text-zinc-500"} aria-hidden />
-          {on ? (
+          <Sheet size={12} className={excelOn ? "shrink-0 text-tone-success" : "shrink-0 text-zinc-500"} aria-hidden />
+          {excelOn ? (
             <span className="min-w-0 truncate">
               {EXCEL_ON_LEAD}: <span className="font-medium text-zinc-200">{excelNowWords(now)}</span>
             </span>
@@ -202,6 +246,20 @@ export function InFrontStrip() {
           )}
         </span>
       )}
+      {slidesShown && deck && (
+        <span data-testid="in-front-powerpoint" className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+          <Presentation size={12} className={slidesOn ? "shrink-0 text-tone-success" : "shrink-0 text-zinc-500"} aria-hidden />
+          {slidesOn ? (
+            <span className="min-w-0 truncate">
+              {SLIDES_ON_LEAD}: <span className="font-medium text-zinc-200">{slidesNowWords(deck)}</span>
+            </span>
+          ) : (
+            <span className="min-w-0 truncate">
+              {SLIDES_OFF_LINE}: <span className="text-zinc-300">{deck.presentation}</span>
+            </span>
+          )}
+        </span>
+      )}
       {on ? (
         <>
           <button
@@ -222,21 +280,22 @@ export function InFrontStrip() {
           >
             {EXCEL_STOP_LABEL}
           </button>
-          {wordShown && !wordOn && useButton}
+          {someOff && useButton}
         </>
       ) : (
         useButton
       )}
-      {excelShown && canBeside && !beside && (
+      {canBeside && !beside && (
         <button
           type="button"
           data-testid="excel-now-beside"
+          data-beside-app={besideApp}
           title={EXCEL_BESIDE_TITLE}
-          onClick={() => void excelShellBridge()?.openBeside()}
+          onClick={() => void excelShellBridge()?.openBeside(besideApp)}
           className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
         >
           <PanelRightOpen size={11} aria-hidden />
-          {EXCEL_BESIDE_LABEL}
+          {besideApp ? `${IN_FRONT_BESIDE_LABEL} ${BESIDE_NAMES[besideApp]}` : IN_FRONT_BESIDE_LABEL}
         </button>
       )}
     </div>

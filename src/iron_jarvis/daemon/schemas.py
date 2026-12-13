@@ -442,13 +442,16 @@ class OfficeDocNow(BaseModel):
 
 
 class OfficeNow(BaseModel):
-    """What the user has in front of them in Word (idea 32-a), as the chat's
-    "In front" line showed it when the message was sent, sent only while the
-    user switched "Use it in this chat" on. NAMES ONLY. BOTH lanes arm the look
-    at the open document for that turn and say the name to the model, scanned,
-    as data (``chat_turn._office_now_section``). PowerPoint joins in 32-b."""
+    """What the user has in front of them in Word (idea 32-a) and PowerPoint
+    (idea 32-c: ``powerpoint``, the deck's name as ``document`` and the slide
+    shown as ``selection``, "slide 3"), as the chat's "In front" line showed it
+    when the message was sent, sent only while the user switched "Use it in
+    this chat" on. NAMES ONLY. BOTH lanes arm the look at the open document or
+    deck for that turn and say the name to the model, scanned, as data
+    (``chat_turn._office_now_section``)."""
 
     word: OfficeDocNow | None = None
+    powerpoint: OfficeDocNow | None = None
 
 
 class ExcelNow(BaseModel):

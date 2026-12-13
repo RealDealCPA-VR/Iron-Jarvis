@@ -941,6 +941,8 @@ def _word_now_of(part: Any) -> dict:
 
 
 def _powerpoint_now_of(part: Any) -> dict:
+    """PowerPoint's "In front" answer (idea 32-c puts it on the line): the
+    deck's name and the slide shown, the folder checked. BLOCKING."""
     if not isinstance(part, dict):
         return {"open": False}
     if not part.get("ok"):

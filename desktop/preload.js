@@ -104,14 +104,18 @@ const QUICK_CARRY_PAGES = ["/chat", "/agents", "/workflows"];
 
 // v1.468.0: is THIS window the narrow chat window beside Excel? main.js says
 // so ("excel:beside") after it places the window and after every page load;
-// the page's "Working with Excel" line then starts switched on.
+// the page's "Working with Excel" line then starts switched on. Idea 32-c:
+// it says beside WHICH program ("excel", "word", "powerpoint", or "" for
+// several), and the line starts on for that program alone.
 let besideExcel = false;
+let besideApp = "";
 const besideExcelListeners = new Set();
-ipcRenderer.on("excel:beside", (_event, beside) => {
+ipcRenderer.on("excel:beside", (_event, beside, app) => {
   besideExcel = beside === true;
+  besideApp = besideExcel && typeof app === "string" ? app : "";
   for (const cb of besideExcelListeners) {
     try {
-      cb(besideExcel);
+      cb(besideExcel, besideApp);
     } catch {
       /* a listener's fault is its own */
     }
@@ -229,10 +233,12 @@ contextBridge.exposeInMainWorld("ironjarvis", {
     // so it is never a copy taken when the bridge was exposed).
     speaks: () => popoutSpeaks,
   },
-  // v1.468.0: the chat window beside Excel (main.js openBesideExcel).
+  // v1.468.0: the chat window beside Excel; idea 32-c: beside Word or
+  // PowerPoint too (main.js openBeside). No program named = Excel.
   excel: {
-    openBeside: () => ipcRenderer.invoke("excel:openBeside"),
+    openBeside: (app) => ipcRenderer.invoke("office:openBeside", typeof app === "string" ? app : "excel"),
     beside: () => besideExcel,
+    besideApp: () => besideApp,
     onBeside: (cb) => {
       if (typeof cb !== "function") return () => {};
       besideExcelListeners.add(cb);
