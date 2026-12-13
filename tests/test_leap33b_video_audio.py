@@ -315,6 +315,27 @@ def test_the_lines_route_gives_the_lines_with_their_times_and_refuses_what_polic
     assert refused.status_code == 403
 
 
+def test_the_lines_route_masks_what_was_said_that_looks_like_a_secret(desk):
+    """H-29 (the validator's break s1 stayed green: 46 passed): a line in
+    which something like a password was read aloud is shown masked, the same
+    as the saved transcript (``J._masked``); the panel never shows it whole."""
+    plat, client, tmp = desk
+    clip = wav(tmp / "call.wav", 1.0)
+    home = Path(plat.config.home)
+    tr = R.Transcriber(R.THIS_PC, "the offline speech model on this PC", model="C:/fake")
+    t, n = R.target_paths(tmp, clip.name)
+    state = J.new_state(source=clip, sha256="x", workspace=tmp, thread_id="", turn_id="", local_only=False,
+                        transcriber=tr, transcript=t, notes=n)
+    state.update({"status": J.STATUS_DONE, "duration": 120.0})
+    J.save_state(home, state)
+    said = "and the password=placeholder-for-a-test is on the board"
+    J.save_lines(home, state["id"], [R.Line(3.0, said), R.Line(9.0, "good morning")])
+    got = client.get(f"/documents/recording/{state['id']}/lines").json()
+    texts = [ln["text"] for ln in got["lines"]]
+    assert texts == ["and the password=*** is on the board", "good morning"], texts
+    assert "placeholder-for-a-test" not in str(got)
+
+
 def test_a_real_mp4_is_read_for_its_sound(tmp_path):
     av = pytest.importorskip("av")
     from fractions import Fraction
