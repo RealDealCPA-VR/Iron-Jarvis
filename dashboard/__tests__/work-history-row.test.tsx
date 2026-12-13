@@ -465,7 +465,8 @@ describe("Decisions on the Memory page", () => {
     });
     expect(focused.textContent).toContain("Baker payroll setup");
     expect(focused.textContent).toContain("payroll runs on Fridays");
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    // The row scrolls in its own effect, after the render the wait above saw.
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
     // Asked by the piece's id; no folder in the address.
     expect(H.api.gets).toContain("/work-record/piece?id=run%3As1");
     expect(window.location.search).not.toMatch(/Clients|Baker/i);
@@ -508,7 +509,8 @@ describe("Decisions on the Memory page", () => {
     expect(focused.getAttribute("data-focused")).toBe("true");
     expect(focused.textContent).toContain("Baker opening balances");
     expect(focused.textContent).toContain("opening balances from the 2025 return");
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    // The row scrolls in its own effect, after the render the wait above saw.
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
     // The folder's own list is still there, nothing in it marked.
     expect(screen.getByText("Baker payroll setup")).toBeTruthy();
     expect(document.querySelectorAll('[data-focused="true"]')).toHaveLength(1);
@@ -550,8 +552,9 @@ describe("Decisions on the Memory page", () => {
     const view = render(<WorkByFolder aboveSettled={false} />);
     await waitFor(() => expect(document.querySelector('[data-focused="true"]')).toBeTruthy());
     const scroll = Element.prototype.scrollIntoView as unknown as ReturnType<typeof vi.fn>;
+    // The first scroll is the row's own effect: waited for, not read at once.
+    await waitFor(() => expect(scroll.mock.calls.length).toBeGreaterThan(0));
     const before = scroll.mock.calls.length;
-    expect(before).toBeGreaterThan(0);
     view.rerender(<WorkByFolder aboveSettled />);
     await waitFor(() => expect(scroll.mock.calls.length).toBe(before + 1));
   });
@@ -585,7 +588,8 @@ describe("Decisions on a client's page (review 3)", () => {
     expect(focused.textContent).toContain("Baker payroll setup");
     expect(focused.textContent).toContain("payroll runs on Fridays");
     expect(document.querySelectorAll('[data-focused="true"]')).toHaveLength(1);
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    // The row scrolls in its own effect, after the render the wait above saw.
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
     expect(screen.queryByTestId("client-piece-not-listed")).toBeNull();
   });
 
