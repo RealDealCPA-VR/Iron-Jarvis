@@ -217,6 +217,19 @@ colours from the variables a theme the user made sets.
 browser's own count of processor time with the ring standing still, as it
 ships, and turning smoothly for contrast.
 
+`e2e/in-front-deck-fit.spec.ts` (next leaps 32-c) opens the chat's In front
+line naming a deck open in PowerPoint at 390 × 844 and 1440 × 900. No
+PowerPoint runs and none is asked for: the scratch daemon's own /health is
+passed through with `powerpoint_open` set in the browser, and GET
+/office/live/now is answered in the browser with an 87-character deck name.
+Off and on ("Working with PowerPoint: slide 3 of …") and back after Stop, the
+name truncates inside the line, the line and every press stay inside the
+window and nothing pans sideways; with the desktop app's bridge stood in for,
+the press reads "Open beside PowerPoint" (just "Open beside" while Word is
+named too) and asks for that program. `IJ_DECK_FIT_LOG=1` prints the
+measurements. Start the scratch daemon with `IRONJARVIS_OFFICE_LIVE=off` and
+`IRONJARVIS_OFFICE_SEEN=0`, so it never looks at the Office on the PC.
+
 Run from `dashboard/`:
 
 ```bash
