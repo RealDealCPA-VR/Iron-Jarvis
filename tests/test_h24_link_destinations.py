@@ -849,3 +849,77 @@ DRAWN_NOT_COPIES = [
 @pytest.mark.parametrize("case,text", DRAWN_NOT_COPIES, ids=[c for c, _t in DRAWN_NOT_COPIES])
 def test_right_to_left_text_with_an_address_that_draws_no_copy_is_left_as_it_is(case, text):
     assert L.defang(text) == text, case
+
+
+# --------------------------------------------------------------------------- #
+# H-29 item 2: four promises of H-24 no test reached (the validator's breaks
+# HB2, HB4, HB5, HB6 stayed green: 197 passed each).
+# --------------------------------------------------------------------------- #
+
+
+class _Unreadable:
+    """A destination whose settings cannot be read (reading them raises)."""
+
+    name = "telegram"
+
+    @property
+    def config(self) -> dict[str, Any]:
+        raise RuntimeError("its settings could not be read")
+
+
+class _ConfigThatBreaks(dict):
+    def get(self, *_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("one setting could not be read")
+
+
+def test_a_destination_iron_jarvis_cannot_read_or_cannot_tell_never_gets_the_link():
+    """``reach_of`` FAILS CLOSED: settings that raise when read, a setting
+    that raises inside a kind's own rule, and a kind it does not know are all
+    "cannot tell", never "yours alone"; and ``link_names`` gives none of them
+    the link."""
+    broken = SimpleNamespace(name="slack", config=_ConfigThatBreaks(token_secret="slack", channel="D0TESTDM1"))
+    unknown_kind = SimpleNamespace(name="carrier-pigeon", config={"chat_id": 4242})
+    for ch in (_Unreadable(), broken, unknown_kind):
+        got = L.reach_of(ch)
+        assert got.reach == L.UNKNOWN and got.why == L.WHY_CANNOT_TELL, (ch, got)
+    assert L.link_names({"a": _Unreadable(), "b": broken, "c": unknown_kind}) == []
+
+
+@pytest.mark.parametrize("text", [
+    "done [Open in Iron Jarvis](#card)",
+    "done <#C0TESTCH1|Open in Iron Jarvis>",
+    "done <!here|Open in Iron Jarvis>",
+], ids=["markdown to a page anchor", "slack channel link", "slack mention"])
+def test_a_copy_inside_markup_that_draws_a_link_is_defanged_with_nothing_else_to_tap(text):
+    """A copy of the words inside ``<…>`` or ``[…](…)`` markup is a copy even
+    when nothing in the text is an address: the destination draws the markup
+    as something to tap."""
+    out = L.defang(text)
+    assert L.NOT_OURS in out and "Open in Iron Jarvis" not in out, out
+    assert "<" not in out and "](" not in out, out
+
+
+def test_another_destinations_sign_in_name_is_not_your_address(pc):
+    """Only an EMAIL destination's sign-in counts as your address: a Slack
+    destination's settings that hold a username do not."""
+    slack, _ = real("slack", {**SLACK_BOT, "channel": "#general", "username": ME})
+    relay, relay_sent = real("email", {**MAIL, "username": "relay-account", "to_addr": ME})
+    pc.platform.notifier.add_channel("Team", slack)
+    pc.platform.notifier.add_channel("Alerts", relay)
+    assert L.own_addresses([slack, relay]) == frozenset()
+    assert L.reach_of(relay, L.own_addresses([slack, relay])).reach == L.UNKNOWN
+    pc.platform.notifier.on_event(APPROVAL)
+    assert relay_sent and L.LINK_WORDS not in relay_sent[0], relay_sent
+
+
+@pytest.mark.parametrize("username", [f"{ME}, {SOMEONE}", f'"{SOMEONE}" <{ME}>'],
+                         ids=["two addresses", "a name that hides a second address"])
+def test_an_email_account_that_signs_in_with_two_addresses_is_not_yours_alone(pc, username):
+    """A sign-in that names two addresses is no one address of yours: an
+    email destination to either of them is "cannot tell"."""
+    mailbox, sent = real("email", {**MAIL, "username": username, "to_addr": ME})
+    pc.platform.notifier.add_channel("Mailbox", mailbox)
+    assert L.own_addresses([mailbox]) == frozenset()
+    assert L.reach_of(mailbox, L.own_addresses([mailbox])).reach == L.UNKNOWN
+    pc.platform.notifier.on_event(APPROVAL)
+    assert sent and L.LINK_WORDS not in sent[0], sent
