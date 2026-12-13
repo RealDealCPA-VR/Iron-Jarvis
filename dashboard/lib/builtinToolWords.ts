@@ -497,6 +497,7 @@ export const BUILTIN_STEP_WORDS: Readonly<Record<string, readonly [string, strin
   "model_try": ["Started a model try on your last questions", "Starting a model try on your last questions"],
   "model_unload": ["Unloaded a model", "Unloading a model"],
   "night_issues_set": ["Changed a folder's GitHub switches for tonight", "Changing a folder's GitHub switches for tonight"],
+  "night_land": ["Merged coding branches that passed", "Merging coding branches that passed"],
   "night_land_preview": ["Looked at what would be merged", "Looking at what would be merged"],
   "night_land_undo": ["Undid a merge of coding branches", "Undoing a merge of coding branches"],
   "night_review_run": ["Ran the night review", "Running the night review"],

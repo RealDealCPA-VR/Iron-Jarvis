@@ -16,8 +16,9 @@ import { expect, test, type Page } from "@playwright/test";
  *  2. the demo model's scripted step writes RESULT.md — in the WORKTREE;
  *  3. Changes → Branch: the line and the file; Commit (the demo model drafts
  *     nothing and says so; the user's own words are committed); Push (the
- *     bare remote gets the branch); Merge into main (two presses; the main
- *     checkout gets RESULT.md); Remove the worktree (two presses: the folder
+ *     bare remote gets the branch); Merge into main… (25-c: the merge card
+ *     shows the file first, then Merge it; the main checkout gets
+ *     RESULT.md); Remove the worktree (two presses: the folder
  *     is gone, the branch stays, the session is archived);
  *  4. 390 px: the Branch view never pans sideways.
  */
@@ -146,11 +147,15 @@ test("a session on its own branch: commit, push, merge, remove the worktree", as
   if (process.env.IJ_E2E_SHOTS) await page.screenshot({ path: join(process.env.IJ_E2E_SHOTS, "ij-git-390.png"), fullPage: true });
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // Merge into main: two presses; the main checkout gets the file.
-  await page.getByRole("button", { name: "Merge into main" }).click();
+  // Merge into main… (25-c): the merge card shows what would be merged
+  // (its files) before anything is; Merge it merges exactly that in a copy
+  // of the folder, then the main checkout gets the file.
+  await page.getByRole("button", { name: "Merge into main…" }).click();
+  const mergeCard = page.getByTestId("branch-merge-card");
+  await expect(mergeCard.getByText("RESULT.md")).toBeVisible({ timeout: 30_000 });
   expect(git(["rev-parse", "main"], repo)).toBe(mainBefore);
-  await page.getByRole("button", { name: "Confirm merge" }).click();
-  await expect(page.getByTestId("branch-note")).toContainText("Merged into main");
+  await mergeCard.getByRole("button", { name: "Merge it" }).click();
+  await expect(page.getByTestId("branch-note")).toContainText("Merged into main", { timeout: 90_000 });
   expect(readFileSync(join(repo, "RESULT.md"), "utf-8").length).toBeGreaterThan(0);
   expect(git(["branch", "--show-current"], repo)).toBe("main");
   if (process.env.IJ_E2E_SHOTS) await page.screenshot({ path: join(process.env.IJ_E2E_SHOTS, "ij-git-merged.png") });

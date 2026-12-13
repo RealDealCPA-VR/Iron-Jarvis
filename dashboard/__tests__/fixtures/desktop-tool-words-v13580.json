@@ -830,6 +830,18 @@
       "desktop": "start the council on a coding task in a folder"
     },
     {
+      "tool": "night_land",
+      "kind": "table",
+      "card": "merge coding branches that passed into the branch each started from",
+      "desktop": "merge coding branches that passed into the branch each started from"
+    },
+    {
+      "tool": "night_land_undo",
+      "kind": "table",
+      "card": "undo a merge of coding branches",
+      "desktop": "undo a merge of coding branches"
+    },
+    {
       "tool": "pr_comments_quiet",
       "kind": "table",
       "card": "stop or start telling you about new review comments on a pull request",

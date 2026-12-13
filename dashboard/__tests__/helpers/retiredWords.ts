@@ -242,7 +242,11 @@ export function isMergeSurface(file: string): boolean {
   return (
     file === "components/harness/LastNightList.tsx" ||
     file === "components/harness/LastNightMerge.tsx" ||
-    file === "lib/nightLand.ts"
+    file === "lib/nightLand.ts" ||
+    // 25-c: the same merge from a session's Branch view and on chat's card.
+    file === "components/harness/BranchMerge.tsx" ||
+    file === "components/chat/MergeAskCard.tsx" ||
+    file === "lib/mergeAny.ts"
   );
 }
 

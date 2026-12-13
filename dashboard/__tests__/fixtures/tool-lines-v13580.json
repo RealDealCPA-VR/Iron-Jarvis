@@ -680,6 +680,18 @@
       "ok": "changed a folder's GitHub switches for tonight",
       "failed": "tried a GitHub switch change and it failed"
     },
+    "night_land": {
+      "ok": "merged coding branches that passed",
+      "failed": "tried a merge and it failed"
+    },
+    "night_land_preview": {
+      "ok": "looked at what would be merged",
+      "failed": "tried a merge preview and it failed"
+    },
+    "night_land_undo": {
+      "ok": "undid a merge of coding branches",
+      "failed": "tried a merge Undo and it failed"
+    },
     "night_review_run": {
       "ok": "ran the night review",
       "failed": "tried a night review and it failed"

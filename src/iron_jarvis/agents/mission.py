@@ -1107,6 +1107,8 @@ _PRESENT: dict[str, str] = {
     # Next leaps 35-b: acting in a program's window.
     "pressed": "press",
     "chose": "choose",
+    # 25-c: "merged coding branches that passed" (night_land).
+    "merged": "merge",
 }
 
 
@@ -1219,6 +1221,8 @@ _ING: dict[str, str] = {
     "rehearsed": "rehearsing",
     # Next leaps 35-b.
     "pressed": "pressing", "chose": "choosing",
+    # 25-c.
+    "merged": "merging",
 }
 
 

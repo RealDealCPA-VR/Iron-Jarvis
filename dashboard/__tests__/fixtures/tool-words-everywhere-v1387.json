@@ -188,6 +188,9 @@
     "model_unload",
     "multi_edit",
     "night_issues_set",
+    "night_land",
+    "night_land_preview",
+    "night_land_undo",
     "night_review_run",
     "night_room_set",
     "night_task_add",
@@ -509,6 +512,9 @@
     "model_unload": "unload a model",
     "multi_edit": "change a file",
     "night_issues_set": "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
+    "night_land": "merge coding branches that passed into the branch each started from",
+    "night_land_preview": "look at what would be merged",
+    "night_land_undo": "undo a merge of coding branches",
     "night_review_run": "run the night review now",
     "night_room_set": "answer whether a folder's night tasks use the sealed room",
     "night_task_add": "queue a coding task for tonight",
@@ -1267,6 +1273,18 @@
       "Changed a folder's GitHub switches for tonight",
       "Changing a folder's GitHub switches for tonight"
     ],
+    "night_land": [
+      "Merged coding branches that passed",
+      "Merging coding branches that passed"
+    ],
+    "night_land_preview": [
+      "Looked at what would be merged",
+      "Looking at what would be merged"
+    ],
+    "night_land_undo": [
+      "Undid a merge of coding branches",
+      "Undoing a merge of coding branches"
+    ],
     "night_review_run": [
       "Ran the night review",
       "Running the night review"
@@ -1884,6 +1902,9 @@
     "model_unload": "",
     "multi_edit": "change",
     "night_issues_set": "",
+    "night_land": "",
+    "night_land_preview": "",
+    "night_land_undo": "",
     "night_review_run": "",
     "night_room_set": "",
     "night_task_add": "",
