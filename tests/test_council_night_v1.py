@@ -2031,6 +2031,59 @@ def test_the_floor_is_read_on_the_window_nearest_its_limit(tmp_path, monkeypatch
     assert str(refused.value).startswith(_said("claude-code", "A", "floor")), refused.value
 
 
+@pytest.mark.parametrize("how", ["refused right before", "its session could not be made"])
+async def test_a_tool_attempt_whose_session_was_never_made_runs_no_check_in_its_copy(tmp_path, monkeypatch, how):
+    """H-29 review: an attempt refused by the second read (or one whose
+    session could not be made) left its copy untouched, so the folder's
+    check, one the user said yes to, is never run in that copy and its row
+    carries no check record; the other tool's attempt is checked as before."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    say_yes_to_the_check(app, repo)
+    ran: list[str] = []
+    real_checks = PROOF.run_checks
+
+    def run_checks(folder, command, *a, **kw):  # noqa: ANN001
+        ran.append(str(folder))
+        return real_checks(folder, command, *a, **kw)
+
+    monkeypatch.setattr(PROOF, "run_checks", run_checks)
+    if how == "refused right before":
+        profiles = _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["room"])
+        real = CN.night_tool_seat
+
+        def seat_then_usage_moves(*args, **kw):
+            seat = real(*args, **kw)
+            if args[2] == "claude-code":
+                app.state.platform.iron_proxy.states[profiles[0]["id"]] = _state("floor")
+            return seat
+
+        monkeypatch.setattr(CN, "night_tool_seat", seat_then_usage_moves)
+    else:
+        made = svc.create
+
+        async def create(body):  # noqa: ANN001
+            if body["harness"] == "claude-code":
+                raise RuntimeError("the stand-in made no session")
+            return await made(body)
+
+        monkeypatch.setattr(svc, "create", create)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    claude, codex = items["claude-code"], items["codex"]
+    assert claude["state"] == "failed" and not claude.get("session"), claude
+    if how == "refused right before":
+        assert claude["words"].startswith("Did not start: "), claude
+    assert "proof" not in claude, claude
+    assert codex["proof"]["tests"] == "passed", codex
+    assert len(ran) == 1, ran
+
+
 # --------------------------------------------------------------------------- #
 # H-29 (the H-22 reviewer's note): the DAY council's start card named an
 # account its tool seat does not run on. A seat with no account of its own

@@ -2173,7 +2173,10 @@ async def _run_one(platform: Any, personas: dict, plan: Plan, a: Attempt, queue:
 
         try:
             await _council.run_tool(platform, plan, a, queue)
-            if council is not None and not a.cancelled and not stopped():
+            # H-29 review: an attempt whose session was never made (refused
+            # right before it, ``a.refused``, or one that could not be made)
+            # left its copy untouched: no check runs in it, no record rides it.
+            if council is not None and not a.cancelled and not stopped() and a.session:
                 await _council.check_copy(platform, plan, a, queue)
         except asyncio.CancelledError:
             a.cancelled = True

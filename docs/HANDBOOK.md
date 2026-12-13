@@ -6821,7 +6821,8 @@ When a coding tool is among your picks, pressing Send shows the council's
   seat that runs on an account of its own);
 - *About three times the usage of one reply.*
 - the **same check** every attempt is judged by: the folder's test command,
-  which Iron Jarvis runs itself in each copy. If you never said yes to that
+  which Iron Jarvis runs itself in each copy (never in the copy of a tool
+  that did not start: nothing changed there). If you never said yes to that
   command in this folder, Start says yes for this council only. A folder
   with no test command says so ("No check").
 - what the tools are given: your words, plus a summary of the session so far
