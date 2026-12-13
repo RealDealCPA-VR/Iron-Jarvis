@@ -16,12 +16,14 @@ folder can only come from Iron Jarvis's own record:
 * a sort made in Local only work (a folder's or a scan's) teaches only
   Local only plans; only a call that succeeded, was not undone and was not a
   rehearsal teaches; a "Not sure" document is never filed from memory; a
-  learned folder a scan's plan would spell another way is not used;
+  learned folder a scan's plan would spell another way, or deeper than a
+  plan may write, is not used;
 * the client wall: a document that names a confirmed client goes into that
   client's folder; a learned folder inside a client's folder (a confirmed
   client's, or a name under a Clients folder) is never used for a document
   that does not name that client, unless the folder being sorted is inside
-  that same folder.
+  that same folder; a folder whose owner cannot be read is never used; a
+  document naming two clients goes into neither's folder.
 """
 
 from __future__ import annotations
@@ -269,6 +271,26 @@ def test_a_sort_in_local_only_work_teaches_only_local_only_plans(desk):
     with egress.local_only_scope(True):
         local = _plan(p, ws, turn_id="turn-3")
     assert _row(local, "nw_feb.txt")["to"] == "Money/Northwind/nw_feb.txt"
+
+
+def test_a_folder_sorted_in_a_local_only_turn_teaches_only_local_only_plans(desk):
+    """Review 2: the other half of the folder's Local only flag: a plan made
+    outside Local only, carried out in a Local only turn."""
+    p, client, ws, _planner = desk
+    _write(ws, "nw_jan.txt")
+    card = _plan(p, ws, turn_id="turn-1")
+    root = Path(card["root"])
+    moves = [{"from": str(root / "nw_jan.txt"), "to": str(root / "Money" / "Northwind" / "nw_jan.txt")}]
+    with egress.local_only_scope(True):
+        r = asyncio.run(p.registry.invoke(
+            "files_move", {"plan_id": card["plan_id"], "moves": moves}, _ctx(p, ws, "turn-2"), p.permissions, None,
+            session_allow={"files_move"}, allowed_names={"files_move"},
+        ))
+    assert r.ok, r.error
+    _write(ws, "nw_feb.txt")
+    assert _row(_plan(p, ws, turn_id="turn-3"), "nw_feb.txt")["to"] == "Statements/nw_feb.txt"
+    with egress.local_only_scope(True):
+        assert _row(_plan(p, ws, turn_id="turn-4"), "nw_feb.txt")["to"] == "Money/Northwind/nw_feb.txt"
 
 
 # --------------------------------------------------------------------------- #
@@ -556,6 +578,46 @@ def test_a_folder_under_a_clients_folder_is_used_only_when_sorting_inside_it(des
     _write(morgan, "nw_mar.txt")
     inside = _plan(p, ws, path=morgan, turn_id="turn-3")
     assert _row(inside, "nw_mar.txt")["to"] == "Bank/nw_mar.txt", inside["rows"]
+
+
+def test_a_folder_whose_owner_cannot_be_read_is_never_used(desk, monkeypatch):
+    """Review 2: who owns a folder could not be read: it is owned by someone
+    unknown, never the same as the folder being sorted, so it is not used."""
+    p, client, ws, _planner = desk
+    _first_sort(p, client, ws)
+    monkeypatch.setattr(M.Clients, "owner", lambda self, folder: M.Clients.UNKNOWN)
+    _write(ws, "nw_feb.txt")
+    assert _row(_plan(p, ws, turn_id="turn-2"), "nw_feb.txt")["to"] == "Statements/nw_feb.txt"
+
+
+def test_a_document_naming_two_clients_goes_into_neither_folder(desk):
+    """Review 2: a client's folder only for a document that names exactly
+    ONE confirmed client."""
+    p, client, ws, _planner = desk
+    _confirmed_client(p, ws / "Clients" / "Hartley")
+    _confirmed_client(p, ws / "Clients" / "Morgan", client_id="client_00000000031d", name="Morgan")
+    _write(ws, "nw_jan.txt", "Prepared for Hartley and Morgan")
+    _write(ws, "nw_feb.txt", "Prepared for Morgan")
+    card = _plan(p, ws, turn_id="turn-1")
+    assert _row(card, "nw_jan.txt")["to"] == "Statements/nw_jan.txt", card["rows"]
+    assert _row(card, "nw_feb.txt")["to"] == "Clients/Morgan/Statements/nw_feb.txt", card["rows"]
+
+
+def test_a_learned_folder_deeper_than_a_plan_may_write_is_not_used(desk):
+    """Review 2: a plan writes at most ``FOLDER_DEPTH_MAX`` folders down. A
+    folder learned deeper than that, seen from the folder being sorted, is
+    not used (the plan's cleaner would cut it into another folder); from the
+    folder it was learned in, it is."""
+    p, client, ws, _planner = desk
+    inbox = ws / "Inbox"
+    _write(inbox, "nw_jan.txt")
+    card = _plan(p, ws, path=inbox, turn_id="turn-1")
+    _confirm(client, card, [{"from": "nw_jan.txt", "to": "A/B/C/nw_jan.txt"}])
+    assert (inbox / "A" / "B" / "C" / "nw_jan.txt").is_file()
+    _write(ws, "nw_feb.txt")
+    assert _row(_plan(p, ws, turn_id="turn-2"), "nw_feb.txt")["to"] == "Statements/nw_feb.txt"
+    _write(inbox, "nw_mar.txt")
+    assert _row(_plan(p, ws, path=inbox, turn_id="turn-3"), "nw_mar.txt")["to"] == "A/B/C/nw_mar.txt"
 
 
 def test_a_clients_folder_the_plan_would_spell_another_way_is_never_used(desk, monkeypatch):

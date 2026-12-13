@@ -148,8 +148,8 @@ still change it before you press Confirm.
 - **Your clients' folders.** A document that names one of your clients goes
   into that client's folder: **In Hartley's folder, since it names them.** A
   folder inside one client's folder is used only for a document that names
-  that client, so the same bank's statement for someone else never goes
-  there. If Iron Jarvis cannot read its list of clients, it uses no
+  that client, or when you sort a folder inside that client's own, so the
+  same bank's statement for someone else never goes there. If Iron Jarvis cannot read its list of clients, it uses no
   remembered folder at all. A client's folder is used as it is spelled: if
   a scan's plan would spell it another way, the document keeps its usual
   folder instead of going into a new look-alike one.
