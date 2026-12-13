@@ -278,6 +278,8 @@ _READERS: dict[tuple[str, str, str], tuple[int, str]] = {
         (1, "screen check"),
     ("hosted/service.py", "pane_exited", "output_tail"): (1, "prompt check"),
     ("hosted/service.py", "terminal_holds", "output_tail"): (1, "screen check"),
+    # 24-c: is a session's id on the terminal's screen? It returns a row.
+    ("hosted/service.py", "held_row", "output_tail"): (1, "screen check"),
     ("terminals/manager.py", "TerminalManager._entry", "scrollback_bytes"): (1, "saved on this PC"),
     ("terminals/manager.py", "TerminalManager._write_scrollbacks", "scrollback_bytes"):
         (1, "saved on this PC"),

@@ -970,7 +970,11 @@ def held_row(pane: Any, rows: Any) -> Any:
     Claude Code by the session id the pane recorded, Codex and the other
     tools by running that tool with the id it was resumed with still on its
     screen (``terminal_holds``' ``/clear`` reading never applies to a row's
-    OWN conversation: it skips an id a row holds). Whether the tool still
+    OWN conversation: it skips an id a row holds). "On its screen" is
+    ``output_tail()``, the last ``OUTPUT_TAIL_BYTES``, exactly as
+    ``terminal_holds`` reads it: a session resumed BY HAND is held only
+    while its id is there, and Claude Code resumed by hand (no recorded id)
+    not at all (24-c review 6, the stated limit). Whether the tool still
     runs is the caller's (:func:`pane_exited`). The board (``harness/board``)
     reads it so a session handed to a terminal is ONE card. Reads the pane's
     tail at most once. Never raises."""

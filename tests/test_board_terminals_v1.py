@@ -28,7 +28,11 @@ What stays open is pinned too: after a tool exits, a long command in the same
 terminal, or a shell prompt Iron Jarvis does not recognise, keeps the card in
 Working with "Can't tell what it is doing." until the prompt is back (or the
 terminal closes), and a shell whose recent output names a tool reads the same
-while a command runs in it.
+while a command runs in it. A session resumed BY HAND in a terminal is its
+one card only while the id it was resumed with is in the terminal's recent
+output (Codex, Pi, OpenCode, Grok, Antigravity), and Claude Code resumed by
+hand or ``codex resume --last`` is two cards, exactly as Build › Code's own
+refusal reads them.
 
 Terminals are real ``TerminalSession`` objects on the in-process
 ``FakeBackend`` (never a real shell or coding tool, ``docs/rules/ci.md``), fed

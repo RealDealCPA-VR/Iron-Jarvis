@@ -48,7 +48,9 @@ prompt on the last line: a long command run after it keeps the card
 ("Can't tell") until the prompt is back. A terminal holding a Build › Code
 session's conversation (Build › Code's own rule, ``hosted.service.held_row``:
 the terminal Open in terminal started for it, or its tool running that
-conversation) is no card of its own: it is that SESSION's live state, folded
+conversation; resumed by hand, a tool other than Claude Code holds it only
+while the id is in the terminal's recent output, and Claude Code not at
+all) is no card of its own: it is that SESSION's live state, folded
 into the session's card (:func:`_fold_terminal`), which then opens the
 terminal, carries "Check this folder" and offers no Merge until the tool
 exits. Every terminal holding it is folded ("Continue on the next account"

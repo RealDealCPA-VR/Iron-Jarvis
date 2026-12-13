@@ -160,9 +160,9 @@ whose shell's prompt is back, whatever the tool's last screen above it still
 says.
 
 **A coding session you opened in a terminal stays one card.** When you
-press **Open in terminal** on a Build › Code session, or a terminal's tool is
-running that session's conversation, the board shows the session's own card,
-never a second card for the terminal. Its lane follows the terminal: **Needs
+press **Open in terminal** on a Build › Code session, the board shows the
+session's own card, never a second card for the terminal, however much the
+tool prints there. Its lane follows the terminal: **Needs
 you** while the tool asks you something or its limit is on screen, **Working**
 while it works (or *Can't tell what it is doing.*), **Ready to review** when
 the tool changed its folder, and **Needs you** when a check of its folder
@@ -181,6 +181,19 @@ card: **Needs you** while either terminal asks you something (**Answer**
 opens the one that asks), **Working** while either works (or Iron Jarvis
 cannot tell what one is doing), and otherwise **Needs you** for the first
 terminal's limit, still on its screen, until you close that terminal.
+
+**A session you resume yourself in a terminal.** When you type the command
+that resumes a Build › Code session yourself, Iron Jarvis can tell the
+terminal has that conversation only from the command on its screen. Codex,
+Pi, OpenCode, Grok and Antigravity typed with the session's id (`codex resume
+<id>`, say) make one card while that command is still in the terminal's
+recent output (about the last 32 KB it printed). Once the tool has printed
+past it, the board shows the session's own card and a **Terminal (Codex)**
+card beside it. Claude Code resumed by hand (`claude --resume <id>`) and
+`codex resume --last` show as two cards from the start. Build › Code reads
+it the same way: while there are two cards, it does not know the terminal
+has the conversation either. To keep one card, press **Open in terminal**
+on the session instead.
 
 **Setting up is not on the board.** A terminal opened by **Download a starter
 model**, **Install Claude Code for me** (or Codex), an app's **Sign in** or a
