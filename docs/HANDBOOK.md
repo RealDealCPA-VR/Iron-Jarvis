@@ -850,7 +850,11 @@ screen with its own icon.
   script or for any sign an English keyboard does not have, such as a
   circle for an o) and holds an address, those words become **Not Iron
   Jarvis's link** and nothing in it can be tapped, so the link Iron Jarvis
-  adds is always the last line. A copy with more of its letters swapped is
+  adds is always the last line. The characters that set which way a line is
+  drawn (they can make letters stored backwards show as the link's words)
+  are taken out of every alert, and the words are also looked for in the
+  order your phone draws them beside right-to-left writing such as Hebrew or
+  Arabic. A copy with more of its letters swapped is
   read as text in that other script and left as it is, and so is one with a
   letter drawn from two keyboard characters (`\/` for a v). The same goes
   for replies and questions on your phone. It holds the
@@ -967,7 +971,11 @@ page.
   it is counted at the next start, once, even if you had paused, stopped
   or finished the goal while it ran), so the budget check before the next
   try sees it. A goal you delete while a try runs and then put back with
-  Undo counts that try before its next one. The
+  Undo counts that try before its next one. If the try's own run was
+  deleted before it was counted, what the records of its runs still hold is
+  counted; when nothing of it is left to read, the try still counts as a
+  try but its spend is not in the budget, and from then on the goal's
+  record (not its card) says so in words. The
   goal's list is the team's list: every agent of a try works the same items.
   On Autonomy, **Last 24h** counts every agent's run too: a goal's line adds
   up what every agent's run for it spent and counts the files any of them
@@ -1071,9 +1079,11 @@ tool starts. Claude Code is stopped if it then says it is using an API key;
 Codex says nothing about it while it works, so it is not stopped.
 
 **Near your plan's limit.** When the night starts the task, Iron Jarvis
-checks the account the coding tool will actually work on. A tool never
-starts on an account that is at its usage limit, at 95% or more of a usage
-window, that must sign in again, or that is turned off. If you have several
+checks the account the coding tool will actually work on, and checks it
+again right before that tool's session is made (the night's other tools may
+have used the same account in between). A tool never starts on an account
+that is at its usage limit, at 95% or more of any of its usage windows, that
+must sign in again, or that is turned off. If you have several
 accounts for that tool, it works on the first one in your order that has
 room, and stays on it; an account the task's session uses, or one from its
 account group, is never swapped for another. If none of your accounts for
@@ -1083,6 +1093,17 @@ When none has room, it does not start: its row says "Did not start" with the acc
 the others run. If Iron Jarvis cannot read which account the tool would work
 on, it does not start either. Nobody is there at night to see the percent, so
 Iron Jarvis does not spend the rest of your window for you.
+
+The percent is the one Iron Jarvis last read for that account. A reading
+comes with the account's own work (each reply through Iron Jarvis, about
+every three minutes while a coding session or a Build terminal is working on
+it, or the **Check usage now** icon next to its usage); Iron Jarvis does not
+ask an idle account at night. No reading is too old to
+count: a reading is kept until its window resets, so it can be up to 5 hours
+old for the 5-hour window and up to 7 days for the weekly one, and use of
+that account elsewhere since (another computer, or the tool's own app) may
+not be in it yet. With no reading at all, the tool starts and the account's
+own limit stops it.
 
 **Asked in chat.** Say "ask the council tonight" (with the tools or models
 you want). The card you approve names who is asked ("Ask the council:
@@ -2617,7 +2638,11 @@ The council's accounts follow the session's own: a seat of the same coding
 tool keeps the session's account, another tool gets an account of the same
 account group or the card says there is none, and with several accounts on,
 Jarvis's seats and the reviewer are chosen the same way (never an account of
-another group). The start card names each tool seat's account. Set the
+another group). The start card names the account each tool seat runs on. A
+seat with no account of its own (the session is on this PC's own sign-in,
+or on an account in no group) names none and shows no percent: its tool
+takes your first free account when it starts, which may not be the one free
+when the card was shown. Set the
 session to a stricter mode while the council works and its seats follow from
 their next step; a coding tool that cannot change its mode in the middle of a
 reply is stopped, and its row says why. A second council asked while one
@@ -6791,7 +6816,8 @@ When a coding tool is among your picks, pressing Send shows the council's
   plan (10% of this window used) and Jarvis on your local model (free).*
 - each seat on its own row: where it runs (this PC, your network, cloud) and
   what it costs (free, your plan, pay per use, or the tool's own sign-in),
-  with the account's usage window as Iron Jarvis last read it;
+  with the account's usage window as Iron Jarvis last read it (only for a
+  seat that runs on an account of its own);
 - *About three times the usage of one reply.*
 - the **same check** every attempt is judged by: the folder's test command,
   which Iron Jarvis runs itself in each copy. If you never said yes to that
