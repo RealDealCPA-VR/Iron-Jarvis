@@ -1108,6 +1108,106 @@ def test_held_row_reads_each_door_as_build_code_does(engine, repo):
     assert HS.held_row(codex, []) is None
 
 
+# --------------------------------------------------------------------------- #
+# The stated limit (review 6): a conversation resumed BY HAND in a terminal
+# --------------------------------------------------------------------------- #
+#: Each tool Build › Code knows other than Claude Code: (the terminal's tool,
+#: Build › Code's name for it, the line a user types to resume a session).
+BY_HAND = [
+    ("codex", "codex", "codex resume {id}"),
+    ("pi", "pi", "pi --session {id}"),
+    ("opencode", "opencode", "opencode --session {id}"),
+    ("grok", "grok", "grok --resume {id}"),
+    ("agy", "antigravity", "agy --conversation {id}"),
+]
+
+
+def scroll_past_the_recent_output(s) -> None:
+    """The tool keeps printing (a long reply, its redraws) until more than
+    ``OUTPUT_TAIL_BYTES`` came after the line it was resumed with."""
+    from iron_jarvis.terminals.session import OUTPUT_TAIL_BYTES
+
+    feed(s, WORKING * (OUTPUT_TAIL_BYTES // len(WORKING.encode("utf-8")) + 10))
+
+
+@pytest.mark.parametrize(("cli", "harness", "line"), BY_HAND, ids=[t[0] for t in BY_HAND])
+def test_a_tool_resumed_by_hand_is_the_sessions_card_only_while_its_resume_line_is_in_the_recent_output(
+        engine, repo, cli, harness, line):
+    """Review 6, the limit the Handbook and the rules entry state: a session
+    resumed BY HAND in a terminal (the user types ``codex resume <id>``) is
+    held by the id on the terminal's screen, read in its recent output
+    (``output_tail``: the last ``OUTPUT_TAIL_BYTES``), as Build › Code's own
+    refusal reads it. While the line is there: ONE card, the session's. Once
+    the tool printed past it: the session's own card AND the terminal's card
+    (the work counted twice), and Build › Code's refusal lets go at the same
+    moment, so the board and the refusal still agree."""
+    m = TerminalManager()
+    _m, s = terminal(repo, cli=cli, manager=m)
+    hosted_row(engine, repo, harness=harness, hid=CODEX_HID)
+    feed(s, shell_prompt(s) + line.format(id=CODEX_HID) + "\n" + WORKING)
+    card_id, lane, _why, tid = one_card(engine, m)
+    assert (card_id, lane, tid) == ("tool:app_t", BD.WORKING, s.id)
+    assert build_code_holds(engine, m) is True
+
+    scroll_past_the_recent_output(s)
+    assert CODEX_HID not in s.output_tail()
+    view = BD.cards(engine, None, terminals=m)
+    cards = by_id(view)
+    assert set(cards) == {"tool:app_t", f"terminal:{s.id}"}, list(cards)
+    assert (cards["tool:app_t"]["lane"], cards["tool:app_t"]["why"]) == (BD.READY, BD.W_UNCHECKED)
+    assert not cards["tool:app_t"].get("terminal_id")
+    assert cards[f"terminal:{s.id}"]["lane"] == BD.WORKING
+    assert (view["counts"][BD.WORKING], view["counts"][BD.READY]) == (1, 1)
+    assert build_code_holds(engine, m) is False
+
+
+@pytest.mark.parametrize("door", ["open-in-terminal", "open-in-terminal-codex", "its-claude-conversation"])
+def test_open_in_terminal_and_claude_codes_recorded_conversation_stay_one_card_whatever_the_terminal_prints(
+        engine, repo, door):
+    """Review 6: the doors that do not read the screen (the terminal Open in
+    terminal started, for any tool; Claude Code's conversation id Iron Jarvis
+    recorded for the terminal) stay ONE card however much the tool prints,
+    and Build › Code's refusal still holds."""
+    m = TerminalManager()
+    if door == "open-in-terminal-codex":
+        _m, s = terminal(repo, cli="codex", manager=m)
+        hosted_row(engine, repo, harness="codex", hid=CODEX_HID, terminal_id=s.id)
+    else:
+        s = held_terminal(repo, door, m, engine)
+    feed(s, WORKING)
+    assert one_card(engine, m)[::3] == ("tool:app_t", s.id)
+    scroll_past_the_recent_output(s)
+    assert HID not in s.output_tail() and CODEX_HID not in s.output_tail()
+    card_id, lane, _why, tid = one_card(engine, m)
+    assert (card_id, lane, tid) == ("tool:app_t", BD.WORKING, s.id)
+    assert build_code_holds(engine, m) is True
+
+
+@pytest.mark.parametrize("case", ["claude-resume-typed", "codex-resume-last"])
+def test_claude_code_resumed_by_hand_or_codex_resume_last_is_two_cards_as_build_code_reads_it(engine, repo, case):
+    """Review 6, the rest of the stated limit: Claude Code resumed by hand
+    (``claude --resume <id>`` typed, so no conversation id is recorded for
+    the terminal) and ``codex resume --last`` (no id on the screen) are not
+    held by Build › Code's own rule, so the board shows the session's own
+    card and the terminal's card from the start, and the refusal agrees."""
+    m = TerminalManager()
+    if case == "claude-resume-typed":
+        _m, s = terminal(repo, manager=m)
+        assert not s.claude_session_id
+        hosted_row(engine, repo)
+        feed(s, shell_prompt(s) + f"claude --resume {HID}\n" + WORKING)
+    else:
+        _m, s = terminal(repo, cli="codex", manager=m)
+        hosted_row(engine, repo, harness="codex", hid=CODEX_HID)
+        feed(s, shell_prompt(s) + "codex resume --last\n" + WORKING)
+    view = BD.cards(engine, None, terminals=m)
+    cards = by_id(view)
+    assert set(cards) == {"tool:app_t", f"terminal:{s.id}"}, list(cards)
+    assert cards["tool:app_t"]["lane"] == BD.READY and not cards["tool:app_t"].get("terminal_id")
+    assert cards[f"terminal:{s.id}"]["lane"] == BD.WORKING
+    assert build_code_holds(engine, m) is False
+
+
 def one_card(engine, m) -> "tuple":
     """The board's only card as (id, lane, why, terminal_id), with the counts
     checked: that card counted once and no terminal card."""
