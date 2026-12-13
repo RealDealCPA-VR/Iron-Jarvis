@@ -813,6 +813,26 @@ def _targets(name: str, args: dict, workspace: Path) -> "tuple[list[Path], list[
                 break
     if name == "rename_file" and isinstance(args.get("path"), str):
         touches.append(_resolve(workspace, args["path"]))
+    if name == "files_move":
+        # Idea 31-c: every move of the ONE call (a sorting rule's run moves
+        # files on its own, inside its kept Limits). Each file moved away is
+        # touched; each new place is written (a bare name keeps the file's
+        # folder, as ``files_move`` reads it). A copy set aside goes into
+        # Iron Jarvis's own trash folder: only its old place is the user's.
+        moves = args.get("moves")
+        for m in (moves if isinstance(moves, list) else [])[:1000]:
+            if not isinstance(m, dict):
+                continue
+            src = m.get("from")
+            if isinstance(src, str) and src.strip():
+                touches.append(_resolve(workspace, src))
+            dst = m.get("to")
+            if m.get("trash") is True or not isinstance(dst, str) or not dst.strip():
+                continue
+            if not Path(dst).parent.parts and isinstance(src, str) and src.strip():
+                writes.append(_resolve(workspace, str(Path(src).parent / dst)))
+            else:
+                writes.append(_resolve(workspace, dst))
     if name == "apply_patch":
         try:
             from ..core.auto_approve import patch_paths

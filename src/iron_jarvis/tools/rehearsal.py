@@ -418,7 +418,9 @@ def held_output(effect: Effect, would: str) -> str:
 
 
 _PLURAL = {"app action": "app actions", "web page": "web pages", "other step": "other steps",
-           "range in Excel": "ranges in Excel"}
+           "range in Excel": "ranges in Excel",
+           # Idea 31-c: one ``files_move`` step moves several files at once.
+           "group of files": "groups of files"}
 
 
 def plural(noun: str, n: int) -> str:

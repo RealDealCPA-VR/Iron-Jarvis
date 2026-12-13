@@ -160,6 +160,29 @@ def _jarvis_run_of(session: object) -> bool:
     return _unattended.run_option_of(session)
 
 
+#: Idea 31-c: what a sorting file rule's run holds.
+SORT_RULE_TOOLS = ("stack_plan", "files_move")
+
+
+def sort_rule_tools(session: object) -> "tuple[str, ...]":
+    """Idea 31-c: :data:`SORT_RULE_TOOLS` for the run of a FILE rule (its
+    OWN options name the rule and its source, written by the rule's door,
+    ``reflex/router._run_session``) whose task asks to sort what arrives
+    (``autoselect.wants_sort_arrivals``); ``()`` for every other run. Never
+    from anything the model wrote. Pure."""
+    try:
+        from ..reflex.router import RULE_OPTION, RULE_SOURCE_OPTION
+        from ..scheduling.knobs import session_options
+        from ..tools.autoselect import wants_sort_arrivals
+
+        options = session_options(session)
+        if not options.get(RULE_OPTION) or str(options.get(RULE_SOURCE_OPTION) or "") != "file":
+            return ()
+        return SORT_RULE_TOOLS if wants_sort_arrivals(str(getattr(session, "task", "") or "")) else ()
+    except Exception:  # noqa: BLE001 — unsure: nothing is armed
+        return ()
+
+
 def _jarvis_stop_of(calls: object, results: object, ctx: object) -> str:
     """Next leaps 07-c: the words of the first browser call of this step that
     stopped a Jarvis browser run, else "". A result's data is data, so the
@@ -3975,6 +3998,14 @@ class AgentRuntime:
             for _bt in _unattended.RUN_TOOLS:
                 if _bt not in armed_names and self.p.registry.get(_bt) is not None:
                     armed_names.append(_bt)
+        # IDEA 31-c: a FILE rule's run whose task sorts what arrives holds the
+        # two sorting tools (on no roster otherwise): ``stack_plan`` plans the
+        # files that arrived, ``files_move`` carries the plan out (ask tier:
+        # held in the rule's rehearsal, then allowed by Keep it, inside the
+        # rule's Limits). Every other run: nothing changes.
+        for _st in sort_rule_tools(session):
+            if _st not in armed_names and self.p.registry.get(_st) is not None:
+                armed_names.append(_st)
         tool_specs = self.p.registry.specs(armed_names)
         if _jarvis_tools:
             tool_specs = _unattended.run_specs(tool_specs)

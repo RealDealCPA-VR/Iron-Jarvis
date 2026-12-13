@@ -320,15 +320,29 @@ def run_moves(plan: MovePlan, ws: Path) -> Done:
     return done
 
 
-def envelope(plan: MovePlan, ws: Path, *, plan_id: str = "", root: str = "", stamp: str = "") -> "dict[str, Any]":
+def envelope(plan: MovePlan, ws: Path, *, plan_id: str = "", root: str = "", stamp: str = "",
+             placed: "list[dict[str, Any]] | None" = None,
+             hashes: "dict[str, str] | None" = None) -> "dict[str, Any]":
+    """``placed`` (idea 31-c): where each sorted file of a kind and sender
+    went (``documents/sort_memory``: the next plan reads it). ``hashes``: a
+    moved file's bytes as planned (by its old place), so a sorting rule's own
+    move never starts the rule again (``triggers/starts._written_files``)."""
+    sums = hashes or {}
     meta = {
-        "moves": [{"from": str(m.src), "to": str(m.dst), "trash": m.trash} for m in plan.moves],
+        "moves": [
+            {"from": str(m.src), "to": str(m.dst), "trash": m.trash,
+             **({"sha256": sums[os.path.normcase(str(m.src))]}
+                if not m.trash and sums.get(os.path.normcase(str(m.src))) else {})}
+            for m in plan.moves
+        ],
         "dirs": list(plan.dirs),
         "workspace": str(ws),
         "plan_id": plan_id,
         "root": root,
         "stamp": stamp,
     }
+    if placed:
+        meta["placed"] = placed[:500]
     return {
         "kind": UNDO_KIND,
         "reversible": True,
@@ -444,6 +458,93 @@ def _turn_of(ctx: ToolContext) -> str:
     return str(getattr(turn, "turn_id", "") or getattr(ctx, "turn_id", "") or "")
 
 
+#: ``reflex/router.RULE_OPTION``: the run's own option naming the rule that
+#: started it (a test pins the two equal; importing the router here would
+#: load the whole rule engine into every document tool).
+RULE_OPTION = "rule_id"
+
+
+def rule_of_run(ctx: ToolContext) -> str:
+    """Idea 31-c: the id of the RULE whose run this call belongs to, read
+    from the run's own row (never from anything the model wrote), or "".
+    A rule's run carries out its own sorting plan with nobody there: the
+    person's yes was keeping the rule after its rehearsal, and a write
+    outside its Limits still stops it. BLOCKING (one row read)."""
+    sid = str(getattr(ctx, "session_id", "") or "")
+    engine = getattr(ctx, "engine", None)
+    if not sid or sid == "chat" or engine is None:
+        return ""
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+        from ..scheduling.knobs import session_options
+
+        with session_scope(engine) as db:
+            row = db.get(Session, sid)
+            options = session_options(row) if row is not None else {}
+        return str(options.get(RULE_OPTION) or "")
+    except Exception:  # noqa: BLE001 — unsure: not a rule's run
+        return ""
+
+
+#: Why a rule's run is refused a move with no plan.
+RULE_NEEDS_PLAN = ("A rule's run moves files only as the plan stack_plan made says (give its plan_id and its "
+                   "moves). Nothing was moved.")
+
+
+def off_plan(plan: "dict[str, Any]", moves: MovePlan) -> None:
+    """Idea 31-c: raise :class:`MoveRefused` for the first move a rule's run
+    asks for that its plan's rows do not hold (a file the plan sets aside,
+    or moves from one place to another), so a run with nobody there can
+    never move anything the plan did not say. Pure."""
+    root = Path(str(plan.get("root") or ""))
+    allowed: set[tuple[str, str]] = set()
+    for r in plan.get("rows") or []:
+        if not isinstance(r, dict) or not r.get("from"):
+            continue
+        src = os.path.normcase(os.path.normpath(str(root / str(r["from"]))))
+        if r.get("trash"):
+            allowed.add((src, ""))
+        elif r.get("to") and r["to"] != r["from"]:
+            allowed.add((src, os.path.normcase(os.path.normpath(str(root / str(r["to"]))))))
+    for m in moves.moves:
+        key = (os.path.normcase(os.path.normpath(str(m.src))),
+               "" if m.trash else os.path.normcase(os.path.normpath(str(m.dst))))
+        if key not in allowed:
+            where = "into Iron Jarvis's trash folder" if m.trash else f"to {m.dst}"
+            raise MoveRefused(f"The plan does not move {m.src} {where}, and a rule's run moves files only as its "
+                              "plan says. Nothing was moved.")
+
+
+def placed_of(plan: "dict[str, Any]", moves: MovePlan, *, local_only: bool) -> "list[dict[str, Any]]":
+    """Idea 31-c: one ``placed`` entry per file the moves really put
+    somewhere (never a copy set aside), from the plan row's kind and sender
+    and the folder the file went to. BLOCKING-free."""
+    from .sort_memory import placed_entry
+
+    root = Path(str(plan.get("root") or ""))
+    by_src = {os.path.normcase(str(root / str(r.get("from") or ""))): r for r in plan.get("rows") or []
+              if isinstance(r, dict)}
+    out: list[dict[str, Any]] = []
+    for m in moves.moves:
+        if m.trash:
+            continue
+        row = by_src.get(os.path.normcase(str(m.src)))
+        if row is None:
+            continue
+        entry = placed_entry(row.get("kind"), row.get("sender"), m.dst.parent, local_only=local_only)
+        if entry is not None:
+            out.append(entry)
+    return out
+
+
+def hashes_of(plan: "dict[str, Any]") -> "dict[str, str]":
+    """``{normcase(absolute old place): sha256}`` from a folder plan's rows."""
+    root = Path(str(plan.get("root") or ""))
+    return {os.path.normcase(str(root / str(r.get("from") or ""))): str(r["sha256"])
+            for r in plan.get("rows") or [] if isinstance(r, dict) and r.get("sha256")}
+
+
 class FilesMoveTool(Tool):
     name = "files_move"
     reversibility = Reversibility.REVERSIBLE
@@ -489,11 +590,41 @@ class FilesMoveTool(Tool):
         # SAME args object): the trash stamp, so both resolve the same moves.
         self._pending: dict[int, "tuple[str, dict[str, Any]]"] = {}
 
+    def describe_effect(self, args: dict[str, Any]) -> Any:
+        """Idea 31-c: what a held call would move, in a rehearsal's report
+        (a sorting rule rehearses before it is live): how many files, and
+        the first few with where each goes. Counted as ONE group of files
+        per call (a call is one step, however many files it moves)."""
+        from ..tools.rehearsal import Effect, _one_line
+
+        moves = [m for m in (args.get("moves") if isinstance(args.get("moves"), list) else []) if isinstance(m, dict)]
+        shown: list[str] = []
+        for m in moves[:3]:
+            src = Path(str(m.get("from") or "")).name or str(m.get("from") or "")
+            if m.get("trash") is True:
+                shown.append(f"{src} into Iron Jarvis's trash folder (a copy)")
+            else:
+                shown.append(f"{src} to {m.get('to')}")
+        n = len(moves)
+        words = f"move {n} file{'' if n == 1 else 's'}" + (": " + "; ".join(shown) if shown else "")
+        if n > 3:
+            words += f"; and {n - 3} more"
+        first = _one_line(moves[0].get("from"), 160) if moves else ""
+        return Effect("move", first, _one_line(words, 400), "move", "group of files")
+
     def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False) -> str:
         try:
-            plan_moves(args, ctx, "rehearsal", check_state=not after_held)
-            if not after_held and str(args.get("plan_id") or "").strip():
-                self._plan_problem(str(args.get("plan_id")).strip(), ctx, check_turn=False)
+            moves = plan_moves(args, ctx, "rehearsal", check_state=not after_held)
+            plan_id = str(args.get("plan_id") or "").strip()
+            # Idea 31-c: a rule's rehearsal says what its live run would
+            # refuse (no plan, or a move its plan does not hold).
+            own_rule = rule_of_run(ctx)
+            if own_rule and not plan_id:
+                raise MoveRefused(RULE_NEEDS_PLAN)
+            if plan_id and (own_rule or not after_held):
+                plan = self._plan_problem(plan_id, ctx, check_turn=False)
+                if own_rule:
+                    off_plan(plan, moves)
         except MoveRefused as exc:
             return str(exc)
         except Exception:  # noqa: BLE001 — a check that cannot run says nothing
@@ -557,13 +688,29 @@ class FilesMoveTool(Tool):
         ws = Path(ctx.workspace)
         plan_id = str(args.get("plan_id") or "").strip()
 
+        try:
+            from ..providers.egress import current_scope
+
+            local_now = current_scope().on is True
+        except Exception:  # noqa: BLE001 — unsure: kept as Local only work
+            local_now = True
+
         def _run() -> ToolResult:
             from . import stack as S
 
+            # Idea 31-c: a rule's own run carries out the plan it just made
+            # (nobody is there to see a card), and ONLY that plan, move for
+            # move; every other caller's plan must have been seen first. Read
+            # from the run's own row, never from the model's words.
+            own_rule = rule_of_run(ctx)
             with MOVES_LOCK:
                 try:
-                    plan = self._plan_problem(plan_id, ctx) if plan_id else None
+                    if own_rule and not plan_id:
+                        raise MoveRefused(RULE_NEEDS_PLAN)
+                    plan = self._plan_problem(plan_id, ctx, check_turn=not own_rule) if plan_id else None
                     moves = plan_moves(args, ctx, stamp)
+                    if own_rule and plan is not None:
+                        off_plan(plan, moves)
                 except MoveRefused as exc:
                     if desc is not None:
                         # Refused before ANY move: this call moved nothing, so
@@ -574,9 +721,15 @@ class FilesMoveTool(Tool):
                         desc["pre_inline"] = envelope(MovePlan(), ws, plan_id=plan_id, stamp=stamp)["pre_inline"]
                     return ToolResult(ok=False, error=str(exc))
                 if desc is not None:
-                    # What the journal keeps is exactly what is about to run.
-                    desc["pre_inline"] = envelope(moves, ws, plan_id=plan_id,
-                                                  root=str((plan or {}).get("root") or ""), stamp=stamp)["pre_inline"]
+                    # What the journal keeps is exactly what is about to run,
+                    # and (idea 31-c) where each sorted kind went: an Undo of
+                    # this row un-teaches it.
+                    local = local_now or (plan or {}).get("local_only") is True
+                    desc["pre_inline"] = envelope(
+                        moves, ws, plan_id=plan_id, root=str((plan or {}).get("root") or ""), stamp=stamp,
+                        placed=placed_of(plan, moves, local_only=local) if plan is not None else None,
+                        hashes=hashes_of(plan) if plan is not None else None,
+                    )["pre_inline"]
                 done = run_moves(moves, ws)
                 if done.error:
                     words = f"Nothing was moved: {done.error}."

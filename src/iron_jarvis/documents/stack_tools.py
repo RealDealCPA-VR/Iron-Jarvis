@@ -35,6 +35,43 @@ def _turn_of(ctx: ToolContext) -> str:
     return str(getattr(turn, "turn_id", "") or getattr(ctx, "turn_id", "") or "")
 
 
+def learned_of(engine: Any, *, local_only: bool) -> "tuple[dict[str, list[str]], Any]":
+    """Idea 31-c: the places earlier sorts put each kind from each sender
+    (the journal) and the client map, read once per plan. BLOCKING."""
+    from . import sort_memory as M
+
+    return M.learned_places(engine, local_only=local_only), M.Clients(engine)
+
+
+def learn_documents(docs: "list[dict[str, Any]]", page_text: "dict[int, str]", engine: Any, base: Path, *,
+            local_only: bool) -> "dict[str, int]":
+    """A scan's documents put where earlier sorts put their kind and sender,
+    or into the folder of the client they name. ``{"place": n, "client": n}``.
+    BLOCKING."""
+    from . import sort_memory as M
+
+    places, clients = learned_of(engine, local_only=local_only)
+    M.apply_to_documents(docs, page_text, places=places, base=base, clients=clients)
+    out = {"place": 0, "client": 0}
+    for d in docs:
+        if d.get("learned") in out:
+            out[str(d["learned"])] += 1
+    return out
+
+
+def learned_lines(learned: "dict[str, int]") -> "list[str]":
+    """What the model is told about the learned folders (never a sender or a
+    client's name: the card shows the folders)."""
+    lines = []
+    if learned.get("place"):
+        lines.append(f"{learned['place']} document(s) are planned into the folder where Iron Jarvis put the last "
+                     "one of the same kind from the same sender (from its own record of earlier sorts).")
+    if learned.get("client"):
+        lines.append(f"{learned['client']} document(s) name one of the user's clients and are planned into "
+                     "that client's folder.")
+    return lines
+
+
 def _answers_the_phone() -> bool:
     """The work in flight answers the PHONE (``failure_words.answers_the_phone``:
     a message sent from a phone, a reply typed on this PC into a phone chat,
@@ -75,7 +112,10 @@ class StackPlanTool(Tool):
         "user on a card where they can change it and confirm; NOTHING is written "
         "or moved by this tool, and the scan is never changed. Use it when the "
         "user asks to sort, split or separate a scan into its documents, or to "
-        "sort, organize or tidy a folder."
+        "sort, organize or tidy a folder. A document of a kind and sender an "
+        "earlier sort put somewhere is planned into that same folder. For files "
+        "that just ARRIVED in a watched folder, give the folder as path and the "
+        "new files as files: only those are planned."
     )
     input_schema = {
         "type": "object",
@@ -83,6 +123,9 @@ class StackPlanTool(Tool):
             "path": {"type": "string", "description": (
                 "The scanned PDF, or the folder to sort (absolute, or in the chat's folder; "
                 "\".\" is the chat's folder itself).")},
+            "files": {"type": "array", "items": {"type": "string"}, "description": (
+                "Optional, with a folder: plan ONLY these files of it (absolute, or in the chat's "
+                "folder), such as the files that just arrived; the rest stay as they are.")},
         },
         "required": ["path"],
     }
@@ -102,10 +145,24 @@ class StackPlanTool(Tool):
         path, (allowed, reason), exists, is_dir = await asyncio.to_thread(_gate)
         if not allowed:
             return ToolResult(ok=False, error=reason)
+        from .files_move import rule_of_run
+
+        # Idea 31-c: a RULE's run (a watched folder sorting what arrives) has
+        # nobody to show a card to; read from the run's own row.
+        own_rule = await asyncio.to_thread(rule_of_run, ctx)
+        raw_files = args.get("files")
+        only: "list[str] | None" = None
+        if isinstance(raw_files, list) and raw_files:
+            only = [str(_resolve_read_path(str(x), ctx)) for x in raw_files[:500]
+                    if isinstance(x, str) and x.strip()]
         if is_dir:
-            return await self._plan_folder(path, ctx)
+            return await self._plan_folder(path, ctx, only=only, own_rule=own_rule)
         if not exists:
             return ToolResult(ok=False, error=f"There is no file at {path}.")
+        if own_rule:
+            # A rule's run moves a file into its place where it is; it never
+            # splits one into new documents (that is done on a card in chat).
+            return await self._plan_folder(path.parent, ctx, only=[str(path)], own_rule=own_rule)
         if path.suffix.lower() != ".pdf":
             return ToolResult(ok=False, error=f"{path.name} is not a PDF. Sorting a scan works on a PDF.")
         if _answers_the_phone():
@@ -137,6 +194,16 @@ class StackPlanTool(Tool):
             return ToolResult(ok=False, error=f"{path.name} could not be read: {type(exc).__name__}: {exc}")
         from ..providers.egress import current_scope
 
+        # Idea 31-c: each document of a kind and sender an earlier sort put
+        # somewhere goes there again (or into the folder of the client it
+        # names), by code, off the loop. The chat's folder is where it writes.
+        local_only = current_scope().on
+        ws_now = Path(ctx.workspace).resolve()
+        page_text = {pg.number: pg.text for pg in pages}
+        learned = await asyncio.to_thread(
+            lambda: learn_documents(docs, page_text, ctx.engine, ws_now, local_only=local_only)
+        )
+
         plan = S.new_plan(
             source=path.resolve(), sha256=sha, pages=pages, documents=docs,
             workspace=Path(ctx.workspace).resolve(), thread_id=getattr(ctx, "thread_id", ""),
@@ -160,6 +227,7 @@ class StackPlanTool(Tool):
                "by a model, kept on this PC, so they are not sent again" if earlier else "")
             + (f"; {len(unread)} page(s) could not be read on this PC" if unread else "")
             + ".",
+            *learned_lines(learned),
             "The plan is shown to the user on a card under your reply. There they can move a page to "
             "another document, rename a document, pick its folder, and press Confirm. Nothing is written "
             "until they press Confirm, and the scan itself is never changed. Do not write the documents "
@@ -180,12 +248,20 @@ class StackPlanTool(Tool):
         return ToolResult(ok=True, output="\n".join(lines), data={"stack_plan": card, "plan_id": plan["id"]})
 
 
-    async def _plan_folder(self, path: Path, ctx: ToolContext) -> ToolResult:
+    async def _plan_folder(self, path: Path, ctx: ToolContext, *, only: "list[str] | None" = None,
+                           own_rule: str = "") -> ToolResult:
         """Idea 31-b: a messy folder sorted the same way. Its files are read
         on this PC, ONE model call proposes a new name and folder for each,
         the safety step runs by code (``documents/folder_sort``), and the plan
         is shown on a card. Nothing is moved here: Confirm on the card moves
-        every file through ONE ``files_move`` call."""
+        every file through ONE ``files_move`` call.
+
+        Idea 31-c: a file of a kind and sender an earlier sort put somewhere
+        is planned there (``documents/sort_memory``); ``only`` plans just the
+        files that arrived; and in a RULE's run (``own_rule``: a watched
+        folder sorting what arrives, kept after its rehearsal) nobody sees a
+        card, so the run is told to carry the plan out with ``files_move``,
+        whose moves stay inside the rule's Limits."""
         from ..core import pathcase
         from . import folder_sort as F
 
@@ -205,32 +281,50 @@ class StackPlanTool(Tool):
         router = self._router_resolver() if callable(self._router_resolver) else None
         if router is None:
             return ToolResult(ok=False, error="No model is set up to plan where the files go.")
+        rels: "list[str] | None" = None
+        if only is not None:
+            rels, outside = F.rel_of_only(root, only)
+            if outside:
+                return ToolResult(ok=False, error=(
+                    f"{outside[0]} is not inside {root}, so it is not sorted with it. Nothing was planned or moved."
+                ))
+            if not rels:
+                return ToolResult(ok=False, error="Say which files of the folder to sort.")
+        from ..providers.egress import current_scope
+
+        local_only = current_scope().on
         try:
-            prep = await asyncio.to_thread(lambda: F.prepare(root, ctx.config, home=getattr(ctx.config, "home", None)))
+            prep = await asyncio.to_thread(
+                lambda: F.prepare(root, ctx.config, home=getattr(ctx.config, "home", None), only=rels)
+            )
             if not prep.entries:
                 left = "; ".join(f"{s['rel']}: {s['reason']}" for s in prep.skipped[:5])
+                what = "those files" if rels is not None else "files"
                 return ToolResult(ok=False, error=(
-                    f"There are no files to sort in {root}." + (f" Left as they are: {left}." if left else "")
+                    f"There are no {what} to sort in {root}." + (f" Left as they are: {left}." if left else "")
+                    + (" Nothing was moved." if rels is not None else "")
                 ))
+            learned = await asyncio.to_thread(lambda: learned_of(ctx.engine, local_only=local_only))
             rows = await F.plan_folder_async(prep, folder_name=root.name or str(root), router=router,
-                                             config=ctx.config)
+                                             config=ctx.config, learned=learned)
         except S.StackError as exc:
             return ToolResult(ok=False, error=str(exc))
         except Exception as exc:  # noqa: BLE001 — a folder that breaks the reader is said, never a crash
             return ToolResult(ok=False, error=f"{root.name or root} could not be read: {type(exc).__name__}: {exc}")
-        from ..providers.egress import current_scope
 
         plan = F.new_plan(
             root=root, rows=rows, skipped=prep.skipped, offers=prep.offers, workspace=ws,
-            thread_id=getattr(ctx, "thread_id", ""), turn_id=_turn_of(ctx), local_only=current_scope().on,
+            thread_id=getattr(ctx, "thread_id", ""), turn_id=_turn_of(ctx), local_only=local_only,
             blocked=prep.blocked,
         )
         await asyncio.to_thread(S.save_plan, ctx.config.home, plan)
         card = F.card_of(plan)
         t = F.totals(rows)
         read_here = sum(1 for e in prep.entries if e.head.how == F.READ_THIS_PC)
+        n_learned = sum(1 for r in rows if r.get("learned") and r.get("to") != r.get("from") and not r.get("trash"))
+        what = f"the {t['total']} file(s) that arrived in {root}" if rels is not None else f"the folder {root}"
         lines = [
-            f"Plan made for the folder {root}: {t['total']} file(s); {t['moves']} to move or rename, "
+            f"Plan made for {what}: {t['total']} file(s); {t['moves']} to move or rename, "
             f"{t['duplicates']} identical copies to set aside in Iron Jarvis's trash folder, {t['stays']} "
             "staying where they are"
             + (f"; {read_here} read on this PC by Windows' OCR" if read_here else "")
@@ -238,17 +332,47 @@ class StackPlanTool(Tool):
             + (f"; {card['skipped']} left as they are (hidden, still downloading, too deep or too many)"
                if card["skipped"] else "")
             + ".",
-            "The plan is shown to the user on a card under your reply. There they can change a name or a "
-            "folder, keep a copy, leave a file where it is, and press Confirm, which moves every file in one "
-            "step that one Undo puts back. Nothing is moved until they press Confirm, and nothing is deleted. "
-            "Do not move the files yourself; tell the user the plan is on the card.",
-            F.outline_words(plan),
         ]
+        if n_learned:
+            lines.append(f"{n_learned} file(s) go into the folder an earlier sort put the same kind from the same "
+                         "sender in, or into the folder of the client they name (from Iron Jarvis's own record).")
+        if own_rule:
+            lines += self._rule_run_lines(plan, rows)
+        else:
+            lines.append(
+                "The plan is shown to the user on a card under your reply. There they can change a name or a "
+                "folder, keep a copy, leave a file where it is, and press Confirm, which moves every file in one "
+                "step that one Undo puts back. Nothing is moved until they press Confirm, and nothing is deleted. "
+                "Do not move the files yourself; tell the user the plan is on the card."
+            )
+        lines.append(F.outline_words(plan))
         if prep.offers:
             names = ", ".join(f"{o['rel']} ({o['pages']} pages)" for o in prep.offers)
-            lines.append(f"These PDFs may hold several documents each: {names}. The card offers to sort each "
-                         "into its own documents; that is stack_plan with the file's path, when the user asks.")
+            if own_rule:
+                lines.append(f"These PDFs may hold several documents each: {names}. They are moved whole; sorting "
+                             "one into its own documents is done on a card in a chat.")
+            else:
+                lines.append(f"These PDFs may hold several documents each: {names}. The card offers to sort each "
+                             "into its own documents; that is stack_plan with the file's path, when the user asks.")
         return ToolResult(ok=True, output="\n".join(lines), data={"stack_plan": card, "plan_id": plan["id"]})
+
+    @staticmethod
+    def _rule_run_lines(plan: "dict[str, Any]", rows: "list[dict[str, Any]]") -> "list[str]":
+        """Idea 31-c: what a rule's run is told to do with its plan: carry it
+        out with ONE ``files_move`` call, the moves written out in full
+        (absolute paths), or nothing when every file stays."""
+        from . import folder_sort as F
+
+        moves = F.moves_of(plan, rows)
+        if not moves:
+            return ["Nothing needs to move: every file stays where it is. Do not move or rename anything."]
+        call = json.dumps({"plan_id": plan["id"], "moves": moves}, ensure_ascii=False)
+        return [
+            "This run was started by a rule that sorts its folder as files arrive, so nobody sees a card. "
+            "Carry the plan out now with ONE files_move call with exactly these arguments, and move nothing "
+            "else (each move is checked again, nothing is written over, and one Undo puts every file back):",
+            call,
+        ]
 
 
 def folder_phone_words(name: str) -> str:
@@ -402,8 +526,13 @@ class StackApplyTool(Tool):
         except Exception as exc:  # noqa: BLE001 — every file written was removed by write_plan
             return ToolResult(ok=False, error=f"The documents could not be written ({type(exc).__name__}: {exc}). "
                                               "Nothing was kept.")
+        from ..providers.egress import current_scope
+
+        local_now = current_scope().on is True
 
         def _record() -> None:
+            from .sort_memory import placed_entry
+
             rels = [Path(f["path"]).relative_to(ws).as_posix() for f in written.files]
             meta = read_envelope(desc) if desc else {}
             meta["paths"] = rels
@@ -412,6 +541,19 @@ class StackApplyTool(Tool):
             meta["dirs"] = [Path(d).resolve().relative_to(ws).as_posix() for d in written.dirs]
             meta["plan_id"] = plan_id
             meta["source_name"] = str(plan.get("source_name") or "")
+            # Idea 31-c: where each document of a kind and sender really went
+            # (the user's edits included; ``write_plan`` writes one file per
+            # document, in order). The next sort reads it; its Undo un-teaches.
+            local = local_now or plan.get("local_only") is True
+            placed = []
+            for doc, f in zip(docs, written.files):
+                if doc.get("unsure"):
+                    continue
+                entry = placed_entry(doc.get("kind"), doc.get("sender"), str(Path(f["path"]).parent),
+                                     local_only=local)
+                if entry is not None:
+                    placed.append(entry)
+            meta["placed"] = placed
             if desc is not None:
                 desc["pre_inline"] = json.dumps(meta)
             plan["documents"] = docs

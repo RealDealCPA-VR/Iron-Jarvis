@@ -1125,6 +1125,15 @@ def edited_documents(plan: "dict[str, Any]", edits: Any) -> "list[dict[str, Any]
     else:
         if not isinstance(edits, list) or not edits:
             raise StackError("The plan to write holds no documents.")
+        # Idea 31-c: an edited document keeps the kind and sender of the
+        # planned document its first page was in (what it is does not change
+        # when a page is moved), so where it is written teaches the next sort.
+        page_owner: dict[int, dict[str, Any]] = {}
+        for d in base:
+            if isinstance(d, dict) and not d.get("unsure"):
+                for n in d.get("pages") or []:
+                    if isinstance(n, int):
+                        page_owner.setdefault(n, d)
         docs = []
         for i, raw in enumerate(edits[:MAX_DOCUMENTS]):
             if not isinstance(raw, dict):
@@ -1137,8 +1146,10 @@ def edited_documents(plan: "dict[str, Any]", edits: Any) -> "list[dict[str, Any]
             if problem:
                 raise StackError(problem + " Nothing was written.")
             name = clean_name(raw.get("name"), "Document (" + span_words(pages) + ")")
+            first = page_owner.get(sorted(pages)[0]) or {}
             docs.append({"pages": sorted(pages), "name": name, "folder": clean_folder(raw.get("folder")),
-                         "blank": [], "unsure": bool(raw.get("unsure"))})
+                         "blank": [], "unsure": bool(raw.get("unsure")),
+                         "kind": str(first.get("kind") or ""), "sender": str(first.get("sender") or "")})
     check_every_page(docs, total)
     for doc in docs:
         doc["name"] = clean_name(doc.get("name"), "Document")

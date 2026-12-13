@@ -4294,6 +4294,37 @@ def wants_folder_sort(text: str) -> bool:
     return False
 
 
+#: SORTING WHAT ARRIVES (idea 31-c): a file rule's task that puts each new
+#: file in its place — "sort it", "sort the new files into folders", "file
+#: them away", "organize each new scan". Never "summarize the new file" or
+#: "sort them by date" (an order, not a place). Bounded, linear.
+_ARRIVAL_SORT_RX = re.compile(
+    r"(?i)\b(?:(?:sort(?:\s+out)?|organi[sz]e|tidy(?:\s+up)?)\s+(?:it|them|this|these|that|those|each|every"
+    r"|any|all|the|new|incoming|arriving|arrived|files?|documents?|docs|scans?|pdfs?|statements?|bills?)\b"
+    r"|file\s+(?:it|them|each|every|away)\b"
+    r"|put\s+(?:it|them|each\s+(?:one|file))\s+(?:away|where\s+(?:it|they)\s+belongs?|in\s+(?:its|their)\s+(?:place|folder)s?)\b)"
+)
+
+
+def wants_sort_arrivals(text: str) -> bool:
+    """True when a FILE rule's task asks to sort what arrives into its place
+    (idea 31-c, or a folder sort as 31-b reads it). The rule's run then holds
+    ``stack_plan`` and ``files_move`` (``agents/runtime.sort_rule_tools``).
+    Pure, linear."""
+    msg = (text or "")[:4000]
+    if _STACK_NOT_RX.search(msg):
+        return False
+    if wants_folder_sort(msg):
+        return True
+    for m in _ARRIVAL_SORT_RX.finditer(msg):
+        rest = msg[m.start():m.end() + _STACK_CLAUSE_CHARS]
+        end = _STACK_CLAUSE_END_RX.search(rest, m.end() - m.start())
+        clause = rest[:end.start()] if end else rest
+        if not _FOLDER_ORDER_RX.search(clause):
+            return True
+    return False
+
+
 _SCRIPT_WORD = re.compile(r"[a-z0-9']+")
 #: "each client", "every workbook", "all of the invoices", "across the files".
 _SCRIPT_MANY = frozenset({"each", "every", "all", "across", "batch", "bulk"})

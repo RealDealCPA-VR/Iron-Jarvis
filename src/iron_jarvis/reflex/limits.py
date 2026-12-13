@@ -162,8 +162,12 @@ def unchanged(platform: Any, rec: Any, rule: Any) -> bool:
 
 
 #: The file steps whose target the Limits read (``deliverables.scope._targets``
-#: reads ``apply_patch``'s patch, beside ``WRITE_ARGS``).
-_READ_ELSEWHERE = frozenset({"apply_patch"})
+#: reads ``apply_patch``'s patch and, idea 31-c, every move of ``files_move``,
+#: beside ``WRITE_ARGS``).
+_READ_ELSEWHERE = frozenset({"apply_patch", "files_move"})
+#: The nouns of a file step's effect (``tools/rehearsal.Effect``): one file,
+#: or one step that moves several (``files_move``).
+_FILE_NOUNS = frozenset({"file", "group of files"})
 
 
 def unread_file_step(name: str) -> bool:
@@ -177,8 +181,22 @@ def unread_file_step(name: str) -> bool:
 
     if name in WRITE_ARGS or name in _READ_ELSEWHERE:
         return False
-    effect = R.effect_of(name, {})
-    return effect.noun == "file" and effect.kind in ("write", "change", "move", "remove")
+    effect = R.effect_of(name, {}, _tool_of(name))
+    return effect.noun in _FILE_NOUNS and effect.kind in ("write", "change", "move", "remove")
+
+
+def _tool_of(name: str) -> Any:
+    """The tool class's own instance when it says its effect itself
+    (``describe_effect``): today only the sorting step ``files_move``. Never
+    raises (None)."""
+    if name != "files_move":
+        return None
+    try:
+        from ..documents.files_move import FilesMoveTool
+
+        return FilesMoveTool()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def always_asks(name: str, tool: Any = None) -> bool:
@@ -634,7 +652,7 @@ def words(rule: Any, live_kinds: Iterable[str] | None = None) -> str:
     for name in kept["asks"]:
         from ..tools import rehearsal as R
 
-        w = KIND_WORDS.get(R.effect_of(name, {}).kind, "")
+        w = KIND_WORDS.get(R.effect_of(name, {}, _tool_of(name)).kind, "")
         if w and w not in asks:
             asks.append(w)
     if asks:

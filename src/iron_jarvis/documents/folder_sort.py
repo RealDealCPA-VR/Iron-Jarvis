@@ -445,12 +445,14 @@ def plan_prompt(folder_name: str, count: int, text: str) -> str:
         "by what the file is, like \"Bank statements\", \"Installers\" or \"Photos\"; at most two "
         "levels, like \"Bills/Electricity\"; \"\" for this folder itself), name (a clear file name "
         "without its type, like \"2026-03 Bank statement\"; keep the old name when you cannot tell "
-        "what the file is), reason (a few words saying why), stay (true to leave the file exactly "
+        "what the file is), kind (one or two words saying what it is, like \"bank statement\", or "
+        "\"\"), sender (who it is from, like the bank or the company that sent it, or \"\" when "
+        "you cannot tell), reason (a few words saying why), stay (true to leave the file exactly "
         "where it is).\n"
         "Never change what type a file is. A file marked \"not read\": keep its name and place it by "
         "its name and type, or leave it where it is.\n"
-        'Answer in this form: {"files": [{"n": 1, "folder": "", "name": "", "reason": "", '
-        '"stay": false}]}\n\n'
+        'Answer in this form: {"files": [{"n": 1, "folder": "", "name": "", "kind": "", "sender": "", '
+        '"reason": "", "stay": false}]}\n\n'
         "The files:\n\n" + text
     )
 
@@ -476,6 +478,10 @@ def parse_answer(text: str) -> "dict[int, dict[str, Any]]":
         out[n] = {
             **{k: (str(raw.get(k)) if isinstance(raw.get(k), (str, int, float)) else "")[:160]
                for k in ("folder", "name", "reason")},
+            # Idea 31-c: what the file is and who sent it, so the next sort
+            # of the same kind from the same sender goes where this one did.
+            **{k: (str(raw.get(k)) if isinstance(raw.get(k), (str, int, float)) else "")[:80]
+               for k in ("kind", "sender")},
             "stay": raw.get("stay") is True,
         }
     return out
@@ -612,6 +618,18 @@ def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups:
             continue
         raw = answer.get(i)
         row = {"from": e.rel, "to": e.rel, "trash": False, "same_as": "", "reason": STAY_REASON, "read": e.head.how}
+        if raw is not None:
+            # Idea 31-c: what it is and who sent it (the sender's words
+            # secret-masked, like a reason), kept on the plan so Confirm can
+            # teach where this kind from this sender goes. Never on the card.
+            row["kind"] = " ".join(str(raw.get("kind") or "").split())[:40]
+            row["sender"] = _reason(raw.get("sender"))[:80]
+            if raw.get("learned"):
+                row["learned"] = True
+        if e.sha256:
+            # The bytes it had when planned: a sorting rule's own move is told
+            # apart from a file the user drops by them (``triggers/starts``).
+            row["sha256"] = e.sha256
         if raw is not None and not raw.get("stay"):
             folder = clean_folder(raw.get("folder"))
             new_name = name if e.head.how == READ_NAME else clean_file_name(raw.get("name"), name)
@@ -853,21 +871,90 @@ class Prepared:
     root: "Path | None" = None
 
 
-def prepare(root: Path, config: Any = None, *, home: Any = None) -> Prepared:
-    """The walk, the reading on this PC and the copies. BLOCKING."""
+def prepare(root: Path, config: Any = None, *, home: Any = None, only: "Iterable[str] | None" = None) -> Prepared:
+    """The walk, the reading on this PC and the copies. BLOCKING.
+
+    ``only`` (idea 31-c, files that just ARRIVED in a watched folder): plan
+    those files alone (each a path in ``root``, as ``rel_of_only`` reads it);
+    every other file and folder the walk saw keeps its name and place, and
+    its name is taken. An arrival with the same bytes as a file already in
+    the folder is the copy: it is set aside, the file already there stays."""
     walked = walk(root)
-    entries = read_heads(walked, config, home=home)
-    return Prepared(entries=entries, dups=duplicates(entries), skipped=walked.skipped,
-                    taken=walked.taken, offers=pile_offers(root, entries), blocked=walked.blocked, root=root)
+    if only is None:
+        entries = read_heads(walked, config, home=home)
+        return Prepared(entries=entries, dups=duplicates(entries), skipped=walked.skipped,
+                        taken=walked.taken, offers=pile_offers(root, entries), blocked=walked.blocked, root=root)
+    wanted = {r.casefold() for r in only}
+    mine = Walked(files=[f for f in walked.files if f.rel.casefold() in wanted], skipped=[],
+                  taken=walked.taken, blocked=walked.blocked)
+    skipped = [s for s in walked.skipped if str(s.get("rel") or "").casefold() in wanted]
+    entries = read_heads(mine, config, home=home)
+    dups = duplicates(entries)
+    dups.update(copies_of_others(entries, [f for f in walked.files if f.rel.casefold() not in wanted], dups))
+    return Prepared(entries=entries, dups=dups, skipped=skipped, taken=walked.taken,
+                    offers=pile_offers(root, entries), blocked=walked.blocked, root=root)
+
+
+def rel_of_only(root: Path, paths: "Iterable[Any]") -> "tuple[list[str], list[str]]":
+    """``(rels, outside)``: each of ``paths`` (absolute, or relative to
+    ``root``) as its place in ``root`` (``a/b.pdf``), and the ones that are
+    not inside it (as the disk reads names). Pure."""
+    from ..core import pathcase
+
+    rels: list[str] = []
+    outside: list[str] = []
+    for raw in list(paths)[:MAX_FILES]:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        p = Path(text)
+        if not p.is_absolute():
+            p = root / p
+        p = Path(os.path.normpath(str(p)))
+        if not pathcase.within(p, root) or p == root:
+            outside.append(text)
+            continue
+        rels.append("/".join(p.parts[len(root.parts):]))
+    return rels, outside
+
+
+def copies_of_others(entries: "list[Entry]", others: "list[Found]", already: "dict[str, str]") -> "dict[str, str]":
+    """``{arrival rel: file already there}`` for each planned file with the
+    same bytes as a file the plan leaves alone (sizes first, then SHA-256;
+    only files of a size an arrival has are read). BLOCKING, bounded by
+    :data:`HASH_MAX_BYTES` per file."""
+    by_size: dict[int, list[Found]] = {}
+    for f in others:
+        if 0 < f.size <= HASH_MAX_BYTES:
+            by_size.setdefault(f.size, []).append(f)
+    hashes: dict[str, str] = {}
+    out: dict[str, str] = {}
+    for e in entries:
+        if e.rel in already or not e.sha256 or e.size <= 0:
+            continue
+        for f in sorted(by_size.get(e.size, []), key=lambda x: (x.depth, len(x.rel), x.rel.casefold())):
+            if f.rel not in hashes:
+                try:
+                    hashes[f.rel] = file_hash(f.path)
+                except OSError:
+                    hashes[f.rel] = ""
+            if hashes[f.rel] == e.sha256:
+                out[e.rel] = f.rel
+                break
+    return out
 
 
 def _settled(rows: "list[dict[str, Any]]", prep: Prepared) -> "list[dict[str, Any]]":
     return rows_on_disk(rows, prep.root, prep.blocked) if prep.root is not None else rows
 
 
-async def plan_folder_async(prep: Prepared, *, folder_name: str, router: Any, config: Any) -> "list[dict[str, Any]]":
+async def plan_folder_async(prep: Prepared, *, folder_name: str, router: Any, config: Any,
+                            learned: "Any | None" = None) -> "list[dict[str, Any]]":
     """ONE model call over the digest, then the safety step (off the loop).
-    A folder whose every file is a copy asks no model."""
+    A folder whose every file is a copy asks no model. ``learned`` (idea
+    31-c): ``(places, clients)`` from ``documents/sort_memory``: a file of a
+    kind and sender an earlier sort put somewhere is planned there, by code,
+    BEFORE the safety step checks it like any other row."""
     import asyncio
 
     if not prep.entries:
@@ -878,6 +965,14 @@ async def plan_folder_async(prep: Prepared, *, folder_name: str, router: Any, co
     answer = await S._ask_model(router, config, plan_prompt(folder_name, len(prep.entries), text),  # noqa: SLF001
                                 system=PLAN_SYSTEM, what="the files")
     parsed = await asyncio.to_thread(parse_answer, answer)
+    if learned is not None and prep.root is not None:
+        from . import sort_memory as M
+
+        places, clients = learned
+        await asyncio.to_thread(
+            M.apply_to_answer, parsed, M.entries_texts(prep.entries), places=places, base=prep.root,
+            clients=clients,
+        )
     rows = await asyncio.to_thread(safe_rows, parsed, prep.entries, prep.dups, prep.taken, prep.blocked)
     return await asyncio.to_thread(_settled, rows, prep)
 

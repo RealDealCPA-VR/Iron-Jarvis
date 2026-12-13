@@ -363,6 +363,14 @@ def _written_files(kind: str, meta: Any, post: Any) -> list[tuple[str, str, Any]
         folder = str(meta.get("dir") or ".")
         sums = meta.get("hashes") if isinstance(meta.get("hashes"), dict) else {}
         out += [(str(Path(folder) / n), "raw", sums.get(n)) for n in outputs if isinstance(n, str) and n]
+    moves = meta.get("moves")
+    if kind == _undo.MOVES_UNDO_KIND and isinstance(moves, list):
+        # Idea 31-c: a sort's ``files_move`` row — each file's NEW place, with
+        # the bytes it had when it was planned (None when the plan did not
+        # read them: then the place alone tells it). A copy set aside went
+        # into Iron Jarvis's trash, never into a watched folder.
+        out += [(str(m["to"]), "raw", m.get("sha256") or None) for m in moves
+                if isinstance(m, dict) and m.get("trash") is not True and isinstance(m.get("to"), str) and m["to"]]
     return out
 
 
