@@ -507,13 +507,15 @@ def test_a_pptx_edit_leaves_an_undo_row_the_chat_rail_can_join_to_the_file(tmp_p
 #: Every list a file-changing Office tool must be in, and where it lives. The
 #: KIND: wherever ``docx_edit`` is listed, ``pptx_edit`` is listed too (a tool
 #: absent from one of these is unarmed, unrecorded, ungated or unworded
-#: somewhere). Deliberately NOT here: ``doc_links.WRITERS`` (figure links
+#: somewhere). Deliberately NOT here: ``agents/types._DOCUMENT_TOOLS`` (an
+#: agent run gets ``pptx_edit`` from its task's words instead:
+#: ``test_an_agent_run_asked_to_change_a_deck_gets_the_deck_editor``),
+#: ``doc_links.WRITERS`` (figure links
 #: beside a written file are 30-c's, for .docx and workbooks) and the canvas
 #: arming (``docx_edit`` with ``scope_blocks``: the canvas opens no deck).
 def _doors() -> "dict[str, object]":
     from iron_jarvis.agents import mission
     from iron_jarvis.agents.runtime import _WRITE_TIER
-    from iron_jarvis.agents.types import _DOCUMENT_TOOLS
     from iron_jarvis.daemon import chat_turn
     from iron_jarvis.deliverables.scope import WRITE_ARGS
     from iron_jarvis.detections.ledger import FILE_WRITE_TOOLS
@@ -523,7 +525,6 @@ def _doors() -> "dict[str, object]":
 
     return {
         "agents/runtime._WRITE_TIER": _WRITE_TIER,
-        "agents/types._DOCUMENT_TOOLS": _DOCUMENT_TOOLS,
         "agents/mission._TOOL_WORDS": mission._TOOL_WORDS,
         "agents/mission._STEP_KIND": mission._STEP_KIND,
         "deliverables/scope.WRITE_ARGS": WRITE_ARGS,
@@ -548,6 +549,23 @@ def test_wherever_docx_edit_is_listed_pptx_edit_is_too():
     missing = [where for where, names in _doors().items() if "docx_edit" in names and "pptx_edit" not in names]
     assert missing == [], f"pptx_edit is missing from {missing}"
     assert all("docx_edit" in names for names in _doors().values()), "every door listed still lists docx_edit"
+
+
+def test_an_agent_run_asked_to_change_a_deck_gets_the_deck_editor(platform):
+    """Not on any agent's standing list (every builder step would carry its
+    definition): a run whose TASK asks to change a deck gets it from the task's
+    words, and a read-only agent never does."""
+    from iron_jarvis.agents.runtime import arm_for_task
+    from iron_jarvis.agents.types import get_agent_definition
+    from iron_jarvis.core.models import AgentType
+
+    task = "change the date on slide 3 of the quarterly deck to March 10"
+    builder = list(get_agent_definition(AgentType.BUILDER).tools)
+    assert "pptx_edit" not in builder
+    assert "pptx_edit" in arm_for_task(platform, task, builder)
+    reviewer = list(get_agent_definition(AgentType.REVIEWER).tools)
+    assert "pptx_edit" not in arm_for_task(platform, task, reviewer), "a read-only agent never gains a writer"
+    assert "pptx_edit" not in arm_for_task(platform, "summarize the quarterly deck", builder)
 
 
 def test_it_is_registered_allowed_and_offered_by_the_attachment_line(platform):

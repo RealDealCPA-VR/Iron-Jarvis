@@ -558,6 +558,13 @@ _OFF_ROSTER_OPEN = {
     "app_tools_find",
     # Documents/media the acceptance job plausibly needs, on no definition:
     "convert_document",   # `_DOCUMENT_TOOLS` has read/write/extract_pdf, not this
+    # Idea 32-c: a saved deck's words. A run whose TASK asks to change a deck
+    # gets it from the task's words (`arm_for_task`; `_WRITE_TIER` keeps it off
+    # a read-only agent): on a standing roster it cost every builder step ~530
+    # tokens of definition (tests/test_agent_too_small_v14210.py went red).
+    # Pinned by tests/test_leap32c_pptx_edit.py::
+    # test_an_agent_run_asked_to_change_a_deck_gets_the_deck_editor.
+    "pptx_edit",
     "batch_documents",    # whole-folder read without blowing the window
     "list_folder",        # lists a REAL folder (Downloads/Documents) — the
                           # acceptance job's folder is not always the workspace

@@ -142,8 +142,12 @@ _DOCUMENT_TOOLS = [
     # A tool absent from these lists reaches no session (this file's header
     # lesson), and every one of these is work an agent run is asked for.
     "docx_edit", "compare_documents", "pdf_form_fields", "pdf_form_fill",
-    # Idea 32-c: a saved deck's words, its look kept.
-    "pptx_edit",
+    # Idea 32-c: NOT `pptx_edit`. A run whose task asks to change a deck gets
+    # it from the task's words (`runtime.arm_for_task`: it is in
+    # `AUTO_SAFE_TOOLS`, and `_WRITE_TIER` keeps it off a read-only agent);
+    # on this list it cost every builder step ~530 tokens of definition and
+    # left a known window too little room for the script tool
+    # (tests/test_agent_too_small_v14210.py).
     # Idea 34-a: the versions the canvas keeps, listed and put back.
     "document_versions", "restore_document_version",
 ]
