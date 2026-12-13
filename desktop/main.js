@@ -7447,6 +7447,7 @@ const TOOL_WORDS_BUILTIN = {
   pixio_status: "check on a media generation",
   pixio_upload: "publish a file for a media generation",
   plan_update: "update its plan",
+  pptx_edit: "change a file",
   pr_comments_list: "read the review comments on a pull request",
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   preference_edit: "change one of your kept preferences",

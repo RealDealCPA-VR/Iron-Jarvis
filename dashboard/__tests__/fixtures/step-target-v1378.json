@@ -26,6 +26,7 @@
     "pdf_form_fields",
     "pdf_form_fill",
     "pdf_split",
+    "pptx_edit",
     "process_start",
     "read_document",
     "read_file",
@@ -224,6 +225,13 @@
         "path": "letter.docx"
       },
       "target": "letter.docx"
+    },
+    {
+      "name": "pptx_edit",
+      "args": {
+        "path": "deck.pptx"
+      },
+      "target": "deck.pptx"
     },
     {
       "name": "excel_edit",

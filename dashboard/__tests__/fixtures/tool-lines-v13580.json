@@ -1166,6 +1166,7 @@
     "page_click",
     "page_open",
     "page_type",
+    "pptx_edit",
     "read_document",
     "read_file",
     "recall",

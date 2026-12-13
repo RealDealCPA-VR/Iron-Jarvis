@@ -44,6 +44,7 @@ const INPUTS: Array<Omit<Case, "target">> = [
   { name: "multi_edit", args: { edits: [{ new: "b", old: "a" }], path: "a\\b.py" } },
   { name: "notebook_edit", args: { path: "nb.ipynb" } },
   { name: "docx_edit", args: { path: "letter.docx" } },
+  { name: "pptx_edit", args: { path: "deck.pptx" } },
   { name: "excel_edit", args: { path: "book.xlsx" } },
   { name: "excel_apply_spec", args: { path: "book.xlsx" } },
   { name: "rename_file", args: { src: "old.txt", dst: "new.txt" } },
