@@ -38,7 +38,9 @@ A CLIENT'S FOLDER (:func:`client_folder_for`): with no learned place, a
 document whose own words name exactly ONE confirmed client whose folder
 (``WorkClientFolder``) is inside the folder being sorted goes under that
 client's folder ("Clients/Hartley/Bank statements"), unless the folder being
-sorted is already some client's. If the client tables cannot be read, no
+sorted is already some client's, or the plan's cleaner would spell the
+client's folder another way (it would write into a new look-alike folder).
+Kinds and senders are read as words in any script. If the client tables cannot be read, no
 client folder is proposed and no learned folder is used at all (fail closed:
 who owns a folder is not known).
 
@@ -76,7 +78,10 @@ _COMPANY_WORDS = frozenset({
     "inc", "llc", "ltd", "plc", "co", "corp", "corporation", "company", "limited", "gmbh", "ag",
     "sa", "bv", "nv", "pty", "lp", "llp", "pllc", "pc", "the",
 })
-_TOKEN_RX = re.compile(r"[0-9a-z]+")
+#: A word in any script (letters and digits, never "_"), as the client map's
+#: own names are read (``workmap/clients/names``): a sender written in
+#: Cyrillic, Greek, Japanese or with accents is learned like any other.
+_TOKEN_RX = re.compile(r"[^\W_]+")
 
 
 def _tokens(text: Any) -> "list[str]":
@@ -299,10 +304,14 @@ def place_for(
 
 def client_folder_for(
     text: Any, base: "str | Path", clients: "Clients | None", *, depth_max: int,
+    clean: Callable[[str], str],
 ) -> "tuple[str, str] | None":
     """``(folder relative to base, client name)`` when the words name exactly
     ONE confirmed client with exactly one folder strictly inside ``base``,
-    and ``base`` is nobody's folder already; else None. BLOCKING (``stat``)."""
+    and ``base`` is nobody's folder already; else None. ``clean``: the
+    plan's own folder cleaner; a client's folder it would spell another way
+    is never used (the plan would write into a NEW look-alike folder, as
+    :func:`place_for` refuses too). BLOCKING (``stat``)."""
     if clients is None or not clients.ok:
         return None
     ids = clients.named(text)
@@ -316,20 +325,24 @@ def client_folder_for(
         rel = rel_inside(root.folder, base, depth_max=depth_max)
         if rel and _is_plain_folder(Path(str(root.folder))):
             inside.append((rel, root.name))
-    if len(inside) != 1:
+    if len(inside) != 1 or clean(inside[0][0]) != inside[0][0]:
         return None
     return inside[0]
 
 
 def under(client_rel: str, folder: str, *, clean: Callable[[str], str], depth_max: int) -> str:
     """The plan's ``folder`` put under a client's folder, as long as it fits
-    in ``depth_max`` folders; else the client's folder itself."""
+    in ``depth_max`` folders and the cleaner leaves the client's part as it
+    is; else the client's folder itself."""
     if not folder:
         return client_rel
     joined = f"{client_rel}/{folder}"
     if len(joined.split("/")) > depth_max:
         return client_rel
-    return clean(joined) or client_rel
+    out = clean(joined)
+    if not out or not out.startswith(client_rel + "/"):
+        return client_rel
+    return out
 
 
 def possessive(name: str) -> str:
@@ -370,7 +383,7 @@ def apply_to_documents(
                         depth_max=S.FOLDER_DEPTH_MAX)
         how = "place" if rel is not None else ""
         if rel is None:
-            found = client_folder_for(text, base, clients, depth_max=S.FOLDER_DEPTH_MAX)
+            found = client_folder_for(text, base, clients, depth_max=S.FOLDER_DEPTH_MAX, clean=S.clean_folder)
             if found is not None:
                 rel = under(found[0], str(doc.get("folder") or ""), clean=S.clean_folder,
                             depth_max=S.FOLDER_DEPTH_MAX)
@@ -412,7 +425,7 @@ def apply_to_answer(
         if rel is not None:
             reason = LEARNED_REASON
         else:
-            found = client_folder_for(text, base, clients, depth_max=S.FOLDER_DEPTH_MAX)
+            found = client_folder_for(text, base, clients, depth_max=S.FOLDER_DEPTH_MAX, clean=F.clean_folder)
             if found is None:
                 continue
             rel = under(found[0], F.clean_folder(raw.get("folder")), clean=F.clean_folder,

@@ -1009,6 +1009,9 @@ class ReflexRouter:
             # never starts another "when another task fails" rule after a
             # rule of that kind started it (the chain is one deep).
             options[RULE_SOURCE_OPTION] = str(rule.source or "")
+            # Idea 31-c: a file rule's run names the files that started it,
+            # and whether the rule's own words sort what arrives.
+            options.update(file_rule_options(rule, context))
             # Idea 39: a rule made in a chat reports each run there (and a
             # Local only chat's rule runs Local only).
             options.update(await _off_loop(functools.partial(rule_report_options, self.p, rule)))
@@ -1302,6 +1305,45 @@ RULE_OPTION = "rule_id"
 #: Leap 05-b: the run option naming the SOURCE of the rule that started a
 #: run (``run_ended`` stops a chain at one).
 RULE_SOURCE_OPTION = "rule_source"
+#: Idea 31-c: the run option listing the files whose arrival started a FILE
+#: rule's run (``documents/files_move.ARRIVED_OPTION``: a rule's run plans
+#: and moves only those).
+RULE_FILES_OPTION = "rule_files"
+#: Idea 31-c: the run option saying a FILE rule's OWN words ask to sort what
+#: arrives (``agents/runtime.sort_rule_tools`` arms the sorting tools by it).
+RULE_SORTS_OPTION = "rule_sorts"
+#: The most files one start names in its run's options.
+RULE_FILES_MAX = 100
+
+
+def rule_words(template: Any) -> str:
+    """A rule's OWN task words, each placeholder a plain "it" (what fills it
+    comes from outside: a file's or a folder's name never decides what the
+    rule is). Pure."""
+    return _PLACEHOLDER.sub("it", str(template or ""))[:4000]
+
+
+def file_rule_options(rule: Any, context: "dict[str, str] | None") -> dict[str, Any]:
+    """Idea 31-c: what a FILE rule's run carries in its OWN options, written
+    by the rule's door (``_run_session``): the files whose arrival started it
+    (from the watcher's signal, never from anything the model writes), and
+    whether the rule's own words sort what arrives
+    (``autoselect.wants_sort_arrivals`` of :func:`rule_words`, never of the
+    rendered task, whose outside names are data). ``{}`` for any other rule.
+    Pure."""
+    if str(getattr(rule, "source", "") or "") != "file":
+        return {}
+    out: dict[str, Any] = {}
+    paths = [p.strip() for p in str((context or {}).get("path") or "").split("\n") if p.strip()]
+    if paths:
+        out[RULE_FILES_OPTION] = paths[:RULE_FILES_MAX]
+    from ..tools.autoselect import wants_sort_arrivals
+
+    if wants_sort_arrivals(rule_words(getattr(rule, "task_template", ""))):
+        out[RULE_SORTS_OPTION] = True
+    return out
+
+
 #: Leap 05-b: why a ``run_ended`` rule's work starts carefully.
 CAREFUL_RUN_LABEL = "the end of a task that ran carefully"
 #: Leap 05-b (review): how long "try once more" waits for the schedule's

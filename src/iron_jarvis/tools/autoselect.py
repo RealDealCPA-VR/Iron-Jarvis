@@ -4294,24 +4294,34 @@ def wants_folder_sort(text: str) -> bool:
     return False
 
 
-#: SORTING WHAT ARRIVES (idea 31-c): a file rule's task that puts each new
-#: file in its place — "sort it", "sort the new files into folders", "file
-#: them away", "organize each new scan". Never "summarize the new file" or
+#: SORTING WHAT ARRIVES (idea 31-c): a file rule's OWN words (its task
+#: template, each placeholder read as "it": ``reflex/router.rule_words``)
+#: that put each new file in its place — "sort it", "sort the new files into
+#: folders", "file them away", "organize each new scan", "move the new file
+#: into its folder", "put new scans where they belong". Never "summarize the
+#: new file", "move it to the archive folder" (one place for everything) or
 #: "sort them by date" (an order, not a place). Bounded, linear.
+_ARRIVAL_OBJECT = (r"(?:it|them|this|these|that|those|each|every|any|all|the|new|incoming|arriving|arrived"
+                   r"|files?|documents?|docs|scans?|pdfs?|statements?|bills?)")
+#: Up to three more words of the object ("the new file", "each one").
+_ARRIVAL_MORE = r"(?:\s+[\w'-]+){0,3}?"
+_ARRIVAL_HOME = r"(?:its|their|the\s+right|the\s+correct|the\s+proper)\s+(?:place|folder|home)s?"
 _ARRIVAL_SORT_RX = re.compile(
-    r"(?i)\b(?:(?:sort(?:\s+out)?|organi[sz]e|tidy(?:\s+up)?)\s+(?:it|them|this|these|that|those|each|every"
-    r"|any|all|the|new|incoming|arriving|arrived|files?|documents?|docs|scans?|pdfs?|statements?|bills?)\b"
+    r"(?i)\b(?:(?:sort(?:\s+out)?|organi[sz]e|tidy(?:\s+up)?)\s+" + _ARRIVAL_OBJECT + r"\b"
     r"|file\s+(?:it|them|each|every|away)\b"
-    r"|put\s+(?:it|them|each\s+(?:one|file))\s+(?:away|where\s+(?:it|they)\s+belongs?|in\s+(?:its|their)\s+(?:place|folder)s?)\b"
-    r"|move\s+(?:it|them|each(?:\s+(?:one|file|new\s+file))?)\s+(?:in)?to\s+(?:its|their|the\s+right)\s+(?:place|folder)s?\b)"
+    r"|(?:file|put)\s+" + _ARRIVAL_OBJECT + _ARRIVAL_MORE
+    + r"\s+(?:away|where\s+(?:it|they)\s+belongs?|in(?:to)?\s+" + _ARRIVAL_HOME + r")\b"
+    r"|move\s+" + _ARRIVAL_OBJECT + _ARRIVAL_MORE
+    + r"\s+(?:where\s+(?:it|they)\s+belongs?|(?:in)?to\s+" + _ARRIVAL_HOME + r")\b)"
 )
 
 
 def wants_sort_arrivals(text: str) -> bool:
-    """True when a FILE rule's task asks to sort what arrives into its place
-    (idea 31-c, or a folder sort as 31-b reads it). The rule's run then holds
-    ``stack_plan`` and ``files_move`` (``agents/runtime.sort_rule_tools``).
-    Pure, linear."""
+    """True when a FILE rule's own words (``reflex/router.rule_words``: its
+    template, never the rendered task with a file's name in it) ask to sort
+    what arrives into its place (idea 31-c, or a folder sort as 31-b reads
+    it). The rule's run then holds ``stack_plan`` and ``files_move``
+    (``agents/runtime.sort_rule_tools``). Pure, linear."""
     msg = (text or "")[:4000]
     if _STACK_NOT_RX.search(msg):
         return False

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 
@@ -74,10 +75,15 @@ def _chat_ctx(p, ws: Path, turn_id: str) -> ToolContext:
     )
 
 
-def _run_row(p, ws: Path, *, rule_id: str = "rule_sorter", source: str = "file", task: str = "Sort it") -> str:
+def _run_row(p, ws: Path, *, arrived=(), rule_id: str = "rule_sorter", source: str = "file", task: str = "Sort it",
+             origin: str = "") -> str:
+    """A rule's run as its door writes it: the rule, its source, the files
+    whose arrival started it, and that its own words sort what arrives."""
+    options = {"rule_id": rule_id, "rule_source": source}
+    if rule_id and source == "file":
+        options.update({"rule_files": [str(a) for a in arrived], "rule_sorts": True})
     with session_scope(p.engine) as db:
-        row = SessionRow(task=task, workspace_path=str(ws),
-                         options_json=json.dumps({"rule_id": rule_id, "rule_source": source}))
+        row = SessionRow(task=task, workspace_path=str(ws), origin=origin, options_json=json.dumps(options))
         db.add(row)
         db.commit()
         return row.id
@@ -166,6 +172,9 @@ def test_a_watched_folder_sorts_a_new_statement_where_the_last_one_went(desk):
 
     run = _fire(app, p, rule, arrived)
     assert set(SORT_RULE_TOOLS) <= set(seen[0]), "the rule's run holds the sorting tools"
+    # The door wrote what started the run and what the rule's own words ask.
+    options = json.loads(run.options_json)
+    assert options["rule_files"] == [str(arrived)] and options["rule_sorts"] is True
     moved = ws / "Money" / "Northwind" / "nw_feb.txt"
     assert moved.is_file() and not arrived.exists() and not (ws / "Statements").exists()
     with session_scope(p.engine) as db:
@@ -189,7 +198,7 @@ def test_only_a_rules_own_run_carries_out_its_plan_and_only_that_plan(desk):
     _app, p, client, ws, _planner = desk
     _first_sort(p, client, ws)
     arrived = _write(ws, "nw_feb.txt")
-    sid = _run_row(p, ws)
+    sid = _run_row(p, ws, arrived=[arrived])
 
     # A chat's plan made in this very turn: still refused (the user has not seen it).
     chat = _invoke(p, "stack_plan", {"path": str(ws), "files": [str(arrived)]}, _chat_ctx(p, ws, "turn-x"))
@@ -233,11 +242,88 @@ def _call_of_card(result) -> dict:
     return {"plan_id": card["plan_id"], "moves": F.moves_of({"root": card["root"]}, F.check_rows(card["rows"]))}
 
 
+def test_a_rules_run_plans_and_moves_only_the_files_whose_arrival_started_it(desk):
+    from iron_jarvis.documents import stack as S
+
+    _app, p, client, ws, _planner = desk
+    _first_sort(p, client, ws)
+    mine = _write(ws / "Kept by me", "cp_jan.txt")  # filed by the user in a folder of their own
+    there = _write(ws, "hb_feb.txt")  # already in the folder before this file arrived
+    arrived = _write(ws, "nw_feb.txt")
+    sid = _run_row(p, ws, arrived=[arrived])
+    ctx = _run_ctx(p, ws, sid)
+
+    # The whole folder asked for: only the file that arrived is planned.
+    made = _invoke(p, "stack_plan", {"path": str(ws)}, ctx)
+    assert made.ok, made.error
+    assert [r["from"] for r in made.data["stack_plan"]["rows"]] == ["nw_feb.txt"]
+    # A file that did not arrive, asked for in any way: refused, nothing planned.
+    for args in ({"path": str(ws), "files": [str(mine)]}, {"path": str(mine)},
+                 {"path": str(ws), "files": [str(arrived), str(there)]}):
+        res = _invoke(p, "stack_plan", args, ctx)
+        assert not res.ok and "is not one of them" in res.error and "Nothing was planned or moved" in res.error, args
+    # A rule's run with no file recorded plans nothing.
+    none = _invoke(p, "stack_plan", {"path": str(ws)}, _run_ctx(p, ws, _run_row(p, ws, arrived=[])))
+    assert not none.ok and none.error == FM.RULE_NO_ARRIVALS
+
+    # Even a plan of this run that held the user's files (made any other way)
+    # moves none of them: every move is of a file that arrived.
+    whole = _invoke(p, "stack_plan", {"path": str(ws)}, _chat_ctx(p, ws, "turn-w"))
+    plan = S.load_plan(p.config.home, whole.data["plan_id"])
+    plan[FM.RULE_RUN_KEY] = sid
+    S.save_plan(p.config.home, plan)
+    res = _invoke(p, "files_move", _call_of_card(whole), ctx)
+    assert not res.ok and "is not one of them" in res.error and "Nothing was moved" in res.error, res.error
+
+    res = _invoke(p, "files_move", _call_of(made.output), ctx)
+    assert res.ok, res.error
+    assert (ws / "Money" / "Northwind" / "nw_feb.txt").is_file()
+    assert mine.is_file() and there.is_file(), "nothing else of the folder moved"
+
+
+def test_a_rules_run_carries_out_only_a_plan_it_made_itself(desk):
+    _app, p, client, ws, _planner = desk
+    _first_sort(p, client, ws)
+    arrived = _write(ws, "nw_feb.txt")
+    sid = _run_row(p, ws, arrived=[arrived])
+    ctx = _run_ctx(p, ws, sid)
+
+    # A chat's plan for the same folder and file, left on its card (made in
+    # an earlier turn, so a chat could carry it out): never this run's.
+    chat = _invoke(p, "stack_plan", {"path": str(ws), "files": [str(arrived)]}, _chat_ctx(p, ws, "turn-x"))
+    res = _invoke(p, "files_move", _call_of_card(chat), ctx)
+    assert not res.ok and res.error == FM.RULE_OWN_PLAN
+    # Another run of the same rule made this one: not this run's either.
+    theirs = _invoke(p, "stack_plan", {"path": str(arrived)}, _run_ctx(p, ws, _run_row(p, ws, arrived=[arrived])))
+    res = _invoke(p, "files_move", _call_of(theirs.output), ctx)
+    assert not res.ok and res.error == FM.RULE_OWN_PLAN
+    # Its rehearsal says the same.
+    reh = _run_ctx(p, ws, _run_row(p, ws, arrived=[arrived]))
+    reh.rehearsal_id = "reh_sorter"
+    out = _invoke(p, "files_move", _call_of_card(chat), reh)
+    assert FM.RULE_OWN_PLAN in (out.error or out.output)
+    assert arrived.exists()
+
+
+def test_what_a_rules_run_is_refused_is_said_in_plain_words():
+    from iron_jarvis.documents.files_move import Move, MovePlan, MoveRefused, off_plan
+
+    plain = Path("/Intake")
+    words = [FM.RULE_NEEDS_PLAN, FM.RULE_OWN_PLAN, FM.RULE_NO_ARRIVALS, FM.not_arrived_words(plain / "a.txt"),
+             FM.not_arrived_words(plain / "a.txt", planned=False)]
+    with pytest.raises(MoveRefused) as refused:
+        off_plan({"root": str(plain), "rows": []}, MovePlan(moves=[Move(src=plain / "a.txt", dst=plain / "B" / "a.txt")]))
+    words.append(str(refused.value))
+    for w in words:
+        # A refused rehearsal step shows its sentence on the card and the phone.
+        assert not re.search(r"\b[a-z]+_[a-z_]+\b", w) and "stack" not in w.lower(), w
+
+
 def test_a_rules_rehearsal_says_what_its_live_run_would_refuse(desk):
     _app, p, client, ws, _planner = desk
     _first_sort(p, client, ws)
     arrived = _write(ws, "nw_feb.txt")
-    sid = _run_row(p, ws)
+    sid = _run_row(p, ws, arrived=[arrived])
     ctx = _run_ctx(p, ws, sid)
     ctx.rehearsal_id = "reh_sorter"
     made = _invoke(p, "stack_plan", {"path": str(arrived)}, ctx)  # it only reads: it runs
@@ -262,7 +348,7 @@ def test_an_arrival_that_is_a_copy_of_a_file_already_there_is_set_aside(desk):
     _first_sort(p, client, ws)
     copy = ws / "nw_jan (1).txt"
     copy.write_bytes((ws / "Money" / "Northwind" / "nw_jan.txt").read_bytes())
-    made = _invoke(p, "stack_plan", {"path": str(copy)}, _run_ctx(p, ws, _run_row(p, ws)))
+    made = _invoke(p, "stack_plan", {"path": str(copy)}, _run_ctx(p, ws, _run_row(p, ws, arrived=[copy])))
     (row,) = made.data["stack_plan"]["rows"]
     assert row["trash"] is True and row["same_as"] == "Money/Northwind/nw_jan.txt", row
 

@@ -148,21 +148,30 @@ class StackPlanTool(Tool):
         from .files_move import rule_of_run
 
         # Idea 31-c: a RULE's run (a watched folder sorting what arrives) has
-        # nobody to show a card to; read from the run's own row.
+        # nobody to show a card to; read from the run's own row, with the
+        # files whose arrival started it (never from the model's words).
         own_rule = await asyncio.to_thread(rule_of_run, ctx)
         raw_files = args.get("files")
         only: "list[str] | None" = None
         if isinstance(raw_files, list) and raw_files:
             only = [str(_resolve_read_path(str(x), ctx)) for x in raw_files[:500]
                     if isinstance(x, str) and x.strip()]
+        if own_rule is not None:
+            # A rule's run plans ONLY the files whose arrival started it: a
+            # folder with none named plans those; a file that did not arrive
+            # is refused. A file given by its own path (a PDF too) is planned
+            # as its place in its folder, moved whole: a rule's run shows no
+            # card, so no scan is read or planned into documents for it.
+            if not is_dir and not exists:
+                return ToolResult(ok=False, error=f"There is no file at {path}.")
+            files, refused = await asyncio.to_thread(own_rule.files_to_plan, path, is_dir, only)
+            if refused:
+                return ToolResult(ok=False, error=refused)
+            return await self._plan_folder(path if is_dir else path.parent, ctx, only=files, own_rule=own_rule)
         if is_dir:
-            return await self._plan_folder(path, ctx, only=only, own_rule=own_rule)
+            return await self._plan_folder(path, ctx, only=only)
         if not exists:
             return ToolResult(ok=False, error=f"There is no file at {path}.")
-        if own_rule and path.suffix.lower() != ".pdf":
-            # A rule's run given one file that is not a scan: the only plan
-            # there is for it is its place in its folder (moved whole).
-            return await self._plan_folder(path.parent, ctx, only=[str(path)], own_rule=own_rule)
         if path.suffix.lower() != ".pdf":
             return ToolResult(ok=False, error=f"{path.name} is not a PDF. Sorting a scan works on a PDF.")
         if _answers_the_phone():
@@ -245,20 +254,11 @@ class StackPlanTool(Tool):
         elif unread:
             lines.append("No connected model can read pictures, so those pages stay in \"Not sure\" unless the "
                          "user moves them.")
-        if own_rule:
-            # Idea 31-c: a rule's run shows no card to anybody, so this plan
-            # waits for the user. Sorting what arrives moves the scan whole.
-            folder = path.parent
-            lines.append(
-                "This run was started by a rule, so nobody sees this card now: the scan is split only when the "
-                "user confirms it there. To put the scan into its place whole instead, call stack_plan with "
-                + json.dumps({"path": str(folder), "files": [str(path)]}, ensure_ascii=False) + "."
-            )
         return ToolResult(ok=True, output="\n".join(lines), data={"stack_plan": card, "plan_id": plan["id"]})
 
 
     async def _plan_folder(self, path: Path, ctx: ToolContext, *, only: "list[str] | None" = None,
-                           own_rule: str = "") -> ToolResult:
+                           own_rule: "Any | None" = None) -> ToolResult:
         """Idea 31-b: a messy folder sorted the same way. Its files are read
         on this PC, ONE model call proposes a new name and folder for each,
         the safety step runs by code (``documents/folder_sort``), and the plan
@@ -267,10 +267,12 @@ class StackPlanTool(Tool):
 
         Idea 31-c: a file of a kind and sender an earlier sort put somewhere
         is planned there (``documents/sort_memory``); ``only`` plans just the
-        files that arrived; and in a RULE's run (``own_rule``: a watched
-        folder sorting what arrives, kept after its rehearsal) nobody sees a
-        card, so the run is told to carry the plan out with ``files_move``,
-        whose moves stay inside the rule's Limits."""
+        files that arrived; and in a RULE's run (``own_rule``, a
+        ``files_move.RuleRun``: a watched folder sorting what arrives, kept
+        after its rehearsal; ``only`` is then the files whose arrival started
+        it) nobody sees a card, so the plan keeps the run's id (that run
+        carries out only a plan it made) and the run is told to carry it out
+        with ``files_move``, whose moves stay inside the rule's Limits."""
         from ..core import pathcase
         from . import folder_sort as F
 
@@ -326,6 +328,10 @@ class StackPlanTool(Tool):
             thread_id=getattr(ctx, "thread_id", ""), turn_id=_turn_of(ctx), local_only=local_only,
             blocked=prep.blocked,
         )
+        if own_rule is not None:
+            from .files_move import RULE_RUN_KEY
+
+            plan[RULE_RUN_KEY] = own_rule.run_id
         await asyncio.to_thread(S.save_plan, ctx.config.home, plan)
         card = F.card_of(plan)
         t = F.totals(rows)
@@ -345,7 +351,7 @@ class StackPlanTool(Tool):
         if n_learned:
             lines.append(f"{n_learned} file(s) go into the folder an earlier sort put the same kind from the same "
                          "sender in, or into the folder of the client they name (from Iron Jarvis's own record).")
-        if own_rule:
+        if own_rule is not None:
             lines += self._rule_run_lines(plan, rows)
         else:
             lines.append(
@@ -357,7 +363,7 @@ class StackPlanTool(Tool):
         lines.append(F.outline_words(plan))
         if prep.offers:
             names = ", ".join(f"{o['rel']} ({o['pages']} pages)" for o in prep.offers)
-            if own_rule:
+            if own_rule is not None:
                 lines.append(f"These PDFs may hold several documents each: {names}. They are moved whole; sorting "
                              "one into its own documents is done on a card in a chat.")
             else:

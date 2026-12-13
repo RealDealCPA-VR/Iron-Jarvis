@@ -165,20 +165,21 @@ SORT_RULE_TOOLS = ("stack_plan", "files_move")
 
 
 def sort_rule_tools(session: object) -> "tuple[str, ...]":
-    """Idea 31-c: :data:`SORT_RULE_TOOLS` for the run of a FILE rule (its
-    OWN options name the rule and its source, written by the rule's door,
-    ``reflex/router._run_session``) whose task asks to sort what arrives
-    (``autoselect.wants_sort_arrivals``); ``()`` for every other run. Never
-    from anything the model wrote. Pure."""
+    """Idea 31-c: :data:`SORT_RULE_TOOLS` for the run of a FILE rule whose
+    OWN words ask to sort what arrives: its own options name the rule, its
+    source and that (``reflex/router.file_rule_options``, written by the
+    rule's door from the rule's task template with each placeholder a plain
+    "it"); ``()`` for every other run. Never from the rendered task (a file's
+    or folder's name in it is outside text) nor anything the model wrote.
+    Pure."""
     try:
-        from ..reflex.router import RULE_OPTION, RULE_SOURCE_OPTION
+        from ..reflex.router import RULE_OPTION, RULE_SORTS_OPTION, RULE_SOURCE_OPTION
         from ..scheduling.knobs import session_options
-        from ..tools.autoselect import wants_sort_arrivals
 
         options = session_options(session)
         if not options.get(RULE_OPTION) or str(options.get(RULE_SOURCE_OPTION) or "") != "file":
             return ()
-        return SORT_RULE_TOOLS if wants_sort_arrivals(str(getattr(session, "task", "") or "")) else ()
+        return SORT_RULE_TOOLS if options.get(RULE_SORTS_OPTION) is True else ()
     except Exception:  # noqa: BLE001 — unsure: nothing is armed
         return ()
 
@@ -3998,9 +3999,9 @@ class AgentRuntime:
             for _bt in _unattended.RUN_TOOLS:
                 if _bt not in armed_names and self.p.registry.get(_bt) is not None:
                     armed_names.append(_bt)
-        # IDEA 31-c: a FILE rule's run whose task sorts what arrives holds the
-        # two sorting tools (on no roster otherwise): ``stack_plan`` plans the
-        # files that arrived, ``files_move`` carries the plan out (ask tier:
+        # IDEA 31-c: a FILE rule's run whose own words sort what arrives holds
+        # the two sorting tools (on no roster otherwise): ``stack_plan`` plans
+        # the files that arrived, ``files_move`` carries the plan out (ask tier:
         # held in the rule's rehearsal, then allowed by Keep it, inside the
         # rule's Limits). Every other run: nothing changes.
         for _st in sort_rule_tools(session):

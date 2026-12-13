@@ -318,6 +318,20 @@ def register(app: FastAPI, d) -> None:
                     )
                 except S.StackError as exc:
                     raise HTTPException(status_code=409, detail=f"The pages were read, but the new plan was not made: {exc}")
+                # Idea 31-c: the new plan keeps what earlier sorts taught (a
+                # document of a kind and sender goes where the last one
+                # went, or into the folder of the client it names), as the
+                # first plan did (``stack_tools.learn_documents``), off the
+                # loop, under the plan's own Local only verdict.
+                from ...documents.stack_tools import learn_documents
+
+                page_text = {pg.number: pg.text for pg in S.pages_of(plan)}
+                where = str(plan.get("workspace") or "")
+                if where:
+                    await asyncio.to_thread(
+                        lambda: learn_documents(docs, page_text, d.platform.engine, Path(where).resolve(),
+                                                local_only=lo is True)
+                    )
                 plan["documents"] = docs
                 await asyncio.to_thread(S.save_plan, home, plan)
         offer = await _choice(lo) if res.left else None

@@ -374,6 +374,23 @@ def _written_files(kind: str, meta: Any, post: Any) -> list[tuple[str, str, Any]
     return out
 
 
+def _put_back_files(kind: str, meta: Any) -> list[tuple[str, str, Any]]:
+    """Idea 31-c (review): every file the Undo of ONE ``files_move`` row put
+    back where it was, as ``(old place, mode, the bytes it had when it was
+    planned)``, a copy set aside included (None when the plan did not read
+    its bytes: then the place alone tells it). The rule's watcher forgets a
+    file once it leaves the folder, so without this the file an Undo puts
+    back is new to it and the rule sorts it again, taking the Undo away.
+    Never raises."""
+    from ..tools import undo as _undo
+
+    moves = meta.get("moves") if isinstance(meta, dict) else None
+    if kind != _undo.MOVES_UNDO_KIND or not isinstance(moves, list):
+        return []
+    return [(str(m["from"]), "raw", m.get("sha256") or None) for m in moves
+            if isinstance(m, dict) and isinstance(m.get("from"), str) and m["from"]]
+
+
 def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
     """Review (05-a): which of ``paths`` (new files in a file rule's folder)
     were written by the rule's OWN runs — a summary its work saved next to
@@ -382,8 +399,10 @@ def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
     pausing). Read from the Undo journal of the rule's recent runs (each
     file a run's tools wrote, with the hash of what they left): a file counts
     only when its path AND its bytes are what the run wrote, so a file the
-    user drops is never taken for one. Returns the normalized paths. Never
-    raises (``set()``). BLOCKING."""
+    user drops is never taken for one. Idea 31-c (review): so is a file the
+    Undo of a rule's sorting move put back where it was (an Undo made in the
+    last ``OWN_RUNS_DAYS`` days, of a run of any age): the Undo stays done.
+    Returns the normalized paths. Never raises (``set()``). BLOCKING."""
     rid = str(getattr(rule, "id", "") or "")
     if engine is None or not rid or not paths:
         return set()
@@ -400,6 +419,14 @@ def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
 
         since = utcnow() - timedelta(days=OWN_RUNS_DAYS)
         origin = f"reflex:{getattr(rule, 'name', '')}"
+
+        def _mine(run_origin: Any, options: Any) -> bool:
+            try:
+                opts = json.loads(options or "{}")
+            except (TypeError, ValueError):
+                opts = {}
+            return (isinstance(opts, dict) and opts.get("rule_id") == rid) or run_origin == origin
+
         with session_scope(engine) as db:
             rows = db.exec(
                 select(Session.id, Session.workspace_path, Session.origin, Session.options_json)
@@ -410,12 +437,27 @@ def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
             ).all()
             runs: dict[str, str] = {}
             for sid, workspace, run_origin, options in rows:
-                try:
-                    opts = json.loads(options or "{}")
-                except (TypeError, ValueError):
-                    opts = {}
-                if (isinstance(opts, dict) and opts.get("rule_id") == rid) or run_origin == origin:
+                if _mine(run_origin, options):
                     runs[sid] = str(workspace or "")
+            recent = set(runs)
+            # The sorting moves UNDONE lately, whatever the age of their run
+            # (an Undo can come days after the move): the rule's own put
+            # their files back, so they start nothing.
+            undone = db.exec(
+                select(UndoJournal)
+                .where(UndoJournal.kind == _undo.MOVES_UNDO_KIND)
+                .where(UndoJournal.applied_at >= since)  # type: ignore[operator]
+                .order_by(UndoJournal.applied_at.desc())  # type: ignore[union-attr]
+                .limit(OWN_RUNS_MAX)
+            ).all()
+            older = {j.session_id for j in undone} - set(runs)
+            if older:
+                for sid, workspace, run_origin, options in db.exec(
+                    select(Session.id, Session.workspace_path, Session.origin, Session.options_json)
+                    .where(Session.id.in_(list(older)))  # type: ignore[attr-defined]
+                ).all():
+                    if _mine(run_origin, options):
+                        runs[sid] = str(workspace or "")
             if not runs:
                 return set()
             entries = db.exec(select(UndoJournal).where(UndoJournal.session_id.in_(list(runs)))).all()  # type: ignore[attr-defined]
@@ -425,7 +467,13 @@ def own_output(engine: Any, rule: Any, paths: list[str]) -> set[str]:
                 # The folder the tool wrote against, as the registry stamped
                 # it on the row; else the run's own folder.
                 base = str((meta.get("workspace") if isinstance(meta, dict) else "") or runs.get(j.session_id, ""))
-                for rel, mode, post in _written_files(j.kind, meta, getattr(j, "post_sha256", None)):
+                found = (_written_files(j.kind, meta, getattr(j, "post_sha256", None))
+                         if j.session_id in recent else [])
+                if j.applied_at is not None:
+                    # Undone (a run of the last days, or one whose Undo the
+                    # query above found lately).
+                    found += _put_back_files(j.kind, meta)
+                for rel, mode, post in found:
                     if not rel:
                         continue
                     full = Path(str(rel))

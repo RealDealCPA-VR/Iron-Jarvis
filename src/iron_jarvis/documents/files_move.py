@@ -326,13 +326,15 @@ def envelope(plan: MovePlan, ws: Path, *, plan_id: str = "", root: str = "", sta
     """``placed`` (idea 31-c): where each sorted file of a kind and sender
     went (``documents/sort_memory``: the next plan reads it). ``hashes``: a
     moved file's bytes as planned (by its old place), so a sorting rule's own
-    move never starts the rule again (``triggers/starts._written_files``)."""
+    move never starts the rule again (``triggers/starts._written_files``),
+    and neither does a file its Undo puts back, a copy set aside included
+    (``triggers/starts._put_back_files``)."""
     sums = hashes or {}
     meta = {
         "moves": [
             {"from": str(m.src), "to": str(m.dst), "trash": m.trash,
              **({"sha256": sums[os.path.normcase(str(m.src))]}
-                if not m.trash and sums.get(os.path.normcase(str(m.src))) else {})}
+                if sums.get(os.path.normcase(str(m.src))) else {})}
             for m in plan.moves
         ],
         "dirs": list(plan.dirs),
@@ -462,18 +464,72 @@ def _turn_of(ctx: ToolContext) -> str:
 #: started it (a test pins the two equal; importing the router here would
 #: load the whole rule engine into every document tool).
 RULE_OPTION = "rule_id"
+#: ``reflex/router.RULE_FILES_OPTION``: the files whose arrival started a
+#: FILE rule's run, written into the run's own options by the rule's door
+#: (``reflex/router.file_rule_options``; pinned equal by a test).
+ARRIVED_OPTION = "rule_files"
+#: The key a folder plan made in a rule's run keeps the run's id under: that
+#: run carries out ONLY a plan it made itself (``FilesMoveTool``).
+RULE_RUN_KEY = "rule_run"
 
 
-def rule_of_run(ctx: ToolContext) -> str:
-    """Idea 31-c: the id of the RULE whose run this call belongs to, read
-    from the run's own row (never from anything the model wrote), or "".
-    A rule's run carries out its own sorting plan with nobody there: the
-    person's yes was keeping the rule after its rehearsal, and a write
-    outside its Limits still stops it. BLOCKING (one row read)."""
+def arrival_key(path: "str | Path") -> str:
+    """One spelling of a file's place for comparing two of them: its folder
+    resolved as the disk reads it (a short or linked spelling of the same
+    folder is the same), the file itself never followed, case as the system
+    compares it. "" for nothing. BLOCKING (``resolve``)."""
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    try:
+        p = Path(os.path.normpath(os.path.abspath(text)))
+        return os.path.normcase(str(p.parent.resolve() / p.name))
+    except (OSError, RuntimeError, ValueError):
+        return os.path.normcase(os.path.normpath(text))
+
+
+@dataclass(frozen=True)
+class RuleRun:
+    """Idea 31-c: a RULE's run, read from the run's own row, never from
+    anything the model wrote. ``arrived``: the files whose arrival started it
+    (a file rule's; none for any other rule). A rule's run plans and moves
+    only those, and carries out only a plan it made itself."""
+
+    rule_id: str
+    run_id: str
+    arrived: "tuple[str, ...]" = ()
+
+    def arrived_keys(self) -> "frozenset[str]":
+        """BLOCKING (:func:`arrival_key`)."""
+        return frozenset(k for k in (arrival_key(p) for p in self.arrived) if k)
+
+    def files_to_plan(self, path: Path, is_dir: bool, asked: "list[str] | None") -> "tuple[list[str], str]":
+        """``(files, "")``: the files of this run a plan of ``path`` may
+        hold; or ``([], refusal)``. A folder with no files named plans every
+        file that arrived; a file, or a file named, that did not arrive is
+        refused. BLOCKING."""
+        if not self.arrived:
+            return [], RULE_NO_ARRIVALS
+        if is_dir and not asked:
+            return list(self.arrived), ""
+        keys = self.arrived_keys()
+        wanted = list(asked or []) if is_dir else [str(path)]
+        for w in wanted:
+            if arrival_key(w) not in keys:
+                return [], not_arrived_words(w)
+        return wanted, ""
+
+
+def rule_of_run(ctx: ToolContext) -> "RuleRun | None":
+    """Idea 31-c: the RULE's run this call belongs to, read from the run's
+    own row (never from anything the model wrote), or None. A rule's run
+    carries out its own sorting plan with nobody there: the person's yes was
+    keeping the rule after its rehearsal, and a write outside its Limits
+    still stops it. BLOCKING (one row read)."""
     sid = str(getattr(ctx, "session_id", "") or "")
     engine = getattr(ctx, "engine", None)
     if not sid or sid == "chat" or engine is None:
-        return ""
+        return None
     try:
         from ..core.db import session_scope
         from ..core.models import Session
@@ -482,21 +538,41 @@ def rule_of_run(ctx: ToolContext) -> str:
         with session_scope(engine) as db:
             row = db.get(Session, sid)
             options = session_options(row) if row is not None else {}
-        return str(options.get(RULE_OPTION) or "")
+        rule_id = str(options.get(RULE_OPTION) or "")
+        if not rule_id:
+            return None
+        raw = options.get(ARRIVED_OPTION)
+        arrived = tuple(str(p) for p in (raw if isinstance(raw, list) else [])[:500]
+                        if isinstance(p, str) and p.strip())
+        return RuleRun(rule_id=rule_id, run_id=sid, arrived=arrived)
     except Exception:  # noqa: BLE001 — unsure: not a rule's run
-        return ""
+        return None
 
 
-#: Why a rule's run is refused a move with no plan.
-RULE_NEEDS_PLAN = ("A rule's run moves files only as the plan stack_plan made says (give its plan_id and its "
-                   "moves). Nothing was moved.")
+#: Why a rule's run is refused a move with no plan (plain words: a refused
+#: step of a rehearsal shows its sentence on the card and on the phone).
+RULE_NEEDS_PLAN = "A rule's run moves files only as the sorting plan it made says. Nothing was moved."
+#: Why a rule's run is refused a plan another chat or run made.
+RULE_OWN_PLAN = "A rule's run carries out only the sorting plan it made itself. Nothing was moved."
+#: Why a rule's run with no file recorded plans nothing.
+RULE_NO_ARRIVALS = ("A rule's run sorts only the files whose arrival started it, and none is recorded for this "
+                    "run. Nothing was planned or moved.")
 
 
-def off_plan(plan: "dict[str, Any]", moves: MovePlan) -> None:
+def not_arrived_words(path: "str | Path", *, planned: bool = True) -> str:
+    """Why a rule's run is refused a file whose arrival did not start it
+    (``planned`` False: refused a move, where no plan is being made)."""
+    return (f"A rule's run sorts only the files whose arrival started it, and {path} is not one of them. "
+            + ("Nothing was planned or moved." if planned else "Nothing was moved."))
+
+
+def off_plan(plan: "dict[str, Any]", moves: MovePlan, run: "RuleRun | None" = None) -> None:
     """Idea 31-c: raise :class:`MoveRefused` for the first move a rule's run
     asks for that its plan's rows do not hold (a file the plan sets aside,
-    or moves from one place to another), so a run with nobody there can
-    never move anything the plan did not say. Pure."""
+    or moves from one place to another), or (``run``) whose file did not
+    arrive to start that run, so a run with nobody there can never move
+    anything the plan did not say, nor a file the user already had.
+    BLOCKING (:func:`arrival_key`) when ``run`` is given."""
     root = Path(str(plan.get("root") or ""))
     allowed: set[tuple[str, str]] = set()
     for r in plan.get("rows") or []:
@@ -507,13 +583,23 @@ def off_plan(plan: "dict[str, Any]", moves: MovePlan) -> None:
             allowed.add((src, ""))
         elif r.get("to") and r["to"] != r["from"]:
             allowed.add((src, os.path.normcase(os.path.normpath(str(root / str(r["to"]))))))
+    keys = run.arrived_keys() if run is not None else None
     for m in moves.moves:
+        if keys is not None and arrival_key(m.src) not in keys:
+            raise MoveRefused(not_arrived_words(m.src, planned=False))
         key = (os.path.normcase(os.path.normpath(str(m.src))),
                "" if m.trash else os.path.normcase(os.path.normpath(str(m.dst))))
         if key not in allowed:
             where = "into Iron Jarvis's trash folder" if m.trash else f"to {m.dst}"
             raise MoveRefused(f"The plan does not move {m.src} {where}, and a rule's run moves files only as its "
                               "plan says. Nothing was moved.")
+
+
+def own_plan_problem(plan: "dict[str, Any]", run: RuleRun) -> None:
+    """Idea 31-c: :class:`MoveRefused` unless ``plan`` was made in ``run``
+    itself (never a plan a chat left on its card, nor another run's). Pure."""
+    if str(plan.get(RULE_RUN_KEY) or "") != run.run_id:
+        raise MoveRefused(RULE_OWN_PLAN)
 
 
 def placed_of(plan: "dict[str, Any]", moves: MovePlan, *, local_only: bool) -> "list[dict[str, Any]]":
@@ -617,14 +703,16 @@ class FilesMoveTool(Tool):
             moves = plan_moves(args, ctx, "rehearsal", check_state=not after_held)
             plan_id = str(args.get("plan_id") or "").strip()
             # Idea 31-c: a rule's rehearsal says what its live run would
-            # refuse (no plan, or a move its plan does not hold).
+            # refuse (no plan, a plan it did not make, a move its plan does
+            # not hold, or a file whose arrival did not start it).
             own_rule = rule_of_run(ctx)
-            if own_rule and not plan_id:
+            if own_rule is not None and not plan_id:
                 raise MoveRefused(RULE_NEEDS_PLAN)
-            if plan_id and (own_rule or not after_held):
+            if plan_id and (own_rule is not None or not after_held):
                 plan = self._plan_problem(plan_id, ctx, check_turn=False)
-                if own_rule:
-                    off_plan(plan, moves)
+                if own_rule is not None:
+                    own_plan_problem(plan, own_rule)
+                    off_plan(plan, moves, own_rule)
         except MoveRefused as exc:
             return str(exc)
         except Exception:  # noqa: BLE001 — a check that cannot run says nothing
@@ -700,17 +788,20 @@ class FilesMoveTool(Tool):
 
             # Idea 31-c: a rule's own run carries out the plan it just made
             # (nobody is there to see a card), and ONLY that plan, move for
-            # move; every other caller's plan must have been seen first. Read
-            # from the run's own row, never from the model's words.
+            # move, of the files whose arrival started it; every other
+            # caller's plan must have been seen first. Read from the run's
+            # own row, never from the model's words.
             own_rule = rule_of_run(ctx)
             with MOVES_LOCK:
                 try:
-                    if own_rule and not plan_id:
+                    if own_rule is not None and not plan_id:
                         raise MoveRefused(RULE_NEEDS_PLAN)
-                    plan = self._plan_problem(plan_id, ctx, check_turn=not own_rule) if plan_id else None
+                    plan = self._plan_problem(plan_id, ctx, check_turn=own_rule is None) if plan_id else None
+                    if own_rule is not None and plan is not None:
+                        own_plan_problem(plan, own_rule)
                     moves = plan_moves(args, ctx, stamp)
-                    if own_rule and plan is not None:
-                        off_plan(plan, moves)
+                    if own_rule is not None and plan is not None:
+                        off_plan(plan, moves, own_rule)
                 except MoveRefused as exc:
                     if desc is not None:
                         # Refused before ANY move: this call moved nothing, so
@@ -801,4 +892,5 @@ class FilesMoveTool(Tool):
         return await asyncio.to_thread(_undo)
 
 
-__all__ = ["FilesMoveTool", "MOVES_LOCK", "MoveRefused", "UNDO_KIND", "plan_moves", "put_back"]
+__all__ = ["FilesMoveTool", "MOVES_LOCK", "MoveRefused", "RuleRun", "UNDO_KIND", "plan_moves", "put_back",
+           "rule_of_run"]
