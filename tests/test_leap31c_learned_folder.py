@@ -51,6 +51,8 @@ WHAT = {
     "hb_": ("bank statement", "Harbor Bank", "Statements"),
     "nl_": ("letter", "Northwind Bank", "Letters"),
     "cp_": ("electricity bill", "City Power", "Bills"),
+    # A sender written in another script is learned like any other.
+    "sb_": ("bank statement", "Сбербанк", "Statements"),
 }
 
 
@@ -234,6 +236,22 @@ def test_a_learned_folder_outside_the_folder_being_sorted_is_not_used(desk):
     assert _row(card, "nw_feb.txt")["to"] == "Statements/nw_feb.txt"
 
 
+def test_a_sender_in_any_script_is_learned(desk):
+    p, client, ws, _planner = desk
+    _write(ws, "sb_jan.txt")
+    card = _plan(p, ws, turn_id="turn-1")
+    _confirm(client, card, [{"from": "sb_jan.txt", "to": "Money/Sber/sb_jan.txt"}])
+    _write(ws, "sb_feb.txt")
+    card = _plan(p, ws, turn_id="turn-2")
+    assert _row(card, "sb_feb.txt")["to"] == "Money/Sber/sb_feb.txt", card["rows"]
+    assert _row(card, "sb_feb.txt")["reason"] == M.LEARNED_REASON
+    # Words in any script, accents kept whole; nothing of it is dropped.
+    assert M.place_key("выписка", "Сбербанк") == "выписка|сбербанк"
+    assert M.place_key("bank statement", "みずほ銀行") == "bank statement|みずほ銀行"
+    assert M.place_key("Bank Statements", "Société Générale Ltd") == "bank statement|société générale"
+    assert M.place_key("bank_statement", "x") == "bank statement|x", "an underscore is not part of a word"
+
+
 def test_a_sort_in_local_only_work_teaches_only_local_only_plans(desk):
     p, client, ws, _planner = desk
     _write(ws, "nw_jan.txt")
@@ -254,13 +272,13 @@ def test_a_sort_in_local_only_work_teaches_only_local_only_plans(desk):
 HARTLEY_ID, HARTLEY = "client_00000000031c", "Hartley"
 
 
-def _confirmed_client(p, folder: Path) -> None:
+def _confirmed_client(p, folder: Path, client_id: str = HARTLEY_ID, name: str = HARTLEY) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     with session_scope(p.engine) as db:
-        db.add(WorkClient(id=HARTLEY_ID, name=HARTLEY, name_key=names.name_key(HARTLEY),
-                          signature=names.signature(HARTLEY), status=CLIENT_CONFIRMED))
+        db.add(WorkClient(id=client_id, name=name, name_key=names.name_key(name),
+                          signature=names.signature(name), status=CLIENT_CONFIRMED))
         db.add(WorkClientFolder(folder_key=keys.folder_key(keys.home_folder(str(folder))),
-                                client_id=HARTLEY_ID, folder=str(folder)))
+                                client_id=client_id, folder=str(folder)))
         db.commit()
     store.bump_version()
 
@@ -285,6 +303,16 @@ def test_a_document_naming_a_client_goes_to_their_folder_and_the_wall_keeps_othe
     assert _row(card, "nw_mar.txt")["reason"] == M.LEARNED_REASON
 
 
+def test_sorting_a_clients_own_folder_never_files_into_a_folder_of_another_client_inside_it(desk):
+    p, client, ws, _planner = desk
+    hartley = ws / "Clients" / "Hartley"
+    _confirmed_client(p, hartley)
+    _confirmed_client(p, hartley / "Shared" / "Morgan", client_id="client_00000000031d", name="Morgan")
+    _write(hartley, "nw_jan.txt", "Prepared for Morgan")
+    card = _plan(p, ws, path=hartley, turn_id="turn-1")
+    assert _row(card, "nw_jan.txt")["to"] == "Statements/nw_jan.txt", card["rows"]
+
+
 def test_with_the_client_tables_unreadable_no_learned_folder_is_used(desk, monkeypatch):
     p, client, ws, _planner = desk
     _first_sort(p, client, ws)
@@ -302,7 +330,7 @@ def test_with_the_client_tables_unreadable_no_learned_folder_is_used(desk, monke
 # --------------------------------------------------------------------------- #
 # a scan's documents (31-a)
 # --------------------------------------------------------------------------- #
-def _scan(path: Path, month: str) -> Path:
+def _scan(path: Path, month: str, extra: str = "") -> Path:
     from fpdf import FPDF
 
     pdf = FPDF()
@@ -312,6 +340,8 @@ def _scan(path: Path, month: str) -> Path:
             pdf.add_page()
             pdf.cell(0, 8, head, new_x="LMARGIN", new_y="NEXT")
             pdf.cell(0, 8, f"{title} for {month} 2026", new_x="LMARGIN", new_y="NEXT")
+            if extra:
+                pdf.cell(0, 8, extra, new_x="LMARGIN", new_y="NEXT")
             pdf.cell(0, 8, f"Page {k} of 2", new_x="LMARGIN", new_y="NEXT")
     pdf.output(str(path))
     return path
@@ -356,3 +386,58 @@ def test_a_scans_statement_goes_where_the_last_one_went_and_an_undo_unteaches_it
     assert (ws / "Money" / "Northwind").is_dir()
     third = _plan(p, ws, path=ws / "scan_feb.pdf", turn_id="turn-3")
     assert [d["folder"] for d in third["documents"]] == ["Statements", "Bills"]
+
+
+def test_a_scan_keeps_its_learned_folder_after_more_pages_are_read(desk, monkeypatch):
+    from iron_jarvis.documents import ocr as _ocr
+    from iron_jarvis.documents import stack as S
+
+    p, client, ws, _planner = desk
+    monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
+    first = _plan(p, ws, path=_scan(ws / "scan_jan.pdf", "January"), turn_id="turn-1")
+    edits = [{"pages": d["pages"], "name": d["name"], "folder": "Money/Northwind" if i == 0 else d["folder"]}
+             for i, d in enumerate(first["documents"])]
+    res = client.post(f"/documents/stack/{first['plan_id']}/apply", json={"documents": edits})
+    assert res.status_code == 200, res.text
+    second = _plan(p, ws, path=_scan(ws / "scan_feb.pdf", "February"), turn_id="turn-2")
+    assert [d["folder"] for d in second["documents"]] == ["Money/Northwind", "Bills"]
+
+    # A page this PC could not read (a scan's usual case), then the press
+    # "Read 1 more page with Claude?": the new plan keeps the learned folder.
+    plan = S.load_plan(p.config.home, second["plan_id"])
+    plan["pages"]["2"] = {"how": S.HOW_UNREAD, "text": ""}
+    S.save_plan(p.config.home, plan)
+    monkeypatch.setattr(S, "vision_choice", lambda router, config: {"provider": "anthropic", "model": None,
+                                                                     "name": "Claude"})
+    monkeypatch.setattr(_ocr, "pdf_page_scan_images", lambda path, max_pages=0, pages=None: (
+        [b"picture"] * len(pages or ()), 4, [n + 1 for n in pages or ()]))
+
+    async def transcribe(blobs, router, *, route_kwargs, label_pages, page_numbers=None):
+        return [f"[page {n}]\nNorthwind Bank\nBank statement for February 2026, page {n}"
+                for n in page_numbers], ""
+
+    monkeypatch.setattr(_ocr, "_transcribe", transcribe)
+    res = client.post(f"/documents/stack/{second['plan_id']}/read-more", json={"provider": "anthropic"})
+    assert res.status_code == 200, res.text
+    assert res.json()["read"] == 1 and res.json()["card"]["unread"] == []
+    assert [d["folder"] for d in res.json()["card"]["documents"]] == ["Money/Northwind", "Bills"]
+
+
+def test_a_clients_folder_the_plan_would_spell_another_way_is_never_used(desk, monkeypatch):
+    from iron_jarvis.documents import stack as S
+
+    p, client, ws, planner = desk
+    _confirmed_client(p, ws / "Clients" / "Hartley_Co")
+    # A scan's plan writes "_" as a space: the client's folder would become a
+    # NEW look-alike folder, so the model's folder stays.
+    monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
+    card = _plan(p, ws, path=_scan(ws / "scan_jan.pdf", "January", "Prepared for Hartley"), turn_id="turn-1")
+    assert [d["folder"] for d in card["documents"]] == ["Statements", "Bills"]
+    # A folder's plan keeps "_": the same client's folder is used as it is.
+    monkeypatch.setattr(p.router, "complete", planner.complete)
+    _write(ws, "nw_jan.txt", "Prepared for Hartley")
+    card = _plan(p, ws, turn_id="turn-2")
+    assert _row(card, "nw_jan.txt")["to"] == "Clients/Hartley_Co/Statements/nw_jan.txt", card["rows"]
+    # A folder put under a client's never changes the client's part.
+    assert M.under("Clients/Hartley_Co", "Statements", clean=S.clean_folder,
+                   depth_max=S.FOLDER_DEPTH_MAX) == "Clients/Hartley_Co"

@@ -1,20 +1,26 @@
 """Idea 31-c: a watched folder can sort itself.
 
-A FILE rule whose task sorts what arrives ("Sort each new file into its
+A FILE rule whose own words sort what arrives ("Sort each new file into its
 folder") holds the two sorting tools in its own run, plans ONLY the files
-that arrived, and carries out exactly that plan, with nobody there:
+whose arrival started it, and carries out exactly the plan it made, with
+nobody there:
 
 * the whole path, end to end: the rule fires on a new statement, its run
   plans it into the folder the last one went to and moves it there (the
   user's yes was the rule's kept OK); the rule's own move never starts it
-  again, a file the user drops in its place does;
+  again, a file the user drops in its place does; a file its Undo puts back
+  does not start it either;
 * only a rule's OWN run (read from the run's row) skips "the user has not
   seen the plan": a chat still is refused; a rule's run is refused a move
-  with no plan, or a move its plan does not hold;
-* a sorting rule moves a PDF whole; a scan's own plan waits for the user;
+  with no plan, a plan it did not make, a move its plan does not hold, and
+  any file whose arrival did not start it (read from the run's row, written
+  by the rule's door);
+* a sorting rule moves a PDF whole, given by its own path too: no page of
+  it is read and no scan plan is made in a rule's run;
 * its moves are read by the rule's Limits (a move outside them stops the
   run), and its rehearsal counts them ("move 2 groups of files");
-* no other run holds the sorting tools.
+* no other run holds the sorting tools, and a file's or folder's name never
+  decides it: the rule's own words do.
 """
 
 from __future__ import annotations
@@ -353,6 +359,48 @@ def test_an_arrival_that_is_a_copy_of_a_file_already_there_is_set_aside(desk):
     assert row["trash"] is True and row["same_as"] == "Money/Northwind/nw_jan.txt", row
 
 
+def test_an_undo_of_a_sorting_rules_move_stays_undone(desk):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from iron_jarvis.core.ids import utcnow
+
+    _app, p, client, ws, _planner = desk
+    _first_sort(p, client, ws)
+    rule = SimpleNamespace(id="rule_sorter", name="Intake sorter")
+    arrived = _write(ws, "nw_feb.txt")
+    copy = ws / "nw_jan (1).txt"  # a copy of a file already there: set aside
+    copy.write_bytes((ws / "Money" / "Northwind" / "nw_jan.txt").read_bytes())
+    sid = _run_row(p, ws, arrived=[arrived, copy], origin=f"reflex:{rule.name}")
+    ctx = _run_ctx(p, ws, sid)
+    made = _invoke(p, "stack_plan", {"path": str(ws)}, ctx)
+    res = _invoke(p, "files_move", _call_of(made.output), ctx)
+    assert res.ok, res.error
+    assert not arrived.exists() and not copy.exists()
+    with session_scope(p.engine) as db:
+        (inv,) = [r for r in db.exec(select(ToolInvocation).where(ToolInvocation.session_id == sid)).all()
+                  if r.tool == "files_move"]
+    undone = client.post(f"/undo/{inv.id}")
+    assert undone.status_code == 200, undone.text
+    assert arrived.is_file() and copy.is_file(), "the Undo put both back"
+
+    # The watcher forgets a file that left its folder, so both are new to it:
+    # they are the rule's own, and it does not sort them again.
+    back = {starts._norm(str(arrived)), starts._norm(str(copy))}  # noqa: SLF001
+    assert starts.own_output(p.engine, rule, [str(arrived), str(copy)]) == back
+    # A run older than the days a rule's runs are read for, undone now: the same.
+    with session_scope(p.engine) as db:
+        row = db.get(SessionRow, sid)
+        row.created_at = utcnow() - timedelta(days=starts.OWN_RUNS_DAYS + 1)
+        db.add(row)
+        db.commit()
+    assert starts.own_output(p.engine, rule, [str(arrived), str(copy)]) == back
+    # A file the user drops in either place starts the rule as any new file does.
+    arrived.write_text("a file the user dropped with this name", encoding="utf-8")
+    copy.write_text("another file the user dropped", encoding="utf-8")
+    assert starts.own_output(p.engine, rule, [str(arrived), str(copy)]) == set()
+
+
 def test_a_file_outside_the_folder_is_never_planned_with_it(desk):
     _app, p, _client, ws, _planner = desk
     inbox = ws / "Inbox"
@@ -363,7 +411,7 @@ def test_a_file_outside_the_folder_is_never_planned_with_it(desk):
     assert stray.exists()
 
 
-def test_a_sorting_rule_moves_a_pdf_whole_and_a_scan_plan_waits_for_the_user(desk, monkeypatch):
+def test_a_sorting_rule_moves_a_pdf_whole_and_reads_none_of_its_pages(desk, monkeypatch):
     from fpdf import FPDF
 
     from .test_leap31c_learned_folder import ScanPlanner
@@ -376,24 +424,33 @@ def test_a_sorting_rule_moves_a_pdf_whole_and_a_scan_plan_waits_for_the_user(des
         pdf.cell(0, 8, "Northwind Bank statement", new_x="LMARGIN", new_y="NEXT")
     scan = ws / "nw_apr.pdf"
     pdf.output(str(scan))
-    sid = _run_row(p, ws)
-    made = _invoke(p, "stack_plan", {"path": str(ws), "files": [str(scan)]}, _run_ctx(p, ws, sid))
-    assert made.ok, made.error
-    card = made.data["stack_plan"]
-    assert card["kind"] == "folder_sort" and [r["from"] for r in card["rows"]] == ["nw_apr.pdf"]
-    assert card["rows"][0]["to"] == "Statements/nw_apr.pdf", "moved whole"
+    from iron_jarvis.documents import stack as S
 
-    # Asked for the scan itself, a rule's run gets the scan's plan as before
-    # (31-a): it waits for the user's Confirm, and the run is told how to
-    # move the scan whole instead. Nothing is written.
+    def _no_scan_plan(*_a, **_k):
+        raise AssertionError("a rule's run reads no page of a scan and makes no scan plan")
+
+    # No card is shown in a rule's run, so no page is read for a scan plan
+    # and no planning call is made over its pages.
+    monkeypatch.setattr(S, "read_pages", _no_scan_plan)
+    monkeypatch.setattr(S, "plan_pages_async", _no_scan_plan)
+    sid = _run_row(p, ws, arrived=[scan])
+    # Given as the folder's arrival, or by its own path (the natural first
+    # call): the same plan, the PDF moved whole.
+    for args in ({"path": str(ws), "files": [str(scan)]}, {"path": str(scan)}):
+        made = _invoke(p, "stack_plan", args, _run_ctx(p, ws, sid))
+        assert made.ok, made.error
+        card = made.data["stack_plan"]
+        assert card["kind"] == "folder_sort" and [r["from"] for r in card["rows"]] == ["nw_apr.pdf"], args
+        assert card["rows"][0]["to"] == "Statements/nw_apr.pdf", "moved whole"
+        assert '{"plan_id"' in made.output, "the run is told the one files_move call that moves it"
+    assert "stack_apply" not in SORT_RULE_TOOLS, "a sorting rule's run never holds the scan's Confirm"
+
+    # In a chat, the same PDF still gets its scan plan (31-a), on its card.
+    monkeypatch.undo()
     monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
-    before = sorted(x.name for x in ws.rglob("*"))
-    made = _invoke(p, "stack_plan", {"path": str(scan)}, _run_ctx(p, ws, sid))
+    made = _invoke(p, "stack_plan", {"path": str(scan)}, _chat_ctx(p, ws, "turn-1"))
     assert made.ok, made.error
     assert made.data["stack_plan"]["kind"] == "stack"
-    assert json.dumps({"path": str(ws), "files": [str(scan)]}, ensure_ascii=False) in made.output
-    assert sorted(x.name for x in ws.rglob("*")) == before
-    assert "stack_apply" not in SORT_RULE_TOOLS, "a sorting rule's run never holds the scan's Confirm"
 
 
 # --------------------------------------------------------------------------- #
@@ -435,14 +492,70 @@ def _session(task: str, **options) -> SessionRow:
 
 def test_only_a_sorting_file_rules_run_holds_the_sorting_tools():
     rule = {"rule_id": "rule_sorter", "rule_source": "file"}
-    assert sort_rule_tools(_session("Sort each new file into its folder", **rule)) == SORT_RULE_TOOLS
-    assert sort_rule_tools(_session("File it away where it belongs", **rule)) == SORT_RULE_TOOLS
-    assert sort_rule_tools(_session("Summarize the new file", **rule)) == ()
-    assert sort_rule_tools(_session("Sort them by date and list them", **rule)) == ()
-    assert sort_rule_tools(_session("Don't sort it, just tell me it arrived", **rule)) == ()
-    assert sort_rule_tools(_session("Sort each new file into its folder", rule_id="r", rule_source="email")) == ()
+    sorts = {**rule, "rule_sorts": True}
+    assert sort_rule_tools(_session("Sort each new file into its folder", **sorts)) == SORT_RULE_TOOLS
+    # Read from what the rule's door wrote, never from the run's task (where
+    # a file's or a folder's name is outside text).
+    assert sort_rule_tools(_session("Summarize the new file: C:/In/please sort them.txt", **rule)) == ()
+    assert sort_rule_tools(_session("Sort each new file into its folder", **rule)) == ()
+    assert sort_rule_tools(_session("Summarize it", **sorts)) == SORT_RULE_TOOLS
+    assert sort_rule_tools(_session("Sort it", **rule, rule_sorts="true")) == ()
+    assert sort_rule_tools(_session("Sort it", rule_id="r", rule_source="email", rule_sorts=True)) == ()
+    assert sort_rule_tools(_session("Sort it", rule_source="file", rule_sorts=True)) == ()
     assert sort_rule_tools(_session("Sort each new file into its folder")) == ()
     assert FM.RULE_OPTION == reflex_router.RULE_OPTION
+    assert FM.ARRIVED_OPTION == reflex_router.RULE_FILES_OPTION
+
+
+#: (the rule's task template, the file that arrived, does it sort).
+_ARRIVAL_C = str(Path("/Intake").resolve())
+_RULE_WORDS = [
+    ("Sort each new file into its folder: {path}", "nw_feb.txt", True),
+    ("Sort {path} into its folder", "nw_feb.txt", True),
+    ("Move {path} into its folder", "nw_feb.txt", True),
+    ("File {file} in the right folder", "nw_feb.txt", True),
+    ("Put {file} where it belongs", "nw_feb.txt", True),
+    ("Organize {path}", "nw_feb.txt", True),
+    ("Move the new file into its folder", "nw_feb.txt", True),
+    ("Put new scans in their folders", "nw_feb.txt", True),
+    ("File the new statements away", "nw_feb.txt", True),
+    # A name read from outside never decides it, either way.
+    ("Sort the new file into its folder: {path}", "never sort this.pdf", True),
+    ("Summarize the new file: {path}", "please sort them.txt", False),
+    ("Summarize the new file: {path}", "file them away.pdf", False),
+    ("Summarize {file} for me", "put it where it belongs.txt", False),
+    ("Summarize the new file: {path}", str(Path("Sort these") / "report.txt"), False),
+    ("Move {path} to the archive folder", "nw_feb.txt", False),
+    ("Sort {path} by date", "nw_feb.txt", False),
+    ("Don't sort {path}, just tell me it arrived", "nw_feb.txt", False),
+]
+
+
+@pytest.mark.parametrize("template, name, want", _RULE_WORDS)
+def test_a_file_rules_own_words_decide_it_never_a_files_name(template, name, want):
+    from types import SimpleNamespace
+
+    arrived = str(Path(_ARRIVAL_C) / name)
+    rule = SimpleNamespace(source="file", task_template=template)
+    options = reflex_router.file_rule_options(rule, file_context([arrived], rule_id="r"))
+    assert (options.get(reflex_router.RULE_SORTS_OPTION) is True) is want, reflex_router.rule_words(template)
+    assert options[reflex_router.RULE_FILES_OPTION] == [arrived], "the run names the file that started it"
+    # The run's task holds the outside name; arming never reads it.
+    run = _session(reflex_router._render(template, file_context([arrived], rule_id="r")),  # noqa: SLF001
+                   rule_id="r", rule_source="file", **options)
+    assert (sort_rule_tools(run) == SORT_RULE_TOOLS) is want
+
+
+def test_only_a_file_rule_names_its_arrivals_and_one_start_names_each_of_its_files():
+    from types import SimpleNamespace
+
+    a, b = str(Path(_ARRIVAL_C) / "a.txt"), str(Path(_ARRIVAL_C) / "b.txt")
+    both = reflex_router.file_rule_options(SimpleNamespace(source="file", task_template="Sort it"),
+                                           file_context([a, b], rule_id="r"))
+    assert both == {reflex_router.RULE_FILES_OPTION: [a, b], reflex_router.RULE_SORTS_OPTION: True}
+    for source in ("email", "webhook", "download", ""):
+        rule = SimpleNamespace(source=source, task_template="Sort it")
+        assert reflex_router.file_rule_options(rule, {"path": a}) == {}, source
 
 
 @pytest.mark.parametrize("text, want", [

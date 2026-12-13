@@ -613,8 +613,12 @@ def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups:
     for i, e in enumerate(entries, start=1):
         name = Path(e.rel).name
         if e.rel in dups:
+            # Idea 31-c: a copy keeps its bytes too, so the file an Undo puts
+            # back from Iron Jarvis's trash is told apart from one the user
+            # drops in its place (``triggers/starts._put_back_files``).
             rows.append({"from": e.rel, "to": "", "trash": True, "same_as": dups[e.rel],
-                         "reason": f"The same as {dups[e.rel]}, so it is set aside.", "read": e.head.how})
+                         "reason": f"The same as {dups[e.rel]}, so it is set aside.", "read": e.head.how,
+                         **({"sha256": e.sha256} if e.sha256 else {})})
             continue
         raw = answer.get(i)
         row = {"from": e.rel, "to": e.rel, "trash": False, "same_as": "", "reason": STAY_REASON, "read": e.head.how}
