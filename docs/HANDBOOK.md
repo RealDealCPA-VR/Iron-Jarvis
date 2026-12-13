@@ -458,9 +458,16 @@ task, inside its own night-shift limits, on a branch of its own: committed
 there, not pushed, not merged. Its row on the desk's Coding sessions ›
 Tonight says **From laptop**. When the work starts, the desk checks again: the
 pairing, the switch, the folder still on its list, and the night shift's
-own checks. If the desk has Emergency stop on, it refuses the card. It
-follows the desk's night-shift rules, the same as night work you queue on the
-desk yourself, not the narrower limits of a task sent with **Send me tasks**.
+own checks. It follows the desk's night-shift rules, the same as night work
+you queue on the desk yourself, not the narrower limits of a task sent with
+**Send me tasks**.
+
+**Emergency stop, on either computer.** With Emergency stop on, on the laptop,
+your phone shows no card and **Start** sends nothing: it says "Emergency stop
+is on …", and if Iron Jarvis cannot read whether it is on, it refuses too. With
+Emergency stop on, on the desk, the desk refuses the card and the **Start** in
+its own words ("desk said: Emergency stop is on …"), and work it already took
+does not start there until it is turned off.
 
 **How it ends.** When the work ends, your phone hears one message, read from
 the desk's records: "On desk: Done in shop …". If the laptop is asleep or
@@ -468,7 +475,10 @@ away, the desk keeps the ending and tries again after a minute, five minutes
 and half an hour; after that it waits until the laptop is next heard from
 (for example when you start more work on the desk), for up to seven days. In
 the laptop's phone chat the message is kept as the desk's, so Jarvis reads it
-as the desk's words, not its own.
+as the desk's words, not its own. The desk's card, its refusals and what it
+says about waiting are kept the same way. Everything the desk says is masked
+before your phone, and a folder is named only by the last two parts of its
+path, even one with spaces in its name.
 
 **Local only.** A Local only chat asks a computer only when its address is on
 your own network. Otherwise it asks nothing, and says so.
@@ -482,8 +492,20 @@ how it ended: cancel it first, and the laptop hears it was stopped. If the
 laptop stays away, the desk lets go after seven days, and then the task can be
 removed.
 
-**Not yet.** `/code` on your phone lists the coding work this PC runs, not
-work on the desk; follow that on the desk (Coding sessions › Tonight).
+**Follow it and stop it from your phone.** `/code` lists it beside the coding
+work this PC runs, numbered: "2. Waiting to start on desk, in shop: fix the
+contact form. Last heard from desk 12 minutes ago, when it queued it." Each
+row names the computer and the folder, says how the work stood when that
+computer last answered, and how long ago that was. Send `stop 2` and the
+laptop asks the desk to stop it: work still waiting never starts there, and
+work running stops, its branch keeping what it did so far. Your phone says
+whether it stopped, that the desk did not answer (so it cannot tell), or that
+the desk could not be reached. Work that already ended is not asked about.
+The phone chat's "how is my coding work going?" lists it too.
+
+**Not yet.** Carrying work on the desk on from your phone ("also add a test
+for it", `/code 2: …`) is not built: your phone says so, and that you can send
+the desk more work with `/code shop on desk: …`.
 
 ---
 

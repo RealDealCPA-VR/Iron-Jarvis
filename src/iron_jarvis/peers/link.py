@@ -64,10 +64,14 @@ class LinkFailed(Exception):
     """The other computer could not be asked, or said no. ``words`` is the
     plain sentence for the screen; ``status`` the HTTP status (0 = none)."""
 
-    def __init__(self, words: str, status: int = 0) -> None:
+    def __init__(self, words: str, status: int = 0, *, timed_out: bool = False) -> None:
         super().__init__(words)
         self.words = words
         self.status = status
+        #: H-30: the request went and no answer came in time, so whether the
+        #: other computer acted on it is not known (else it was never reached
+        #: or it answered with a refusal).
+        self.timed_out = timed_out
 
 
 def _detail(text: str) -> str:
@@ -88,7 +92,8 @@ def _unreached(address: str, exc: BaseException | None, timed_out: bool, seconds
     if timed_out:
         return LinkFailed(
             f"The computer at {address} did not answer within {int(seconds)} seconds. Check that "
-            "Iron Jarvis is open there, that it lets other computers reach it, and that the address is right."
+            "Iron Jarvis is open there, that it lets other computers reach it, and that the address is right.",
+            timed_out=True,
         )
     return LinkFailed(
         f"No computer answered at {address}. Check the address, that Iron Jarvis is open there, and that "

@@ -333,6 +333,20 @@ def _with_files_note(text: str, count: int) -> str:
     return f"{text}\n\n{files_not_read_note(count)}"
 
 
+def _said_line(computer: str) -> "dict[str, str] | None":
+    """H-30: a phone chat line that carries a paired computer's words (its
+    card, its refusal, its wait) is kept as that computer's line
+    (``peer_code.peer_said_extra``), so the next turn reads it as that
+    computer's words, never Iron Jarvis's own. None for this one's."""
+    from ..harness.peer_code import peer_said_extra
+
+    return peer_said_extra(str(computer or ""))
+
+
+def _card_line(card: Any) -> "dict[str, str] | None":
+    return _said_line(getattr(card, "computer", ""))
+
+
 def _code_prompt_fresh(prompt: Any) -> bool:
     """12-a: a coding-work card (or folder pick) is answerable for
     ``phone_code.CARD_TTL_S`` after it was asked. Never raises (a doubt
@@ -1415,9 +1429,12 @@ class InboundPoller:
         display: str,
         user_text: str,
         assistant_text: str,
+        assistant_extra: dict[str, Any] | None = None,
     ) -> str:
         """resolve → append user → append assistant, never raising. Returns
-        the thread id the exchange landed on ("" when nothing landed)."""
+        the thread id the exchange landed on ("" when nothing landed).
+        ``assistant_extra`` (H-30): the reply line's attribution when it
+        carries another computer's words (``peer_code.peer_said_extra``)."""
         if self.thread_store is None:
             return ""
         try:
@@ -1432,7 +1449,7 @@ class InboundPoller:
         if tid:
             self._safe_append(
                 tid, "assistant", assistant_text,
-                channel=name, sender_id=msg.sender_id, display=display,
+                channel=name, sender_id=msg.sender_id, display=display, extra=assistant_extra,
             )
         return tid
 
@@ -2780,6 +2797,7 @@ class InboundPoller:
         reply: str,
         status: str,
         outbound_suffix: str = "",
+        line_extra: dict[str, Any] | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """Append the exchange (best-effort, chat-enabled channels only — a
@@ -2790,7 +2808,7 @@ class InboundPoller:
         reminder after resolving one of several open prompts) — never the
         thread, same rule as the chat-reply reminder."""
         tid = (
-            self._append_exchange(name, msg, display, user_text, reply)
+            self._append_exchange(name, msg, display, user_text, reply, assistant_extra=line_extra)
             if chat_on
             else ""
         )
@@ -3589,7 +3607,7 @@ class InboundPoller:
                 continue
             if tid:
                 self._safe_append(tid, "assistant", card.words, channel=name, sender_id=msg.sender_id,
-                                  display=display)
+                                  display=display, extra=_card_line(card))
             if await self._send_card(ch, msg, card):
                 sent += 1
         return sent
@@ -3633,8 +3651,10 @@ class InboundPoller:
             who = await self._asking_for(name, msg, display, chat_on)
             card = await PC.from_words(self.platform, who, folder, words, when)
         if not card.ok:
-            return await self._answer_reply(name, ch, msg, display, chat_on, text, card.words, "code_refused")
-        tid = self._append_exchange(name, msg, display, text, card.words) if chat_on else ""
+            return await self._answer_reply(name, ch, msg, display, chat_on, text, card.words, "code_refused",
+                                            line_extra=_card_line(card))
+        tid = self._append_exchange(name, msg, display, text, card.words,
+                                    assistant_extra=_card_line(card)) if chat_on else ""
         sent = await self._send_card(ch, msg, card)
         return {"channel": name, "status": "code_card", "thread_id": tid, "sent": sent,
                 "prompt_id": card.prompt_id, "kind": card.kind}
@@ -3652,7 +3672,8 @@ class InboundPoller:
         who = PC.Asking(channel=name, sender_id=str(msg.sender_id))
         reply, outcome = await PC.stop_listed(self.platform, who, number)
         status = "code_stopped" if outcome == "stopped" else "code_stop_refused"
-        return await self._answer_reply(name, ch, msg, display, chat_on, text, reply, status)
+        return await self._answer_reply(name, ch, msg, display, chat_on, text, reply, status,
+                                        line_extra=_said_line(who.said_by))
 
     async def _resolve_code_prompt(
         self,
@@ -3690,8 +3711,10 @@ class InboundPoller:
             if not card.ok:
                 return await self._answer_reply(
                     name, ch, msg, display, chat_on, original_text, card.words, "code_refused",
+                    line_extra=_card_line(card),
                 )
-            tid = self._append_exchange(name, msg, display, original_text, card.words) if chat_on else ""
+            tid = self._append_exchange(name, msg, display, original_text, card.words,
+                                        assistant_extra=_card_line(card)) if chat_on else ""
             sent = await self._send_card(ch, msg, card)
             return {"channel": name, "status": "code_card", "thread_id": tid, "sent": sent,
                     "prompt_id": card.prompt_id, "kind": card.kind}
@@ -3713,7 +3736,8 @@ class InboundPoller:
                  else {"press_label": "Queued"} if status == "code_queued"
                  else {"press_label": CODE_NOT_CONFIRMED} if status == "code_unknown" else {})
         return await self._answer_reply(
-            name, ch, msg, display, chat_on, original_text, reply, status, **extra,
+            name, ch, msg, display, chat_on, original_text, reply, status,
+            line_extra=_said_line(getattr(who, "said_by", "")), **extra,
         )
 
     async def _resolve_report_prompt(

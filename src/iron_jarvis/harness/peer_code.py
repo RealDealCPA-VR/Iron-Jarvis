@@ -65,6 +65,18 @@ _ABS_PATH = re.compile(
 )
 #: What may follow a path's last part when it is matched exactly.
 _PATH_END = r"(?![^\\/\s\"'`<>|*?.,;:)\]])"
+#: H-30: a path goes on across spaces: one to three words, then the path's
+#: own separator, then the rest of a part (``C:\\Users\\Some One\\shop``). A
+#: word with a colon is the start of another path (``and C:/…``), never a
+#: part. Linear: each try reads at most three words past the end.
+_MORE = {
+    sep: re.compile(r"(?: [^\s\\/\"'`<>|*?:]+){1,3}" + re.escape(sep) + r"[^\s\"'`<>|*?]*")
+    for sep in ("\\", "/")
+}
+#: A path that ends on one of these ends its sentence there.
+_SENTENCE_END = ".,;:!?)]"
+#: What comes before the user's exact words on a card (``phone_code.card_words``).
+CARD_WORDS_LEAD = "\nWhat it will do: "
 
 _THIS_PC = frozenset({"this pc", "this computer", "here", "this one", "this machine"})
 _LEAD = re.compile(r"^(?:on\s+|at\s+)?(?:the|my|our)\s+", re.IGNORECASE)
@@ -177,7 +189,35 @@ def off_the_wire(text: Any, *paths: Any) -> str:
         exact = re.compile(lead + r"[\\/]+".join(re.escape(p) for p in parts) + _PATH_END, re.IGNORECASE)
         short = where_words(path)
         out = exact.sub(lambda _m, s=short: s, out)
-    return _ABS_PATH.sub(lambda m: where_words(m.group(0)), out)
+    return _cut_paths(out)
+
+
+def _cut_paths(text: str) -> str:
+    """Every other absolute path in ``text`` cut to its last two parts, a
+    path with spaces in it whole (H-30): after a path's first stretch, the
+    words up to its own separator are its next part. A path that ends a
+    sentence (".", ",", …) is not carried on into the next words. Pure;
+    linear."""
+    from .phone_code import where_words
+
+    out: list[str] = []
+    at = 0
+    while True:
+        m = _ABS_PATH.search(text, at)
+        if m is None:
+            break
+        end = m.end()
+        sep = "\\" if "\\" in m.group(0) else "/"
+        while text[end - 1:end] not in _SENTENCE_END:
+            more = _MORE[sep].match(text, end)
+            if more is None or more.end() == end:
+                break
+            end = more.end()
+        out.append(text[at:m.start()])
+        out.append(where_words(text[m.start():end]))
+        at = end
+    out.append(text[at:])
+    return "".join(out)
 
 
 # --------------------------------------------------------------------------- #
@@ -412,7 +452,7 @@ async def propose(platform: Any, who: Any, computer: Any, folder: Any, words: st
         return PC.Card(ok=False, words=local_only_words(peer.name))
     folders, why = await read_folders(platform, peer)
     if why:
-        return PC.Card(ok=False, words=why)
+        return PC.Card(ok=False, words=why, computer=said_by(peer.name, why))
     matches = match_folders(folders, folder)
     if not matches:
         wanted = PC.clean_folder_name(folder) or "that"
@@ -458,12 +498,17 @@ async def _card(platform: Any, who: Any, peer: Any, folder: dict[str, str], text
     except L.LinkFailed as exc:
         return PC.Card(ok=False, words=exc.words)
     if status != 200:
-        return PC.Card(ok=False, words=_refusal(peer.name, status, answer))
+        why = _refusal(peer.name, status, answer)
+        return PC.Card(ok=False, words=why, computer=said_by(peer.name, why))
     from ..detections.redact import mask
 
     card = str(mask(str(answer.get("card") or "")))[:CARD_CHARS].strip()
     if not card:
         return PC.Card(ok=False, words=older_words(peer.name))
+    # H-30: the card's own sentences are cut like every other word from that
+    # computer; the user's exact words after "What it will do:" are kept.
+    head, sep, quoted = card.rpartition(CARD_WORDS_LEAD)
+    card = f"{off_the_wire(head)}{sep}{quoted}" if sep else off_the_wire(card)
     # H-30: read again RIGHT BEFORE the card (the other computer's answer
     # took time): turned on meanwhile, no card is kept or shown.
     stopped = stop_problem(platform)
@@ -480,7 +525,8 @@ async def _card(platform: Any, who: Any, peer: Any, folder: dict[str, str], text
     if rec is None:
         return PC.Card(ok=False, words="The question could not be kept, so nothing will start. Try again.")
     return PC.Card(ok=True, words=f"On {peer.name}: {card}", prompt_id=rec.id, kind=PC.CODE_START_KIND,
-                   options=list(PC.START_OPTIONS), hint=PC.answer_hint(PC.CODE_START_KIND))
+                   options=list(PC.START_OPTIONS), hint=PC.answer_hint(PC.CODE_START_KIND),
+                   computer=str(peer.name))
 
 
 def is_remote_ref(ref: dict[str, Any]) -> bool:
@@ -506,7 +552,7 @@ async def after_pick(platform: Any, who: Any, prompt: Any, answer: str) -> Any:
         return PC.Card(ok=False, words=unpaired_words(str(ref.get("computer") or "That computer")))
     folders, why = await read_folders(platform, peer)
     if why:
-        return PC.Card(ok=False, words=why)
+        return PC.Card(ok=False, words=why, computer=said_by(peer.name, why))
     picked = next((f for f in folders if f["id"] == str(picks[idx].get("id") or "")), None)
     if picked is None:
         return PC.Card(ok=False, words=none_there_words(peer.name, str(picks[idx].get("name") or "that"), folders))
@@ -541,9 +587,11 @@ def _keep(engine: Any, **fields: Any) -> str:
         return str(row.id)
 
 
-def _set_state(engine: Any, row_id: str, state: str, their_id: str = "") -> None:
+def _set_state(engine: Any, row_id: str, state: str, their_id: str = "", taken: str = "") -> None:
     """``sending`` → ``sent`` / ``refused``, never over an ending that came
-    home already. BLOCKING."""
+    home already. ``taken`` (H-30): how the other computer said it took the
+    work ("started" or "queued"), kept in the row's ``report_json`` for the
+    phone's list. BLOCKING."""
     from sqlalchemy import update
 
     from ..core.db import session_scope
@@ -553,6 +601,12 @@ def _set_state(engine: Any, row_id: str, state: str, their_id: str = "") -> None
     values: dict[str, Any] = {"state": state, "updated_at": utcnow()}
     if their_id:
         values["their_id"] = their_id[:80]
+    if taken:
+        with session_scope(engine) as db:
+            row = db.get(PeerCodeRecord, row_id)
+            report = _report(row) if row is not None else {}
+        report["taken"] = taken
+        values["report_json"] = json.dumps(report)
     with session_scope(engine) as db:
         db.exec(
             update(PeerCodeRecord)  # type: ignore[call-overload]
@@ -560,6 +614,23 @@ def _set_state(engine: Any, row_id: str, state: str, their_id: str = "") -> None
             .values(**values)
         )
         db.commit()
+
+
+def _theirs(raw: Any, cap: int) -> str:
+    """Words the other computer sent, masked and cut (H-30). Pure."""
+    from ..detections.redact import mask
+
+    return off_the_wire(" ".join(str(mask(str(raw or ""))).split()))[:cap].strip()
+
+
+def _mark_said(who: Any, name: str) -> None:
+    """Note on the asking sender that the reply carries ``name``'s words, so
+    the door keeps that line as ``name``'s (``peer_said_extra``)."""
+    if name and who is not None:
+        try:
+            who.said_by = str(name)
+        except Exception:  # noqa: BLE001 — a label only
+            pass
 
 
 async def start(platform: Any, who: Any, prompt: Any) -> tuple[str, str]:
@@ -628,16 +699,24 @@ async def start(platform: Any, who: Any, prompt: Any) -> tuple[str, str]:
                     "If it did, I'll tell you how it ends."), "unknown"
         if status // 100 != 2:
             await asyncio.to_thread(_set_state, platform.engine, row_id, REFUSED)
-            return f"Nothing was started: {_refusal(computer, status, answer)}", "refused"
-        await asyncio.to_thread(_set_state, platform.engine, row_id, SENT, str(answer.get("id") or ""))
+            why = _refusal(computer, status, answer)
+            _mark_said(who, said_by(computer, why))
+            return f"Nothing was started: {why}", "refused"
         said = str(answer.get("started") or "")
-        wait = " ".join(str(answer.get("wait") or "").split())[:300]
+        await asyncio.to_thread(_set_state, platform.engine, row_id, SENT, str(answer.get("id") or ""),
+                                "queued" if said == "queued" else "started" if said == "started" else "")
+        # H-30: that computer's wait and window words are masked and cut here
+        # like its card and its ending, and kept as its words.
+        wait = _theirs(answer.get("wait"), 300)
         where = f"{name} on {computer}"
         if when == PC.WHEN_TONIGHT:
-            window = " ".join(str(answer.get("window") or "").split())[:120]
+            window = _theirs(answer.get("window"), 120)
+            if window:
+                _mark_said(who, computer)
             return (f"→ Queued for tonight in {where}" + (f": it starts {window}." if window else ".")
                     + " I'll tell you how it ends."), "queued"
         if said == "queued" and wait:
+            _mark_said(who, computer)
             return f"→ Queued in {where}. {wait} I'll tell you how it ends.", "queued"
         return f"→ Starting coding work in {where}. I'll tell you how it ends.", "started"
     except Exception:  # noqa: BLE001 — the phone hears it, the log keeps why
@@ -690,6 +769,21 @@ def peer_line_extra(name: str) -> dict[str, str]:
     return {"panelWho": f"remote:{name}", "panelKind": "done"}
 
 
+def peer_said_extra(name: str) -> "dict[str, str] | None":
+    """H-30: the phone chat line's attribution for a line that carries words
+    the paired computer ``name`` sent before the ending (its card, its
+    refusal, its wait or window): ``panelWho`` ``remote:<name>`` as the
+    ending's (:func:`peer_line_extra`), with no kind label. None for this
+    computer's own words. Pure."""
+    return {"panelWho": f"remote:{name}", "panelKind": "message"} if name else None
+
+
+def said_by(name: str, words: str) -> str:
+    """``name`` when ``words`` quote that computer's refusal ("desk said:
+    …", :func:`_refusal`), else "". Pure."""
+    return str(name) if name and str(words or "").startswith(f"{name} said: ") else ""
+
+
 async def ending_came_home(d: Any, room_id: str, name: str, message: str, ending: Any) -> bool:
     """The answer to coding work this computer sent ``name`` came home
     (``remote_inbound``, after the room's own checks and its repeat guard):
@@ -717,6 +811,192 @@ async def ending_came_home(d: Any, room_id: str, name: str, message: str, ending
     except Exception:  # noqa: BLE001 — the room keeps the line
         log.warning("the ending of coding work on %s could not be told", name, exc_info=True)
         return False
+
+
+# --------------------------------------------------------------------------- #
+# H-30: the phone's list, stop and carry-on (the asking computer)
+# --------------------------------------------------------------------------- #
+
+#: A row of the phone's list that is work sent to another computer is kept
+#: (``phone_code.remember``) as this prefix and the row's id.
+LIST_ID_PREFIX = "peer:"
+#: The clock a row's age is read by (a seam: tests move it).
+CLOCK = None  # set below: ``core.ids.utcnow``
+#: At most this much of the words on one row of the list.
+ROW_WORDS_CHARS = 120
+#: Said under a list that holds work on another computer.
+REMOTE_HOW = (
+    "Work on another of your computers can be stopped from here, not carried on: send it more with "
+    "/code <folder> on <computer>: <what to do>."
+)
+_ENDED_HEAD = {"done": "Done", "needs_you": "Needs you", "failed": "Failed", "stopped": "Stopped"}
+
+
+def _clock() -> Any:
+    from ..core.ids import utcnow
+
+    return (CLOCK or utcnow)()
+
+
+def _aware(when: Any) -> Any:
+    from datetime import timezone
+
+    if when is None:
+        return None
+    return when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
+
+
+def _mine(report: dict[str, Any], who: Any) -> bool:
+    return (str(report.get("channel") or "") == str(who.channel) and bool(who.sender_id)
+            and str(report.get("sender_id") or "") == str(who.sender_id))
+
+
+def rows_of(engine: Any, who: Any) -> list[dict[str, Any]]:
+    """The work THIS sender sent to another computer from the phone (this
+    destination, this sender: as the row's ``report_json`` names them),
+    oldest first: every row not ended, and the ones that ended or were never
+    confirmed today (the night shift's clock, as 12-b's list). A refused
+    Start started nothing and is not listed. BLOCKING; never raises ([])."""
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..peers.models import PeerCodeRecord
+        from . import night as N
+        from .phone_code import _today
+
+        now = N.now_local()
+        with session_scope(engine) as db:
+            rows = db.exec(
+                select(PeerCodeRecord)
+                .where(PeerCodeRecord.state.in_((SENDING, SENT, ENDED)))  # type: ignore[attr-defined]
+                .order_by(PeerCodeRecord.created_at)  # type: ignore[arg-type]
+            ).all()
+            out = []
+            for r in rows:
+                report = _report(r)
+                if not _mine(report, who):
+                    continue
+                row = {
+                    "id": str(r.id), "peer_id": str(r.peer_id), "computer": str(r.peer_name),
+                    "room_id": str(r.room_id), "folder": str(r.folder_name), "words": str(r.words),
+                    "when": str(r.when), "local_only": bool(r.local_only), "state": str(r.state),
+                    "their_id": str(r.their_id), "outcome": str(r.outcome), "taken": str(report.get("taken") or ""),
+                    "created_at": _aware(r.created_at).isoformat() if r.created_at else "",
+                    "updated_at": _aware(r.updated_at),
+                }
+                if r.state == ENDED and not _today(row, now):
+                    continue
+                out.append(row)
+            return out
+    except Exception:  # noqa: BLE001 — the list stands without them
+        log.warning("the coding work sent to other computers could not be read", exc_info=True)
+        return []
+
+
+def row_of(engine: Any, who: Any, row_id: str) -> "dict[str, Any] | None":
+    """The sender's own row ``row_id``, read again (None when it is not
+    theirs, was refused or is gone). BLOCKING."""
+    return next((r for r in rows_of(engine, who) if r["id"] == str(row_id or "")), None)
+
+
+def _outcome_words(outcome: str) -> str:
+    return _ENDED_HEAD.get(str(outcome or ""), "Ended")
+
+
+def row_line(row: dict[str, Any]) -> str:
+    """One row of the phone's list for work on another computer: how it
+    stands as that computer last said, by that computer's name and the
+    folder's, the words (masked and short; a Local only one's left out), and
+    how old that reading is. Reads :data:`CLOCK`."""
+    from ..detections.redact import mask
+    from ..providers.forecast import age_words
+    from .night_morning import LOCAL_ONLY_LINE
+
+    computer, folder = row["computer"] or "that computer", row["folder"] or "the folder"
+    age = age_words(row.get("updated_at"), _clock()) or "a while ago"
+    if row.get("local_only"):
+        words = LOCAL_ONLY_LINE
+    else:
+        words = " ".join(str(mask(row.get("words") or "")).split())
+        if len(words) > ROW_WORDS_CHARS:
+            words = words[: ROW_WORDS_CHARS - 1].rstrip() + "…"
+    state = row["state"]
+    if state == ENDED:
+        head, heard = _outcome_words(row.get("outcome")), f"Last heard from {computer} {age}, when it ended"
+    elif state == SENDING:
+        head, heard = "Not confirmed", f"Sent {age}; {computer} did not answer, so whether it started is not known"
+    elif row.get("when") == "tonight":
+        head, heard = "Queued for tonight", f"Last heard from {computer} {age}, when it queued it"
+    elif row.get("taken") == "queued":
+        head, heard = "Waiting to start", f"Last heard from {computer} {age}, when it queued it"
+    elif row.get("taken") == "started":
+        head, heard = "Started", f"Last heard from {computer} {age}, when it started it"
+    else:
+        head, heard = "Sent", f"Last heard from {computer} {age}, when it took it"
+    return f"{head} on {computer}, in {folder}: {words.rstrip('.')}. {heard}."
+
+
+def carry_words(computer: str, folder: str) -> str:
+    """Steering work on another computer from the phone is not built: said
+    exactly, with the one way that works (H-30)."""
+    return (f"Carrying on coding work that runs on {computer} is not built from the phone yet, so nothing was "
+            f"started. To give it more to do, send new work there: /code {folder} on {computer}: <what to do>.")
+
+
+def stop_older_words(name: str) -> str:
+    return (f"{name} runs an older Iron Jarvis that cannot stop coding work from your phone. Stop it on {name}, "
+            "in Coding sessions › Tonight.")
+
+
+async def stop_row(platform: Any, who: Any, row: dict[str, Any]) -> tuple[str, str]:
+    """"stop 1" for work on another computer: through that computer's own
+    code door (``POST /peer/v1/code`` with ``stop``), which stops ONLY work
+    this computer started there (the Tonight list's own Cancel). The words
+    say truly whether it stopped, whether that computer answered, or that it
+    could not be reached. ``(reply, "stopped" | "refused")``. Never raises."""
+    from ..peers import link as L
+
+    computer, folder = row["computer"] or "That computer", row["folder"] or "the folder"
+    try:
+        if row["state"] == ENDED:
+            return (f"The coding work in {folder} on {computer} has already ended "
+                    f"({_outcome_words(row.get('outcome')).lower()}), so there is nothing to stop."), "refused"
+        peer = await asyncio.to_thread(lambda: _store(platform).get_by_id(str(row.get("peer_id") or "")))
+        if peer is None:
+            return f"{computer} is no longer paired with this computer, so nothing could be stopped there.", "refused"
+        computer = str(peer.name)
+        token = await _token(platform, peer)
+        if not token:
+            return f"Nothing was stopped: {lost_token_words(computer)}", "refused"
+        body = {"protocol": L.PROTOCOL, "stop": str(row.get("their_id") or ""),
+                "conversation_id": str(row.get("room_id") or "")}
+        try:
+            status, answer = await L.code(peer.address, token, body)
+        except L.LinkFailed as exc:
+            if getattr(exc, "timed_out", False):
+                return f"{computer} did not answer, so I cannot tell whether it stopped: {exc.words}", "refused"
+            return f"{computer} could not be reached, so nothing was stopped: {exc.words}", "refused"
+        if status == 400:
+            return stop_older_words(computer), "refused"
+        if status // 100 != 2:
+            why = _refusal(computer, status, answer)
+            _mark_said(who, said_by(computer, why))
+            return f"Nothing was stopped: {why}", "refused"
+        how = str(answer.get("stopped") or "")
+        if how == "queued":
+            return f"→ Stopped: {computer} says the coding work in {folder} will not start.", "stopped"
+        if how == "running":
+            return (f"→ {computer} is stopping the coding work in {folder}. Its branch there keeps what it did "
+                    "so far; nothing is merged."), "stopped"
+        if how == "ended":
+            state = _outcome_words(_OUTCOME.get(str(answer.get("state") or ""), "")).lower()
+            return (f"The coding work in {folder} on {computer} had already ended there ({state}), so nothing was "
+                    "stopped."), "refused"
+        return f"{computer} has no such coding work from this computer, so nothing was stopped there.", "refused"
+    except Exception:  # noqa: BLE001 — the phone hears it, the log keeps why
+        log.warning("coding work on another computer could not be stopped", exc_info=True)
+        return "Nothing was stopped: Iron Jarvis could not reach that work. Try again.", "refused"
 
 
 # --------------------------------------------------------------------------- #
@@ -1084,8 +1364,10 @@ def stop_work_of(d: Any, peer: Any, *, limit: int = 200) -> list[str]:
 
 
 __all__ = [
-    "CARD_CHARS", "EMERGENCY_UNREADABLE", "ENDED", "REFUSED", "SENDING", "SENT", "after_pick", "clean_computer_name",
+    "CARD_CHARS", "CARD_WORDS_LEAD", "CLOCK", "EMERGENCY_UNREADABLE", "ENDED", "LIST_ID_PREFIX", "REMOTE_HOW", "REFUSED", "SENDING", "SENT", "after_pick", "clean_computer_name",
     "ending_came_home", "ending_rung", "find_peer", "folder_id", "is_peer_task", "is_remote_ref",
     "is_this_pc", "listed_folders", "match_folders", "owed_pass", "propose", "read_folders", "send_ending",
     "split_on_computer", "start", "start_problem", "start_send", "stop_problem", "stop_work_of",
+    # H-30
+    "carry_words", "peer_said_extra", "row_line", "row_of", "rows_of", "said_by", "stop_row",
 ]

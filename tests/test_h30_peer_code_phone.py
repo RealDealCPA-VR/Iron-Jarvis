@@ -14,6 +14,8 @@ port), as ``tests/test_leap12c_peer_code.py``.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL
@@ -33,6 +35,14 @@ from tests.test_leap12c_peer_code import (  # noqa: F401 — ``lan`` is a fixtur
 )
 
 pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(600)]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_lists(monkeypatch):
+    """Each test starts with no list kept for any sender (12-b's numbers)."""
+    from iron_jarvis.harness import phone_code as PC
+
+    monkeypatch.setattr(PC, "_LISTS", {})
 
 
 def _asked_desk(net, *, check: "bool | None" = None) -> list:
@@ -204,3 +214,391 @@ async def test_emergency_stop_on_the_desk_after_start_keeps_its_night_shift_from
     b.state.platform.config.autonomy_kill_switch = True
     await night_routes.night_pass(b.state.d)
     assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.QUEUED, "it started under Emergency stop"
+
+
+# --------------------------------------------------------------------------- #
+# A2: the phone lists the work it sent to another computer, and stops it
+# --------------------------------------------------------------------------- #
+
+
+def _later(monkeypatch, minutes: int) -> None:
+    """The clock the list reads a row's age by, ``minutes`` after now."""
+    from datetime import timedelta
+
+    from iron_jarvis.core.ids import utcnow
+
+    then = utcnow() + timedelta(minutes=minutes, seconds=5)
+    monkeypatch.setattr(PCD, "CLOCK", lambda: then)
+
+
+def _phone_list(fake) -> str:
+    return fake.texts[-1]
+
+
+async def test_code_lists_the_work_sent_to_the_desk_by_its_name_folder_state_and_age(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    _later(monkeypatch, 12)
+    res = await _say(poll, fake, 3, "/code")
+    assert res["status"] == "code_list", (res, fake.texts)
+    assert _phone_list(fake).splitlines()[:2] == [
+        "Iron Jarvis: Coding work you started from your phone today:",
+        "1. Started on desk, in shop: PEER-TASK add hello.py. Last heard from desk 12 minutes ago, "
+        "when it started it.",
+    ], _phone_list(fake)
+    assert PCD.REMOTE_HOW in _phone_list(fake)
+
+
+async def test_the_phone_chats_code_list_says_the_work_on_the_desk_never_that_none_was_started(
+        tmp_path, monkeypatch, lan):
+    from iron_jarvis.comm.prompts import PendingPromptStore
+    from iron_jarvis.harness import phone_code as PC
+    from iron_jarvis.providers.failure_words import phone_surface
+    from iron_jarvis.settings import records_build as RB
+    from iron_jarvis.tools.base import ToolContext
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    platform = a.state.platform
+    who = PC.Asking(channel="tg", sender_id=str(ME), store=PendingPromptStore(platform.engine))
+    ctx = ToolContext(workspace=tmp_path, session_id="chat", agent_run_id="chat", config=platform.config,
+                      event_bus=platform.event_bus, engine=platform.engine)
+    token = PC.set_asking(who)
+    try:
+        with phone_surface():
+            res = await RB.CodeListTool(platform).execute({}, ctx)
+    finally:
+        PC.reset_asking(token)
+    assert res.ok, res.error
+    assert "has not started" not in res.output, res.output
+    assert "1. Started on desk, in shop: PEER-TASK add hello.py." in res.output, res.output
+    # Its numbers are kept: the user's own "stop 1" means that row.
+    r = await _say(poll, fake, 3, "stop 1")
+    assert r["status"] == "code_stopped", (r, fake.texts)
+
+
+async def test_stop_1_stops_the_waiting_work_on_the_desk_through_its_own_door(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    assert (await _say(poll, fake, 3, "/code"))["status"] == "code_list"
+    res = await _say(poll, fake, 4, "stop 1")
+    assert res["status"] == "code_stopped", (res, fake.texts)
+    assert fake.texts[-1] == "Iron Jarvis: → Stopped: desk says the coding work in shop will not start.", \
+        fake.texts[-1]
+    assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.STOPPED
+    # The same through /code stop 1: it has ended now, and the words say so.
+    assert (await _say(poll, fake, 5, "/code"))["status"] == "code_list"
+    res = await _say(poll, fake, 6, "/code stop 1")
+    assert res["status"] == "code_stop_refused", (res, fake.texts)
+    assert fake.texts[-1] == ("Iron Jarvis: The coding work in shop on desk had already ended there (stopped), "
+                              "so nothing was stopped."), fake.texts[-1]
+
+
+async def test_stop_1_stops_the_running_work_on_the_desk_and_says_it_is_stopping(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    N.mark_running(b.state.platform.engine, task["id"])
+    assert (await _say(poll, fake, 3, "/code"))["status"] == "code_list"
+    res = await _say(poll, fake, 4, "stop 1")
+    assert res["status"] == "code_stopped", (res, fake.texts)
+    assert fake.texts[-1] == ("Iron Jarvis: → desk is stopping the coding work in shop. Its branch there keeps "
+                              "what it did so far; nothing is merged."), fake.texts[-1]
+    notes = N.get_task(b.state.platform.engine, task["id"])["notes"]
+    assert any(n["text"] == N.CANCELLED_RUNNING for n in notes), notes
+
+
+async def test_stop_1_says_truly_when_the_desk_cannot_be_reached_or_does_not_answer(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    assert (await _say(poll, fake, 3, "/code"))["status"] == "code_list"
+    net.down.add("10.0.0.2:8787")
+    res = await _say(poll, fake, 4, "stop 1")
+    assert res["status"] == "code_stop_refused", (res, fake.texts)
+    assert fake.texts[-1].startswith("Iron Jarvis: desk could not be reached, so nothing was stopped: "), \
+        fake.texts[-1]
+    assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.QUEUED
+    net.down.clear()
+
+    async def no_answer(address, token, body):
+        raise L.LinkFailed("The computer did not answer in time.", timed_out=True)
+
+    monkeypatch.setattr(L, "code", no_answer)
+    assert (await _say(poll, fake, 5, "/code"))["status"] == "code_list"
+    res = await _say(poll, fake, 6, "stop 1")
+    assert res["status"] == "code_stop_refused", (res, fake.texts)
+    assert fake.texts[-1] == ("Iron Jarvis: desk did not answer, so I cannot tell whether it stopped: "
+                              "The computer did not answer in time."), fake.texts[-1]
+
+
+async def test_stop_of_work_that_ended_asks_nobody_and_says_so(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [row] = _rows(a)
+    assert await PCD.ending_came_home(a.state.d, row.room_id, "desk", "Done in shop.", {"outcome": "done"})
+    _later(monkeypatch, 3)
+    # Ended work is listed when it was sent today, by the night shift's clock.
+    from datetime import datetime
+
+    monkeypatch.setattr(N, "CLOCK", lambda: datetime.now().astimezone())
+    assert (await _say(poll, fake, 3, "/code"))["status"] == "code_list"
+    assert "1. Done on desk, in shop: PEER-TASK add hello.py. Last heard from desk 3 minutes ago, when it ended." \
+        in fake.texts[-1], fake.texts[-1]
+    before = len(net.calls)
+    res = await _say(poll, fake, 4, "stop 1")
+    assert res["status"] == "code_stop_refused", (res, fake.texts)
+    assert fake.texts[-1] == ("Iron Jarvis: The coding work in shop on desk has already ended (done), so there "
+                              "is nothing to stop."), fake.texts[-1]
+    assert net.calls[before:] == [], "the desk was asked about work that had ended"
+    # The next day it is no longer listed.
+    from datetime import timedelta
+
+    monkeypatch.setattr(N, "CLOCK", lambda: datetime.now().astimezone() + timedelta(days=1))
+    res = await _say(poll, fake, 5, "/code")
+    assert res["status"] == "code_usage", (res, fake.texts)
+
+
+async def test_a_start_the_desk_did_not_confirm_is_listed_so_and_stop_finds_it_by_its_room(
+        tmp_path, monkeypatch, lan):
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.peers.models import PeerCodeRecord
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    [row] = _rows(a)
+    with session_scope(a.state.platform.engine) as db:  # the desk's answer to Start was lost
+        rec = db.get(PeerCodeRecord, row.id)
+        rec.state, rec.their_id = PCD.SENDING, ""
+        db.add(rec)
+        db.commit()
+    assert (await _say(poll, fake, 3, "/code"))["status"] == "code_list"
+    assert "1. Not confirmed on desk, in shop: PEER-TASK add hello.py. Sent just now; desk did not answer, so " \
+           "whether it started is not known." in fake.texts[-1], fake.texts[-1]
+    res = await _say(poll, fake, 4, "stop 1")
+    assert res["status"] == "code_stopped", (res, fake.texts)
+    assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.STOPPED
+
+
+async def test_carrying_on_work_on_the_desk_from_the_phone_says_it_is_not_built_and_never_loops(
+        tmp_path, monkeypatch, lan):
+    from iron_jarvis.comm.prompts import PendingPromptStore
+    from iron_jarvis.harness import phone_code as PC
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    want = PCD.carry_words("desk", "shop")
+    # Without a list first, /code 1: … says to send /code; /code then lists it.
+    res = await _say(poll, fake, 3, "/code 1: add a test for it")
+    assert fake.texts[-1] == f"Iron Jarvis: {PC.LIST_FIRST}", fake.texts[-1]
+    assert (await _say(poll, fake, 4, "/code"))["status"] == "code_list"
+    res = await _say(poll, fake, 5, "/code 1: add a test for it")
+    assert res["status"] == "code_refused", (res, fake.texts)
+    assert fake.texts[-1] == f"Iron Jarvis: {want}", fake.texts[-1]
+    assert "/code shop on desk: " in want and "not built" in want
+    # The phone chat's carry-on, by number and with none, says the same.
+    who = PC.Asking(channel="tg", sender_id=str(ME), store=PendingPromptStore(a.state.platform.engine))
+    for number in (1, None):
+        card = await PC.carry_on(a.state.platform, who, "add a test for it", number)
+        assert card.ok is False and card.words == want, (number, card)
+    assert len(_desk_tasks(b)) == 1, "something more was started on the desk"
+
+
+async def test_the_phone_turn_arms_code_list_for_work_on_the_desk_in_both_chat_lanes(tmp_path, monkeypatch, lan):
+    from types import SimpleNamespace
+
+    from iron_jarvis.comm.prompts import PendingPromptStore
+    from iron_jarvis.daemon import chat_turn as CT
+    from iron_jarvis.harness import phone_code as PC
+    from iron_jarvis.providers.failure_words import phone_surface
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    d = SimpleNamespace(platform=a.state.platform)
+    ask = "how is my coding work going?"
+    token = PC.set_asking(PC.Asking(channel="tg", sender_id=str(ME), store=PendingPromptStore(a.state.platform.engine)))
+    try:
+        with phone_surface():
+            post = await asyncio.to_thread(CT.post_record_tools, d, ask, [])
+            stream = await asyncio.to_thread(CT.settings_ask_tools, d, ask, [], [])
+    finally:
+        PC.reset_asking(token)
+    assert "code_list" in post, post
+    assert "code_list" in stream, stream
+
+
+async def test_the_desks_door_stops_only_work_that_computer_started_there(tmp_path, monkeypatch, lan):
+    from iron_jarvis.comm.prompts import PendingPromptStore
+    from iron_jarvis.harness import phone_code as PC
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [row] = _rows(a)
+    # The desk's own work in the same folder, queued by the desk's user.
+    own = N.add_task(b.state.platform.engine, folder=str(repo), words="the desk's own work")
+    who = PC.Asking(channel="tg", sender_id=str(ME), store=PendingPromptStore(a.state.platform.engine))
+    mine = PCD.row_of(a.state.platform.engine, who, row.id)
+    for their, room in ((own["id"], ""), (own["id"], "no-such-room")):
+        words, how = await PCD.stop_row(a.state.platform, who, {**mine, "their_id": their, "room_id": room})
+        assert how == "refused" and words == ("desk has no such coding work from this computer, so nothing was "
+                                              "stopped there."), words
+    assert N.get_task(b.state.platform.engine, own["id"])["state"] == N.QUEUED
+    # Another sender on the same phone channel neither sees nor stops it.
+    other = PC.Asking(channel="tg", sender_id="999", store=PendingPromptStore(a.state.platform.engine))
+    assert PCD.rows_of(a.state.platform.engine, other) == []
+    assert PCD.row_of(a.state.platform.engine, other, row.id) is None
+
+
+# --------------------------------------------------------------------------- #
+# A3: the desk's words reach the phone masked, cut whole, and as the desk's
+# --------------------------------------------------------------------------- #
+
+#: A masked value (``detections.redact.mask`` hides what follows it).
+_HIDDEN = "PROBE-H30-VALUE"
+_SPACED = "C:\\Users\\Some One\\Private Stuff\\shop"
+
+
+def _desk_answers_start(monkeypatch, answer: dict) -> None:
+    """The desk answers Start with ``answer`` (its card is its own)."""
+    real = L.code
+
+    async def code(address, token, body):
+        if body.get("check") or "stop" in body:
+            return await real(address, token, body)
+        return 202, answer
+
+    monkeypatch.setattr(L, "code", code)
+
+
+def _chat(poll) -> list[dict]:
+    from iron_jarvis.comm.threads import agent_line_label  # noqa: F401 — the label the lines carry
+
+    tid = poll.thread_store.resolve("tg", str(ME), "Val").id
+    return poll.thread_store.history_body(tid)
+
+
+def _theirs(line: str) -> str:
+    from iron_jarvis.comm.threads import agent_line_label
+
+    return f"{agent_line_label('desk')}\n{line}"
+
+
+async def test_the_desks_wait_words_reach_the_phone_masked_and_their_paths_cut_whole(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    secret = f"{'pass' + 'word'}={_HIDDEN}"
+    _desk_answers_start(monkeypatch, {"ok": True, "id": "t1", "started": "queued",
+                                      "wait": f"It waits behind other work in {_SPACED} now ({secret})."})
+    assert (await _say(poll, fake, 1, "/code shop on desk: PEER-TASK add hello.py"))["status"] == "code_card"
+    res = await _say(poll, fake, 2, "1")
+    assert res["status"] == "code_queued", (res, fake.texts)
+    said = fake.texts[-1]
+    assert _HIDDEN not in said and "***" in said, said
+    assert "Users" not in said and "Some One" not in said and "Some" not in said, said
+    assert "Private Stuff/shop now" in said, said
+    # Kept in the phone chat as the desk's words, not Iron Jarvis's own.
+    assert _chat(poll)[-1]["content"] == _theirs(said[len("Iron Jarvis: "):]), _chat(poll)[-1]
+
+
+async def test_the_desks_window_words_reach_the_phone_masked_and_their_paths_cut_whole(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    secret = f"{'pass' + 'word'}={_HIDDEN}"
+    _desk_answers_start(monkeypatch, {"ok": True, "id": "t1", "started": "queued",
+                                      "window": f"at 11:00 PM, after {_SPACED} is free {secret}"})
+    res = await _say(poll, fake, 1, "/code shop on desk tonight: PEER-TASK add hello.py")
+    assert res["status"] == "code_card", (res, fake.texts)
+    res = await _say(poll, fake, 2, "1")
+    assert res["status"] == "code_queued", (res, fake.texts)
+    said = fake.texts[-1]
+    assert _HIDDEN not in said and "***" in said, said
+    assert "Users" not in said and "Some One" not in said, said
+    assert "Private Stuff/shop is free" in said, said
+    assert _chat(poll)[-1]["content"] == _theirs(said[len("Iron Jarvis: "):]), _chat(poll)[-1]
+
+
+async def test_the_desks_card_and_refusal_are_kept_as_the_desks_lines(tmp_path, monkeypatch, lan):
+    from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    assert (await _say(poll, fake, 1, "/code shop on desk: PEER-TASK add hello.py"))["status"] == "code_card"
+    card = _chat(poll)[-1]["content"]
+    assert card.startswith(_theirs("On desk: Start coding work in shop")), card
+    b.state.platform.config.autonomy_kill_switch = True
+    res = await _say(poll, fake, 2, "1")
+    assert res["status"] == "code_refused", (res, fake.texts)
+    assert _chat(poll)[-1]["content"] == _theirs(f"Nothing was started: desk said: {EMERGENCY_STOP_REFUSAL}")
+    # A refusal at the card too ("desk said: …"), and this computer's own
+    # words stay its own.
+    res = await _say(poll, fake, 3, "/code shop on desk: PEER-TASK again")
+    assert res["status"] == "code_refused", (res, fake.texts)
+    assert _chat(poll)[-1]["content"] == _theirs(f"desk said: {EMERGENCY_STOP_REFUSAL}"), _chat(poll)[-1]
+    res = await _say(poll, fake, 4, "/code shop on nowhere: PEER-TASK again")
+    assert not _chat(poll)[-1]["content"].startswith("[Reply from"), _chat(poll)[-1]
+
+
+async def test_the_desks_card_from_the_chat_is_kept_as_the_desks_line(tmp_path, monkeypatch, lan):
+    """The phone chat's model asked for the card (``code_start``): the card
+    the door sends after the reply is kept as the desk's line too."""
+    from iron_jarvis.harness import phone_code as PC
+    from tests._fakes.phone_back import telegram_back
+    from tests._fakes.phone_files import poller
+
+    a, b, net, repo, fake, _poll = await _rig(tmp_path, monkeypatch, lan)
+
+    async def turn(platform_, personas, body, **kw):
+        who = PC.asking()
+        card = await PC.from_words(platform_, who, "shop", "PEER-TASK add hello.py", "now", computer="desk")
+        assert card.ok and card.computer == "desk", card
+        who.cards.append(card)
+        return {"reply": "It waits for your Start.", "provider": "mock", "model": "m", "tools_used": ["code_start"],
+                "escalate": False, "escalate_reason": "", "documents": []}
+
+    poll = poller(a.state.platform, telegram_back(fake, chat_id=ME), turn=turn)
+    poll.thread_store.resolve("tg", str(ME), "Val")
+    res = await _say(poll, fake, 1, "on the desk, in shop, add hello.py")
+    assert res["status"] == "chat" and res["cards"] == 1, (res, fake.texts)
+    card, hint = fake.texts[-1][len("Iron Jarvis: "):].rsplit("\n", 1)
+    assert card.startswith("On desk: Start coding work in shop") and hint.startswith("Reply 1"), card
+    assert _chat(poll)[-1]["content"] == _theirs(card), _chat(poll)[-1]
+    # The chat's own reply stays Iron Jarvis's.
+    assert _chat(poll)[-2]["content"] == "It waits for your Start.", _chat(poll)[-2]
+
+
+async def test_the_desks_card_has_its_paths_cut_but_the_users_own_words_kept(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    real = L.code
+
+    async def code(address, token, body):
+        status, answer = await real(address, token, body)
+        if body.get("check"):
+            head, _sep, words = answer["card"].partition("\nWhat it will do: ")
+            answer = {**answer, "card": f"{head} It waits behind {_SPACED} first.\nWhat it will do: {words}"}
+        return status, answer
+
+    monkeypatch.setattr(L, "code", code)
+    mine = "PEER-TASK tidy D:\\keep\\this\\one"
+    assert (await _say(poll, fake, 1, f"/code shop on desk: {mine}"))["status"] == "code_card"
+    card = fake.texts[-1]
+    assert "Some One" not in card and "Private Stuff/shop first." in card, card
+    assert card.endswith(f"What it will do: {mine}") or f"What it will do: {mine}\n" in card, card
+
+
+def test_off_the_wire_cuts_a_path_with_spaces_whole():
+    assert PCD.off_the_wire(f"missing: {_SPACED} now") == "missing: Private Stuff/shop now"
+    assert PCD.off_the_wire("in /home/some one/code/my site/app.py.") == "in my site/app.py."
+    assert PCD.off_the_wire("at \\\\server\\team share\\a b\\shop") == "at a b/shop"
+    assert PCD.off_the_wire(f"{_SPACED.replace(chr(92), '/')}") == "Private Stuff/shop"
+    # A sentence after a path is not taken for its next part.
+    assert PCD.off_the_wire("saved C:\\work\\site\\a.txt and stopped") == "saved site/a.txt and stopped"
+    assert PCD.off_the_wire("see C:\\work\\site, then the branch ij/fix") == "see work/site, then the branch ij/fix"
+    assert PCD.off_the_wire("see C:/work/site, then ij/fix") == "see work/site, then ij/fix"
+    # A word with a colon starts another path; it is not a part of this one.
+    assert PCD.off_the_wire("at /srv/a/shop and C:/Work/Some Folder/shop/app.py.") == "at a/shop and shop/app.py."
+    # Bounded: a long line of words with slashes is read in one pass.
+    import time
+
+    long = "C:\\a " + " ".join(["w"] * 20000) + "\\b"
+    t0 = time.perf_counter()
+    PCD.off_the_wire(long)
+    assert time.perf_counter() - t0 < 2.0

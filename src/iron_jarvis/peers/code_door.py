@@ -114,6 +114,36 @@ def _stop_one(d: Any, task_id: str) -> None:
         log.warning("night task %s could not be stopped", task_id, exc_info=True)
 
 
+def _task_to_stop(engine: Any, peer_id: str, their_id: str, conversation_id: str) -> "dict[str, Any] | None":
+    """H-30: the night task THIS pairing started here that a stop names: by
+    its id, or (a Start whose answer was lost) by the conversation its ending
+    goes home to. Never another computer's work, never this computer's own.
+    BLOCKING."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..harness import night as N
+
+    asked = f"{N.ASKED_FROM_PEER}{peer_id}"
+    with session_scope(engine) as db:
+        if their_id:
+            row = db.get(N.NightTaskRecord, their_id)
+            if row is not None and str(row.asked_from or "") == asked:
+                return N.view(row)
+        if not conversation_id:
+            return None
+        rows = db.exec(select(N.NightTaskRecord).where(N.NightTaskRecord.asked_from == asked)).all()
+        for row in rows:
+            try:
+                report = json.loads(str(row.report_json or "") or "{}")
+            except ValueError:
+                continue
+            reply = report.get("reply") if isinstance(report, dict) else None
+            if isinstance(reply, dict) and str(reply.get("conversation_id") or "") == conversation_id:
+                return N.view(row)
+    return None
+
+
 def register(app: FastAPI, d: Any) -> None:
     """Install the two routes (called from ``daemon/routes/peers.register``)."""
     from ..agents import task_door as td
@@ -143,6 +173,32 @@ def register(app: FastAPI, d: Any) -> None:
         except Exception:  # noqa: BLE001
             return ""
 
+    async def _stop(peer: Any, raw: dict[str, Any]) -> Any:
+        """``{stopped: queued | running | ended | none, state}``: what the
+        stop did to the work this pairing started here."""
+        from ..daemon.routes.night import cancel_night_task
+        from ..harness import night as N
+
+        their = _text(raw.get("stop"), 80).strip()
+        conversation = _text(raw.get("conversation_id"), 200).strip()
+        engine = d.platform.engine
+        task = await asyncio.to_thread(_task_to_stop, engine, str(peer.id), their, conversation)
+        if task is None:
+            return {"ok": True, "stopped": "none"}
+        if task.get("state") in N.ENDED:
+            return {"ok": True, "stopped": "ended", "state": task.get("state")}
+        try:
+            out = await asyncio.to_thread(cancel_night_task, d, str(task["id"]))
+        except N.NightRefused as exc:
+            now = await asyncio.to_thread(N.get_task, engine, str(task["id"]))
+            if now is not None and now.get("state") in N.ENDED:
+                return {"ok": True, "stopped": "ended", "state": now.get("state")}
+            return JSONResponse(status_code=409, content={"detail": str(exc)})
+        after = (out or {}).get("task") or {}
+        log.info("coding work from %s stopped at its request (%s)", peer.name, task["id"])
+        return {"ok": True, "stopped": "queued" if after.get("state") == N.STOPPED else "running",
+                "state": str(after.get("state") or "")}
+
     @app.get(PEER_CODE_FOLDERS_PATH)
     async def peer_code_folders(request: Request) -> dict[str, Any]:
         """The folders this computer lets that computer start coding work
@@ -167,6 +223,12 @@ def register(app: FastAPI, d: Any) -> None:
             parsed = json.loads(raw or b"{}")
         except ValueError:
             raise HTTPException(status_code=400, detail=BAD_BODY) from None
+        if isinstance(parsed, dict) and "stop" in parsed:
+            # H-30: "stop 1" on that computer's phone. Stopping only narrows:
+            # the token and the switch above, and only work THIS pairing
+            # started here (the Tonight list's own Cancel).
+            await _heard(peer, request)
+            return await _stop(peer, parsed)
         body, why = validate(parsed)
         if body is None:
             raise HTTPException(status_code=400, detail=why)

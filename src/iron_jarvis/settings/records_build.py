@@ -3256,9 +3256,11 @@ class CodeListTool(Tool):
             return ToolResult(ok=False, error=PC.NOT_ON_PHONE)
         words = await asyncio.to_thread(PC.listing, self.platform.engine, who)
         if words is None:
+            # H-30: nothing on this PC AND nothing sent to another computer.
             return ToolResult(ok=True, output="The user has not started any coding work from their phone today.",
                               data={"count": 0})
-        return ToolResult(ok=True, output=words, data={"count": words.count("\n") - 1})
+        count = sum(1 for line in words.splitlines() if re.match(r"\d{1,3}\. ", line))
+        return ToolResult(ok=True, output=words, data={"count": count})
 
 
 class CodeCarryOnTool(Tool):
@@ -4532,7 +4534,8 @@ def phone_code_follow_tools(text: str) -> list[str]:
             return []
         who = PC.asking()
         engine = getattr(getattr(who, "store", None), "engine", None)
-        if who is None or engine is None or not PC.list_mine(engine, who):
+        # H-30: work sent to another computer from the phone counts too.
+        if who is None or engine is None or not PC.list_all(engine, who):
             return []
         return ["code_list", "code_carry_on"] if carry else ["code_list"]
     except Exception:  # noqa: BLE001 — a matcher fault arms nothing

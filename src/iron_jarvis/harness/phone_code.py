@@ -164,6 +164,10 @@ class Asking:
     local_only: bool = False
     store: Any = None
     cards: list[dict[str, Any]] = field(default_factory=list)
+    #: H-30: the paired computer whose words the last reply carries (its
+    #: refusal, its wait), so the door keeps that line as its; "" for this
+    #: computer's own words.
+    said_by: str = ""
 
 
 _ASKING: "contextvars.ContextVar[Asking | None]" = contextvars.ContextVar("ij_phone_code_asking", default=None)
@@ -475,6 +479,9 @@ class Card:
     kind: str = CODE_START_KIND
     options: list[str] = field(default_factory=list)
     hint: str = ""
+    #: H-30: the paired computer whose words this card or refusal carries;
+    #: its phone chat line is kept as that computer's. "" for this one's.
+    computer: str = ""
 
 
 def answer_hint(kind: str, count: int = 2) -> str:
@@ -1246,7 +1253,7 @@ def remember(who: Asking, works: list[Work]) -> None:
         _LISTS.pop(key, None)
         while len(_LISTS) >= _LISTS_MAX:
             _LISTS.pop(next(iter(_LISTS)))
-        _LISTS[key] = (LIST_CLOCK(), [w.id for w in works])
+        _LISTS[key] = (LIST_CLOCK(), [_item_id(w) for w in works])
 
 
 def listed(who: Asking) -> "list[str] | None":
@@ -1304,17 +1311,55 @@ def work_line(work: Work) -> str:
     return line if len(line) <= M.PHONE_LINE_CHARS else line[: M.PHONE_LINE_CHARS - 1] + "…"
 
 
-def list_words(works: list[Work]) -> str:
-    """``/code``'s answer: one numbered row per piece of work, then how to
-    stop or carry one on. Pure."""
-    rows = [f"{i}. {work_line(w)}" for i, w in enumerate(works, 1)]
-    return "\n".join([LIST_HEAD, *rows, LIST_HOW])
+def _remote(item: Any) -> bool:
+    """H-30: a row of the list that is work sent to another computer (a
+    ``peer_code.rows_of`` row), not a :class:`Work` of this PC."""
+    return isinstance(item, dict)
+
+
+def _item_id(item: Any) -> str:
+    from . import peer_code as PCD
+
+    return f"{PCD.LIST_ID_PREFIX}{item['id']}" if _remote(item) else item.id
+
+
+def _created(item: Any) -> datetime:
+    raw = str((item if _remote(item) else item.first).get("created_at") or "")
+    try:
+        made = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return made if made.tzinfo is not None else made.replace(tzinfo=timezone.utc)
+
+
+def list_words(works: list[Any]) -> str:
+    """``/code``'s answer: one numbered row per piece of work (H-30: work
+    sent to another computer by that computer's name, its folder's, how it
+    stands as last heard and how old that reading is), then how to stop or
+    carry one on. Pure but for the age's clock."""
+    from . import peer_code as PCD
+
+    rows = [f"{i}. {PCD.row_line(w) if _remote(w) else work_line(w)}" for i, w in enumerate(works, 1)]
+    how = [LIST_HOW, PCD.REMOTE_HOW] if any(_remote(w) for w in works) else [LIST_HOW]
+    return "\n".join([LIST_HEAD, *rows, *how])
+
+
+def list_all(engine: Any, who: Asking) -> list[Any]:
+    """What the sender started from the phone today on THIS PC
+    (:func:`list_mine`) and on another of their computers (H-30:
+    ``peer_code.rows_of``), oldest first, at most :data:`LIST_KEEP`.
+    BLOCKING."""
+    from . import peer_code as PCD
+
+    items: list[Any] = [*list_mine(engine, who), *PCD.rows_of(engine, who)]
+    items.sort(key=_created)
+    return items[-LIST_KEEP:]
 
 
 def listing(engine: Any, who: Asking) -> "str | None":
     """The sender's list, its numbers kept for them; None when they started
-    nothing today. BLOCKING."""
-    works = list_mine(engine, who)
+    nothing today, here or on another computer. BLOCKING."""
+    works = list_all(engine, who)
     if not works:
         return None
     remember(who, works)
@@ -1340,7 +1385,16 @@ async def stop_listed(platform: Any, who: Asking, number: int) -> tuple[str, str
             return LIST_FIRST, "refused"
         if not 1 <= int(number) <= len(ids):
             return NO_SUCH_NUMBER.format(n=number), "refused"
-        work = await asyncio.to_thread(work_of, platform.engine, who, ids[int(number) - 1])
+        from . import peer_code as PCD
+
+        kept = ids[int(number) - 1]
+        if kept.startswith(PCD.LIST_ID_PREFIX):
+            # H-30: work sent to another computer stops THERE, through its door.
+            row = await asyncio.to_thread(PCD.row_of, platform.engine, who, kept[len(PCD.LIST_ID_PREFIX):])
+            if row is None:
+                return NO_SUCH_NUMBER.format(n=number), "refused"
+            return await PCD.stop_row(platform, who, row)
+        work = await asyncio.to_thread(work_of, platform.engine, who, kept)
         if work is None:
             return NO_SUCH_NUMBER.format(n=number), "refused"
         task = work.open_task()
@@ -1371,18 +1425,37 @@ def pick_work(engine: Any, who: Asking, number: "int | None" = None) -> "tuple[W
     """Which work a carry-on means: the row ``number`` of the list the sender
     was last shown, or — no number ("also add a test for it") — the work
     they touched last today. ``(work, "")`` or ``(None, why)``. BLOCKING."""
+    from . import peer_code as PCD
+
     if number is not None:
         ids = listed(who)
         if ids is None:
             return None, LIST_FIRST
         if not 1 <= int(number) <= len(ids):
             return None, NO_SUCH_NUMBER.format(n=number)
-        work = work_of(engine, who, ids[int(number) - 1])
+        kept = ids[int(number) - 1]
+        if kept.startswith(PCD.LIST_ID_PREFIX):
+            # H-30: steering work on another computer is not built: said so.
+            row = PCD.row_of(engine, who, kept[len(PCD.LIST_ID_PREFIX):])
+            if row is None:
+                return None, NO_SUCH_NUMBER.format(n=number)
+            return None, PCD.carry_words(row["computer"], row["folder"])
+        work = work_of(engine, who, kept)
         return (work, "") if work is not None else (None, NO_SUCH_NUMBER.format(n=number))
     works = list_mine(engine, who)
+    remote = PCD.rows_of(engine, who)
+    if remote and (not works or _created(remote[-1]) > max(
+            _created_latest(w) for w in works)):
+        # H-30: the work touched last today runs on another computer.
+        return None, PCD.carry_words(remote[-1]["computer"], remote[-1]["folder"])
     if not works:
         return None, NOTHING_TO_CARRY
     return max(works, key=lambda w: str(w.latest.get("created_at") or "")), ""
+
+
+def _created_latest(work: Work) -> datetime:
+    """When the work's newest step was made (a carry-on is a step)."""
+    return _created(Work(tasks=[work.latest], report=work.report))
 
 
 def _session_busy(platform: Any, thread: str) -> bool:
@@ -1671,6 +1744,7 @@ __all__ = [
     # 12-b
     "ANSWER_KINDS", "CARRY_LOW_TRUST", "CARRY_ON", "CARRY_ON_OPTIONS", "CODE_CARRY_ON_KIND", "LIST_TTL_S", "Work",
     "carry_on", "carry_on_from_card", "carry_problem", "has_list", "list_mine", "list_words", "listed",
-    "listing", "means_carry", "my_works", "parse_carry", "parse_stop", "pick_work", "remember", "stop_listed",
+    "list_all", "listing", "means_carry", "my_works", "parse_carry", "parse_stop", "pick_work", "remember",
+    "stop_listed",
     "work_line", "work_of",
 ]
