@@ -163,7 +163,10 @@ line.
   date and footer PowerPoint fills in, words inside a chart, a slide's speaker
   notes where it has none yet, a .ppt or .odp (convert it to .pptx first), a
   deck with macros or a template, and a deck locked with a password. It adds
-  and removes no slides.
+  and removes no slides. A deck larger than 100 MB, as saved or once its
+  parts are unpacked, is not changed, and Jarvis says so; a deck up to that
+  size, videos and all, is changed holding about one copy of it in memory,
+  not several.
 - **Words with a link, and merged cells.** Asked to replace some words, Jarvis
   changes them inside a link (the link stays) and inside a merged table cell
   (it stays merged). It does not give a whole shape, table cell or set of

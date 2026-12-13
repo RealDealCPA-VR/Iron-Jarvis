@@ -120,8 +120,8 @@ def too_big(path: Path) -> "str | None":
 
 def _unpacked_words(name: str, infos: "list[zipfile.ZipInfo]") -> "str | None":
     """Words refusing a deck whose parts unpack to more than
-    :data:`MAX_BYTES`, read from the zip's own list (nothing unpacked yet:
-    ``zipfile`` never unpacks a member past the size this list gives it)."""
+    :data:`MAX_BYTES`, read from the zip's own list of sizes, before any
+    member is unpacked."""
     total = sum(max(0, int(i.file_size)) for i in infos)
     if total <= MAX_BYTES:
         return None
