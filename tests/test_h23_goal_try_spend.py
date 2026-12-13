@@ -529,3 +529,92 @@ async def test_d4_with_two_members_the_second_ones_failure_fails_the_try(engine,
     members = _members(platform, root.id)
     assert [m.status for m in members] == [SessionStatus.COMPLETED, SessionStatus.FAILED], members
     assert result["ok"] is False and result["reason"].startswith("Builder failed"), result
+
+
+# --------------------------------------------------------------------------- #
+# H-29 (the H-23 reviewer's note): a try whose SESSION ROW is gone when its
+# marker is read (deleted while the goal was gone and put back by Undo, or a
+# row removed by hand) had its marker cleared and its spend never counted,
+# silently. Now what the run records still hold is counted, once; when they
+# hold nothing (deleting a session deletes its runs, and its members can no
+# longer be found from it), the goal records plainly that the try's spend
+# could not be counted, and still counts the try.
+# --------------------------------------------------------------------------- #
+
+
+def _drop_row_only(platform, sid: str) -> None:
+    """The try's session ROW removed, its run records left where they are."""
+    with session_scope(platform.engine) as db:
+        db.delete(db.get(Session, sid))
+        db.commit()
+
+
+@pytest.mark.parametrize("door", ["restart", "the gate before the next try"])
+async def test_a_try_whose_session_row_is_gone_is_counted_from_the_run_records_it_left(
+    engine, platform, orchestrator, door
+):
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget=BUDGET, agent_name="team")
+    await engine.run_iteration(goal.id)
+    (root,) = _tries(platform, goal.id)
+    assert _members(platform, root.id)
+    _crash_mid_try(platform, goal.id, root.id)
+    if door == "restart":
+        orchestrator.reconcile_interrupted_sessions()
+    _drop_row_only(platform, root.id)
+    engine.store.set_checkpoint(goal.id, {"running_session_id": root.id})
+    if door == "restart":
+        engine.rehydrate()
+    else:
+        engine._count_a_left_marker(engine.store.get(goal.id))  # noqa: SLF001 — the gate's own count
+    after = engine.store.get(goal.id)
+    spent = after.decoded_spent()
+    assert spent["dollars"] == pytest.approx(TEAM_DOLLARS), spent
+    assert spent["tokens"] == TEAM_TOKENS and spent["iterations"] == 1, spent
+    checkpoint = after.decoded_checkpoint()
+    assert "running_session_id" not in checkpoint and "spend_not_counted" not in checkpoint, checkpoint
+
+    # Found again (a second restart before the marker came down): nothing more.
+    engine.store.set_checkpoint(goal.id, {"running_session_id": root.id})
+    engine.rehydrate()
+    again = engine.store.get(goal.id).decoded_spent()
+    assert again["dollars"] == pytest.approx(TEAM_DOLLARS) and again["iterations"] == 1, again
+
+
+async def test_a_try_deleted_with_its_runs_is_recorded_as_not_counted_never_silently(
+    engine, platform, orchestrator, caplog
+):
+    import logging
+
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget=BUDGET, agent_name="team")
+    await engine.run_iteration(goal.id)
+    (root,) = _tries(platform, goal.id)
+    _crash_mid_try(platform, goal.id, root.id)
+    orchestrator.reconcile_interrupted_sessions()
+    orchestrator.delete_session(root.id)
+    with session_scope(platform.engine) as db:
+        assert db.exec(select(AgentRun).where(AgentRun.session_id == root.id)).first() is None
+    engine.store.set_checkpoint(goal.id, {"running_session_id": root.id})
+    with caplog.at_level(logging.WARNING):
+        engine.rehydrate()
+    after = engine.store.get(goal.id)
+    spent = after.decoded_spent()
+    assert spent["dollars"] == 0.0 and spent["tokens"] == 0, "nothing is invented"
+    assert spent["iterations"] == 1, "the try still counts as a try"
+    checkpoint = after.decoded_checkpoint()
+    assert "running_session_id" not in checkpoint, checkpoint
+    from iron_jarvis.goals.engine import SPEND_NOT_COUNTED_WORDS
+
+    assert checkpoint.get("spend_not_counted") == SPEND_NOT_COUNTED_WORDS, checkpoint
+    assert "could not be counted" in SPEND_NOT_COUNTED_WORDS
+    assert any("could not be counted" in r.getMessage() and root.id in r.getMessage() for r in caplog.records)
+
+    # The budget stays short by that try, so the words stay too: the next
+    # try that finishes writes a new checkpoint and keeps them.
+    await engine.run_iteration(goal.id)
+    later = engine.store.get(goal.id)
+    assert later.decoded_spent()["iterations"] == 2, later.decoded_spent()
+    kept = later.decoded_checkpoint()
+    assert kept.get("last_session_id") not in ("", None, root.id), kept
+    assert kept.get("spend_not_counted") == SPEND_NOT_COUNTED_WORDS, kept

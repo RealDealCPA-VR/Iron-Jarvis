@@ -219,6 +219,15 @@ _EARLIER_TRIES_READ = 20
 #: "Goal breaker tripped: <name> — stopped when Iron Jarvis restarted".
 _INTERRUPTED_REASON = "stopped when Iron Jarvis restarted"
 
+#: H-29: what the goal's checkpoint says (``spend_not_counted``) when a try's
+#: session row is gone (or cannot be read) and its run records hold nothing of
+#: it either (deleting a session deletes its runs, and its members can no
+#: longer be found from it): said plainly, never a number made up.
+SPEND_NOT_COUNTED_WORDS = (
+    "What one try spent could not be counted: its records were gone or could not be read, "
+    "so the budget does not include it."
+)
+
 #: H-23 review 5: a session in one of these has ended, so nothing of it
 #: writes again and a marker left naming it can be counted.
 _ENDED_STATUSES = frozenset({SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED})
@@ -1899,7 +1908,8 @@ class GoalEngine:
                 waited = 0.0
         return max(0.0, elapsed - waited), min(waited, elapsed)
 
-    def _settle_spend(self, goal: GoalContractRecord, session: Session, elapsed: float) -> None:
+    def _settle_spend(self, goal: GoalContractRecord, session: Any, elapsed: float, *,
+                      members: "list[Session] | None" = None) -> None:
         """Bill one iteration from the session ROW's recorded usage — shared by
         the completed, failed, crashed and cancelled endings so no ending can
         lose spend. ``session_id`` rides in the same write (D7 idempotence).
@@ -1922,14 +1932,18 @@ class GoalEngine:
         spent. Runs that cannot be read leave the rows billed (logged). The
         rule is ``agents/objective.session_spend``, the one Autonomy's Last
         24h reads too (review 1), so the two never differ.
+        ``members`` given: the try's members as already read (H-29,
+        :meth:`_settle_a_gone_try`: a try whose own row is gone).
         BLOCKING (SQLite): async callers hop it off the loop."""
         from ..agents.objective import runs_by_session, session_spend
 
-        try:
-            members = self._members_of(session.id)
-        except Exception:  # noqa: BLE001 — the try's own run is still billed
-            log.warning("goal %s: the runs try %s handed work to were not read", goal.id, session.id, exc_info=True)
-            members = []
+        if members is None:
+            try:
+                members = self._members_of(session.id)
+            except Exception:  # noqa: BLE001 — the try's own run is still billed
+                log.warning("goal %s: the runs try %s handed work to were not read", goal.id, session.id,
+                            exc_info=True)
+                members = []
         try:
             runs = runs_by_session(self.p.engine, [session.id, *[m.id for m in members]])
         except Exception:  # noqa: BLE001 — the rows are still billed
@@ -2119,7 +2133,7 @@ class GoalEngine:
                 break
             if path not in files:
                 files.append(path)
-        return {
+        out: dict[str, Any] = {
             "last_session_id": session.id,
             "iteration": iteration,
             "files": [str(f) for f in files],
@@ -2128,6 +2142,17 @@ class GoalEngine:
             if (session.finished_at or session.created_at)
             else "",
         }
+        # H-29: a try whose spend could not be counted leaves the budget short
+        # for good, so its words stay on every later checkpoint (read from the
+        # stored goal: the one this try started from may be older).
+        try:
+            stored = self.store.get(goal.id) or goal
+            words = stored.decoded_checkpoint().get("spend_not_counted")
+        except Exception:  # noqa: BLE001 — a checkpoint must not fail the iteration
+            words = goal.decoded_checkpoint().get("spend_not_counted")
+        if words:
+            out["spend_not_counted"] = str(words)
+        return out
 
     def _member_files(self, session: Session) -> list[str]:
         """Leap 08-d: the files the runs under a try made or changed, by each
@@ -2498,7 +2523,13 @@ class GoalEngine:
                     goal.id, self._compose_checkpoint(goal, session, iteration)
                 )
                 continue
-            if session is not None and self.store.last_accounted_session(goal) != session.id:
+            if session is None:
+                # H-29: its row is gone (or cannot be read): what its run
+                # records still hold is counted, once, else the goal says
+                # plainly that it could not be (never a silent nothing).
+                if self.store.last_accounted_session(goal) != sid and not self._settle_a_gone_try(goal, sid):
+                    checkpoint["spend_not_counted"] = SPEND_NOT_COUNTED_WORDS
+            elif self.store.last_accounted_session(goal) != session.id:
                 # H-23: what an interrupted try spent is the goal's too, every
                 # member's run included, read from the runs' own records (its
                 # rows were never finalized), ONCE: the stamp lands in the same
@@ -2533,22 +2564,58 @@ class GoalEngine:
         Its spend is counted ONCE (the same ``last_accounted_session`` guard
         as ``rehydrate``) and the marker comes down, so the next try never
         overwrites it unbilled and the budget check reads it. No breaker
-        strike: a count, never a verdict. A session still running, or none
-        to read, is left as it is. Returns the goal as it now stands.
-        BLOCKING (SQLite)."""
+        strike: a count, never a verdict. A session still running is left as
+        it is; H-29: one whose row is gone (or cannot be read) is counted
+        from what its run records still hold, else the goal says plainly that
+        it could not be (:meth:`_settle_a_gone_try`), as ``rehydrate`` does.
+        Returns the goal as it now stands. BLOCKING (SQLite)."""
         checkpoint = goal.decoded_checkpoint()
         sid = str(checkpoint.get("running_session_id") or "")
         if not sid:
             return goal
         session = self._session_row(sid)
-        if session is None or session.status not in _ENDED_STATUSES:
+        if session is not None and session.status not in _ENDED_STATUSES:
             return goal
-        if self.store.last_accounted_session(goal) != session.id:
+        if session is None:
+            if self.store.last_accounted_session(goal) != sid and not self._settle_a_gone_try(goal, sid):
+                checkpoint["spend_not_counted"] = SPEND_NOT_COUNTED_WORDS
+        elif self.store.last_accounted_session(goal) != session.id:
             self._settle_spend(goal, session, 0.0)
         checkpoint.pop("running_session_id", None)
         checkpoint["last_session_id"] = sid
         self.store.set_checkpoint(goal.id, checkpoint)
         return self.store.get(goal.id) or goal
+
+    def _settle_a_gone_try(self, goal: GoalContractRecord, sid: str) -> bool:
+        """H-29: count a try whose session ROW is gone (or cannot be read)
+        from what the run records still hold: its own runs (``AgentRun``
+        keyed by its id) and the members found from them
+        (``objective.tree_members``, the walk ``run_tree`` uses, which needs
+        no root row), billed by the one rule (:meth:`_settle_spend`, its own
+        row read as nothing) and stamped with ``sid``, once. True when it was
+        counted. False when the records hold nothing of it (deleting a
+        session deletes its runs, and then its members cannot be found from
+        it) or cannot be read: the try is still counted as a try (stamped, no
+        spend), the log says so, and the caller writes
+        :data:`SPEND_NOT_COUNTED_WORDS` on the goal. BLOCKING (SQLite)."""
+        from types import SimpleNamespace
+
+        from ..agents.objective import runs_by_session, tree_members
+
+        try:
+            members = tree_members(self.p.engine, [sid]).get(sid, [])
+            own = runs_by_session(self.p.engine, [sid]).get(sid, [])
+        except Exception:  # noqa: BLE001 — said below, never a number made up
+            log.warning("goal %s: the run records of try %s were not read", goal.id, sid, exc_info=True)
+            members, own = [], []
+        if own or members:
+            gone = SimpleNamespace(id=sid, input_tokens=0, output_tokens=0, provider="", model="", cost_usd=0.0)
+            self._settle_spend(goal, gone, 0.0, members=members)
+            return True
+        log.warning("goal %s: what try %s spent could not be counted: its records were gone or could not be read",
+                    goal.id, sid)
+        self.store.add_spend(goal.id, iterations=1, session_id=sid)
+        return False
 
     def _session_row(self, session_id: str) -> Session | None:
         try:
