@@ -1488,6 +1488,11 @@ class Attempt:
     #: declined after the night's card wait (``council_night.NightCards``):
     #: it then ends "Needs you", never "Finished".
     declined: list[str] = field(default_factory=list)
+    #: H-29: why a night tool attempt's session was never made, read again
+    #: right before it would have been (``council.run_tool``: the account the
+    #: seat ended on reached its limit or the floor since the seat was chosen).
+    #: It then ends "Did not start", the same row as a seat refused at the start.
+    refused: str = ""
 
     def metered_usd(self) -> float:
         """The METERED dollars this attempt spent (a subscription's list-price
@@ -1727,6 +1732,15 @@ class Attempt:
             if not self.t0:
                 # Third plan NA7: Stop reached it while it waited its turn.
                 self.words = STOPPED_BEFORE_START
+        elif self.refused:
+            # H-29: refused right before its session would have been made —
+            # the same "Did not start" row as :func:`not_started`.
+            why = pick_refusal_words(self.refused)
+            label = str(self.target.label or "")
+            if label and why.startswith(label + ": "):
+                why = why[len(label) + 2:]
+            self.state, self.why = "failed", "failed"
+            self.words = _short(f"{NOT_STARTED}: {why}" if why else NOT_STARTED, 600)
         elif self.target.kind == "tool" and self.tool_status == "per_use":
             # Next leaps 23-e (D-23.3): at night its tool said it runs on an
             # API key (billed per use): stopped, never "Finished", never

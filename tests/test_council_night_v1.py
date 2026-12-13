@@ -1961,3 +1961,71 @@ async def test_at_night_a_coding_tool_that_runs_past_its_time_limit_is_stopped(t
     claude = items["claude-code"]
     assert claude["session"] in svc.interrupted, (claude, svc.interrupted)
     assert claude["state"] == "stopped" and claude["words"].startswith("Stopped at the session's time limit"), claude
+
+
+# --------------------------------------------------------------------------- #
+# H-29 (a fix for H-22, v1.729.1; the validator's probe P1 of 2026-12-13): the
+# 95% line was read ONCE, when the night chose the seat. The account then
+# read 97% before the session was made, and the session was still made there.
+# It is read again right before the session is made, on the account the seat
+# ENDED on, and the row says why by the account's name.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("kinds,ends_on", [(["room"], "A"), (["sign_in", "room"], "B")],
+                         ids=["the default account", "the account the night moved the seat to"])
+async def test_an_account_that_reaches_the_floor_after_its_seat_is_chosen_never_starts_the_tool(
+    tmp_path, monkeypatch, kinds, ends_on,
+):
+    """The account has room (20%) when the seat is chosen; the reading says
+    97% before the session is made (the validator's probe, the reading moved
+    by hand where the night chose the seat). No session is made on it; its
+    row says "Did not start" naming that account; the other tool runs."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, "claude-code", kinds)
+    moved = profiles[-1]["id"]
+    real = CN.night_tool_seat
+
+    def seat_then_usage_moves(*args, **kw):
+        seat = real(*args, **kw)
+        if args[2] == "claude-code":
+            assert seat.account == moved, seat
+            app.state.platform.iron_proxy.states[moved] = _state("floor")
+        return seat
+
+    monkeypatch.setattr(CN, "night_tool_seat", seat_then_usage_moves)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["codex"], svc.created
+    claude = items["claude-code"]
+    assert claude["state"] == "failed", claude
+    assert claude["words"].startswith("Did not start: " + _said("claude-code", ends_on, "floor")), claude
+    assert items["codex"]["state"] == "done", items["codex"]
+
+
+@pytest.mark.parametrize("order", ["nearest first", "nearest last"])
+def test_the_floor_is_read_on_the_window_nearest_its_limit(tmp_path, monkeypatch, order):
+    """An account with a 5-hour window at 97% and a weekly window at 20% is
+    past the floor (the HIGHEST window is read, never the lowest), whichever
+    window the account manager lists first."""
+    from datetime import timedelta, timezone
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["room"])
+    week = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+    windows = [{"kind": "5h", "usedPercent": 97.0, "windowMins": 300, "resetsAt": _later()},
+               {"kind": "7d", "usedPercent": 20.0, "windowMins": 10080, "resetsAt": week}]
+    if order == "nearest last":
+        windows.reverse()
+    app.state.platform.iron_proxy.states[profiles[0]["id"]] = {"windows": windows}
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, "claude-code")
+    assert str(refused.value).startswith(_said("claude-code", "A", "floor")), refused.value

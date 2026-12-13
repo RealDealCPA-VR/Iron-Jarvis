@@ -1018,6 +1018,19 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
     sid = ""
     try:
         name = " ".join(str(plan.task or "").split())[:80] or "a task"
+        if seat is not None and getattr(run, "night", False):
+            # H-29: at night the 95% line (and the account's own limit, its
+            # sign-in, whether it is on) is read AGAIN right before the session
+            # is made, on the account the seat ENDED on: a reading that moved
+            # since the seat was chosen (the night's other seats ran first)
+            # never starts the tool there.
+            from . import council_night as CN
+
+            again = await asyncio.to_thread(CN.account_refusal, platform, tool, seat.account)
+            if again:
+                a.refused = again
+                queue.put_nowait(("frame", a.id, "error", json.dumps({"detail": again})))
+                return
         try:
             made = await svc.create({
                 "harness": tool, "folder": a.folder, "mode": seat.mode if seat else "",
