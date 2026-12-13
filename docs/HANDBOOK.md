@@ -1192,8 +1192,9 @@ counts its work **By month and by year**. You do nothing different.
   results". A long name is shortened in that list and ends in "…"; copied
   as it is (with or without the "…"), it finds that work. A full stop,
   question mark or exclamation mark in a name is listed as a comma (inside
-  a word, a space; at its start or end, left off), so every name works
-  copied as it is listed. When two works'
+  a word, a space; at its start or end, left off), so a name holding them
+  works copied as it is listed. A name that itself holds "with last time"
+  is read as the end of your ask, so the reply asks which work again. When two works'
   names shorten to the same words, the reply asks you which you mean. An
   ask in such a chat that names no work is asked again. Work
   kept Local only, set aside or another client's is never among the names.
