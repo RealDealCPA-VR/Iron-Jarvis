@@ -226,7 +226,12 @@ def test_the_wider_rules_are_linear_on_long_input():
               # H-28 review round 2: "to" after a word of setting, "is:",
               # "'s", a modal, and up to four verb words before "to"
               "set the key to ", "change my password to ", "the pin is: ", "password's ", "password will ",
-              "password set set set set to ", "the password we use should be ")
+              "password set set set set to ", "the password we use should be ",
+              # H-28 review round 3: a label's tail, the value before its
+              # label, a no-break space, a quote never closed
+              "password, ", "is my password ", "password\u00a0", "password for the ", "password? ",
+              'password: "a ', "pin no. ", "the pin for the gate, ", "password is currently a ",
+              "the password? It is ", "the password, which ", "test_a_password_in_a_")
     for piece in pieces:
         text = (piece * (M.HIDDEN_SCAN_CHARS // len(piece)))[:M.HIDDEN_SCAN_CHARS - 10]
         started = time.perf_counter()
@@ -370,16 +375,18 @@ def test_a_password_said_with_to_or_should_be_is_never_in_the_note(desk, lead, v
 
 
 @pytest.mark.parametrize("phrase", [
-    "send the password to my accountant", "the key to success", "the key to the door", "login to the portal",
+    "the key to success", "the key to the door", "login to the portal",
     "pin to the top", "my password will be changed", "the password should be reset", "the password's strength",
     "my password has expired", "the key's location",
 ])
 def test_a_label_before_to_or_should_be_in_an_ordinary_sentence_is_judged(phrase):
     """The guard for the rule above: "to" after a label that is not a password
     label hides nothing unless a word of setting comes before the label ("set
-    the PIN to"), a password label sending something somewhere ("to my
-    accountant") is judged, and "should be" or "will be" before a thing said
-    of a password ("changed", "reset") hides nothing."""
+    the PIN to"), and "should be" or "will be" before a thing said of a
+    password ("changed", "reset") hides nothing. (H-28 review round 3: "send
+    the password to my accountant" is no longer judged: after a password
+    label, words that are not read as a value or a thing said of a password
+    fail closed, the test below.)"""
     from iron_jarvis.detections.redact import said_secrets
 
     assert said_secrets(phrase) == (phrase, False), phrase
@@ -387,14 +394,83 @@ def test_a_label_before_to_or_should_be_in_an_ordinary_sentence_is_judged(phrase
 
 @pytest.mark.parametrize("phrase", [
     "change my password to the one we use", "the password will remain " + PLAIN,
+    # H-28 review round 3: fail closed is the DEFAULT after a password label:
+    # a plain word after a comma, a "?", a no-break space, a clause with no
+    # separator, after a hidden word ("is currently X", a passphrase), or
+    # before "is my password".
+    "send the password to my accountant", "the password? " + PLAIN, "the password, " + PLAIN,
+    PLAIN + " is the password", "my password is currently " + PLAIN, "password for portal " + PLAIN,
+    "my passphrase is: correct horse " + PLAIN, "password\u00a0" + PLAIN, "the password is called " + PLAIN,
+    "My password? It is " + PLAIN, "the password, which I set last year, is " + PLAIN,
 ])
 def test_a_password_label_before_to_or_will_that_cannot_be_judged_fails_closed(phrase):
     """A password label then "to" after a word of setting, or then "will" /
     "should" / "must" with no value the rules can read: unjudged (the ask's
-    ways are left out), never passed as checked."""
+    ways are left out), never passed as checked. H-28 review round 3: and
+    any password label the rules neither hide a value after nor positively
+    judge (a thing said of a password, the end of the text, a new sentence)."""
     from iron_jarvis.detections.redact import said_secrets
 
     assert said_secrets(phrase)[1] is True, phrase
+
+
+#: H-28 review round 3: a second plain word, built from pieces.
+PLAIN2 = "moon" + "light"
+#: H-28 review round 3 (the reviewer's probe_e2e3, probe_nbsp and probe_said):
+#: ``(what follows "please fax the lease", the value)``: forms that reached
+#: the note with the ask still vouched for (secrets_checked True).
+ROUND3_FORMS = [
+    (", my password, " + VAL, VAL), (", the password, " + PLAIN, PLAIN), (", password, " + PIN, PIN),
+    (", my password, " + VAL + " thanks", VAL), (". " + VAL + " is my password", VAL),
+    (". " + PIN + " is my PIN", PIN), (". " + PLAIN + " is the password", PLAIN),
+    (", the PIN for the gate, " + PIN, PIN), (", my password for the county site " + VAL, VAL),
+    (", password for portal " + PLAIN, PLAIN), (", password\u00a0" + VAL, VAL), (", my PIN\u00a0" + PIN, PIN),
+    (", password\u3000" + PLAIN, PLAIN), (", the password? " + PLAIN, PLAIN),
+    (", my password is currently " + PLAIN, PLAIN), (", the password is called " + PLAIN, PLAIN),
+    (", my passphrase is: correct horse " + PLAIN, PLAIN), (', password: "' + PLAIN + " " + PLAIN2 + '"', PLAIN2),
+    (", password—" + PLAIN, PLAIN), (", PIN no. " + PIN, PIN), (", PIN # " + PIN, PIN),
+    (", the PIN is currently " + PIN, PIN),
+    # a plain word after a no-break space is hidden after a PIN or a login
+    # only on the label's own path (the tail reads any space itself)
+    (", my PIN\u00a0" + PLAIN, PLAIN), (", login\u00a0" + UNAME, UNAME),
+    # the value in the next sentence, or after a clause that goes on
+    (". My password? It is " + PLAIN, PLAIN), (". The password? It's " + PLAIN, PLAIN),
+    (", the password, which I set last year, is " + PLAIN, PLAIN),
+]
+
+
+@pytest.mark.parametrize(("tail", "value"), ROUND3_FORMS)
+def test_a_password_said_in_any_other_form_never_reaches_the_note(desk, tail, value):
+    """H-28 review round 3: a comma after the label, a no-break space, a
+    for-clause with no separator, "the password? X", "is currently X", a
+    passphrase or a quoted value of several words, the value BEFORE its label
+    ("4417 is my PIN"), a dash with no space: the value is hidden in the
+    lookup's words before they are kept, or the ask is not vouched for and
+    none of its ways is copied. Either way the note never holds it."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = "please fax the lease" + tail
+    gid = _kept(engine, words, f"send a fax / fax {value} portal / fax machine", seen=[words])
+    row = _last_row(engine, gid)
+    assert value not in row.query or row.secrets_checked is False, (tail, row.query)
+    text = _note(client, gid)
+    assert value not in text, (tail, text)
+
+
+@pytest.mark.parametrize("phrase", [
+    "I forgot my password. Can you fax it", "I forgot my password, can you reset it", "my password is not working",
+    "what is my password", "the problem is my password manager", "open passwords.xlsx and fax it",
+    "the password has been changed", "fax it, password-protected", "I forgot my password. It is a long story",
+])
+def test_a_password_label_closed_by_a_new_sentence_or_a_thing_is_judged(phrase):
+    """The guard for the rule above: a password label followed by a new
+    sentence or clause that starts with a function word, by a thing said of a
+    password (after function words: "has been changed"), by a file's
+    extension, or preceded by "is" after a function word ("what is my
+    password"), is judged and hides nothing."""
+    from iron_jarvis.detections.redact import said_secrets
+
+    assert said_secrets(phrase) == (phrase, False), phrase
 
 
 # --------------------------------------------------------------------------- #
@@ -421,6 +497,23 @@ def test_a_way_holding_a_distinctive_word_of_a_clients_name_is_left_out(desk, wa
                  (FAX_QUERIES[0], FAX_QUERIES[1], f"send a fax / {way} / fax machine"))
     text = _note(client, gid)
     assert way not in text and "lopez" not in text.casefold(), (way, text)
+    assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", (way, text)
+
+
+@pytest.mark.parametrize("way", ["fax lo-pez form", "fax l o p e z form", "fax lo.pez form", "fax L-O-P-E-Z papers"])
+def test_a_clients_name_split_by_signs_or_into_single_letters_is_left_out(desk, way):
+    """H-28 review round 3 (probe_wall): a name word split inside by a sign
+    ("lo-pez") or written as single letters with spaces ("l o p e z")
+    reached the note, as the wall split the way at every sign and no piece
+    was a name word. A word written with signs inside is now read joined
+    too, and so is a run of three or more single letters."""
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, "Maria Lopez")
+    gid = _noted(engine, (FAX_ASKS[0], FAX_ASKS[1], "fax it"),
+                 (FAX_QUERIES[0], FAX_QUERIES[1], f"send a fax / {way} / fax machine"))
+    text = _note(client, gid)
+    assert way not in text, (way, text)
     assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", (way, text)
 
 

@@ -1256,6 +1256,35 @@ def _folded_words(text: Any) -> tuple[list[str], bool]:
     return words, mixed
 
 
+def _joined_words(text: Any) -> list[str]:
+    """H-28 review round 3: the words of *text* that a sign or single spaces
+    split apart, read joined (folded as :func:`_folded_words`): each run of
+    letters and digits with a sign inside it, its signs left out ("lo-pez",
+    "l.o.p.e.z" are "lopez"), and each run of three or more single letters
+    written apart ("l o p e z")."""
+    from ..skills.draft_check import fold
+
+    raw = str(text or "")
+    if any(unicodedata.category(c) == "Cf" for c in raw):
+        raw = "".join(c for c in raw if unicodedata.category(c) != "Cf")
+    out: list[str] = []
+    singles: list[str] = []
+    for chunk in fold(raw.translate(_LOOKALIKE)).split():
+        pieces = _NAME_RUN.findall(chunk)
+        joined = "".join(pieces)
+        if len(joined) == 1:
+            singles.append(joined)
+            continue
+        if len(singles) >= 3:
+            out.append("".join(singles))
+        singles = []
+        if len(pieces) > 1:
+            out.append(joined)
+    if len(singles) >= 3:
+        out.append("".join(singles))
+    return out
+
+
 def _name_words_of(spelling: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     """H-28: one spelling of a client's name as ``(distinctive, words,
     initials)``: the words of :data:`NAME_WORD_MIN` letters or more that are
@@ -1283,8 +1312,10 @@ def _holds_a_name_word(way: str, wall: Any) -> bool:
     "mlopez2024"); H-28 review: or, for a word of :data:`NAME_JOINED_MIN`
     letters or more, at the start or the end of any longer word
     ("lopezreturn.pdf", "thelopez form": an everyday word that starts or
-    ends with it is left out too, "purchase" for a client named Chase)? A
-    word that mixes Latin letters with another script's cannot be judged:
+    ends with it is left out too, "purchase" for a client named Chase)?
+    H-28 review round 3: a name split inside by a sign or written as single
+    letters ("lo-pez", "l o p e z") is read joined too (:func:`_joined_words`).
+    A word that mixes Latin letters with another script's cannot be judged:
     True."""
     names = getattr(wall, "names", None) or []
     words, mixed = _folded_words(way)
@@ -1292,7 +1323,7 @@ def _holds_a_name_word(way: str, wall: Any) -> bool:
         return True
     if not names:
         return False
-    for token in words:
+    for token in [*words, *_joined_words(way)]:
         core = token.strip("0123456789")
         if len(core) < NAME_WORD_MIN:
             continue
