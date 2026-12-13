@@ -212,6 +212,34 @@ def test_words_it_does_not_change_are_named_and_nothing_is_written(deck, tmp_pat
     assert not out.exists()
 
 
+def test_words_inside_a_chart_are_not_searched_and_the_chart_is_left_alone(tmp_path):
+    """A chart keeps its words in a part of its own: ``replace`` reads the
+    slides' shapes, tables and notes only, so a word only a chart holds is
+    "not found" and nothing is written (the Handbook's "words inside a chart")."""
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ["Zebra quarter", "Other"]
+    data.add_series("Sales", (1, 2))
+    slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(4), Inches(3), data)
+    slide.shapes.add_textbox(Inches(1), Inches(5), Inches(4), Inches(1)).text_frame.text = "Zebra on the slide"
+    src = tmp_path / "Chart.pptx"
+    prs.save(str(src))
+    out = tmp_path / "x.pptx"
+    with pytest.raises(PptxEditError, match="was not found"):
+        edit_pptx(src, out, [{"op": "replace", "find": "Zebra quarter", "replace": "Lion quarter"}])
+    assert not out.exists()
+    edit_pptx(src, out, [{"op": "replace", "find": "Zebra", "replace": "Lion"}])
+    changed = _changed(src, out)
+    assert changed == {"ppt/slides/slide1.xml"}, changed
+    assert any(k.startswith("ppt/charts/") for k in _members(out)), "the chart is still there, byte-equal"
+
+
 def test_set_text_gives_a_shape_new_words_in_its_first_runs_look(deck, tmp_path):
     from pptx import Presentation
 
@@ -375,7 +403,9 @@ async def test_in_place_only_in_the_chats_folder_and_undo_puts_the_bytes_back(pl
 
 
 @pytest.mark.parametrize(("name", "says"), [("Old.ppt", "convert it to .pptx first"),
+                                            ("Open.odp", "convert it to .pptx first"),
                                             ("Macro.pptm", "not changed here"),
+                                            ("Template.potx", "not changed here"),
                                             ("Notes.docx", "only edits .pptx decks")])
 async def test_other_files_are_refused_with_the_way_forward(platform, tmp_path, name, says):
     ws = tmp_path / "ws"

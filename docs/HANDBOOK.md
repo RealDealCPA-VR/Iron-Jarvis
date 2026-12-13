@@ -129,6 +129,62 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Change the words of a saved deck, and chat beside Word or PowerPoint (v1.736.0)
+
+Say "change the date on slide 3 of Quarterly review.pptx" in Chat about a deck
+saved on this PC, and Jarvis changes those words in the file and keeps its
+look. And the chat now sits beside Word or PowerPoint the way it sits beside
+Excel, with the deck you have open in PowerPoint named on the **In front**
+line.
+
+- **Where you notice it.** In Chat, with a .pptx attached or in the chat's
+  folder, when you ask to change, replace, fix or reword words on a slide, in
+  a table on a slide or in a slide's speaker notes. The reply names the file
+  it wrote (**Saved to:**) and the change is listed with **Undo**.
+- **A copy, unless you ask for the deck itself.** Jarvis writes
+  "Quarterly review (edited).pptx" beside your deck and leaves your deck as it
+  was. Ask it to change the deck itself and it does, but only for a deck in
+  this chat's folder.
+- **Its look is kept.** Only the slides (or speaker notes) the change touched
+  are written again. The theme, the layouts, the master, the pictures and
+  every other slide stay the very same bytes as before, and Jarvis reads the
+  written file back before it takes the place of anything. New words keep the
+  look of the words they replace.
+- **All or nothing.** Several changes asked together are made together or not
+  at all. Words that are not found change nothing, and Jarvis says why when it
+  can tell: a date PowerPoint fills in by itself, words split by a line break,
+  or words that sit in the deck's master or layouts rather than on the slide.
+- **What it will not change.** A deck open in PowerPoint is never changed
+  under it: change it there (Jarvis can change the deck open in PowerPoint
+  too), or close it first. A copy can still be made, from the deck as last
+  saved, and Jarvis says so. It also leaves merged table cells, words that
+  hold a link, the slide number, date and footer PowerPoint fills in, words
+  inside a chart, a slide's speaker notes where it has none yet, a .ppt or
+  .odp (convert it to .pptx first), a deck with macros or a template, and a
+  deck locked with a password. It adds and removes no slides.
+- **Undo.** Press Undo on the change: a copy Jarvis wrote is taken away, and a
+  deck changed in place gets back exactly the bytes it had. A deck that
+  changed while Jarvis was getting ready is not written: Jarvis asks you to
+  ask again.
+- **Chat beside Word or PowerPoint.** In the desktop app, choose Iron Jarvis >
+  **Open Chat Beside** > **Excel**, **Word** or **PowerPoint**, or press
+  **Open beside PowerPoint** (or Word, or Excel) on the **In front** line. The
+  narrow chat window stays on top at the edge of the screen and starts
+  **Working with** that program alone; anything else on the line waits for
+  your own **Use it in this chat**. While the line names more than one
+  program, the press reads **Open beside** and switches none on by itself.
+- **The deck on the In front line.** While PowerPoint runs, the line above the
+  message box says **PowerPoint is open: Deck.pptx**; switched on, **Working
+  with PowerPoint: slide 3 of Deck.pptx**, and Jarvis may look at the open
+  deck to answer and asks before it changes it. Only the deck's name and the
+  slide number go with a message, never the slide's words; what Jarvis then
+  reads from the deck goes to the model that answers.
+
+The deck editor works on any computer; the window beside a program and the
+**In front** line need the Windows desktop app with Office installed.
+
+---
+
 ## Coding tools in your Build terminals are on the Board (v1.735.0)
 
 When you run Claude Code, Codex or another coding tool yourself in a Build

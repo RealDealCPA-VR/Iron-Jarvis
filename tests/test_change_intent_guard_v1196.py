@@ -883,6 +883,8 @@ def test_every_gated_mutator_is_actually_gated(platform):
         # C-03/C-09: both write a file for the user, so both joined
         # `_CHANGE_TOOLS` and both owe this file a probe sentence.
         "docx_edit": "change the fee in the engagement letter",
+        # Idea 32-c: changes the words of a saved deck.
+        "pptx_edit": "change the date on slide 3 of the deck",
         "pdf_form_fill": "fill in the w-9 form",
         # Idea 34-a: puts a kept version back over the document itself.
         "restore_document_version": "put back version 1 of the report",
