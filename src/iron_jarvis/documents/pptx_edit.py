@@ -38,6 +38,19 @@ naming the text (and, when the words are a date or number PowerPoint fills in
 itself, or sit in a layout or the master, it says so), never "Done" over an
 unchanged file; and a batch with any failing operation writes NOTHING.
 
+ONE COPY OF THE DECK IN MEMORY, for a deck of any size up to the limit: the
+daemon runs on the user's own PC. The file is read once (its bytes are what
+is opened, copied and compared); python-pptx opens it with every member
+that is not XML EMPTIED (``_hollow``: a picture, video, sound, font or
+embedded file, which python-pptx keeps as plain bytes and never reads, and
+no operation touches); every member the edit did not change is copied from
+the original and compared with it a piece at a time (``_copy_member``,
+``_same_member``), never held whole; and the read-back opens the written
+copy hollowed the same way. Emptying fails closed: a member python-pptx
+needs as XML that is emptied does not open, and nothing is written. A deck
+over :data:`MAX_BYTES`, on disk or once unpacked, is refused in words
+before it is read (``too_big``, ``_unpacked_words``).
+
 Known limits, stated rather than hidden: words inside charts, SmartArt and
 pictures are not searched; slides are not added, copied, moved or removed here
 (the deck open in PowerPoint can be: ``slides_live_edit``); notes are changed
@@ -49,13 +62,27 @@ from __future__ import annotations
 import io
 import os
 import re
+import shutil
 import zipfile
+import zlib
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Iterator
 
 #: Operations per call, as ``docx_edit``.
 MAX_OPERATIONS = 200
+
+#: The biggest deck this edits, on disk AND once unpacked: the whole-file
+#: ceiling ``readers._MAX_BYTES`` keeps for a read. The call holds the
+#: file's bytes and unpacks its XML whole, so a bigger deck is refused in
+#: words before any of it is read.
+MAX_BYTES = 100 * 1024 * 1024
+
+#: How much of one member is held at a time while it is copied or compared.
+_CHUNK = 1024 * 1024
+
+#: What a damaged member raises while it is unpacked.
+_DAMAGED = (zipfile.BadZipFile, zlib.error, EOFError)
 
 OPS = ("replace", "set_text", "set_cell", "set_notes")
 
@@ -71,6 +98,34 @@ _LINKS = (f"{_A}hlinkClick", f"{_A}hlinkMouseOver")
 class PptxEditError(ValueError):
     """An operation that could not be applied. The message is shown to the
     model (and relayed to the user), so it names what was not found."""
+
+
+def _size(n: int) -> str:
+    mb = 1024 * 1024
+    return f"{n / mb:.0f} MB" if n >= mb else f"{max(1, round(n / 1024))} KB"
+
+
+def too_big(path: Path) -> "str | None":
+    """Words refusing *path* when the file is over :data:`MAX_BYTES`, read
+    from its size alone (nothing of it is read); None when it is not (or
+    there is no file)."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size <= MAX_BYTES:
+        return None
+    return f"{path.name} is {_size(size)}, and a deck over {_size(MAX_BYTES)} is not edited here"
+
+
+def _unpacked_words(name: str, infos: "list[zipfile.ZipInfo]") -> "str | None":
+    """Words refusing a deck whose parts unpack to more than
+    :data:`MAX_BYTES`, read from the zip's own list (nothing unpacked yet:
+    ``zipfile`` never unpacks a member past the size this list gives it)."""
+    total = sum(max(0, int(i.file_size)) for i in infos)
+    if total <= MAX_BYTES:
+        return None
+    return f"{name} holds {_size(total)} once unpacked, and a deck over {_size(MAX_BYTES)} is not edited here"
 
 
 # --------------------------------------------------------------- traversal ---
@@ -504,21 +559,72 @@ def _shown(prs: Any) -> "list[tuple[bytes, bytes | None]]":
     return out
 
 
-def _write(src_name: str, infos: "list[zipfile.ZipInfo]", members: "dict[str, bytes]",
+def _is_xml(member: str) -> bool:
+    low = member.lower()
+    return low.endswith(".xml") or low.endswith(".rels")
+
+
+def _hollow(deck: "bytes | Path") -> "io.BytesIO":
+    """*deck* as python-pptx is given it: every XML member (the deck's list
+    of slides, every slide, layout, master, theme and link list) as it is,
+    and every other member EMPTY. python-pptx keeps a picture, a video, a
+    sound, a font or an embedded file as plain bytes it never reads, and no
+    operation touches one; the write copies each from the original and the
+    read-back compares it there. So the deck is never unpacked whole. It
+    fails closed: a member python-pptx needs as XML that was emptied does
+    not open, and nothing is written."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(deck) if isinstance(deck, bytes) else deck) as z, \
+            zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as hollow:
+        for info in z.infolist():
+            hollow.writestr(info.filename, z.read(info) if _is_xml(info.filename) else b"")
+    out.seek(0)
+    return out
+
+
+def _copy_member(src: zipfile.ZipFile, info: zipfile.ZipInfo, out: zipfile.ZipFile,
+                 zi: zipfile.ZipInfo) -> None:
+    """One member the edit did not change, copied from the original a piece
+    at a time: a deck's video is never held whole."""
+    with src.open(info) as r, out.open(zi, "w") as w:
+        shutil.copyfileobj(r, w, _CHUNK)
+
+
+def _same_member(a: Any, b: Any) -> bool:
+    """Whether two open members hold the same bytes, compared a piece at a
+    time (``zipfile`` checks each one's CRC as it reaches its end)."""
+    while True:
+        x, y = a.read(_CHUNK), b.read(_CHUNK)
+        if x != y:
+            return False
+        if not x:
+            return True
+
+
+def _write(src_name: str, original: bytes, infos: "list[zipfile.ZipInfo]",
            changed: "dict[str, bytes]", dst: Path, shown: "list[tuple[bytes, bytes | None]]") -> None:
     """Write *dst* from the original file's members, in their order, with
     only *changed* written anew; read it back before it takes *dst*'s place."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}")
     try:
-        with zipfile.ZipFile(tmp, "w") as out:
+        with zipfile.ZipFile(io.BytesIO(original)) as src, zipfile.ZipFile(tmp, "w") as out:
             for info in infos:
                 zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
                 zi.compress_type = (info.compress_type if info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                                     else zipfile.ZIP_DEFLATED)
                 zi.external_attr = info.external_attr
-                out.writestr(zi, changed.get(info.filename, members[info.filename]))
-        _prove(src_name, tmp, members, changed, shown)
+                if info.filename in changed:
+                    out.writestr(zi, changed[info.filename])
+                    continue
+                zi.file_size = info.file_size
+                try:
+                    _copy_member(src, info, out, zi)
+                except _DAMAGED as exc:  # first unpacked here: a damaged picture, say
+                    raise PptxEditError(
+                        f"{src_name} has a damaged part ({info.filename}), so it was not copied — nothing was changed"
+                    ) from exc
+        _prove(src_name, tmp, original, changed, shown)
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
@@ -528,25 +634,36 @@ def _write(src_name: str, infos: "list[zipfile.ZipInfo]", members: "dict[str, by
                 pass
 
 
-def _prove(src_name: str, written: Path, members: "dict[str, bytes]", changed: "dict[str, bytes]",
+def _prove(src_name: str, written: Path, original: bytes, changed: "dict[str, bytes]",
            shown: "list[tuple[bytes, bytes | None]]") -> None:
     """Read the written file back: the same members, each one the original's
-    bytes unless an operation changed it, a deck that opens, and, through
+    bytes unless an operation changed it (compared one member at a time, a
+    piece at a time), a deck that opens (hollowed as the edit opened it:
+    every member it empties was just compared byte for byte), and, through
     the written deck's OWN list of slides and links (not the names this
     module wrote under), every slide it shows, in order, with its notes, the
     very slide the edit made: changed words written under another slide's
     file name cannot pass."""
     from pptx import Presentation
 
-    with zipfile.ZipFile(written) as z:
-        got = {i.filename: z.read(i) for i in z.infolist()}
-    if set(got) != set(members):
-        raise PptxEditError(f"the written copy of {src_name} did not hold the same parts — nothing was saved")
-    for name, body in got.items():
-        if body != changed.get(name, members[name]):
-            raise PptxEditError(f"the written copy of {src_name} differed in {name} — nothing was saved")
+    with zipfile.ZipFile(written) as z, zipfile.ZipFile(io.BytesIO(original)) as src:
+        got = [i.filename for i in z.infolist()]
+        if len(got) != len(set(got)) or set(got) != set(src.namelist()):
+            raise PptxEditError(f"the written copy of {src_name} did not hold the same parts — nothing was saved")
+        for info in z.infolist():
+            name = info.filename
+            try:
+                if name in changed:
+                    same = z.read(info) == changed[name]
+                else:
+                    with z.open(info) as a, src.open(name) as b:
+                        same = _same_member(a, b)
+            except _DAMAGED:
+                same = False
+            if not same:
+                raise PptxEditError(f"the written copy of {src_name} differed in {name} — nothing was saved")
     try:
-        back = _shown(Presentation(str(written)))
+        back = _shown(Presentation(_hollow(written)))
     except Exception as exc:  # noqa: BLE001
         raise PptxEditError(f"the written copy of {src_name} did not open as a deck ({exc}) — nothing was saved") from exc
     if len(back) != len(shown):
@@ -575,33 +692,54 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
     Returns one plain line per operation. Raises :class:`PptxEditError`, with
     NOTHING written, when any operation cannot be applied or the written file
     would differ from the original anywhere an operation did not change."""
-    from pptx import Presentation
-
     from .readers import _guard_office_encrypted
 
     if not operations:
         raise PptxEditError("nothing to do — pass at least one operation")
     if len(operations) > MAX_OPERATIONS:
         raise PptxEditError(f"too many operations ({len(operations)}); the limit is {MAX_OPERATIONS}")
+    big = too_big(src)
+    if big:
+        raise PptxEditError(f"{big} — nothing was changed")
     try:
         _guard_office_encrypted(src)
     except ValueError as exc:
         raise PptxEditError(str(exc)) from exc
+    # The deck is read ONCE: these bytes are what is opened, copied and
+    # compared, so a save made meanwhile can never mix into the copy.
     original = src.read_bytes()
+    if len(original) > MAX_BYTES:  # it grew after its size was read
+        raise PptxEditError(f"{src.name} is {_size(len(original))}, and a deck over {_size(MAX_BYTES)} "
+                            "is not edited here — nothing was changed")
     try:
         with zipfile.ZipFile(io.BytesIO(original)) as z:
             infos = z.infolist()
-            members = {i.filename: z.read(i) for i in infos}
     except zipfile.BadZipFile as exc:
         raise PptxEditError(f"{src.name} is not a PowerPoint deck this can open — nothing was changed") from exc
-    if len(members) != len(infos):
+    names = {i.filename for i in infos}
+    if len(names) != len(infos):
         raise PptxEditError(f"{src.name} lists one of its parts twice — nothing was changed")
+    unpacked = _unpacked_words(src.name, infos)
+    if unpacked:
+        raise PptxEditError(f"{unpacked} — nothing was changed")
+    lines, changed, shown = _apply(src.name, original, names, operations)
+    _write(src.name, original, infos, changed, dst, shown)
+    return lines
+
+
+def _apply(name: str, original: bytes, names: "set[str]", operations: "list[dict[str, Any]]"
+           ) -> "tuple[list[str], dict[str, bytes], list[tuple[bytes, bytes | None]]]":
+    """Open the deck (hollowed: ``_hollow``), apply *operations*, and return
+    what the write needs: one line per operation, the members to write anew,
+    and the slides as they will be shown."""
+    from pptx import Presentation
+
     try:
-        prs = Presentation(io.BytesIO(original))
-    except Exception as exc:  # noqa: BLE001
-        raise PptxEditError(f"{src.name} did not open as a deck ({exc}) — nothing was changed") from exc
+        prs = Presentation(_hollow(original))
+    except Exception as exc:  # noqa: BLE001 — a damaged member included
+        raise PptxEditError(f"{name} did not open as a deck ({exc}) — nothing was changed") from exc
     before = _snapshot(prs)
-    edit = _Edit(prs, src.name)
+    edit = _Edit(prs, name)
     lines: list[str] = []
     for n, op in enumerate(operations, 1):
         if not isinstance(op, dict):
@@ -646,6 +784,4 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
                                         "" if op.get("text") is None else str(op.get("text")), n))
         else:
             raise PptxEditError(f"operation {n}: unknown op \"{kind}\" — use one of {', '.join(OPS)}")
-    changed = _changed_parts(prs, before, edit.touched, set(members))
-    _write(src.name, infos, members, changed, dst, _shown(prs))
-    return lines
+    return lines, _changed_parts(prs, before, edit.touched, names), _shown(prs)

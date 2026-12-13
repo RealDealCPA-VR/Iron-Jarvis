@@ -15,6 +15,7 @@ this file is the agent-facing surface only.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import threading
 from pathlib import Path
 from typing import Any
@@ -373,10 +374,23 @@ _PPTX_SEEN_MAX = 64
 _PPTX_SEEN_LOCK = threading.Lock()
 
 
+#: What a call's Undo "saw" of a target over ``pptx_edit.MAX_BYTES``: it was
+#: not read (no Undo kept), and the write refuses that target, or one that
+#: changed since.
+_PPTX_OVER = "not read: over the size limit"
+
+
 def _file_sha(path: Path) -> str:
-    """The file's sha256, or "" when there is no file."""
+    """The file's sha256, or "" when there is no file, read a piece at a
+    time (a deck is never held whole to be hashed)."""
     try:
-        return sha256_bytes(path.read_bytes()) if path.is_file() else ""
+        if not path.is_file():
+            return ""
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
     except OSError:
         return "?"
 
@@ -442,9 +456,17 @@ class PptxEditTool(Tool):
         return source, safe_path(workspace, wanted)
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        from .pptx_edit import too_big
+
         try:
             _source, target = self._paths(args, ctx)
         except Exception:  # noqa: BLE001 — execute reports the real reason
+            return None
+        if too_big(target):
+            # Never read whole to keep an Undo: the write refuses this target
+            # (and one that shrank meanwhile, as changed), so nothing is
+            # written that an Undo would need.
+            self._keep_seen(args, target, _PPTX_OVER)
             return None
         undo = await _capture_output_undo(target, _rel(target, ctx), ctx)
         if undo is not None:
@@ -452,11 +474,15 @@ class PptxEditTool(Tool):
             # no longer that by the time it runs (a change made in between
             # would otherwise be lost by an Undo of this one).
             seen = undo.get("pre_sha256") if undo.get("kind") == "file_restore" else ""
-            with _PPTX_SEEN_LOCK:
-                while len(_PPTX_SEEN) >= _PPTX_SEEN_MAX:
-                    _PPTX_SEEN.pop(next(iter(_PPTX_SEEN)))
-                _PPTX_SEEN[id(args)] = (args, str(target), str(seen or ""))
+            self._keep_seen(args, target, str(seen or ""))
         return undo
+
+    @staticmethod
+    def _keep_seen(args: dict[str, Any], target: Path, seen: str) -> None:
+        with _PPTX_SEEN_LOCK:
+            while len(_PPTX_SEEN) >= _PPTX_SEEN_MAX:
+                _PPTX_SEEN.pop(next(iter(_PPTX_SEEN)))
+            _PPTX_SEEN[id(args)] = (args, str(target), seen)
 
     @staticmethod
     def _take_seen(args: dict[str, Any], target: Path) -> "str | None":
@@ -474,7 +500,7 @@ class PptxEditTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from . import versions
         from .office_live import deck_has_open
-        from .pptx_edit import SUFFIXES, PptxEditError, edit_pptx
+        from .pptx_edit import SUFFIXES, PptxEditError, edit_pptx, too_big
 
         operations = [op for op in (args.get("operations") or []) if isinstance(op, dict)]
         if not operations:
@@ -524,6 +550,14 @@ class PptxEditTool(Tool):
                     raise PptxEditError(
                         f"{target.name} is open in PowerPoint, so it was not written over and nothing was "
                         "changed. Close it there, or name another output"
+                    )
+                over = too_big(target)
+                if over:
+                    # Its Undo was never read whole (capture_undo), so it is
+                    # never written over.
+                    raise PptxEditError(
+                        f"{over} — nothing was changed" if versions._lock_key(source) == versions._lock_key(target)
+                        else f"{over}, so it was not written over and nothing was changed. Name another output"
                     )
                 if seen is not None and _file_sha(target) != seen:
                     raise PptxEditError(

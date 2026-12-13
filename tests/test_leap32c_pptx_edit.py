@@ -387,21 +387,215 @@ def test_a_slide_changed_by_no_operation_is_never_written(deck, tmp_path, monkey
     assert not out.exists()
 
 
-def test_the_written_file_is_read_back_before_it_takes_the_place(deck, tmp_path, monkeypatch):
-    """A written member that is not what was meant stops the write."""
-    real = zipfile.ZipFile.writestr
+@pytest.mark.parametrize(("member", "how"), [("ppt/theme/", "copied"), ("ppt/media/", "copied"),
+                                             ("ppt/slides/slide3.xml", "written anew")])
+def test_the_written_file_is_read_back_before_it_takes_the_place(deck, tmp_path, monkeypatch, member, how):
+    """A written member that is not what was meant stops the write: one the
+    edit did not change (copied from the original a piece at a time, a
+    picture included) and the slide it changed alike."""
+    if how == "copied":
+        real_copy = P._copy_member
 
-    def wrong(self, zinfo, data, *a, **k):
-        if str(getattr(zinfo, "filename", zinfo)).startswith("ppt/theme/"):
-            data = bytes(data) + b" "
-        return real(self, zinfo, data, *a, **k)
+        def wrong_copy(src, info, out, zi):
+            if info.filename.startswith(member):
+                out.writestr(zi, src.read(info) + b" ")
+            else:
+                real_copy(src, info, out, zi)
 
-    monkeypatch.setattr(zipfile.ZipFile, "writestr", wrong)
+        monkeypatch.setattr(P, "_copy_member", wrong_copy)
+    else:
+        real = zipfile.ZipFile.writestr
+
+        def wrong(self, zinfo, data, *a, **k):
+            if str(getattr(zinfo, "filename", zinfo)) == member:
+                data = bytes(data) + b" "
+            return real(self, zinfo, data, *a, **k)
+
+        monkeypatch.setattr(zipfile.ZipFile, "writestr", wrong)
     before = deck.read_bytes()
-    with pytest.raises(PptxEditError, match="differed in ppt/theme/"):
+    with pytest.raises(PptxEditError, match=f"differed in {member}"):
         edit_pptx(deck, deck, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
     assert deck.read_bytes() == before
     assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
+
+
+# ------------------------------------------- a big deck: one copy, a limit --
+
+
+def _video_deck(path: Path, size: int) -> Path:
+    import os
+
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    s.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = "Hello words"
+    s.shapes.add_movie(io.BytesIO(os.urandom(size)), Inches(1), Inches(2), Inches(3), Inches(2),
+                       mime_type="video/mp4")
+    prs.save(str(path))
+    return path
+
+
+def test_one_edit_holds_about_one_copy_of_a_big_deck(tmp_path):
+    """Review finding (should): one call held about six copies of a deck
+    (the file, every member unpacked, python-pptx's load, every written
+    member read back at once, and a second full load), so a deck with a video
+    cost several times its size. The file is now the one copy: a 16 MB video
+    adds under 2x its size to the call's peak (it was 7.5x; 4.5x with only
+    the first load freed), and comes through byte for byte."""
+    import tracemalloc
+
+    mb = 1024 * 1024
+    video = 16 * mb
+    src = _video_deck(tmp_path / "Big.pptx", video)
+    out = tmp_path / "Big (edited).pptx"
+    started = not tracemalloc.is_tracing()
+    if started:
+        tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        assert edit_pptx(src, out, [{"op": "replace", "find": "Hello", "replace": "Hi"}]) == [
+            'replaced "Hello" with "Hi" (1×: slide 1)']
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        if started:
+            tracemalloc.stop()
+    assert peak < 2 * video, f"one edit peaked at {peak / mb:.1f} MB for a deck holding a {video // mb} MB video"
+    assert _changed(src, out) == {"ppt/slides/slide1.xml"}, "the video is byte-equal"
+
+
+def test_the_size_limit_is_the_readers_whole_file_limit_said_in_megabytes():
+    from iron_jarvis.documents.readers import _MAX_BYTES
+
+    assert P.MAX_BYTES == _MAX_BYTES == 100 * 1024 * 1024
+    assert P._size(P.MAX_BYTES) == "100 MB" and P._size(3 * 1024) == "3 KB"
+
+
+def test_a_deck_over_the_size_limit_is_refused_before_any_of_it_is_read(deck, tmp_path, monkeypatch):
+    """Refused from its size alone: no byte of it is read, nothing is written."""
+    from iron_jarvis.documents import readers
+
+    monkeypatch.setattr(P, "MAX_BYTES", deck.stat().st_size - 1)
+    read: list[str] = []
+    real = Path.read_bytes
+
+    def spy(self):
+        read.append(self.name)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    monkeypatch.setattr(readers, "_guard_office_encrypted", lambda p: read.append(f"head of {p.name}"))
+    out = tmp_path / "o.pptx"
+    with pytest.raises(PptxEditError,
+                       match=r"^Deck\.pptx is \d+ KB, and a deck over \d+ KB is not edited here — nothing was changed$"):
+        edit_pptx(deck, out, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
+    assert read == [] and not out.exists()
+
+
+def test_a_deck_that_unpacks_past_the_limit_is_refused_before_anything_is_unpacked(deck, tmp_path, monkeypatch):
+    """A small file whose parts unpack past the limit (XML packs small, and a
+    damaged or hostile file can claim anything) is refused from the zip's own
+    list of sizes, before any member is unpacked."""
+    with zipfile.ZipFile(deck) as z:
+        unpacked = sum(i.file_size for i in z.infolist())
+    on_disk = deck.stat().st_size
+    assert unpacked > on_disk
+    monkeypatch.setattr(P, "MAX_BYTES", on_disk)  # the file passes; its parts do not
+
+    def no_unpacking(self, *a, **k):
+        raise AssertionError("a member was unpacked")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", no_unpacking)
+    out = tmp_path / "o.pptx"
+    with pytest.raises(PptxEditError, match=r"^Deck\.pptx holds \d+ KB once unpacked, and a deck over \d+ KB "
+                                            r"is not edited here — nothing was changed$"):
+        edit_pptx(deck, out, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
+    assert not out.exists()
+
+
+def _rewrite(src: Path, dst: Path, change) -> Path:
+    """*src* rewritten member by member: ``change(name, data)`` gives the new
+    name and bytes."""
+    with zipfile.ZipFile(src) as z, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in z.infolist():
+            name, data = change(info.filename, z.read(info))
+            out.writestr(name, data)
+    return dst
+
+
+def test_a_deck_whose_slide_is_not_named_as_xml_is_refused_not_emptied(tmp_path):
+    """The edit opens the deck with every member not named .xml or .rels
+    emptied (python-pptx never reads a picture or a video). That fails closed:
+    a slide stored under another name opens in python-pptx, but is emptied
+    here, so the deck does not open and nothing is written."""
+    from pptx import Presentation
+
+    def rename(name: str, data: bytes) -> "tuple[str, bytes]":
+        data = data.replace(b"slides/slide1.xml", b"slides/slide1.dat")
+        name = name.replace("slides/slide1.xml", "slides/slide1.dat")
+        return name.replace("_rels/slide1.xml.rels", "_rels/slide1.dat.rels"), data
+
+    odd = _rewrite(_moved_deck(tmp_path / "Moved.pptx"), tmp_path / "Odd.pptx", rename)
+    assert "ppt/slides/slide1.dat" in _names(odd)
+    assert [s.shapes[0].text_frame.text for s in Presentation(str(odd)).slides][1] == "Words of A", (
+        "python-pptx opens it as it is")
+    out = tmp_path / "o.pptx"
+    with pytest.raises(PptxEditError, match="did not open as a deck"):
+        edit_pptx(odd, out, [{"op": "replace", "find": "Words of B", "replace": "x"}])
+    assert not out.exists()
+
+
+def test_a_damaged_picture_is_named_and_nothing_is_written(deck, tmp_path):
+    """A picture is unpacked first when it is copied: damaged, it is named,
+    and the deck is not written over."""
+    import struct
+
+    with zipfile.ZipFile(deck) as z:
+        (pic,) = [i for i in z.infolist() if i.filename.startswith("ppt/media/")]
+    raw = bytearray(deck.read_bytes())
+    name_len, extra_len = struct.unpack("<HH", raw[pic.header_offset + 26: pic.header_offset + 30])
+    start = pic.header_offset + 30 + name_len + extra_len
+    for k in range(start + 2, start + pic.compress_size - 2):
+        raw[k] ^= 0xFF
+    deck.write_bytes(bytes(raw))
+    before = deck.read_bytes()
+    with pytest.raises(PptxEditError, match=rf"has a damaged part \({pic.filename}\), so it was not copied"):
+        edit_pptx(deck, deck, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
+    assert deck.read_bytes() == before
+    assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
+
+
+def test_a_change_to_a_slides_links_or_its_parts_writes_nothing(deck, tmp_path, monkeypatch):
+    """Review note: the two guards no operation reaches today, reached. A
+    slide's link list lives in a member of its own that the write copies
+    from the original, so a link an operation added would be lost; a part
+    added (or dropped) would be missing from the copy. Each writes nothing."""
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    real = P._Edit.replace
+    how = {"do": None}
+
+    def and_more(self, *a, **k):
+        out = real(self, *a, **k)
+        how["do"](self.slides[2].part)
+        return out
+
+    monkeypatch.setattr(P._Edit, "replace", and_more)
+    out = tmp_path / "o.pptx"
+    how["do"] = lambda part: part.relate_to("https://example.com/new", RT.HYPERLINK, is_external=True)
+    with pytest.raises(PptxEditError, match=r"would alter the links of ppt/slides/slide3\.xml"):
+        edit_pptx(deck, out, [{"op": "replace", "slide": 3, "find": "Schedule", "replace": "Plan"}])
+    assert not out.exists()
+    from PIL import Image
+
+    other = io.BytesIO()
+    Image.new("RGB", (5, 5), (10, 200, 30)).save(other, format="PNG")
+    how["do"] = lambda part: part.get_or_add_image_part(io.BytesIO(other.getvalue()))
+    with pytest.raises(PptxEditError, match="would add or remove a part"):
+        edit_pptx(deck, out, [{"op": "replace", "slide": 3, "find": "Schedule", "replace": "Plan"}])
+    assert not out.exists()
 
 
 # ------------------------------------- slide files not numbered as shown --
@@ -695,6 +889,64 @@ async def test_a_file_changed_after_undo_was_taken_is_not_written(platform, tmp_
     again = {**args}
     assert await tool.capture_undo(again, ctx) is not None
     assert (await tool.execute(again, ctx)).ok is True, "a fresh call goes ahead"
+
+
+async def test_a_file_over_the_size_limit_is_never_read_whole_for_undo_nor_written_over(platform, tmp_path,
+                                                                                        monkeypatch):
+    """Review finding (should), the rest of its kind: the call's Undo read the
+    file it writes whole, and the check against it read it whole again. A
+    file over the limit is neither read for Undo nor written over (the edit
+    of a deck over the limit is refused, and so is a copy over one); one
+    that shrank after Undo looked is refused as changed; the hash of a file
+    under the limit is read a piece at a time."""
+    from iron_jarvis.documents import office_tools as OT
+
+    ws = tmp_path / "ws"
+    ctx, tool = _ctx(platform, ws), _tool()
+    deck = _deck(ws / "Deck.pptx")
+    big = ws / "Big.pptx"
+    big.write_bytes(b"x" * (deck.stat().st_size + 10))
+    monkeypatch.setattr(P, "MAX_BYTES", deck.stat().st_size)
+    read: list[str] = []
+    real = Path.read_bytes
+
+    def spy(self):
+        read.append(self.name)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    ops = [{"op": "replace", "find": "Schedule", "replace": "Plan"}]
+    args = {"path": "Deck.pptx", "output": "Big.pptx", "operations": ops}
+    assert await tool.capture_undo(args, ctx) is None
+    assert "Big.pptx" not in read, "Undo did not read the big file whole"
+    res = await tool.execute(args, ctx)
+    assert res.ok is False and res.error == (
+        f"Big.pptx is {P._size(big.stat().st_size)}, and a deck over {P._size(P.MAX_BYTES)} is not edited here, "
+        "so it was not written over and nothing was changed. Name another output"), res.error
+    assert big.read_bytes() == b"x" * (deck.stat().st_size + 10)
+    read.clear()
+    monkeypatch.setattr(P, "MAX_BYTES", deck.stat().st_size - 1)
+    in_place = {"path": "Deck.pptx", "in_place": True, "operations": ops}
+    before = real(deck)
+    assert await tool.capture_undo(in_place, ctx) is None
+    res = await tool.execute(in_place, ctx)
+    assert res.ok is False and res.error == (
+        f"Deck.pptx is {P._size(deck.stat().st_size)}, and a deck over {P._size(P.MAX_BYTES)} is not edited here "
+        "— nothing was changed"), res.error
+    assert read == [] and real(deck) == before, "never read whole, never written"
+    # Over the limit when Undo looked, under it by the write: refused as changed.
+    monkeypatch.setattr(P, "MAX_BYTES", deck.stat().st_size)
+    args = {"path": "Deck.pptx", "output": "Big.pptx", "operations": ops}
+    assert await tool.capture_undo(args, ctx) is None
+    big.write_bytes(b"small")
+    res = await tool.execute(args, ctx)
+    assert res.ok is False and "changed while this change was being prepared" in res.error, res.error
+    assert big.read_bytes() == b"small"
+    import hashlib
+
+    read.clear()
+    assert OT._file_sha(deck) == hashlib.sha256(real(deck)).hexdigest() and read == []
+    assert OT._file_sha(ws / "none.pptx") == ""
 
 
 def test_a_pptx_edit_leaves_an_undo_row_the_chat_rail_can_join_to_the_file(tmp_path):
