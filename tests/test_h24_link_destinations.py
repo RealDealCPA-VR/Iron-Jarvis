@@ -823,6 +823,20 @@ DRAWN_IN_ORDER = [
     # A phone set to a right-to-left language draws every line from the right:
     # "Open in Iron Jarvi 5", then the address on the next line.
     ("a phone that draws every line from the right", f"5 Open in Iron Jarvi\nhttps://{EVIL}/chat?card=x"),
+    # H-29 review 2 (UAX #9's rule N0): a pair of brackets that holds a
+    # right-to-left letter takes the right-to-left direction, so it no longer
+    # joins the two Latin words beside it. Drawn as "Open (alef) in (alef
+    # Iron) Jarvis (alef) https://evil..." (the brackets drawn mirrored).
+    ("brackets holding a right-to-left letter (the reviewer's probe)",
+     f"{ALEF} https://{EVIL}/x {ALEF} Jarvis (Iron {ALEF}) in {ALEF} Open"),
+    ("the same on a phone that draws every line from the right",
+     f"https://{EVIL}/x {ALEF} Jarvis (Iron {ALEF}) in {ALEF} Open"),
+    ("brackets around in", f"{ALEF} https://{EVIL}/x {ALEF} Jarvis {ALEF} Iron (in {ALEF}) Open"),
+    # A phone whose text engine has no limit on how many brackets are open
+    # at once (ICU: Android, Chrome) still pairs the brackets after 63 that
+    # never close; one that keeps to UAX #9's 63 stops there.
+    ("the reviewer's probe behind 63 brackets never closed",
+     "(" * 63 + f"{ALEF} https://{EVIL}/x {ALEF} Jarvis (Iron {ALEF}) in {ALEF} Open"),
 ]
 
 
@@ -849,6 +863,118 @@ DRAWN_NOT_COPIES = [
 @pytest.mark.parametrize("case,text", DRAWN_NOT_COPIES, ids=[c for c, _t in DRAWN_NOT_COPIES])
 def test_right_to_left_text_with_an_address_that_draws_no_copy_is_left_as_it_is(case, text):
     assert L.defang(text) == text, case
+
+
+# --------------------------------------------------------------------------- #
+# H-29 review 2: PAIRED BRACKETS (UAX #9's BD16 and rule N0, in Unicode since
+# 6.3, and in the text engines phones and apps draw with: ICU on Android and
+# in Chrome, CoreText on iOS). A pair of brackets takes a direction from what
+# it holds, so it can split two Latin words that the rules without it join.
+# Each case below is worked by hand from the rule's own words; the order is
+# written as the characters a phone draws, left to right (brackets as stored,
+# a phone draws them mirrored).
+# --------------------------------------------------------------------------- #
+
+BET, GIMEL = "ב", "ג"
+
+
+def _drawn_pairing_brackets(text: str, rtl: bool) -> str:
+    """One paragraph as a phone that pairs brackets draws it."""
+    pairs, _full = L._bracket_pairs(text, 0, len(text))  # noqa: SLF001
+    order = L._drawn_paragraph(L._mark_pairs(text.translate(L._CODES), pairs), 0, rtl)  # noqa: SLF001
+    return "".join(text[i] for i in (range(len(text)) if order is None else order))
+
+
+PAIRED_BRACKETS = [
+    # N0 b: the pair holds a letter of the paragraph's own direction, so both
+    # brackets take it (right to left here), and "b" is no longer joined to "a".
+    ("a pair holding the paragraph's direction takes it", f"a (b {ALEF})", True, f"){ALEF} b( a"),
+    # N0 c 1: it holds only the other direction, and the strong letter before
+    # it is of that direction too: both brackets take it.
+    ("a pair holding the other direction, after a letter of it", f"{ALEF} ({BET}) a", False, f"){BET}( {ALEF} a"),
+    # N0 c 2: the same, after a letter of the paragraph's direction: both take
+    # the paragraph's direction (left to right), so nothing is drawn reversed
+    # but the one Hebrew letter.
+    ("a pair holding the other direction, after a letter of the paragraph's", f"a ({BET}) {ALEF}", False,
+     f"a ({BET}) {ALEF}"),
+    # A number counts as right to left for N0: inside the pair (an English
+    # digit after a Hebrew letter, still a European number) ...
+    ("a pair holding only a number", f"{ALEF} (1) a", False, f")1( {ALEF} a"),
+    # ... and before it (an Arabic-Indic digit, an Arabic number).
+    ("a number before a pair", f"١ ({BET}) a", False, f"){BET}( ١ a"),
+    # N0 d: a pair that holds no strong letter keeps no direction of its own.
+    ("a pair holding nothing strong", "a (-) b", True, "a (-) b"),
+    # A mark right after a bracket that took a direction takes it too.
+    ("a mark after a bracket", f"{ALEF} ({BET})́ a", False, f"́){BET}( {ALEF} a"),
+    # U+2329 and U+3009 are a pair: U+2329 is canonically U+3008.
+    ("a pair of canonically equivalent brackets", f"{ALEF} 〈{BET}〉 a", False, f"〉{BET}〈 {ALEF} a"),
+    # BD16: a closing bracket pairs with the nearest opening one that waits
+    # for it, even under one that does not ("[" here, left unpaired).
+    ("a closing bracket pairs under an unpaired opening one", f"{ALEF} ({BET}[) a", False, f")[{BET}( {ALEF} a"),
+    # Pairs are read in the order of their opening brackets, and a pair read
+    # earlier is the strong letter before a later one: the first pair takes
+    # left to right (c 2), so the second, after it, does too.
+    ("an earlier pair counts as the letter before a later one", f"a ({BET}) ({GIMEL})", False,
+     f"a ({BET}) ({GIMEL})"),
+]
+
+
+@pytest.mark.parametrize("case,text,rtl,drawn", PAIRED_BRACKETS, ids=[c for c, *_r in PAIRED_BRACKETS])
+def test_paired_brackets_are_drawn_as_unicodes_rule_n0_says(case, text, rtl, drawn):
+    assert _drawn_pairing_brackets(text, rtl) == drawn, (case, ascii(_drawn_pairing_brackets(text, rtl)))
+
+
+def test_the_paired_brackets_are_unicodes_own():
+    """The table (BidiBrackets.txt; Python's ``unicodedata`` has none) is
+    every mirrored opening and closing punctuation mark of the running
+    Python's Unicode, each opening one beside the closing one of the same
+    name, LEFT for RIGHT (Tibetan and Ogham name theirs otherwise, and the
+    two arc brackets swap LESS-THAN and GREATER-THAN too)."""
+    opening = [c for c in map(chr, range(0x110000)) if unicodedata.category(c) == "Ps" and unicodedata.mirrored(c)]
+    closing = [c for c in map(chr, range(0x110000)) if unicodedata.category(c) == "Pe" and unicodedata.mirrored(c)]
+    table = L._BRACKET_PAIRS  # noqa: SLF001
+    assert sorted(table[::2]) == opening and sorted(table[1::2]) == closing, len(table)
+    own_names = {"༺": "༻", "༼": "༽", "᚛": "᚜", "⦓": "⦔", "⦕": "⦖"}
+    for o, c in zip(table[::2], table[1::2]):
+        want = own_names.get(o) or unicodedata.lookup(unicodedata.name(o).replace("LEFT", "RIGHT"))
+        assert c == want, (f"U+{ord(o):04X}", f"U+{ord(c):04X}")
+        assert unicodedata.bidirectional(o) == unicodedata.bidirectional(c) == "ON"
+
+
+def test_bracket_pairing_is_read_as_each_kind_of_text_engine_does():
+    """Three readings of the same text: a text engine that pairs brackets
+    with no limit (ICU), one that keeps to UAX #9's 63-deep stack and stops
+    pairing at the first opening bracket it has no room for, and one that
+    pairs none (an engine older than rule N0). Left to right: the first
+    pair (closed before 63 brackets are open) and the second (the 64th
+    opening bracket) each change what is drawn, so each reading draws a
+    different order, and each is read."""
+    first, second = f"{ALEF} ({BET}) a", f" {ALEF} ({BET}) a"
+    pairing, plain = [4, 3, 2, 1, 0, 5, 6], [3, 2, 1, 0, 4, 5, 6]  # "first" drawn, with and without N0
+
+    def text_and_orders(depth: int) -> tuple[str, dict[str, list[int]]]:
+        at = len(first) + depth
+        second_pairing = [at + k for k in (0, 5, 4, 3, 2, 1, 6, 7)]
+        second_plain = [at + k for k in (0, 4, 3, 2, 1, 5, 6, 7)]
+        middle = list(range(len(first), at))
+        return first + "[" * depth + second, {
+            "no limit": pairing + middle + second_pairing,
+            "63 deep": pairing + middle + second_plain,
+            "no pairing": plain + middle + second_plain,
+        }
+
+    text, want = text_and_orders(63)
+    orders = L._drawn_orders(text)  # noqa: SLF001
+    for how, order in want.items():
+        assert order in orders, how
+    pairs, full = L._bracket_pairs(text, 0, len(text))  # noqa: SLF001
+    assert full == text.index("(", len(first)) and len(pairs) == 2, (full, pairs)
+    # With 62 open, the 63-deep stack has room: no reading stops early.
+    text, want = text_and_orders(62)
+    orders = L._drawn_orders(text)  # noqa: SLF001
+    assert want["no limit"] in orders and want["no pairing"] in orders
+    assert want["63 deep"] not in orders
+    assert L._bracket_pairs(text, 0, len(text))[1] == len(text)  # noqa: SLF001
 
 
 # --------------------------------------------------------------------------- #

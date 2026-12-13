@@ -854,7 +854,8 @@ screen with its own icon.
   in which way a line is drawn (they can make letters stored backwards, or
   words stored out of order, show as the link's words) are taken out of
   every alert, and the words are also looked for in the order your phone
-  draws them beside right-to-left writing such as Hebrew or Arabic. A copy
+  draws them beside right-to-left writing such as Hebrew or Arabic, with
+  or without brackets around it. A copy
   with more of its letters swapped is
   read as text in that other script and left as it is, and so is one with a
   letter drawn from two keyboard characters (`\/` for a v). The same goes
@@ -1101,7 +1102,8 @@ every three minutes while a coding session or a Build terminal is working on
 it, or the **Check usage now** icon next to its usage); Iron Jarvis does not
 ask an idle account at night. No reading is too old to
 count: a reading is kept until its window resets, so it can be up to 5 hours
-old for the 5-hour window and up to 7 days for the weekly one, and use of
+old for the 5-hour window and up to 7 days for the weekly one (or, when the
+account gives no reset time, until a newer reading replaces it), and use of
 that account elsewhere since (another computer, or the tool's own app) may
 not be in it yet. With no reading at all, the tool starts and the account's
 own limit stops it.

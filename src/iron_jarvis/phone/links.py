@@ -732,26 +732,144 @@ _NEUTRAL = frozenset("BSWO")
 #: A paragraph that holds one of these is drawn in another order even from
 #: the left (right-to-left letters, Arabic numbers).
 _RIGHT_TO_LEFT = re.compile(r"[RAN]")
-#: One run of one class; and the spaces between two left-to-right letters
-#: (rule N1 makes them left-to-right: folded in before the runs are read).
-_RUN = re.compile(r"((.)\2*)")
+#: One run of one class (a paired bracket, ``[`` or ``]``, is a run of its
+#: own); and the spaces between two left-to-right letters (rule N1 makes
+#: them left-to-right: folded in before the runs are read; a paired bracket
+#: is never folded in, rule N0 may give it the other direction).
+_RUN = re.compile(r"[\[\]]|(.)\1*")
 _SPACES_BETWEEN_LETTERS = re.compile(r"(?<=L)[WO]+(?=L)")
+
+#: H-29 review 2: every paired bracket (Unicode's BidiBrackets.txt, Unicode
+#: 14.0 to 16.0; Python's ``unicodedata`` has no Bidi_Paired_Bracket), each
+#: opening bracket followed by its own closing one.
+_BRACKET_PAIRS = (
+    "()[]{}༺༻༼༽᚛᚜⁅⁆⁽⁾₍₎"
+    "⌈⌉⌊⌋〈〉❨❩❪❫❬❭❮❯"
+    "❰❱❲❳❴❵⟅⟆⟦⟧⟨⟩⟪⟫"
+    "⟬⟭⟮⟯⦃⦄⦅⦆⦇⦈⦉⦊⦋⦌"
+    "⦍⦐⦏⦎⦑⦒⦓⦔⦕⦖⦗⦘⧘⧙"
+    "⧚⧛⧼⧽⸢⸣⸤⸥⸦⸧⸨⸩⹕⹖"
+    "⹗⹘⹙⹚⹛⹜〈〉《》「」『』"
+    "【】〔〕〖〗〘〙〚〛﹙﹚﹛﹜"
+    "﹝﹞（）［］｛｝｟｠｢｣"
+)
+#: Each opening bracket -> the closing one it waits for; each closing one ->
+#: itself; both as their canonical equivalent (NFD: U+2329 and U+232A are
+#: U+3008 and U+3009), so a pair may mix the two.
+_CLOSER_OF = {o: unicodedata.normalize("NFD", c) for o, c in zip(_BRACKET_PAIRS[::2], _BRACKET_PAIRS[1::2])}
+_CLOSING = {c: unicodedata.normalize("NFD", c) for c in _BRACKET_PAIRS[1::2]}
+_BRACKET = re.compile("[" + re.escape(_BRACKET_PAIRS) + "]")
+#: UAX #9's BD16: its stack holds 63 opening brackets; one that finds it
+#: full stops the pairing for the rest of the paragraph.
+_BRACKET_DEPTH = 63
+
+
+def _bracket_pairs(text: str, a: int, b: int) -> tuple[list[tuple[int, int]], int]:
+    """H-29 review 2: the bracket pairs of the paragraph ``text[a:b]`` (UAX
+    #9's BD16: a closing bracket pairs with the nearest opening one still
+    open that waits for it, and closes every one opened after that; one that
+    none waits for pairs with nothing), as ``(opening, closing)`` positions
+    in ``text`` sorted by the opening one, read with no limit on how many
+    are open at once (as ICU pairs them: Android, Chrome); and the position
+    of the first opening bracket BD16's 63-deep stack has no room for (``b``
+    when none), where an engine that keeps to it stops pairing (each pair
+    closed before it is the same either way). Every bracket is of class ON
+    here (no control is left to override it). Its work grows in step with
+    the text: each opening bracket goes on the stack and comes off it once,
+    and the nearest one a closing bracket pairs with is looked up, never
+    searched for."""
+    want: list[str] = []  # the stack: the closing bracket each open one waits for
+    at: list[int] = []  # and where that open one is
+    waiting: dict[str, list[int]] = {}  # closing bracket -> the stack places waiting for it
+    pairs: list[tuple[int, int]] = []
+    full = b
+    for m in _BRACKET.finditer(text, a, b):
+        ch = m.group()
+        closer = _CLOSER_OF.get(ch)
+        if closer is not None:
+            if len(want) == _BRACKET_DEPTH and full == b:
+                full = m.start()
+            waiting.setdefault(closer, []).append(len(want))
+            want.append(closer)
+            at.append(m.start())
+            continue
+        places = waiting.get(_CLOSING[ch])
+        if not places:
+            continue
+        place = places[-1]
+        pairs.append((at[place], m.start()))
+        for w in want[place:]:
+            waiting[w].pop()
+        del want[place:], at[place:]
+    pairs.sort()
+    return pairs, full
+
+
+def _mark_pairs(codes: str, pairs: Iterable[tuple[int, int]]) -> str:
+    """``codes`` (:data:`_CODES`) with each paired bracket written ``[``
+    (opening) or ``]`` (closing), for rule N0 (:func:`_drawn_runs`)."""
+    out = list(codes)
+    for o, c in pairs:
+        out[o], out[c] = "[", "]"
+    return "".join(out)
+
+
+def _pair_brackets(t: list[str], was: list[str], edge: str) -> None:
+    """UAX #9's rule N0 on one paragraph's run classes ``t`` (after W7, in
+    place; ``edge``: the paragraph's direction). ``was``: each run's class
+    before the W rules, ``[`` or ``]`` for a paired bracket (each its own
+    run, its class in ``t`` ON). Each pair, in the order of its opening
+    bracket: when it holds a strong class of the paragraph's direction (a
+    number counts as R), both brackets take it; else when it holds the other
+    one, both take the first strong class before the opening bracket (a pair
+    read earlier counts; none: the paragraph's direction); else neither
+    changes. A mark (NSM) right after a bracket that took a class takes it."""
+    pairs: list[tuple[int, int]] = []
+    opened: list[int] = []
+    for k, c in enumerate(was):
+        if c == "[":
+            opened.append(k)
+        elif c == "]" and opened:
+            pairs.append((opened.pop(), k))
+    pairs.sort()
+    # What a pair holds is never changed before the pair is read (a pair read
+    # earlier holds it whole or ends before it), so it is counted once.
+    holds = {"L": list(itertools.accumulate((c == "L" for c in t), initial=0)),
+             "R": list(itertools.accumulate((c in "REN" for c in t), initial=0))}
+    other = "L" if edge == "R" else "R"
+    for o, c in pairs:
+        if holds[edge][c] > holds[edge][o + 1]:
+            got = edge
+        elif holds[other][c] > holds[other][o + 1]:
+            got = edge
+            for q in range(o - 1, -1, -1):
+                if t[q] in "LREN":
+                    got = "L" if t[q] == "L" else "R"
+                    break
+        else:
+            continue
+        for q in (o, c):
+            t[q] = got
+            q += 1
+            while q < len(t) and was[q] == "m":
+                t[q] = got
+                q += 1
 
 
 def _drawn_runs(codes: str, rtl: bool) -> list[tuple[int, int, int]]:
     """One paragraph's ``(start, end, level)`` runs (UAX #9's rules W1-W7,
-    N1-N2, I1-I2 and L1, read run by run; the explicit rules have nothing to
-    do: :func:`defang` drops every direction control first). ``codes``: the
-    paragraph's classes (:data:`_CODES`), no paragraph separator inside;
+    N0 (H-29 review 2), N1-N2, I1-I2 and L1, read run by run; the explicit
+    rules have nothing to do: :func:`defang` drops every direction control
+    first). ``codes``: the paragraph's classes (:data:`_CODES`, its paired
+    brackets marked by :func:`_mark_pairs`), no paragraph separator inside;
     ``rtl``: the paragraph is drawn from the right. Pure."""
     base = 1 if rtl else 0
     edge = "R" if rtl else "L"
     codes = _SPACES_BETWEEN_LETTERS.sub(lambda m: "L" * len(m.group()), codes)
-    found = _RUN.findall(codes)  # [(the run, its class)], in C
-    ends = list(itertools.accumulate(len(r) for r, _c in found))
-    runs = [(c, e - len(r), e) for (r, c), e in zip(found, ends)]
+    runs = [(m.group()[0], m.start(), m.end()) for m in _RUN.finditer(codes)]
     keep = [j for j, r in enumerate(runs) if r[0] != "b"]
-    t = [runs[j][0] for j in keep]
+    was = [runs[j][0] for j in keep]
+    t = ["O" if c in "[]" else c for c in was]
     size = [runs[j][2] - runs[j][1] for j in keep]
     m = len(t)
     prev = edge  # W1: a mark takes the class of the character before it
@@ -793,6 +911,8 @@ def _drawn_runs(codes: str, rtl: bool) -> list[tuple[int, int, int]]:
             last = c
         elif c == "E" and last == "L":
             t[k] = "L"
+    if "[" in codes:
+        _pair_brackets(t, was, edge)  # N0
     k = 0
     while k < m:  # N1, N2 (a number counts as R)
         if t[k] not in _NEUTRAL:
@@ -864,41 +984,62 @@ def _drawn_paragraph(codes: str, start: int, rtl: bool) -> "list[int] | None":
 _DRAWN_WAYS = ("ltr", "rtl", "first", "first-rtl")
 
 
+def _bracket_readings(text: str, codes: str, paras: list[tuple[int, int, str]]) -> list[str]:
+    """H-29 review 2: the classes (``codes``, :data:`_CODES`) to draw
+    ``text`` from, one for each way a phone's text engine pairs brackets
+    (rule N0): none paired (an engine older than N0, and every text with no
+    pair); every pair, with no limit on how many are open at once (ICU); and,
+    only when a paragraph has more than 63 open at once, the pairs closed
+    before its 64th opening bracket (an engine that keeps to UAX #9's 63-deep
+    stack). ``paras``: :func:`_drawn_orders`'s paragraphs. Each distinct."""
+    found = [_bracket_pairs(text, a, b) for a, b, _f in paras]
+    out = [codes]
+    if not any(pairs for pairs, _full in found):
+        return out
+    readings = [[p for pairs, _full in found for p in pairs]]
+    if any(full < b for (_pairs, full), (_a, b, _f) in zip(found, paras)):
+        readings.append([p for pairs, full in found for p in pairs if p[1] < full])
+    for pairs in readings:
+        marked = _mark_pairs(codes, pairs)
+        if marked not in out:
+            out.append(marked)
+    return out
+
+
 def _drawn_orders(text: str) -> list[list[int]]:
     """Every distinct order (indices of ``text``, left to right, paragraph
-    by paragraph) a phone may draw ``text`` in (:data:`_DRAWN_WAYS`) that is
+    by paragraph) a phone may draw ``text`` in (:data:`_DRAWN_WAYS`, each
+    with every way of pairing brackets, :func:`_bracket_readings`) that is
     not the order it is stored in. ``text`` holds no direction control.
     Pure; its work grows in step with the text."""
-    codes = text.translate(_CODES)
+    plain = text.translate(_CODES)
     paras: list[tuple[int, int, str]] = []  # start, end, its first direction
     start = 0
-    for sep in [m.start() for m in re.finditer("B", codes)] + [len(codes)]:
-        first = re.search("[LRA]", codes[start:sep])
+    for sep in [m.start() for m in re.finditer("B", plain)] + [len(plain)]:
+        first = re.search("[LRA]", plain[start:sep])
         paras.append((start, sep, first.group() if first else ""))
         start = sep + 1
-    drawn: dict[tuple[int, bool], "list[int] | None"] = {}
-
-    def para(i: int, rtl: bool) -> "list[int] | None":
-        if (i, rtl) not in drawn:
-            a, b, _f = paras[i]
-            drawn[(i, rtl)] = _drawn_paragraph(codes[a:b], a, rtl)
-        return drawn[(i, rtl)]
-
     out: list[list[int]] = []
-    for how in _DRAWN_WAYS:
-        ways = [how == "rtl" if not how.startswith("first") else (f in "RA" if f else how == "first-rtl")
-                for _a, _b, f in paras]
-        if not any(para(i, rtl) is not None for i, rtl in enumerate(ways)):
-            continue
-        order: list[int] = []
-        for i, rtl in enumerate(ways):
-            a, b, _f = paras[i]
-            got = para(i, rtl)
-            order.extend(range(a, b) if got is None else got)
-            if b < len(text):
-                order.append(b)  # the separator ends its paragraph
-        if order not in out:
-            out.append(order)
+    for codes in _bracket_readings(text, plain, paras):
+        drawn: dict[tuple[int, bool], "list[int] | None"] = {}
+        for how in _DRAWN_WAYS:
+            ways = [how == "rtl" if not how.startswith("first") else (f in "RA" if f else how == "first-rtl")
+                    for _a, _b, f in paras]
+            for i, rtl in enumerate(ways):
+                if (i, rtl) not in drawn:
+                    a, b, _f = paras[i]
+                    drawn[(i, rtl)] = _drawn_paragraph(codes[a:b], a, rtl)
+            if all(drawn[(i, rtl)] is None for i, rtl in enumerate(ways)):
+                continue
+            order: list[int] = []
+            for i, rtl in enumerate(ways):
+                a, b, _f = paras[i]
+                got = drawn[(i, rtl)]
+                order.extend(range(a, b) if got is None else got)
+                if b < len(text):
+                    order.append(b)  # the separator ends its paragraph
+            if order not in out:
+                out.append(order)
     return out
 
 
@@ -1012,7 +1153,9 @@ def defang(text: str) -> str:
     U+070F) is dropped FIRST, before the copy check and so before it is
     sent, and the check reads the text both as stored and as a phone draws
     it (:func:`_copy_spans`: right-to-left letters draw the runs beside them
-    in another order). What it then reads and what it sends differ only by
+    in another order, and a pair of brackets takes a direction from what it
+    holds, read each way a text engine pairs them, H-29 review 2). What it
+    then reads and what it sends differ only by
     format characters of class BN, which UAX #9 removes before anything is
     ordered, so the text checked is drawn as the text sent.
     Pure; its work grows in step with the text (every pattern it runs has
