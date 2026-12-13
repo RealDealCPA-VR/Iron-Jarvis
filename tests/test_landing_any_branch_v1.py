@@ -321,6 +321,36 @@ async def test_what_cannot_be_merged_says_why_and_a_fix_is_not_merged_with_the_o
     assert land_count(app) == 0
 
 
+async def test_an_attempt_a_council_host_and_an_archived_session_are_refused_with_why(app, repo):
+    """Named by its card, each is refused in words and nothing is read
+    further: an attempt (its kept attempt is on its session's branch), a
+    council's hidden host, and an archived session."""
+    from datetime import timezone
+
+    from iron_jarvis.harness import council_hosts as CH
+
+    keep_command(app, repo)
+    engine = app.state.platform.engine
+    host = await code_branch(app, repo, {"h.py": "H = 1\n"}, "Council host")
+    gone = await code_branch(app, repo, {"g.py": "G = 1\n"}, "Archived work")
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, host["sid"])
+        setup = json.loads(r.setup_json or "{}")
+        setup[CH.HOST_KEY] = {"kind": CH.KIND_BUILD_CODE, "of": "hs-1"}
+        r.setup_json = json.dumps(setup)
+        db.add(r)
+        g = db.get(ChatThreadRecord, gone["sid"])
+        g.archived_at = datetime.now(timezone.utc)
+        db.add(g)
+        db.commit()
+    status, look = await asgi(app, "GET", url(["attempt:a1", host["card"], gone["card"]]))
+    assert status == 200, look
+    why = {x["card"]: x["why"] for x in look["refused"]}
+    assert why == {"attempt:a1": MA.ATTEMPT_MERGE, host["card"]: MA.COUNCIL_HOST,
+                   gone["card"]: BA.ARCHIVED_WORK}, why
+    assert look["landings"] == [] and land_count(app) == 0
+
+
 async def test_a_session_in_its_folder_directly_has_no_branch_to_merge(app, repo):
     status, view = await asgi(app, "POST", "/build/sessions", {"folder": str(repo), "branch": False})
     assert status == 201, view

@@ -173,6 +173,10 @@ def test_chat_arms_the_merge_for_coding_work_only():
     assert RM.BOARD not in RB.build_tools_for("undo the merge")
     assert RB.TIERS[RM.MERGE] == REC.RECORD_TOOL_TIERS[RM.MERGE] == "ask"
     assert RB.TIERS[RM.UNDO] == REC.RECORD_TOOL_TIERS[RM.UNDO] == "ask"
+    # A low-trust turn (page text, a file, an email) never merges or undoes.
+    from iron_jarvis.core.trust import LOW_TRUST_DENY
+
+    assert {RM.MERGE, RM.UNDO} <= LOW_TRUST_DENY and RM.PREVIEW not in LOW_TRUST_DENY
     assert RB.TIERS[RM.PREVIEW] == REC.RECORD_TOOL_TIERS[RM.PREVIEW] == "allow"
     # D-25.2: from a paired phone (and a destination's message) it is held.
     assert PA.PHONE_HELD_TOOLS[RM.MERGE] == PA.PHONE_HELD_TOOLS[RM.UNDO]
@@ -267,8 +271,14 @@ async def test_both_lanes_give_the_same_card_and_a_yes_merges_exactly_the_listed
     # The Undo from chat: its card says the plan; the yes puts main back.
     undo = app.state.platform.registry.get(RM.UNDO)
     ctx = _ctx(app, "chat_undo")
+    merged_at = git("rev-parse", "main", cwd=repo)
+    # No card shown first: nothing is undone.
+    res = await undo.execute({}, ctx)
+    assert not res.ok and res.error == RM.NO_UNDO_CARD, res
+    assert git("rev-parse", "main", cwd=repo) == merged_at
     check = await undo.spend_check({}, ctx)
     assert check is not None and check.ask is True and check.once_only is True, check
+    assert check.attended_only is True, check
     assert f"Undo puts main back at {before[:7]}" in check.words, check.words
     res = await undo.execute({}, ctx)
     assert res.ok, res.error

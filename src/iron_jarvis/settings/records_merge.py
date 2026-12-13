@@ -75,7 +75,7 @@ UNDO_CHANGED = "Nothing was undone: {words}"
 #: How long a yes waits for its merge to end before it says it carries on.
 WAIT_S = 90.0
 #: What the approval card says why it asks (the dashboard's twin is
-#: ``lib/mergeAsk.ts``).
+#: ``lib/mergeAny.ts``).
 PUSH_LINE = "Nothing is pushed. Undo puts it back."
 
 _CARDS_MAX = 64
@@ -232,7 +232,7 @@ def preview_words(out: dict[str, Any], *, hide: bool = False) -> str:
 def card_of(out: dict[str, Any]) -> dict[str, Any]:
     """The approval card (``SpendCheck.card``): the landings as the preview
     route reads them, ``kind: merge``. The dashboard decodes it
-    (``lib/mergeAsk.ts``); the words say the same."""
+    (``lib/mergeAny.ts``); the words say the same."""
     keep = ("id", "night", "folder", "folder_name", "into", "base", "base_short", "words", "blocked", "steps",
             "left", "merged", "ready", "green", "total", "command", "command_words")
     return {"kind": "merge", "night": str(out.get("night") or ""),
