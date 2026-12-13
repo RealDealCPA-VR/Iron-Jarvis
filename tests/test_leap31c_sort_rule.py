@@ -11,7 +11,7 @@ that arrived, and carries out exactly that plan, with nobody there:
 * only a rule's OWN run (read from the run's row) skips "the user has not
   seen the plan": a chat still is refused; a rule's run is refused a move
   with no plan, or a move its plan does not hold;
-* a rule's run never splits a PDF: it moves it whole;
+* a sorting rule moves a PDF whole; a scan's own plan waits for the user;
 * its moves are read by the rule's Limits (a move outside them stops the
   run), and its rehearsal counts them ("move 2 groups of files");
 * no other run holds the sorting tools.
@@ -277,8 +277,10 @@ def test_a_file_outside_the_folder_is_never_planned_with_it(desk):
     assert stray.exists()
 
 
-def test_a_rules_run_moves_a_pdf_whole_and_never_splits_it(desk):
+def test_a_sorting_rule_moves_a_pdf_whole_and_a_scan_plan_waits_for_the_user(desk, monkeypatch):
     from fpdf import FPDF
+
+    from .test_leap31c_learned_folder import ScanPlanner
 
     _app, p, _client, ws, _planner = desk
     pdf = FPDF()
@@ -288,11 +290,24 @@ def test_a_rules_run_moves_a_pdf_whole_and_never_splits_it(desk):
         pdf.cell(0, 8, "Northwind Bank statement", new_x="LMARGIN", new_y="NEXT")
     scan = ws / "nw_apr.pdf"
     pdf.output(str(scan))
-    made = _invoke(p, "stack_plan", {"path": str(scan)}, _run_ctx(p, ws, _run_row(p, ws)))
+    sid = _run_row(p, ws)
+    made = _invoke(p, "stack_plan", {"path": str(ws), "files": [str(scan)]}, _run_ctx(p, ws, sid))
     assert made.ok, made.error
     card = made.data["stack_plan"]
     assert card["kind"] == "folder_sort" and [r["from"] for r in card["rows"]] == ["nw_apr.pdf"]
-    assert card["rows"][0]["to"] == "Statements/nw_apr.pdf"
+    assert card["rows"][0]["to"] == "Statements/nw_apr.pdf", "moved whole"
+
+    # Asked for the scan itself, a rule's run gets the scan's plan as before
+    # (31-a): it waits for the user's Confirm, and the run is told how to
+    # move the scan whole instead. Nothing is written.
+    monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
+    before = sorted(x.name for x in ws.rglob("*"))
+    made = _invoke(p, "stack_plan", {"path": str(scan)}, _run_ctx(p, ws, sid))
+    assert made.ok, made.error
+    assert made.data["stack_plan"]["kind"] == "stack"
+    assert json.dumps({"path": str(ws), "files": [str(scan)]}, ensure_ascii=False) in made.output
+    assert sorted(x.name for x in ws.rglob("*")) == before
+    assert "stack_apply" not in SORT_RULE_TOOLS, "a sorting rule's run never holds the scan's Confirm"
 
 
 # --------------------------------------------------------------------------- #

@@ -159,9 +159,9 @@ class StackPlanTool(Tool):
             return await self._plan_folder(path, ctx, only=only, own_rule=own_rule)
         if not exists:
             return ToolResult(ok=False, error=f"There is no file at {path}.")
-        if own_rule:
-            # A rule's run moves a file into its place where it is; it never
-            # splits one into new documents (that is done on a card in chat).
+        if own_rule and path.suffix.lower() != ".pdf":
+            # A rule's run given one file that is not a scan: the only plan
+            # there is for it is its place in its folder (moved whole).
             return await self._plan_folder(path.parent, ctx, only=[str(path)], own_rule=own_rule)
         if path.suffix.lower() != ".pdf":
             return ToolResult(ok=False, error=f"{path.name} is not a PDF. Sorting a scan works on a PDF.")
@@ -245,6 +245,15 @@ class StackPlanTool(Tool):
         elif unread:
             lines.append("No connected model can read pictures, so those pages stay in \"Not sure\" unless the "
                          "user moves them.")
+        if own_rule:
+            # Idea 31-c: a rule's run shows no card to anybody, so this plan
+            # waits for the user. Sorting what arrives moves the scan whole.
+            folder = path.parent
+            lines.append(
+                "This run was started by a rule, so nobody sees this card now: the scan is split only when the "
+                "user confirms it there. To put the scan into its place whole instead, call stack_plan with "
+                + json.dumps({"path": str(folder), "files": [str(path)]}, ensure_ascii=False) + "."
+            )
         return ToolResult(ok=True, output="\n".join(lines), data={"stack_plan": card, "plan_id": plan["id"]})
 
 

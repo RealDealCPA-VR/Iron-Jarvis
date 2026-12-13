@@ -165,9 +165,9 @@ on each new file is planned the same way and moved with nobody there:
 - it moves files only as its own plan says, and only inside the folders its
   Limits allow; a move outside them stops the run, and the rule's row says
   **Needs you**;
-- a PDF is moved whole, never split (sorting a scan into its documents is
-  done on its card in a chat); a file with the same bytes as one already in
-  the folder is set aside in Iron Jarvis's trash, never deleted;
+- a PDF is moved whole: sorting a scan into its documents waits for you to
+  confirm it on its card; a file with the same bytes as one already in the
+  folder is set aside in Iron Jarvis's trash, never deleted;
 - its moves are kept like any sort's, with one Undo that puts every file
   back;
 - a file the rule's own sort moved never starts the rule again.

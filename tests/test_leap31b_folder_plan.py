@@ -194,7 +194,7 @@ def test_a_copy_is_set_aside_and_never_asked_about():
 
 def test_the_answer_is_parsed_with_the_one_recovery_parser():
     parsed = F.parse_answer('Sure! ```json\n{"files": [{"n": "2", "folder": "X", "name": "y"}, {"n": 2, "folder": "Z"}]}\n```')
-    assert parsed == {2: {"folder": "X", "name": "y", "reason": "", "stay": False}}
+    assert parsed == {2: {"folder": "X", "name": "y", "reason": "", "kind": "", "sender": "", "stay": False}}
     with pytest.raises(S.StackError):
         F.parse_answer("I could not decide.")
 
