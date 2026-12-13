@@ -459,6 +459,15 @@ async def test_a_deck_open_in_powerpoint_is_never_written_under_it(platform, tmp
     assert deck.read_bytes() == before
     copy = await tool.execute({"path": "Deck.pptx", "operations": ops}, ctx)
     assert copy.ok is True and "made from the file as last saved" in copy.output
+    # The copy's own name open in PowerPoint (the copy made above, say): not
+    # written over under it, and said so.
+    made = ws / "Deck (edited).pptx"
+    was = made.read_bytes()
+    (ws / "~$Deck (edited).pptx").write_bytes(b"owner")
+    again = await tool.execute({"path": "Deck.pptx", "operations": ops}, ctx)
+    assert again.ok is False and "Deck (edited).pptx is open in PowerPoint" in again.error, again.error
+    assert made.read_bytes() == was
+    (ws / "~$Deck (edited).pptx").unlink()
     monkeypatch.setenv(office_live.SEEN_ENV, "word")
     assert office_live.deck_has_open(deck) is False, "PowerPoint not running: an owner file left behind does not count"
     monkeypatch.setenv(office_live.SEEN_ENV, "powerpoint")

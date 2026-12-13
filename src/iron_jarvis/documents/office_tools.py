@@ -518,6 +518,13 @@ class PptxEditTool(Tool):
                         f"{source.name} is open in PowerPoint, so nothing was changed here. Change it there "
                         "(slides_live_edit changes the open deck), or close it in PowerPoint first"
                     )
+                if versions._lock_key(source) != versions._lock_key(target) and deck_has_open(target):
+                    # The copy's own name is open in PowerPoint (an earlier
+                    # copy, say): never written over under it.
+                    raise PptxEditError(
+                        f"{target.name} is open in PowerPoint, so it was not written over and nothing was "
+                        "changed. Close it there, or name another output"
+                    )
                 if seen is not None and _file_sha(target) != seen:
                     raise PptxEditError(
                         f"{target.name} changed while this change was being prepared, so nothing was changed. "

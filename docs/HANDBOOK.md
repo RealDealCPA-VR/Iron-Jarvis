@@ -157,7 +157,8 @@ line.
 - **What it will not change.** A deck open in PowerPoint is never changed
   under it: change it there (Jarvis can change the deck open in PowerPoint
   too), or close it first. A copy can still be made, from the deck as last
-  saved, and Jarvis says so. It also leaves merged table cells, words that
+  saved, and Jarvis says so; a copy is never written over a file of the same
+  name that is open in PowerPoint. It also leaves merged table cells, words that
   hold a link, the slide number, date and footer PowerPoint fills in, words
   inside a chart, a slide's speaker notes where it has none yet, a .ppt or
   .odp (convert it to .pptx first), a deck with macros or a template, and a
