@@ -618,3 +618,45 @@ async def test_a_try_deleted_with_its_runs_is_recorded_as_not_counted_never_sile
     kept = later.decoded_checkpoint()
     assert kept.get("last_session_id") not in ("", None, root.id), kept
     assert kept.get("spend_not_counted") == SPEND_NOT_COUNTED_WORDS, kept
+
+
+async def test_a_session_row_the_gate_cannot_read_is_counted_before_the_next_try_overwrites_its_marker(
+    engine, platform, orchestrator, monkeypatch
+):
+    """H-29 review (a note, not taken): the gate's read of the try's row
+    fails just then. Leaving the marker up for "a later read" would lose the
+    try: the next try writes its own marker right after the gate
+    (``run_iteration``), so no later read ever sees this one. The gate counts
+    it from its run records instead (they are read apart from the row), once,
+    and the next try runs and is counted too: two tries, both spends."""
+    from iron_jarvis.goals import engine as E
+
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget=BUDGET, agent_name="team")
+    await engine.run_iteration(goal.id)
+    (root,) = _tries(platform, goal.id)
+    _crash_mid_try(platform, goal.id, root.id)
+    orchestrator.reconcile_interrupted_sessions()
+    engine.store.set_checkpoint(goal.id, {"running_session_id": root.id})
+
+    def unreadable(_engine):  # noqa: ANN001 — the database could not be read just then
+        raise RuntimeError("database is locked")
+
+    real_gate = engine._count_a_left_marker  # noqa: SLF001
+    gated: list[str] = []
+
+    def gate_with_a_failed_row_read(goal):  # noqa: ANN001
+        gated.append(goal.id)
+        with monkeypatch.context() as m:
+            m.setattr(E, "session_scope", unreadable)
+            return real_gate(goal)
+
+    monkeypatch.setattr(engine, "_count_a_left_marker", gate_with_a_failed_row_read)
+    await engine.run_iteration(goal.id)
+    assert gated == [goal.id], gated
+    assert len(_tries(platform, goal.id)) == 2, "the next try ran"
+    after = engine.store.get(goal.id)
+    spent = after.decoded_spent()
+    assert spent["dollars"] == pytest.approx(2 * TEAM_DOLLARS) and spent["tokens"] == 2 * TEAM_TOKENS, spent
+    assert spent["iterations"] == 2, spent
+    assert "spend_not_counted" not in after.decoded_checkpoint(), after.decoded_checkpoint()
