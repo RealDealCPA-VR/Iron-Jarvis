@@ -313,7 +313,10 @@ async def test_every_push_or_merge_door_asks_first_on_a_stale_phone(setup, now, 
 #: A route of the kind: it pushes, opens a pull request or merges.
 _KIND_PATH = re.compile(r"/git/(push|pr|merge)$|/land$|/land/\{[^}]+\}/undo$|/pr-comments/send$")
 _KIND_CALL = re.compile(r"\bB\.push\(|\bB\.merge\(|create_pr\(|folder_push\(|folder_pr\(|\bL\.undo\(|"
-                        r"\bawait land\(|\bawait undo\(|push_fix\(")
+                        r"\bawait land\(|\bawait undo\(|push_fix\(|"
+                        # 25-c: a merge started through 25-a's own start
+                        # (``routes/merge_any.start`` → ``start_landing``).
+                        r"\bstart_landing\(|\bawait start\(")
 
 
 def test_every_push_or_merge_route_the_door_lets_through_is_held_to_the_day(setup):
