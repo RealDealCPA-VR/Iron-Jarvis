@@ -118,7 +118,7 @@ export function BranchMerge({
       className="min-w-0 space-y-2 rounded-2xl border border-white/[0.08] bg-ink-850/95 p-3"
     >
       <div className="flex min-w-0 items-start justify-between gap-2">
-        <h3 className="min-w-0 break-words text-[13.5px] font-semibold text-zinc-100">{head}</h3>
+        <h3 className="min-w-0 break-words text-[14px] font-semibold text-zinc-100">{head}</h3>
         <button
           type="button"
           aria-label="Close"
@@ -130,18 +130,18 @@ export function BranchMerge({
       </div>
       {!look && !problem ? <Loader2 size={14} className="animate-spin text-zinc-500" aria-label="Reading" /> : null}
       {look?.emergencyStop ? (
-        <p role="alert" className="break-words text-[12.5px] text-tone-danger">
+        <p role="alert" className="break-words text-[13px] text-tone-danger">
           Emergency stop is on, so nothing is merged. Turn it off first.
         </p>
       ) : null}
       {look?.refused.map((r) => (
-        <p key={r.card} role="alert" data-testid="branch-merge-refused" className="break-words text-[12.5px] text-zinc-300">
+        <p key={r.card} role="alert" data-testid="branch-merge-refused" className="break-words text-[13px] text-zinc-300">
           {r.why}
         </p>
       ))}
       {merge ? (
         running ? (
-          <p role="status" data-testid="branch-merge-running" className="break-words text-[12.5px] text-zinc-300">
+          <p role="status" data-testid="branch-merge-running" className="break-words text-[13px] text-zinc-300">
             <Loader2 size={12} className="mr-1 inline animate-spin" aria-hidden />
             {runningWords(merge)}
           </p>
@@ -151,7 +151,7 @@ export function BranchMerge({
       ) : landing ? (
         <>
           {landing.merged.length ? (
-            <p className="break-words text-[12.5px] text-zinc-300">
+            <p className="break-words text-[13px] text-zinc-300">
               Already merged into {landing.merged[0].into || landing.base}.
             </p>
           ) : null}
@@ -161,7 +161,7 @@ export function BranchMerge({
         </>
       ) : null}
       {problem ? (
-        <p role="alert" data-testid="branch-merge-problem" className="break-words text-[12.5px] text-tone-danger">
+        <p role="alert" data-testid="branch-merge-problem" className="break-words text-[13px] text-tone-danger">
           {problem}
         </p>
       ) : null}

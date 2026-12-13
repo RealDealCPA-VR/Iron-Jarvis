@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Merge any coding branch the way Merge all merges, and merge from chat (v1.736.0)
+
+**From a session's Branch view.** A Chat › Code or Build › Code session that
+works on a branch of its own now merges the same way **Merge all that
+passed** merges the night's work. In the session's **Changes** pane, under
+**Branch**, press **Merge into main…** (it names the branch the session
+started from). A card opens in place and shows what would be merged before
+anything is: the branch, its commits, its files with lines added and
+removed, the branch it goes into, the tests run after it, and a clash, if
+there is one (*Merging would clash in a.py.*). **Merge it** merges exactly
+what the card showed, in a copy of the folder, with the tests after it, and
+moves your branch once at the end. If the session's branch moved since you
+looked, it says *Something changed since you looked* and merges nothing; the
+card then shows what is true now. The result line offers **Undo** the way
+Merge all does: it puts main back exactly as it was when nothing came after
+it and it was not pushed, else it adds commits that reverse the merge. A
+session that holds the attempt you kept from the council merges the same
+way: its branch has that attempt. A Build › Code session is held while it
+merges, so nothing else changes its branch meanwhile. Nothing is ever
+pushed: you push.
+
+**From chat.** Say *"merge last night's work"*, or name coding sessions too
+(*"merge last night's work and my Build session's branch"*). Chat shows the
+same preview on its card: every branch in the order it would merge, its
+commits and files, what would clash and what is left out, and why. **Allow
+once** merges exactly that list; if anything moved since the card was shown,
+nothing is merged and it says so. **Deny** merges nothing. The card asks
+every time, in every approval level, and only while you are there: a
+schedule or a rule never merges. A night's tasks and sessions named together
+merge together, from one preview. To merge a session's branch, chat reads
+the board, which names each card that can be merged. *"What would be merged
+from last night?"* only shows the list. *"Undo the merge"* shows a card that
+says which Undo it gets, and only your yes runs it. While Emergency stop is
+on, chat shows no merge card and merges nothing.
+
+**On your phone.** The night's message now says how many passed: *5 passed:
+merge them in the app.* It merges nothing, and neither does a reply to it:
+asked from your phone, chat says that branches are merged in the app on your
+PC. Look at the list there, then merge from Coding sessions › Last night or
+from chat on your PC.
+
+---
+
 ## Search the public list of extensions (v1.747.0)
 
 When the extension you want is not in the **Directory**, you can look for it

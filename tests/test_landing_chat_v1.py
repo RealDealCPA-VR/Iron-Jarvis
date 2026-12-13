@@ -337,6 +337,48 @@ async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):
     assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
 
 
+#: The runtime's words for a call only an attended run may ask (the tail).
+NOBODY_WATCHING = ("Iron Jarvis asks the user before this every time, and nobody is watching this run to "
+                   "answer, so it was not done. Ask the user to do it from chat.")
+
+
+@pytest.mark.parametrize("origin", ["schedule:nightly", "reflex:merge-at-nine"])
+async def test_a_schedule_or_a_rule_never_merges(app, repo, monkeypatch, origin):
+    """A run nobody is watching (a schedule, a rule) that calls the merge is
+    refused in words and parks no card; even a yes, were one asked, would
+    not count. Nothing is merged."""
+    import asyncio
+
+    from iron_jarvis.core.models import AgentType
+    from tests.test_trust_posture_v1298 import _definition, _invocations
+
+    w = await world(app, repo)
+    p = app.state.platform
+    orch = app.state.orchestrator
+    if getattr(p, "orchestrator", None) is None:
+        p.orchestrator = orch
+    seen = chat_model(app, monkeypatch, w["call"])
+    asked: list[dict] = []
+    real = p.event_bus.publish
+
+    async def spy(etype, payload=None, session_id=None, **kw):
+        out = await real(etype, payload, session_id=session_id, **kw)
+        if str(etype) == "approval.requested":
+            asked.append(dict(payload or {}))
+            asyncio.get_running_loop().call_soon(p.approvals.resolve, (payload or {}).get("approval_id"), "once")
+        return out
+
+    monkeypatch.setattr(p.event_bus, "publish", spy)
+    before = git("rev-parse", "main", cwd=repo)
+    session = await orch.create_session(ASK, AgentType.BUILDER, origin=origin)
+    await orch.run_session(session.id, definition=_definition(RM.PREVIEW, RM.MERGE))
+    assert seen["rounds"] >= 1, "the run's model never called the merge"
+    assert asked == [], "an unattended run parked for an answer"
+    (row,) = [r for r in _invocations(p.engine, session.id) if r.tool == RM.MERGE]
+    assert row.ok is False and row.output.endswith(NOBODY_WATCHING), row.output
+    assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+
 def test_the_board_names_the_cards_that_can_be_merged():
     """``coding_board``'s words name each card that can be merged by its id
     (``night_land``'s ``cards``), as they name the cards for Tonight."""
