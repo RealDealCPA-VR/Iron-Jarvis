@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.736.0
+
+**Change the words of a saved deck, and chat beside Word or PowerPoint.** Say "change the date on slide 3 of Quarterly review.pptx" in Chat about a deck saved on this PC, and Jarvis changes those words in the file and keeps its look.
+
 ## v1.735.0
 
 **Coding tools in your Build terminals are on the Board.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, the Board's **Coding** view now shows it as a card, beside your coding sessions and night tasks.
@@ -77,7 +81,3 @@
 ## v1.717.0
 
 **Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
-
-## v1.716.0
-
-**Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.

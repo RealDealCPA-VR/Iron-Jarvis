@@ -212,6 +212,35 @@ def test_words_it_does_not_change_are_named_and_nothing_is_written(deck, tmp_pat
     assert not out.exists()
 
 
+def test_the_words_on_two_sides_of_a_line_break_or_a_field_never_join_into_one_match(tmp_path):
+    """A phrase is matched inside one run group: a line break or a field
+    PowerPoint fills in ends it (``_segments``). Joined, "Line one" + "line
+    two" and "Due " + "today" would match and the new words would land on one
+    side of the break or field, moving it."""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    lp = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.paragraphs[0]
+    lp.add_run().text = "Line one"
+    lp.add_line_break()
+    lp.add_run().text = "line two"
+    fp = slide.shapes.add_textbox(Inches(1), Inches(3), Inches(4), Inches(1)).text_frame.paragraphs[0]
+    fp.add_run().text = "Due "
+    _field(fp, "3/3/2026")
+    fp.add_run().text = "today"
+    src = tmp_path / "Breaks.pptx"
+    prs.save(str(src))
+    out = tmp_path / "x.pptx"
+    for find in ("Line oneline two", "Due today"):
+        with pytest.raises(PptxEditError, match="was not found"):
+            edit_pptx(src, out, [{"op": "replace", "find": find, "replace": "y"}])
+        assert not out.exists(), find
+    edit_pptx(src, out, [{"op": "replace", "find": "line two", "replace": "line 2"}])
+    assert _changed(src, out) == {"ppt/slides/slide1.xml"}
+
+
 def test_words_inside_a_chart_are_not_searched_and_the_chart_is_left_alone(tmp_path):
     """A chart keeps its words in a part of its own: ``replace`` reads the
     slides' shapes, tables and notes only, so a word only a chart holds is
