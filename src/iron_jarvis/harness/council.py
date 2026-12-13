@@ -439,7 +439,11 @@ def tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, Any]],
             account = helper_account(svc, parent, want)
         except Refused as exc:
             raise CouncilRefused(f"{str(exc).rstrip('.')}. Nothing started.", 409) from None
-    usage = MT.usage_for(platform, provider, account) if provider and cost == "plan" else None
+    # H-29: only the seat's OWN account is named, with its window. A seat with
+    # none is made with none (its session takes the first free account when
+    # it starts, which may not be the first one ready now): the card names no
+    # account rather than one the tool may not run on.
+    usage = MT.usage_for(platform, provider, account) if provider and cost == "plan" and account else None
     window = None
     name = ""
     if usage:

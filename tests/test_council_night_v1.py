@@ -2029,3 +2029,37 @@ def test_the_floor_is_read_on_the_window_nearest_its_limit(tmp_path, monkeypatch
     with pytest.raises(C.CouncilRefused) as refused:
         _seat(app, "claude-code")
     assert str(refused.value).startswith(_said("claude-code", "A", "floor")), refused.value
+
+
+# --------------------------------------------------------------------------- #
+# H-29 (the H-22 reviewer's note): the DAY council's start card named an
+# account its tool seat does not run on. A seat with no account of its own
+# (the session's own login, an account in no group) is made with none, so the
+# session takes the account manager's first free account WHEN IT STARTS; the
+# card named the first ready one read for the card (``usage_for`` with no
+# account) and showed that account's window. It names only the account the
+# seat runs on, or none.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_days_start_card_names_only_the_account_the_tool_seat_runs_on(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["room", "room"], used=42.0)
+    svc = app.state.platform.hosted
+    seat = C.tool_seat(app.state.platform, svc, "claude-code", rows=svc.harnesses(), local_only=False,
+                       approval_mode="ask", caller_pin=None)
+    assert seat.account == "", seat  # made with none: the session's own pick when it starts
+    view = seat.view()
+    assert (seat.account_name, seat.window) == ("", None), seat
+    assert "account_name" not in view and "percent" not in view, view
+    assert view["line"] == "Claude Code on your plan", view
+    # A seat on an account of its own: the card names THAT account, with its window.
+    parent = SimpleNamespace(harness="claude-code", account="claude-code-B", account_name="B")
+    seat = C.tool_seat(app.state.platform, svc, "claude-code", rows=svc.harnesses(), local_only=False,
+                       approval_mode="ask", caller_pin=None, parent=parent)
+    assert (seat.account, seat.account_name, (seat.window or {}).get("percent")) == ("claude-code-B", "B", 42), seat
+    assert seat.view()["account_name"] == "B" and seat.view()["percent"] == 42
