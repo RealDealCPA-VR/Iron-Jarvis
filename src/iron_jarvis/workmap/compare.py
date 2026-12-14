@@ -229,6 +229,10 @@ _ASK_END_RX = re.compile(
 _SECOND_ASK_RX = re.compile(r"^\s*(?:[,;:&]|(?:and|or|but|then|also|plus|vs|versus)\b)", re.IGNORECASE)
 #: How many more ends one ask may take in.
 _ASK_ENDS = 3
+#: H-31 (part D; H-30's open item, review 5): right after an end of an ask,
+#: an apostrophe s and a word: the end says WHOSE something is ("last
+#: time's figures", "last year's subscribers"), so it names something.
+_NAMES_SOMETHING_RX = re.compile(r"['\u2019]s\s+\w")
 
 
 def _ask(words: str) -> "tuple[str, str, bool] | None":
@@ -239,7 +243,14 @@ def _ask(words: str) -> "tuple[str, str, bool] | None":
     word of an ask): ``held`` then, and only a piece of exactly those words
     may answer (:func:`_wanted`). Before, the first end closed the ask, so
     the answer the line of choices suggests for "Budget with last time's
-    figures" asked about "Budget" and told that other work's time."""
+    figures" asked about "Budget" and told that other work's time.
+
+    H-31 (part D): a later end that names something
+    (:data:`_NAMES_SOMETHING_RX`: "… before I send it to last year's
+    subscribers") never closes an ask whose own end names nothing ("compare
+    the newsletter with last time"): the words between are the owner's own
+    sentence going on, not part of a name. After an end that names
+    something ("Budget with last time's figures"), the ask still runs on."""
     m = _ASK_RX.search(words)
     if not m:
         return None
@@ -251,6 +262,8 @@ def _ask(words: str) -> "tuple[str, str, bool] | None":
             break
         between = n.group("between")
         if _SECOND_ASK_RX.match(between) or keys.words(between) & _COMPARE_FORMS:
+            break
+        if not _NAMES_SOMETHING_RX.match(words, at) and _NAMES_SOMETHING_RX.match(words, n.end()):
             break
         stop, at, last, held = n.start("end"), n.end(), bool(n.group("last")), True
     return words[start:stop], (LAST_TIME if last else A_YEAR_AGO), held
