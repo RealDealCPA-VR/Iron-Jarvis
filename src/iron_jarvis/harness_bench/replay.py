@@ -18,10 +18,15 @@ it changed):
   the session's FIRST kept change (the change of its first kept reply,
   whatever that reply's check said): a later change answered a later
   message;
-* the CHANGE holds that request's work alone: a commit that also holds other
-  work the coding record kept as it happened (a reply to a later message,
-  another session's reply, a coding tool's turn: :func:`_holds_other_work`)
-  makes no task, so a model is never graded on work it was never asked for;
+* the CHANGE holds that request's work alone: a commit that also may hold
+  other work the coding record kept as it happened (a reply to a later
+  message, another session's reply, a coding tool's turn:
+  :func:`_holds_other_work`, file by file: a file of that work no commit
+  touched since it ended; a coding tool's or a command's work may have
+  touched any file) makes no task, and neither does one whose earlier work
+  was not all read (read by time up to the change, at most
+  :data:`OTHERS_READ` rows: what was not read is never taken as not there);
+  work the record never saw (edits made by hand) is not told apart;
 * ONE TASK PER CHANGE: replies to the first message that one commit kept
   (the user committed once after several) are one task, the oldest piece's
   (:func:`one_per_change`), and a change drawn for a model and version is
@@ -293,11 +298,12 @@ class Piece:
     #: the user's (a steer during a reply included; the daemon's own carry-on
     #: not) came before it. Else its request never asked for its work alone.
     first_asked: bool = False
-    #: Every other piece of work the coding record kept as it happened in the
-    #: folder and that was not let go, but the replies to this session's
-    #: first message: one of them in the kept change makes it work the first
-    #: message never asked for (:func:`_holds_other_work`).
-    others: "tuple[Other, ...]" = ()
+    #: The folder's other recorded work, read by time up to the kept change
+    #: once its commit is known (:class:`_OtherWork`, one per
+    #: :func:`pieces`): one piece of it in the change makes it work the
+    #: first message never asked for (:func:`_holds_other_work`). None = not
+    #: known (no task).
+    reader: "_OtherWork | None" = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -370,8 +376,10 @@ def _text_of(content: Any) -> str:
     return ""
 
 
-#: The newest pieces of other recorded work read in one folder in one pass
-#: (:attr:`Piece.others`).
+#: The most pieces of other recorded work one read takes in a folder: the
+#: newest that ended at or before the kept change was made
+#: (:meth:`_OtherWork.upto`). More than that: what was not read is never
+#: taken as not there (:func:`_holds_other_work`).
 OTHERS_READ = 200
 
 
@@ -405,14 +413,107 @@ def _turn_of(ref: str, sid: str, unit: str) -> str:
     return rest.rsplit(":", 1)[0] if unit == SB.UNIT_ATTEMPT and ":" in rest else rest
 
 
+def _naive_at(seconds: int) -> datetime:
+    """Whole seconds (as git dates a commit) as a naive UTC time. Pure."""
+    return datetime.fromtimestamp(int(seconds), tz=timezone.utc).replace(tzinfo=None)
+
+
+class _OtherWork:
+    """The folder's other recorded work for one look (one :func:`pieces`
+    call): every ``source="work"`` row of the folder that was not thrown,
+    any surface, unit, check or decision, read BY TIME up to the kept change
+    being judged (:meth:`upto`), each session's messages read once (only the
+    facts are kept, never the session). BLOCKING; never raises."""
+
+    def __init__(self, engine: Any, key: str) -> None:
+        self.engine = engine
+        self.key = key
+        #: ``{session: (which message each turn answered, each turn's
+        #: files, its working folder)}``; None = not read.
+        self._facts: dict[str, "tuple[dict[str, int], dict[str, list[str]], str] | None"] = {}
+        self._reads: dict[int, "tuple[list[tuple[str, str, datetime, str, str]], int | None] | None"] = {}
+
+    def _facts_of(self, sid: str, row: Any = None) -> "tuple[dict[str, int], dict[str, list[str]], str] | None":
+        """One session's facts; ``row``: the session already read."""
+        if sid not in self._facts:
+            from ..harness import sessions as S
+
+            try:
+                if row is None and sid:
+                    row = SB._chat_row(self.engine, sid)  # noqa: SLF001
+                self._facts[sid] = None if row is None else (
+                    _asked(S._messages(row)), SB._documents_by_turn(row),  # noqa: SLF001
+                    S.folder_of(row) or S.checkout_of(row))
+            except Exception:  # noqa: BLE001 — not read: its files are not known
+                self._facts[sid] = None
+        return self._facts[sid]
+
+    def upto(self, at: int) -> "tuple[list[tuple[str, str, datetime, str, str]], int | None] | None":
+        """``(rows, cut)``: the work recorded here that ended at or before
+        ``at`` (whole seconds, as git dates the commit), newest first, at
+        most :data:`OTHERS_READ` rows ``(ref, session, ended, unit,
+        folder)``; ``cut`` = the time (whole seconds) of the oldest row read
+        when there is MORE (rows that ended then or earlier were not all
+        read), None when every one was read. Work recorded after the change
+        was made is never read: it cannot be in it. None when the record
+        could not be read."""
+        if at in self._reads:
+            return self._reads[at]
+        C = SB.CodingOutcome
+        most = int(OTHERS_READ)
+        got: "tuple[list[tuple[str, str, datetime, str, str]], int | None] | None"
+        try:
+            with session_scope(self.engine) as db:
+                raw = db.exec(
+                    select(C.ref, C.session_id, C.created_at, C.unit, C.folder)
+                    .where(C.folder_key == self.key, C.source == SB.SOURCE_WORK, C.verdict != SB.THROWN,
+                           C.created_at < _naive_at(at + 1))
+                    .order_by(col(C.created_at).desc(), col(C.ref).desc()).limit(most + 1)
+                ).all()
+            rows: list[tuple[str, str, datetime, str, str]] = []
+            oldest = at
+            for ref, sid, when, unit, folder in raw[:most]:
+                ended = _naive_utc(when)
+                if ended is None:
+                    raise ValueError("a row of the record has no time")
+                oldest = _epoch(ended)
+                if ref:
+                    rows.append((str(ref), str(sid or ""), ended, str(unit or ""), str(folder or "")))
+            # More than one read takes: rows that ended at ``oldest`` or
+            # earlier were not all read.
+            got = (rows, oldest if len(raw) > most else None)
+        except Exception:  # noqa: BLE001
+            log.warning("the nightly test could not read the other work of %s", self.key, exc_info=True)
+            got = None
+        self._reads[at] = got
+        return got
+
+    def other(self, row: "tuple[str, str, datetime, str, str]") -> "tuple[Other, str, bool]":
+        """``(the work, its session, it answered its session's first
+        message)`` of one row :meth:`upto` read."""
+        ref, sid, ended, unit, folder = row
+        turn = _turn_of(ref, sid, unit)
+        facts = self._facts_of(sid) if turn else None
+        files: tuple[str, ...] = ()
+        first = False
+        work_folder = folder
+        if facts is not None:
+            asked, docs, own_folder = facts
+            first = asked.get(turn, -1) == 0
+            if unit != SB.UNIT_ATTEMPT:
+                files = tuple(docs.get(turn) or ())
+            work_folder = own_folder or work_folder
+        return Other(ref=ref, ended_at=ended, folder=folder, work_folder=work_folder, files=files), sid, first
+
+
 def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
     """The folder's newest kept pieces a task can be made from: Chat › Code
     replies of the user's real work (never a backfilled row: its time is not
     the reply's end), kept, whose own check passed, whose session still
     names the files they changed, the check's command and a first message.
     Each carries whether it answered its session's first message and the
-    folder's other recorded work (:attr:`Piece.others`). BLOCKING; never
-    raises."""
+    reader of the folder's other recorded work (:attr:`Piece.reader`, one
+    for the pieces of one call). BLOCKING; never raises."""
     from ..harness import council_hosts
     from ..harness import sessions as S
 
@@ -438,15 +539,6 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
                     .order_by(col(C.created_at).asc(), col(C.ref).asc())
                 ).all():
                     firsts.setdefault(str(sid or ""), (str(ref), at))
-            # Every other piece of work recorded as it happened here and not
-            # let go (any surface, unit, check or decision but thrown): a
-            # kept change that holds one of them holds work its session's
-            # first message never asked for.
-            work = db.exec(
-                select(C.ref, C.session_id, C.created_at, C.unit, C.folder)
-                .where(C.folder_key == key, C.source == SB.SOURCE_WORK, C.verdict != SB.THROWN)
-                .order_by(col(C.created_at).desc()).limit(OTHERS_READ)
-            ).all() if got else []
     except Exception:  # noqa: BLE001
         log.warning("the nightly test could not read the record of %s", key, exc_info=True)
         return []
@@ -460,41 +552,9 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
                 rows[sid] = None
         return rows[sid]
 
-    #: ``{session: (which message each turn answered, each turn's files,
-    #: its working folder)}``, each session's messages read once.
-    facts: dict[str, "tuple[dict[str, int], dict[str, list[str]], str] | None"] = {}
-
-    def _facts_of(sid: str) -> "tuple[dict[str, int], dict[str, list[str]], str] | None":
-        if sid not in facts:
-            row = _row(sid) if sid else None
-            try:
-                facts[sid] = None if row is None else (
-                    _asked(S._messages(row)), SB._documents_by_turn(row),  # noqa: SLF001
-                    S.folder_of(row) or S.checkout_of(row))
-            except Exception:  # noqa: BLE001 — read as not known
-                facts[sid] = None
-        return facts[sid]
-
-    # ``(other, its session, answered its session's first message)``
-    known: list[tuple[Other, str, bool]] = []
-    for ref, sid, at, unit, folder in work:
-        sid, ref = str(sid or ""), str(ref or "")
-        ended = _naive_utc(at)
-        if not ref or ended is None:
-            continue
-        turn = _turn_of(ref, sid, str(unit or ""))
-        got_facts = _facts_of(sid) if turn else None
-        files: tuple[str, ...] = ()
-        first = False
-        work_folder = str(folder or "")
-        if got_facts is not None:
-            asked, docs, own_folder = got_facts
-            first = asked.get(turn, -1) == 0
-            if unit != SB.UNIT_ATTEMPT:
-                files = tuple(docs.get(turn) or ())
-            work_folder = own_folder or work_folder
-        known.append((Other(ref=ref, ended_at=ended, folder=str(folder or ""), work_folder=work_folder,
-                            files=files), sid, first))
+    # The folder's other recorded work is read once a piece's commit is
+    # known, by time up to it (:func:`_holds_other_work`).
+    reader = _OtherWork(engine, key)
     out: list[Piece] = []
     for ref, sid, at, local_only in got:
         sid = str(sid or "")
@@ -504,6 +564,7 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
         row = _row(sid)
         if row is None or council_hosts.is_hidden(row):
             continue
+        reader._facts_of(sid, row)  # noqa: SLF001 — read once
         turn = str(ref)[len(sid) + 1:]
         messages = S._messages(row)  # noqa: SLF001
         first = next((m for m in messages if _users(m)), None)
@@ -526,9 +587,7 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
             ended_at=ended, request=request, command=command, files=files,
             first_ref="" if same else first_ref, first_ended_at=None if same else first_ended,
             first_files=() if same else tuple(SB._documents_by_turn(row).get(first_turn) or ()),  # noqa: SLF001
-            first_asked=_asked(messages).get(turn, -1) == 0,
-            others=tuple(o for o, o_sid, o_first in known
-                         if o.ref != str(ref) and not (o_sid == sid and o_first)),
+            first_asked=_asked(messages).get(turn, -1) == 0, reader=reader,
         ))
     return out
 
@@ -577,13 +636,14 @@ def _held_in_tree(top: str, rev: str, candidates: set[str]) -> "set[str] | None"
 #: whose reason cannot change (no test in the change, another change than
 #: the session's first, work another message asked for in the change), is
 #: kept for the process (a kept change's commit never moves); a "none" that
-#: can change (no commit after the reply YET, a git read that failed) is read
-#: again after :data:`TASK_RECHECK_S`. At most :data:`TASKS_KEPT`.
+#: can change (no commit after the reply YET, a git read that failed, the
+#: folder's earlier work not all read) is read again after
+#: :data:`TASK_RECHECK_S`. At most :data:`TASKS_KEPT`.
 _TASKS: "dict[str, tuple[ReplayTask | None, float]]" = {}
 TASKS_KEPT = 500
 TASK_RECHECK_S = 3600.0
 #: ``{a piece of work's ref: (the commit that kept it or "", read again
-#: after)}``: a session's first kept reply, and the folder's other work.
+#: after)}``: a session's first kept reply (:func:`_first_change`).
 _COMMITS: "dict[str, tuple[str, float]]" = {}
 _FOREVER = float("inf")
 
@@ -676,39 +736,82 @@ def _first_change(piece: Piece) -> "tuple[str, bool]":
                       piece.first_ended_at or piece.ended_at)
 
 
+#: The files one git read asks about (:func:`_last_commits`): the command
+#: line stays short whatever the change touched.
+LOG_PATHS = 100
+
+
+def _last_commits(top: str, parent: str, touched: "set[str]", since: int) -> "dict[str, int] | None":
+    """``{file: when the newest commit on ``parent``'s history that touched
+    it was made}`` (whole seconds) for each of ``touched``, read back to
+    ``since``: 0 = no commit at or after ``since`` touched it. None when git
+    could not say. BLOCKING (bounded git reads, :data:`LOG_PATHS` files a
+    read)."""
+    out = {f: 0 for f in touched}
+    names = sorted(touched)
+    for i in range(0, len(names), LOG_PATHS):
+        got = _git(["log", "-z", "--no-renames", f"--since=@{max(0, since - 1)}", "--format=%x01%ct",
+                    "--name-only", parent, "--", *[f":(literal){n}" for n in names[i:i + LOG_PATHS]]],
+                   top, timeout=60.0)
+        if got.code != 0:
+            return None
+        when = 0
+        for token in got.out.split("\0"):
+            token = token.lstrip("\n")
+            if token.startswith("\x01"):
+                when = int(token[1:]) if token[1:].isdigit() else 0
+            elif token in out and when >= since:
+                out[token] = max(out[token], when)
+    return out
+
+
 def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: str, at: int,
                       touched: "set[str]") -> "bool | None":
     """Does the kept change ``commit`` (made at ``at``, after ``parent``,
     touching ``touched``) hold work its session's first message never asked
-    for: another piece of the folder's recorded work (:attr:`Piece.others`:
-    a reply to a later message or a steer, another session's, a coding
-    tool's) that ended before the commit and whose change is in it? Its
-    change is in it when it ended after the parent was made and the commit
-    touches its files (or its files are not known), or when the commit that
-    kept its files is this one. None when git could not say. BLOCKING
-    (bounded git reads, each piece's commit kept)."""
-    parent_at: "int | None" = None
-    for other in piece.others:
+    for: another piece of the folder's recorded work (:class:`_OtherWork`: a
+    reply to a later message or a steer, another session's, a coding tool's;
+    never this piece or another reply to its session's first message) that
+    ended at or before the change was made and may be in it?
+
+    FILE BY FILE: its work on a file the change touches is in the change
+    when no commit up to the parent touched THAT file at or after the work
+    ended (a commit that kept another of its files, the parent included,
+    says nothing about this one). Work whose files are not known (a
+    command's changes, a coding tool's turn, an attempt) may have changed
+    any file the change touches.
+
+    The work is read BY TIME, up to the change (:meth:`_OtherWork.upto`);
+    when there is more than one read takes, what was not read ended at or
+    before the oldest work read, and the change holds none of it only when
+    every file the change touches had a commit at or after that: else None
+    (not known: no task now, read again later). None also when the record or
+    git could not say. BLOCKING (bounded reads)."""
+    reader = piece.reader
+    if reader is None:
+        return None
+    got = reader.upto(at)
+    if got is None:
+        return None
+    rows, cut = got
+    ends = [_epoch(r[2]) for r in rows] + ([cut] if cut is not None else [])
+    if not ends:
+        return False
+    last = _last_commits(top, parent, touched, min(ends))
+    if last is None:
+        return None
+    for row in rows:
+        other, sid, first = reader.other(row)
+        if other.ref == piece.ref or (sid == piece.session_id and first):
+            continue  # this piece, or another reply to the same first message: the same request
         end = _epoch(other.ended_at)
         if end > at:
             continue  # it ended after the change was made: not in it
-        rels = set(_repo_paths(other.files, other.work_folder, offset))
-        if other.files and not rels & touched:
-            continue  # the change touched none of its files
-        if parent_at is None:
-            got = _git(["show", "-s", "--format=%ct", parent], top)
-            when = got.out.strip() if got.code == 0 else ""
-            if not when.isdigit():
-                return None
-            parent_at = int(when)
-        if end > parent_at:
-            return True  # not yet committed when the parent was made: the change is the next commit
-        if not other.files:
-            continue  # files not known, done before the parent was made: kept there or before
-        theirs, _final = _commit_of(other.ref, other.folder or piece.folder, other.work_folder, other.files,
-                                    other.ended_at)
-        if theirs == commit:
-            return True
+        files = set(_repo_paths(other.files, other.work_folder, offset)) & touched if other.files else touched
+        if any(last[f] < end for f in files):
+            return True  # a file of its work had no commit since it ended: in the change
+    if cut is not None and any(last[f] < cut for f in touched):
+        return None  # work not read may be in the change: never taken as not there
     return False
 
 
@@ -718,8 +821,9 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
     session's first message (a later message or a steer asked for it), not a
     repository, no commit of its files after the reply, a first commit, a
     change that is not the session's FIRST kept change (its request, the
-    session's first message, did not ask for it), a change that also holds
-    other recorded work (:func:`_holds_other_work`), no test the change added
+    session's first message, did not ask for it), a change that may also
+    hold other recorded work or whose earlier work was not all read
+    (:func:`_holds_other_work`: the latter is read again), no test the change added
     or changed or more than :data:`TESTS_MAX`, a request that carries a line
     of those tests. ``final`` False = that can change (read again later).
     BLOCKING (bounded git reads); never raises."""

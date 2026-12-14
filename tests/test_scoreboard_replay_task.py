@@ -30,7 +30,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1208,3 +1208,119 @@ def test_a_runs_requests_go_to_its_own_model_alone():
         reset_hold(token)
     # A guard with no model of its own (a check alone) fences nothing.
     assert not R._Guard(frozenset()).fenced({"provider": "codex-cli"})  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- #
+# review round 5: the folder's other work is read by time, up to the change;
+# what was not read is never taken as not there; a commit in between keeps
+# another piece of work only for the files it touched
+# --------------------------------------------------------------------------- #
+def _record_rows(engine, repo: Path, n: int, start: str, *, sid: str = "s9") -> None:
+    """``n`` pieces of work in ``repo``, one minute apart from ``start``, not
+    decided yet, whose session is not on record (their files are not
+    known), written in one go."""
+    base = datetime.fromisoformat(start)
+    with session_scope(engine) as db:
+        for i in range(n):
+            db.add(SB.CodingOutcome(folder_key=SB.folder_key(str(repo)), folder=str(repo), session_id=sid,
+                                    ref=f"{sid}:x{i}", surface=SB.SURFACE_CODE, tool=SB.TOOL_JARVIS,
+                                    provider="ollama", model="qwen3", created_at=base + timedelta(minutes=i)))
+        db.commit()
+
+
+def _final(ref: str) -> bool:
+    return R._TASKS[ref][1] == R._FOREVER  # noqa: SLF001
+
+
+def test_work_recorded_after_the_change_never_keeps_it_from_being_a_task(tmp_path, engine):
+    """As many pieces of work as one read takes, all recorded after the
+    change was committed: none of them can be in it, so the change is still a
+    task, and that answer is final."""
+    repo = _shop(tmp_path)
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    _record_rows(engine, repo, R.OTHERS_READ, "2026-12-02T09:00:00")
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == [("s1:t1", one)]
+    assert _final("s1:t1")
+
+
+def test_a_change_holding_a_later_messages_work_is_never_a_task_whatever_came_after_it(tmp_path, engine):
+    """The review's case: t2 answered a later message and is in the change;
+    then as many pieces of work as one read takes were recorded after the
+    change. t2 is still read, so no task, and that answer is final."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [
+        ("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00"),
+        ("t2", "Now add sub as well.", ("calc.py", "tests/test_sub.py"), "2026-12-01T10:30:00"),
+    ])
+    _record_rows(engine, repo, R.OTHERS_READ, "2026-12-02T09:00:00")
+    assert _made(engine, repo) == []
+    assert _final("s1:t1")
+
+
+def test_a_change_whose_earlier_work_was_not_all_read_is_no_task_and_is_read_again(tmp_path, engine, monkeypatch):
+    """One read takes two pieces here; the two newest before the change are
+    another session's README work (not in the change), so t2 (in it) is not
+    read. Not read is never taken as not there: no task, read again later."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [
+        ("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00"),
+        ("t2", "Now add sub as well.", ("calc.py", "tests/test_sub.py"), "2026-12-01T10:30:00"),
+    ])
+    two_reply_session(engine, repo, [("t1", "Write a README.", ("README.md",), "2026-12-01T10:40:00"),
+                                     ("t2", "Make the README longer.", ("README.md",), "2026-12-01T10:50:00")],
+                      sid="s3")
+    monkeypatch.setattr(R, "OTHERS_READ", 2)
+    assert _made(engine, repo) == []
+    assert not _final("s1:t1")
+
+
+def test_other_work_committed_in_two_parts_is_in_the_change_that_holds_its_second_part(tmp_path, engine):
+    """The review's case: another session changed README.md, calc.py and
+    tests/test_sub.py; the user committed README.md alone, then the rest with
+    the "Add mul" reply's work. The change holds that session's calc.py and
+    test_sub.py: no task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T09:45:00Z", {"README.md": "A shop.\n"})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [("t1", "Add sub and a README.", ("README.md", "calc.py", "tests/test_sub.py"),
+                                      "2026-12-01T09:30:00")], sid="s0")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    assert _made(engine, repo) == []
+
+
+def test_work_whose_files_are_not_known_is_in_a_change_when_a_commit_between_left_its_files(tmp_path, engine):
+    """Another session changed files through a command alone (its files are
+    not known) before a commit of README.md alone: that commit does not show
+    it kept the rest, and calc.py had no commit since. It may be in the
+    change: no task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T09:45:00Z", {"README.md": "A shop.\n"})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [("t1", "Add sub with a script.", (), "2026-12-01T09:30:00")], sid="s0")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    assert _made(engine, repo) == []
+
+
+def test_work_whose_files_are_not_known_leaves_a_change_a_task_when_every_file_it_touches_was_committed_since(
+        tmp_path, engine):
+    """The same work, but every file the change touches was committed after
+    it ended: whatever it changed was kept there, so the change is still a
+    task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T09:45:00Z", {"calc.py": CALC + "\n# tidied\n", "tests/test_mul.py": "# to come\n"})
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", "Tidy with a script.", (), "2026-12-01T09:30:00")], sid="s0")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == [("s1:t1", one)]
