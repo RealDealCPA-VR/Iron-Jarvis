@@ -553,6 +553,19 @@ describe("the Branch view", () => {
     expect(posted("/build/night/land/land_1/undo")).toEqual([]);
   });
 
+  it("review 6: an Undo pressed after chat already undid it is refused, and the record read says undone: said here too", async () => {
+    const card = await mergeThroughCard();
+    api.posts["POST /build/night/land/land_1/undo"] = new api.ApiError("That merge was undone already.", 409, false, {
+      detail: "That merge was undone already.",
+    });
+    fireEvent.click(await within(card).findByRole("button", { name: "Undo: put main back at abc1234" }));
+    api.gets["/build/night/land/land_1"] = UNDONE;
+    fireEvent.click(within(card).getByRole("button", { name: "Undo this merge?" }));
+    expect(await within(card).findByTestId("merge-undone")).toHaveTextContent("Undone: main is back at abc1234");
+    await waitFor(() => expect(screen.queryByTestId("branch-merged")).toBeNull());
+    saysNotMerged();
+  });
+
   it("review 6: a merged session's Branch view shows its merge, its Undo, and why an Undo is refused", async () => {
     api.gets["/build/sessions/s1/git"] = status({ in_base: true, uncommitted: 0 });
     api.gets[RECORDS] = { merges: [RECORD("merged")] };

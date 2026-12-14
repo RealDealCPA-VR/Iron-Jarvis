@@ -144,7 +144,12 @@ moves your branch once at the end. If the session's branch moved since you
 looked, it says *Something changed since you looked* and merges nothing; the
 card then shows what is true now. The result line offers **Undo** the way
 Merge all does: it puts main back exactly as it was when nothing came after
-it and it was not pushed, else it adds commits that reverse the merge. A
+it and it was not pushed, else it adds commits that reverse the merge. The
+result line stays under **Branch** after the merge: while a merge made from
+chat or the board is running, once the session is merged, and after its copy
+of the folder was removed. It shows the Undo, or why Undo cannot run now.
+After an Undo, the view stops saying the work is in main, and **Merge into
+main…** comes back when the branch can be merged again. A
 session that holds the attempt you kept from the council merges the same
 way: its branch has that attempt. A Build › Code session is held while it
 merges, so nothing else changes its branch meanwhile. Nothing is ever
