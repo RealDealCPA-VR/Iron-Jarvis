@@ -1039,7 +1039,7 @@ def _named_runs(db: Any, rows: list[Any]) -> list[tuple[str, Any]]:
 
 
 def resolve_run(
-    engine: Any, ref: Any, day: date | None = None, *, recall_local: bool = False
+    engine: Any, ref: Any, day: date | None = None, *, recall_local: bool = False, wall: Any = None,
 ) -> tuple[dict[str, Any] | None, list[str], str]:
     """``(source, session_ids, problem)`` for a run named by its id or by
     the time it started ("the 3 pm run": the run of *day*, default today,
@@ -1048,7 +1048,9 @@ def resolve_run(
     helpers. ``problem`` is the sentence when there is no such run (naming
     the day's runs); it is told to a model, so with ``recall_local`` False
     (the default: fail closed) a Local only run is "a Local only run",
-    never its name (40-a review). Blocking."""
+    never its name (40-a review). ``wall`` (H-34, a
+    ``records_day_wall.DayWall``): the day's runs it may not name are left
+    out of that sentence and counted. Blocking."""
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -1075,7 +1077,8 @@ def resolve_run(
         ).all())
         if named is None:
             return None, [], _no_run_words(
-                db, engine, runs, day, "Say when it started (\"the 3 pm run\") or give its id.", recall_local
+                db, engine, runs, day, "Say when it started (\"the 3 pm run\") or give its id.", recall_local,
+                wall,
             )
         want = datetime.combine(day, dtime(named[0], named[1])).astimezone()
         want_utc = want.astimezone(timezone.utc).replace(tzinfo=None)
@@ -1089,7 +1092,8 @@ def resolve_run(
                 best, gap = sid, d
         if best is None or gap is None or gap > RUN_NEAR_MIN * 60:
             return None, [], _no_run_words(
-                db, engine, runs, day, f"No run started near {clock(want)} on {day_words(day)}.", recall_local
+                db, engine, runs, day, f"No run started near {clock(want)} on {day_words(day)}.", recall_local,
+                wall,
             )
         src = sources_for(db, [best], engine=engine).get(best)
         return src, run_family(db, best), ""
@@ -1099,19 +1103,32 @@ def resolve_run(
 LOCAL_RUN_WORDS = "a Local only run"
 
 
-def _no_run_words(db: Any, engine: Any, runs: list[Any], day: date, head: str, recall_local: bool) -> str:
+def _no_run_words(db: Any, engine: Any, runs: list[Any], day: date, head: str, recall_local: bool,
+                  wall: Any = None) -> str:
     """*head*, then the day's runs by name and time (the last eight) — a
     Local only run named only as :data:`LOCAL_RUN_WORDS` unless
-    *recall_local* (the sentence is told to a model). Blocking."""
+    *recall_local* (the sentence is told to a model); H-34: a run *wall*
+    may not name is left out and counted. Blocking."""
     if not runs:
         return f"{head} No run started on {day_words(day)}."
-    srcs = sources_for(db, [sid for sid, _at in runs[-8:]], engine=engine)
+    last = runs[-8:]
+    srcs = sources_for(db, [sid for sid, _at in last], engine=engine)
+    present = [(sid, at) for sid, at in last if sid in srcs]
+    told = {sid for sid, _at in present} if wall is None else wall.runs_told(
+        [sid for sid, _at in present], {sid: str(srcs[sid].get("name") or "") for sid, _at in present},
+    )
     listed = ", ".join(
         (f"{LOCAL_RUN_WORDS} at {clock(at)}" if srcs[sid].get("local_only") and not recall_local
          else f"“{srcs[sid]['name']}” at {clock(at)}")
-        for sid, at in runs[-8:] if sid in srcs
+        for sid, at in present if sid in told
     )
-    return f"{head} Runs that day: {listed}."
+    held = sum(1 for sid, _at in present if sid not in told)
+    parts = [head]
+    if listed:
+        parts.append(f"Runs that day: {listed}.")
+    if held:
+        parts.append(wall.left(held, "run"))
+    return " ".join(parts)
 
 
 # --------------------------------------------------------------------------

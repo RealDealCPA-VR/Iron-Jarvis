@@ -129,6 +129,40 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Your day keeps each client's work apart, and late answers from another computer are checked (v1.741.1)
+
+**"What did you do today?" keeps the wall between your clients.** Asked in a
+chat in one client's folder, the answer tells that client's work and work
+that is nobody's, and leaves out every other client's: their chats, runs,
+schedules, workflows, reports and changes. It says how many it left out
+("2 entries from other clients' work were left out of this client's
+chat."), never whose. The same holds for "what changed today?", for one run
+("what did the 2 pm run change?") and in a task an agent runs in that
+folder.
+
+- **On your phone**, the answer tells only the work of clients your message
+  names, and no chat whose name names another client.
+- **Another app's task** (an app connected to Iron Jarvis) is told no
+  client's work at all.
+- **If Iron Jarvis cannot read your list of clients**, it tells only the work
+  of the chat's own folder, and says why the rest was left out.
+- **Your own page keeps every name.** Activity › Your day still shows the
+  whole day, every client's work included.
+
+**Answers that come back later are checked too.** When another of your
+computers finishes a task in its own time and sends the answer back, or
+answers a chat you sent there with **Send to desk**, its words are checked
+before they reach the chat or your phone. Words that read like an
+order to Iron Jarvis are held back, and the line says so. The same goes for
+what a helper wrote when a coding tool that has Iron Jarvis's tools checks
+on work it handed that helper; that coding tool's connection then goes on
+carefully. Ordinary answers come back word for word.
+
+For you, nothing changes unless you ask about your day in a client's chat
+or an answer reads like an order.
+
+---
+
 ## Tidier coding sessions list (v1.745.0)
 In **Chat › Code**, each folder in the list folds away: press its name. A folded
 folder says how many sessions it holds, or how many are working or need you, and
@@ -450,7 +484,8 @@ its link opens Your day as it happened. A chat that is not Local only is never
 told the name of a Local only chat, run or workflow: it hears "You asked in a
 Local only chat", "A Local only run started" or "A Local only workflow ran"
 instead. If Iron Jarvis cannot tell which chats or workflows are Local only,
-it leaves every name out.
+it leaves every name out. A chat in one client's folder is not told another
+client's work either (see "Your day keeps each client's work apart" above).
 
 For you, nothing changes unless you choose **As it happened** or ask in chat.
 Days older than the **Keep activity history** setting are shown as they were
@@ -749,16 +784,13 @@ line.
 - **Only Jarvis's own tools can say which words are theirs.** What an
   extension, the browser add-on, another computer or another coding tool
   answers is always read as words from outside, never as Jarvis's own,
-  whatever the answer says about itself. An extension's answer is also
-  checked, and held back when it reads like an order, and so is the answer
-  another computer or another coding tool gives while Jarvis waits on the
-  work it handed it. Two answers are not checked or held back: what another
-  computer sends back later, once Jarvis has stopped waiting (a task it
-  finishes in its own time, or what comes back from a chat you sent there
-  with **Send to desk**), and what a helper wrote when a coding tool that has
-  Iron Jarvis's tools checks on work it handed that helper. Each is set apart
-  as that computer's or that helper's words, never as Jarvis's own, but the
-  chat does not go on carefully because of them. A page
+  whatever the answer says about itself. An extension's answer, and the
+  answer another computer or another coding tool gives to work Jarvis handed
+  it, are also checked, and held back when they read like an order, whenever
+  they arrive: while Jarvis waits on the work, or later (a task another
+  computer finishes in its own time, what comes back from a chat you sent
+  there with **Send to desk**, or what a helper wrote when a coding tool that
+  has Iron Jarvis's tools checks on work it handed that helper). A page
   the browser add-on reads is not held back: it is shown whole, as words
   from outside, with a warning above it when it reads like an order. Nor is
   the answer a person at another computer types when Jarvis asks them about

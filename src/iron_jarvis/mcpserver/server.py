@@ -1299,6 +1299,18 @@ async def _record_refusal(d, grant, name: str, arguments: Any, sentence: str) ->
                        name, getattr(grant, "pane_id", ""), exc_info=True)
 
 
+#: H-34 part B: the tools whose answer carries words a helper wrote, scanned
+#: here (``code_handoff_check``; the chat lanes and the agent runtime scan it
+#: as a ``returns_untrusted_content`` tool already).
+_SCANNED_HERE = frozenset({"code_handoff_check"})
+#: H-34 part B: the connections (pane id, MCP session id) in low trust after
+#: a helper's words were held back -> the category. Insertion order; the
+#: oldest goes past :data:`_LOW_MAX`. In memory: a restart starts afresh, as
+#: a new chat turn does.
+_LOW_CONNECTIONS: dict[tuple[str, str], str] = {}
+_LOW_MAX = 256
+
+
 async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                      sessions: "McpSessionRegistry | None" = None,
                      session_id: str = "") -> dict[str, Any]:
@@ -1364,6 +1376,17 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             session_grant = set()
         else:
             allowed = set(permitted_tool_names(d, now))
+    # H-34 part B: a connection whose coding tool read a helper's words that
+    # were held back is in LOW TRUST from then on, as a chat turn is after a
+    # flagged result: a kept-away tool is refused through ``invoke`` (so the
+    # refusal is recorded), in the low-trust words.
+    low_key = (str(grant.pane_id or ""), str(session_id or ""))
+    low_refused = False
+    if not deny_reason and low_key in _LOW_CONNECTIONS:
+        from ..core.trust import deny_names, low_trust_refusal
+
+        if name in deny_names(True):
+            deny_reason, low_refused = low_trust_refusal(name, True), True
     from ..agents.runtime import _tool_deadline
     from ..workmap.tools import door_scope
 
@@ -1387,8 +1410,31 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             # Rides ONLY when a human really refused (or was never reachable), so
             # every other call is byte-identical to the previous behaviour.
             **({"deny_reason": deny_reason} if deny_reason else {}),
+            **({"deny_label": "low trust"} if low_refused else {}),
         )
     text = (result.output if result.ok else (result.error or "error")) or ""
+    if name in _SCANNED_HERE:
+        # H-34 part B (H-31's open item): what a helper wrote crosses this
+        # server SCANNED, as the chat lanes and the agent runtime scan the
+        # same tool's result (``fence_outside_words``): words that read like
+        # an order are held back, the connection goes to low trust (above)
+        # and ``trust.lowered`` is published, once per connection.
+        from ..computeruse.safety import fence_outside_words
+
+        fenced, inj = fence_outside_words(str(text), result, tool)
+        if inj.get("flagged"):
+            text = fenced
+            if low_key not in _LOW_CONNECTIONS:
+                _LOW_CONNECTIONS[low_key] = str(inj.get("category") or "")
+                while len(_LOW_CONNECTIONS) > _LOW_MAX:
+                    _LOW_CONNECTIONS.pop(next(iter(_LOW_CONNECTIONS)))
+                from ..agents.inbound_scan import publish_lowered
+
+                await publish_lowered(
+                    getattr(platform, "event_bus", None),
+                    session_id=str(getattr(ctx, "session_id", "") or f"mcp:{grant.pane_id}"),
+                    tool=name, inj=inj, pane_id=str(grant.pane_id or ""),
+                )
     if result.ok and CAPABILITY_TOOLS[CAPABILITY_MEMORY].admits(name):
         # v1.414.0: what a MEMORY tool returns from stored text (memory, the
         # memory profile's base) crosses this server inside the same

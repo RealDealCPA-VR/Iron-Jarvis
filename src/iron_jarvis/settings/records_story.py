@@ -99,6 +99,9 @@ LOCAL_WORKFLOW = "A Local only workflow ran"
 FIRED = "A schedule fired"
 STILL_GOING = "Still going"
 NOTHING = "Nothing is recorded for {day}."
+#: H-34: the day held entries, and the turn's client wall kept them all
+#: back: never "nothing is recorded" (the count line follows).
+NOTHING_HERE = "Nothing recorded for {day} can be listed here."
 HEAD = "Your day, {day}, in order, oldest first ({n} entr{ies}):"
 EARLIER = "{n} earlier entr{ies} of this day {are} on Activity › Your day."
 #: 40-c review: the page holds the same caps, so a turn is never sent there
@@ -621,19 +624,23 @@ def told_line(e: dict[str, Any]) -> str:
     return f"- {when} — {e['words']}{ending}"
 
 
-def told_story(listed: dict[str, Any], day: date, recall_local: bool) -> tuple[str, list[dict[str, Any]]]:
+def told_story(listed: dict[str, Any], day: date, recall_local: bool, *,
+               left_out: str = "") -> tuple[str, list[dict[str, Any]]]:
     """``(reply, entries)`` — the day's list as a turn is told it: the newest
     :data:`TOLD_MAX` entries, oldest first, each in :func:`for_model`'s
-    words, then what is left out and where the rest is. Pure."""
+    words, then what is left out and where the rest is. ``left_out`` (H-34)
+    is the sentence that counts what the turn's client wall kept back
+    (``records_day_wall``; *listed* is already walled). Pure."""
     story = [for_model(e, recall_local) for e in listed.get("story") or []]
     words = RD.day_words(day)
     cleared = listed.get("cleared")
     gone = str(cleared["words"]) if cleared else ""
     unread = UNREAD if listed.get("story_unread") else ""
     if not story:
-        # 40-c review: a day whose runs could not be read is never "nothing".
-        head = unread or NOTHING.format(day=words)
-        return " ".join(b for b in (head, gone) if b), []
+        # 40-c review: a day whose runs could not be read is never "nothing";
+        # H-34: nor one whose entries the wall kept back.
+        head = unread or (NOTHING_HERE if left_out else NOTHING).format(day=words)
+        return " ".join(b for b in (head, left_out, gone) if b), []
     left = max(0, len(story) - TOLD_MAX)
     told = story[left:]
     n = len(told)
@@ -647,6 +654,8 @@ def told_story(listed: dict[str, Any], day: date, recall_local: bool) -> tuple[s
         lines.append(MORE_TOLD)
     if unread:
         lines.append(unread)
+    if left_out:
+        lines.append(left_out)
     if gone:
         lines.append(gone)
     lines.append(

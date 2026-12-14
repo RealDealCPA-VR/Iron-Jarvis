@@ -3865,6 +3865,14 @@ def register(app: FastAPI, d) -> None:
         from ...agents.threads import report_ending
 
         ending = report_ending(body, kind)
+        # H-34 part B (H-31's open item): an answer that comes home LATER is
+        # scanned as a tool's result is (``agents/inbound_scan``): one that
+        # reads like an order is held back everywhere it lands (the room,
+        # the chat, the phone, a queued task's row) and ``trust.lowered`` is
+        # published below, once the line is home.
+        from ...agents.inbound_scan import scan_answer as _scan_answer
+
+        message, ending, _scanned = _scan_answer(message, ending)
         text = remote_report_text(message, name, ending)
         if documents:
             listed = "\n".join(f"- {p}" for p in documents)
@@ -4020,6 +4028,15 @@ def register(app: FastAPI, d) -> None:
         }
         if chat_thread_id and (homed or daemon_owned):
             event_payload["chat_thread_id"] = chat_thread_id
+        if _scanned.get("flagged"):
+            # H-34 part B: filed under "chat" as both chat lanes file theirs,
+            # naming the chat the line came home to (the bell's row opens it).
+            from ...agents.inbound_scan import publish_lowered as _publish_lowered
+
+            await _publish_lowered(
+                d.platform.event_bus, session_id="chat", tool=f"the answer from {name}", inj=_scanned,
+                chat_thread_id=event_payload.get("chat_thread_id", ""), thread_id=room.id, agent=name,
+            )
         try:
             await d.platform.event_bus.publish(EventType.REMOTE_MESSAGE, event_payload)
         except Exception:  # noqa: BLE001 — an event must never fail the post

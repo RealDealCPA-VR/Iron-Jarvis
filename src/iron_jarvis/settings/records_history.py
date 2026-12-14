@@ -1901,26 +1901,64 @@ class ChangesListTool(Tool):
             if day is None:
                 return ToolResult(ok=False, error=f"date is {RD.DAY_RULE}.")
         from ..providers import egress
+        from ..providers.failure_words import answers_the_phone
+        from ..workmap.clients import wall as _wall
+        from . import records_day_wall as DW
 
-        recall_local = egress.may_recall_local_only_chats()
+        # H-34: THE TURN's client wall (both chat lanes and the agent
+        # runtime set it from the owner's own words), read here, in the
+        # turn's own context; on the phone and for another app's task no
+        # Local only name is told either (13-a's rule).
+        turn = _wall.current()
+        phone = answers_the_phone()
+        recall_local = egress.may_recall_local_only_chats() and not phone and not turn.outside
         engine = self.platform.engine
         if args.get("story") is True or str(args.get("story") or "").strip().lower() in ("true", "1", "yes"):
-            return await self._story(args, day, recall_local)
+            return await self._story(args, day, recall_local, turn, phone)
         source = None
         session_ids = None
         run_ref = str(args.get("run") or "").strip()
         if run_ref:
-            source, session_ids, problem = await asyncio.to_thread(
-                RD.resolve_run, engine, run_ref, day, recall_local=recall_local
-            )
+            def _resolve() -> tuple[Any, Any, str, str]:
+                walled = DW.DayWall.of(engine, turn, phone=phone)
+                src, ids, why = RD.resolve_run(engine, run_ref, day, recall_local=recall_local, wall=walled)
+                if not why and src is not None and not walled.open:
+                    sid = str(src.get("id") or "")
+                    if sid not in walled.runs_told([sid], {sid: str(src.get("name") or "")}):
+                        # H-34: a run of work this turn may not be told:
+                        # counted, never named.
+                        return None, None, "", walled.left(1, "run")
+                return src, ids, why, ""
+
+            source, session_ids, problem, held = await asyncio.to_thread(_resolve)
             if problem:
                 return ToolResult(ok=False, error=problem)
+            if held:
+                return ToolResult(ok=True, output=held, data={"changes": [], "count": 0, "cannot": [],
+                                                               "left_out": 1})
         cfg = self.platform.config
-        listed = await asyncio.to_thread(
-            RD.listing, engine, hours=hours, kind=kind, limit=limit, day=day,
-            session_ids=session_ids, home=cfg.home, everything=bool(run_ref),
-            keep_days=getattr(cfg, "event_retention_days", 0), started=(source or {}).get("started"),
-        )
+
+        def _read() -> tuple[dict[str, Any], int, str]:
+            got = RD.listing(
+                engine, hours=hours, kind=kind, limit=limit, day=day,
+                session_ids=session_ids, home=cfg.home, everything=bool(run_ref),
+                keep_days=getattr(cfg, "event_retention_days", 0), started=(source or {}).get("started"),
+            )
+            # H-34: every change and every row of what cannot be undone
+            # passes the turn's wall, as work_history's rows do (13-a): what
+            # it refuses is left out and counted, naming nobody.
+            walled = DW.DayWall.of(engine, turn, phone=phone)
+            if walled.open:
+                return got, 0, ""
+            rows_all, cannot_all = list(got["rows"]), list(got["cannot"])
+            verdicts = walled.told(DW.change_places(engine, rows_all + cannot_all, got["sources"]))
+            kept = [r for r, ok in zip(rows_all, verdicts[:len(rows_all)]) if ok]
+            kept_cannot = [c for c, ok in zip(cannot_all, verdicts[len(rows_all):]) if ok]
+            n = (len(rows_all) - len(kept)) + (len(cannot_all) - len(kept_cannot))
+            got = {**got, "rows": kept, "cannot": kept_cannot, "total": max(0, int(got["total"]) - (len(rows_all) - len(kept)))}
+            return got, n, walled.left(n)
+
+        listed, left_n, left_words = await asyncio.to_thread(_read)
         rows = [_for_model(r, recall_local) for r in listed["rows"]]
         cannot = [_for_model(r, recall_local) for r in listed["cannot"]] if kind == "any" else []
         total = listed["total"]
@@ -1940,14 +1978,19 @@ class ChangesListTool(Tool):
         gone = str(cleared["words"]) if cleared else ""
         data = {
             "changes": rows, "count": len(rows), "total": total, "hours": hours,
-            "cannot": cannot, "more": listed["more"], "cleared": cleared,
+            "cannot": cannot, "more": listed["more"], "cleared": cleared, "left_out": left_n,
             **({"date": day.isoformat()} if day is not None else {}),
             **({"source": _safe_source(source, listed["rows"] + listed["cannot"], recall_local)} if run_ref else {}),
         }
         if not rows and not cannot:
-            head = (f"No {noun}s are listed {'from ' if run_ref else ''}{span}." if gone
-                    else f"No {noun}s {'from ' if run_ref else ''}{span}.")
-            return ToolResult(ok=True, output=" ".join(b for b in (head, gone, note) if b), data=data)
+            if left_words:
+                # H-34: what this turn may not be told is never "no changes".
+                head = f"No {noun}s {'from ' if run_ref else ''}{span} can be listed here."
+            elif gone:
+                head = f"No {noun}s are listed {'from ' if run_ref else ''}{span}."
+            else:
+                head = f"No {noun}s {'from ' if run_ref else ''}{span}."
+            return ToolResult(ok=True, output=" ".join(b for b in (head, left_words, gone, note) if b), data=data)
         lines = [
             f"{noun.capitalize()}s {'from ' if run_ref else ''}{span}, newest first ({len(rows)} of {total}):"
         ]
@@ -1979,6 +2022,8 @@ class ChangesListTool(Tool):
                 where = "" if run_ref else RD.source_words(src)
                 head = " · ".join(b for b in (c.get("clock") or "", where) if b)
                 lines.append(f"- {head} — {c['what']} ({c['why']})")
+        if left_words:
+            lines.append(left_words)
         if gone:
             lines.append(gone)
         if note:
@@ -1989,13 +2034,18 @@ class ChangesListTool(Tool):
         )
         return ToolResult(ok=True, output="\n".join(lines), data=data)
 
-    async def _story(self, args: dict[str, Any], day: Any, recall_local: bool) -> ToolResult:
+    async def _story(self, args: dict[str, Any], day: Any, recall_local: bool, turn: Any = None,
+                     phone: bool = False) -> ToolResult:
         """Next leaps 40-c: the whole day in time order (``records_story``),
         the same list the Activity page's "Your day" shows in order, told as
         names only (a Local only chat's or run's name withheld unless this
         turn may recall Local only work). A whole day only: one run or one
-        kind is refused in words, never quietly widened."""
+        kind is refused in words, never quietly widened. H-34: every entry
+        passes the TURN's client wall (``records_day_wall``): what it
+        refuses is left out and counted, naming nobody; the page keeps
+        every name."""
         from . import records_day as RD
+        from . import records_day_wall as DW
         from . import records_story as RS
 
         for key, what in (("run", "run"), ("kind", "kind")):
@@ -2004,14 +2054,25 @@ class ChangesListTool(Tool):
                 return ToolResult(ok=False, error=RS.WHOLE_DAY.format(what=what))
         day = day or RD.today_local()
         cfg = self.platform.config
-        listed = await asyncio.to_thread(
-            RS.day_story, self.platform.engine, day, home=cfg.home,
-            keep_days=getattr(cfg, "event_retention_days", 0),
-        )
-        output, told = RS.told_story(listed, day, recall_local)
+        engine = self.platform.engine
+
+        def _read() -> tuple[dict[str, Any], int, str]:
+            got = RS.day_story(engine, day, home=cfg.home, keep_days=getattr(cfg, "event_retention_days", 0))
+            walled = DW.DayWall.of(engine, turn, phone=phone)
+            if walled.open:
+                return got, 0, ""
+            story = list(got.get("story") or [])
+            verdicts = walled.told(DW.story_places(engine, story))
+            kept = [e for e, ok in zip(story, verdicts) if ok]
+            n = len(story) - len(kept)
+            return {**got, "story": kept}, n, walled.left(n)
+
+        listed, left_n, left_words = await asyncio.to_thread(_read)
+        output, told = RS.told_story(listed, day, recall_local, left_out=left_words)
         data = {"story": told, "count": len(told), "date": day.isoformat(),
                 "more": bool(listed.get("story_more")) or len(told) < len(listed.get("story") or []),
-                "unread": bool(listed.get("story_unread")), "cleared": listed.get("cleared")}
+                "unread": bool(listed.get("story_unread")), "cleared": listed.get("cleared"),
+                "left_out": left_n}
         return ToolResult(ok=True, output=output, data=data)
 
 
