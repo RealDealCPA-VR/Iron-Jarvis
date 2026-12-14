@@ -13,29 +13,37 @@ the coding record: kept, its own check passed, a reply that names the files
 it changed):
 
 * the REQUEST is the user's own first message of that session, so a piece
-  makes a task only when its change is the session's FIRST kept change (the
-  change of its first kept reply, whatever that reply's check said): a later
-  change answered a later message;
-* ONE TASK PER CHANGE: replies that one commit kept (the user committed once
-  after several) and sessions that one commit kept are one task, the oldest
-  piece's (:func:`one_per_change`), and a change drawn for a model and
-  version is never drawn again through another piece (:func:`drawn_changes`);
+  makes a task only when its reply answered that message (no message of the
+  user's, a steer during a reply included, came before it) and its change is
+  the session's FIRST kept change (the change of its first kept reply,
+  whatever that reply's check said): a later change answered a later
+  message;
+* the CHANGE holds that request's work alone: a commit that also holds other
+  work the coding record kept as it happened (a reply to a later message,
+  another session's reply, a coding tool's turn: :func:`_holds_other_work`)
+  makes no task, so a model is never graded on work it was never asked for;
+* ONE TASK PER CHANGE: replies to the first message that one commit kept
+  (the user committed once after several) are one task, the oldest piece's
+  (:func:`one_per_change`), and a change drawn for a model and version is
+  never drawn again through another piece (:func:`drawn_changes`);
 * the STARTING FOLDER is the commit before the kept change (the oldest
   commit on the folder's current branch, made at or after the reply ended,
   that changed one of its files), exported with ``git archive`` into a
   scratch folder: files only, no ``.git``, no later commit;
 * the GRADE is the folder's own check command from that reply's finish
-  record, run in a copy of the model's finished folder with the tests the
-  kept change added or changed laid on top, AFTER the run, and with the
-  check's own runner and configuration as the folder had them (the files
-  the command names and :data:`RUNNER_FILES`, only those the kept change
-  left as they were: :func:`grading_files`).
+  record, run in a copy of the model's finished folder AFTER the run, with
+  every test file and the check's own runner and configuration as the kept
+  change had them and none the model added (:func:`lay_grade`: the files the
+  command names and :data:`RUNNER_FILES` by name in any folder; one the kept
+  change itself changed is its work, so the model's stands).
 
 A task is used only when the check PASSES on the kept change itself and does
 NOT pass on the folder before it with those tests (:func:`validate`): so a
 "failed" is the model's, never a missing environment or a test that passes
 anyway. The check borrows the folder's own ``.venv`` / ``node_modules``
-(``harness/main_env``); nothing is installed.
+(``harness/main_env``); nothing is installed. The folder before the change
+is checked exactly as a model that changed nothing would be graded
+(:func:`lay_grade`).
 
 THE HELD-OUT RULES:
 
@@ -48,7 +56,11 @@ THE HELD-OUT RULES:
    model wrote (its own turns, or a file it changed) is its own. The run's
    reads are confined to its folder (``fs_policy.confine_reads``), it may
    use only :data:`REPLAY_TOOLS` (no command, no web, no extension, no
-   helper, no memory tool), and every card it raises is declined;
+   helper, no memory tool), and every card it raises is declined. Every
+   request in the run's name goes to the model tested or is never sent
+   (:meth:`_Guard.fenced`: the run is then not counted), and the team's
+   reviewer never reads a run's plan or change (``chat_turn.finish_for_turn``
+   reads :func:`in_run`);
 2. its rows (``source="replay"``) are read by nothing but this module's view
    (:func:`nightly`); every other reader of the coding record leaves them
    out (``scoreboard._real``), pinned by ``tests/test_scoreboard_replay_heldout.py``;
@@ -219,6 +231,10 @@ WHY_ACCOUNT = "the account came near its limit during the test"
 WHY_TIMEOUT = "the test ran past its time"
 WHY_SPENT = f"the test reached its {REQUESTS_A_TEST} requests"
 WHY_LEAK = "a line of the graded tests reached the model's request, so it was not sent"
+#: A request in the test's name was bound for another model than the one
+#: tested (a helper on a model of its own, such as the team's reviewer): it
+#: was not sent, and the test is not counted.
+WHY_OTHER_MODEL = "a request in the test's name was bound for another model, so it was not sent"
 WHY_RESTARTED = "Iron Jarvis stopped during the test"
 WHY_FAILED_TO_RUN = "the model's run did not finish"
 #: A folder's reasons for a night with no test.
@@ -273,6 +289,30 @@ class Piece:
     first_ref: str = ""
     first_ended_at: "datetime | None" = None
     first_files: tuple[str, ...] = ()
+    #: The piece's reply answered the session's FIRST message: no message of
+    #: the user's (a steer during a reply included; the daemon's own carry-on
+    #: not) came before it. Else its request never asked for its work alone.
+    first_asked: bool = False
+    #: Every other piece of work the coding record kept as it happened in the
+    #: folder and that was not let go, but the replies to this session's
+    #: first message: one of them in the kept change makes it work the first
+    #: message never asked for (:func:`_holds_other_work`).
+    others: "tuple[Other, ...]" = ()
+
+
+@dataclass(frozen=True)
+class Other:
+    """Another piece of recorded work in the folder (any session, any reply,
+    any coding tool), as the coding record and its session keep it."""
+
+    ref: str
+    #: When it ended (naive UTC).
+    ended_at: datetime
+    folder: str
+    work_folder: str
+    #: The absolute paths its file tools made or changed; () = not known (a
+    #: command's changes, an attempt, a coding tool's turn).
+    files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -299,6 +339,10 @@ class ReplayTask:
     #: contents' digests: the held-out text.
     lines: frozenset[str] = field(default_factory=frozenset)
     digests: frozenset[str] = field(default_factory=frozenset)
+    #: Every path the kept change added, changed or removed
+    #: (repository-relative): a runner or configuration file among them is
+    #: the change's own work, never put back over the model's (:func:`lay_grade`).
+    changed: frozenset[str] = field(default_factory=frozenset)
 
 
 def _git(args: list[str], cwd: Any, *, timeout: float = 30.0, keep_bytes: bool = False) -> Any:
@@ -326,12 +370,49 @@ def _text_of(content: Any) -> str:
     return ""
 
 
+#: The newest pieces of other recorded work read in one folder in one pass
+#: (:attr:`Piece.others`).
+OTHERS_READ = 200
+
+
+def _users(m: Any) -> bool:
+    """A message of the user's own: their words, a steer during a reply
+    included; never the daemon's own carry-on (``continuation``)."""
+    return isinstance(m, dict) and m.get("role") == "user" and not m.get("continuation")
+
+
+def _asked(messages: "list[Any]") -> dict[str, int]:
+    """``{turn id: which of the user's own messages its reply answered}``:
+    0 = the first. A reply line written twice (a resumed reply) counts as its
+    latest. Pure."""
+    out: dict[str, int] = {}
+    n = 0
+    for m in messages:
+        if _users(m):
+            n += 1
+        elif isinstance(m, dict) and m.get("role") == "assistant" and m.get("turnId"):
+            turn = str(m["turnId"])
+            out[turn] = max(out.get(turn, -1), n - 1)
+    return out
+
+
+def _turn_of(ref: str, sid: str, unit: str) -> str:
+    """The reply's turn in a coding record ref (``sid:turn``, an attempt's
+    ``sid:turn:attempt``); "" when the ref is not the session's."""
+    if not sid or not ref.startswith(sid + ":"):
+        return ""
+    rest = ref[len(sid) + 1:]
+    return rest.rsplit(":", 1)[0] if unit == SB.UNIT_ATTEMPT and ":" in rest else rest
+
+
 def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
     """The folder's newest kept pieces a task can be made from: Chat › Code
     replies of the user's real work (never a backfilled row: its time is not
     the reply's end), kept, whose own check passed, whose session still
     names the files they changed, the check's command and a first message.
-    BLOCKING; never raises."""
+    Each carries whether it answered its session's first message and the
+    folder's other recorded work (:attr:`Piece.others`). BLOCKING; never
+    raises."""
     from ..harness import council_hosts
     from ..harness import sessions as S
 
@@ -357,24 +438,62 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
                     .order_by(col(C.created_at).asc(), col(C.ref).asc())
                 ).all():
                     firsts.setdefault(str(sid or ""), (str(ref), at))
+            # Every other piece of work recorded as it happened here and not
+            # let go (any surface, unit, check or decision but thrown): a
+            # kept change that holds one of them holds work its session's
+            # first message never asked for.
+            work = db.exec(
+                select(C.ref, C.session_id, C.created_at, C.unit, C.folder)
+                .where(C.folder_key == key, C.source == SB.SOURCE_WORK, C.verdict != SB.THROWN)
+                .order_by(col(C.created_at).desc()).limit(OTHERS_READ)
+            ).all() if got else []
     except Exception:  # noqa: BLE001
         log.warning("the nightly test could not read the record of %s", key, exc_info=True)
         return []
-    out: list[Piece] = []
     rows: dict[str, Any] = {}
+
+    def _row(sid: str) -> Any:
+        if sid not in rows:
+            try:
+                rows[sid] = SB._chat_row(engine, sid)  # noqa: SLF001
+            except Exception:  # noqa: BLE001 — a session not read: its files and message not known
+                rows[sid] = None
+        return rows[sid]
+
+    # ``(other, its session, answered its session's first message)``
+    known: list[tuple[Other, str, bool]] = []
+    for ref, sid, at, unit, folder in work:
+        sid, ref = str(sid or ""), str(ref or "")
+        ended = _naive_utc(at)
+        if not ref or ended is None:
+            continue
+        row = _row(sid) if sid else None
+        turn = _turn_of(ref, sid, str(unit or ""))
+        files: tuple[str, ...] = ()
+        first = False
+        work_folder = str(folder or "")
+        if row is not None and turn:
+            try:
+                first = _asked(S._messages(row)).get(turn, -1) == 0  # noqa: SLF001
+                if unit != SB.UNIT_ATTEMPT:
+                    files = tuple(SB._documents_by_turn(row).get(turn) or ())  # noqa: SLF001
+                work_folder = S.folder_of(row) or S.checkout_of(row) or work_folder
+            except Exception:  # noqa: BLE001 — read as not known
+                files, first = (), False
+        known.append((Other(ref=ref, ended_at=ended, folder=str(folder or ""), work_folder=work_folder,
+                            files=files), sid, first))
+    out: list[Piece] = []
     for ref, sid, at, local_only in got:
         sid = str(sid or "")
         ended = _naive_utc(at)
         if not sid or ended is None or not str(ref).startswith(sid + ":"):
             continue
-        if sid not in rows:
-            rows[sid] = SB._chat_row(engine, sid)  # noqa: SLF001
-        row = rows[sid]
+        row = _row(sid)
         if row is None or council_hosts.is_hidden(row):
             continue
         turn = str(ref)[len(sid) + 1:]
         messages = S._messages(row)  # noqa: SLF001
-        first = next((m for m in messages if m.get("role") == "user"), None)
+        first = next((m for m in messages if _users(m)), None)
         request = _text_of((first or {}).get("content")).strip()[:REQUEST_CHARS]
         reply = next((m for m in messages if m.get("role") == "assistant" and str(m.get("turnId") or "") == turn
                       and isinstance(m.get("finish"), dict)), None)
@@ -394,6 +513,9 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
             ended_at=ended, request=request, command=command, files=files,
             first_ref="" if same else first_ref, first_ended_at=None if same else first_ended,
             first_files=() if same else tuple(SB._documents_by_turn(row).get(first_turn) or ()),  # noqa: SLF001
+            first_asked=_asked(messages).get(turn, -1) == 0,
+            others=tuple(o for o, o_sid, o_first in known
+                         if o.ref != str(ref) and not (o_sid == sid and o_first)),
         ))
     return out
 
@@ -440,15 +562,16 @@ def _held_in_tree(top: str, rev: str, candidates: set[str]) -> "set[str] | None"
 
 #: ``{piece ref: (its task, read again after)}``: a task found, or a "none"
 #: whose reason cannot change (no test in the change, another change than
-#: the session's first), is kept for the process (a kept change's commit
-#: never moves); a "none" that can change (no commit after the reply YET, a
-#: git read that failed) is read again after :data:`TASK_RECHECK_S`. At most
-#: :data:`TASKS_KEPT`.
+#: the session's first, work another message asked for in the change), is
+#: kept for the process (a kept change's commit never moves); a "none" that
+#: can change (no commit after the reply YET, a git read that failed) is read
+#: again after :data:`TASK_RECHECK_S`. At most :data:`TASKS_KEPT`.
 _TASKS: "dict[str, tuple[ReplayTask | None, float]]" = {}
 TASKS_KEPT = 500
 TASK_RECHECK_S = 3600.0
-#: ``{first kept reply's ref: (its commit or "", read again after)}``.
-_FIRSTS: "dict[str, tuple[str, float]]" = {}
+#: ``{a piece of work's ref: (the commit that kept it or "", read again
+#: after)}``: a session's first kept reply, and the folder's other work.
+_COMMITS: "dict[str, tuple[str, float]]" = {}
 _FOREVER = float("inf")
 
 
@@ -472,36 +595,63 @@ def task_of(piece: Piece) -> "ReplayTask | None":
     return task
 
 
-def _change_after(folder: str, work_folder: str, files: "tuple[str, ...]", ended_at: datetime,
-                  ) -> "tuple[str, str, str, str, bool]":
-    """``(top, offset, commit, parent, final)``: the OLDEST commit on the
-    folder's current branch, made at or after ``ended_at``, that changed one
-    of ``files``, and its parent. ``commit`` "" = none (``final`` says whether
-    that can change: a commit not made yet can). BLOCKING (bounded git
-    reads)."""
-    top_r = _git(["rev-parse", "--show-toplevel"], folder)
-    top = top_r.out.strip() if top_r.code == 0 else ""
-    if not top:
-        return "", "", "", "", False
-    offset = "" if RF.key(top) == RF.key(folder) else (_rel(folder, top) or "")
-    rels: list[str] = []
+def _epoch(when: datetime) -> int:
+    """A naive UTC time as whole seconds, as git dates a commit."""
+    return int(when.replace(tzinfo=timezone.utc).timestamp())
+
+
+def _repo_paths(files: "tuple[str, ...]", work_folder: str, offset: str) -> list[str]:
+    """``files`` (absolute, in ``work_folder``) repository-relative. Pure."""
+    out: list[str] = []
     for f in files:
         rel = _rel(f, work_folder)
         if rel is not None:
-            rels.append(f"{offset}/{rel}" if offset else rel)
+            out.append(f"{offset}/{rel}" if offset else rel)
+    return out
+
+
+def _change_after(folder: str, work_folder: str, files: "tuple[str, ...]", ended_at: datetime,
+                  ) -> "tuple[str, str, str, str, bool, int]":
+    """``(top, offset, commit, parent, final, at)``: the OLDEST commit on the
+    folder's current branch, made at or after ``ended_at``, that changed one
+    of ``files``, its parent and when it was made (whole seconds). ``commit``
+    "" = none (``final`` says whether that can change: a commit not made yet
+    can). BLOCKING (bounded git reads)."""
+    top_r = _git(["rev-parse", "--show-toplevel"], folder)
+    top = top_r.out.strip() if top_r.code == 0 else ""
+    if not top:
+        return "", "", "", "", False, 0
+    offset = "" if RF.key(top) == RF.key(folder) else (_rel(folder, top) or "")
+    rels = _repo_paths(files, work_folder, offset)
     if not rels:
-        return top, offset, "", "", True
-    floor = int(ended_at.replace(tzinfo=timezone.utc).timestamp())
+        return top, offset, "", "", True, 0
+    floor = _epoch(ended_at)
     lg = _git(["log", "--reverse", "--no-renames", f"--since=@{max(0, floor - 1)}", "--format=%H %ct %P",
                "HEAD", "--", *[f":(literal){r}" for r in rels]], top)
     if lg.code != 0:
-        return top, offset, "", "", False
+        return top, offset, "", "", False, 0
     for line in lg.out.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) >= floor:
             # A first commit has no parent: nothing to start from.
-            return top, offset, parts[0], (parts[2] if len(parts) >= 3 else ""), True
-    return top, offset, "", "", False
+            return top, offset, parts[0], (parts[2] if len(parts) >= 3 else ""), True, int(parts[1])
+    return top, offset, "", "", False, 0
+
+
+def _commit_of(ref: str, folder: str, work_folder: str, files: "tuple[str, ...]",
+               ended_at: datetime) -> "tuple[str, bool]":
+    """``(commit, final)``: the commit that kept one piece of work (its files,
+    after it ended), "" = none yet. Kept as :data:`_COMMITS` says.
+    BLOCKING."""
+    got = _COMMITS.get(ref)
+    if got is not None and time.monotonic() < got[1]:
+        return got[0], got[1] == _FOREVER
+    _top, _offset, commit, _parent, final, _at = _change_after(folder, work_folder, files, ended_at)
+    final = bool(commit) or final
+    if len(_COMMITS) >= TASKS_KEPT:
+        _COMMITS.clear()
+    _COMMITS[ref] = (commit, _FOREVER if final else time.monotonic() + TASK_RECHECK_S)
+    return commit, final
 
 
 def _first_change(piece: Piece) -> "tuple[str, bool]":
@@ -509,29 +659,62 @@ def _first_change(piece: Piece) -> "tuple[str, bool]":
     when it is that reply). BLOCKING."""
     if not piece.first_ref:
         return "", True
-    got = _FIRSTS.get(piece.first_ref)
-    if got is not None and time.monotonic() < got[1]:
-        return got[0], got[1] == _FOREVER
-    _top, _offset, commit, _parent, final = _change_after(
-        piece.folder, piece.work_folder, piece.first_files, piece.first_ended_at or piece.ended_at)
-    final = bool(commit) or final
-    if len(_FIRSTS) >= TASKS_KEPT:
-        _FIRSTS.clear()
-    _FIRSTS[piece.first_ref] = (commit, _FOREVER if final else time.monotonic() + TASK_RECHECK_S)
-    return commit, final
+    return _commit_of(piece.first_ref, piece.folder, piece.work_folder, piece.first_files,
+                      piece.first_ended_at or piece.ended_at)
+
+
+def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: str, at: int,
+                      touched: "set[str]") -> "bool | None":
+    """Does the kept change ``commit`` (made at ``at``, after ``parent``,
+    touching ``touched``) hold work its session's first message never asked
+    for: another piece of the folder's recorded work (:attr:`Piece.others`:
+    a reply to a later message or a steer, another session's, a coding
+    tool's) that ended before the commit and whose change is in it? Its
+    change is in it when it ended after the parent was made and the commit
+    touches its files (or its files are not known), or when the commit that
+    kept its files is this one. None when git could not say. BLOCKING
+    (bounded git reads, each piece's commit kept)."""
+    parent_at: "int | None" = None
+    for other in piece.others:
+        end = _epoch(other.ended_at)
+        if end > at:
+            continue  # it ended after the change was made: not in it
+        rels = set(_repo_paths(other.files, other.work_folder, offset))
+        if other.files and not rels & touched:
+            continue  # the change touched none of its files
+        if parent_at is None:
+            got = _git(["show", "-s", "--format=%ct", parent], top)
+            when = got.out.strip() if got.code == 0 else ""
+            if not when.isdigit():
+                return None
+            parent_at = int(when)
+        if end > parent_at:
+            return True  # not yet committed when the parent was made: the change is the next commit
+        if not other.files:
+            continue  # files not known, done before the parent was made: kept there or before
+        theirs, _final = _commit_of(other.ref, other.folder or piece.folder, other.work_folder, other.files,
+                                    other.ended_at)
+        if theirs == commit:
+            return True
+    return False
 
 
 def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
     """``(the task one kept piece makes, final)``, read from the folder's git
-    history; None when it makes none: not a repository, no commit of its
-    files after the reply, a first commit, a change that is not the
-    session's FIRST kept change (its request, the session's first message,
-    did not ask for it), no test the change added or changed, a request that
-    carries a line of those tests. ``final`` False = that can change (read
-    again later). BLOCKING (bounded git reads); never raises."""
+    history; None when it makes none: a reply that did not answer its
+    session's first message (a later message or a steer asked for it), not a
+    repository, no commit of its files after the reply, a first commit, a
+    change that is not the session's FIRST kept change (its request, the
+    session's first message, did not ask for it), a change that also holds
+    other recorded work (:func:`_holds_other_work`), no test the change added
+    or changed or more than :data:`TESTS_MAX`, a request that carries a line
+    of those tests. ``final`` False = that can change (read again later).
+    BLOCKING (bounded git reads); never raises."""
     try:
-        top, offset, commit, parent, final = _change_after(piece.folder, piece.work_folder, piece.files,
-                                                           piece.ended_at)
+        if not piece.first_asked:
+            return None, True  # the request, the session's first message, did not ask for its work
+        top, offset, commit, parent, final, at = _change_after(piece.folder, piece.work_folder, piece.files,
+                                                               piece.ended_at)
         if not commit or not parent:
             return None, final
         if piece.first_ref:
@@ -543,16 +726,25 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
         if diff.code != 0:
             return None, False
         fields = diff.out.split("\0")
+        touched: set[str] = set()
         tests: list[str] = []
         added: list[str] = []
         for i in range(0, len(fields) - 1, 2):
             status, path = fields[i].strip(), fields[i + 1]
-            if status in ("A", "M") and path and SB.is_test_path(path) and len(tests) < TESTS_MAX:
+            if not path:
+                continue
+            touched.add(path)
+            if status in ("A", "M") and SB.is_test_path(path):
                 tests.append(path)
                 if status == "A":
                     added.append(path)
-        if not tests:
+        if not tests or len(tests) > TESTS_MAX:
             return None, True
+        mixed = _holds_other_work(piece, top, offset, commit, parent, at, touched)
+        if mixed is None:
+            return None, False
+        if mixed:
+            return None, True  # another message's (or session's) work is in the change
         lines: set[str] = set()
         digests: set[str] = set()
         for path in tests:
@@ -574,7 +766,7 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
             ref=piece.ref, folder=piece.folder, key=RF.key(piece.folder), top=top, offset=offset,
             commit=commit, parent=parent, tests=tuple(tests), added=tuple(added),
             request=piece.request, command=piece.command, local_only=piece.local_only,
-            lines=frozenset(lines), digests=frozenset(digests),
+            lines=frozenset(lines), digests=frozenset(digests), changed=frozenset(touched),
         ), True
     except Exception:  # noqa: BLE001
         log.warning("the nightly test could not read the change of %s", piece.ref, exc_info=True)
@@ -582,9 +774,11 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
 
 
 def one_per_change(tasks: "list[ReplayTask]") -> "list[ReplayTask]":
-    """One task per kept change: replies that one commit kept (the user
-    committed once after several), or two sessions that one commit kept,
-    are ONE task, the oldest piece's (``tasks`` oldest first). Pure."""
+    """One task per kept change: replies to a session's first message that
+    one commit kept (the user committed once after several) are ONE task,
+    the oldest piece's (``tasks`` oldest first). (A commit that also kept
+    another message's or another session's work makes no task at all:
+    :func:`_holds_other_work`.) Pure."""
     seen: set[tuple[str, str]] = set()
     out: list[ReplayTask] = []
     for t in tasks:
@@ -659,13 +853,23 @@ def _export(task: ReplayTask, rev: str, dest: Path, *, paths: "tuple[str, ...]" 
             tar_path.unlink()
 
 
-#: The check's own runner and configuration, by name, in the picked folder
-#: and at the top of the repository (:func:`grading_files`).
+#: The check's own runner and configuration, by name, in ANY folder of the
+#: copy (a test runner reads them from the folder it is given and every
+#: folder above it): :func:`lay_grade`.
 RUNNER_FILES = (
-    "conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml", "noxfile.py", "Makefile",
-    "package.json", "jest.config.js", "jest.config.ts", "vitest.config.js", "vitest.config.ts",
-    "vitest.config.mts",
+    "conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", "tox.ini", "setup.cfg", "pyproject.toml",
+    "noxfile.py", "sitecustomize.py", "usercustomize.py", "Makefile", "package.json",
+    "jest.config.js", "jest.config.ts", "jest.config.mjs", "jest.config.cjs", "jest.config.json",
+    "vitest.config.js", "vitest.config.ts", "vitest.config.mts", "vitest.config.mjs", "vitest.config.cjs",
+    "vitest.config.cts", "vitest.workspace.js", "vitest.workspace.ts",
+    "vite.config.js", "vite.config.ts", "vite.config.mjs",
+    ".mocharc.js", ".mocharc.cjs", ".mocharc.json", ".mocharc.yml", ".mocharc.yaml",
 )
+_RUNNER_NAMES = frozenset(os.path.normcase(n) for n in RUNNER_FILES)
+#: What the grade never walks into.
+_NOT_WALKED = frozenset({".git", "node_modules", ".venv"})
+#: Said when the grade's own files could not be made the kept change's.
+WHY_LAY = "the tests could not be laid on the model's work"
 
 
 def _command_files(command: str, offset: str) -> list[str]:
@@ -687,45 +891,88 @@ def _command_files(command: str, offset: str) -> list[str]:
     return out
 
 
-def _blobs(top: str, rev: str, paths: "list[str]") -> "dict[str, tuple[str, str]] | None":
-    """``{path: (mode, object)}`` of the files among ``paths`` in ``rev``
-    (a folder or a missing path gives none). None when git could not say.
-    BLOCKING (one bounded git call)."""
-    got = _git(["ls-tree", "-z", "--full-tree", rev, "--", *paths], top)
-    if got.code != 0:
-        return None
-    out: dict[str, tuple[str, str]] = {}
-    for entry in got.out.split("\0"):
-        meta, _tab, path = entry.partition("\t")
-        parts = meta.split()
-        if path and len(parts) == 3 and parts[1] == "blob":
-            out[path] = (parts[0], parts[2])
+def _grade_kind(rel: str, command: "frozenset[str]") -> str:
+    """``"test"`` (a test file: ``scoreboard.is_test_path``), ``"runner"``
+    (:data:`RUNNER_FILES` by name, or a file the check's command names) or
+    "" for one repository-relative path. Pure."""
+    if SB.is_test_path(rel):
+        return "test"
+    name = rel.rsplit("/", 1)[-1]
+    if os.path.normcase(name) in _RUNNER_NAMES or os.path.normcase(rel) in command:
+        return "runner"
+    return ""
+
+
+def _files(root: Path) -> "list[tuple[str, Path]]":
+    """``[(repository-relative path, path)]`` of every file and link under
+    ``root`` (never into :data:`_NOT_WALKED`); past
+    :data:`EXPORT_FILES_MAX` it raises (the grade is not made). BLOCKING."""
+    out: list[tuple[str, Path]] = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [n for n in dirs if n not in _NOT_WALKED]
+        for name in names:
+            path = Path(base) / name
+            out.append((path.relative_to(root).as_posix(), path))
+            if len(out) > EXPORT_FILES_MAX:
+                raise OverflowError("too many files to grade")
     return out
 
 
-def grading_files(task: ReplayTask) -> "tuple[str, ...]":
-    """Besides the graded tests, the files laid on the model's work before the
-    grade: the files the check's command names and the runner's own
-    configuration (:data:`RUNNER_FILES`), ONLY those the kept change left as
-    they were (so the grade puts back the folder's own runner, never a piece
-    of the kept change's work), never a link. Repository-relative. BLOCKING
-    (two bounded git calls); never raises (``()`` when git cannot say)."""
+def _room_for(dest: Path, root: Path) -> None:
+    """Make ``dest``'s place a plain file's in ``root``: each folder on the
+    way a real folder (a link or a file there is removed first, so nothing
+    is written through a link), and nothing at ``dest`` itself. BLOCKING."""
+    cur = root
+    for part in dest.relative_to(root).parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink() or (cur.exists() and not cur.is_dir()):
+            cur.unlink()
+        cur.mkdir(exist_ok=True)
+    if dest.is_symlink() or dest.is_file():
+        dest.unlink()
+    elif dest.is_dir():
+        shutil.rmtree(dest)
+
+
+def lay_grade(task: ReplayTask, folder: Path, kept: Path) -> str:
+    """Make the grade's own files in ``folder`` (a copy of the model's work,
+    or of the folder before the change for :func:`validate`) the kept
+    change's, from ``kept`` (the kept commit's files, :func:`export`):
+
+    * every TEST file exactly as the kept commit has them: the graded tests
+      and every other test file put back as it was, and every one the kept
+      commit does not hold removed (a test the model added, a
+      ``conftest.py`` of its own in any folder);
+    * every RUNNER and configuration file (:data:`RUNNER_FILES` by name in
+      any folder, and the files the check's command names) as the kept
+      commit has it, and every one it does not hold removed (a
+      ``pytest.ini`` the model added), EXCEPT the ones the kept change
+      itself added, changed or removed (:attr:`ReplayTask.changed`): those
+      are the change's own work, so the model's stand.
+
+    Never a link laid. "" = done, else why not (:data:`WHY_LAY`).
+    BLOCKING; never raises."""
     try:
-        names = set(_command_files(task.command, task.offset))
-        for base in {"", task.offset}:
-            names.update(f"{base}/{n}" if base else n for n in RUNNER_FILES)
-        names -= set(task.tests)
-        if not names:
-            return ()
-        wanted = sorted(names)[:60]
-        before = _blobs(task.top, task.parent, wanted)
-        after = _blobs(task.top, task.commit, wanted)
-        if before is None or after is None:
-            return ()
-        return tuple(p for p, v in sorted(after.items()) if before.get(p) == v and v[0] != "120000")
-    except Exception:  # noqa: BLE001 — the graded tests alone, as before
-        log.warning("the nightly test could not read the check's own files for %s", task.ref, exc_info=True)
-        return ()
+        command = frozenset(os.path.normcase(p) for p in _command_files(task.command, task.offset))
+        own = frozenset(os.path.normcase(p) for p in task.changed)
+
+        def _sealed(rel: str) -> bool:
+            kind = _grade_kind(rel, command)
+            return bool(kind) and not (kind == "runner" and os.path.normcase(rel) in own)
+
+        for rel, path in _files(folder):
+            if _sealed(rel):
+                path.unlink()
+        for rel, src in _files(kept):
+            if src.is_symlink() or not _sealed(rel):
+                continue
+            dest = folder / rel
+            _room_for(dest, folder)
+            shutil.copyfile(src, dest)
+        return ""
+    except Exception as exc:  # noqa: BLE001 — said, never raised: the test is not counted
+        log.info("the nightly test could not lay the tests for %s: %s", task.ref, exc)
+        return WHY_LAY
 
 
 def leaks(task: ReplayTask, work: Path, prompt: str) -> list[str]:
@@ -860,7 +1107,13 @@ def validate(task: ReplayTask, root: Path, *, stopped: "Callable[[], bool] | Non
 
 def _validate(task: ReplayTask, root: Path, *, stopped: "Callable[[], bool] | None" = None) -> str:
     kept = root / "kept"
+    before = root / "before"
+    # Both copies are made before either check runs: the folder before the
+    # change graded exactly as a model that changed nothing would be
+    # (:func:`lay_grade`, from the kept commit's files as git gives them).
     why = export(task, task.commit, kept)
+    if not why:
+        why = export(task, task.parent, before) or lay_grade(task, before, kept)
     if not why:
         ok, said = run_check(task, kept, stopped=stopped)
         if ok is None:
@@ -868,14 +1121,11 @@ def _validate(task: ReplayTask, root: Path, *, stopped: "Callable[[], bool] | No
         elif not ok:
             why = f"the check does not pass on the kept change ({said})"
     if not why:
-        before = root / "before"
-        why = export(task, task.parent, before) or export(task, task.commit, before, paths=task.tests)
-        if not why:
-            ok, said = run_check(task, before, stopped=stopped)
-            if ok is None:
-                why = said
-            elif ok:
-                why = "the graded tests already pass before the change"
+        ok, said = run_check(task, before, stopped=stopped)
+        if ok is None:
+            why = said
+        elif ok:
+            why = "the graded tests already pass before the change"
     return why
 
 
@@ -1061,17 +1311,48 @@ class _Guard:
     #: Graded lines the run made itself: never a leak.
     made: set[str] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    #: The run's own model, as its turn is held to it (``providers/hold``):
+    #: every request in the run's name goes to it or is never sent
+    #: (:meth:`fenced`). "" = no fence (a guard built for one check alone).
+    provider: str = ""
+    model: str = ""
+
+    def fenced(self, kwargs: dict[str, Any]) -> bool:
+        """Is this request bound for a model OTHER than the run's own? The
+        hold it runs under must be the run's (a helper that holds its own
+        model, such as the team's reviewer, is another model), and a
+        provider it names must be the run's, with the run's model. A request
+        that names no provider is served under the hold. Pure but for the
+        hold's read."""
+        if not self.provider:
+            return False
+        from ..providers.hold import current_hold
+
+        mine = (self.provider.strip().casefold(), self.model.strip().casefold())
+        hold = current_hold()
+        if hold is None or (str(hold.provider or "").strip().casefold(),
+                            str(hold.model or "").strip().casefold()) != mine:
+            return True
+        asked = str(kwargs.get("provider") or "").strip().casefold()
+        if not asked or asked == "auto":
+            return False
+        return asked != mine[0] or str(kwargs.get("model") or "").strip().casefold() != mine[1]
 
     def look(self, kwargs: dict[str, Any]) -> None:
-        """Let the request through, or raise. A graded line in it is a leak
-        unless the run made that line itself: the model wrote it (it is in
-        the request's own assistant turns) or a file the run changed holds
+        """Let the request through, or raise. A request bound for another
+        model than the run's own is never sent (:meth:`fenced`: the run is
+        then not counted, :data:`WHY_OTHER_MODEL`). A graded line in it is a
+        leak unless the run made that line itself: the model wrote it (it is
+        in the request's own assistant turns) or a file the run changed holds
         it now (the folder began as the parent's files, which hold none of
         the graded lines). BLOCKING (reads the run folder when a graded line
         shows up): called off the loop."""
         with self.lock:
             if self.leaked:
                 raise HeldOutLeak(self.leaked)
+            if self.fenced(kwargs):
+                self.leaked = WHY_OTHER_MODEL
+                raise HeldOutLeak(WHY_OTHER_MODEL)
             if self.sent >= self.cap:
                 self.spent = True
                 raise RequestsSpent(WHY_SPENT)
@@ -1182,9 +1463,10 @@ async def _guarded_stream(guard: _Guard, real: Callable[..., Any], args: tuple, 
 def guarded_router(platform: Any):
     """While the block runs, every call of the platform's router made IN A
     RUN'S CONTEXT (:data:`_GUARD` set) is read first (off the loop) and
-    refused when it carries a graded test's line the run did not make, or
-    past the test's requests; every other caller's call is exactly as
-    before. Put back however the block ends."""
+    refused when it is bound for another model than the run's own
+    (:meth:`_Guard.fenced`), carries a graded test's line the run did not
+    make, or comes past the test's requests; every other caller's call is
+    exactly as before. Put back however the block ends."""
     router = platform.router
     had_stream = "stream" in vars(router)
     had_complete = "complete" in vars(router)
@@ -1228,7 +1510,9 @@ def _stopped(config: Any) -> bool:
 async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder: Path, top: Path, *,
                     stop: Callable[[], str]) -> dict[str, Any]:
     """ONE run: the request sent to ``provider`` / ``model`` (held for the
-    turn: never another model) in ``folder``, on the coding lane with
+    turn, and fenced: a request in the run's name bound for another model,
+    such as the team's reviewer on a model of its own, is never sent and the
+    run is not counted) in ``folder``, on the coding lane with
     :data:`REPLAY_TOOLS` only, every card declined, reads confined to
     ``top``, every request read by the guard, at most
     :data:`REQUESTS_A_TEST` requests. ``stop()`` says why to stop now ("" =
@@ -1264,7 +1548,11 @@ async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder:
     session = session_id_for(SESSION_PREFIX + secrets.token_hex(6))
     approvals = _approvals(SimpleNamespace(platform=platform))
     deadline = time.monotonic() + RUN_TIMEOUT_S
-    guard = _Guard(task.lines, folder=top, since=time.time() - 2.0, cap=REQUESTS_A_TEST)
+    held = _harness_model(platform, provider, model)
+    # Every request in the run's name goes to the model tested, or is never
+    # sent: the spending rules were read for it alone (D-28.2).
+    guard = _Guard(task.lines, folder=top, since=time.time() - 2.0, cap=REQUESTS_A_TEST,
+                   provider=held[0], model=held[1])
 
     def should_stop() -> bool:
         if guard.leaked:
@@ -1283,7 +1571,7 @@ async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder:
 
     g_token = _GUARD.set(guard)
     r_token = confine_reads([str(top)])
-    hold = set_hold(*_harness_model(platform, provider, model))
+    hold = set_hold(*held)
     try:
         gen = await stream_chat_turn(
             platform, BUILTIN_PERSONAS, body, should_stop=should_stop, round_budget=RUN_ROUNDS,
@@ -1362,11 +1650,14 @@ async def run_task(d: Any, task: ReplayTask, provider: str, model: str, ref: str
             grader = await asyncio.to_thread(make_agent_root)
             copy = grader / "copy"
             await asyncio.to_thread(shutil.copytree, top, copy, symlinks=True)
-            # With them, the check's own runner and configuration as the
-            # folder had them (a model that rewrote the runner to pass is
-            # graded by the real one).
-            extra = await asyncio.to_thread(grading_files, task)
-            why = await asyncio.to_thread(export, task, task.commit, copy, paths=task.tests + extra)
+            # With them, every test file and the check's own runner and
+            # configuration as the kept change had them, and none the model
+            # added (a model that rewrote or added a runner, a test or a
+            # ``conftest.py`` to pass is graded by the folder's own).
+            kept = grader / "kept"
+            why = await asyncio.to_thread(export, task, task.commit, kept)
+            if not why:
+                why = await asyncio.to_thread(lay_grade, task, copy, kept)
             if not why:
                 # The grade asks no model: only Emergency stop stops it.
                 ok, said = await asyncio.to_thread(
@@ -1818,9 +2109,9 @@ def _discard(folder: Path) -> None:
 
 
 __all__ = [
-    "APPROVAL_MODE", "HeldOutLeak", "LINE", "Piece", "REPLAY_TOOLS", "REQUESTS_A_TEST", "RUNS_A_NIGHT",
+    "APPROVAL_MODE", "HeldOutLeak", "LINE", "Other", "Piece", "REPLAY_TOOLS", "REQUESTS_A_TEST", "RUNS_A_NIGHT",
     "ReplayTask", "RequestsSpent", "SWITCH_LABEL", "SWITCH_NOTE", "claim", "drawn", "export", "finish",
-    "guarded_router", "last_line", "leaks", "made_in", "models_of", "night_pass", "nightly", "note_night",
+    "guarded_router", "last_line", "lay_grade", "leaks", "made_in", "models_of", "night_pass", "nightly", "note_night",
     "offer", "own_text", "pieces", "replay_ref", "request_text", "run_check", "run_model", "run_task",
     "runs_tonight", "settle_orphans", "status_lines", "sweep_left", "switch", "switch_note", "task_of",
     "validate", "words",

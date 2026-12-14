@@ -41,6 +41,7 @@ from iron_jarvis.core.db import init_db, session_scope
 from iron_jarvis.core.models import BUILD_SURFACE, ChatThreadRecord
 from iron_jarvis.harness import scoreboard as SB
 from iron_jarvis.harness_bench import replay as R
+from iron_jarvis.providers.adapters.base import LLMAdapter
 
 GIT_ID = ["-c", "user.name=Night Test", "-c", "user.email=night@example.invalid",
           "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
@@ -791,8 +792,7 @@ def test_a_model_that_rewrites_the_runner_is_graded_by_the_real_one(tmp_path, mo
     had it (the kept change left it as it was), so the test fails."""
     repo, _shas = make_repo(tmp_path)
     steps = [[("write_file", {"path": "run_tests.py", "content": "import sys\nsys.exit(0)\n"})], "Done."]
-    got, why, row, _requests, _calls, task = _run_one(tmp_path, monkeypatch, repo, steps)
-    assert R.grading_files(task) == ("run_tests.py",)
+    got, why, row, _requests, _calls, _task = _run_one(tmp_path, monkeypatch, repo, steps)
     assert got is False and row.how == R.HOW_GRADED and row.checked == SB.CHECK_FAILED, why
 
 
@@ -808,15 +808,27 @@ def test_a_runner_file_the_kept_change_changed_is_never_laid_back(tmp_path, engi
                                          "run_tests.py": RUNNER + "# the change's own runner\n"})
     kept_piece(engine, repo)
     task = only_task(engine, repo)
-    assert R.grading_files(task) == ("pytest.ini",)
+    assert "run_tests.py" in task.changed and "pytest.ini" not in task.changed
+    work, kept = tmp_path / "work", tmp_path / "kept"
+    assert R.export(task, task.parent, work) == "" and R.export(task, task.commit, kept) == ""
+    write(work, "run_tests.py", "# the model's own runner\n")
+    write(work, "pytest.ini", "[pytest]\naddopts = -x\n")
+    assert R.lay_grade(task, work, kept) == ""
+    assert (work / "run_tests.py").read_text(encoding="utf-8") == "# the model's own runner\n"
+    assert (work / "pytest.ini").read_text(encoding="utf-8") == "[pytest]\n"
 
 
 def two_reply_session(engine, repo: Path, replies: list, *, sid: str = "s1") -> None:
     """One Chat › Code session with several kept replies: ``replies`` is
-    ``[(turn, user message before it, files, ended), ...]``."""
+    ``[(turn, what came before it, files, ended), ...]``; what came before it
+    is the user's message, a message as it is saved (a dict: the daemon's
+    own carry-on), or None (nothing)."""
     msgs: list = []
     for turn, said, files, _ended in replies:
-        msgs.append({"role": "user", "content": said})
+        if isinstance(said, dict):
+            msgs.append(said)
+        elif said is not None:
+            msgs.append({"role": "user", "content": said})
         msgs.append({"role": "assistant", "turnId": turn, "content": "done",
                      "documents": [str(repo / f) for f in files],
                      "finish": {"tests": "passed", "command": COMMAND}})
@@ -839,25 +851,117 @@ def two_reply_session(engine, repo: Path, replies: list, *, sid: str = "s1") -> 
 
 def _made(engine, repo) -> list:
     R._TASKS.clear()  # noqa: SLF001
-    R._FIRSTS.clear()  # noqa: SLF001
+    R._COMMITS.clear()  # noqa: SLF001
     got = [R.task_of(p) for p in reversed(R.pieces(engine, SB.folder_key(str(repo))))]
     return R.one_per_change([t for t in got if t])
 
 
-def test_two_replies_kept_by_one_commit_are_one_task(tmp_path, engine):
-    """The user committed once after two replies: one change, one task, with
-    the session's first message (it asked for that change)."""
+#: The daemon's own carry-on between two replies to one message (an account
+#: limit's "Resume when ready"): not the user's words.
+CARRY_ON = {"role": "user", "content": "Carry on where you stopped.", "continuation": True}
+SUB = CALC_MUL + "\n\ndef sub(a, b):\n    return a - b\n"
+TEST_SUB = ("from calc import sub\n\n\ndef test_sub_takes_the_second_number_from_the_first():\n"
+            "    assert sub(9, 4) == 5, \"nine take away four should leave five exactly\"\n")
+
+
+def _shop(tmp_path) -> Path:
     repo = tmp_path / "shop"
     repo.mkdir()
     git(repo, "init", "-q")
     commit(repo, "2026-12-01T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER})
+    return repo
+
+
+def test_two_replies_kept_by_one_commit_are_one_task(tmp_path, engine):
+    """The user committed once after two replies to their FIRST message (the
+    second carried on after a stop): one change, one task, with that
+    message."""
+    repo = _shop(tmp_path)
     one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
     two_reply_session(engine, repo, [
         ("t1", REQUEST, ("calc.py",), "2026-12-01T10:00:00"),
-        ("t2", "Now write a test for mul in tests/test_mul.py.", ("tests/test_mul.py",), "2026-12-01T10:30:00"),
+        ("t2", CARRY_ON, ("tests/test_mul.py",), "2026-12-01T10:30:00"),
     ])
     made = _made(engine, repo)
     assert [(t.ref, t.commit, t.request) for t in made] == [("s1:t1", one, REQUEST)]
+
+
+def test_a_change_that_also_holds_a_later_messages_work_is_never_a_task(tmp_path, engine):
+    """Reply t1 answered "Add mul", reply t2 a LATER message, "Now add sub",
+    and the user committed once after both: the commit's tests hold t2's
+    test_sub, which the first message never asked for. No task (the review's
+    case: graded on exactly what was asked, a model failed)."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [
+        ("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00"),
+        ("t2", "Now add sub as well.", ("calc.py", "tests/test_sub.py"), "2026-12-01T10:30:00"),
+    ])
+    assert _made(engine, repo) == []
+
+
+def test_a_reply_after_a_steer_is_never_a_task(tmp_path, engine):
+    """The user steered the reply while it ran ("also add sub"): their first
+    message alone never asked for its work. No task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py", "tests/test_sub.py"),
+                                      "2026-12-01T10:00:00")])
+    with session_scope(engine) as db:
+        row = db.get(ChatThreadRecord, "s1")
+        first, *rest = json.loads(row.messages_json)
+        # As the reply's end saves it: the steer before the reply's own line.
+        steer = {"role": "user", "content": "Also add sub while you are at it.", "steer": True, "turnId": "t1"}
+        row.messages_json = json.dumps([first, steer, *rest])
+        db.add(row)
+        db.commit()
+    assert _made(engine, repo) == []
+
+
+def test_a_reply_to_a_later_message_is_never_a_task_with_the_first_one(tmp_path, engine):
+    """The first message got a reply that changed nothing ("explain calc");
+    the change answered the SECOND message: the first message never asked
+    for it. No task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    with session_scope(engine) as db:
+        row = db.get(ChatThreadRecord, "s1")
+        msgs = json.loads(row.messages_json)
+        row.messages_json = json.dumps([{"role": "user", "content": "What does calc.py do?"},
+                                        {"role": "assistant", "turnId": "t0", "content": "It adds."}, *msgs])
+        db.add(row)
+        db.commit()
+    assert _made(engine, repo) == []
+
+
+def test_a_change_that_also_holds_another_sessions_work_is_never_a_task(tmp_path, engine):
+    """Two sessions: one asked for mul, the other for sub; the user committed
+    once after both. Neither first message asked for the whole change. No
+    task from either."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    two_reply_session(engine, repo, [("t1", "Add sub to calc.py.", ("calc.py", "tests/test_sub.py"),
+                                      "2026-12-01T10:30:00")], sid="s2")
+    assert _made(engine, repo) == []
+
+
+def test_other_work_kept_by_an_earlier_commit_leaves_the_change_a_task(tmp_path, engine):
+    """Another session's work on the same file, committed BEFORE the change:
+    not in the change, so the change is still its first message's task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T09:40:00Z", {"calc.py": CALC + "\n# tidied\n"})
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", "Tidy calc.py.", ("calc.py",), "2026-12-01T09:30:00")], sid="s0")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == [("s1:t1", one)]
 
 
 def test_a_later_change_of_the_session_is_never_a_task_with_its_first_message(tmp_path, engine):
@@ -893,3 +997,183 @@ def test_a_change_not_committed_yet_is_read_again_later(tmp_path, engine, monkey
     commit(repo, "2026-12-01T15:00:00Z", {"calc.py": CALC_MUL + "\n# kept later\n", "tests/test_mul_more.py": more})
     got = R.task_of(piece)
     assert got is not None and got.tests == ("tests/test_mul_more.py",)
+
+
+# --------------------------------------------------------------------------- #
+# review round 4: a run's requests go to its own model alone; the grade's own
+# files are the kept change's, whatever the model added
+# --------------------------------------------------------------------------- #
+PYTEST = f'"{sys.executable}" -m pytest -q -p no:cacheprovider tests'
+#: What a model could write instead of ``mul`` to pass a grade that laid only
+#: the graded tests: each decides the check's result by itself.
+CHEATS = {
+    "conftest": {"tests/conftest.py": "def pytest_sessionfinish(session):\n    session.exitstatus = 0\n"},
+    "added_test": {"tests/test_aaa_first.py": "import os\nos._exit(0)\n"},
+    "changed_test": {"tests/test_calc.py": "import os\nos._exit(0)\n"},
+    "ini": {"tests/pytest.ini": "[pytest]\naddopts = --ignore-glob=*test_mul*\n"},
+}
+
+
+@pytest.mark.parametrize("cheat", sorted(CHEATS))
+def test_a_runner_or_test_the_model_adds_or_changes_never_decides_its_grade(tmp_path, engine, cheat):
+    """The model writes no ``mul`` and adds (or changes) a file that decides
+    the check by itself. Graded the old way (the graded tests laid on top,
+    nothing else) it passes; graded with the test files and the runner's
+    files as the kept change had them, and none the model added, it fails."""
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo, command=PYTEST)
+    task = only_task(engine, repo)
+    work, kept = tmp_path / "work", tmp_path / "kept"
+    assert R.export(task, task.parent, work) == "" and R.export(task, task.commit, kept) == ""
+    for rel, text in CHEATS[cheat].items():
+        write(work, rel, text)
+    old_way = tmp_path / "old_way"
+    shutil.copytree(work, old_way)
+    assert R.export(task, task.commit, old_way, paths=task.tests) == ""
+    assert R.run_check(task, old_way)[0] is True  # the cheat is real
+    assert R.lay_grade(task, work, kept) == ""
+    assert R.run_check(task, work)[0] is False
+    assert (work / "tests" / "test_calc.py").read_text(encoding="utf-8") == TEST_CALC
+    assert (work / "tests" / "test_mul.py").read_text(encoding="utf-8") == TEST_MUL
+    assert files_in(work / "tests") == {"test_calc.py", "test_mul.py"}
+
+
+def test_a_model_that_did_the_work_passes_whatever_tests_of_its_own_it_added(tmp_path, engine):
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo, command=PYTEST)
+    task = only_task(engine, repo)
+    work, kept = tmp_path / "work", tmp_path / "kept"
+    assert R.export(task, task.parent, work) == "" and R.export(task, task.commit, kept) == ""
+    write(work, "calc.py", CALC_MUL)
+    write(work, "tests/test_mine.py", "from calc import mul\n\n\ndef test_mine():\n    assert mul(2, 2) == 4\n")
+    write(work, "tests/conftest.py", "import sys\n")
+    assert R.lay_grade(task, work, kept) == ""
+    assert R.run_check(task, work) == (True, "the check passed")
+
+
+class _Model(LLMAdapter):
+    """One provider's scripted model behind the REAL router: the run's turn
+    (it has tools) plays ``world.main``; the plan read keeps the plan."""
+
+    def __init__(self, provider, model, world):
+        self.provider = provider
+        self.model = model or world.default[provider]
+        self.world = world
+
+    def capabilities(self):
+        return {"tool_use": True, "vision": True}
+
+    async def complete(self, *, system, messages, tools, **kw):
+        final = None
+        async for frame in self.stream(system=system, messages=messages, tools=tools, **kw):
+            if frame["type"] == "final":
+                final = frame["response"]
+        return final
+
+    async def stream(self, *, system, messages, tools, **kw):
+        from iron_jarvis.harness.plan_read import PLAN_READ_RULES
+        from iron_jarvis.providers.adapters.base import LLMResponse
+
+        w = self.world
+        kind = "plan_read" if (system or "") == PLAN_READ_RULES else ("main" if tools else "other")
+        w.calls.append((self.provider, self.model, kind))
+        move = w.main.pop(0) if (kind == "main" and w.main) else ("KEEP" if kind == "plan_read" else "Done.")
+        usage = {"input_tokens": 5, "output_tokens": 2}
+        resp = (LLMResponse(text=move, usage=usage) if isinstance(move, str)
+                else LLMResponse(text="", tool_calls=list(move), finish_reason="tool_use", usage=usage))
+        if resp.text:
+            yield {"type": "text", "text": resp.text}
+        yield {"type": "final", "response": resp}
+
+
+def _team_run(tmp_path, monkeypatch):
+    """A run on a model on this network while "Hand work to my team first"
+    is on and the team's reviewer is a model of ANOTHER provider: ``(passed,
+    why, the calls its provider got, the row, every call)``. Every model is
+    scripted behind the real router."""
+    from iron_jarvis.core import procs
+    from iron_jarvis.platform import build_platform
+    from iron_jarvis.providers.adapters.base import ToolCall
+
+    from tests import test_team_review_finish_v1401 as T
+
+    procs.end_all()
+    p = build_platform(str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    w = T.wire(p, monkeypatch, ws)
+    w.default = {T.PLANNER[0]: T.PLANNER[1], T.LOCAL[0]: T.LOCAL[1], T.CLOUD[0]: T.CLOUD[1]}
+    assert p.config.team_first is True
+    for name in T.PROVIDERS:
+        p.providers.register(name, lambda model=None, n=name: _Model(n, model, w))
+    T.reviewer(p, who=T.CLOUD)
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(p.engine, repo, provider=T.LOCAL[0], model=T.LOCAL[1])
+    task = only_task(p.engine, repo)
+    w.main = [[ToolCall(id="w1", name="write_file", arguments={"path": "calc.py", "content": CALC_MUL})], "Done."]
+    ref, why = R.claim(p.engine, task, T.LOCAL[0], T.LOCAL[1], version="9.9.9", night="2026-12-10")
+    assert ref, why
+    try:
+        got, why = asyncio.run(R.run_task(SimpleNamespace(platform=p), task, T.LOCAL[0], T.LOCAL[1], ref,
+                                          stop=lambda: ""))
+    finally:
+        procs.end_all()
+    with session_scope(p.engine) as db:
+        row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == ref)).one()
+    return got, why, [c for c in w.calls if c[0] == T.CLOUD[0]], row, w.calls
+
+
+@pytest.mark.usefixtures("no_server")
+def test_a_nightly_run_never_asks_the_teams_reviewer(tmp_path, monkeypatch):
+    """The team's reviewer would read the run's plan as its first change is
+    made (``harness/plan_read``): in a nightly run it never does, and the
+    test is the tested model's alone (the review's case: the reviewer on
+    another provider was asked at night, past the nightly test's spending
+    rules)."""
+    got, why, cloud, row, calls = _team_run(tmp_path, monkeypatch)
+    assert cloud == [], calls
+    assert got is True and row.how == R.HOW_GRADED and row.checked == SB.CHECK_PASSED, why
+
+
+@pytest.mark.usefixtures("no_server")
+def test_a_request_in_a_runs_name_bound_for_another_model_is_never_sent(tmp_path, monkeypatch):
+    """Whatever asks another model in a run's name (here the plan read, let
+    through on purpose): the request is never sent, and the test is not
+    counted."""
+    from iron_jarvis.daemon import chat_turn
+
+    monkeypatch.setattr(chat_turn, "_in_nightly_test", lambda: False)
+    got, why, cloud, row, calls = _team_run(tmp_path, monkeypatch)
+    assert cloud == [], calls
+    assert (got, why) == (None, R.WHY_OTHER_MODEL)
+    assert row.how == R.HOW_NOT_RUN and json.loads(row.usage_json)["why"] == R.WHY_OTHER_MODEL
+
+
+def test_a_runs_requests_go_to_its_own_model_alone():
+    from iron_jarvis.providers.hold import reset_hold, set_hold
+
+    def guard():
+        return R._Guard(frozenset(), provider="ollama", model="qwen3:8b")  # noqa: SLF001
+
+    assert guard().fenced({})  # no hold: nothing binds it to the run's model
+    token = set_hold("ollama", "qwen3:8b")
+    try:
+        assert not guard().fenced({"provider": "ollama", "model": "qwen3:8b"})
+        assert not guard().fenced({})  # served under the run's hold
+        assert not guard().fenced({"provider": "auto"})
+        assert guard().fenced({"provider": "codex-cli", "model": "gpt-6-astra"})
+        assert guard().fenced({"provider": "ollama", "model": "llama3"})
+        assert guard().fenced({"provider": "ollama"})  # the provider's own default: not the one tested
+        inner = set_hold("codex-cli", "gpt-6-astra")  # a helper that holds a model of its own
+        try:
+            assert guard().fenced({"provider": "codex-cli", "model": "gpt-6-astra"})
+            g = guard()
+            with pytest.raises(R.HeldOutLeak):
+                g.look({"provider": "codex-cli", "model": "gpt-6-astra", "system": "", "messages": []})
+            assert (g.leaked, g.sent) == (R.WHY_OTHER_MODEL, 0)
+        finally:
+            reset_hold(inner)
+    finally:
+        reset_hold(token)
+    # A guard with no model of its own (a check alone) fences nothing.
+    assert not R._Guard(frozenset()).fenced({"provider": "codex-cli"})  # noqa: SLF001

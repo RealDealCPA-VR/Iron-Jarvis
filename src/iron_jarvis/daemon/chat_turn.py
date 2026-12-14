@@ -11254,6 +11254,10 @@ async def finish_for_turn(d, body, harness_turn, *, tool_session: str, tool_ws,
     # v1.401.0 (TEAM REVIEW AT THE FINISH): "Hand work to my team first",
     # read live as the reply begins — Iron Jarvis then hands the reply's
     # change to the team's reviewer itself (harness/finish). Off: no review.
+    # 28-c: never in a nightly test's run (:func:`_in_nightly_test`): the
+    # test is the tested model's alone, and the reviewer's model was never
+    # read against the nightly test's spending rules (its reads of the plan
+    # and of the change would ask it).
     from ..agents.model_team import team_first_on as _team_first_on
 
     check = await _finish.start(
@@ -11277,7 +11281,7 @@ async def finish_for_turn(d, body, harness_turn, *, tool_session: str, tool_ws,
         turn_id=str(getattr(body, "turn_id", "") or ""),
         continues=continues,
         platform=d.platform,
-        team_review=_team_first_on(d.platform),
+        team_review=_team_first_on(d.platform) and not _in_nightly_test(),
     )
     if check is not None and is_resume and _finish.noted_in(resumed_tail):
         # Second review D3 (v1.513.0): the cut part already HAD its check and
