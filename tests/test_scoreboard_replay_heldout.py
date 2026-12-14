@@ -243,9 +243,10 @@ def test_two_nights_draw_two_different_task_sets(tmp_path, monkeypatch, engine):
     async def fake_run(d, task, provider, model, ref, *, stop):
         runs.append((task.ref, ref))
         R.finish(engine, ref, passed=True, why="")
-        return True
+        return True, "the check passed"
 
     monkeypatch.setattr(R, "run_task", fake_run)
+    monkeypatch.setattr(R, "_SWEPT", True)  # the shared temporary folder is not this test's
     R._TASKS.clear()  # noqa: SLF001
     R._VALID.clear()  # noqa: SLF001
     nights = {}

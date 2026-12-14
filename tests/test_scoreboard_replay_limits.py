@@ -31,9 +31,19 @@ from iron_jarvis.core.db import session_scope
 from iron_jarvis.harness import scoreboard as SB
 from iron_jarvis.harness_bench import replay as R
 from iron_jarvis.harness_bench import replay_folders as RF
-from tests.test_scoreboard_replay_task import engine, kept_piece, make_repo  # noqa: F401 — the fixture
+from tests.test_scoreboard_replay_task import (  # noqa: F401 — the fixture
+    CALC, RUNNER, TEST_CALC, commit, engine, git, kept_piece, make_repo, only_task,
+)
 
 NIGHT = datetime(2026, 12, 10, 23, 30)
+NIGHT_KEY = "2026-12-10"
+
+
+@pytest.fixture(autouse=True)
+def _no_sweep(monkeypatch):
+    """A look never sweeps the system's shared temporary folder here (the
+    sweep's own test points it at a scratch folder)."""
+    monkeypatch.setattr(R, "_SWEPT", True)
 
 
 def _replay_rows(engine) -> list:
@@ -137,15 +147,16 @@ def test_a_refused_model_runs_nothing_and_writes_nothing(tmp_path, engine, monke
     kept_piece(engine, repo, provider="anthropic", model="claude-x", local_only=True)
     asked = []
 
-    def may_spend(platform, *, provider, model, account="", local_only=False, night=""):
-        asked.append((provider, model, local_only))
+    def may_spend(platform, *, provider, model, account="", local_only=False, night="", tally=True):
+        asked.append((provider, model, local_only, tally))
         return "this work was Local only, and Anthropic runs off this network, so nothing was sent"
 
     monkeypatch.setattr(budget, "may_spend", may_spend)
     monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
     R._TASKS.clear()  # noqa: SLF001
     got = asyncio.run(R.night_pass(_d(engine, tmp_path, [str(repo)]), now=NIGHT))
-    assert asked == [("anthropic", "claude-x", True)]
+    # The night review's request tally is not the nightly test's (its own cap).
+    assert asked == [("anthropic", "claude-x", True, False)]
     assert got["ran"] == 0 and got["held"] and _replay_rows(engine) == []
 
 
@@ -165,10 +176,25 @@ def test_nothing_past_the_cap(tmp_path, engine):
     assert R.runs_tonight(engine, "n") == 2
 
 
-def test_two_claims_at_the_caps_edge_never_both_win(tmp_path, engine):
+def test_two_claims_at_the_caps_edge_never_both_win(tmp_path, engine, monkeypatch):
+    """Both claims count before either writes, every time: each count waits
+    (up to a second) for the other. Under the lock the second count waits for
+    the first write instead, so only one wins."""
     folder = str(tmp_path / "shop")
     assert R.claim(engine, _task(folder, "s:0"), "ollama", "qwen3", version="1", night="n", cap=2)[0]
     start = threading.Barrier(2)
+    meet = threading.Barrier(2, timeout=1.0)
+    real = R._count  # noqa: SLF001
+
+    def counted(db, night):
+        n = real(db, night)
+        try:
+            meet.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return n
+
+    monkeypatch.setattr(R, "_count", counted)
     won = []
 
     def go(i: int) -> None:
@@ -350,3 +376,269 @@ def test_only_chat_code_models_are_tested(engine):
     SB.note(engine, session_id="z", ref="z:t", folder=folder, surface=SB.SURFACE_CODE, tool=SB.TOOL_JARVIS,
             provider="mock", model="demo")
     assert R.models_of(engine, SB.folder_key(folder)) == [("ollama", "qwen3")]
+
+
+# --------------------------------------------------------------------------- #
+# review round: every step is gated, a Local only change holds only itself,
+# nothing is left behind, its own cap, and a night with no test says why
+# --------------------------------------------------------------------------- #
+def _repo_with(tmp_path, engine, n: int, *, provider="ollama", model="qwen3", local_only=()) -> Path:
+    """A folder with ``n`` kept changes, oldest first (``s0`` ...), each
+    adding one test; ``local_only`` names the ones kept Local only."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-12-01T08:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER})
+    code = CALC
+    for i in range(n):
+        code += f"\n\ndef f{i}(x):\n    return x + {i + 1}\n"
+        test = (f"from calc import f{i}\n\n\ndef test_f{i}_adds_its_own_number_to_what_it_is_given():\n"
+                f"    assert f{i}(10) == {11 + i}, \"the function number {i} should add {i + 1} to ten\"\n")
+        commit(repo, f"2026-12-0{i + 2}T11:00:00Z", {"calc.py": code, f"tests/test_f{i}.py": test})
+        kept_piece(engine, repo, sid=f"s{i}", files=("calc.py", f"tests/test_f{i}.py"),
+                   ended=f"2026-12-0{i + 2}T10:30:00", request=f"Add f{i} to calc.py.", provider=provider,
+                   model=model, local_only=i in local_only)
+    return repo
+
+
+def _tasks(engine, repo) -> list:
+    R._TASKS.clear()  # noqa: SLF001
+    return [t for t in (R.task_of(p) for p in reversed(R.pieces(engine, SB.folder_key(str(repo))))) if t]
+
+
+def _fake_runs(monkeypatch, engine, runs: list, after=None):
+    async def fake_run(d, task, provider, model, ref, *, stop):
+        runs.append((task.ref, provider, model))
+        R.finish(engine, ref, passed=True, why="")
+        if after is not None:
+            after()
+        return True, "the check passed"
+
+    monkeypatch.setattr(R, "run_task", fake_run)
+
+
+def test_idle_is_read_again_before_each_test(tmp_path, engine, monkeypatch):
+    """Three models could each take a test in one look; the user is back
+    after the first, so the look ends there."""
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = _repo_with(tmp_path, engine, 1)
+    for i, model in enumerate(("llama4", "mistral")):
+        for j in range(2):
+            SB.note(engine, session_id=f"m{i}{j}", ref=f"m{i}{j}:t", folder=str(repo), surface=SB.SURFACE_CODE,
+                    tool=SB.TOOL_JARVIS, provider="ollama", model=model)
+    for t in _tasks(engine, repo):
+        R._VALID[(t.ref, t.commit)] = ""  # noqa: SLF001
+    state = {"why": "", "reads": 0}
+
+    def busy_reason(d, at, asked=None):
+        state["reads"] += 1
+        return state["why"]
+
+    monkeypatch.setattr(NR, "busy_reason", busy_reason)
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    runs: list = []
+    _fake_runs(monkeypatch, engine, runs, after=lambda: state.update(why="Iron Jarvis is working"))
+    got = asyncio.run(R.night_pass(_d(engine, tmp_path, [str(repo)]), now=NIGHT))
+    assert len(runs) == 1 and got["ran"] == 1, runs
+    assert got["held"][-1] == "Iron Jarvis is working"
+    assert state["reads"] >= 3  # the look, the first test, the next one
+
+
+def test_idle_is_read_again_after_a_change_is_checked(tmp_path, engine, monkeypatch):
+    """Checking a change runs the folder's own check twice; a chat used
+    meanwhile holds the test that would follow."""
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = _repo_with(tmp_path, engine, 1)
+    R._TASKS.clear()  # noqa: SLF001
+    R._VALID.clear()  # noqa: SLF001
+    state = {"why": ""}
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: state["why"])
+
+    def validate(task, root, stopped=None):
+        state["why"] = "a chat was used in the last 30 minutes"
+        return ""
+
+    monkeypatch.setattr(R, "validate", validate)
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    runs: list = []
+    _fake_runs(monkeypatch, engine, runs)
+    got = asyncio.run(R.night_pass(_d(engine, tmp_path, [str(repo)]), now=NIGHT))
+    assert runs == [] and got["held"][-1] == "a chat was used in the last 30 minutes"
+
+
+def test_at_the_cap_no_check_command_is_started(tmp_path, engine, monkeypatch):
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = _repo_with(tmp_path, engine, 1)
+    for i in range(R.RUNS_A_NIGHT):
+        assert R.claim(engine, _task(str(tmp_path / "other"), f"o:{i}"), "ollama", "qwen3", version="1",
+                       night=NIGHT_KEY)[0]
+    R._VALID.clear()  # noqa: SLF001
+    checked: list = []
+    monkeypatch.setattr(R, "validate", lambda task, root, stopped=None: checked.append(task.ref) or "")
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    got = asyncio.run(R.night_pass(_d(engine, tmp_path, [str(repo)]), now=NIGHT))
+    assert checked == [] and got["ran"] == 0
+    assert got["held"][-1] == f"tonight's {R.RUNS_A_NIGHT} tests are done"
+
+
+def test_one_new_change_is_checked_a_look(tmp_path, engine, monkeypatch):
+    """Each check runs the folder's own check command twice: a look checks
+    one new change, the next look the next one."""
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = _repo_with(tmp_path, engine, 3)
+    R._TASKS.clear()  # noqa: SLF001
+    R._VALID.clear()  # noqa: SLF001
+    checked: list = []
+
+    def validate(task, root, stopped=None):
+        checked.append(task.ref)
+        return "the check does not pass on the kept change (the check ended with exit code 1)"
+
+    monkeypatch.setattr(R, "validate", validate)
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    asyncio.run(R.night_pass(_d(engine, tmp_path, [str(repo)]), now=NIGHT))
+    assert checked == ["s0:t1"]
+
+
+def test_an_older_local_only_change_never_holds_the_models_others(tmp_path, engine, monkeypatch):
+    """The oldest change was kept Local only and the model runs off the
+    network: that change is skipped, the model's next one runs."""
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = _repo_with(tmp_path, engine, 2, provider="anthropic", model="claude-x", local_only=(0,))
+    for t in _tasks(engine, repo):
+        R._VALID[(t.ref, t.commit)] = ""  # noqa: SLF001
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "_pays", lambda *a: False)
+    monkeypatch.setattr(budget, "_account_refusal", lambda *a: "")
+    runs: list = []
+    _fake_runs(monkeypatch, engine, runs)
+    got = asyncio.run(R.night_pass(_d(engine, tmp_path, [str(repo)]), now=NIGHT))
+    assert [r[0] for r in runs] == ["s1:t1"], got
+    assert got["held"] and got["held"][0].startswith("this work was Local only")
+
+
+def test_copies_a_stopped_test_left_behind_are_swept_by_the_first_look(tmp_path, engine, monkeypatch):
+    from iron_jarvis.harness_bench import bench
+
+    monkeypatch.setattr(bench, "AGENT_RUNS_PARENT", tmp_path / "temp")
+    monkeypatch.setattr(R, "_SWEPT", False)
+    root = bench.agent_runs_root()
+    left = root / "0123456789abcdef"
+    (left / "work").mkdir(parents=True)
+    (left / "work" / "calc.py").write_text(CALC, encoding="utf-8")
+    # Its owner is gone: the marker names this process with another start time.
+    (left / bench.OWNER_NAME).write_text(json.dumps({"pid": __import__("os").getpid(), "started": 1.0}),
+                                         encoding="utf-8")
+    live = bench.make_agent_root()  # a live process's own: never touched
+    got = asyncio.run(R.night_pass(_d(engine, tmp_path), now=NIGHT))
+    assert got == {"skipped": R.SKIP_OFF}
+    assert not left.exists() and live.exists()
+
+
+def test_the_nightly_test_keeps_its_own_cap_apart_from_the_reviews(tmp_path, monkeypatch):
+    from iron_jarvis.improve import budget
+
+    config = Config(home=tmp_path / "home", project_root=tmp_path)
+    (tmp_path / "home").mkdir()
+    platform = SimpleNamespace(config=config, providers=None)
+    monkeypatch.setattr(budget, "_pays", lambda *a: False)
+    monkeypatch.setattr(budget, "_account_refusal", lambda *a: "")
+    budget.reset()
+    try:
+        for _ in range(budget.cap_of(config)):
+            budget.count(config.home, "n-28c")
+        assert budget.may_spend(platform, provider="ollama", model="qwen3", night="n-28c").startswith(
+            "tonight's limit of")
+        assert budget.may_spend(platform, provider="ollama", model="qwen3", night="n-28c", tally=False) == ""
+    finally:
+        budget.reset()
+
+
+def test_the_switch_is_offered_only_where_a_model_can_be_tested(tmp_path, engine, monkeypatch):
+    from iron_jarvis.harness import scoreboard_panel as SP
+    from iron_jarvis.improve import budget
+
+    monkeypatch.setattr(budget, "_pays", lambda platform, p, m: p == "anthropic")
+    platform = SimpleNamespace(engine=engine, config=Config(home=tmp_path / "home", project_root=tmp_path),
+                               providers=None)
+    R._TASKS.clear()  # noqa: SLF001
+    # Build › Code's tools only.
+    tools_only = str(tmp_path / "tools-only")
+    SB.note(engine, session_id="a", ref="a:t", folder=tools_only, surface=SB.SURFACE_TOOL, tool="claude-code",
+            provider="anthropic", model="opus", verdict=SB.KEPT, how=SB.HOW_COMMITTED)
+    got = SP.panel(engine, tools_only, platform=platform)["nightly"]
+    assert (got["offered"], got["why"], got["note"]) == (False, R.CANNOT_NO_MODEL, "")
+    # A Chat › Code model that bills per use.
+    (tmp_path / "pay").mkdir()
+    pay, _ = make_repo(tmp_path / "pay")
+    kept_piece(engine, pay, sid="p1", provider="anthropic", model="claude-x")
+    got = SP.panel(engine, str(pay), platform=platform)["nightly"]
+    assert (got["offered"], got["why"], got["note"]) == (False, R.CANNOT_PAY, "")
+    # A model that may be tested, but no kept change makes a task.
+    (tmp_path / "none").mkdir()
+    none, _ = make_repo(tmp_path / "none")
+    kept_piece(engine, none, sid="n1", ended="2026-12-01T12:00:00")
+    got = SP.panel(engine, str(none), platform=platform)["nightly"]
+    assert (got["offered"], got["why"]) == (False, R.CANNOT_NO_TASK)
+    # A usable change: offered, the note names the model and what a night may use.
+    (tmp_path / "ok").mkdir()
+    ok, _ = make_repo(tmp_path / "ok")
+    kept_piece(engine, ok, sid="k1")
+    got = SP.panel(engine, str(ok), platform=platform)["nightly"]
+    assert (got["offered"], got["why"], got["on"]) == (True, "", False)
+    assert "given again to ollama/qwen3," in got["note"]
+    assert f"At most {R.RUNS_A_NIGHT} tests a night, each at most {R.REQUESTS_A_TEST} requests" in got["note"]
+    assert "not in a sealed room" in got["note"]
+
+
+def test_a_night_with_no_test_says_why_under_the_switch_and_in_chat(tmp_path, engine, monkeypatch):
+    from iron_jarvis.harness import scoreboard_panel as SP
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+    from iron_jarvis.settings import records_scoreboard as RS
+
+    repo, _ = make_repo(tmp_path)
+    kept_piece(engine, repo)
+    R._TASKS.clear()  # noqa: SLF001
+    d = _d(engine, tmp_path, [str(repo)])
+    platform = SimpleNamespace(engine=engine, config=d.platform.config, providers=None)
+
+    def last() -> str:
+        return SP.panel(engine, str(repo), platform=platform)["nightly"]["last"]
+
+    # A look the PC was busy for says so.
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "Iron Jarvis is working")
+    assert asyncio.run(R.night_pass(d, now=NIGHT)) == {"skipped": "Iron Jarvis is working"}
+    assert last() == f"No test ran here on the night of {NIGHT_KEY}: Iron Jarvis is working."
+    # A model that bills per use: the newest reason, naming the model.
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "Ollama bills per use, and the night review never spends money")
+    asyncio.run(R.night_pass(d, now=NIGHT))
+    want = (f"No test ran here on the night of {NIGHT_KEY}: Ollama bills per use, and the nightly test never "
+            "spends money (ollama/qwen3).")
+    assert last() == want
+    told = RS.report(platform, None, str(repo), "", phone=False, withhold=False, settle=False)
+    assert want in [ln.strip() for ln in told.output.splitlines()], told.output
+    # A test graded later that night: nothing more to say.
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    for t in _tasks(engine, repo):
+        R._VALID[(t.ref, t.commit)] = ""  # noqa: SLF001
+    _fake_runs(monkeypatch, engine, [])
+    assert asyncio.run(R.night_pass(d, now=NIGHT))["ran"] == 1
+    assert last() == ""
+    # Off: chat says nothing about it.
+    d.platform.config.nightly_test_folders = []
+    told = RS.report(platform, None, str(repo), "", phone=False, withhold=False, settle=False)
+    assert "No test ran here" not in told.output
