@@ -266,24 +266,29 @@ Monday at 9."
   menu item “Word wrap” in Notepad**, and where the task was kept on this PC.
   Each step keeps the control by its kind and its name, never what was typed
   in the chat. A typing step needs the text to type there every time, said by
-  you for the task; text that looks like a password or a key is refused. A
-  control whose name reads like instructions to the AI is not kept.
+  you for the task; text that looks like a password or a key is refused. If
+  a control's name reads like instructions to the AI, the task is not saved:
+  leave that step out and save again.
 - **Allow it.** On **Schedules** its row says **Runs the recorded task
-  “Weekly note” in Notepad.** and has **Allow**. The first press names every
+  “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
+  also says each typing step with the text it will type every time, like
+  **Step 1: type “Weekly note for the team” in the document “Text editor” in
+  Notepad.**, read from the saved task itself. The first press names every
   program the task works in; the second says yes for those programs and for
   this task. Jarvis must already be allowed to act in each program (the
   program's own **Read and act**). Until then a run stops with "Needs you"
   and nothing is read or done. The yes for the task lasts 30 days; then the
   row asks again. If the task's steps change, it asks again. Under Settings ›
   Permissions & ledger › Programs, a program with that yes shows **May run
-  with nobody there** with **Turn off** (two presses); nothing there turns it on. Switching
-  the program to **No** or **Read only**, or adding it to **Never touched**,
-  takes the yes back too.
+  with nobody there** with **Turn off** (two presses); nothing there turns it
+  on. Switching the program to **No** or **Read only**, or adding it to
+  **Never touched**, takes the yes back too.
 - **It stops rather than guess.** Before each step it reads the program's
-  window again and finds the control by its kind and name (and the program's
-  own id for it). If it is not there, or two match, the run stops at that
+  window again, as deep as Jarvis read it in the chat, and finds the control
+  by its kind and name (and the program's own id for it). If it is not there, or two match, the run stops at that
   step and says which; it never clicks a place on the screen. A program with
-  no window open stops it "Needs you". Anything that reads as deleting,
+  no window open stops it "Needs you"; if earlier steps were done, it says how
+  many, and that the next run starts again from step 1. Anything that reads as deleting,
   sending, paying or confirming (and Enter in a box) needs your OK, and with
   nobody there the run stops with "Needs you" and does nothing in that step.
   Saving a file goes only into the folder of the chat the task was saved
@@ -291,9 +296,12 @@ Monday at 9."
   acts, and the Stop key works; **Emergency stop** stops a run before its next
   step. It acts only while the Iron Jarvis app is open on this PC.
 - **Done only with proof.** A run says **Done** only when every check passed
-  on one last read of the window. A picture of the window as it finished is
+  on one last read of the window. If that last read cannot be made (the last
+  step closed the program, say), it says every step was done and that it
+  could not prove it finished. A picture of the window as it finished is
   kept: **Picture** on the schedule's row and on the bell's line, and its
-  place on this PC in the schedule's notice. A run that did not end Done is
+  place on this PC in the schedule's notice. No picture is taken after a
+  stop, or when the program's yes was taken back during the run. A run that did not end Done is
   counted on the bell and said once on this PC.
 - **Check it** on the row finds the program's window and the first control
   the task needs, and changes nothing. A rehearsal of the schedule does the

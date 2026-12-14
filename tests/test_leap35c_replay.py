@@ -487,11 +487,17 @@ def _take_back(platform, how: str) -> None:
         platform.config.autonomy_kill_switch = True
     elif how == "stop_all":
         DR.stop_all(platform)
+    elif how == "stop_button":
+        from iron_jarvis.desktop import acting
+
+        acting.stop(None)  # the desktop app's Stop button (no turn named)
     else:  # pragma: no cover
         raise AssertionError(how)
 
 
-@pytest.mark.parametrize("how", ["nobody_there_off", "read", "off", "never", "fixed_never", "emergency", "stop_all"])
+@pytest.mark.parametrize(
+    "how", ["nobody_there_off", "read", "off", "never", "fixed_never", "emergency", "stop_all", "stop_button"],
+)
 def test_a_yes_taken_back_during_a_run_takes_no_closing_picture(platform, desk, tmp_path, how):
     """The picture is the run's third read of the window: like the look and
     the act it reads the program's answer again (under its lock) and the
