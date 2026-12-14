@@ -11,6 +11,8 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * The scratch daemon's OWN record is seeded straight into its fresh database
  * through the record's and the nightly test's own code (`scoreboard.note`
  * for the real work, `replay.claim` + `replay.finish` for the nightly rows),
+ * on a local model with one usable kept change (the folder is a real git
+ * folder; the replay tests' own helpers make it), so the switch is offered,
  * so every line on the panel is the daemon's own words through its real
  * routes (`GET /build/scoreboard/panel`, `POST /build/scoreboard/nightly`,
  * `POST /undo/{id}`). Only the model list (`/models`) is stubbed, so the
@@ -47,21 +49,28 @@ async function json(route: Route, body: unknown): Promise<void> {
 
 const SEED_PY = `
 import sys
+from pathlib import Path
 from sqlmodel import create_engine
 from iron_jarvis.harness import scoreboard as SB
 from iron_jarvis.harness_bench import replay as R
+from tests.test_scoreboard_replay_task import CALC, CALC_MUL, RUNNER, TEST_CALC, TEST_MUL, commit, git, kept_piece
 db, folder = sys.argv[1], sys.argv[2]
 eng = create_engine("sqlite:///" + db.replace("\\\\", "/"))
 SB.CodingOutcome.__table__.create(bind=eng, checkfirst=True)
-for i in range(7):
+repo = Path(folder)
+git(repo, "init", "-q")
+commit(repo, "2026-12-01T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER})
+commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+kept_piece(eng, repo, sid="seedtask")
+for i in range(6):
     sid = "cch" + str(i)
     SB.note(eng, session_id=sid, ref=sid + ":t1", folder=folder, surface="code", tool="jarvis",
-            provider="anthropic", model="claude-haiku-4-5", checked="passed", verdict="kept", how="committed")
+            provider="ollama", model="qwen3", checked="passed", verdict="kept", how="committed")
 for i, ok in enumerate([True, True, False, True, False, True]):
     task = R.ReplayTask(ref="cch%d:t1" % i, folder=folder, key=SB.folder_key(folder), top=folder, offset="",
                         commit="c%d" % i, parent="p%d" % i, tests=("tests/test_x.py",), added=(), request="r",
                         command="c", local_only=False)
-    ref, why = R.claim(eng, task, "anthropic", "claude-haiku-4-5", version="1.0.0", night="n%d" % i)
+    ref, why = R.claim(eng, task, "ollama", "qwen3", version="1.0.0", night="n%d" % i)
     assert ref, why
     R.finish(eng, ref, passed=ok, why="")
 print("seeded")
@@ -69,8 +78,8 @@ print("seeded")
 
 const MODELS = {
   models: [
+    { provider: "ollama", model: "qwen3", kind: "local", available: true, inherited_from: null },
     { provider: "anthropic", model: "claude-haiku-4-5", kind: "api", available: true, inherited_from: null },
-    { provider: "anthropic", model: "claude-sonnet-4-6", kind: "api", available: true, inherited_from: null },
   ],
 };
 
@@ -85,16 +94,27 @@ test.beforeAll(async ({ request }) => {
   });
   expect(made.status()).toBe(201);
   chatSession = ((await made.json()) as { id: string }).id;
+  // The switch is offered only for a model that may be tested at night: an
+  // Ollama on this PC. The scratch daemon's Ollama address is a closed
+  // loopback port (the same one the config's OLLAMA_HOST names), so it is
+  // free and nothing is ever asked.
+  const set = await request.put(`${DAEMON}/settings`, { data: { values: { ollama_base_url: "http://127.0.0.1:1" } } });
+  expect(set.status()).toBe(200);
   execFileSync("uv", ["run", "--no-sync", "python", "-c", SEED_PY, DB, chatFolder], {
     cwd: resolve(HERE, "..", ".."),
     stdio: "pipe",
   });
   // The daemon's own route answers the seeded line and the switch, off.
   const got = await request.get(`${DAEMON}/build/scoreboard/panel?folder=${encodeURIComponent(chatFolder)}`);
-  const body = (await got.json()) as { rows: { nightly: string }[]; nightly: { on: boolean; label: string } };
+  const body = (await got.json()) as {
+    rows: { nightly: string }[];
+    nightly: { on: boolean; label: string; offered: boolean; note: string };
+  };
   expect(body.rows.map((r) => r.nightly)).toEqual([NIGHTLY]);
   expect(body.nightly.on).toBe(false);
   expect(body.nightly.label).toBe(LABEL);
+  expect(body.nightly.offered).toBe(true);
+  expect(body.nightly.note).toContain("ollama/qwen3");
 });
 
 /** How far anything laid out reaches past the window's right edge. */

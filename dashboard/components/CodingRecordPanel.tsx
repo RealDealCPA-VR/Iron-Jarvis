@@ -19,7 +19,10 @@
  * at night, never mixed into the real work above it. At the foot, the
  * folder's switch "Test models on this folder's past changes at night" (off
  * until pressed; the settings row `nightly_test_folders`), with Undo after a
- * press.
+ * press, and its note naming the models it will test. Where nothing can be
+ * tested at night, one quiet line says why instead (the switch stays while
+ * it is on, so it can be turned off); while on, why the newest night tested
+ * nothing here.
  *
  * One column top to bottom (it reads the same at 390 px); one quiet Close.
  */
@@ -90,6 +93,16 @@ function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySw
         <span className="break-words">{start.label}</span>
       </label>
       {start.note ? <p className="mt-1 break-words text-[12px] text-zinc-500">{start.note}</p> : null}
+      {on && start.why ? (
+        <p data-testid="record-panel-nightly-why" className="mt-1 break-words text-[12px] text-zinc-500">
+          {start.why}
+        </p>
+      ) : null}
+      {on && start.last ? (
+        <p data-testid="record-panel-nightly-last" className="mt-1 break-words text-[12px] text-zinc-400">
+          {start.last}
+        </p>
+      ) : null}
       {undoId ? (
         <button
           type="button"
@@ -187,7 +200,16 @@ export function CodingRecordPanel({
               </div>
             ) : null}
             {got.nightly && got.rows.length > 0 && folder ? (
-              <NightlyTestSwitch folder={folder} start={got.nightly} />
+              got.nightly.on || got.nightly.offered ? (
+                <NightlyTestSwitch folder={folder} start={got.nightly} />
+              ) : got.nightly.why ? (
+                <p
+                  data-testid="record-panel-nightly-why"
+                  className="min-w-0 break-words border-t border-white/[0.06] pt-2.5 text-[12px] text-zinc-500"
+                >
+                  {got.nightly.why}
+                </p>
+              ) : null
             ) : null}
             {got.note ? <p className="text-[12px] text-zinc-500">{got.note}</p> : null}
           </>

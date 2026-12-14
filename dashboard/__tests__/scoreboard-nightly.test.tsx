@@ -5,7 +5,9 @@
  * folder's switch "Test models on this folder's past changes at night": off
  * until pressed, a press goes to `POST /build/scoreboard/nightly` (the
  * settings row, journaled) and offers Undo (`POST /undo/{action_id}`); a press
- * that fails says so and claims nothing.
+ * that fails says so and claims nothing. Where nothing can be tested at night
+ * one quiet line says why instead of the switch (which stays while on); while
+ * on, why the newest night tested nothing.
  */
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -56,8 +58,11 @@ const PANEL = {
   team: [],
   team_note: "",
   note: "The record only shows the numbers; you choose the model.",
-  nightly: { on: false, label: LABEL, note: "Each night, while your PC is idle, …" },
+  nightly: { on: false, label: LABEL, note: "Each night while your PC is idle, …", offered: true, why: "", last: "" },
 };
+
+const CANNOT = "Nothing here can be tested at night: the nightly test gives past changes to Chat › Code's models, and none worked in this folder.";
+const LAST = "No test ran here on the night of 2026-12-10: a chat was used in the last 30 minutes.";
 
 afterEach(() => {
   cleanup();
@@ -70,7 +75,11 @@ describe("the nightly test's answer, decoded", () => {
   it("keeps each row's nightly line and the folder's switch; malformed reads as nothing", () => {
     const got = decodeRecordPanel(PANEL);
     expect(got.rows.map((r) => r.nightly)).toEqual(["Nightly test: passed 4 of 6", ""]);
-    expect(got.nightly).toEqual({ on: false, label: LABEL, note: "Each night, while your PC is idle, …" });
+    expect(got.nightly).toEqual({
+      on: false, label: LABEL, note: "Each night while your PC is idle, …", offered: true, why: "", last: "",
+    });
+    // A switch the daemon does not say is offered is not offered.
+    expect(decodeRecordPanel({ ...PANEL, nightly: { on: false, label: LABEL } }).nightly?.offered).toBe(false);
     expect(decodeRecordPanel({ ...PANEL, nightly: "yes" }).nightly).toBeNull();
     expect(decodeRecordPanel({ ...PANEL, nightly: { on: true } }).nightly).toBeNull();
   });
@@ -113,10 +122,38 @@ describe("the panel", () => {
     expect(screen.queryByTestId("record-panel-nightly-undo")).toBeNull();
   });
 
+  it("where nothing can be tested at night, one quiet line says why instead of the switch", async () => {
+    H.answer[PANEL_GET] = { ...PANEL, nightly: { ...PANEL.nightly, offered: false, note: "", why: CANNOT } };
+    render(<CodingRecordPanel folder={FOLDER} open onClose={() => {}} />);
+    expect((await screen.findByTestId("record-panel-nightly-why")).textContent).toBe(CANNOT);
+    expect(screen.queryByTestId("record-panel-nightly-switch")).toBeNull();
+    expect(screen.queryByTestId("record-panel-nightly-toggle")).toBeNull();
+  });
+
+  it("while it is on, why the newest night tested nothing shows under the switch", async () => {
+    H.answer[PANEL_GET] = { ...PANEL, nightly: { ...PANEL.nightly, on: true, last: LAST } };
+    render(<CodingRecordPanel folder={FOLDER} open onClose={() => {}} />);
+    expect((await screen.findByTestId("record-panel-nightly-last")).textContent).toBe(LAST);
+    expect(screen.getByTestId("record-panel-nightly-switch").textContent).toContain(LAST);
+    expect(screen.queryByTestId("record-panel-nightly-why")).toBeNull();
+  });
+
+  it("on where nothing can be tested any more: the switch stays, to turn it off, and says why", async () => {
+    H.answer[PANEL_GET] = { ...PANEL, nightly: { ...PANEL.nightly, on: true, offered: false, note: "", why: CANNOT } };
+    render(<CodingRecordPanel folder={FOLDER} open onClose={() => {}} />);
+    const toggle = (await screen.findByTestId("record-panel-nightly-toggle")) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByTestId("record-panel-nightly-why").textContent).toBe(CANNOT);
+    fireEvent.click(toggle);
+    await screen.findByTestId("record-panel-nightly-undo");
+    expect(H.posts).toEqual([{ path: "/build/scoreboard/nightly", body: { folder: FOLDER, on: false } }]);
+  });
+
   it("has no switch when the folder has nothing on record", async () => {
     H.answer[PANEL_GET] = { ...PANEL, rows: [] };
     render(<CodingRecordPanel folder={FOLDER} open onClose={() => {}} />);
     await screen.findByTestId("record-panel-empty");
     expect(screen.queryByTestId("record-panel-nightly-switch")).toBeNull();
+    expect(screen.queryByTestId("record-panel-nightly-why")).toBeNull();
   });
 });

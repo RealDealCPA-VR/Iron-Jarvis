@@ -148,11 +148,17 @@ export interface RecordPanelRow {
   nightly: string;
 }
 
-/** 28-c: the folder's nightly test switch, as the daemon words it. */
+/** 28-c: the folder's nightly test switch, as the daemon words it.
+ *  `offered` false: nothing here can be tested at night, and `why` says so
+ *  instead of the switch (the switch stays while it is on, so it can be
+ *  turned off). `last`: why the newest night tested nothing here ("" none). */
 export interface NightlySwitch {
   on: boolean;
   label: string;
   note: string;
+  offered: boolean;
+  why: string;
+  last: string;
 }
 
 export interface RecordPanelMember {
@@ -218,7 +224,16 @@ function decodeNightlySwitch(raw: unknown): NightlySwitch | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
   const label = str(o.label, 200);
-  return label ? { on: o.on === true, label, note: str(o.note, 400) } : null;
+  return label
+    ? {
+        on: o.on === true,
+        label,
+        note: str(o.note, 800),
+        offered: o.offered === true,
+        why: str(o.why, 400),
+        last: str(o.last, 800),
+      }
+    : null;
 }
 
 /** 28-c: the answer of the switch's press: whether it is on now, and the
