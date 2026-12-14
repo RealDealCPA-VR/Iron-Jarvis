@@ -3,9 +3,10 @@ task, run from its schedule with nobody there.
 
 :class:`FakeDesk` stands in for BOTH children (``desktop/client.ask`` and
 ``desktop/client.act``): one note-taking program's window whose controls
-change as they are acted on (typing puts the text in the box; the Word wrap
-item ticks), a picture of it, and every request recorded, so a test can say
-"nothing was pressed". It reads and touches nothing on the PC it runs on.
+change as they are acted on (typing puts the text in the box and marks the
+window's title "*", as Notepad does; the Word wrap item ticks), a picture of
+it, and every request recorded, so a test can say "nothing was pressed". It
+reads and touches nothing on the PC it runs on.
 """
 
 from __future__ import annotations
@@ -63,6 +64,8 @@ class FakeDesk:
         self.on_act: Any = None
         #: Called with each look request (and how many looks so far) first.
         self.on_look: Any = None
+        #: Called with each windows request (and how many so far) first.
+        self.on_windows: Any = None
 
     def ops(self) -> list[str]:
         return [str(r.get("op")) for r in self.asks]
@@ -71,6 +74,8 @@ class FakeDesk:
         self.asks.append(json.loads(json.dumps(request)))
         op = request.get("op")
         if op == "windows":
+            if self.on_windows is not None:
+                self.on_windows(request, self.ops().count("windows"))
             return {"ok": True, "windows": [dict(w) for w in self.windows]}
         if op == "look":
             if self.on_look is not None:
@@ -98,6 +103,12 @@ class FakeDesk:
             if n["id"] == el.get("id"):
                 if request.get("action") == "set_value":
                     n["value"] = str(request.get("value") or "")
+                    if n["role"] == "document":
+                        # As Notepad does: typing in the document marks the
+                        # window's title "*" until it is saved.
+                        for w in self.windows:
+                            if w["id"] == request.get("window") and not str(w.get("title") or "").startswith("*"):
+                                w["title"] = "*" + str(w.get("title") or "")
                 elif request.get("action") == "press" and n["role"] == "menu item":
                     n["name"] = n["name"]  # ticked; its name stays
         return {"ok": True}

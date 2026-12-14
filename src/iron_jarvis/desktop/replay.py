@@ -10,11 +10,15 @@ It follows the recorded browser task's contract (``browser/replay.py``,
   the person said to type every time. :func:`run_steps` does each step
   itself, never a model choosing a press.
 * RE-FOUND, NEVER GUESSED: before each step the program's window is found
-  among the open windows (its file and publisher; one window, or the one with
-  the recorded title), READ again through ``desktop_look``'s own path (the
-  never list, the program's answer, the border), and the control found by
-  its exact role and name: none, or more than one, stops the run at that
-  step and says which. A program with no window open stops it "Needs you".
+  among the open windows (its file and publisher, AND the title the step
+  had when the task was saved, :func:`pick_window`: the window is part of
+  the match, as 07-b's ``arrive`` check is for a page; one window of the
+  program open is never taken for "the one"), READ again through
+  ``desktop_look``'s own path (the never list, the program's answer, the
+  border; the title checked again on the look's own read), and the control
+  found by its exact role and name: none, or more than one, stops the run
+  at that step and says which. A program with no window open stops it
+  "Needs you". The closing read reads only a window the run did a step in.
 * THE SAME ONE PATH: each step is done through the shipped acting tool
   (``desktop/acting._ActTool.execute``) on what that look read: the never
   list, the program's own act answer, a Save dialog's path checked by code
@@ -174,6 +178,30 @@ MOVED = (
     "Let Jarvis act in it again in a chat, then do the task again and save it."
 )
 _NOTHING_WHAT = r"\w+(?: or \w+)?"
+#: Marks a program puts at the START of a window's title while its document
+#: has changes that were not saved ("*Untitled - Notepad").
+UNSAVED_MARKS = "*●•"
+#: How much of a window's title a run's words quote.
+TITLE_SAID = 120
+#: The window a step needs is not the one open (:func:`pick_window`
+#: ``"title"``): both titles named, nothing done in it.
+OTHER_TITLE = (
+    "{name}'s window shows {seen}, not “{want}” as when the task was saved"
+)
+OTHER_TITLES = (
+    "none of the {count} windows of {name} that are open has the title “{want}” it had when the task was saved"
+)
+#: A window whose document has changes that were not saved, before the run
+#: did a step in it (:func:`pick_window` ``"unsaved"``): a typing step
+#: replaces what a box holds, so the run does nothing there.
+UNSAVED = "{name}'s window {seen} has changes that were not saved"
+#: A title that could not be read, on either side: the run fails closed.
+NO_TITLE = "the title of {name}'s window could not be read, so it cannot be told apart from another"
+#: Two or more windows have the recorded title (:func:`pick_window`
+#: ``"several"``).
+SEVERAL_TITLED = "more than one window of {name} has the title “{want}” it had when the task was saved"
+#: The closing read finds no window the run did a step in (``"gone"``).
+GONE = "the window of {name} it worked in is not open now"
 
 
 def after_done(words: str, n: int, done: int, total: int, name: str = "") -> str:
@@ -477,24 +505,101 @@ def _file_name(path: str) -> str:
     return str(path or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
 
 
-def pick_window(windows: Iterable[Mapping[str, Any]], step: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+def title_key(text: Any) -> str:
+    """A window's title as two titles are compared: white space, case and
+    a leading mark of changes not saved (:data:`UNSAVED_MARKS`) aside.
+    Blank when there is no title to read. Pure."""
+    flat = " ".join(str(text or "").split())
+    return " ".join(flat.lstrip(UNSAVED_MARKS).split()).casefold()
+
+
+def unsaved(title: Any) -> bool:
+    """Whether a window's title starts with a mark of changes not saved."""
+    flat = " ".join(str(title or "").split())
+    return bool(flat) and flat[0] in UNSAVED_MARKS
+
+
+def _same_program(window: Mapping[str, Any], path: str, publisher: str) -> bool:
+    from .programs import clean_path  # noqa: PLC0415
+
+    return clean_path(window.get("path")) == path and str(window.get("publisher") or "") == publisher
+
+
+def _same_window(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
+    """The same window of the same program and process (its id, program
+    file, publisher and process id). Pure."""
+    if not a or not b:
+        return False
+    return ours(a, {str(b.get("id") or ""): b})
+
+
+#: :func:`pick_window`'s reasons that are about the window's title.
+_TITLE_WHYS = ("title", "several", "unsaved", "no_title")
+
+
+def ours(window: Mapping[str, Any] | None, acted: Mapping[str, Mapping[str, Any]] | None) -> bool:
+    """Whether ``window`` is one this run did a step in (``acted``: window id
+    -> the window as it was found for that step): the same id, program file,
+    publisher and process. Pure."""
+    if not window or not acted:
+        return False
+    was = acted.get(str(window.get("id") or ""))
+    if was is None:
+        return False
+    from .programs import clean_path  # noqa: PLC0415
+
+    return (
+        clean_path(window.get("path")) == clean_path(was.get("path"))
+        and str(window.get("publisher") or "") == str(was.get("publisher") or "")
+        and str(window.get("pid") or "") == str(was.get("pid") or "")
+    )
+
+
+def window_mismatch(
+    window: Mapping[str, Any], step: Mapping[str, Any], acted: Mapping[str, Mapping[str, Any]] | None = None
+) -> str:
+    """Why ``window`` is not the step's window by its title: ``""`` when its
+    title is the one the step had when the task was saved (:func:`title_key`),
+    else ``"no_title"`` (either title blank: fail closed), ``"title"``, or
+    ``"unsaved"``: a window this run has not done a step in whose title
+    carries a mark of changes not saved (a typing step replaces a box's whole
+    text, so changes someone made there would be lost; the mark a run's own
+    step put there is its own). Pure."""
+    want = title_key(step.get("title"))
+    seen = title_key(window.get("title"))
+    if not want or not seen:
+        return "no_title"
+    if seen != want:
+        return "title"
+    if unsaved(window.get("title")) and not ours(window, acted):
+        return "unsaved"
+    return ""
+
+
+def pick_window(
+    windows: Iterable[Mapping[str, Any]],
+    step: Mapping[str, Any],
+    acted: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any] | None, str]:
     """The window a step works in: the program's file and publisher as
-    recorded; one window, else the one whose title is the recorded one.
-    ``(window, "")`` or ``(None, "none" | "several" | "moved")``. "moved":
-    no window of the recorded file is open, but one of the same publisher's
+    recorded AND the title the step had when the task was saved
+    (:func:`window_mismatch`), whether one window of the program is open or
+    several: the window is part of the match, never "the only one there
+    is". ``(window, "")`` or ``(None, why)``: ``"none"``, ``"moved"``,
+    ``"title"`` (no window of the program has that title), ``"several"``
+    (more than one has it), ``"unsaved"`` or ``"no_title"``. "moved": no
+    window of the recorded file is open, but one of the same publisher's
     program file of the same name is, from another folder (an update moves
     a Store app's folder). Only the words differ: a moved program is never
-    read or acted on (its saved answers are for the recorded file, 35-a)."""
+    read or acted on (its saved answers are for the recorded file, 35-a).
+    ``acted``: the windows this run did a step in (:func:`ours`)."""
     from .programs import clean_path  # noqa: PLC0415
 
     prog = step.get("program") or {}
     path = clean_path(prog.get("path"))
     publisher = str(prog.get("publisher") or "")
     rows = [w for w in windows or () if isinstance(w, Mapping)]
-    mine = [
-        dict(w) for w in rows
-        if clean_path(w.get("path")) == path and str(w.get("publisher") or "") == publisher
-    ]
+    mine = [dict(w) for w in rows if _same_program(w, path, publisher)]
     if not mine:
         if path and any(
             str(w.get("publisher") or "") == publisher and _file_name(clean_path(w.get("path"))) == _file_name(path)
@@ -502,12 +607,62 @@ def pick_window(windows: Iterable[Mapping[str, Any]], step: Mapping[str, Any]) -
         ):
             return None, "moved"
         return None, "none"
-    if len(mine) == 1:
-        return mine[0], ""
-    titled = [w for w in mine if _norm(w.get("title")) == _norm(step.get("title"))]
-    if len(titled) == 1:
-        return titled[0], ""
-    return None, "several"
+    if not title_key(step.get("title")):
+        return None, "no_title"
+    titled = [w for w in mine if title_key(w.get("title")) and title_key(w.get("title")) == title_key(step.get("title"))]
+    if not titled:
+        return None, "no_title" if not any(title_key(w.get("title")) for w in mine) else "title"
+    if len(titled) > 1:
+        return None, "several"
+    why = window_mismatch(titled[0], step, acted)
+    return (titled[0], "") if not why else (None, why)
+
+
+def _said_title(title: Any) -> str:
+    """A window's title as a run's words quote it: bounded, and never words
+    that read as instructions to an AI (a title is outside text; the run's
+    words reach the bell, the phone and the chat that set it up)."""
+    from ..core.promptguard import scan_context  # noqa: PLC0415
+
+    text = _flat(title, TITLE_SAID)
+    if not text:
+        return "no title that could be read"
+    try:
+        if scan_context(text, source="a window's title", cap=None).blocked:
+            return "a title that reads like instructions to an AI (not repeated here)"
+    except Exception:  # noqa: BLE001 — unread is unsaid
+        return "a title that could not be checked (not repeated here)"
+    return f"“{text}”"
+
+
+def window_words(
+    windows: Iterable[Mapping[str, Any]], step: Mapping[str, Any], why: str, seen: Mapping[str, Any] | None = None
+) -> str:
+    """What :func:`pick_window`'s ``"title"``, ``"several"``, ``"unsaved"``
+    and ``"no_title"`` mean for ``step``, naming both titles (a clause, no
+    full stop). ``seen``: the window read, when it is known."""
+    from .programs import clean_path  # noqa: PLC0415
+
+    prog = step.get("program") or {}
+    name = str(prog.get("name") or "the program")
+    want = _flat(step.get("title"), TITLE_SAID)
+    if why == "no_title":
+        return NO_TITLE.format(name=name)
+    if why == "several":
+        return SEVERAL_TITLED.format(name=name, want=want)
+    mine = [
+        w for w in windows or ()
+        if isinstance(w, Mapping) and _same_program(w, clean_path(prog.get("path")), str(prog.get("publisher") or ""))
+    ]
+    if seen is None and why == "unsaved":
+        seen = next((w for w in mine if title_key(w.get("title")) == title_key(step.get("title"))), None)
+    if seen is None and len(mine) == 1:
+        seen = mine[0]
+    if why == "unsaved":
+        return UNSAVED.format(name=name, seen=_said_title((seen or {}).get("title")))
+    if seen is None:
+        return OTHER_TITLES.format(count=len(mine), name=name, want=want)
+    return OTHER_TITLE.format(name=name, seen=_said_title(seen.get("title")), want=want)
 
 
 def find_controls(nodes: Iterable[Mapping[str, Any]], control: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -593,6 +748,11 @@ async def run_steps(
     last_window: dict[str, Any] | None = None
     reading_checks = False
     look_tool = tools.get("desktop_look")
+    #: The windows this run did a step in (id -> the window as found for
+    #: it), and in which order: the mark of changes not saved its own step
+    #: put on a title is its own, and the closing read reads only these.
+    acted: dict[str, dict[str, Any]] = {}
+    acted_order: list[str] = []
 
     def halted() -> bool:
         if stopped is None:
@@ -625,18 +785,40 @@ async def run_steps(
         rows = out.get("windows")
         return [dict(w) for w in rows] if isinstance(rows, list) else []
 
+    def own_window(rows: list[dict[str, Any]], step: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        """The closing read's window: the newest one this run did a step in
+        that is still open (the same id, program file, publisher and
+        process), of the last step's program, whatever its title now (a Save
+        renames it). Never another window of the program. ``(window, "")``
+        or ``(None, "none" | "moved" | "gone")``."""
+        from .programs import clean_path  # noqa: PLC0415
+
+        prog = step.get("program") or {}
+        path, publisher = clean_path(prog.get("path")), str(prog.get("publisher") or "")
+        here = {str(w.get("id") or ""): w for w in rows if ours(w, acted) and _same_program(w, path, publisher)}
+        for wid in reversed(acted_order):
+            if wid in here:
+                return dict(here[wid]), ""
+        _w, why = pick_window(rows, step)
+        return None, why if why in ("none", "moved") else "gone"
+
     async def read(
-        step: Mapping[str, Any], depth: int
+        step: Mapping[str, Any], depth: int, *, closing: bool = False
     ) -> tuple[dict[str, Any] | None, tuple[str, str, dict[str, Any]] | None]:
         """Find the step's window and read it through ``desktop_look``'s own
         path, ``depth`` deep. ``(seen, None)``, or ``(None, (why, words,
-        data))`` with ``why`` one of ``none``, ``several``, ``unavailable``
-        and ``refused``: the caller says it in the words that are true where
-        it stands (a step not done, or the closing checks not read)."""
+        data))`` with ``why`` one of :func:`pick_window`'s, ``gone``,
+        ``unavailable`` and ``refused``: the caller says it in the words that
+        are true where it stands (a step not done, or the closing checks not
+        read). The title is checked twice: on the run's list of windows, and
+        on the look's own read of that window (it lists them again), so a
+        window that changed document in between is never acted in. With
+        ``closing``, only a window this run did a step in is read."""
         nonlocal last_window
-        window, why = pick_window(await windows(), step)
+        rows = await windows()
+        window, why = own_window(rows, step) if closing else pick_window(rows, step, acted)
         if window is None:
-            return None, (why, "", {})
+            return None, (why, window_words(rows, step, why) if why in _TITLE_WHYS else "", {})
         if look_tool is None:
             return None, ("unavailable", "", {})
         res = await look_tool.execute({"window": str(window.get("id") or ""), "depth": depth}, ctx)
@@ -646,17 +828,32 @@ async def run_steps(
         seen = acting._seen(str(getattr(ctx, "turn_id", "") or ""), "", str(window.get("id") or ""))
         if seen is None:
             return None, ("refused", "", {})
-        last_window = dict(window)
+        read_window = seen.get("window") if isinstance(seen.get("window"), Mapping) else {}
+        if closing:
+            if not ours(read_window, acted):
+                return None, ("gone", "", {})
+        else:
+            if not _same_window(read_window, window):
+                return None, ("title", window_words(rows, step, "title", read_window), {})
+            again = window_mismatch(read_window, step, acted)
+            if again:
+                return None, (again, window_words(rows, step, again, read_window), {})
+        last_window = dict(read_window or window)
         return seen, None
 
     def step_missed(n: int, step: Mapping[str, Any], miss: tuple[str, str, dict[str, Any]]) -> ReplayResult:
         """Step ``n`` could not read its window: the run stops there."""
         why, words, data = miss
         name = str((step.get("program") or {}).get("name") or "the program")
-        if why == "several":
+        if why == "unsaved":
+            # Someone's changes may be there: the person saves or closes them.
+            return stop(NEEDS_YOU, n, (
+                f"Needs you: {words}, so step {n} ({step_words(step)}) was not done: a step could replace them. "
+                "Save them or close that window before the next run. Nothing was done in it."
+            ))
+        if why in _TITLE_WHYS:
             return stop(FAILED, n, (
-                f"Step {n} did not match: more than one window of {name} is open and none has the title it "
-                "had when it was saved, so the run stopped there. Nothing was done in it."
+                f"Step {n} did not match: {words}, so the run stopped there. Nothing was done in it."
             ))
         if why == "none":
             lead = f"Needs you: {name} has no window open, and step {n} ({step_words(step)}) works in it. "
@@ -690,8 +887,8 @@ async def run_steps(
             return checks_unread(f"{name} has no window open now")
         if why == "moved":
             return checks_unread(f"{name} is open now from another place than when the task was saved")
-        if why == "several":
-            return checks_unread(f"more than one window of {name} is open now")
+        if why == "gone":
+            return checks_unread(GONE.format(name=name))
         if why == "unavailable":
             return checks_unread("reading program windows is not available on this install")
         if data.get("nobody_there"):
@@ -741,6 +938,11 @@ async def run_steps(
             res = await tool.execute(args, ctx)
             if res.ok:
                 done += 1
+                wid = str(seen["window"].get("id") or "")
+                acted[wid] = dict(seen["window"])
+                if wid in acted_order:
+                    acted_order.remove(wid)
+                acted_order.append(wid)
                 continue
             data = res.data if isinstance(res.data, Mapping) else {}
             words = _flat(res.error or res.output, WORDS_MAX)
@@ -765,14 +967,15 @@ async def run_steps(
             if data.get("nobody_there") or data.get("door"):
                 return stop(NEEDS_YOU, n, words if words.startswith("Needs you") else f"Needs you: {words}")
             return stop(FAILED, n, f"Step {n} ({said}) could not be done: {words}")
-        # The checks, on one more read of the last step's window, as deep as
-        # any step in that program was read.
+        # The checks, on one more read of the window the last steps were
+        # done in (never another window of the program), as deep as any step
+        # in that program was read.
         if halted():
             return halt_words(total, "its checks")
         reading_checks = True
         last = steps[-1]
         same = [s for s in steps if (s.get("program") or {}).get("path") == (last.get("program") or {}).get("path")]
-        seen, miss = await read(last, read_depth(same))
+        seen, miss = await read(last, read_depth(same), closing=True)
         if miss is not None:
             return checks_missed(last, miss)
         assert seen is not None
@@ -1085,11 +1288,26 @@ def tools_of(reg: Any) -> dict[str, Any]:
     return out
 
 
+def _precheck_window_words(clause: str, why: str) -> str:
+    """Check it's words for a window that is not the first step's."""
+    text = clause[:1].upper() + clause[1:]
+    if why == "unsaved":
+        return (f"{text}, so the task would not run in it: a step could replace them. Save them or close that "
+                "window, then check again.")
+    if why == "several":
+        return f"{text}; close the others, then check again."
+    if why == "no_title":
+        return f"{text}, so the task would not run in it."
+    return f"{text}, so the task would not run in it. Open the window it was saved in, then check again."
+
+
 async def precheck(platform: Any, name: str) -> dict[str, Any]:
-    """Find the task's first window, read it through ``desktop_look``'s own
-    path (the never list, the program's answer, the border) and say whether
-    the controls its first steps need are there. Reads only: nothing is
-    pressed, typed, chosen or keyed (no acting tool is called)."""
+    """Find the task's first window (its program AND the title it had when
+    the task was saved, as a run finds it: :func:`pick_window`), read it
+    through ``desktop_look``'s own path (the never list, the program's
+    answer, the border), check its title again on that read, and say
+    whether the control its first step needs is there. Reads only: nothing
+    is pressed, typed, chosen or keyed (no acting tool is called)."""
     from ..tools.base import ToolContext  # noqa: PLC0415
 
     try:
@@ -1115,11 +1333,12 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
         out = await client.ask({"op": "windows"}, client.WINDOWS_S)
         if not out.get("ok"):
             return {"ok": False, "words": str(out.get("error") or "The open windows could not be listed.")}
-        window, why = pick_window(out.get("windows") or [], first)
+        rows = [dict(w) for w in (out.get("windows") or []) if isinstance(w, Mapping)]
+        window, why = pick_window(rows, first)
         who = first["program"]["name"]
         if window is None:
-            if why == "several":
-                return {"ok": False, "words": f"More than one window of {who} is open; close the others first."}
+            if why in _TITLE_WHYS:
+                return {"ok": False, "words": _precheck_window_words(window_words(rows, first, why), why)}
             if why == "moved":
                 return {"ok": False, "words": MOVED.format(name=who, what="the task cannot run in it")}
             return {"ok": False, "words": f"{who} has no window open. Open it, then check again."}
@@ -1129,6 +1348,10 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
         from . import acting  # noqa: PLC0415
 
         seen = acting._seen(ctx.turn_id, "", str(window.get("id") or ""))
+        read_window = (seen or {}).get("window") if isinstance((seen or {}).get("window"), Mapping) else None
+        again = "title" if not _same_window(read_window, window) else window_mismatch(read_window or {}, first)
+        if again:
+            return {"ok": False, "words": _precheck_window_words(window_words(rows, first, again, read_window), again)}
         nodes = seen["nodes"] if seen else []
         missing = [s for s in wanted[:1] if len(find_controls(nodes, s["control"])) != 1]
         if missing:

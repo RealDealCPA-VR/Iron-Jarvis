@@ -388,6 +388,15 @@ def clean_steps(raw: Any) -> list[dict[str, Any]]:
                 f"Step {n}'s control has no name, so it could not be found again by itself. Leave it out "
                 "and save again."
             )
+        from .replay import title_key  # noqa: PLC0415
+
+        if not title_key(item.get("title")):
+            # A run finds the window by its title too (``replay.pick_window``):
+            # with none to compare, it could not tell that window from another.
+            raise TaskRefused(
+                f"Step {n} was done in a window whose title Jarvis could not read, so a run could not tell "
+                "that window from another. Leave it out and save again."
+            )
         step: dict[str, Any] = {
             "kind": kind,
             "program": {"path": path, "publisher": _flat(prog.get("publisher"), 200),
@@ -450,10 +459,18 @@ class DesktopTask:
         return out
 
 
-def task_dir(home: Any, name: str) -> Path:
-    from ..skills.loader import slugify  # noqa: PLC0415
+def folder_name(name: Any) -> str:
+    """The folder a task's name is kept in: its letters a to z and numbers
+    (else "task"), then a short code made from the WHOLE name, case aside,
+    so two names never share a folder: "Wöchentlich" and "Wächentlich" keep
+    two, and a name in any alphabet ("周报", "Отчёт") has one. Pure."""
+    flat = _flat(name, NAME_MAX + 20).casefold()
+    base = re.sub(r"[^a-z0-9]+", "-", flat).strip("-")[:40].strip("-") or "task"
+    return f"{base}-{hashlib.sha256(flat.encode('utf-8')).hexdigest()[:10]}"
 
-    return Path(home) / TASKS_DIR / slugify(name)
+
+def task_dir(home: Any, name: str) -> Path:
+    return Path(home) / TASKS_DIR / folder_name(name)
 
 
 def steps_hash(data: bytes) -> str:
@@ -524,14 +541,14 @@ def save_task(
     :class:`TaskRefused` with a sentence for the person. The chat's noted
     steps it read are cleared once it is written (a step noted meanwhile
     stays)."""
-    from ..skills.loader import slugify  # noqa: PLC0415
-
     title = _flat(name, NAME_MAX + 1)
     if not title:
         raise TaskRefused("Give the task a name first. Nothing was saved.")
     if len(title) > NAME_MAX:
         raise TaskRefused(f"Use a name of at most {NAME_MAX} characters. Nothing was saved.")
-    if slugify(title) == "skill" and not re.search(r"[A-Za-z0-9]", title):
+    if not any(ch.isalnum() for ch in title):
+        # Letters of any alphabet count: the folder keeps names apart
+        # whatever they are written in (:func:`folder_name`).
         raise TaskRefused("Use a name with at least one letter or number in it. Nothing was saved.")
     _scanned(title, "the task's name")
     steps, upto = _taken(chat)
@@ -578,7 +595,7 @@ def save_task(
             _full, why = check_save_path(ctx, step["text"])
             if why:
                 raise TaskRefused(f"Step {n}: {why} Nothing was saved.")
-    folder = Path(home) / TASKS_DIR / slugify(title)
+    folder = task_dir(home, title)
     target = folder / STEPS_FILE
     doc = {
         "version": STEPS_VERSION,
@@ -589,14 +606,20 @@ def save_task(
     }
     with _SAVE_LOCK:
         if target.exists():
-            try:
-                old = json.loads(target.read_text(encoding="utf-8"))
-                same = _flat((old or {}).get("name"), NAME_MAX).casefold() == title.casefold()
-            except (OSError, ValueError):
-                same = False
-            if not replace or not same:
+            old_name = _saved_name(target)
+            same = bool(old_name) and old_name.casefold() == title.casefold()
+            if same and not replace:
                 raise TaskRefused(
-                    f"You already have a recorded task called “{title}”. Use another name. Nothing was saved."
+                    f"You already have a recorded task called “{old_name}”. Use another name. Nothing was saved."
+                )
+            if not same:
+                # Two names in one folder (two names whose codes are the
+                # same, or a file put there by hand): the words name the task
+                # that is SAVED there, never the new name as if it were.
+                held = f"the recorded task “{old_name}”" if old_name else "steps that could not be read"
+                raise TaskRefused(
+                    f"The folder for “{title}” already holds {held}, so it was not saved. Use another name. "
+                    "Nothing was saved."
                 )
         folder.mkdir(parents=True, exist_ok=True)
         tmp = folder / (STEPS_FILE + ".tmp")
@@ -604,6 +627,21 @@ def save_task(
         tmp.replace(target)
     _forget(chat, upto)
     return Saved(name=title, path=target.resolve(), steps=cleaned)
+
+
+def _saved_name(target: Path) -> str:
+    """The name of the task saved in ``target`` (bounded), or "" when it
+    cannot be read or reads like instructions to an AI. BLOCKING."""
+    try:
+        old = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    name = _flat(old.get("name"), NAME_MAX) if isinstance(old, dict) else ""
+    try:
+        _scanned(name, "a saved task's name")
+    except TaskRefused:
+        return ""
+    return name
 
 
 def _renumbered(words: str, numbers: list[int]) -> str:

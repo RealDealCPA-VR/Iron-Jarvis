@@ -272,7 +272,26 @@ Monday at 9."
   its first message, then ask to save it in the next. Jarvis keeps what it
   did for a chat while Iron Jarvis runs, for up to 6 hours, until a task is
   saved from it; if it holds nothing for the chat, it says so and saves
-  nothing.
+  nothing. A name may be written in any alphabet, like **周报** or
+  **Отчёт**, and two different names keep two tasks, even when they differ
+  only in a letter like ö and ä.
+- **It works only in the window it was saved in.** Each step keeps the
+  title its window had, like **Untitled - Notepad**. Before every step the
+  run finds the program's window with that title (spaces, capitals and a
+  leading * aside), whether one window of the program is open or several.
+  If the window shows another title (another document is open there), the
+  run stops at that step, names both titles, does nothing in it and does
+  not say Done; the same if two windows have that title, or if a title
+  cannot be read. A task saved in an **Untitled** window (a new document
+  that was never saved) runs in one that is still **Untitled**: before it
+  runs, leave a new, empty document of that program open. A title that
+  starts with * means changes that were not saved: the run does nothing in
+  such a window before it has done a step there itself, because typing
+  replaces all the text in a box, and it stops with "Needs you" (save them
+  or close that window). To have a task work on one file, open that file in
+  the chat and do the task there: it then runs while that file is open,
+  under its name. There is no setting to run a task in whatever window of
+  the program is open. **Check it** finds the window the same way.
 - **Allow it.** On **Schedules** its row says **Runs the recorded task
   “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
   also says each typing step with the text it will type every time, like
@@ -315,16 +334,18 @@ Monday at 9."
   itself. If the app is not running, or cannot show them in time, the step is
   not done and the run stops with "Needs you" and says so.
 - **Done only with proof.** A run says **Done** only when every check passed
-  on one last read of the window. If that last read cannot be made (the last
-  step closed the program, say), it says every step was done and that it
-  could not prove it finished. A picture of the window as it finished is
+  on one last read of the window it worked in (never another window of the
+  program, even one with the same title; saving a file may have changed its
+  title). If that last read cannot be made (the last step closed the
+  program, say), it says every step was done and that it could not prove it
+  finished. A picture of the window as it finished is
   kept: **Picture** on the schedule's row and on the bell's line, and its
   place on this PC in the schedule's notice. No picture is taken after a
   stop, or when the program's yes was taken back during the run. A run that did not end Done is
   counted on the bell and said once on this PC.
-- **Check it** on the row finds the program's window and the first control
-  the task needs, and changes nothing. A rehearsal of the schedule does the
-  same.
+- **Check it** on the row finds the program's window with the title the
+  task was saved in and the first control the task needs, and changes
+  nothing. A rehearsal of the schedule does the same.
 - **Where it runs.** A recorded task in a program's window runs only from its
   schedule, on Windows. A chat or an agent run cannot start one.
 
