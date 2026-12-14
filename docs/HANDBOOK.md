@@ -1664,7 +1664,11 @@ counts its work **By month and by year**. You do nothing different.
   or "to last year" works too: your ask runs to its last "with last time",
   so that work's own earlier time is told, never the time of other work
   whose name is its start ("Budget" for "Budget with last time's
-  figures"). When two works'
+  figures"). One ask is still asked which work when it should not be: an
+  ask that names its work and says "last year's" later in the same
+  sentence ("Compare the newsletter with last time before I send it to
+  last year's subscribers."); for now, keep the later words for another
+  sentence and that work's last time is told. When two works'
   names shorten to the same words, the reply asks you which you mean. An
   ask in such a chat that names no work is asked again. Work
   kept Local only, set aside or another client's is never among the names.
