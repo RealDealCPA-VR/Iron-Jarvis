@@ -12,14 +12,24 @@ ONE TASK, from one kept piece of a Chat › Code session (a ``work`` row of
 the coding record: kept, its own check passed, a reply that names the files
 it changed):
 
-* the REQUEST is the user's own first message of that session;
+* the REQUEST is the user's own first message of that session, so a piece
+  makes a task only when its change is the session's FIRST kept change (the
+  change of its first kept reply, whatever that reply's check said): a later
+  change answered a later message;
+* ONE TASK PER CHANGE: replies that one commit kept (the user committed once
+  after several) and sessions that one commit kept are one task, the oldest
+  piece's (:func:`one_per_change`), and a change drawn for a model and
+  version is never drawn again through another piece (:func:`drawn_changes`);
 * the STARTING FOLDER is the commit before the kept change (the oldest
   commit on the folder's current branch, made at or after the reply ended,
   that changed one of its files), exported with ``git archive`` into a
   scratch folder: files only, no ``.git``, no later commit;
 * the GRADE is the folder's own check command from that reply's finish
   record, run in a copy of the model's finished folder with the tests the
-  kept change added or changed laid on top, AFTER the run.
+  kept change added or changed laid on top, AFTER the run, and with the
+  check's own runner and configuration as the folder had them (the files
+  the command names and :data:`RUNNER_FILES`, only those the kept change
+  left as they were: :func:`grading_files`).
 
 A task is used only when the check PASSES on the kept change itself and does
 NOT pass on the folder before it with those tests (:func:`validate`): so a
@@ -42,6 +52,9 @@ THE HELD-OUT RULES:
 2. its rows (``source="replay"``) are read by nothing but this module's view
    (:func:`nightly`); every other reader of the coding record leaves them
    out (``scoreboard._real``), pinned by ``tests/test_scoreboard_replay_heldout.py``;
+   and a run's turn TEACHES NOTHING (:func:`in_run`: no example of the
+   user's words for the lookup's routing, no miss and nothing that went
+   wrong for Improvements);
 3. one task runs ONCE per tool, model and app version: the row's ``ref`` is
    that tuple (:func:`replay_ref`), written as a claim BEFORE the run, so a
    night draws only tasks not drawn before;
@@ -60,7 +73,12 @@ every check), each run at most :data:`REQUESTS_A_TEST` requests (the guard
 refuses the next). Only in the night window, while Iron Jarvis is idle
 (``night_review.busy_reason``) and never under Emergency stop, all read
 before EVERY check and EVERY test; Emergency stop also ends a running check
-(its tree killed) and a running test at once. Runs are NOT in a sealed room
+(its tree killed) and a running test at once, and an account near its limit
+ends a running test within :data:`ACCOUNT_LOOK_S`; the user coming back does
+NOT end a test already under way (at most :data:`RUN_TIMEOUT_S`, then its
+check). A step that raises is a failed step: a change that cannot be copied
+or checked is kept as unusable with its reason, and anything else that goes
+wrong in one folder is said for that folder while the look moves on. Runs are NOT in a sealed room
 (29's room needs a git copy of the folder; the run folder has no ``.git``):
 each row says so. Each folder's outcome of a night is kept
 (:data:`STATUS_FILE`), so the panel and chat say why a night tested nothing.
@@ -79,6 +97,7 @@ import json
 import logging
 import os
 import secrets
+import shlex
 import shutil
 import tarfile
 import tempfile
@@ -209,6 +228,13 @@ WHY_ALL_DRAWN = "every change kept here was already tested on these models in th
 WHY_UNUSABLE = "the changes kept here could not be used ({why})"
 WHY_NOT_COUNTED = "a test ran but was not counted ({why})"
 WHY_CAP = "tonight's {cap} tests are done"
+#: A change whose folder could not be copied (:func:`export`), and a change
+#: whose check could not be run at all (:func:`validate`): never raised.
+WHY_COPY = "the folder's files could not be copied for a test ({why})"
+WHY_CHECK_BROKE = "its check could not be run on this PC"
+#: Anything else that went wrong while one folder was looked at: said for
+#: that folder, and the look moves on to the next folder.
+WHY_LOOK_BROKE = "the nightly test could not look here this time; it looks again at its next look"
 
 
 class HeldOutLeak(RuntimeError):
@@ -240,6 +266,13 @@ class Piece:
     command: str
     #: The absolute paths the reply's file tools made or changed.
     files: tuple[str, ...]
+    #: The session's FIRST kept reply (whatever its check said): the change
+    #: the session's first message led to. "" = this piece itself. A piece
+    #: makes a task only when its change IS that one (:func:`_task_of`), so
+    #: the request, the first message, asked for the work graded.
+    first_ref: str = ""
+    first_ended_at: "datetime | None" = None
+    first_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -305,14 +338,25 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
     if engine is None or not key:
         return []
     C = SB.CodingOutcome
+    kept = (C.folder_key == key, C.surface == SB.SURFACE_CODE, C.unit == SB.UNIT_REPLY,
+            C.source == SB.SOURCE_WORK, C.verdict == SB.KEPT)
     try:
         with session_scope(engine) as db:
             got = db.exec(
                 select(C.ref, C.session_id, C.created_at, C.local_only)
-                .where(C.folder_key == key, C.surface == SB.SURFACE_CODE, C.unit == SB.UNIT_REPLY,
-                       C.source == SB.SOURCE_WORK, C.verdict == SB.KEPT, C.checked == SB.CHECK_PASSED)
+                .where(*kept, C.checked == SB.CHECK_PASSED)
                 .order_by(col(C.created_at).desc()).limit(int(limit))
             ).all()
+            sids = sorted({str(sid or "") for _r, sid, _a, _l in got} - {""})
+            # Each session's FIRST kept reply, whatever its check said.
+            firsts: dict[str, tuple[str, Any]] = {}
+            for i in range(0, len(sids), 200):
+                for ref, sid, at in db.exec(
+                    select(C.ref, C.session_id, C.created_at)
+                    .where(*kept, col(C.session_id).in_(sids[i:i + 200]))
+                    .order_by(col(C.created_at).asc(), col(C.ref).asc())
+                ).all():
+                    firsts.setdefault(str(sid or ""), (str(ref), at))
     except Exception:  # noqa: BLE001
         log.warning("the nightly test could not read the record of %s", key, exc_info=True)
         return []
@@ -340,10 +384,16 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
         if not request or not command or not files or RF.key(folder) != key:
             continue
         setup_local = bool(S._setup(row).get("local_only"))  # noqa: SLF001
+        first_ref, first_at = firsts.get(sid, (str(ref), at))
+        first_ended = _naive_utc(first_at) or ended
+        first_turn = first_ref[len(sid) + 1:] if first_ref.startswith(sid + ":") else ""
+        same = first_ref == str(ref)
         out.append(Piece(
             ref=str(ref), session_id=sid, turn_id=turn, folder=folder,
             work_folder=S.folder_of(row) or folder, local_only=bool(local_only) or setup_local,
             ended_at=ended, request=request, command=command, files=files,
+            first_ref="" if same else first_ref, first_ended_at=None if same else first_ended,
+            first_files=() if same else tuple(SB._documents_by_turn(row).get(first_turn) or ()),  # noqa: SLF001
         ))
     return out
 
@@ -388,60 +438,110 @@ def _held_in_tree(top: str, rev: str, candidates: set[str]) -> "set[str] | None"
     return {c for c in candidates if any(c in line for line in found)}
 
 
-#: ``{piece ref: its task}`` read once per process (a kept change's commit
-#: never moves), at most :data:`TASKS_KEPT`.
-_TASKS: "dict[str, ReplayTask | None]" = {}
+#: ``{piece ref: (its task, read again after)}``: a task found, or a "none"
+#: whose reason cannot change (no test in the change, another change than
+#: the session's first), is kept for the process (a kept change's commit
+#: never moves); a "none" that can change (no commit after the reply YET, a
+#: git read that failed) is read again after :data:`TASK_RECHECK_S`. At most
+#: :data:`TASKS_KEPT`.
+_TASKS: "dict[str, tuple[ReplayTask | None, float]]" = {}
 TASKS_KEPT = 500
+TASK_RECHECK_S = 3600.0
+#: ``{first kept reply's ref: (its commit or "", read again after)}``.
+_FIRSTS: "dict[str, tuple[str, float]]" = {}
+_FOREVER = float("inf")
+
+
+def _known(ref: str) -> bool:
+    """Is ``ref``'s task known and still fresh?"""
+    got = _TASKS.get(ref)
+    return got is not None and time.monotonic() < got[1]
 
 
 def task_of(piece: Piece) -> "ReplayTask | None":
-    """The task one kept piece makes, read from the folder's git history (once
-    per process); None when it makes none. BLOCKING; never raises."""
-    if piece.ref in _TASKS:
-        return _TASKS[piece.ref]
-    got = _task_of(piece)
+    """The task one kept piece makes, read from the folder's git history;
+    None when it makes none. Kept as :data:`_TASKS` says. BLOCKING; never
+    raises."""
+    got = _TASKS.get(piece.ref)
+    if got is not None and time.monotonic() < got[1]:
+        return got[0]
+    task, final = _task_of(piece)
     if len(_TASKS) >= TASKS_KEPT:
         _TASKS.clear()
-    _TASKS[piece.ref] = got
-    return got
+    _TASKS[piece.ref] = (task, _FOREVER if final else time.monotonic() + TASK_RECHECK_S)
+    return task
 
 
-def _task_of(piece: Piece) -> "ReplayTask | None":
-    """The task one kept piece makes, read from the folder's git history; None
-    when it makes none (not a repository, no commit of its files after the
-    reply, a first commit, no test the change added or changed, a request that
-    carries a line of those tests). BLOCKING (bounded git reads); never
-    raises."""
+def _change_after(folder: str, work_folder: str, files: "tuple[str, ...]", ended_at: datetime,
+                  ) -> "tuple[str, str, str, str, bool]":
+    """``(top, offset, commit, parent, final)``: the OLDEST commit on the
+    folder's current branch, made at or after ``ended_at``, that changed one
+    of ``files``, and its parent. ``commit`` "" = none (``final`` says whether
+    that can change: a commit not made yet can). BLOCKING (bounded git
+    reads)."""
+    top_r = _git(["rev-parse", "--show-toplevel"], folder)
+    top = top_r.out.strip() if top_r.code == 0 else ""
+    if not top:
+        return "", "", "", "", False
+    offset = "" if RF.key(top) == RF.key(folder) else (_rel(folder, top) or "")
+    rels: list[str] = []
+    for f in files:
+        rel = _rel(f, work_folder)
+        if rel is not None:
+            rels.append(f"{offset}/{rel}" if offset else rel)
+    if not rels:
+        return top, offset, "", "", True
+    floor = int(ended_at.replace(tzinfo=timezone.utc).timestamp())
+    lg = _git(["log", "--reverse", "--no-renames", f"--since=@{max(0, floor - 1)}", "--format=%H %ct %P",
+               "HEAD", "--", *[f":(literal){r}" for r in rels]], top)
+    if lg.code != 0:
+        return top, offset, "", "", False
+    for line in lg.out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) >= floor:
+            # A first commit has no parent: nothing to start from.
+            return top, offset, parts[0], (parts[2] if len(parts) >= 3 else ""), True
+    return top, offset, "", "", False
+
+
+def _first_change(piece: Piece) -> "tuple[str, bool]":
+    """``(commit, final)`` of the session's FIRST kept reply (``piece`` itself
+    when it is that reply). BLOCKING."""
+    if not piece.first_ref:
+        return "", True
+    got = _FIRSTS.get(piece.first_ref)
+    if got is not None and time.monotonic() < got[1]:
+        return got[0], got[1] == _FOREVER
+    _top, _offset, commit, _parent, final = _change_after(
+        piece.folder, piece.work_folder, piece.first_files, piece.first_ended_at or piece.ended_at)
+    final = bool(commit) or final
+    if len(_FIRSTS) >= TASKS_KEPT:
+        _FIRSTS.clear()
+    _FIRSTS[piece.first_ref] = (commit, _FOREVER if final else time.monotonic() + TASK_RECHECK_S)
+    return commit, final
+
+
+def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
+    """``(the task one kept piece makes, final)``, read from the folder's git
+    history; None when it makes none: not a repository, no commit of its
+    files after the reply, a first commit, a change that is not the
+    session's FIRST kept change (its request, the session's first message,
+    did not ask for it), no test the change added or changed, a request that
+    carries a line of those tests. ``final`` False = that can change (read
+    again later). BLOCKING (bounded git reads); never raises."""
     try:
-        top_r = _git(["rev-parse", "--show-toplevel"], piece.folder)
-        top = top_r.out.strip() if top_r.code == 0 else ""
-        if not top:
-            return None
-        offset = "" if RF.key(top) == RF.key(piece.folder) else (_rel(piece.folder, top) or "")
-        rels: list[str] = []
-        for f in piece.files:
-            rel = _rel(f, piece.work_folder)
-            if rel is not None:
-                rels.append(f"{offset}/{rel}" if offset else rel)
-        if not rels:
-            return None
-        floor = int(piece.ended_at.replace(tzinfo=timezone.utc).timestamp())
-        lg = _git(["log", "--reverse", "--no-renames", f"--since=@{max(0, floor - 1)}", "--format=%H %ct %P",
-                   "HEAD", "--", *[f":(literal){r}" for r in rels]], top)
-        if lg.code != 0:
-            return None
-        commit = parent = ""
-        for line in lg.out.splitlines():
-            parts = line.split()
-            if len(parts) >= 3 and parts[1].isdigit() and int(parts[1]) >= floor:
-                commit, parent = parts[0], parts[2]
-                break
+        top, offset, commit, parent, final = _change_after(piece.folder, piece.work_folder, piece.files,
+                                                           piece.ended_at)
         if not commit or not parent:
-            return None
+            return None, final
+        if piece.first_ref:
+            first, first_final = _first_change(piece)
+            if first != commit:
+                return None, first_final
         diff = _git(["diff-tree", "-r", "--no-commit-id", "--no-renames", "--name-status", "-z", parent, commit],
                     top)
         if diff.code != 0:
-            return None
+            return None, False
         fields = diff.out.split("\0")
         tests: list[str] = []
         added: list[str] = []
@@ -452,13 +552,13 @@ def _task_of(piece: Piece) -> "ReplayTask | None":
                 if status == "A":
                     added.append(path)
         if not tests:
-            return None
+            return None, True
         lines: set[str] = set()
         digests: set[str] = set()
         for path in tests:
             now = _git(["show", f"{commit}:{path}"], top, keep_bytes=True)
             if now.code != 0:
-                return None
+                return None, False
             lines |= _lines(now.stdout)
             digests.add(_digest(now.stdout))
         # The held-out text is only what the folder did NOT hold before the
@@ -466,19 +566,33 @@ def _task_of(piece: Piece) -> "ReplayTask | None":
         # import, a changed test's old lines) is in the run folder anyway.
         held = _held_in_tree(top, parent, lines)
         if held is None:
-            return None
+            return None, False
         lines -= held
         if any(line in piece.request for line in lines):
-            return None  # the request itself carries the graded tests
+            return None, True  # the request itself carries the graded tests
         return ReplayTask(
             ref=piece.ref, folder=piece.folder, key=RF.key(piece.folder), top=top, offset=offset,
             commit=commit, parent=parent, tests=tuple(tests), added=tuple(added),
             request=piece.request, command=piece.command, local_only=piece.local_only,
             lines=frozenset(lines), digests=frozenset(digests),
-        )
+        ), True
     except Exception:  # noqa: BLE001
         log.warning("the nightly test could not read the change of %s", piece.ref, exc_info=True)
-        return None
+        return None, False
+
+
+def one_per_change(tasks: "list[ReplayTask]") -> "list[ReplayTask]":
+    """One task per kept change: replies that one commit kept (the user
+    committed once after several), or two sessions that one commit kept,
+    are ONE task, the oldest piece's (``tasks`` oldest first). Pure."""
+    seen: set[tuple[str, str]] = set()
+    out: list[ReplayTask] = []
+    for t in tasks:
+        k = (t.key, t.commit)
+        if k not in seen:
+            seen.add(k)
+            out.append(t)
+    return out
 
 
 def _extract(tar_path: Path, dest: Path) -> None:
@@ -486,9 +600,39 @@ def _extract(tar_path: Path, dest: Path) -> None:
         tf.extractall(dest, filter="data")
 
 
+def _copy_problem(exc: BaseException, dest: Path) -> str:
+    """Why a folder's files could not be copied, in plain words, with the
+    file's own name in the folder when it is known. Pure."""
+    name = str(getattr(getattr(exc, "tarinfo", None), "name", "") or "")
+    if not name and isinstance(exc, OSError) and exc.filename:
+        name = _rel(str(exc.filename), str(dest)) or ""
+    if isinstance(exc, (tarfile.LinkOutsideDestinationError, tarfile.AbsoluteLinkError)):
+        said = "a link in it points outside the folder"
+    elif isinstance(exc, (tarfile.OutsideDestinationError, tarfile.AbsolutePathError)):
+        said = "a file in it would be written outside the folder"
+    elif isinstance(exc, tarfile.SpecialFileError):
+        said = "it holds a special file that is not copied"
+    elif isinstance(exc, OSError):
+        said = "a file in it could not be written on this PC"
+    else:
+        said = "the copy did not finish"
+    return f"{said}: {name}" if name else said
+
+
 def export(task: ReplayTask, rev: str, dest: Path, *, paths: "tuple[str, ...]" = ()) -> str:
     """``rev``'s files (``paths`` only, when given) written into ``dest``:
-    files alone, no ``.git``. "" = done, else why not. BLOCKING."""
+    files alone, no ``.git``. "" = done, else why not, in plain words (a
+    link that points outside the folder, a name or a length this system
+    refuses, a git read that failed: :data:`WHY_COPY`). BLOCKING; never
+    raises (a step that raises is a failed step: the look moves on)."""
+    try:
+        return _export(task, rev, dest, paths=paths)
+    except Exception as exc:  # noqa: BLE001 — said, never raised
+        log.info("the nightly test could not copy %s at %s: %s", task.ref, rev[:12], exc)
+        return WHY_COPY.format(why=_copy_problem(exc, dest))
+
+
+def _export(task: ReplayTask, rev: str, dest: Path, *, paths: "tuple[str, ...]" = ()) -> str:
     dest.mkdir(parents=True, exist_ok=True)
     if not paths:
         tree = _git(["ls-tree", "-r", "-l", "--full-tree", "-z", rev], task.top, timeout=60.0)
@@ -513,6 +657,75 @@ def export(task: ReplayTask, rev: str, dest: Path, *, paths: "tuple[str, ...]" =
     finally:
         with contextlib.suppress(OSError):
             tar_path.unlink()
+
+
+#: The check's own runner and configuration, by name, in the picked folder
+#: and at the top of the repository (:func:`grading_files`).
+RUNNER_FILES = (
+    "conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml", "noxfile.py", "Makefile",
+    "package.json", "jest.config.js", "jest.config.ts", "vitest.config.js", "vitest.config.ts",
+    "vitest.config.mts",
+)
+
+
+def _command_files(command: str, offset: str) -> list[str]:
+    """The words of the check's command that could name a file of the
+    folder (``run_tests.py``, ``tests/run.sh``), repository-relative. Pure."""
+    try:
+        words = shlex.split(command, posix=os.name != "nt")
+    except ValueError:
+        words = command.split()
+    out: list[str] = []
+    for word in words[:40]:
+        w = word.strip().strip("'\"").replace("\\", "/")
+        while w.startswith("./"):
+            w = w[2:]
+        if (not w or w.startswith(("-", "/")) or "=" in w or ":" in w or ".." in w.split("/")
+                or any(c in w for c in "*?$%&|<>")):
+            continue
+        out.append(f"{offset}/{w}" if offset else w)
+    return out
+
+
+def _blobs(top: str, rev: str, paths: "list[str]") -> "dict[str, tuple[str, str]] | None":
+    """``{path: (mode, object)}`` of the files among ``paths`` in ``rev``
+    (a folder or a missing path gives none). None when git could not say.
+    BLOCKING (one bounded git call)."""
+    got = _git(["ls-tree", "-z", "--full-tree", rev, "--", *paths], top)
+    if got.code != 0:
+        return None
+    out: dict[str, tuple[str, str]] = {}
+    for entry in got.out.split("\0"):
+        meta, _tab, path = entry.partition("\t")
+        parts = meta.split()
+        if path and len(parts) == 3 and parts[1] == "blob":
+            out[path] = (parts[0], parts[2])
+    return out
+
+
+def grading_files(task: ReplayTask) -> "tuple[str, ...]":
+    """Besides the graded tests, the files laid on the model's work before the
+    grade: the files the check's command names and the runner's own
+    configuration (:data:`RUNNER_FILES`), ONLY those the kept change left as
+    they were (so the grade puts back the folder's own runner, never a piece
+    of the kept change's work), never a link. Repository-relative. BLOCKING
+    (two bounded git calls); never raises (``()`` when git cannot say)."""
+    try:
+        names = set(_command_files(task.command, task.offset))
+        for base in {"", task.offset}:
+            names.update(f"{base}/{n}" if base else n for n in RUNNER_FILES)
+        names -= set(task.tests)
+        if not names:
+            return ()
+        wanted = sorted(names)[:60]
+        before = _blobs(task.top, task.parent, wanted)
+        after = _blobs(task.top, task.commit, wanted)
+        if before is None or after is None:
+            return ()
+        return tuple(p for p, v in sorted(after.items()) if before.get(p) == v and v[0] != "120000")
+    except Exception:  # noqa: BLE001 — the graded tests alone, as before
+        log.warning("the nightly test could not read the check's own files for %s", task.ref, exc_info=True)
+        return ()
 
 
 def leaks(task: ReplayTask, work: Path, prompt: str) -> list[str]:
@@ -628,10 +841,24 @@ _VALID: dict[tuple[str, str], str] = {}
 def validate(task: ReplayTask, root: Path, *, stopped: "Callable[[], bool] | None" = None) -> str:
     """"" when the task grades a model's work: its check PASSES on the kept
     change itself and does NOT pass on the folder before it with the graded
-    tests laid on top. Else why not. Kept once per process. BLOCKING."""
+    tests laid on top. Else why not, in plain words. Kept once per process
+    (a stop by Emergency stop never). BLOCKING; never raises: a step that
+    raises is a task that cannot be used (:data:`WHY_CHECK_BROKE`), so the
+    look goes on to the next one and the reason reaches the note."""
     known = _VALID.get((task.ref, task.commit))
     if known is not None:
         return known
+    try:
+        why = _validate(task, root, stopped=stopped)
+    except Exception:  # noqa: BLE001 — said, never raised
+        log.warning("the nightly test could not check %s", task.ref, exc_info=True)
+        why = WHY_CHECK_BROKE
+    if why != WHY_STOPPED:
+        _VALID[(task.ref, task.commit)] = why
+    return why
+
+
+def _validate(task: ReplayTask, root: Path, *, stopped: "Callable[[], bool] | None" = None) -> str:
     kept = root / "kept"
     why = export(task, task.commit, kept)
     if not why:
@@ -649,8 +876,6 @@ def validate(task: ReplayTask, root: Path, *, stopped: "Callable[[], bool] | Non
                 why = said
             elif ok:
                 why = "the graded tests already pass before the change"
-    if why != WHY_STOPPED:
-        _VALID[(task.ref, task.commit)] = why
     return why
 
 
@@ -722,6 +947,18 @@ def drawn(engine: Any, key: str, provider: str, model: str, version: str) -> set
             C.provider == provider, C.model == model, C.app_version == version,
         )).all()
     return {str(_facts(raw).get("task") or "") for raw in got} - {""}
+
+
+def drawn_changes(engine: Any, key: str, provider: str, model: str, version: str) -> set[str]:
+    """The kept changes (commits) already drawn for this model and version in
+    the folder: one change is one task, whichever reply's piece made it."""
+    C = SB.CodingOutcome
+    with session_scope(engine) as db:
+        got = db.exec(select(C.usage_json).where(
+            C.source == SB.SOURCE_REPLAY, C.folder_key == key, C.tool == SB.TOOL_JARVIS,
+            C.provider == provider, C.model == model, C.app_version == version,
+        )).all()
+    return {str(_facts(raw).get("commit") or "") for raw in got} - {""}
 
 
 def finish(engine: Any, ref: str, *, passed: "bool | None", why: str, usage: "dict[str, Any] | None" = None) -> None:
@@ -854,6 +1091,16 @@ class _Guard:
 
 
 _GUARD: "contextvars.ContextVar[_Guard | None]" = contextvars.ContextVar("ij_nightly_test_guard", default=None)
+
+
+def in_run() -> bool:
+    """Is this code running in a nightly test's run? Its turn TEACHES NOTHING
+    (held-out rule 2: the nightly test never reaches routing or
+    Improvements): ``daemon/chat_turn.learn_from_reply`` keeps no example of
+    the user's words and nothing that went wrong, and
+    ``chat_turn.keep_lookup_miss`` keeps no miss, each by this one read, so
+    both chat lanes are the same."""
+    return _GUARD.get() is not None
 
 
 def _flatten(value: Any, out: list[str], depth: int = 0) -> None:
@@ -1115,7 +1362,11 @@ async def run_task(d: Any, task: ReplayTask, provider: str, model: str, ref: str
             grader = await asyncio.to_thread(make_agent_root)
             copy = grader / "copy"
             await asyncio.to_thread(shutil.copytree, top, copy, symlinks=True)
-            why = await asyncio.to_thread(export, task, task.commit, copy, paths=task.tests)
+            # With them, the check's own runner and configuration as the
+            # folder had them (a model that rewrote the runner to pass is
+            # graded by the real one).
+            extra = await asyncio.to_thread(grading_files, task)
+            why = await asyncio.to_thread(export, task, task.commit, copy, paths=task.tests + extra)
             if not why:
                 # The grade asks no model: only Emergency stop stops it.
                 ok, said = await asyncio.to_thread(
@@ -1286,21 +1537,24 @@ async def night_pass(d: Any, *, now: "datetime | None" = None, cap: int = RUNS_A
             why_here = ""
             if not RF.is_on(config, folder):
                 continue
-            models = await asyncio.to_thread(models_of, engine, key)
-            if not models:
-                notes[key] = (0, WHY_NO_MODEL)
-                continue
-            got = await asyncio.to_thread(pieces, engine, key)
-            made = [t for t in [await asyncio.to_thread(task_of, p) for p in reversed(got)] if t]
-            if not made:
-                notes[key] = (0, WHY_NO_TASK)
-                continue
             fresh = False
             try:
+                models = await asyncio.to_thread(models_of, engine, key)
+                if not models:
+                    notes[key] = (0, WHY_NO_MODEL)
+                    continue
+                got = await asyncio.to_thread(pieces, engine, key)
+                # One task per kept change (oldest piece first).
+                made = one_per_change(
+                    [t for t in [await asyncio.to_thread(task_of, p) for p in reversed(got)] if t])
+                if not made:
+                    notes[key] = (0, WHY_NO_TASK)
+                    continue
                 for provider, model in models:
                     done = await asyncio.to_thread(drawn, engine, key, provider, model, version)
+                    changes = await asyncio.to_thread(drawn_changes, engine, key, provider, model, version)
                     for task in made:
-                        if task.ref in done:
+                        if task.ref in done or task.commit in changes:
                             continue
                         fresh = True
                         stop_why = await _hold(d, now)
@@ -1363,6 +1617,10 @@ async def night_pass(d: Any, *, now: "datetime | None" = None, cap: int = RUNS_A
             except _LookOver:
                 notes[key] = (graded, why_here)
                 raise
+            except Exception:  # noqa: BLE001 — a step that raises is said here; the look moves on
+                log.warning("the nightly test could not look at %s", key, exc_info=True)
+                notes[key] = (graded, why_here or WHY_LOOK_BROKE)
+                continue
             notes[key] = (graded, why_here if (fresh or graded) else WHY_ALL_DRAWN)
     except _LookOver as over:
         if over.why:
@@ -1506,7 +1764,7 @@ def offer(platform: Any, folder: Any) -> dict[str, Any]:
     deadline = time.monotonic() + OFFER_LOOK_S
     try:
         for piece in pieces(engine, key):
-            if piece.ref not in _TASKS and time.monotonic() > deadline:
+            if not _known(piece.ref) and time.monotonic() > deadline:
                 return {"can": True, "models": labels, "why": ""}
             if task_of(piece) is not None:
                 return {"can": True, "models": labels, "why": ""}

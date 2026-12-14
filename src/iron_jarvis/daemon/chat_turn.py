@@ -5891,6 +5891,16 @@ def _owner_texts_of_request(body: Any) -> list[str]:
     return out
 
 
+def _in_nightly_test() -> bool:
+    """28-c: a nightly test's run replays the user's own first message, at
+    night, in a copy of their folder; its turn teaches nothing (no example,
+    no miss, nothing that went wrong), so the nightly test never reaches the
+    lookup's routing or Improvements (``harness_bench/replay.in_run``)."""
+    from ..harness_bench.replay import in_run
+
+    return in_run()
+
+
 async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[str, Any],
                            escalate: bool = False, reply: Any = "") -> "str | None":
     """Next leaps 20-a: when this reply's LAST lookup found nothing Iron Jarvis
@@ -5916,6 +5926,7 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
     can't taste-test this lasagna", is never "can't do yet"). Never at
     low trust (the request may be an injected one; a phone's or another
     computer's turn starts low), never for a reply handed to an agent, never
+    in a nightly test's run (28-c: :func:`_in_nightly_test`), never
     without the owner's own words. Off the loop, bounded by
     :data:`MISS_KEEP_S`; never raises and never changes the reply. Returns the
     miss's group id, or None. MIRROR NOTE (lock-step): both lanes call it at
@@ -5925,7 +5936,7 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
     key = ""
     try:
         key = handed_key_of(ctx)
-        if escalate or finish_low_trust(trust_state) or ctx is None:
+        if escalate or finish_low_trust(trust_state) or ctx is None or _in_nightly_test():
             return None
         from ..capability_search import join as _cj
         from ..capability_search import misses as _misses
@@ -6005,13 +6016,14 @@ async def learn_from_reply(d, body, ctx, *, understood: Any, tools_used: Any, fa
       is shown later (``learned.keep_example``).
 
     NOTHING is kept for a Local only chat (the scope of the turn, or its
-    setup), a low-trust turn, a reply handed to an agent, or a turn without
+    setup), a low-trust turn, a reply handed to an agent, a nightly test's
+    run (28-c: :func:`_in_nightly_test`), or a turn without
     the user's own words (attachment lines are taken out: never a file's
     text). Off the loop, bounded by :data:`MISS_KEEP_S`; never raises and
     never changes the reply. MIRROR NOTE (lock-step): both lanes call it at
     the same seam, right after :func:`keep_lookup_miss`."""
     try:
-        if escalate or finish_low_trust(trust_state):
+        if escalate or finish_low_trust(trust_state) or _in_nightly_test():
             return
         from ..capability_search import learned as _learned
         from ..capability_search import route as _route
