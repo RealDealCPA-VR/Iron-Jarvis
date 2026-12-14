@@ -641,8 +641,9 @@ async def test_a_reply_on_the_phone_is_defanged(pc, monkeypatch):
     assert await poller.send_chunked(ch, f"Here it is.\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x",
                                      chat_id=4242)
     assert got and "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
-    # H-24 review: the check reads every character; never on the event loop.
-    assert on_loop == [False], on_loop
+    # H-24 review: the check reads every character; never on the event loop
+    # (H-31: it reads the message again as it is sent, so more than once).
+    assert on_loop and not any(on_loop), on_loop
 
 
 def _phone_message(text: str = "") -> Any:
@@ -737,7 +738,7 @@ async def test_a_commands_answer_with_two_way_chat_off_is_defanged_off_the_event
     assert len(got) == 1, got
     assert got[0].startswith("Iron Jarvis: Status"), got
     assert "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
-    assert on_loop == [False], on_loop
+    assert on_loop and not any(on_loop), on_loop  # H-31: read again as it is capped
 
 
 # --------------------------------------------------------------------------- #

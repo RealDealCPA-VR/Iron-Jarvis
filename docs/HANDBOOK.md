@@ -1285,7 +1285,20 @@ screen with its own icon.
   or without brackets around it. A line break that does not start a new
   paragraph (a line separator, a form feed or a vertical tab) is sent as an
   ordinary new line, so the lines your phone draws one by one are the lines
-  Iron Jarvis reads for a copy. A copy
+  Iron Jarvis reads for a copy. A Telegram command after the link's words
+  ("Open in Iron Jarvis: /new") counts as something to tap too: a tap on it
+  would send the command as you, so it is broken (**[/]new**) like an
+  address. A long reply or question on your phone, cut into several
+  messages, is checked message by message as each is sent, on that app's
+  own length (Telegram's is longer than the others'), and the messages are
+  read one under the other as your phone shows them: a cut never leaves a
+  message, or two messages together, that read as the link. A short answer
+  that is cut to fit is checked after the cut. Text with no copy of the
+  link's words is cut exactly as before. Should a message still read as the
+  link after it is checked again (never seen), it is not sent: one message
+  says it was held back, to read or ask for again in Iron Jarvis on your PC. A
+  copy that only appears where your phone happens to wrap a long line onto
+  the next is not looked for (where it wraps depends on the screen). A copy
   with more of its letters swapped is
   read as text in that other script and left as it is, and so is one with a
   letter drawn from two keyboard characters (`\/` for a v). The same goes

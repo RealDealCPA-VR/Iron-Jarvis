@@ -56,7 +56,6 @@ from sqlmodel import select
 from ..core.db import session_scope
 from ..core.ids import utcnow
 from ..core.logging import get_logger
-from .base import split_message
 from .models import CommIdentityRecord, PendingPromptRecord
 
 log = get_logger("comm.prompts")
@@ -884,13 +883,14 @@ def _send_chunked_sync(ch: Any, body: str, *, chat_id: Any) -> bool:
     """Synchronous chunked send (bus handlers already run off the loop via
     ``to_thread``, so blocking here is fine). True iff every chunk reported ok.
     H-24: the body is data; a copy of the phone link's words in it is made
-    harmless first (``phone/links.defang``)."""
+    harmless first (``phone/links.defang``). H-31: each message is checked
+    as it is SENT, on this destination's own limit (``links.as_sent``)."""
     try:
-        from ..phone.links import defang
+        from ..phone.links import as_sent
 
         limit = int(getattr(ch, "chunk_limit", 3500) or 3500)
         ok = True
-        for chunk in split_message(defang(body), limit):
+        for chunk in as_sent(body, limit):
             res = ch.send(chunk, chat_id=chat_id)
             ok = ok and bool((res or {}).get("ok"))
         return ok

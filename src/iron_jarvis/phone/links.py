@@ -557,19 +557,30 @@ _LOOKALIKE: dict[str, str] = {
 }
 #: The dots a browser reads as one in an address.
 _DOTS = "[.\u3002\uff0e\uff61]"
+#: H-31 (the H-29 validator's note of 2026-12-14): a Telegram bot command.
+#: Telegram draws "/new" in a message as a command, and a tap SENDS it to
+#: the chat as the user, so "Open in Iron Jarvis: /new" offered a tap as
+#: Iron Jarvis's own. Read as Telegram reads one, failing closed: a slash
+#: that does not go on a word (after an ASCII letter, digit or underscore,
+#: or after another slash, as in "//") and a letter, digit or underscore
+#: after it. Any script's letter before it counts as no word here, so a
+#: command Telegram might not draw is still read as one.
+_COMMAND = r"(?<![A-Za-z0-9_/])/(?=[A-Za-z0-9_])"
 #: Something a phone app would open when tapped: an address with a scheme
 #: ("https:", "tg:"), one that starts www., a name that ends in a dot and
 #: letters or a punycode label ``xn--\u2026`` (a domain: the dot after a letter,
-#: digit or hyphen), or four numbers with dots between (an address by number).
-#: Every repeat in it has an upper bound, so the work at each position of
-#: the text is bounded and a search is linear in the text, however long one
-#: word is (H-24 review: ``\w[\w\-]*`` before the dot was tried again from
-#: every position of a long word, quadratic).
+#: digit or hyphen), four numbers with dots between (an address by number),
+#: or a bot command (:data:`_COMMAND`, H-31). Every repeat in it has an
+#: upper bound, so the work at each position of the text is bounded and a
+#: search is linear in the text, however long one word is (H-24 review:
+#: ``\w[\w\-]*`` before the dot was tried again from every position of a
+#: long word, quadratic).
 _TAPPABLE = re.compile(
     r"[^\W\d_][\w+.\-]{0,30}:\S"
     rf"|www{_DOTS}\S"
     rf"|(?<=[\w\-]){_DOTS}(?:[^\W\d_]{{2,63}}|xn--[\w\-]{{1,59}})(?![\w\-])"
     rf"|\d{{1,3}}(?:{_DOTS}\d{{1,3}}){{3}}"
+    rf"|{_COMMAND}"
 )
 #: A dot between two letters or digits, in something tappable.
 _DOT = re.compile(rf"(?<=\w){_DOTS}(?=\w)")
@@ -1126,11 +1137,13 @@ def _copy_spans(text: str) -> list[tuple[int, int]]:
 def _untappable(token: str) -> str:
     """One word of the text, made so no phone app opens it when it is
     something tappable (``://`` -> ``[:]//``, a scheme's colon -> ``[:]``, a
-    dot inside a name -> ``[.]``); any other word as it is."""
+    dot inside a name -> ``[.]``, a bot command's slash -> ``[/]``, H-31);
+    any other word as it is."""
     if not _TAPPABLE.search(token):
         return token
     out = re.sub(r":(?=//)", "[:]", token)
     out = re.sub(r"(?<=[^\W\d_]):(?=[^\s/\[])", "[:]", out)
+    out = re.sub(_COMMAND, "[/]", out)
     return _DOT.sub("[.]", out)
 
 
@@ -1202,3 +1215,83 @@ def defang(text: str) -> str:
             return str(text if text is not None else "").translate(_NO_DIRECTION).translate(_FORCED_TO_NEW_LINE)
         except Exception:  # noqa: BLE001
             return ""
+
+
+# --------------------------------------------------------------------------- #
+# H-31: a text cut before it is sent is checked as each piece is SENT
+# --------------------------------------------------------------------------- #
+
+#: What goes in place of a message the check never settles on (fail closed;
+#: never seen, logged when it is).
+HELD_BACK = (
+    "This message was held back because part of it read like Iron Jarvis's own link. "
+    "Read it, or ask for it again, in Iron Jarvis on your PC."
+)
+#: How many times the pieces are read again after a reading changed them.
+#: A reading that finds a copy beside something to tap leaves nothing in
+#: the text to tap, so the next reading changes nothing: two are the most
+#: seen.
+AS_SENT_ROUNDS = 4
+
+
+def as_sent(text: str, limit: int) -> list[str]:
+    """``text`` as the messages a destination sends one after another, at
+    most ``limit`` characters each, every message checked AS IT IS SENT
+    (H-31, the H-29 validator's should of 2026-12-14: a long phone reply was
+    checked whole and then cut, so a cut could leave a message that reads
+    as the link alone, a right-to-left run drawing "Open in Iron … Jarvis:"
+    before an address in the second message, or two messages that read as
+    the link one under the other).
+
+    The text is checked (:func:`defang`), cut (``comm.base.split_message``,
+    on the last paragraph break, new line or space that fits), and the
+    messages are read again TOGETHER, one per paragraph, joined by new lines
+    as a phone shows them one under the other. That one reading reads each
+    message as it is drawn alone too: each is its own paragraphs there, and
+    every way a paragraph is drawn (:func:`_drawn_orders`) is decided inside
+    it; a copy across two messages is read as a copy across a new line is.
+    When that reading changes anything, the changed text is cut again and
+    read again, at most :data:`AS_SENT_ROUNDS` times; a cut in a text with
+    nothing left to tap leaves nothing to tap. If it never settles, the
+    messages are NOT sent and :data:`HELD_BACK` is sent alone (logged).
+    Text with nothing to change is cut exactly as before. Pure; reads every
+    character several times, so an async caller runs it off the event loop.
+    Never raises."""
+    from ..comm.base import split_message
+
+    n = max(1, int(limit))
+    try:
+        s = defang(text)
+        for _ in range(AS_SENT_ROUNDS):
+            pieces = split_message(s, n)
+            together = "\n".join(pieces)
+            read = defang(together)
+            if read == together:
+                return pieces
+            s = read
+    except Exception:  # noqa: BLE001 — fail closed below
+        log.warning("a message for a phone could not be checked piece by piece", exc_info=True)
+    log.warning("a message for a phone was held back: its pieces never read the same twice")
+    return [HELD_BACK[:n]]
+
+
+def head_as_sent(text: str, limit: int) -> str:
+    """The first ``limit`` characters of ``text`` (a cap: the rest is not
+    sent), checked AS THEY ARE SENT (H-31): a cap can cut the last part of a
+    name short enough to be an address, or end a run where a phone draws it
+    in another order. Checked, cut, and the cut read again, at most
+    :data:`AS_SENT_ROUNDS` times; never settled, :data:`HELD_BACK`. Pure;
+    an async caller runs it off the event loop. Never raises."""
+    n = max(0, int(limit))
+    try:
+        s = defang(text)
+        for _ in range(AS_SENT_ROUNDS):
+            head = s[:n]
+            read = defang(head)
+            if read == head:
+                return head
+            s = read
+    except Exception:  # noqa: BLE001 — fail closed below
+        log.warning("a message for a phone could not be checked as it is cut", exc_info=True)
+    log.warning("a message for a phone was held back: its cut never read the same twice")
+    return HELD_BACK[:n]

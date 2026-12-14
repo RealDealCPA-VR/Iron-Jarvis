@@ -53,7 +53,6 @@ from .base import (
     ChannelAuthError,
     FileNotTaken,
     InboundMessage,
-    split_message,
     typed_in_email,
     without_signoff,
 )
@@ -112,6 +111,22 @@ async def _defanged(text: str) -> str:
     every character of the text, and a reply or a remote agent's line can be
     long. Every coroutine here that sends words to a phone uses this."""
     return await asyncio.to_thread(_defang, text)
+
+
+async def _pieces_as_sent(text: str, limit: int) -> list[str]:
+    """H-31: ``text`` cut into the messages a destination sends, each
+    checked AS IT IS SENT (``phone/links.as_sent``), off the event loop."""
+    from ..phone.links import as_sent
+
+    return await asyncio.to_thread(as_sent, text, limit)
+
+
+async def _head_as_sent(text: str, limit: int) -> str:
+    """H-31: the first ``limit`` characters of ``text``, checked as they are
+    sent (``phone/links.head_as_sent``), off the event loop."""
+    from ..phone.links import head_as_sent
+
+    return await asyncio.to_thread(head_as_sent, text, limit)
 
 
 #: Wire copy for the messaging surfaces (v1.136.0) — pinned here so the poller,
@@ -1018,11 +1033,13 @@ class InboundPoller:
         truncation (a long answer must ARRIVE, not get cut). True iff every
         chunk reported ok. ``prefix`` (v1.285.0) names another speaker —
         ``"hermes: "`` for a remote agent's line — instead of the assistant's
-        own ``reply_prefix``; ``None`` keeps Iron Jarvis's."""
+        own ``reply_prefix``; ``None`` keeps Iron Jarvis's. H-31: each
+        message is checked as it is SENT, on this destination's own limit
+        (``_pieces_as_sent``), never the whole reply checked and then cut."""
         limit = int(getattr(ch, "chunk_limit", 3500) or 3500)
         ok = True
         lead = self.reply_prefix if prefix is None else prefix
-        for chunk in split_message(await _defanged(f"{lead}{reply}"), limit):
+        for chunk in await _pieces_as_sent(f"{lead}{reply}", limit):
             res = await asyncio.to_thread(ch.send, chunk, chat_id=chat_id)
             ok = ok and bool(res.get("ok"))
         return ok
@@ -1031,8 +1048,9 @@ class InboundPoller:
         """The one-shot lane's historical wire shape (two-way chat off):
         prefixed, defanged off the loop (H-24), then capped at
         ``max_reply_chars``. A run's summary, a command's answer and a rule's
-        answer all go out through this."""
-        return (await _defanged(f"{self.reply_prefix}{text}"))[: self.max_reply_chars]
+        answer all go out through this. H-31: checked as it is cut
+        (``_head_as_sent``), never checked and then cut."""
+        return await _head_as_sent(f"{self.reply_prefix}{text}", self.max_reply_chars)
 
     async def _say_receipt(
         self, name: str, ch: Channel, msg: InboundMessage, words: str, *, limited: bool
