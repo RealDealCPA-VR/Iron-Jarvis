@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Merge any coding branch the way Merge all merges, and merge from chat (v1.736.0)
+## Merge any coding branch the way Merge all merges, and merge from chat (v1.738.0)
 
 **From a session's Branch view.** A Chat › Code or Build › Code session that
 works on a branch of its own now merges the same way **Merge all that
