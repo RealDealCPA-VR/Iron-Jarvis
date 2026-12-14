@@ -1293,6 +1293,35 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
     platform.event_bus.add_handler(_on_phone_code)
 
+    def _on_emergency_stop_others(event: Any) -> None:
+        """H-33: Emergency stop turned ON by a door other than the Autonomy
+        page's press (the Settings row, Ctrl K, chat: each writes through the
+        ConfigWriter, which publishes ONE ``config.changed``) sends each paired
+        computer that holds coding work this computer sent the phone's own
+        stop (``harness/peer_code.stop_sent_work_from``): marked here, on this
+        worker thread, and asked on the daemon's loop. The press's own writes
+        (actor "autonomy_page") are its route's to send, as the platform's
+        ``_emergency_stop_watch`` leaves them. Never raises."""
+        try:
+            from ..core.events import EventType as _ET
+
+            if getattr(event, "type", "") != _ET.CONFIG_CHANGED:
+                return
+            payload = getattr(event, "payload", None) or {}
+            if "autonomy_kill_switch" not in (payload.get("keys") or []):
+                return
+            if payload.get("actor") == "autonomy_page":
+                return
+            from ..agents.orchestrator import emergency_stop_on
+            from ..harness.peer_code import stop_sent_work_from
+
+            if emergency_stop_on(platform.config):
+                stop_sent_work_from(platform, _live_rearm.get("loop"))
+        except Exception:  # noqa: BLE001 — the bus must survive any handler
+            log.warning("Emergency stop could not reach the other computers", exc_info=True)
+
+    platform.event_bus.add_handler(_on_emergency_stop_others)
+
     # CX-05 "inbound everything": the calendar trigger poller. Cheap to build (no
     # network); OFF unless calendar_trigger_enabled AND a secret ICS URL is stored
     # (its .enabled() gates loop creation, exactly like inbound_poller). Fires

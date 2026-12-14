@@ -406,8 +406,12 @@ def stays_on_network(peer: Any) -> bool:
 
 def _detail(answer: dict[str, Any]) -> str:
     # An older or another build on that computer may still name a whole
-    # path: it never reaches this computer's phone.
-    return off_the_wire(" ".join(str(answer.get("detail") or "").split()))[:400]
+    # path: it never reaches this computer's phone. H-33: masked first, as
+    # every other line from that computer (``_theirs``), whatever its shape
+    # (the link masks a string ``detail`` only).
+    from ..detections.redact import mask
+
+    return off_the_wire(" ".join(str(mask(str(answer.get("detail") or ""))).split()))[:400]
 
 
 def _refusal(name: str, status: int, answer: dict[str, Any]) -> str:
@@ -586,7 +590,10 @@ async def _card(platform: Any, who: Any, peer: Any, folder: dict[str, str], text
     # H-30: the card's own sentences are cut like every other word from that
     # computer; the user's exact words after "What it will do:" are kept.
     head, sep, quoted = card.rpartition(CARD_WORDS_LEAD)
-    card = f"{off_the_wire(head)}{sep}{quoted}" if sep else off_the_wire(card)
+    # H-33: the white space folded first, as every other caller does, so a
+    # path whose name holds two spaces, a tab or a line break is cut whole.
+    card = (f"{off_the_wire(' '.join(head.split()))}{sep}{quoted}" if sep
+            else off_the_wire(" ".join(card.split())))
     # H-30: read again RIGHT BEFORE the card (the other computer's answer
     # took time): turned on meanwhile, no card is kept or shown.
     stopped = stop_problem(platform)
@@ -1032,54 +1039,364 @@ def stop_older_words(name: str) -> str:
             "in Coding sessions › Tonight.")
 
 
-async def stop_row(platform: Any, who: Any, row: dict[str, Any]) -> tuple[str, str]:
-    """"stop 1" for work on another computer: through that computer's own
-    code door (``POST /peer/v1/code`` with ``stop``), which stops ONLY work
-    this computer started there (the Tonight list's own Cancel). The words
-    say truly whether it stopped, whether that computer answered, or that it
-    could not be reached. ``(reply, "stopped" | "refused")``. Never raises."""
+#: H-33: what one stop sent to another computer came to (:func:`_stop_answer`).
+#: Only the first four are an answer that work there is not going on.
+STOP_KINDS_CONFIRMED = ("stopped", "stopping", "ended", "none")
+
+
+async def _stop_answer(platform: Any, row: dict[str, Any]) -> tuple[str, str, str]:
+    """ONE stop for a row of work this computer sent to another computer:
+    through that computer's own code door (``POST /peer/v1/code`` with
+    ``stop``), which stops ONLY work this computer started there (the
+    Tonight list's own Cancel). ``(kind, words, said)``: ``kind`` one of
+    :data:`STOP_KINDS_CONFIRMED` (that computer answered), or ``ended_here``
+    (it ended before; nobody was asked), ``unpaired``, ``no_token``,
+    ``no_answer`` (asked, no answer in time: cannot tell), ``unreached``,
+    ``older``, ``refused`` (it answered no) or ``error``; ``words`` the
+    phone's reply; ``said`` the line that quotes that computer, else "".
+    The phone's ``stop N`` (:func:`stop_row`) and Emergency stop
+    (:func:`ask_to_stop`) both send it. Never raises."""
     from ..peers import link as L
 
     computer, folder = row["computer"] or "That computer", row["folder"] or "the folder"
     try:
         if row["state"] == ENDED:
-            return (f"The coding work in {folder} on {computer} has already ended "
-                    f"({_outcome_words(row.get('outcome')).lower()}), so there is nothing to stop."), "refused"
+            return "ended_here", (f"The coding work in {folder} on {computer} has already ended "
+                                  f"({_outcome_words(row.get('outcome')).lower()}), so there is nothing to stop."), ""
         peer = await asyncio.to_thread(lambda: _store(platform).get_by_id(str(row.get("peer_id") or "")))
         if peer is None:
-            return f"{computer} is no longer paired with this computer, so nothing could be stopped there.", "refused"
+            return "unpaired", (f"{computer} is no longer paired with this computer, so nothing could be stopped "
+                                "there."), ""
         computer = str(peer.name)
         token = await _token(platform, peer)
         if not token:
-            return f"Nothing was stopped: {lost_token_words(computer)}", "refused"
+            return "no_token", f"Nothing was stopped: {lost_token_words(computer)}", ""
         body = {"protocol": L.PROTOCOL, "stop": str(row.get("their_id") or ""),
                 "conversation_id": str(row.get("room_id") or "")}
         try:
             status, answer = await L.code(peer.address, token, body)
         except L.LinkFailed as exc:
             if getattr(exc, "timed_out", False):
-                return f"{computer} did not answer, so I cannot tell whether it stopped: {exc.words}", "refused"
-            return f"{computer} could not be reached, so nothing was stopped: {exc.words}", "refused"
+                return "no_answer", f"{computer} did not answer, so I cannot tell whether it stopped: {exc.words}", ""
+            return "unreached", f"{computer} could not be reached, so nothing was stopped: {exc.words}", ""
         if status == 400:
-            return stop_older_words(computer), "refused"
+            return "older", stop_older_words(computer), ""
         if status // 100 != 2:
             why = _refusal(computer, status, answer)
-            _mark_said(who, said_by(computer, why))
-            return f"Nothing was stopped: {why}", "refused"
+            return "refused", f"Nothing was stopped: {why}", said_by(computer, why)
         how = str(answer.get("stopped") or "")
         if how == "queued":
-            return f"→ Stopped: {computer} says the coding work in {folder} will not start.", "stopped"
+            return "stopped", f"→ Stopped: {computer} says the coding work in {folder} will not start.", ""
         if how == "running":
-            return (f"→ {computer} is stopping the coding work in {folder}. Its branch there keeps what it did "
-                    "so far; nothing is merged."), "stopped"
+            return "stopping", (f"→ {computer} is stopping the coding work in {folder}. Its branch there keeps what "
+                                "it did so far; nothing is merged."), ""
         if how == "ended":
             state = _outcome_words(_OUTCOME.get(str(answer.get("state") or ""), "")).lower()
-            return (f"The coding work in {folder} on {computer} had already ended there ({state}), so nothing was "
-                    "stopped."), "refused"
-        return f"{computer} has no such coding work from this computer, so nothing was stopped there.", "refused"
+            return "ended", (f"The coding work in {folder} on {computer} had already ended there ({state}), so "
+                             "nothing was stopped."), ""
+        return "none", f"{computer} has no such coding work from this computer, so nothing was stopped there.", ""
     except Exception:  # noqa: BLE001 — the phone hears it, the log keeps why
         log.warning("coding work on another computer could not be stopped", exc_info=True)
-        return "Nothing was stopped: Iron Jarvis could not reach that work. Try again.", "refused"
+        return "error", "Nothing was stopped: Iron Jarvis could not reach that work. Try again.", ""
+
+
+async def stop_row(platform: Any, who: Any, row: dict[str, Any]) -> tuple[str, str]:
+    """"stop 1" for work on another computer (:func:`_stop_answer`). The
+    words say truly whether it stopped, whether that computer answered, or
+    that it could not be reached. ``(reply, "stopped" | "refused")``.
+    Never raises."""
+    kind, words, said = await _stop_answer(platform, row)
+    if said:
+        _mark_said(who, said)
+    return words, ("stopped" if kind in ("stopped", "stopping") else "refused")
+
+
+# --------------------------------------------------------------------------- #
+# H-33: Emergency stop here reaches the work this computer sent
+# --------------------------------------------------------------------------- #
+
+#: At most this many rows are asked to stop when Emergency stop is turned on
+#: (the oldest first; each computer is asked about its own one at a time).
+STOP_ROWS_MAX = 50
+#: At most this many computers are asked at once.
+STOP_AT_ONCE = 4
+#: A stop still "asking" this long after Emergency stop was turned on (this
+#: computer restarted while it asked) reads as no answer.
+STOP_ASKING_S = 120
+#: After one of these, that computer is not asked about its other rows: it
+#: could not be asked (each row gets the same answer).
+_STOP_SAME_FOR_ALL = ("unpaired", "no_token", "no_answer", "unreached", "older")
+
+#: The words Emergency stop's surfaces say for each computer that holds work
+#: this computer sent (:func:`stop_answers`; ``{computer}``, ``{what}``).
+ESTOP_ASKING = "Asking {computer} to stop the coding work this computer sent it…"
+ESTOP_STOPPED = "{computer} stopped {what}, so it will not start there."
+ESTOP_STOPPING = (
+    "{computer} is stopping {what}; what already ran keeps its own branch there, and nothing is merged."
+)
+ESTOP_NOTHING_LEFT = "{computer} answered that {what} had already ended there."
+_ESTOP_HOW = (
+    " It may still be running there. To stop it, open Iron Jarvis on {computer}: Coding sessions › Tonight, "
+    "or turn on Emergency stop there."
+)
+ESTOP_NO_ANSWER = "{computer} did not answer, so Iron Jarvis cannot tell whether {what} stopped." + _ESTOP_HOW
+ESTOP_UNREACHED = (
+    "{computer} could not be reached, so {what} was not stopped. It may still be running there, or start when "
+    "{computer} is back. To stop it, open Iron Jarvis on {computer}: Coding sessions › Tonight, or turn on "
+    "Emergency stop there."
+)
+ESTOP_REFUSED = "{computer} did not stop {what}: {why}" + _ESTOP_HOW
+
+
+def _what(count: int, of: int) -> str:
+    if count >= of:
+        return "the coding work this computer sent it"
+    return f"{count} of the {of} coding tasks this computer sent it"
+
+
+def _open_rows(engine: Any, limit: int = STOP_ROWS_MAX) -> list[dict[str, Any]]:
+    """Every row of work this computer sent to another computer that has not
+    ended here (sending or sent), whoever sent it, oldest first, at most
+    ``limit``. BLOCKING."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..peers.models import PeerCodeRecord
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(PeerCodeRecord)
+            .where(PeerCodeRecord.state.in_((SENDING, SENT)))  # type: ignore[attr-defined]
+            .order_by(PeerCodeRecord.created_at)  # type: ignore[arg-type]
+            .limit(limit)
+        ).all()
+        return [{
+            "id": str(r.id), "peer_id": str(r.peer_id), "computer": str(r.peer_name), "room_id": str(r.room_id),
+            "folder": str(r.folder_name), "state": str(r.state), "their_id": str(r.their_id),
+            "outcome": str(r.outcome),
+        } for r in rows]
+
+
+def _mark_stop(engine: Any, row_id: str, mark: dict[str, Any]) -> None:
+    """Keep what Emergency stop's stop came to on the row (``report_json``'s
+    ``estop``), merged into the row's report as it is NOW (a guarded write,
+    tried again when another write landed between: ``taken`` and the like
+    are never lost). BLOCKING."""
+    from sqlalchemy import update
+
+    from ..core.db import session_scope
+    from ..peers.models import PeerCodeRecord
+
+    for _try in range(8):
+        with session_scope(engine) as db:
+            row = db.get(PeerCodeRecord, str(row_id))
+            if row is None:
+                return
+            old = row.report_json
+            report = _report(row)
+            report["estop"] = mark
+            done = db.exec(
+                update(PeerCodeRecord)  # type: ignore[call-overload]
+                .where(PeerCodeRecord.id == str(row_id), PeerCodeRecord.report_json == old)
+                .values(report_json=json.dumps(report))
+            )
+            db.commit()
+            if getattr(done, "rowcount", 1):
+                return
+    log.warning("what Emergency stop's stop came to could not be kept on %s", row_id)
+
+
+def begin_stop(engine: Any) -> tuple[str, list[dict[str, Any]]]:
+    """Emergency stop was turned on: the rows of work this computer sent to
+    other computers that may still go on there, each marked "asking" (one
+    stamp for this turn-on). ``("", [])`` when there are none. BLOCKING."""
+    from ..core.ids import utcnow
+
+    rows = _open_rows(engine)
+    if not rows:
+        return "", []
+    sweep = utcnow().isoformat()
+    for row in rows:
+        _mark_stop(engine, row["id"], {"sweep": sweep, "kind": "asking"})
+    return sweep, rows
+
+
+async def ask_to_stop(platform: Any, sweep: str, rows: list[dict[str, Any]]) -> None:
+    """Send each computer the SAME stop the phone's ``stop N`` sends
+    (:func:`_stop_answer`) for every row :func:`begin_stop` marked, and keep
+    each answer on its row. Each computer is asked about its rows one at a
+    time (one that could not be asked is not asked again: its other rows get
+    the same answer), at most :data:`STOP_AT_ONCE` computers at once, each
+    request bounded by the link's own deadline. Then the surfaces hear it
+    (``peer.stop_answered``). On the loop, never blocking it. Never raises."""
+    from ..core.ids import utcnow
+
+    engine = platform.engine
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(str(row.get("peer_id") or ""), []).append(row)
+    gate = asyncio.Semaphore(STOP_AT_ONCE)
+
+    async def one_computer(group: list[dict[str, Any]]) -> None:
+        async with gate:
+            same: "tuple[str, str] | None" = None
+            for row in group:
+                try:
+                    if same is not None:
+                        kind, why = same
+                    else:
+                        kind, words, _said = await _stop_answer(platform, row)
+                        why = _stop_why(kind, words)
+                        if kind in _STOP_SAME_FOR_ALL:
+                            same = (kind, why)
+                    await asyncio.to_thread(_mark_stop, engine, row["id"], {
+                        "sweep": sweep, "kind": kind, "why": why[:300], "at": utcnow().isoformat(),
+                    })
+                except Exception:  # noqa: BLE001 — one row never stops the rest
+                    log.warning("Emergency stop could not ask about %s", row.get("id"), exc_info=True)
+
+    try:
+        await asyncio.gather(*(one_computer(g) for g in groups.values()))
+    except Exception:  # noqa: BLE001
+        log.warning("Emergency stop could not ask the other computers", exc_info=True)
+    try:
+        from ..core.events import EventType
+
+        bus = getattr(platform, "event_bus", None)
+        if bus is not None:
+            await bus.publish(EventType.PEER_STOP_ANSWERED, {"computers": len(groups)})
+    except Exception:  # noqa: BLE001 — the page reads it again on its own
+        log.debug("peer.stop_answered was not published", exc_info=True)
+
+
+def _stop_why(kind: str, words: str) -> str:
+    """The reason a stop did not stop it, for Emergency stop's line: the
+    phone's own sentence for it (a refusal quotes that computer, masked and
+    cut). "" for an answer that stopped it."""
+    if kind in STOP_KINDS_CONFIRMED:
+        return ""
+    return str(words or "").removeprefix("Nothing was stopped: ")
+
+
+def _spawn_stop(platform: Any, sweep: str, rows: list[dict[str, Any]]) -> None:
+    """:func:`ask_to_stop` as one tracked task on the running loop
+    (``task_door._PENDING_TASKS``: a clean shutdown and the tests drain it)."""
+    from ..agents import task_door as td
+
+    task = asyncio.get_running_loop().create_task(ask_to_stop(platform, sweep, rows))
+    td._PENDING_TASKS.add(task)  # noqa: SLF001 — drained with the other answers
+    task.add_done_callback(td._PENDING_TASKS.discard)  # noqa: SLF001
+
+
+async def stop_sent_work(platform: Any) -> list[dict[str, str]]:
+    """Emergency stop turned on by a press that waits for its answer (``POST
+    /autonomy/kill``): the rows are marked, the asking runs on its own
+    tracked task, and the lines as they stand now come back (each computer
+    "asking"). Never raises."""
+    try:
+        sweep, rows = await asyncio.to_thread(begin_stop, platform.engine)
+        if rows:
+            _spawn_stop(platform, sweep, rows)
+        return await asyncio.to_thread(stop_answers, platform.engine)
+    except Exception:  # noqa: BLE001
+        log.warning("Emergency stop could not ask the other computers to stop", exc_info=True)
+        return []
+
+
+def stop_sent_work_from(platform: Any, loop: Any) -> bool:
+    """The same, from a settings change's bus handler (a worker thread; the
+    Settings row, Ctrl K, chat): marked here, asked on the daemon's
+    ``loop``. False (nothing marked) when there is no running loop.
+    BLOCKING; never raises."""
+    try:
+        if loop is None or not loop.is_running():
+            return False
+        sweep, rows = begin_stop(platform.engine)
+        if rows:
+            loop.call_soon_threadsafe(_spawn_stop, platform, sweep, rows)
+        return True
+    except Exception:  # noqa: BLE001
+        log.warning("Emergency stop could not ask the other computers to stop", exc_info=True)
+        return False
+
+
+def stop_answers(engine: Any) -> list[dict[str, str]]:
+    """What the last Emergency stop's stops came to, one line per computer,
+    read from the rows' own records: ``{computer, state, words}``, ``state``
+    "asking", "stopped" (every row an answer that it stopped, is stopping,
+    had ended or was not there), "no_answer", "unreached" or "refused" (the
+    worst of the rest). Never "stopped" for a row no answer confirmed. []
+    when no stop was sent. BLOCKING; never raises ([])."""
+    from datetime import datetime
+
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..peers.models import PeerCodeRecord
+
+        with session_scope(engine) as db:
+            rows = db.exec(
+                select(PeerCodeRecord.peer_name, PeerCodeRecord.report_json)
+                .order_by(PeerCodeRecord.created_at)  # type: ignore[arg-type]
+                .limit(2000)
+            ).all()
+        marks: list[tuple[str, dict[str, Any]]] = []
+        for name, raw in rows:
+            mark = _report({"report_json": raw}).get("estop")
+            if isinstance(mark, dict) and str(mark.get("sweep") or ""):
+                marks.append((str(name or "") or "That computer", mark))
+        if not marks:
+            return []
+        latest = max(str(m.get("sweep")) for _n, m in marks)
+        try:
+            started = _aware(datetime.fromisoformat(latest))
+        except ValueError:
+            started = None
+        stale = started is not None and (_clock() - started).total_seconds() > STOP_ASKING_S
+        by: dict[str, list[dict[str, Any]]] = {}
+        for name, mark in marks:
+            if str(mark.get("sweep")) == latest:
+                by.setdefault(name, []).append(mark)
+        return [_stop_line(name, group, stale) for name, group in by.items()]
+    except Exception:  # noqa: BLE001
+        log.warning("what Emergency stop's stops came to could not be read", exc_info=True)
+        return []
+
+
+def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool) -> dict[str, str]:
+    kinds = [str(m.get("kind") or "") for m in marks]
+    if stale:
+        kinds = ["no_answer" if k == "asking" else k for k in kinds]
+    total = len(kinds)
+    if "asking" in kinds:
+        return {"computer": computer, "state": "asking", "words": ESTOP_ASKING.format(computer=computer)}
+    ok = [k for k in kinds if k in STOP_KINDS_CONFIRMED]
+    if len(ok) == total:
+        if "stopping" in ok:
+            words = ESTOP_STOPPING.format(computer=computer, what=_what(total, total))
+        elif "stopped" in ok:
+            words = ESTOP_STOPPED.format(computer=computer, what=_what(total, total))
+        else:
+            words = ESTOP_NOTHING_LEFT.format(computer=computer, what=_what(total, total))
+        return {"computer": computer, "state": "stopped", "words": words}
+    left = total - len(ok)
+    lead = ""
+    if ok:
+        lead = f"{computer} stopped {len(ok)} of the {total} coding tasks this computer sent it. "
+    what = _what(left, total)
+    rest = [m for m in marks if str(m.get("kind") or "") not in STOP_KINDS_CONFIRMED]
+    rest_kinds = ["no_answer" if (stale and str(m.get("kind")) == "asking") else str(m.get("kind") or "")
+                  for m in rest]
+    if "no_answer" in rest_kinds:
+        state, words = "no_answer", ESTOP_NO_ANSWER.format(computer=computer, what=what)
+    elif "unreached" in rest_kinds:
+        state, words = "unreached", ESTOP_UNREACHED.format(computer=computer, what=what)
+    else:
+        why = next((str(m.get("why") or "") for m in rest if str(m.get("why") or "")), "")
+        why = " ".join(why.split()).rstrip(".") or "it did not say why"
+        state, words = "refused", ESTOP_REFUSED.format(computer=computer, what=what, why=why + ".")
+    return {"computer": computer, "state": state, "words": lead + words}
 
 
 # --------------------------------------------------------------------------- #
@@ -1453,4 +1770,8 @@ __all__ = [
     "split_on_computer", "start", "start_problem", "start_send", "stop_problem", "stop_work_of",
     # H-30
     "carry_words", "peer_said_extra", "row_line", "row_of", "rows_of", "said_by", "stop_row",
+    # H-33
+    "ESTOP_ASKING", "ESTOP_NO_ANSWER", "ESTOP_NOTHING_LEFT", "ESTOP_REFUSED", "ESTOP_STOPPED", "ESTOP_STOPPING",
+    "ESTOP_UNREACHED", "STOP_KINDS_CONFIRMED", "ask_to_stop", "begin_stop", "stop_answers", "stop_sent_work",
+    "stop_sent_work_from",
 ]

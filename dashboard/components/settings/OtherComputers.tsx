@@ -738,7 +738,14 @@ export function OtherComputers() {
 
               {view.code ? (
                 <div data-testid="other-computers-code" className="rounded-lg bg-accent/[0.06] px-3 py-3">
-                  <p className="font-mono text-[28px] font-semibold tracking-[0.2em] text-zinc-100" aria-label={`The code is ${view.code.code.split("").join(" ")}`}>
+                  {/* H-33 (38-c's validator): the code is never read into a
+                      chat's page capture or a Point (data-no-page-context). */}
+                  <p
+                    data-no-page-context
+                    data-testid="other-computers-code-digits"
+                    className="font-mono text-[28px] font-semibold tracking-[0.2em] text-zinc-100"
+                    aria-label={`The code is ${view.code.code.split("").join(" ")}`}
+                  >
                     {view.code.shown}
                   </p>
                   <p className="mt-1 text-[12px] text-zinc-400">

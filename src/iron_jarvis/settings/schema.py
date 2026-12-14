@@ -994,10 +994,16 @@ SETTINGS: tuple[SettingDef, ...] = (
     # v1.351.0 (readiness audit G13): the promise is now enforced at
     # ``Orchestrator.create_session`` (every unattended door) and engaging it
     # stops what those doors have running — so the words name what it stops.
+    # H-33: on THIS computer; coding work it sent to a paired computer is
+    # sent a stop there (``harness/peer_code.ask_to_stop``), and the Autonomy
+    # page says what each computer answered, never "stopped" without it.
     S("autonomy_kill_switch", "Emergency stop", "automation", "bool",
-      "Immediately blocks every self-initiated action: schedules, goals, rules, phone tasks, "
-      "queued tasks, tasks from another computer and Autonomy do not start, and what they "
-      "have running is stopped. "
+      "Immediately blocks every self-initiated action on this computer: schedules, goals, rules, "
+      "phone tasks, queued tasks, tasks from another computer and Autonomy do not start, and what "
+      "they have running here is stopped. "
+      "Coding work this computer sent to your other computers is asked to stop there; the "
+      "Autonomy page says what each one answered, and work on one that did not answer may "
+      "still be running there. "
       "Chat and work you start keep going.",
       tier="allow", floor_when=(False,), section="Autonomy", aliases=("kill switch", "stop everything")),
     S("autonomy_tick_seconds", "Think every (seconds)", "automation", "number",

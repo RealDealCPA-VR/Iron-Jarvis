@@ -161,7 +161,7 @@ describe("the app-wide Emergency stop strip", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
     await waitFor(() => expect(screen.queryByTestId("emergency-stop-strip")).toBeNull());
     expect(H.posts).toEqual([{ path: "/autonomy/kill", body: { enabled: false } }]);
-    expect(emergencyStopState()).toEqual({ known: true, on: false });
+    expect(emergencyStopState()).toEqual({ known: true, on: false, others: [] });
   });
 
   it("renders nothing while Emergency stop is off (control)", async () => {
@@ -185,7 +185,7 @@ describe("the app-wide Emergency stop strip", () => {
     stop(true);
     H.path = "/autonomy";
     render(<EmergencyStopStrip />);
-    await waitFor(() => expect(emergencyStopState()).toEqual({ known: true, on: true }));
+    await waitFor(() => expect(emergencyStopState()).toEqual({ known: true, on: true, others: [] }));
     expect(screen.queryByTestId("emergency-stop-strip")).toBeNull();
   });
 
@@ -295,8 +295,8 @@ describe("the Autonomy page calls it Emergency stop", () => {
     const btn = await screen.findByRole("button", { name: /^\s*Emergency stop\s*$/ });
     await waitFor(() => expect(btn).toBeEnabled());
     fireEvent.click(btn);
-    await screen.findByText(/^Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start\. Stopped 1 running task\.$/);
-    await waitFor(() => expect(emergencyStopState()).toEqual({ known: true, on: true }));
+    await screen.findByText(/^Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer\. Stopped 1 running task\.$/);
+    await waitFor(() => expect(emergencyStopState()).toEqual({ known: true, on: true, others: [] }));
     expect(document.body.textContent).not.toMatch(/kill switch/i);
   });
 
@@ -308,7 +308,7 @@ describe("the Autonomy page calls it Emergency stop", () => {
     const btn = await screen.findByRole("button", { name: /Turn off Emergency stop/ });
     expect(screen.getByText("Emergency stop is on — nothing starts on its own.")).toBeInTheDocument();
     // The page's own read keeps the strip's store true.
-    await waitFor(() => expect(emergencyStopState()).toEqual({ known: true, on: true }));
+    await waitFor(() => expect(emergencyStopState()).toEqual({ known: true, on: true, others: [] }));
     await waitFor(() => expect(btn).toBeEnabled());
     fireEvent.click(btn);
     await screen.findByText(/^Emergency stop is off/);

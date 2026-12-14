@@ -435,7 +435,12 @@ export function YourPhone() {
                 </ol>
                 <div>
                   <div className="text-[12px] text-zinc-400">{CODE_LABEL}</div>
-                  <div className="font-mono text-2xl tracking-widest text-zinc-100" data-testid="phone-code-digits">
+                  {/* H-33: never read into a page capture or a Point. */}
+                  <div
+                    className="font-mono text-2xl tracking-widest text-zinc-100"
+                    data-testid="phone-code-digits"
+                    data-no-page-context
+                  >
                     {view.code.shown}
                   </div>
                 </div>

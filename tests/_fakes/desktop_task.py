@@ -36,9 +36,13 @@ SCHEDULE = "weekly-note"
 ALWAYS = "Weekly note for the team"
 #: What the person had Jarvis type in the chat itself: never kept.
 TYPED_IN_CHAT = "draft words 35c"
+#: H-33 (35-c's validator): checks only the task's result can pass. A check
+#: on the words it types, or on the title the window has before it starts
+#: ("Notepad"), passes whatever the task did, and is refused at the save.
+#: The run's typing marks the title "*" (changes not saved), as Notepad does.
 CHECKS = [
-    {"kind": "text_present", "value": "note for the team"},
-    {"kind": "title_contains", "value": "Notepad"},
+    {"kind": "title_contains", "value": "*"},
+    {"kind": "element_present", "value": "Word wrap", "role": "menu item"},
 ]
 
 

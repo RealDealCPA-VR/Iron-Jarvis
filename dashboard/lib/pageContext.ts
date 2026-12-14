@@ -385,8 +385,12 @@ function textOf(el: Element, win: Window | null): string {
 /** The element holding the first words of `el`, by the page capture's own
  *  skip rules. A row's first cell often stacks a name over a line about it
  *  in inline elements ("Monday backup" over "Back up the shared folder"),
- *  and the name is the first of them. */
+ *  and the name is the first of them. H-33 (38-c's validator): `el` ITSELF
+ *  is checked too: a row's first cell that is skipped (`aria-hidden`,
+ *  `hidden`, `display: none`, `data-no-page-context`) never names the row,
+ *  so words inside it (a code, say) are never read through its children. */
 function firstWordsOwner(el: Element, win: Window | null): Element | null {
+  if (skipElement(el, win)) return null;
   for (let c = el.firstChild; c; c = c.nextSibling) {
     if (c.nodeType === 3) {
       if ((c as Text).data.trim()) return el;

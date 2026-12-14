@@ -240,6 +240,7 @@ EVENT_WORDS: dict[str, str] = {
     "peer.code_ended": "A pairing code was typed wrong too often and stopped working",
     "peer.allows_changed": "What a paired computer may do changed",
     "peer.model_call": "A paired computer asked to use one of your models",
+    "peer.stop_answered": "Your other computers answered Emergency stop",
     "phone.paired": "A phone was paired with this PC",
     "phone.changed": "A paired phone was switched off, renamed, removed or signed in again",
     "phone.pressed": "A coding press was made on your paired phone",

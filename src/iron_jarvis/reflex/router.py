@@ -168,9 +168,9 @@ FILE_PATHS_CHARS = 4000
 FILE_NAMES_CHARS = 2000
 
 
-def _whole_lines(lines: list[str], limit: int) -> str:
-    """``lines`` one per line, only as many WHOLE lines as fit in ``limit``
-    (the first always, so one start names at least its first file whole)."""
+def _fitting(lines: list[str], limit: int) -> list[str]:
+    """As many WHOLE ``lines`` as fit in ``limit`` one per line (the first
+    always, so one start names at least its first file whole)."""
     out: list[str] = []
     size = 0
     for line in lines:
@@ -179,7 +179,19 @@ def _whole_lines(lines: list[str], limit: int) -> str:
             break
         out.append(line)
         size += grow
-    return "\n".join(out)
+    return out
+
+
+def _whole_lines(lines: list[str], limit: int) -> str:
+    """``lines`` one per line, only as many WHOLE lines as fit in ``limit``."""
+    return "\n".join(_fitting(lines, limit))
+
+
+#: H-33 (31-c's validator): the files that arrived, exactly as the watcher
+#: named them (a JSON list), so a run's arrivals are read back whole even
+#: when a name ends in a space or holds a line break (Linux allows both).
+#: ``path`` stays the one-per-line text a rule's words show.
+ARRIVALS_KEY = "arrivals_json"
 
 
 def file_context(paths: list[str], *, rule_id: str) -> dict[str, str]:
@@ -193,9 +205,11 @@ def file_context(paths: list[str], *, rule_id: str) -> dict[str, str]:
     paths = [str(p) for p in paths if str(p or "").strip()]
     first = paths[0] if paths else ""
     names = [os.path.basename(p) or p for p in paths]
+    kept = _fitting(paths, FILE_PATHS_CHARS)
     return {
         "rule_id": str(rule_id or ""),
-        "path": _whole_lines(paths, FILE_PATHS_CHARS),
+        "path": "\n".join(kept),
+        ARRIVALS_KEY: _json.dumps(kept, ensure_ascii=False),
         "file": _whole_lines(names, FILE_NAMES_CHARS),
         "folder": os.path.dirname(first)[:500],
         "text": _whole_lines(names, FILE_NAMES_CHARS),
@@ -1358,7 +1372,7 @@ def file_rule_options(rule: Any, context: "dict[str, str] | None") -> dict[str, 
     if str(getattr(rule, "source", "") or "") != "file":
         return {}
     out: dict[str, Any] = {}
-    paths = [p.strip() for p in str((context or {}).get("path") or "").split("\n") if p.strip()]
+    paths = _arrivals_of(context)
     if paths:
         out[RULE_FILES_OPTION] = paths[:RULE_FILES_MAX]
     from ..tools.autoselect import wants_sort_arrivals
@@ -1366,6 +1380,22 @@ def file_rule_options(rule: Any, context: "dict[str, str] | None") -> dict[str, 
     if wants_sort_arrivals(rule_words(getattr(rule, "task_template", ""))):
         out[RULE_SORTS_OPTION] = True
     return out
+
+
+def _arrivals_of(context: "dict[str, str] | None") -> list[str]:
+    """The files whose arrival started a run: :data:`ARRIVALS_KEY`'s list,
+    each name exactly as the watcher gave it (never stripped: on Linux
+    "report.pdf " is another file than "report.pdf", and a name may hold a
+    line break); else (a context made before H-33) ``path``'s lines. Pure."""
+    raw = (context or {}).get(ARRIVALS_KEY)
+    if raw:
+        try:
+            got = _json.loads(str(raw))
+        except ValueError:
+            got = None
+        if isinstance(got, list):
+            return [p for p in got if isinstance(p, str) and p.strip()]
+    return [p.strip() for p in str((context or {}).get("path") or "").split("\n") if p.strip()]
 
 
 #: Idea 31-c (review 3): a sorting FILE rule's rehearsal pressed while no

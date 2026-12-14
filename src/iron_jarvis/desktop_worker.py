@@ -341,11 +341,17 @@ def op_ready(_req: dict) -> dict[str, Any]:
     return {"ok": True}
 
 
-def _value_of(el: Any, UIA: Any, role: str) -> str:
+def _value_of(el: Any, UIA: Any, role: str) -> str | None:
+    """A control's text, ``""`` for none, or ``None`` when reading it FAILED
+    (H-33, 35-c's validator: a box whose text could not be read was taken as
+    empty, so a recorded task's typing step typed over it). UI Automation
+    answers an unsupported property with its empty default; only a call
+    that raises is a failed read."""
+    failed = False
     try:
         v = el.GetCurrentPropertyValue(UIA.UIA_ValueValuePropertyId)
     except Exception:  # noqa: BLE001
-        v = None
+        v, failed = None, True
     if isinstance(v, str) and v:
         return _clip(v, VALUE_CHARS)
     if role in _TEXT_ROLES:
@@ -355,8 +361,8 @@ def _value_of(el: Any, UIA: Any, role: str) -> str:
                 text = pat.QueryInterface(UIA.IUIAutomationTextPattern).DocumentRange.GetText(VALUE_CHARS + 1)
                 return _clip(text, VALUE_CHARS)
         except Exception:  # noqa: BLE001
-            return ""
-    return ""
+            return None
+    return None if failed else ""
 
 
 def _runtime_id(el: Any) -> str:
@@ -525,7 +531,10 @@ def op_look(req: dict) -> dict[str, Any]:
             hidden_values += 1
         else:
             value = _value_of(el, UIA, role)
-            if value and value != name:
+            if value is None:
+                # H-33: never taken as empty (``desktop/replay.box_check``).
+                node["unread"] = True
+            elif value and value != name:
                 node["value"] = value
         nodes.append(node)
         here = len(nodes) - 1

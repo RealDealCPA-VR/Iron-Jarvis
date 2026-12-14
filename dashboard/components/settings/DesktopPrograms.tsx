@@ -192,7 +192,7 @@ export function DesktopPrograms() {
                         <ConfirmButton
                           label="Turn off"
                           confirmLabel="Stop that?"
-                          title="Press twice to stop. Only a schedule's Allow gives it again."
+                          title="Press twice to stop. Every schedule's yes to run a task in it goes too: each needs its own Allow (two presses) again."
                           disabled={busy === r.program_path}
                           testId={`desktop-program-nobody-off-${fileOf(r.program_path)}`}
                           onConfirm={() => nobodyOff(r)}

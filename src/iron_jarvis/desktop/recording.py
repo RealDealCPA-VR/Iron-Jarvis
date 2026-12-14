@@ -349,6 +349,51 @@ def clean_checks(raw: Any) -> list[dict[str, str]]:
     return out
 
 
+#: H-33 (35-c's validator): a check that passes whatever the task did.
+HOLLOW_CHECK = (
+    "Check {i} ({what}) would pass whatever the task did: {why}. Use a check that only the task's result "
+    "shows, such as the name of the file it saved in the window's title, or words that appear only once it "
+    "worked. Nothing was saved."
+)
+HOLLOW_TYPED = "the task types those words itself"
+HOLLOW_TITLE = "the window's title shows that before the task does anything"
+
+
+def hollow_check(checks: list[dict[str, str]], steps: list[dict[str, Any]]) -> str:
+    """H-33 (35-c's validator): the refusal for the first check the task's
+    own typing, or the title of the window it starts in, already satisfies
+    (``replay.run_checks`` reads the window's title and every control's name
+    and text, the box the task typed in included), so a "Done" would prove
+    nothing; ``""`` when every check can only pass by the task's result.
+    A control check is not judged here. Pure."""
+    from .replay import UNSAVED_MARKS, check_words, title_key  # noqa: PLC0415
+
+    def flat(text: Any) -> str:
+        return " ".join(str(text or "").split())
+
+    typed = [flat(s.get("text")) for s in steps if s.get("kind") == "type" and not s.get("path_box")]
+    first = flat(steps[0].get("title")) if steps else ""
+    titles = {first, flat(first.lstrip(UNSAVED_MARKS))} - {""}
+    program = flat((steps[0].get("program") or {}).get("name")) if steps else ""
+    for i, check in enumerate(checks, start=1):
+        kind, value = check.get("kind"), flat(check.get("value"))
+        if not value:
+            continue
+        why = ""
+        if kind == TEXT:
+            if any(value in t for t in typed if t):
+                why = HOLLOW_TYPED
+            elif any(value in t for t in titles):
+                why = HOLLOW_TITLE
+        elif kind == TITLE:
+            low = value.casefold()
+            if (first and low in title_key(first)) or (program and low in program.casefold()):
+                why = HOLLOW_TITLE
+        if why:
+            return HOLLOW_CHECK.format(i=i, what=check_words(check), why=why)
+    return ""
+
+
 def _text_refusal(text: str, n: int) -> str:
     if not text.strip():
         return ""
@@ -596,6 +641,9 @@ def save_task(
             _full, why = check_save_path(ctx, step["text"])
             if why:
                 raise TaskRefused(f"Step {n}: {why} Nothing was saved.")
+    hollow = hollow_check(checks_ok, cleaned)
+    if hollow:
+        raise TaskRefused(hollow)
     folder = task_dir(home, title)
     target = folder / STEPS_FILE
     doc = {

@@ -1993,6 +1993,11 @@ def build_platform(
     from .core.grants import GrantStore as _GrantStore
 
     platform.grants = _GrantStore(platform.engine, platform.event_bus)
+    # H-33 (35-c's validator): a program's "may run with nobody there" taken
+    # back takes back every schedule's yes for it (``desktop/replay``).
+    from .desktop.replay import wire_take_back as _wire_take_back
+
+    _wire_take_back(platform)
     # Media in chat (v1.346.0): the registry of media services (Pixio over
     # the vault secret, OpenAI Images over the connections key, the fake
     # only under IRONJARVIS_MEDIA_FAKE=1). No disk, no network: availability

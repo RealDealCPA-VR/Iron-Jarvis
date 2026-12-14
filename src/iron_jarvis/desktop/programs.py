@@ -149,6 +149,15 @@ def _row(rec: DesktopApp) -> dict[str, Any]:
 class DesktopPrograms:
     """The ``desktopapp`` and ``desktopnever`` rows. BLOCKING."""
 
+    #: H-33 (35-c's validator): called with the program files whose "may run
+    #: with nobody there" a write took back (every answer, switch, never-list
+    #: addition and Turn off), after that write committed, so every
+    #: schedule's yes for them goes too (``desktop/replay.take_back``, wired
+    #: by ``replay.wire_take_back``). Before, only the flag went, and the next
+    #: Allow on another schedule in that program brought every earlier yes
+    #: back with it.
+    on_taken_back: Any = None
+
     def __init__(self, engine: Any) -> None:
         self._engine = engine
         for table in (DesktopApp, DesktopNever):
@@ -156,6 +165,18 @@ class DesktopPrograms:
                 table.__table__.create(engine, checkfirst=True)  # type: ignore[attr-defined]
             except Exception:  # noqa: BLE001 — the reconciler creates it too
                 pass
+
+    def _taken_back(self, paths: list[str]) -> None:
+        """Tell :attr:`on_taken_back` (outside the write's transaction).
+        Never raises."""
+        hook = self.on_taken_back
+        keys = sorted({p for p in paths if p})
+        if hook is None or not keys:
+            return
+        try:
+            hook(keys)
+        except Exception:  # noqa: BLE001 — the flag is off; the run checks it too
+            log.warning("the schedules' yeses for %s could not be taken back", keys, exc_info=True)
 
     # ----------------------------------------------------------------- reads --
 
@@ -231,7 +252,9 @@ class DesktopPrograms:
             db.add(rec)
             db.commit()
             db.refresh(rec)
-            return _row(rec)
+            out = _row(rec)
+        self._taken_back([key])
+        return out
 
     def answer_act(self, path: Any, *, allow: bool, expect: dict[str, Any]) -> dict[str, Any] | None:
         """Write the answer to the card that asked about ACTING in ``path``
@@ -289,7 +312,10 @@ class DesktopPrograms:
             db.add(rec)
             db.commit()
             db.refresh(rec)
-            return before, _row(rec)
+            after = _row(rec)
+        if access != ACCESS_ACT:
+            self._taken_back([key])
+        return before, after
 
     def switch(
         self, path: Any, access: str, *, expect: str | None = None, answers_act: bool = False
@@ -320,7 +346,9 @@ class DesktopPrograms:
             db.add(rec)
             db.commit()
             db.refresh(rec)
-            return _row(rec)
+            out = _row(rec)
+        self._taken_back([key])
+        return out
 
     def mark_unattended(self, programs: dict[str, str]) -> list[dict[str, Any]]:
         """35-c: the person's yes on a schedule's row: every program named
@@ -366,7 +394,11 @@ class DesktopPrograms:
             db.add(rec)
             db.commit()
             db.refresh(rec)
-            return _row(rec)
+            out = _row(rec)
+        # H-33: every schedule's yes for it goes too (Settings › Programs'
+        # Turn off says so): each needs its own two-press Allow again.
+        self._taken_back([key])
+        return out
 
     def touch(self, path: Any) -> None:
         """Stamp ``last_used_at``. Never raises."""
@@ -413,13 +445,16 @@ class DesktopPrograms:
             if count >= NEVER_MAX:
                 raise NeverRefused(f"The list already holds {NEVER_MAX} programs you added.")
             db.add(DesktopNever(name=name))
+            off: list[str] = []
             for rec in db.exec(select(DesktopApp)).all():
                 facts = {"path": rec.program_path, "product": rec.name}
                 if matches_extra(facts, [name]):
                     rec.access = ACCESS_OFF
                     rec.unattended = False
                     db.add(rec)
+                    off.append(rec.program_path)
             db.commit()
+        self._taken_back(off)
         return name, True
 
 

@@ -175,13 +175,18 @@ CHECKS_UNREAD = "Could not prove it finished: every step was done, but {why}, so
 #: this, never with a look's or an act's "Nothing was done" (true of the one
 #: call it refused, false of the run; :func:`after_done`).
 DONE_BEFORE = "{done} of {total} steps were done before step {n}; nothing more was done."
-#: The program is open, but its file is not where it was when the task was
-#: saved (an update moves a Store app's folder): the run, Check it and the
-#: closing read say so (:func:`pick_window` ``"moved"``). A new place is a
-#: new program to the answers kept (35-a), so it is let in again in a chat.
+#: No window of the program file the task was saved with is open, but a
+#: program of the same name is, from another place (:func:`pick_window`
+#: ``"moved"``): the run, Check it and the closing read say so. H-33 (35-c's
+#: validator): the words never vouch for it. Its file and its publisher are
+#: only what the file says of itself (``desktop_worker._version_strings``),
+#: so it is never called the same program or an update; it is a program of
+#: the same name in another place, and a new place is a new program to the
+#: answers kept (35-a), so Jarvis acts in it only once it is let in again.
 MOVED = (
-    "{name} is open, but from another place than when the task was saved (an update can move it), so {what}. "
-    "Let Jarvis act in it again in a chat, then do the task again and save it."
+    "{name} is not open from the place it was when the task was saved, but a program of the same name is open "
+    "from another place, so {what}. Jarvis does not act in a program from another place unless you let it "
+    "again in a chat; then do the task again there and save it."
 )
 _NOTHING_WHAT = r"\w+(?: or \w+)?"
 #: Marks a program puts at the START of a window's title while its document
@@ -209,18 +214,34 @@ SEVERAL_TITLED = "more than one window of {name} has the title “{want}” it h
 #: The closing read finds no window the run did a step in (``"gone"``).
 GONE = "the window of {name} it worked in is not open now"
 #: A typing step's box holds text this task did not put there
-#: (:func:`box_ok`): typing replaces ALL of a box's text, so nothing is typed.
-#: Never what the box holds (another file's text, someone's draft).
+#: (:func:`box_check` ``"holds"``): typing replaces ALL of a box's text, so
+#: nothing is typed. Never what the box holds (another file's text, someone's
+#: draft). H-33 (35-c's validator): it names the window, says it may be
+#: another file of the same name (a run tells windows apart by their title
+#: only), and never advises emptying the box: that text may be someone's.
 BOX_HOLDS = (
-    "Needs you: step {n} ({said}) was not done: that box already holds text this task did not put there, "
-    "and typing would replace all of it. Before the next run, leave it empty, or holding only the text the "
-    "task types. Nothing was done in it."
+    "Needs you: step {n} ({said}) was not done: that box in {name}'s window {seen} already holds text this "
+    "task did not put there, and typing would replace all of it. The window may be showing another file of "
+    "the same name, or work someone has not saved, so leave its text as it is and open the file the task "
+    "works on before the next run. Nothing was done in it."
 )
-#: Check it's words for the first step's box (:func:`box_ok`).
+#: H-33 (35-c's validator): a typing step's box whose text could not be read
+#: (:func:`box_check` ``"unread"``): it may hold someone's text, so nothing
+#: is typed. Before, it read as empty and was typed over.
+BOX_UNREAD = (
+    "Needs you: step {n} ({said}) was not done: the text in that box in {name}'s window {seen} could not be "
+    "read, so Jarvis cannot tell whether typing would replace someone's text. Nothing was done in it."
+)
+#: Check it's words for the first step's box (:func:`box_check`).
 PRECHECK_BOX = (
-    "{who} is open, but the {role} “{name}” the first step types in already holds text this task did not put "
-    "there, so a run would stop there: typing would replace all of it. Leave it empty, or holding only the "
-    "text the task types, then check again."
+    "{who}'s window {seen} is open, but the {role} “{name}” the first step types in already holds text this "
+    "task did not put there, so a run would stop there: typing would replace all of it. The window may be "
+    "showing another file of the same name, or work someone has not saved, so leave its text as it is and "
+    "open the file the task works on, then check again."
+)
+PRECHECK_UNREAD = (
+    "{who}'s window {seen} is open, but the text in the {role} “{name}” the first step types in could not be "
+    "read, so a run would stop there: Jarvis cannot tell whether typing would replace someone's text."
 )
 
 
@@ -608,10 +629,11 @@ def pick_window(
     is". ``(window, "")`` or ``(None, why)``: ``"none"``, ``"moved"``,
     ``"title"`` (no window of the program has that title), ``"several"``
     (more than one has it), ``"unsaved"`` or ``"no_title"``. "moved": no
-    window of the recorded file is open, but one of the same publisher's
-    program file of the same name is, from another folder (an update moves
-    a Store app's folder). Only the words differ: a moved program is never
-    read or acted on (its saved answers are for the recorded file, 35-a).
+    window of the recorded file is open, but one whose file names the same
+    publisher and has the same name is, from another folder. Both are only
+    what that file says of itself, so the words (:data:`MOVED`) never call
+    it the same program or an update (H-33). Only the words differ: it is
+    never read or acted on (its saved answers are for the recorded file, 35-a).
     ``acted``: the windows this run did a step in (:func:`ours`)."""
     from .programs import clean_path  # noqa: PLC0415
 
@@ -685,25 +707,35 @@ def window_words(
     return OTHER_TITLE.format(name=name, seen=_said_title(seen.get("title")), want=want)
 
 
-def box_ok(node: Mapping[str, Any], text: Any, typed_here: Any = None) -> bool:
+def box_check(node: Mapping[str, Any], text: Any, typed_here: Any = None) -> str:
     """Whether a typing step may type ``text`` into the box ``node``, as the
-    look read it just before the step. Typing replaces ALL of a box's text
-    (UI Automation SetValue), and a run tells windows apart by their title
-    only (a file of the same name in another folder looks the same), so only
-    a box that holds nothing, or exactly the text the step types (left by an
-    earlier run), or what THIS run typed there itself (``typed_here``), white
-    space aside. The look gives no value for an empty box (nor for one whose
-    text is its own name). A box whose text is not read (a private field) is
-    the acting tool's to refuse, in its own words. Pure."""
+    look read it just before the step: ``""`` yes, ``"holds"`` (it holds
+    other text) or ``"unread"`` (its text could not be read). Typing replaces
+    ALL of a box's text (UI Automation SetValue), and a run tells windows
+    apart by their title only (a file of the same name in another folder
+    looks the same), so only a box that holds nothing, or exactly the text
+    the step types (left by an earlier run), or what THIS run typed there
+    itself (``typed_here``), white space aside. The look gives no value for
+    an empty box (nor for one whose text is its own name). H-33: a box the
+    look marks ``unread`` (reading its text failed: ``desktop_worker``) is
+    never taken as empty. A box whose text is not read on purpose (a private
+    field) is the acting tool's to refuse, in its own words. Pure."""
     from .acting import NOT_READ  # noqa: PLC0415
 
+    if node.get("unread"):
+        return "unread"
     value = node.get("value")
     if value is None or value == NOT_READ:
-        return True
+        return ""
     have = " ".join(str(value).split())
     if not have:
-        return True
-    return have in {" ".join(str(t).split()) for t in (text, typed_here) if t is not None}
+        return ""
+    return "" if have in {" ".join(str(t).split()) for t in (text, typed_here) if t is not None} else "holds"
+
+
+def box_ok(node: Mapping[str, Any], text: Any, typed_here: Any = None) -> bool:
+    """:func:`box_check` says yes. Pure."""
+    return box_check(node, text, typed_here) == ""
 
 
 def find_controls(nodes: Iterable[Mapping[str, Any]], control: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -933,7 +965,9 @@ async def run_steps(
         if why == "none":
             return checks_unread(f"{name} has no window open now")
         if why == "moved":
-            return checks_unread(f"{name} is open now from another place than when the task was saved")
+            # H-33: never vouched for (:data:`MOVED`).
+            return checks_unread(f"{name} is not open now from the place it was when the task was saved, only a "
+                                 "program of the same name from another place")
         if why == "gone":
             return checks_unread(GONE.format(name=name))
         if why == "unavailable":
@@ -973,8 +1007,14 @@ async def run_steps(
             box = (str(seen["window"].get("id") or ""), str(hits[0].get("id") or ""))
             # A typing step never types over text this task did not put there
             # (a Save box's name is checked as a path by the acting tool).
-            if kind == "type" and not step.get("path_box") and not box_ok(hits[0], step.get("text"), typed.get(box)):
-                return stop(NEEDS_YOU, n, BOX_HOLDS.format(n=n, said=said))
+            if kind == "type" and not step.get("path_box"):
+                why_not = box_check(hits[0], step.get("text"), typed.get(box))
+                if why_not:
+                    name = str((step.get("program") or {}).get("name") or "the program")
+                    words = BOX_UNREAD if why_not == "unread" else BOX_HOLDS
+                    return stop(NEEDS_YOU, n, words.format(
+                        n=n, said=said, name=name, seen=_said_title(seen["window"].get("title")),
+                    ))
             if halted():
                 return halt_words(n, f"step {n}")
             tool = tools.get(STEP_TOOL.get(str(step.get("kind") or ""), ""))
@@ -1267,6 +1307,14 @@ def allow_schedule(platform: Any, schedule: str, programs: Iterable[str], steps_
         grants = getattr(platform, "grants", None)
         if store is None or grants is None:
             raise ReplayRefused("This install cannot keep that yes. Nothing was changed.")
+        # H-33 (35-c's validator): a program whose "may run with nobody
+        # there" is off now had every earlier yes for it taken back (Turn
+        # off, a switch, the never list). Any other schedule's yes still live
+        # for it is from before that (an install before H-33 kept them), and
+        # this Allow must not bring it back: it goes first.
+        off = [path for path in wanted if not ((store.get(path) or {}).get("unattended"))]
+        if off:
+            take_back(platform, off, keep_schedule=schedule)
         args = replay_args(task.name, task.sha)
         grant = grants.create(
             "schedule", schedule, REPLAY_TOOL, args_hash(REPLAY_TOOL, args),
@@ -1297,6 +1345,62 @@ def allow_schedule(platform: Any, schedule: str, programs: Iterable[str], steps_
             if old.tool == REPLAY_TOOL and old.id != grant.id:
                 grants.revoke(old.id)
     return {"schedule": schedule, "task": task.name, "programs": named, "grant_id": grant.id}
+
+
+def take_back(platform: Any, paths: Iterable[str], *, keep_schedule: str = "") -> int:
+    """H-33 (35-c's validator): every schedule's standing OK to run a recorded
+    task that works in one of the programs ``paths`` is revoked (that
+    schedule's own, ``keep_schedule``, aside), so each needs its own two-press
+    Allow again. Called when a program's "may run with nobody there" is taken
+    back (Settings › Programs' Turn off, a switch, an answer, the never list:
+    ``DesktopPrograms.on_taken_back``) and before an Allow turns it on again.
+    Before, only the program's flag went, and the next Allow on ANOTHER
+    schedule in that program turned it on again under every earlier yes. A
+    schedule whose task cannot be read loses its yes too (the safe side).
+    Returns how many were revoked. BLOCKING; never raises."""
+    from .programs import clean_path  # noqa: PLC0415
+
+    keys = {clean_path(p) for p in (paths or ()) if clean_path(p)}
+    grants = getattr(platform, "grants", None)
+    if not keys or grants is None:
+        return 0
+    done = 0
+    try:
+        for grant in grants.list("schedule", live_only=True):
+            if grant.tool != REPLAY_TOOL or (keep_schedule and grant.scope_id == keep_schedule):
+                continue
+            try:
+                _row, payload = _schedule_task(platform, grant.scope_id)
+                works_in: "set[str] | None" = set(_load(platform, str(payload.get(KNOB))).programs)
+            except Exception:  # noqa: BLE001 — unreadable: taken back
+                works_in = None
+            if works_in is None or keys & works_in:
+                if grants.revoke(grant.id) is not None:
+                    done += 1
+    except Exception:  # noqa: BLE001 — a yes not taken back still meets the program's own check
+        log.warning("a schedule's yes for a recorded task could not be taken back", exc_info=True)
+    return done
+
+
+def wire_take_back(platform: Any) -> None:
+    """Hand the programs' store its :func:`take_back` (held weakly: the
+    store must not keep the platform alive). Never raises."""
+    import weakref  # noqa: PLC0415
+
+    store = getattr(platform, "desktop_programs", None)
+    if store is None:
+        return
+    ref = weakref.ref(platform)
+
+    def _taken_back(paths: list[str]) -> None:
+        live = ref()
+        if live is not None:
+            take_back(live, paths)
+
+    try:
+        store.on_taken_back = _taken_back
+    except Exception:  # noqa: BLE001
+        log.warning("the programs' store could not be told to take back schedules' yeses", exc_info=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1417,13 +1521,14 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
                 f"{who} is open, but its window does not show exactly one {_flat(ctl.get('role'), 30)} "
                 f"“{_flat(ctl.get('name'))}”, which the first step needs."
             )}
-        if (
-            first.get("kind") == "type" and not first.get("path_box")
-            and not box_ok(find_controls(nodes, first["control"])[0], first.get("text"))
-        ):
+        why_not = ""
+        if first.get("kind") == "type" and not first.get("path_box"):
+            why_not = box_check(find_controls(nodes, first["control"])[0], first.get("text"))
+        if why_not:
             ctl = first["control"]
-            return {"ok": False, "words": PRECHECK_BOX.format(
-                who=who, role=_flat(ctl.get("role"), 30), name=_flat(ctl.get("name")),
+            return {"ok": False, "words": (PRECHECK_UNREAD if why_not == "unread" else PRECHECK_BOX).format(
+                who=who, seen=_said_title((read_window or window).get("title")), role=_flat(ctl.get("role"), 30),
+                name=_flat(ctl.get("name")),
             )}
         return {"ok": True, "words": f"Ready: {who} is open, and its window has what the first step needs. Nothing was changed."}
     finally:
@@ -1557,4 +1662,6 @@ __all__ = [
     "bell_line", "check_schedule_knob", "consent_state", "fire", "find_controls", "in_flight", "last_runs",
     "pick_window", "precheck", "replay_args", "run_checks", "run_steps", "stop_all", "task_turns",
     "with_nobody_there",
+    # H-33
+    "BOX_UNREAD", "PRECHECK_UNREAD", "box_check", "take_back", "wire_take_back",
 ]

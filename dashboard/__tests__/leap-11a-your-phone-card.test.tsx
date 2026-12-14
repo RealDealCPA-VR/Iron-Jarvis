@@ -113,6 +113,13 @@ describe("Your phone card", () => {
     H.view = view({ ...ON, code: { shown: "482 917", expires_at: new Date(Date.now() + 600_000).toISOString() } });
     fireEvent.click(add);
     await waitFor(() => expect(screen.getByTestId("phone-code-digits").textContent).toBe("482 917"));
+    // H-33 (38-c's validator): a chat's page capture and a Point never carry
+    // the digits.
+    const { capturePageContext, pointedFrom } = await import("@/lib/pageContext");
+    expect(capturePageContext(document).text).not.toContain("482 917");
+    for (const el of [screen.getByTestId("phone-code"), screen.getByTestId("phone-code-digits")]) {
+      expect(JSON.stringify(pointedFrom(el) ?? {})).not.toContain("482 917");
+    }
     expect(H.calls.find((c) => c.method === "POST")!.path).toBe("/phone/code");
     expect(screen.getByText(`http://${PC}:8789/pair`)).toBeTruthy();
     const fetches = (globalThis.fetch as unknown as { mock: { calls: [string][] } }).mock.calls;

@@ -443,6 +443,9 @@ def render(name: str, out: dict[str, Any]) -> str:
             bits.append(str(node["name"]))
         if "value" in node:
             bits.append(f"= {node['value']}")
+        elif node.get("unread"):
+            # H-33: a box whose text could not be read is not said empty.
+            bits.append("(its text could not be read)")
         if node.get("enabled") is False:
             bits.append("(not available)")
         if node.get("id"):

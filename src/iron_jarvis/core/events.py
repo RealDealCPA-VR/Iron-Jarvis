@@ -403,6 +403,12 @@ class EventType:
     # model, ok, waited_s?, place?, refused?, said?} — said in plain words.
     # Never a token, a key or an address.
     PEER_MODEL_CALL = "peer.model_call"
+    # H-33 (harness/peer_code.ask_to_stop): Emergency stop was turned on here
+    # and the paired computers that hold coding work this computer sent were
+    # asked to stop it; what each answered is on the rows (GET /autonomy's
+    # ``other_computers``). {computers: how many were asked}. Never a name,
+    # a token or an address.
+    PEER_STOP_ANSWERED = "peer.stop_answered"
     # Next leaps 11-a (phone/door.py, daemon/routes/phone.py): a phone was
     # paired with this PC {phone_id, name}; a paired phone was switched off,
     # renamed or removed {phone_id, what}; the code shown for the phone was

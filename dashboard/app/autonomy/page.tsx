@@ -61,7 +61,7 @@ import { GoalListLine } from "@/components/GoalListLine";
 import { GoalWakeLine } from "@/components/GoalWakeLine";
 // v1.446.0 (review item 23): the app-wide Emergency stop store — this page
 // feeds it from its own read and its button's answer.
-import { noteEmergencyStop } from "@/components/EmergencyStopStrip";
+import { noteEmergencyStop, otherComputerStops } from "@/components/EmergencyStopStrip";
 import {
   useLiveGoals,
   spentVsBudget,
@@ -97,6 +97,9 @@ interface AutonomyStatus {
   used_tokens_24h: number;
   active_goals: number;
   pending_proposals: number;
+  /** H-33: what each paired computer holding coding work this computer
+   *  sent said to Emergency stop's stop (the daemon's own words). */
+  other_computers?: unknown;
 }
 
 interface Goal {
@@ -188,11 +191,16 @@ function count(v: number | null | undefined): string {
 }
 
 /** The flash after Emergency stop is engaged (v1.351.0, G13): what no longer
- *  starts, and how many runs it stopped (the daemon's count). Pure. */
-function killEngagedWords(stopped: number | null | undefined): string {
+ *  starts, and how many runs it stopped (the daemon's count). H-33: on THIS
+ *  computer; the paired computers holding coding work it sent are asked to
+ *  stop it (`asked`, the daemon's own count of lines), and the notice below
+ *  says what each one answered. Pure. */
+function killEngagedWords(stopped: number | null | undefined, asked = 0): string {
   const n = typeof stopped === "number" && Number.isFinite(stopped) && stopped > 0 ? Math.floor(stopped) : 0;
-  const base = "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start.";
-  return n > 0 ? `${base} Stopped ${n} running ${n === 1 ? "task" : "tasks"}.` : base;
+  const base = "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer.";
+  const here = n > 0 ? `${base} Stopped ${n} running ${n === 1 ? "task" : "tasks"}.` : base;
+  if (asked <= 0) return here;
+  return `${here} Asked ${asked === 1 ? "1 other computer" : `${asked} other computers`} to stop the coding work this computer sent ${asked === 1 ? "it" : "them"}: see below.`;
 }
 
 /** The flash after Emergency stop is turned off (v1.446.0). */
@@ -352,12 +360,16 @@ export default function AutonomyPage() {
     setKillBusy(true);
     flash(null);
     try {
-      const r = await post<{ kill_switch?: boolean; stopped?: number }>("/autonomy/kill", { enabled });
+      const r = await post<{ kill_switch?: boolean; stopped?: number; other_computers?: unknown }>(
+        "/autonomy/kill",
+        { enabled },
+      );
       // v1.351.0 (readiness audit G13): the switch really stops self-started
       // work now — say what it stopped, in the daemon's own count.
-      flash(enabled ? killEngagedWords(r?.stopped) : EMERGENCY_STOP_OFF_WORDS);
+      const asked = otherComputerStops(r?.other_computers).length;
+      flash(enabled ? killEngagedWords(r?.stopped, asked) : EMERGENCY_STOP_OFF_WORDS);
       // v1.446.0 (review item 23): the app-wide strip follows the press at once.
-      noteEmergencyStop(typeof r?.kill_switch === "boolean" ? r.kill_switch : enabled);
+      noteEmergencyStop(typeof r?.kill_switch === "boolean" ? r.kill_switch : enabled, r?.other_computers);
       status.reload();
     } catch (err) {
       flash(null, errText(err));
@@ -415,9 +427,12 @@ export default function AutonomyPage() {
   // v1.446.0 (review item 23): the page's own 10 s read also keeps the
   // app-wide strip's store true (no second poll).
   const knownKill = typeof s?.kill_switch === "boolean" ? s.kill_switch : null;
+  // H-33: what each paired computer said to the stop Emergency stop sent it.
+  const others = otherComputerStops(s?.other_computers);
+  const othersKey = JSON.stringify(others);
   useEffect(() => {
-    if (knownKill !== null) noteEmergencyStop(knownKill);
-  }, [knownKill]);
+    if (knownKill !== null) noteEmergencyStop(knownKill, JSON.parse(othersKey));
+  }, [knownKill, othersKey]);
   /** v1.316.0: the Kill switch rests neutral only when autonomy is off AND
    *  nothing is pending — the moment either changes it is red again. */
   const killQuiet = !s?.enabled && !(s?.pending_proposals ?? 0);
@@ -533,10 +548,29 @@ export default function AutonomyPage() {
                 Emergency stop is on — nothing starts on its own.
               </div>
               <div className="mt-1 text-rose-100/60" data-testid="kill-switch-scope">
-                Schedules, goals, rules, phone tasks and autonomy will not start, and
-                what they had running was stopped. Chat and work you start still
-                run. Turn it off above to resume.
+                Schedules, goals, rules, phone tasks and autonomy will not start on
+                this computer, and what they had running here was stopped. Chat and
+                work you start still run. Turn it off above to resume.
               </div>
+              {others.length > 0 && (
+                // H-33: coding work this computer sent to your other
+                // computers, one line each, in the daemon's words (asking,
+                // stopped, or that it may still be running there and how to
+                // stop it there). Never "stopped" without that computer's answer.
+                <div className="mt-2 text-rose-100/75" data-testid="kill-switch-others">
+                  <div className="font-medium text-rose-200/90">
+                    Coding work this computer sent to your other computers:
+                  </div>
+                  <ul className="mt-1 space-y-1">
+                    {others.map((o, i) => (
+                      <li key={`${o.computer}-${i}`} data-testid="kill-switch-other" data-state={o.state}
+                        className="break-words">
+                        {o.words}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           </div>
         </Reveal>

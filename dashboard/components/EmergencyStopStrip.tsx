@@ -43,14 +43,48 @@ import { useEvents } from "@/lib/useEvents";
 
 /* ---- The store ----------------------------------------------------------- */
 
+/** H-33: one paired computer that holds coding work this computer sent, and
+ *  what the stop Emergency stop sent it came to, in the daemon's own words
+ *  (`GET /autonomy`'s `other_computers`: `state` "asking", "stopped",
+ *  "no_answer", "unreached" or "refused"). Never said here in other words. */
+export interface OtherComputerStop {
+  computer: string;
+  state: string;
+  words: string;
+}
+
 export interface EmergencyStopState {
   /** True once a read or a press has said what the daemon holds. */
   known: boolean;
   /** Emergency stop is on (the daemon's `kill_switch`). */
   on: boolean;
+  /** H-33: what each paired computer holding work this computer sent said. */
+  others: OtherComputerStop[];
 }
 
-let state: EmergencyStopState = { known: false, on: false };
+/** H-33: the daemon's `other_computers`, read safely ([] for anything else). */
+export function otherComputerStops(raw: unknown): OtherComputerStop[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OtherComputerStop[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    const words = typeof r.words === "string" ? r.words.trim() : "";
+    if (!words) continue;
+    out.push({
+      computer: typeof r.computer === "string" ? r.computer : "",
+      state: typeof r.state === "string" ? r.state : "",
+      words,
+    });
+  }
+  return out;
+}
+
+function sameOthers(a: OtherComputerStop[], b: OtherComputerStop[]): boolean {
+  return a.length === b.length && a.every((o, i) => o.words === b[i].words && o.state === b[i].state);
+}
+
+let state: EmergencyStopState = { known: false, on: false, others: [] };
 const listeners = new Set<() => void>();
 let inflight: Promise<void> | null = null;
 let readAgain = false;
@@ -59,7 +93,7 @@ let readAgain = false;
 let generation = 0;
 
 function setState(next: EmergencyStopState) {
-  if (next.known === state.known && next.on === state.on) return;
+  if (next.known === state.known && next.on === state.on && sameOthers(next.others, state.others)) return;
   state = next;
   for (const l of listeners) l();
 }
@@ -70,10 +104,13 @@ export function emergencyStopState(): EmergencyStopState {
 }
 
 /** What the daemon just said — from a press's answer or another page's own
- *  read of `/autonomy`. Wins over a read already on its way. */
-export function noteEmergencyStop(on: boolean) {
+ *  read of `/autonomy`. Wins over a read already on its way. H-33: with
+ *  `others` (that answer's `other_computers`), the lines too; without, the
+ *  lines kept are kept while it stays on. */
+export function noteEmergencyStop(on: boolean, others?: unknown) {
   generation += 1;
-  setState({ known: true, on: !!on });
+  const lines = !on ? [] : others === undefined ? state.others : otherComputerStops(others);
+  setState({ known: true, on: !!on, others: lines });
 }
 
 /** Read `GET /autonomy` once. One read at a time; a read asked for while one
@@ -87,9 +124,13 @@ export function refreshEmergencyStop(): Promise<void> {
   const started = generation;
   inflight = (async () => {
     try {
-      const r = await get<{ kill_switch?: unknown }>("/autonomy");
+      const r = await get<{ kill_switch?: unknown; other_computers?: unknown }>("/autonomy");
       if (generation === started && r && typeof r === "object" && typeof r.kill_switch === "boolean") {
-        setState({ known: true, on: r.kill_switch });
+        setState({
+          known: true,
+          on: r.kill_switch,
+          others: r.kill_switch ? otherComputerStops(r.other_computers) : [],
+        });
       }
     } catch {
       /* offline or an older daemon — keep what we knew */
@@ -106,7 +147,7 @@ export function refreshEmergencyStop(): Promise<void> {
 
 /** For tests: forget everything this window knew. */
 export function resetEmergencyStopForTests() {
-  state = { known: false, on: false };
+  state = { known: false, on: false, others: [] };
   listeners.clear();
   inflight = null;
   readAgain = false;
@@ -122,7 +163,7 @@ function subscribe(l: () => void) {
 const snapshot = () => state;
 // v1.483.1: ONE object — React compares the server snapshot by identity and
 // warns ("getServerSnapshot should be cached") when it is new every call.
-const SERVER_STATE: EmergencyStopState = { known: false, on: false };
+const SERVER_STATE: EmergencyStopState = { known: false, on: false, others: [] };
 const serverSnapshot = (): EmergencyStopState => SERVER_STATE;
 
 /** Is Emergency stop on? Reads once when nothing is known yet (a page shown
@@ -137,6 +178,10 @@ export function useEmergencyStop(): EmergencyStopState {
 
 /** The setting the store follows (config.changed names it). */
 export const EMERGENCY_STOP_KEY = "autonomy_kill_switch";
+
+/** H-33: the event that says the paired computers answered Emergency stop's
+ *  stop (the lines are read again from `GET /autonomy`). */
+export const OTHERS_ANSWERED_EVENT = "peer.stop_answered";
 
 /** Does a `config.changed` payload name Emergency stop? */
 export function namesEmergencyStop(payload: unknown): boolean {
@@ -190,7 +235,7 @@ function writeStripVar(px: number) {
 
 /* ---- The strip ----------------------------------------------------------- */
 
-const EVENT_OPTS = { types: ["config.changed"] };
+const EVENT_OPTS = { types: ["config.changed", OTHERS_ANSWERED_EVENT] };
 
 export function EmergencyStopStrip() {
   const stop = useEmergencyStop();
@@ -214,7 +259,7 @@ export function EmergencyStopStrip() {
     let named = false;
     for (const ev of events) {
       if (ev.id && ev.id === lastSeen.current) break;
-      if (namesEmergencyStop(ev.payload)) named = true;
+      if (namesEmergencyStop(ev.payload) || ev.type === OTHERS_ANSWERED_EVENT) named = true;
     }
     lastSeen.current = events[0].id || lastSeen.current || "";
     if (named) void refreshEmergencyStop();
@@ -273,7 +318,8 @@ export function EmergencyStopStrip() {
           <span className="font-semibold text-rose-200">{EMERGENCY_STOP_ON_WORDS}</span>
           <span className="text-rose-100/60">
             {" "}
-            — schedules, goals, rules and phone tasks are skipped. Chat and work you start still run.
+            — schedules, goals, rules and phone tasks are skipped on this computer. Chat and work you start
+            still run.
           </span>
         </p>
         <button
@@ -290,6 +336,19 @@ export function EmergencyStopStrip() {
           <span role="alert" data-testid="emergency-stop-error" className="basis-full text-xs text-rose-100/90">
             {error}
           </span>
+        ) : null}
+        {stop.others.length > 0 ? (
+          // H-33: each paired computer that holds coding work this computer
+          // sent, in the daemon's words: stopped, asking, or that it did not
+          // answer or could not be reached (then that it may still run there).
+          <ul data-testid="emergency-stop-others" className="basis-full space-y-0.5 text-xs text-rose-100/75">
+            {stop.others.map((o, i) => (
+              <li key={`${o.computer}-${i}`} data-testid="emergency-stop-other" data-state={o.state}
+                className="break-words">
+                {o.words}
+              </li>
+            ))}
+          </ul>
         ) : null}
       </div>
     </div>

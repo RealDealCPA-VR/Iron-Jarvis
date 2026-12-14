@@ -439,13 +439,53 @@ def apply_to_answer(
     return changed
 
 
+#: H-33 (31-c's validator): a rule's run moved a file into a client's folder.
+WALLED_REASON = (
+    "Its new place is inside a client's folder, and nothing in the file names that client, so it stays "
+    "where it is."
+)
+
+
+def wall_rows(rows: "list[dict[str, Any]]", entries: "Iterable[Any]", *, base: "str | Path",
+              clients: "Clients | None") -> int:
+    """H-33 (31-c's validator): in a sorting rule's run (nobody reads its
+    card before the files move) EVERY row's new folder passes the client
+    wall (:meth:`Clients.may_place`), not only a remembered one: a folder
+    the planning model wrote inside a client's folder is used only when the
+    folder sorted is that client's, or the FILE's own words (its name and
+    its first words, never the model's) name that confirmed client. A row
+    the wall stops stays where it is and says why; client tables that
+    cannot be read stop every move into a folder (fail closed). Returns how
+    many it stopped. BLOCKING (the owner reads)."""
+    if clients is None:
+        return 0
+    texts = {str(getattr(e, "rel", "")): str(getattr(getattr(e, "head", None), "text", "") or "")
+             for e in entries or ()}
+    stopped = 0
+    for row in rows:
+        src, dst = str(row.get("from") or ""), str(row.get("to") or "")
+        if row.get("trash") or not dst or dst == src:
+            continue
+        parts = [p for p in dst.replace("\\", "/").split("/") if p][:-1]
+        folder = Path(str(base)).joinpath(*parts)
+        name = src.replace("\\", "/").rsplit("/", 1)[-1]
+        text = " ".join(x for x in (name, texts.get(src, "")) if x)
+        if clients.may_place(folder, base, text):
+            continue
+        row["to"] = src
+        row["reason"] = WALLED_REASON
+        row.pop("learned", None)
+        stopped += 1
+    return stopped
+
+
 def entries_texts(entries: "Iterable[Any]") -> "dict[int, str]":
     return {i: str(getattr(getattr(e, "head", None), "text", "") or "")
             for i, e in enumerate(entries, start=1)}
 
 
 __all__ = [
-    "CLIENT_REASON", "Clients", "LEARNED_REASON", "LEARN_ROWS", "PLACING_TOOLS", "apply_to_answer",
+    "CLIENT_REASON", "Clients", "LEARNED_REASON", "LEARN_ROWS", "PLACING_TOOLS", "WALLED_REASON", "apply_to_answer",
     "apply_to_documents", "client_folder_for", "learned_places", "place_for", "place_key", "placed_entry",
-    "rel_inside",
+    "rel_inside", "wall_rows",
 ]

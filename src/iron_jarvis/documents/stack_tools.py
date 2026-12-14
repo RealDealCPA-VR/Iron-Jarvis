@@ -329,8 +329,10 @@ class StackPlanTool(Tool):
                     + (" Nothing was moved." if rels is not None else "")
                 ))
             learned = await asyncio.to_thread(lambda: learned_of(ctx.engine, local_only=local_only))
+            # H-33 (31-c's validator): a rule's run moves what it plans with
+            # nobody there, so every row passes the client wall.
             rows = await F.plan_folder_async(prep, folder_name=root.name or str(root), router=router,
-                                             config=ctx.config, learned=learned)
+                                             config=ctx.config, learned=learned, walled=own_rule is not None)
         except S.StackError as exc:
             return ToolResult(ok=False, error=str(exc))
         except Exception as exc:  # noqa: BLE001 — a folder that breaks the reader is said, never a crash

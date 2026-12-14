@@ -231,6 +231,17 @@ describe("showing a code", () => {
     expect(box).toHaveTextContent(codeSteps(ON.addresses));
     expect(box).toHaveTextContent("Works until");
     expect(posted("/peers/code")[0].body).toEqual({});
+    // H-33 (38-c's validator): a chat's page capture and a Point never carry
+    // the code; the steps around it are still read.
+    const { capturePageContext, pointedFrom } = await import("@/lib/pageContext");
+    const captured = capturePageContext(document).text;
+    expect(captured).toContain("Works until");
+    for (const code of ["482 917", "482917", "4 8 2 9 1 7"]) {
+      expect(captured).not.toContain(code);
+      for (const el of [box, screen.getByTestId("other-computers-code-digits")]) {
+        expect(JSON.stringify(pointedFrom(el) ?? {})).not.toContain(code);
+      }
+    }
     H.answers["POST /peers/code/cancel"] = view({ network: ON });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByTestId("other-computers-code")).toBeNull());

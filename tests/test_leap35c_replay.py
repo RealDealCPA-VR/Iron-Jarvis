@@ -580,7 +580,7 @@ def test_a_control_deeper_than_the_default_is_found_again_at_its_depth(platform,
             pressed = await _invoke(platform, ctx, "desktop_press", {"program": "Notepad", "control": "7.1.20"})
             assert pressed.ok, pressed.error
             return await _invoke(platform, ctx, "desktop_save_task", {
-                "name": T.TASK, "checks": [{"kind": "title_contains", "value": "Notepad"}],
+                "name": T.TASK, "checks": [{"kind": "element_present", "value": "Bold", "role": "button"}],
             })
 
         saved = asyncio.run(chat())
@@ -846,8 +846,11 @@ def test_a_program_whose_file_moved_is_said_as_moved(platform, desk, tmp_path):
     desk.windows = [moved]
     status, words, row = T.fire(platform)
     assert status == BR.NEEDS_YOU, words
-    assert words.startswith("Needs you: Notepad is open, but from another place than when the task was saved"), words
-    assert "Let Jarvis act in it again in a chat, then do the task again and save it." in words
+    # H-33: the words never vouch for it (never "an update", never "moved").
+    assert words.startswith("Needs you: Notepad is not open from the place it was when the task was saved, but a "
+                            "program of the same name is open from another place"), words
+    assert "Jarvis does not act in a program from another place unless you let it again in a chat" in words
+    assert "update" not in words and "moved" not in words, words
     assert "has no window open" not in words and "Nothing was done." in words
     assert "look" not in desk.ops() and desk.acts == [] and row["steps_done"] == 0
     ready = asyncio.run(DR.precheck(platform, T.TASK))
@@ -875,7 +878,8 @@ def test_a_program_moved_before_the_closing_read_is_said_there(platform, desk, t
     status, words, row = T.fire(platform)
     assert status == BR.NOT_PROVED and row["steps_done"] == 2
     assert words.startswith(DR.CHECKS_UNREAD.format(
-        why="Notepad is open now from another place than when the task was saved")), words
+        why="Notepad is not open now from the place it was when the task was saved, only a program of the same "
+            "name from another place")), words
 
 
 # A Save dialog of Notepad: its file name box, as a look reads it.
@@ -942,7 +946,8 @@ def test_a_save_box_path_runs_only_inside_the_tasks_folder(platform, desk, tmp_p
     want.parent.mkdir(parents=True)
     ctx = _typed_into_the_save_box(platform, desk, folder, want)
     REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK,
-                  checks=[{"kind": "title_contains", "value": "Save as"}], always_type={"1": str(want)})
+                  checks=[{"kind": "element_present", "value": "Save", "role": "button"}],
+                  always_type={"1": str(want)})
     T.add_schedule(platform)
     T.allow(platform)
     desk.acts.clear()
@@ -1242,11 +1247,12 @@ def test_a_file_of_the_same_name_from_another_folder_is_never_typed_over(platfor
     status, words, row = T.fire(platform)
     assert status == BR.NEEDS_YOU and row["step"] == 1 and row["steps_done"] == 0, (status, words)
     assert desk.acts == [] and _doc(desk)["value"] == _ANOTHER_FOLDERS
-    assert words.startswith(DR.BOX_HOLDS.format(n=1, said=_TYPE_SAID)), words
+    assert words.startswith(DR.BOX_HOLDS.format(n=1, said=_TYPE_SAID, name="Notepad", seen=f"“{_SAME_NAME}”")), words
     assert "another folder" not in words and "another folder" not in row["words"], words
     ready = asyncio.run(DR.precheck(platform, T.TASK))
     assert ready["ok"] is False, ready
-    assert ready["words"] == DR.PRECHECK_BOX.format(who="Notepad", role="document", name="Text editor"), ready
+    assert ready["words"] == DR.PRECHECK_BOX.format(
+        who="Notepad", seen=f"“{_SAME_NAME}”", role="document", name="Text editor"), ready
     assert "another folder" not in ready["words"]
     rehearsed = asyncio.run(platform.rehearse_scheduled(platform.scheduler.get(T.SCHEDULE), "rehearsal-35c-r6"))
     assert rehearsed["ok"] is False and "already holds text this task did not put there" in str(rehearsed), rehearsed
@@ -1263,7 +1269,8 @@ def test_an_unmarked_window_holding_someones_text_is_never_typed_over(platform, 
     status, words, row = T.fire(platform)
     assert status == BR.NEEDS_YOU and row["steps_done"] == 0, (status, words)
     assert desk.acts == [] and _doc(desk)["value"] == draft and draft not in words
-    assert words.startswith(DR.BOX_HOLDS.format(n=1, said=_TYPE_SAID)), words
+    assert words.startswith(DR.BOX_HOLDS.format(n=1, said=_TYPE_SAID, name="Notepad",
+                                                seen="“Untitled - Notepad”")), words
 
 
 def test_a_box_that_is_empty_or_holds_the_very_text_the_step_types_is_typed_in(platform, desk, tmp_path):
@@ -1293,7 +1300,7 @@ def test_a_second_typing_step_types_over_only_what_this_run_typed_there(platform
     ctx = T.chat_ctx(platform, tmp_path, "turn-35c-twice", thread="thread-35c-twice")
     T.note_steps(ctx, ("set_value", "Text editor", {}), ("set_value", "Text editor", {}))
     REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK,
-                  checks=[{"kind": "text_present", "value": "Second words"}],
+                  checks=[{"kind": "title_contains", "value": "*"}],
                   always_type={"1": "First words", "2": "Second words"})
     T.add_schedule(platform)
     T.allow(platform)
@@ -1314,7 +1321,8 @@ def test_a_second_typing_step_types_over_only_what_this_run_typed_there(platform
     assert status == BR.NEEDS_YOU and row["step"] == 2 and row["steps_done"] == 1, (status, words)
     assert [r.get("value") for r in desk.acted("set_value")] == ["First words"]
     assert _doc(desk)["value"] == "First words and someone's own" and "someone's own" not in words
-    assert words.startswith("Needs you: step 2 (" + _TYPE_SAID + ") was not done: that box already holds"), words
+    assert words.startswith("Needs you: step 2 (" + _TYPE_SAID + ") was not done: that box in Notepad's window "
+                            "“*Untitled - Notepad” already holds"), words
     assert "1 of 2 steps were done before step 2; nothing more was done." in words, words
 
 
@@ -1341,7 +1349,7 @@ def test_the_closing_read_reads_the_newest_window_the_run_acted_in(platform, des
     T.note_steps(ctx, ("press", "Word wrap", {}), window=a)
     T.note_steps(ctx, ("set_value", "Text editor", {}), window=b)
     REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK,
-                  checks=[{"kind": "text_present", "value": "note for the team"}], always_type={"2": T.ALWAYS})
+                  checks=[{"kind": "title_contains", "value": "*b.txt"}], always_type={"2": T.ALWAYS})
     T.add_schedule(platform)
     T.allow(platform)
     desk.windows = [dict(a), dict(b)]

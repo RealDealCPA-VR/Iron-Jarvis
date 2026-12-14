@@ -477,9 +477,12 @@ def arrival_key(path: "str | Path") -> str:
     """One spelling of a file's place for comparing two of them: its folder
     resolved as the disk reads it (a short or linked spelling of the same
     folder is the same), the file itself never followed, case as the system
-    compares it. "" for nothing. BLOCKING (``resolve``)."""
-    text = str(path or "").strip()
-    if not text:
+    compares it. "" for nothing. H-33 (31-c's validator): never stripped:
+    on Linux "report.pdf " is another file than "report.pdf" (Windows' own
+    reading of a path drops a trailing space, so there it is the same).
+    BLOCKING (``resolve``)."""
+    text = str(path or "")
+    if not text.strip():
         return ""
     try:
         p = Path(os.path.normpath(os.path.abspath(text)))

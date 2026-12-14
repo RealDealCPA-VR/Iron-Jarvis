@@ -81,7 +81,16 @@ def test_the_programs_yes_alone_is_not_enough_the_registry_refuses(platform, des
 
 def test_the_standing_ok_without_the_programs_yes_is_refused_by_name(platform, desk, tmp_path):
     _ready(platform, tmp_path)
-    platform.desktop_programs.unattended_off(T.NOTEPAD["path"])
+    # H-33: Turn off takes the schedule's yes back with it now; a yes still
+    # live with the program's own yes gone is an install from before H-33
+    # (the flag only), so the tool's own check by name is what refuses it.
+    store = platform.desktop_programs
+    hook, store.on_taken_back = store.on_taken_back, None
+    try:
+        store.unattended_off(T.NOTEPAD["path"])
+    finally:
+        store.on_taken_back = hook
+    assert _grants(platform), "the schedule's yes from before H-33 is still live"
     status, words, _row_ = T.fire(platform)
     assert status == BR.NEEDS_YOU and words == DR.NOBODY_THERE.format(name="Notepad")
     assert desk.asks == [] and desk.acts == []

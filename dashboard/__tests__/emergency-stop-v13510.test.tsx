@@ -123,7 +123,7 @@ describe("Emergency stop says what it stopped", () => {
     await pressKill();
     expect(
       await screen.findByText(
-        "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start. Stopped 2 running tasks.",
+        "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer. Stopped 2 running tasks.",
       ),
     ).toBeInTheDocument();
     expect(api.posts).toContainEqual({ path: "/autonomy/kill", body: { enabled: true } });
@@ -137,7 +137,7 @@ describe("Emergency stop says what it stopped", () => {
     await pressKill();
     expect(
       await screen.findByText(
-        "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start.",
+        "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Stopped \d/)).toBeNull();
@@ -150,7 +150,7 @@ describe("Emergency stop says what it stopped", () => {
     await pressKill();
     expect(
       await screen.findByText(
-        "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start.",
+        "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer.",
       ),
     ).toBeInTheDocument();
   });

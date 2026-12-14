@@ -965,12 +965,15 @@ def _settled(rows: "list[dict[str, Any]]", prep: Prepared) -> "list[dict[str, An
 
 
 async def plan_folder_async(prep: Prepared, *, folder_name: str, router: Any, config: Any,
-                            learned: "Any | None" = None) -> "list[dict[str, Any]]":
+                            learned: "Any | None" = None, walled: bool = False) -> "list[dict[str, Any]]":
     """ONE model call over the digest, then the safety step (off the loop).
     A folder whose every file is a copy asks no model. ``learned`` (idea
     31-c): ``(places, clients)`` from ``documents/sort_memory``: a file of a
     kind and sender an earlier sort put somewhere is planned there, by code,
-    BEFORE the safety step checks it like any other row."""
+    BEFORE the safety step checks it like any other row. ``walled`` (H-33,
+    a sorting rule's run: nobody reads its card): EVERY row's new folder
+    then passes the client wall (``sort_memory.wall_rows``), the folders the
+    model wrote included."""
     import asyncio
 
     if not prep.entries:
@@ -990,6 +993,13 @@ async def plan_folder_async(prep: Prepared, *, folder_name: str, router: Any, co
             clients=clients,
         )
     rows = await asyncio.to_thread(safe_rows, parsed, prep.entries, prep.dups, prep.taken, prep.blocked)
+    if walled and prep.root is not None:
+        from . import sort_memory as M
+
+        clients = learned[1] if learned is not None else None
+        if clients is None:
+            clients = await asyncio.to_thread(M.Clients, getattr(config, "engine", None))
+        await asyncio.to_thread(M.wall_rows, rows, prep.entries, base=prep.root, clients=clients)
     return await asyncio.to_thread(_settled, rows, prep)
 
 

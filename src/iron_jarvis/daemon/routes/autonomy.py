@@ -15,6 +15,8 @@ operation ids cannot collide — bodies untouched.
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import FastAPI, HTTPException
 from typing import Any
 
@@ -255,10 +257,21 @@ def register(app: FastAPI, d) -> None:
             "used_tokens_24h": used_tokens,
             "active_goals": len(d.platform.intent.list_goals(status="active")),
             "pending_proposals": len(d.platform.intent.list_proposals(status="pending")),
+            # H-33: what each paired computer holding coding work this
+            # computer sent said to the stop Emergency stop sent it (a sync
+            # route: the row read belongs in the threadpool).
+            "other_computers": _other_computers(getattr(cfg, "autonomy_kill_switch", False)),
         }
 
+    def _other_computers(on: Any) -> list[dict[str, str]]:
+        if not bool(on):
+            return []
+        from ...harness.peer_code import stop_answers
+
+        return stop_answers(d.platform.engine)
+
     @app.post("/autonomy/kill")
-    def autonomy_kill(body: KillBody) -> dict[str, Any]:
+    async def autonomy_kill(body: KillBody) -> dict[str, Any]:
         """Global kill switch: engage (default) or release. Persisted to config.
 
         v1.351.0 (readiness audit G13): engaging it is real. New unattended
@@ -269,26 +282,47 @@ def register(app: FastAPI, d) -> None:
         (The platform's ``config.changed`` watcher does the same for every
         other door that flips the switch; by the time it runs these rows are
         already stopped, so it finds nothing twice.) A sync route: FastAPI's
-        threadpool, where the row read and the cross-thread cancel belong."""
+        threadpool, where the row read and the cross-thread cancel belong.
+
+        H-33: the write and the stop run on a worker thread (as before), and
+        then, turned ON, each paired computer that holds coding work this
+        computer sent is sent the stop the phone's "stop N" sends
+        (``harness/peer_code.stop_sent_work``: on its own tracked task, each
+        request bounded); ``other_computers`` (only when one was asked) says
+        each one's line as it stands now ("asking"), and ``GET /autonomy``
+        says what they answered."""
         # Redesign S2: the one writer (ledger + Undo, loop re-armed).
         from .settings import config_writer
 
         from ...settings.writer import SettingError
 
-        try:
-            config_writer(d).apply({"autonomy_kill_switch": bool(body.enabled)}, actor="autonomy_page")
-        except SettingError as exc:
-            # Next leaps 11-a: a paired phone may turn Emergency stop on,
-            # never off (settings/writer says so in words).
-            raise HTTPException(status_code=403, detail=str(exc)) from None
-        engaged = bool(d.platform.config.autonomy_kill_switch)
-        stopped: list[str] = []
-        if engaged:
-            orch = getattr(d, "orchestrator", None) or getattr(d.platform, "orchestrator", None)
-            stop = getattr(orch, "stop_unattended", None)
-            if callable(stop):
-                stopped = list(stop() or [])
-        return {"kill_switch": d.platform.config.autonomy_kill_switch, "stopped": len(stopped)}
+        def engage() -> int:
+            try:
+                config_writer(d).apply({"autonomy_kill_switch": bool(body.enabled)}, actor="autonomy_page")
+            except SettingError as exc:
+                # Next leaps 11-a: a paired phone may turn Emergency stop on,
+                # never off (settings/writer says so in words).
+                raise HTTPException(status_code=403, detail=str(exc)) from None
+            stopped: list[str] = []
+            if bool(d.platform.config.autonomy_kill_switch):
+                orch = getattr(d, "orchestrator", None) or getattr(d.platform, "orchestrator", None)
+                stop = getattr(orch, "stop_unattended", None)
+                if callable(stop):
+                    stopped = list(stop() or [])
+            return len(stopped)
+
+        stopped = await asyncio.to_thread(engage)
+        others: list[dict[str, str]] = []
+        if bool(d.platform.config.autonomy_kill_switch):
+            from ...harness.peer_code import stop_sent_work
+
+            others = await stop_sent_work(d.platform)
+        out: dict[str, Any] = {"kill_switch": d.platform.config.autonomy_kill_switch, "stopped": stopped}
+        if others:
+            # Only when some computer was asked: the answer keeps its shape
+            # for everyone with no paired computer holding work.
+            out["other_computers"] = others
+        return out
 
     @app.post("/autonomy/tick")
     async def autonomy_tick(wait: bool = False) -> dict[str, Any]:
