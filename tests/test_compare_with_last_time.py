@@ -290,12 +290,14 @@ def test_local_only_work_is_withheld_from_a_turn_that_leaves_the_network(scene, 
 
 
 def test_asked_in_words_finds_last_time_and_says_so_when_there_is_none(scene, monkeypatch):
-    old, _new = _newsletters(scene)
+    old, new = _newsletters(scene)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
     ask = "compare this with last time please"
-    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask, exclude_ref=new)
     assert C.COMPARE_LEAD in text and "Decided: Print 40 copies" in text
     ask = "compare it to a year ago"
-    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask, exclude_ref=new)
     assert C.COMPARE_NOTHING in text and "Print 40 copies" not in text.split(C.COMPARE_NOTHING)[1]
 
 
@@ -316,9 +318,11 @@ def test_words_outside_the_ask_never_pick_other_work(scene, monkeypatch, earlier
     _recap(scene, weekly, "Decided: Keep the summary to one page")
     club = _chat(scene, GARDEN, "Sort the club photos", days_ago=45)
     _recap(scene, club, "Decided: One folder per member")
-    _newsletters(scene)
+    _old, new = _newsletters(scene)
     query = f"{earlier} {last}".strip()
-    text = _block(scene, GARDEN, monkeypatch, query=query, compare=C.LAST_TIME, compare_words=last)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
+    text = _block(scene, GARDEN, monkeypatch, query=query, compare=C.LAST_TIME, compare_words=last, exclude_ref=new)
     assert C.COMPARE_NOTHING not in text
     assert C.COMPARE_LEAD in text
     part = _part(text)
@@ -333,9 +337,11 @@ def test_a_year_ago_asked_with_more_words_finds_the_year_and_never_last_month(sc
     _recap(scene, month, "Decided: Print 45 copies")
     # A piece the extra word names, last month only: never answers "a year ago".
     _chat(scene, GARDEN, "Note what changed", days_ago=40)
-    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    own = _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
     ask = "compare it with a year ago and show what changed"
-    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask, exclude_ref=own)
     assert C.COMPARE_LEAD in text and "Decided: Print 30 copies" in text
     assert "Print 45 copies" not in text.split(C.COMPARE_LEAD)[1]
 
@@ -420,9 +426,11 @@ def test_other_work_named_with_no_year_ago_says_nothing_on_record_not_which_work
 def test_words_inside_the_ask_that_share_the_works_name_find_nothing_say_nothing_on_record(scene, monkeypatch):
     # Words that speak of THIS work ("the garden photos" for the garden
     # photos) and no earlier time: nothing on record, never "which work".
-    _chat(scene, GARDEN, "Sort the garden photos", days_ago=0.1)
+    own = _chat(scene, GARDEN, "Sort the garden photos", days_ago=0.1)
     ask = "Compare the garden photos with last time"
-    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask, exclude_ref=own)
     assert C.COMPARE_NOTHING in text and C.COMPARE_WHICH not in text
 
 
@@ -1203,11 +1211,12 @@ NAME_NOW_ROWS = [
     # to the words before the cut). After: the chat saved and on record.
     ("no thread id, its only message", "Write the quarterly budget report and compare it with last time",
      "none", None, "RIGHT"),
-    # No thread id and earlier messages: no chat is saved and none named, so
-    # its earlier messages never choose the work (review 2 of 04-d): the
-    # newest work in the folder. What the Handbook says happens then.
+    # No thread id and earlier messages (the chat's first save has not got
+    # through): H-30 (B2), its first message is its name, as once saved.
+    # Before, 04-d's newest work in the folder stood for it ("Print 40
+    # copies", another work's last time): one chat, two answers.
     ("no thread id, earlier messages", "Write the budget report", "none", "Compare this with last time.",
-     "Print 40 copies"),
+     "RIGHT"),
     ("a thread id not saved yet", "Write the budget report", "later", "Compare this with last time.", "RIGHT"),
     ("saved, not on record", "Write the budget report", "saved", "Compare this with last time.", "RIGHT"),
     ("on record", "Write the budget report", "on record", "Compare this with last time.", "RIGHT"),
@@ -1330,16 +1339,20 @@ def test_the_chats_name_now_reads_every_state_in_one_place(scene):
     reader = SimpleNamespace(engine=scene.engine)
     first = "Write the budget report"
     assert C.chat_name(reader, "", first, only=True) == first
-    assert C.chat_name(reader, "", first, only=False) == ""
-    # Review 8 of H-21: ... unless that first message is only an ask, which
-    # names no work and so chooses none: then it is the chat's name.
+    # H-30 (B2): with earlier messages too, the first message is the chat's
+    # name (review 8 gave "" here, and 04-d's newest piece stood for it).
+    assert C.chat_name(reader, "", first, only=False) == first
+    assert C.chat_name(reader, "", "", only=False) == ""
+    # Review 8 of H-21: a first message that is only an ask is the chat's
+    # name too (it names no work, so it chooses none).
     ask = "Compare the results with last time"
     assert C.chat_name(reader, "", ask, only=False) == ask
     # Review 9 of H-21: judged on the UNCUT first message: one that is only an
     # ask but over 48 characters names the chat too, by its name to be.
     long_ask = "Compare the results of the big spring survey with last time"
     assert C.chat_name(reader, "", long_ask, only=False) == C.title_to_be(long_ask)
-    assert C.chat_name(reader, "", "Draft the report and compare it with last time", only=False) == ""
+    assert C.chat_name(reader, "", "Draft the report and compare it with last time", only=False) == (
+        "Draft the report and compare it with last time")
     assert C.chat_name(reader, "no_such_chat", first) == first
     saved = _chat(scene, GARDEN, "Write the garden plan")
     assert C.chat_name(reader, saved, first) == "Write the garden plan"
@@ -1754,14 +1767,15 @@ def test_a_chat_with_a_real_name_or_an_ask_that_names_work_compares_as_before(sc
 
 
 def test_a_chat_whose_name_cannot_be_read_never_takes_a_chat_named_only_by_its_ask_for_its_work(scene):
-    # Review 8 of H-21: with no thread id and earlier messages, a first
-    # message that is a real name is not read as the chat's name (review 2
-    # of 04-d: earlier messages never choose the work), so 04-d's newest
-    # piece in the folder stands for the work. A chat named only by its ask
-    # names no work, so it is never that piece, even as the newest: before
-    # review 7's filter, its ask's word chose "Results" 40 d (R40).
+    # Review 8 of H-21: with no thread id and earlier messages, a chat named
+    # only by its ask is never taken for the work, even as the newest piece:
+    # before review 7's filter, its ask's word chose "Results" 40 d (R40).
+    # H-30 (B2): the first message is now the chat's name in that state, as
+    # once saved, so neither the newest piece ("Print 40 copies", 04-d's
+    # guess) nor that chat stands for it: "Write the budget report" 35 d is.
     _newsletters(scene)
     _recap(scene, _chat(scene, GARDEN, "Results", days_ago=40), "Decided: R40")
+    _recap(scene, _chat(scene, GARDEN, "Write the budget report", days_ago=35), "Decided: B35")
     _chat(scene, GARDEN, "Compare the results with last time", days_ago=0.5)
     scene.wm.refresh(force=True)
     body = {"messages": [{"role": "user", "content": "Write the budget report"},
@@ -1771,7 +1785,7 @@ def test_a_chat_whose_name_cannot_be_read_never_takes_a_chat_named_only_by_its_a
     for path, told in _both_lanes(scene, body).items():
         assert C.COMPARE_LEAD in told and C.COMPARE_ASK_WHICH not in told, path
         part = _part(told)
-        assert "Decided: Print 40 copies" in part and "R40" not in part, (path, part)
+        assert "Decided: B35" in part and "Print 40 copies" not in part and "R40" not in part, (path, part)
 
 
 def test_the_line_of_choices_names_at_most_five_each_short_enough_to_ask_with(scene):
@@ -2184,9 +2198,11 @@ def test_a_withheld_piece_behind_the_wall_is_said_so_and_names_nothing(scene, mo
     _client(scene, SMITH, "Smith")
     named = _chat(scene, GARDEN, "Write the Smith newsletter", days_ago=40)
     _recap(scene, named, "Decided: SMITH LINE")
-    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    own = _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
     ask = "compare this with last time"
-    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask, exclude_ref=own)
     assert C.COMPARE_WITHHELD in text and C.COMPARE_NOTHING not in text
     assert "SMITH LINE" not in text and "Smith" not in text
 
@@ -2196,9 +2212,12 @@ def test_with_local_only_allowed_the_earlier_time_is_told_and_nothing_on_record_
     # piece of the work on record at all, "nothing on record" is still said.
     old = _chat(scene, GARDEN, "Write the March newsletter", days_ago=40, local_only=True)
     _recap(scene, old, "Decided: LOCAL LINE")
-    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    own = _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
     ask = "compare this with last time"
-    text = _block(scene, GARDEN, monkeypatch, local_ok=True, query=ask, compare=C.LAST_TIME, compare_words=ask)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
+    text = _block(scene, GARDEN, monkeypatch, local_ok=True, query=ask, compare=C.LAST_TIME, compare_words=ask,
+                  exclude_ref=own)
     assert C.COMPARE_LEAD in text and "Decided: LOCAL LINE" in _part(text)
     text = _block(scene, OTHER, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
     assert C.COMPARE_WITHHELD not in text
@@ -2212,9 +2231,11 @@ def test_a_year_ago_withheld_says_so_and_last_months_is_never_told_for_it(scene,
     _recap(scene, year, "Decided: YEAR LINE")
     month = _chat(scene, GARDEN, "Write the March newsletter", days_ago=31)
     _recap(scene, month, "Decided: MONTH LINE")
-    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    own = _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
     ask = "compare it to a year ago"
-    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask, exclude_ref=own)
     assert C.COMPARE_WITHHELD in text and C.COMPARE_NOTHING not in text and C.COMPARE_LEAD not in text
     assert "YEAR LINE" not in text
 
@@ -2264,14 +2285,17 @@ def test_a_withheld_time_nearer_a_year_ago_is_said_so_beside_the_one_told(scene,
     _recap(scene, far, "Decided: FARTHER YEAR LINE")
     near = _chat(scene, GARDEN, "Write the April newsletter", days_ago=364, local_only=True)
     _recap(scene, near, "Decided: NEARER YEAR LINE")
-    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    own = _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
     ask = "compare it to a year ago"
-    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
+    # H-30: asked in that chat (a block with no chat of its own took the
+    # folder's newest piece for the work, a guess that is gone).
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask, exclude_ref=own)
     assert C.COMPARE_NOT_YEAR in text and C.COMPARE_LEAD in text, text
     assert text.index(C.COMPARE_NOT_YEAR) < text.index(C.COMPARE_LEAD)
     assert "Decided: FARTHER YEAR LINE" in _part(text) and "NEARER YEAR LINE" not in text
     # With Local only allowed, the nearer one is told, with no such words.
-    text = _block(scene, GARDEN, monkeypatch, local_ok=True, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
+    text = _block(scene, GARDEN, monkeypatch, local_ok=True, query=ask, compare=C.A_YEAR_AGO, compare_words=ask,
+                  exclude_ref=own)
     assert C.COMPARE_NOT_YEAR not in text and "Decided: NEARER YEAR LINE" in _part(text)
 
 

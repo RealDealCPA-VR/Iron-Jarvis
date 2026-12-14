@@ -214,16 +214,68 @@ _ASK_RX = re.compile(
 )
 
 
+#: H-30 (B3): one more end of an ask after the first, in the same sentence:
+#: ``compare Budget with last time's figures with last time`` (a name that
+#: holds "with last time", copied from the line of choices) asks about
+#: "Budget with last time's figures", never about "Budget". Linear: each
+#: try reads at most 60 characters.
+_ASK_END_RX = re.compile(
+    r"(?P<between>[^.?!\n]{0,60}?)(?P<end>\b(?:with|to|against)\s+(?:the\s+)?"
+    r"(?:(?P<last>last\s+time)|(?P<year>a\s+year\s+ago|last\s+year|(?:the\s+)?same\s+time\s+last\s+year)))\b",
+    re.IGNORECASE,
+)
+#: ... unless what comes between starts a second ask of its own ("... with
+#: last time and with a year ago", "..., to last year").
+_SECOND_ASK_RX = re.compile(r"^\s*(?:[,;:&]|(?:and|or|but|then|also|plus|vs|versus)\b)", re.IGNORECASE)
+#: How many more ends one ask may take in.
+_ASK_ENDS = 3
+
+
+def _ask(words: str) -> "tuple[str, str, bool] | None":
+    """``(the words inside the owner's ask, LAST_TIME or A_YEAR_AGO, held)``
+    for ``words`` (spaces already folded), or None for no ask. H-30 (B3):
+    the ask ends at its LAST end in the sentence when what comes between is
+    part of a name (:data:`_ASK_END_RX`, not :data:`_SECOND_ASK_RX`, and no
+    word of an ask): ``held`` then, and only a piece of exactly those words
+    may answer (:func:`_wanted`). Before, the first end closed the ask, so
+    the answer the line of choices suggests for "Budget with last time's
+    figures" asked about "Budget" and told that other work's time."""
+    m = _ASK_RX.search(words)
+    if not m:
+        return None
+    start, stop, at, last = m.start("work"), m.end("work"), m.end(), bool(m.group("last"))
+    held = False
+    for _ in range(_ASK_ENDS):
+        n = _ASK_END_RX.match(words, at)
+        if n is None:
+            break
+        between = n.group("between")
+        if _SECOND_ASK_RX.match(between) or keys.words(between) & _COMPARE_FORMS:
+            break
+        stop, at, last, held = n.start("end"), n.end(), bool(n.group("last")), True
+    return words[start:stop], (LAST_TIME if last else A_YEAR_AGO), held
+
+
 def asked(text: object) -> str:
     """What the owner's own words ask to compare with: :data:`LAST_TIME`,
-    :data:`A_YEAR_AGO` or "". The fixed sentence is :data:`LAST_TIME`."""
+    :data:`A_YEAR_AGO` or "". The fixed sentence is :data:`LAST_TIME`. H-30:
+    the ask's LAST end in the sentence says which (:func:`_ask`)."""
     words = " ".join(str(text or "")[:4000].split())
     if _COMPARE_RX.search(words):
         return LAST_TIME
-    m = _ASK_RX.search(words)
-    if not m:
-        return ""
-    return LAST_TIME if m.group("last") else A_YEAR_AGO
+    got = _ask(words)
+    return got[1] if got is not None else ""
+
+
+def ask_held(text: object) -> bool:
+    """H-30 (B3): do the words inside the owner's ask run past an end of an
+    ask ("Budget with last time's figures")? Only a piece of exactly those
+    words may then answer."""
+    words = " ".join(str(text or "")[:4000].split())
+    if _COMPARE_RX.search(words):
+        return False
+    got = _ask(words)
+    return bool(got and got[2])
 
 
 def without_ask(text: object) -> str:
@@ -241,8 +293,8 @@ def ask_words(text: object) -> str:
     words = " ".join(str(text or "")[:4000].split())
     if _COMPARE_RX.search(words):
         return ""
-    m = _ASK_RX.search(words)
-    return m.group("work").strip() if m else ""
+    got = _ask(words)
+    return got[0].strip() if got is not None else ""
 
 
 def job_words(title: object) -> set[str]:
@@ -332,6 +384,26 @@ OPENING_AGREES = frozenset([
     "great", "perfect", "awesome", "alright", "excellent", "amazing", "brilliant", "lovely", "wonderful",
     "cool", "nice", "good", "fine", "right", "well", "cheers",
 ])
+#: H-30 (B1, B2): words of a greeting, thanks or small talk that never name
+#: work (``keys.STOP_WORDS`` holds the shortest and commonest already). A
+#: name made only of them ("Good morning", "Quick question", "Hello there")
+#: names no work, and neither do such words before an ask that names none
+#: ("Thanks for yesterday, that was really helpful. Now compare this with
+#: last time"): :func:`names_no_work` (a name's words are unchanged:
+#: "Great lakes report" keeps "great"). Any other word
+#: beside them still names work ("Quick question about the pond pump").
+#: Words that are a short work's whole name beside a three-letter word
+#: ("Mind map", "Back up", "Time off", "Reply to Sam") are left out, so such
+#: a name is still read as a name.
+NO_WORK_WORDS = frozenset("""
+    hello hiya howdy greetings jarvis iron morning afternoon evening night good great hope hoping hoped well
+    kindly cheers dear appreciate appreciated helpful really lovely nice cool awesome perfect wonderful
+    brilliant amazing excellent alright fine right weekend minute minutes moment while earlier later soon
+    before after since still already ever always been being thinking think thought wondering wonder quick
+    question questions something anything everything nothing stuff else went going gone maybe perhaps
+    actually basically honestly anyway able know hear heard said says sorry mean means finished busy slow
+    wait forget remember quickly briefly whenever happy glad
+""".split())
 _TOKEN_RX = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 _AFTER_AGREES_RX = re.compile(r"\s*[,!.:;]")
 _IRON_JARVIS_RX = re.compile(r"\biron\s+jarvis\b", re.IGNORECASE)
@@ -369,12 +441,31 @@ def _before_words(text: object) -> set[str]:
     return job_words(_without_opening(s[:min(starts)])) - ASK_WORDS if starts else set()
 
 
+def names_no_work(text: object) -> bool:
+    """H-30 (B1, B2): do ``text``'s words name no work at all? Of an ask or
+    a name of an ask's words (:func:`is_ask`): it is only the ask
+    (:func:`only_the_ask`, THE one predicate: a greeting or thanks before
+    the ask names no work, any other word there does, "Great lakes report:
+    compare it with last time") and the words inside it name none
+    (:func:`_said_words` less :data:`NO_WORK_WORDS`). Of any other text: its
+    name words (:func:`name_words`) are all :data:`NO_WORK_WORDS` ("Hi",
+    "Good morning", "Quick question"). Read on a chat's UNCUT first message
+    whenever its name is that message's cut (:func:`_job_of`)."""
+    if is_ask(text):
+        return only_the_ask(text) and not (_said_words(text) - NO_WORK_WORDS)
+    return not (name_words(text)[0] - NO_WORK_WORDS)
+
+
 def named_before_ask(title: object) -> bool:
     """Review 2 of H-21: is a work's name the words BEFORE a whole ask that
     itself names no work ("Draft the report and compare it with last time":
     "draft report")? :func:`name_words` holds such a name to an exact match,
-    and :func:`find` answers :data:`UNSURE` when nothing of it is found."""
-    return bool(asked(title)) and not _said_words(title) and bool(_before_words(title))
+    and :func:`find` answers :data:`UNSURE` when nothing of it is found.
+    H-30 (B1): words of a greeting, thanks or small talk there
+    (:data:`NO_WORK_WORDS`) name no work, so "Thanks for yesterday, that was
+    really helpful. Now compare this with last time." is only the ask
+    (:func:`only_the_ask`), whatever its length."""
+    return bool(asked(title)) and not _said_words(title) and bool(_before_words(title) - NO_WORK_WORDS)
 
 
 def unfinished_ask(title: object) -> bool:
@@ -553,7 +644,8 @@ def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
     said = _said_words(words)
     name, held = name_words(title)
     if said - name:
-        order = [(said, len(said) < 2)]
+        # H-30 (B3): words that run past an end of an ask are a whole name.
+        order = [(said, len(said) < 2 or ask_held(words))]
     else:
         order = [(name, held)]
     out: "list[tuple[set[str], bool]]" = []
@@ -973,9 +1065,12 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
       too, and the chat's name is then that cut, read as a real name held
       exact, as its first turn and its saved second turn read it (before,
       its cut was not only an ask, so "" here handed it to 04-d's newest
-      piece: an older look-alike or other work told as last time). Any
-      other first message: "" (the work is then the newest piece in the
-      folder whose name says which work, 04-d's rule, :func:`_job_of`).
+      piece: an older look-alike or other work told as last time). H-30
+      (B2): ANY first message is the name to be here, as it is once the chat
+      is saved (the chat lane names the chat by it at that save), so one
+      chat is one answer in every state. Before, any other first message
+      gave "" and 04-d's newest piece in the folder stood for the work: a
+      guess the validators caught telling another work's last time.
     * The saved chat cannot be read: the record's name for it (never "(no
       title)"), else the name to be.
 
@@ -984,9 +1079,11 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
 
     to_be = _one_line(title_to_be(first), TITLE_CHARS) if str(first or "").strip() else ""
     if not str(ref or "").strip():
-        # Review 9 of H-21: the UNCUT first message decides (``asked`` folds
-        # its spaces and lines); the name returned is still the name to be.
-        return to_be if only or only_the_ask(first) else ""
+        # H-30 (B2): the name to be, whatever the first message (review 9 of
+        # H-21 kept it only for a first message that is only an ask, else
+        # ""); whether it names work is judged on the UNCUT first message
+        # (:func:`_no_work_named`).
+        return to_be
     saved = _saved_name(reader, ref)
     if saved is None:
         kept = str((row or {}).get("title") or "").strip()
@@ -1037,11 +1134,17 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: 
     it is asked which work too, on its first message and on any ask that
     names no work.
 
-    A name that says no work and is not an ask: no thread id with earlier
-    messages before the owner's and a first message that is not only an ask
-    (the chat's first save did not get through), so its name cannot be
-    read; 04-d's rule: the newest piece in exactly the folder (by the
-    folder's own key) whose name says which work and is not only an ask."""
+    H-30 (the validators' findings of 2026-12-13, the owner's "Fix first"):
+    a name that names no work (a greeting, thanks or small talk: "Hi",
+    "Good morning", "Quick question"; or a first message that is only an
+    ask after such words, "Thanks for yesterday, that was really helpful.
+    Now compare this with last time.", judged UNCUT, :func:`_no_work_named`)
+    is asked which work, as a name that is only the ask is. A name that
+    cannot be read at all ("": a first message of no words, an attachment
+    alone) is never the newest other piece in the folder (04-d's rule, a
+    guess that told a greeting's chat another work's last time): the
+    owner's words choose the work, or the turn is asked which work
+    (:data:`UNSURE`)."""
     own = _home_key(folder)
     rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     exact = [r for r in rows if _home_key(r.get("folder")) == own]
@@ -1051,22 +1154,30 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: 
     def this(title: str) -> dict[str, Any]:
         return dict(mine, title=title) if mine is not None else {"id": None, "ref": exclude_ref, "title": title}
 
-    if only_the_ask(name):
+    if only_the_ask(name) or _no_work_named(name, first):
         if only or not _said_words(words):
             return None, exact
         return this(""), None
     if name_words(name)[0]:
         return this(name), None
-    others = [r for r in exact if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]
-              and not only_the_ask(r.get("title"))]
-    if not others:
-        return None, None
-    live = reader.live(others)
-    for r in others:
-        got = live.get(r["id"])
-        if got is not None and reader.allowed(got) and reader.told(got):
-            return got, None
+    # H-30 (B2): a name that cannot be read is never the newest other piece
+    # (it was a guess: a greeting's chat was told another work's last time).
+    # No work: the owner's words, if any, choose; else which work is asked.
     return None, None
+
+
+def _no_work_named(name: str, first: object) -> bool:
+    """H-30 (B1, B2): does the chat's name name no work? Judged on the UNCUT
+    first message when the name is that message as the chat lane cuts it
+    (a friendly opening pushes the ask past the 48 characters: "Thanks for
+    yesterday, that was really helpful. N…"), else on the name. "" (a name
+    that cannot be read) is not judged here."""
+    from .collect import TITLE_CHARS, _one_line
+
+    if not str(name or "").strip():
+        return False
+    cut = _one_line(title_to_be(first), TITLE_CHARS) if str(first or "").strip() else ""
+    return names_no_work(first if cut and name == cut else name)
 
 
 def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> list[str]:
@@ -1084,7 +1195,7 @@ def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> lis
     from . import block as _block
 
     cands = [r for r in rows if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]
-             and not only_the_ask(r.get("title"))]
+             and not only_the_ask(r.get("title")) and not names_no_work(r.get("title"))]
     if not cands:
         return []
     live = reader.live(cands)
@@ -1226,7 +1337,7 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
 
 
 __all__ = [
-    "ASK_WORDS", "A_YEAR_AGO", "COMPARE_ASK_WHICH", "COMPARE_CHARS", "COMPARE_CHOICES", "COMPARE_LEAD", "COMPARE_NOTHING", "COMPARE_NOT_LAST",
+    "ASK_WORDS", "A_YEAR_AGO", "NO_WORK_WORDS", "ask_held", "names_no_work", "COMPARE_ASK_WHICH", "COMPARE_CHARS", "COMPARE_CHOICES", "COMPARE_LEAD", "COMPARE_NOTHING", "COMPARE_NOT_LAST",
     "COMPARE_NOT_YEAR", "COMPARE_REFUSED",
     "COMPARE_SENTENCE", "COMPARE_WHICH", "COMPARE_WITHHELD", "UNSURE", "WITHHELD", "names_other_work",
     "LAST_TIME", "MIN_DAYS", "YEAR_DAYS", "YEAR_SLACK_DAYS", "asked", "compare_part", "describe", "find",
