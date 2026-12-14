@@ -213,8 +213,13 @@ function ChangeRow({
 /** 40-c: one entry of the day that is not a change of its own: what you
  *  asked, a run, a workflow, a schedule, a report, what cannot be undone. */
 function StoryRow({ entry }: { entry: StoryEntry }) {
+  // A fold (a chat's replies in a row, calls that cannot be undone in a row)
+  // spans its first to its last.
   const when =
-    entry.kind === "asked" && entry.count > 1 && entry.lastClock && entry.lastClock !== entry.clock
+    (entry.kind === "asked" || entry.kind === "cannot") &&
+    entry.count > 1 &&
+    entry.lastClock &&
+    entry.lastClock !== entry.clock
       ? `${entry.clock} to ${entry.lastClock}`
       : entry.clock;
   return (
@@ -234,6 +239,13 @@ function StoryRow({ entry }: { entry: StoryEntry }) {
       </span>
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[12px] text-zinc-500">
         {when && <span>{when}</span>}
+        {/* 40-c review: what cannot be undone names its own chat or run (the
+            words above link there). */}
+        {entry.kind === "cannot" && entry.place && (
+          <span data-testid="day-story-place" className="min-w-0 [overflow-wrap:anywhere]">
+            {entry.place}
+          </span>
+        )}
         {entry.ending && <span data-testid="day-story-ending">{entry.ending}</span>}
         {entry.kind === "cannot" && (
           <span className="text-tone-warn [overflow-wrap:anywhere]">Can&apos;t be undone: {entry.why}</span>

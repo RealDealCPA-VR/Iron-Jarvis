@@ -16,11 +16,16 @@ WHERE EACH ENTRY COMES FROM
   (``who == "report"``, ``agents.chat_delivery.REPORT_WHO``).
 * What you asked: each chat reply's usage row (``AgentRun`` with
   ``session_id == "chat"``, written by BOTH chat lanes; a summary's row,
-  which carries a ``result``, is no reply). A chat's replies in a row are one
-  entry ("9:00 am to 9:40 am").
-* The changes and what cannot be undone: 40-a's own rows
-  (``records_day.day_changes``), referenced by their ids, so the page draws
-  each with its Undo and Before and after.
+  which carries a ``result``, is no reply). A chat's replies in a row, in the
+  same hour, are one entry ("9:00 am to 9:40 am").
+* The changes: 40-a's own rows (``records_day.day_changes``), referenced by
+  their ids, so the page draws each with its Undo and Before and after.
+* What cannot be undone: EACH call of 40-a's rows at its own time
+  (:func:`_cannot_calls`; 40-a folds a source's calls of one tool and reason
+  across the whole day into one row stamped with the newest), linked to its
+  own reply's chat (40-b's stamp) or its run; calls with nothing else between
+  them in the same hour, of one place, tool, reason and Local only test, are
+  one entry ("ran 3 commands", "10:00 am to 10:02 am").
 
 THE RULES IT KEEPS
 * Outcomes come from the ledger: a run's ending is ``agents.outcome.run_ending``
@@ -131,8 +136,8 @@ def _entry(kind: str, at: datetime, *, ref: str, words: str, words_safe: str | N
         "hour": lt.hour if lt is not None else None,
         "words": words, "words_safe": words if words_safe is None else words_safe,
         "local_work": bool(local_work), "href": href, "ending": ending,
-        # 40-c review: a change's place by name (its chat or run), for the
-        # person's own page only; :func:`for_model` never tells it.
+        # 40-c review: a change's (or a call's) place by name (its chat or
+        # run), for the person's own page only; :func:`for_model` never tells it.
         "place": place,
     }
 
@@ -288,9 +293,10 @@ def _named(text: Any) -> str:
 def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None) -> dict[str, Any]:
     """40-a's day (``records_day.day_changes``) and ``story``: every entry of
     the day in time order, OLDEST first — ``{kind, ref, at, clock, hour,
-    words, words_safe, local_work, href, ending}`` (``kind``: asked, run,
-    workflow, fired, report, change, cannot; ``ref``: the chat, the run, the
-    workflow run, the change's id) — and ``story_more`` when the day held
+    words, words_safe, local_work, href, ending, place}`` (``kind``: asked,
+    run, workflow, fired, report, change, cannot; ``ref``: the chat, the run,
+    the workflow run, the change's id, the first call's id of what cannot be
+    undone, each call at its own time) — and ``story_more`` when the day held
     more than is listed (the newest are kept). Every name is kept for the
     person's own screen; a turn is told :func:`for_model`. Blocking; bounded."""
     from ..core.db import session_scope
@@ -325,9 +331,13 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
         # Each chat change links to its own chat (40-b stamps the call).
         chat_ids = [r["id"] for g in out["groups"] for r in g["rows"] if r["session_id"] == "chat"]
         threads = _change_threads(db, chat_ids)
-        chats = _chats(db, {t for t, _a in asked} | {t for t, _a, _i in reports} | set(threads.values()))
+        # 40-c review: each call that cannot be undone at its own time, with
+        # its own chat (40-b's stamp) and its own Local only test.
+        calls = _cannot_calls(db, engine, out["cannot"])
+        chats = _chats(db, {t for t, _a in asked} | {t for t, _a, _i in reports} | set(threads.values())
+                       | {k["thread_id"] for k in calls})
         wf_runs = _workflow_runs(db, wf_ids)
-    # What you asked: a chat's replies in a row are one entry.
+    # What you asked: a chat's replies in a row (in the same hour) are one entry.
     for tid, at in asked:
         title, surface = chats.get(tid, ("", ""))
         name = _named(title)
@@ -381,18 +391,21 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
                          place=(_named(title) or str(src.get("name") or "")) if tid else str(src.get("name") or "")),
                 "state": r["state"], "why": r.get("why") or "",
             })
-    for c in out["cannot"]:
-        at = _parse(c.get("at"))
-        if at is None:
-            continue
-        src = c.get("source") or {}
+    for k in calls:
+        src = k["row"].get("source") or {}
+        tid = k["thread_id"]
+        title, surface = chats.get(tid, ("", "")) if tid else ("", "")
         entries.append({
-            **_entry("cannot", at, ref=c["id"], words=c["what"], words_safe=c["what_safe"],
-                     local_work=bool(c.get("local_work")), href=str(src.get("href") or "")),
-            "why": c.get("why") or "", "count": int(c.get("count") or 1),
+            **_entry("cannot", k["at"], ref=k["id"], words=k["did"], words_safe=_cannot_safe(k["did"], k["local"]),
+                     local_work=k["local"],
+                     href=_chat_href(tid, surface) if tid else str(src.get("href") or ""),
+                     place=(_named(title) or str(src.get("name") or "")) if tid else str(src.get("name") or "")),
+            "why": k["why"], "count": 1,
+            # private: what folds with what (:func:`_fold`), never sent
+            "_did": k["did"], "_fold": (k["session_id"], tid, k["tool"], k["why"], k["local"]),
         })
     entries.sort(key=lambda x: (_parse(x["at"]) or datetime.min, _RANK.get(x["kind"], 5), x["ref"]))
-    story = _fold_asked(entries)
+    story = _fold(entries)
     if len(story) > STORY_MAX:
         story, more = story[-STORY_MAX:], True
     out["story"] = story
@@ -475,20 +488,99 @@ def _change_threads(db: Any, ids: list[str]) -> dict[str, str]:
     return out
 
 
-def _fold_asked(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A chat's replies with nothing else between them are ONE entry, from
-    its first reply's time to its last's (``last_clock``, ``count``)."""
+def _cannot_calls(db: Any, engine: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """40-c review: EACH call of 40-a's what-cannot-be-undone rows
+    (``records_day.cannot_rows`` folds a source's calls of one tool and
+    reason across the WHOLE day into one row stamped with its newest call,
+    which in time order put an earlier message sent hours late, and every
+    chat's sends under one "/chat" link) at its own time: ``[{id, at,
+    session_id, thread_id, tool, why, did, local, row}]``. ``thread_id``: a
+    chat call's own reply's chat (40-b's stamp), else "". ``local``: the
+    call's own Local only test (``records_history.local_only_rows``, the
+    one 40-a's row ORs together). One batched read of the ids 40-a listed
+    (bounded by its ``CANNOT_ROWS``); a call gone since is not listed.
+    Blocking."""
+    from types import SimpleNamespace
+
+    from sqlmodel import select
+
+    from ..agents.mission import fallback_line
+    from ..core.models import ToolInvocation
+
+    of: dict[str, dict[str, Any]] = {}
+    for c in rows:
+        for aid in c.get("ids") or [c.get("id")]:
+            if aid:
+                of.setdefault(str(aid), c)
+    ids = sorted(of)
+    found: list[Any] = []
+    for start in range(0, len(ids), 500):
+        for aid, at, sid, tid in db.exec(
+            select(ToolInvocation.id, ToolInvocation.created_at, ToolInvocation.session_id,
+                   ToolInvocation.thread_id).where(
+                ToolInvocation.id.in_(ids[start:start + 500])  # type: ignore[attr-defined]
+            )
+        ):
+            if at is not None:
+                found.append(SimpleNamespace(id=str(aid), created_at=H._naive(at), session_id=str(sid or ""),
+                                             thread_id=str(tid or "")))
+    local = H.local_only_rows(db, engine, found) if found else set()
+    out: list[dict[str, Any]] = []
+    for inv in found:
+        c = of[inv.id]
+        tool = str(c.get("tool") or "")
+        out.append({
+            "id": inv.id, "at": inv.created_at, "session_id": inv.session_id,
+            "thread_id": inv.thread_id if inv.session_id == "chat" else "",
+            "tool": tool, "why": str(c.get("why") or ""), "did": fallback_line(tool, True),
+            "local": inv.id in local, "row": c,
+        })
+    return out
+
+
+def _cannot_safe(words: str, local: bool) -> str:
+    """A call's words for a turn that may not recall Local only work (40-a's
+    ``what_safe``, the same words)."""
+    return f"{words} {H.LOCAL_WORK_WORDS}" if local else words
+
+
+def _folds_with(last: dict[str, Any], e: dict[str, Any]) -> bool:
+    # 40-c review: a fold never leaves its hour, so an entry never reaches
+    # past the hour the page lists it under (a send at 10:06 am and one at
+    # 3:00 pm with nothing between them are two entries).
+    if last["kind"] != e["kind"] or last.get("hour") != e.get("hour"):
+        return False
+    if e["kind"] == "asked":
+        return last["ref"] == e["ref"]
+    if e["kind"] == "cannot":
+        return last.get("_fold") == e.get("_fold")
+    return False
+
+
+def _fold(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Entries with nothing else between them, in the same hour, that say
+    the same thing are ONE entry, from the first's time to the last's
+    (``last_clock``, ``last_at``, ``count``): a chat's replies, and calls
+    that cannot be undone of one place (the run, or the reply's own chat),
+    tool, reason and Local only test ("ran 3 commands"). Its private keys
+    are dropped."""
     out: list[dict[str, Any]] = []
     for e in entries:
         last = out[-1] if out else None
-        if e["kind"] == "asked" and last is not None and last["kind"] == "asked" and last["ref"] == e["ref"]:
+        if last is not None and _folds_with(last, e):
             last["count"] += 1
             last["last_clock"] = e["clock"]
             last["last_at"] = e["at"]
+            if e["kind"] == "cannot":
+                last["words"] = RD._times(last["_did"], last["count"])
+                last["words_safe"] = _cannot_safe(last["words"], last["local_work"])
             continue
-        if e["kind"] == "asked":
+        if e["kind"] in ("asked", "cannot"):
             e = {**e, "count": 1, "last_clock": e["clock"], "last_at": e["at"]}
         out.append(e)
+    for e in out:
+        e.pop("_did", None)
+        e.pop("_fold", None)
     return out
 
 
@@ -516,7 +608,9 @@ _STATE_WORDS = {"can": "can be undone", "undone": "already undone", "cannot": "c
 def told_line(e: dict[str, Any]) -> str:
     """One entry as a line of the reply (``for_model``'s shape)."""
     when = e["clock"]
-    if e.get("count", 1) > 1 and e.get("last_clock") and e["last_clock"] != e["clock"] and e["kind"] == "asked":
+    # A fold (replies in a row, calls in a row) spans its first to its last.
+    if (e.get("count", 1) > 1 and e.get("last_clock") and e["last_clock"] != e["clock"]
+            and e["kind"] in ("asked", "cannot")):
         when = f"{e['clock']} to {e['last_clock']}"
     if e["kind"] == "change":
         why = f" ({e['why']})" if e.get("state") == "cannot" and e.get("why") else ""

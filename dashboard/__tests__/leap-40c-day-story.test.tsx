@@ -261,6 +261,32 @@ describe("the day in order", () => {
     expect(screen.queryAllByTestId("day-change-place")).toHaveLength(0);
   });
 
+  it("what cannot be undone shows its own time (calls in a row as a span) and names its chat or run", async () => {
+    // 40-c review: each call sits at its own time; calls in a row are one entry.
+    const story = hooks.day.story as Record<string, unknown>[];
+    hooks.day = {
+      ...hooks.day,
+      story: [
+        ...story.map((e) => (e.ref === "tool_sent" ? { ...e, place: "Tidy the reports" } : e)),
+        { kind: "cannot", ref: "tool_typed", at: "i", clock: "4:10 pm", last_clock: "4:12 pm", count: 3, hour: 16,
+          words: "typed into a terminal 3 times", why: "it was typed into a terminal on this PC",
+          href: "/chat?thread=chat_sp", place: "Supplier prices" },
+      ],
+    };
+    render(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
+    const list = await screen.findByTestId("day-story");
+    const cannot = Array.from(list.querySelectorAll('[data-testid="day-story-entry"][data-kind="cannot"]'));
+    expect(cannot).toHaveLength(2);
+    expect(cannot[0].textContent).toContain("3:04 pm");
+    expect(cannot[0].textContent).not.toContain(" to ");
+    expect(within(cannot[0] as HTMLElement).getByTestId("day-story-place").textContent).toBe("Tidy the reports");
+    expect(cannot[1].textContent).toContain("4:10 pm to 4:12 pm");
+    expect(within(cannot[1] as HTMLElement).getByTestId("day-story-place").textContent).toBe("Supplier prices");
+    expect(within(cannot[1] as HTMLElement).getByText("typed into a terminal 3 times").closest("a")?.getAttribute("href")).toBe(
+      "/chat?thread=chat_sp",
+    );
+  });
+
   it("Undo these works in order: one confirmation lists every change by name", async () => {
     hooks.undo = { reverted: [{ id: "tool_a" }, { id: "tool_b" }], skipped: [], words: "2 changes put back." };
     render(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
@@ -454,6 +480,13 @@ describe("calm", () => {
       "**The run “Tidy the reports” started**", "**The schedule “Nightly backup” ran**", "**Still going**",
       "**A report came into “Supplier prices”**", "**Nothing is recorded for this day.**"]) {
       expect(vocab).toContain(w);
+    }
+    // 40-c review: every sentence the view shows on its own is in the row too.
+    const page = readFileSync(join(DASH, "app", "activity", "page.tsx"), "utf-8");
+    const subtitle = "One day as it happened: what you asked, what ran, and what changed, with Undo where there is one.";
+    expect(page).toContain(subtitle);
+    for (const line of [subtitle, STORY_MORE_LINE, STORY_UNREAD_LINE, NOTHING_HAPPENED_LINE]) {
+      expect(vocab).toContain(`**${line}**`);
     }
   });
 });

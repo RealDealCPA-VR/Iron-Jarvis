@@ -359,7 +359,11 @@ class CommThreadStore:
             log.warning("report append failed for comm thread %s", thread_id, exc_info=True)
             return {**out, "ok": False, "why": f"could not append: {type(exc).__name__}", "appended": 0,
                     "folded": 0}
-        self._publish_updated(thread_id, count)
+        # 40-c review: said as a report, as the Chat page's writer says it
+        # (``chat_delivery`` passes ``who=REPORT_WHO`` to ``chat_append``).
+        from ..agents.chat_delivery import REPORT_WHO
+
+        self._publish_updated(thread_id, count, who=REPORT_WHO)
         return out
 
     #: 39-c: the ``setup_json`` key that holds each record's answer to "Send
@@ -487,16 +491,19 @@ class CommThreadStore:
             log.warning("history-search sync failed for comm thread %s",
                         getattr(record, "id", "?"), exc_info=True)
 
-    def _publish_updated(self, thread_id: str, messages: int) -> None:
+    def _publish_updated(self, thread_id: str, messages: int, *, who: str = "") -> None:
         """Best-effort CHAT_THREAD_UPDATED — never raises, works from the
         daemon loop (create_task), a foreign thread (run_coroutine_threadsafe
-        onto ``set_loop``'s loop), or nowhere (silently dropped)."""
+        onto ``set_loop``'s loop), or nowhere (silently dropped). ``who``
+        (next leaps 40-c review): the writer, said only for a report
+        (``chat_delivery.REPORT_WHO``, as the Chat page's own writer says
+        it), so the day as it happened lists a phone conversation's report."""
         if self.event_bus is None:
             return
         try:
             coro = self.event_bus.publish(
                 EventType.CHAT_THREAD_UPDATED,
-                {"thread_id": thread_id, "messages": messages},
+                {"thread_id": thread_id, "messages": messages, **({"who": who} if who else {})},
             )
             try:
                 asyncio.get_running_loop().create_task(coro)

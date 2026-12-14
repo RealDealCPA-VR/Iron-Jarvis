@@ -137,14 +137,17 @@ place** is the view you know: every change, grouped by where it came from.
 the hour:
 
 - what you asked, and in which chat ("You asked in “Supplier prices”"; a
-  chat's replies in a row are one line, "9:00 am to 9:02 am"),
+  chat's replies in a row within one hour are one line, "9:00 am to 9:02 am"),
 - what ran: "The run “Tidy the reports” started", or "The schedule “Nightly
   backup” ran" for a run a schedule started, with how it ended (**Done**,
   **Needs you**, **Failed**, …) or **Still going**. A run that began the day
   before shows when it finished,
-- a workflow that ran, and the reports that came into a chat,
+- a workflow that ran, and the reports that came into a chat (a phone
+  conversation's too),
 - and the changes in between, with **Before and after** and **Undo** where
-  there is one, and what cannot be undone in its place, with its reason.
+  there is one, and what cannot be undone at the time it happened, with its
+  reason and the name of its chat or run (the same thing done several times
+  in a row within one hour is one line, "10:00 am to 10:02 am").
 
 A line opens its chat or its run (a workflow's, the Workflows page), and a
 change shows the name of its chat or run beside its time, linked. Ticking

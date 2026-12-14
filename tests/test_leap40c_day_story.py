@@ -24,6 +24,7 @@ import json
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -363,6 +364,174 @@ def test_what_did_you_do_today_arms_the_day_list(lane, text):
 ])
 def test_an_everyday_question_about_a_day_arms_no_list(lane, text):
     assert "changes_list" not in set(CT.settings_ask_tools(lane, text, [], [])), text
+
+
+def _thread(p, ids: list[str], tid: str) -> None:
+    """40-b stamps the reply's chat on each call it made."""
+    with session_scope(p.engine) as db:
+        for aid in ids:
+            inv = db.get(ToolInvocation, aid)
+            inv.thread_id = tid
+            db.add(inv)
+        db.commit()
+
+
+@pytest.mark.asyncio
+async def test_each_call_that_cannot_be_undone_sits_at_its_own_time_and_links_its_own_chat(tmp_path):
+    """40-c review: 40-a folds a source's calls of one tool and reason across
+    the WHOLE day into one row stamped with its newest call, and every chat's
+    calls under one source ("chat"). As it happened, each call sits at its own
+    time, linked to its own reply's chat (40-b's stamp) or its run, with its
+    own Local only test; calls with nothing else between them, of one place,
+    tool and reason, are one entry from the first's time to the last's."""
+    app, p = _app(tmp_path)
+    day = RD.today_local()
+    at = lambda h, m=0, s=0: _local_utc(day, h, m, s)  # noqa: E731
+    ws = tmp_path / "ws"
+    _chat(p, "chat_a", "Supplier prices")
+    _chat(p, "chat_c", "Weekend plans")
+    _chat(p, "chat_b", "Shop list")
+    _chat(p, "chat_lo", "Hartley garden", local_only=True)
+    _chat(p, "chat_y", "Late notes")
+    # 12:05 am a reply asked before midnight (yesterday) sent a message
+    _asked(p, "chat_y", at(0, 0) - timedelta(minutes=1))
+    y = _sent(p, "chat", "notify", at(0, 5))
+    _thread(p, [y], "chat_y")
+    # 9:00 two chats asked at once; each reply sent a message (nothing between the sends)
+    _asked(p, "chat_a", at(9, 0))
+    _asked(p, "chat_c", at(9, 0, 30))
+    a = _sent(p, "chat", "notify", at(9, 1))
+    c = _sent(p, "chat", "notify", at(9, 1, 30))
+    _thread(p, [a], "chat_a")
+    _thread(p, [c], "chat_c")
+    # 10:00 a run sends early; at noon it types three times in a row, then
+    # changes a file, then types again; at 3 pm it sends again
+    run = _started(p, "Tidy the reports", at(10, 0), ws=ws)
+    early = _sent(p, run, "notify", at(10, 6))
+    typed = [_sent(p, run, "pane_send", at(12, 0)), _sent(p, run, "pane_send", at(12, 1)),
+             _sent(p, run, "pane_send", at(12, 2))]
+    w = await _write(p, ws, run, "notes.txt", "x\n")
+    _stamp(p, [w], at(12, 3))
+    again = _sent(p, run, "pane_send", at(12, 4))
+    late = _sent(p, run, "notify", at(15, 0))
+    _ended(p, run, at(15, 5))
+    # 1 pm a Local only chat's reply sends; 5 pm another chat's reply sends
+    _asked(p, "chat_lo", at(13, 0))
+    lo = _sent(p, "chat", "notify", at(13, 0, 20))
+    _thread(p, [lo], "chat_lo")
+    _asked(p, "chat_b", at(17, 0))
+    b = _sent(p, "chat", "notify", at(17, 1))
+    # 7:30 pm the same reply's chat sends again, nothing between: a fold
+    # never leaves its hour, so it is an entry of its own at its own time
+    b2 = _sent(p, "chat", "notify", at(19, 30))
+    _thread(p, [b, b2], "chat_b")
+    # 8:00 pm and 9:30 pm two replies in one chat, nothing between: two entries
+    _asked(p, "chat_c", at(20, 0))
+    _asked(p, "chat_c", at(21, 30))
+
+    body = _story(TestClient(app))
+    story = body["story"]
+    got = [(e["kind"], e["ref"], e["clock"]) for e in story]
+    assert got == [
+        ("cannot", y, RD.clock(at(0, 5))),
+        ("asked", "chat_a", RD.clock(at(9, 0))),
+        ("asked", "chat_c", RD.clock(at(9, 0, 30))),
+        ("cannot", a, RD.clock(at(9, 1))),
+        ("cannot", c, RD.clock(at(9, 1, 30))),
+        ("run", run, RD.clock(at(10, 0))),
+        ("cannot", early, RD.clock(at(10, 6))),
+        ("cannot", typed[0], RD.clock(at(12, 0))),
+        ("change", w, RD.clock(at(12, 3))),
+        ("cannot", again, RD.clock(at(12, 4))),
+        ("asked", "chat_lo", RD.clock(at(13, 0))),
+        ("cannot", lo, RD.clock(at(13, 0, 20))),
+        ("cannot", late, RD.clock(at(15, 0))),
+        ("asked", "chat_b", RD.clock(at(17, 0))),
+        ("cannot", b, RD.clock(at(17, 1))),
+        ("cannot", b2, RD.clock(at(19, 30))),
+        ("asked", "chat_c", RD.clock(at(20, 0))),
+        ("asked", "chat_c", RD.clock(at(21, 30))),
+    ], got
+    ats = [e["at"] for e in story]
+    assert ats == sorted(ats), ats
+    by = {e["ref"]: e for e in story if e["kind"] == "cannot"}
+    # each linked to its own reply's chat, or its run, and named
+    assert [(by[x]["href"], by[x]["place"]) for x in (y, a, c, lo, b)] == [
+        ("/chat?thread=chat_y", "Late notes"),  # its chat asked nothing today: named all the same
+        ("/chat?thread=chat_a", "Supplier prices"), ("/chat?thread=chat_c", "Weekend plans"),
+        ("/chat?thread=chat_lo", "Hartley garden"), ("/chat?thread=chat_b", "Shop list"),
+    ]
+    for x in (early, typed[0], again, late):
+        assert by[x]["href"] == f"/sessions/{run}" and by[x]["place"] == "Tidy the reports", by[x]
+    # one send each, at its own time; the three typed in a row are one entry
+    assert [by[x]["count"] for x in (y, a, c, early, again, late, lo, b, b2)] == [1] * 9
+    assert by[b2]["href"] == "/chat?thread=chat_b"
+    assert [e["count"] for e in story if e["kind"] == "asked" and e["ref"] == "chat_c"] == [1, 1, 1]
+    assert by[typed[0]]["count"] == 3 and by[typed[0]]["last_clock"] == RD.clock(at(12, 2))
+    assert by[typed[0]]["words"] == RD._times(by[again]["words"], 3)
+    assert by[early]["why"] == RD.SENT_WHY and by[typed[0]]["why"] == RD.cannot_why("pane_send")
+    # the Local only test is each call's own: only the Local only chat's send is withheld
+    assert [by[x]["local_work"] for x in (a, c, early, lo, b)] == [False, False, False, True, False]
+    assert H.LOCAL_WORK_WORDS in by[lo]["words_safe"] and by[b]["words_safe"] == by[b]["words"]
+    assert all("_fold" not in e and "_did" not in e for e in story), story
+    # By place is 40-a's as before: one folded row per source, tool and reason
+    assert {c_["count"] for c_ in body["cannot"]} >= {2, 4}, body["cannot"]
+
+    # A turn is told each at its own time, the run of three as a span, the
+    # Local only chat's call withheld.
+    told, _entries = RS.told_story(body, day, recall_local=False)
+    lines = [line for line in told.splitlines() if "can't be undone" in line]
+    assert [line.split(" — ", 1)[0] for line in lines] == [
+        f"- {RD.clock(at(0, 5))}",
+        f"- {RD.clock(at(9, 1))}", f"- {RD.clock(at(9, 1, 30))}", f"- {RD.clock(at(10, 6))}",
+        f"- {RD.clock(at(12, 0))} to {RD.clock(at(12, 2))}", f"- {RD.clock(at(12, 4))}",
+        f"- {RD.clock(at(13, 0, 20))}", f"- {RD.clock(at(15, 0))}", f"- {RD.clock(at(17, 1))}",
+        f"- {RD.clock(at(19, 30))}",
+    ], told
+    assert H.LOCAL_WORK_WORDS in lines[6] and all(H.LOCAL_WORK_WORDS not in line for line in lines[:6] + lines[7:])
+    assert "Hartley" not in told, told
+
+
+@pytest.mark.asyncio
+async def test_a_report_into_a_phone_conversation_is_said_as_a_report_and_listed(tmp_path):
+    """40-c review: a phone conversation's report (39-c) is written by the
+    comm store's ``append_report``, not ``chat_append``; its event now names
+    the writer as a report too, so the day lists it like any chat's. An
+    ordinary message into that conversation names none, as before."""
+    from iron_jarvis.agents import chat_delivery as cd
+    from iron_jarvis.comm.threads import CommThreadStore
+
+    app, p = _app(tmp_path)
+    said: list[tuple[str, dict]] = []
+
+    class Bus:
+        async def publish(self, type, payload=None, session_id=None):
+            said.append((str(type), dict(payload or {})))
+
+    store = CommThreadStore(p.engine, event_bus=Bus())
+    thread = store.resolve("telegram", "1", "Val")
+    store.append(thread.id, "user", "hello")
+    line = cd.report_line({"kind": "schedule", "name": "Friday prices", "id": "sched_1", "words": "kept words",
+                           "outcome": "Done", "key": "schedule:test:1"})
+    assert line is not None
+    assert store.append_report(thread.id, line)["appended"] == 1
+    for _ in range(20):  # the store schedules each publish on the running loop
+        if len(said) == 2:
+            break
+        await asyncio.sleep(0)
+    assert [(t, pl.get("who")) for t, pl in said] == [
+        ("chat.thread_updated", None), ("chat.thread_updated", RS.REPORT_WHO),
+    ], said
+    # The events as the log keeps them read back as ONE report into that chat.
+    with session_scope(p.engine) as db:
+        title = RS._named(db.get(ChatThreadRecord, thread.id).title)
+    assert title, "a phone conversation has a title"
+    _event(p, "chat.thread_updated", _local_utc(RD.today_local(), 9, 0), **said[0][1])  # a message: no entry
+    _event(p, "chat.thread_updated", _local_utc(RD.today_local(), 9, 1), **said[1][1])
+    story = _story(TestClient(app))["story"]
+    assert [(e["kind"], e["ref"], e["words"], e["href"]) for e in story] == [
+        ("report", thread.id, RS.REPORT.format(name=title), f"/chat?thread={quote(thread.id, safe='')}"),
+    ], story
 
 
 def _workflow_run(p, rid: str, name: str, *, status: str = "completed", local_only: bool = False,
