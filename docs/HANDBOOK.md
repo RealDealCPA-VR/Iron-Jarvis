@@ -169,10 +169,12 @@ keeps its name, branch and folder on this PC: unless the chat is Local only
 itself, chat's model hears it only as *A Local only task*, while the card on
 your screen shows it whole. That holds when a merge or an Undo of Local only
 work cannot run, too (a session is still answering, your checkout has
-changes that are not committed, or something fails): chat's model hears only
-that it could not, and where to look, which is Coding sessions › Last night
-for a night's work and the session's **Changes** pane for a session's own
-branch.
+changes that are not committed, its folder cannot be read, or something
+fails): chat's model hears only that it could not, and where to look, which
+is Coding sessions › Last night for a night's work and the session's
+**Changes** pane for a session's own branch. It holds for the Undo of a merge
+made before this update, or from the board, as well: chat looks up whether
+the work it merged is Local only.
 
 **On your phone.** The night's message now says how many passed: *5 passed:
 merge them in the app.* It merges nothing, and neither does a reply to it:
