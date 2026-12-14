@@ -34,7 +34,15 @@
  *    its clicks back, and nothing is pointed at;
  *  - on a phone the sheet steps aside while the user clicks; its bar has
  *    Cancel, and a tap on the bar's words or its icon is the panel's own: it
- *    neither picks nor ends the pick.
+ *    neither picks nor ends the pick;
+ *  - the rest of the gesture that picked never reaches the page (review
+ *    round 4): a double or triple click, or a double tap, picks once and the
+ *    row's Delete, its Pause switch and a failed run's Run again never act;
+ *    a held Enter or Space after a keyboard pick repeats into neither the
+ *    control nor the box that took the focus, and a held Esc does not close
+ *    Chat beside; what is kept ends at a new click, a press outside the page,
+ *    the next pick, stop() or a second with no press; a frame inside the
+ *    page takes no click meanwhile.
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,12 +116,12 @@ vi.mock("remark-gfm", () => ({ default: () => {} }));
 
 import { RideAlong } from "@/components/RideAlong";
 import { CHAT_BESIDE_OPEN_KEY, POINTING_WORDS, __resetChatBeside, pointedLabel } from "@/lib/chatBeside";
-import { POINT_TIMEOUT_MS, POINTING_ATTR, shownRect, startPointing } from "@/lib/besidePoint";
+import { POINT_SETTLE_MS, POINT_TIMEOUT_MS, POINTING_ATTR, SETTLING_ATTR, shownRect, startPointing } from "@/lib/besidePoint";
 import { meantElement, pointedFrom } from "@/lib/pageContext";
 
 const SECRETS = ["SECRET-TYPED-NOTE", "SECRET-TYPED-ADDRESS", "SECRET-CHOSEN", "SECRET-DRAFT", "SECRET-TEXTAREA"];
 
-const calls = { del: 0, nav: 0, card: 0, pause: 0, trash: 0, notify: 0, tab: 0, dialog: 0 };
+const calls = { del: 0, nav: 0, card: 0, pause: 0, trash: 0, notify: 0, tab: 0, dialog: 0, again: 0 };
 
 /** Every handler the page could act on, each counted under `key`: a press,
  *  its release, its click, a double, middle or right click, a key, its
@@ -150,6 +158,22 @@ function pressEveryWayButClick(el: Element) {
   fireEvent.doubleClick(el);
   fireEvent(el, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
   fireEvent.contextMenu(el);
+}
+
+/** One click as a browser sends it, counted `n` (the `detail` it gives the
+ *  mouse events): a press, its release, the click; the second click of a
+ *  double click ends with `dblclick`. A tap starts with a touch. */
+function realClick(el: Element, n: number, tap = false) {
+  if (tap) {
+    fireEvent.touchStart(el);
+    fireEvent.touchEnd(el);
+  }
+  fireEvent.pointerDown(el);
+  fireEvent.mouseDown(el, { detail: n });
+  fireEvent.pointerUp(el);
+  fireEvent.mouseUp(el, { detail: n });
+  fireEvent.click(el, { detail: n });
+  if (n === 2) fireEvent.doubleClick(el, { detail: 2 });
 }
 
 const outlineBox = () => document.querySelector("[data-testid='beside-point-box']") as HTMLElement | null;
@@ -235,6 +259,17 @@ function Page() {
                   <td>Friday prices</td>
                   <td>Ran fine</td>
                   <td />
+                </tr>
+                {/* As the Workflows page draws a failed run: its Run again
+                    acts on one click. */}
+                <tr data-testid="row-nightly">
+                  <td>Nightly import</td>
+                  <td>Failed: the file was locked</td>
+                  <td>
+                    <button type="button" data-testid="nightly-again" {...counted("again")}>
+                      Run again
+                    </button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -485,6 +520,182 @@ describe("a press on a control's icon or a switch's knob", () => {
     fireEvent.click(del);
     expect(calls.del).toBe(0);
     await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
+  });
+});
+
+describe("the rest of the gesture that picked (review round 4)", () => {
+  it("a double or triple click picks once, and the row's Delete, a switch's knob or a Run again never acts", async () => {
+    openPanel();
+    for (const [id, key, name, tap] of [
+      ["monday-delete", "del", "Monday backup", false],
+      ["monday-knob", "pause", "Monday backup", false],
+      ["nightly-again", "again", "Nightly import", false],
+      // A double tap on a phone: the second tap is kept the same way.
+      ["nightly-again", "again", "Nightly import", true],
+    ] as const) {
+      calls[key] = 0;
+      await pressPoint();
+      const el = screen.getByTestId(id);
+      // The browser's own order: the first click picks; the second (counted
+      // 2, then `dblclick`) and a third come after the pick has ended.
+      realClick(el, 1, tap);
+      realClick(el, 2, tap);
+      realClick(el, 3, tap);
+      expect(calls[key]).toBe(0);
+      expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
+      expect(document.documentElement.hasAttribute(SETTLING_ATTR)).toBe(true);
+      await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent(`Pointing at “${name}”`));
+      // A new click (counted once): the page has it.
+      fireEvent.click(el, { detail: 1 });
+      expect(calls[key]).toBe(1);
+      expect(document.documentElement.hasAttribute(SETTLING_ATTR)).toBe(false);
+      fireEvent.click(screen.getByTestId("chat-beside-pointed-remove"));
+    }
+  });
+
+  it("a held Enter after a keyboard pick repeats into neither the control nor the box, and its release reaches neither", async () => {
+    openPanel();
+    const box = (await screen.findByTestId("chat-beside-box")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "why did this one fail?" } });
+    await pressPoint();
+    const del = screen.getByTestId("monday-delete");
+    del.focus();
+    fireEvent.keyDown(del, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    // Another key pressed and let go meanwhile does not let Enter's release through.
+    fireEvent.keyDown(box, { key: "Shift" });
+    fireEvent.keyUp(box, { key: "Shift" });
+    // Still held, the browser repeats it: on the box that took the focus, or
+    // on the control it was on.
+    for (const el of [box, del]) {
+      const again = createEvent.keyDown(el, { key: "Enter", repeat: true });
+      fireEvent(el, again);
+      expect(again.defaultPrevented).toBe(true);
+    }
+    const up = createEvent.keyUp(box, { key: "Enter" });
+    fireEvent(box, up);
+    expect(up.defaultPrevented).toBe(true);
+    expect(calls.del).toBe(0);
+    expect(S.bodies).toHaveLength(0);
+    // Let go: the next Enter in the box sends, about the row.
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(S.bodies).toHaveLength(1));
+    expect(S.bodies[0].pointed).toMatchObject({ name: "Monday backup", role: "row" });
+  });
+
+  it("a held Space on a focused switch points once; its repeats and release never switch it", async () => {
+    openPanel();
+    await pressPoint();
+    const pause = screen.getByTestId("monday-pause");
+    pause.focus();
+    fireEvent.keyDown(pause, { key: " " });
+    await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
+    for (let i = 0; i < 3; i += 1) {
+      const again = createEvent.keyDown(pause, { key: " ", repeat: true });
+      fireEvent(pause, again);
+      expect(again.defaultPrevented).toBe(true);
+    }
+    const up = createEvent.keyUp(pause, { key: " " });
+    fireEvent(pause, up);
+    expect(up.defaultPrevented).toBe(true);
+    expect(calls.pause).toBe(0);
+    // Let go: the next Space is the page's.
+    fireEvent.keyDown(pause, { key: " " });
+    expect(calls.pause).toBe(1);
+    fireEvent.keyUp(pause, { key: " " });
+    // A release that never came (the window lost the focus, or the key is
+    // pressed afresh) does not keep the key from the page afterwards.
+    for (const lost of ["blur", "fresh press"] as const) {
+      fireEvent.click(screen.getByTestId("chat-beside-pointed-remove"));
+      await pressPoint();
+      pause.focus();
+      fireEvent.keyDown(pause, { key: " " });
+      await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toBeInTheDocument());
+      const before = calls.pause;
+      if (lost === "blur") {
+        fireEvent.blur(window);
+        const late = createEvent.keyUp(pause, { key: " " });
+        fireEvent(pause, late);
+        expect(late.defaultPrevented).toBe(false);
+      } else {
+        fireEvent.keyDown(pause, { key: " " });
+        fireEvent.keyUp(pause, { key: " " });
+      }
+      expect(calls.pause).toBe(before + (lost === "blur" ? 1 : 2));
+    }
+  });
+
+  it("a held Esc ends the pick once; its repeats do not close Chat beside", async () => {
+    openPanel();
+    await pressPoint();
+    const box = screen.getByTestId("chat-beside-box");
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+    const again = createEvent.keyDown(box, { key: "Escape", repeat: true });
+    fireEvent(box, again);
+    expect(again.defaultPrevented).toBe(true);
+    expect(screen.getByTestId("chat-beside")).toBeInTheDocument();
+    fireEvent.keyUp(box, { key: "Escape" });
+    // Let go: Esc closes Chat beside as it always does.
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("chat-beside")).toBeNull());
+  });
+
+  it("what is kept ends at a second with no press, a press outside the page, stop() or the next pick, never at the scrollbar", () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, "", "/schedules");
+    render(<Page />);
+    const html = document.documentElement;
+    const del = screen.getByTestId("monday-delete");
+    const start = () => startPointing({ own: () => [], onPick: () => {}, onEnd: () => {} });
+    // A second with no press on the page; each press kept starts it again.
+    start();
+    realClick(del, 1);
+    expect(html.hasAttribute(SETTLING_ATTR)).toBe(true);
+    vi.advanceTimersByTime(POINT_SETTLE_MS - 1);
+    fireEvent.pointerDown(del);
+    vi.advanceTimersByTime(POINT_SETTLE_MS - 1);
+    fireEvent.pointerDown(del);
+    expect(calls.del).toBe(0);
+    vi.advanceTimersByTime(POINT_SETTLE_MS);
+    expect(html.hasAttribute(SETTLING_ATTR)).toBe(false);
+    fireEvent.pointerDown(del);
+    expect(calls.del).toBe(1);
+    // A press on the scrollbar around the page does not end it; a press
+    // outside the page (the sidebar) does, and goes where it was going.
+    start();
+    realClick(del, 1);
+    fireEvent.pointerDown(document.querySelector("main") as HTMLElement);
+    fireEvent.pointerDown(del);
+    expect(calls.del).toBe(1);
+    fireEvent.pointerDown(screen.getByTestId("nav-watchers"));
+    expect(html.hasAttribute(SETTLING_ATTR)).toBe(false);
+    fireEvent.pointerDown(del);
+    expect(calls.del).toBe(2);
+    // stop(), as a test or the panel calls it.
+    const stop = start();
+    realClick(del, 1);
+    stop();
+    expect(html.hasAttribute(SETTLING_ATTR)).toBe(false);
+    fireEvent.pointerDown(del);
+    expect(calls.del).toBe(3);
+    // The next pick takes over: when it ends, nothing is kept.
+    start();
+    realClick(del, 1);
+    const next = start();
+    expect(html.hasAttribute(SETTLING_ATTR)).toBe(false);
+    next();
+    fireEvent.pointerDown(del);
+    expect(calls.del).toBe(4);
+  });
+
+  it("a frame inside the page takes no click while a pick runs or settles", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync("app/globals.css", "utf8").replace(/\r\n/g, "\n");
+    expect(css).toContain(
+      `html[${POINTING_ATTR}] #main-content iframe,\nhtml[${SETTLING_ATTR}] #main-content iframe {\n  pointer-events: none !important;\n}`,
+    );
   });
 });
 

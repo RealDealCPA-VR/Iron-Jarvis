@@ -32,6 +32,21 @@
  *    pick; the panel's own parts (`own`) are never touched;
  *  - Esc, a minute with no pick, or `stop()` end it.
  *
+ * THE REST OF THE GESTURE (review round 4: a pick ended on the first click,
+ * so the second click of a double click paused a schedule or ran a workflow
+ * again): after a click picks, the page still gets none of that gesture's
+ * later presses (the second and third click of a double or triple click,
+ * the `dblclick`, a second tap) until a press that starts a new one (a
+ * mouse press, release or click counted 0 or 1 by the browser's `detail`), a
+ * press outside the page's content, the next pick, `stop()`, or
+ * `POINT_SETTLE_MS` with no press on the page (`settle`). A key the pick
+ * took (Enter, Space, Esc), held down, keeps its repeats and its release from
+ * the page and from the panel until its release, wherever the focus went
+ * (`holdKey`: a held Enter would otherwise press the button again, or send
+ * the message from the box that took the focus). While a pick runs or
+ * settles a frame inside the page (an app's preview) takes no clicks
+ * (`globals.css`): a click there lands on the page, where the pick reads it.
+ *
  * The dashboard is Iron Jarvis's own page: no other party's script runs in
  * it, so unlike the browser add-on's picker (content/picker.ts) a press is
  * not checked for `isTrusted`. A pick only fills the chip the user sees;
@@ -49,6 +64,16 @@ export const POINT_TIMEOUT_MS = 60_000;
 
 /** On `<html>` while a pick runs: globals.css shows a crosshair over the page. */
 export const POINTING_ATTR = "data-ij-pointing";
+
+/** On `<html>` while the rest of a picking click's gesture is kept from the
+ *  page (`settle`): globals.css keeps a frame in the page from taking it. */
+export const SETTLING_ATTR = "data-ij-point-settling";
+
+/** After a click picks, how long the rest of its gesture is kept from the
+ *  page with no press on the page; each press kept starts it again. Longer
+ *  than the longest double-click time Windows can be set to (900 ms), so the
+ *  second click of a slow double click is still kept. */
+export const POINT_SETTLE_MS = 1_000;
 
 /** Why a pick ended. */
 export type PointEnd = "picked" | "cancelled" | "left" | "timeout" | "stopped";
@@ -74,6 +99,15 @@ const TOUCH_EVENTS = ["touchstart", "touchend"] as const;
 
 /** The press that ends a pick when it lands where the pick cannot take it. */
 const LEAVING_EVENTS = new Set<string>(["pointerdown", "mousedown"]);
+
+/** The presses that carry the browser's click count (`detail`): counted 0 or
+ *  1, they start a new gesture, so the settle after a pick ends there. A
+ *  `pointerdown` or `pointerup` does not say (a browser may give it 0), and a
+ *  `dblclick` is always the rest of one. */
+const COUNTED_EVENTS = new Set<string>(["mousedown", "mouseup", "click", "auxclick"]);
+
+/** The settle in progress, if any: the next pick ends it. */
+let settling: (() => void) | null = null;
 
 /** The input types a user TYPES in (a missing or unknown type is "text"). A
  *  check box, a radio, a button, a file or a colour box is pressed. */
@@ -144,8 +178,9 @@ export function shownRect(el: Element, doc: Document = document): Box | null {
 }
 
 /**
- * Start a pick. Returns `stop()` (idempotent). `onPick` gets what is sent
- * about the picked thing; `onEnd` is called once, whatever ended it.
+ * Start a pick. Returns `stop()` (idempotent): it ends the pick, and the
+ * settle after one. `onPick` gets what is sent about the picked thing;
+ * `onEnd` is called once, whatever ended it.
  */
 export function startPointing(opts: {
   /** The panel's own elements: their events are never touched. */
@@ -154,7 +189,10 @@ export function startPointing(opts: {
   onEnd: (why: PointEnd) => void;
   doc?: Document;
   timeoutMs?: number;
+  settleMs?: number;
 }): () => void {
+  // A new pick takes over from the rest of the last one's gesture.
+  settling?.();
   const doc = opts.doc ?? document;
   const win = doc.defaultView;
   if (!win) {
@@ -163,6 +201,7 @@ export function startPointing(opts: {
   }
   let ended = false;
   let shown: Element | null = null;
+  let endSettle: (() => void) | null = null;
 
   const box = doc.createElement("div");
   box.setAttribute("data-no-page-context", "");
@@ -213,12 +252,92 @@ export function startPointing(opts: {
     return true;
   };
 
+  /** The page's content, where a pick (and its settle) keeps every press. */
+  const onThePage = (t: EventTarget | null): boolean => {
+    const node = t as Node | null;
+    return meantElement(node, doc) !== null || onPageContent(node, doc);
+  };
+
+  /** After a click picks: the rest of its gesture (a double or triple
+   *  click's later presses, the `dblclick`, a second tap) is kept from the
+   *  page too, until a press that starts a new gesture, a press outside the
+   *  page, the next pick, `stop()`, or `POINT_SETTLE_MS` with no press. */
+  const settle = () => {
+    const ms = opts.settleMs ?? POINT_SETTLE_MS;
+    let quiet = setTimeout(done, ms);
+    let over = false;
+    function done() {
+      if (over) return;
+      over = true;
+      clearTimeout(quiet);
+      for (const type of PRESS_EVENTS) win!.removeEventListener(type, onSettlePress, true);
+      for (const type of TOUCH_EVENTS) win!.removeEventListener(type, onSettlePress, true);
+      doc.documentElement.removeAttribute(SETTLING_ATTR);
+      if (settling === done) settling = null;
+      if (endSettle === done) endSettle = null;
+    }
+    function onSettlePress(e: Event) {
+      if (ownTarget(e.target)) return;
+      if (!onThePage(e.target)) {
+        // Not the page: the press goes where it was going, and one that
+        // leaves (not the scrollbar around the page) starts a new gesture.
+        if (LEAVING_EVENTS.has(e.type) && !aroundPageContent(e.target as Node | null, doc)) done();
+        return;
+      }
+      if (COUNTED_EVENTS.has(e.type) && (e as MouseEvent).detail <= 1) {
+        // Counted once: a new gesture. The page has it.
+        done();
+        return;
+      }
+      // A touch is never cancelled (the listener is passive), as in the pick.
+      if ((TOUCH_EVENTS as readonly string[]).includes(e.type)) e.stopImmediatePropagation();
+      else swallow(e);
+      clearTimeout(quiet);
+      quiet = setTimeout(done, ms);
+    }
+    for (const type of PRESS_EVENTS) win!.addEventListener(type, onSettlePress, true);
+    for (const type of TOUCH_EVENTS) win!.addEventListener(type, onSettlePress, { capture: true, passive: true });
+    doc.documentElement.setAttribute(SETTLING_ATTR, "");
+    settling = done;
+    endSettle = done;
+  };
+
+  /** Keys the pick took and that are still held: `holdKey` keeps each one's
+   *  repeats and its release from the page and the panel (wherever the focus
+   *  went) until its release, a fresh press of it, or the window losing the
+   *  focus. */
+  const held = new Map<string, () => void>();
+  const holdKey = (key: string) => {
+    if (held.has(key)) return;
+    const onDown = (d: KeyboardEvent) => {
+      if (d.key !== key) return;
+      if (d.repeat) swallow(d);
+      // Not a repeat: its release was missed (it is pressed again).
+      else release();
+    };
+    const onUp = (u: KeyboardEvent) => {
+      if (u.key !== key) return;
+      swallow(u);
+      release();
+    };
+    function release() {
+      win!.removeEventListener("keydown", onDown, true);
+      win!.removeEventListener("keyup", onUp, true);
+      win!.removeEventListener("blur", release);
+      held.delete(key);
+    }
+    held.set(key, release);
+    win!.addEventListener("keydown", onDown, true);
+    win!.addEventListener("keyup", onUp, true);
+    win!.addEventListener("blur", release);
+  };
+
   const onPress = (e: Event) => {
     if (ownTarget(e.target)) return;
     const meant = meantElement(e.target as Node | null, doc);
     if (meant) {
       swallow(e);
-      if (e.type === "click") pick(meant);
+      if (e.type === "click" && pick(meant)) settle();
       return;
     }
     // On the page's content but nothing it can pick: the page still never
@@ -243,6 +362,8 @@ export function startPointing(opts: {
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       swallow(e);
+      // Held, its repeats would close the panel.
+      holdKey(e.key);
       end("cancelled");
       return;
     }
@@ -252,12 +373,9 @@ export function startPointing(opts: {
     const meant = meantElement(target, doc);
     if (!meant && !onPageContent(target, doc)) return;
     swallow(e);
-    // The key's release must not press the control it was on either.
-    const once = (up: KeyboardEvent) => {
-      win.removeEventListener("keyup", once, true);
-      if (up.key === e.key) swallow(up);
-    };
-    win.addEventListener("keyup", once, true);
+    // Neither its repeats nor its release may press the control it was on,
+    // or send from the box that takes the focus after the pick.
+    holdKey(e.key);
     if (meant) pick(meant);
   };
 
@@ -293,5 +411,8 @@ export function startPointing(opts: {
   win.addEventListener("focusin", onOver, true);
   win.addEventListener("scroll", onScroll, { capture: true, passive: true });
   doc.documentElement.setAttribute(POINTING_ATTR, "");
-  return () => end("stopped");
+  return () => {
+    end("stopped");
+    endSettle?.();
+  };
 }

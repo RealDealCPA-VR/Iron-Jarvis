@@ -1039,3 +1039,12 @@ html[data-ij-pointing] #main-content,
 html[data-ij-pointing] #main-content * {
   cursor: crosshair !important;
 }
+
+/* 38-c review round 4: a frame inside the page (an app's preview, a
+   document's preview) takes no click while a pick runs or while the rest of
+   the picking click is kept from the page: the click lands on the page
+   around the frame, where the pick reads it, and never acts inside it. */
+html[data-ij-pointing] #main-content iframe,
+html[data-ij-point-settling] #main-content iframe {
+  pointer-events: none !important;
+}
