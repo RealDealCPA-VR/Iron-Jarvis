@@ -3804,6 +3804,7 @@ def register(app: FastAPI, d) -> None:
         # per-agent inbox, never in a workspace the remote did not earn.
         documents: list[str] = []
         notes: list[str] = []
+        files: list[tuple[str, bytes]] = []
         entries = rf.parse_files({"files": raw_files}) if raw_files else []
         if entries:
             if not _windowed_ok(
@@ -3813,8 +3814,6 @@ def register(app: FastAPI, d) -> None:
                     status_code=429, detail="too many file deliveries — slow down"
                 )
             import httpx
-
-            from ...tools.base import safe_path
 
             async def _fetch(url: str) -> bytes:
                 # STREAMED, aborted past the cap — never buffer a body whose
@@ -3830,8 +3829,39 @@ def register(app: FastAPI, d) -> None:
                         return bytes(got)
 
             files, notes = await rf.collect(entries, base_url=rec.base_url or "", fetch=_fetch)
+
+        # v1.514.0 (second review F4): how another Iron Jarvis says its run
+        # ended (``outcome`` beside ``kind: "done"``), validated and bounded
+        # (a junk or missing outcome reads as an older peer: as before); the
+        # line opens with it when it was not plain done and says who answered.
+        from ...agents.chat_delivery import remote_report_text
+        from ...agents.threads import report_ending
+
+        ending = report_ending(body, kind)
+        # H-34 part B (H-31's open item): an answer that comes home LATER is
+        # scanned as a tool's result is (``agents/inbound_scan``), with the
+        # words of its own that open and end the line (how its run ended,
+        # the model and provider it names) and, H-34 review 3, the names it
+        # gave its files and the notes on files not saved (they quote those
+        # names and the addresses it gave): one that reads like an order is
+        # held back everywhere it lands (the room, the chat, the phone, a
+        # queued task's row) in Iron Jarvis's own plain line, its files saved
+        # under plain names of Iron Jarvis's own and the notes only counted
+        # (``held_back_files``), and ONE ``context.blocked`` is published
+        # below, once the line is home.
+        from ...agents.inbound_scan import held_back_files as _held_back_files
+        from ...agents.inbound_scan import scan_answer as _scan_answer
+
+        message, ending, _scanned = _scan_answer(
+            message, ending, name, also=[n for n, _b in files] + list(notes)
+        )
+        if _scanned.get("flagged"):
+            files, notes = _held_back_files(files, notes)
+        if files:
+            from ...tools.base import safe_path
+
             total = sum(len(b) for _n, b in files)
-            if files and not _inbound_inbox_budget_ok(name, total):
+            if not _inbound_inbox_budget_ok(name, total):
                 notes.append(
                     f"{len(files)} file(s) not saved — {name} has used today's inbox "
                     f"budget ({_INBOUND_INBOX_DAILY_BYTES // (1024 * 1024)} MB)"
@@ -3857,24 +3887,6 @@ def register(app: FastAPI, d) -> None:
 
             documents = await asyncio.to_thread(_land)
 
-        # v1.514.0 (second review F4): how another Iron Jarvis says its run
-        # ended (``outcome`` beside ``kind: "done"``), validated and bounded
-        # (a junk or missing outcome reads as an older peer: as before); the
-        # line opens with it when it was not plain done and says who answered.
-        from ...agents.chat_delivery import remote_report_text
-        from ...agents.threads import report_ending
-
-        ending = report_ending(body, kind)
-        # H-34 part B (H-31's open item): an answer that comes home LATER is
-        # scanned as a tool's result is (``agents/inbound_scan``), with the
-        # words of its own that open and end the line (how its run ended,
-        # the model and provider it names): one that reads like an order is
-        # held back everywhere it lands (the room, the chat, the phone, a
-        # queued task's row) in Iron Jarvis's own plain line, and ONE
-        # ``context.blocked`` is published below, once the line is home.
-        from ...agents.inbound_scan import scan_answer as _scan_answer
-
-        message, ending, _scanned = _scan_answer(message, ending, name)
         text = remote_report_text(message, name, ending)
         if documents:
             listed = "\n".join(f"- {p}" for p in documents)

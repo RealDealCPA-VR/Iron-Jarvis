@@ -395,6 +395,84 @@ async def test_the_days_runs_named_when_none_started_near_the_time_leave_out_the
     assert "1 run from other clients' work was left out of this client's chat." in res.error, res.error
 
 
+@pytest.mark.asyncio
+async def test_the_run_named_by_its_time_is_the_nearest_one_this_chat_may_be_told(tmp_path):
+    """H-34 review 3: "the 2 pm run" is chosen THROUGH the wall. Mossgiel's
+    run started at 2:05 pm and Larkspur's at 2:40 pm, both near 2 pm. The
+    nearest was chosen first and the wall then refused it, so Larkspur's chat
+    heard only a count; now it is told Larkspur's run, and Mossgiel's nearer
+    one is counted. With only Mossgiel's run near the time, the count alone."""
+    s = await _seed(tmp_path, kinds=())
+    mend = _run(s.p, "Mend the pug mill", at=s.at(14, 5), ws=s.moss)
+    w_moss = await _write(s.p, s.moss, mend, "pug-mill.txt", "new belt\n")
+    _stamp(s.p, [w_moss], s.at(14, 10))
+    trim = _run(s.p, "Trim the hedge", at=s.at(14, 40), ws=s.lark)
+    w_lark = await _write(s.p, s.lark, trim, "hedge.txt", "trimmed\n")
+    _stamp(s.p, [w_lark], s.at(14, 45))
+    out, data = await _told(s, {"run": "the 2 pm run"})
+    told = out + json.dumps(data)
+    assert w_lark in out and "hedge.txt" in out and "Trim the hedge" in out, out
+    for name in ("Mend the pug mill", "pug-mill", w_moss, mend):
+        assert name not in told, (name, out)
+    assert "1 run from other clients' work was left out of this client's chat." in out, out
+    assert data.get("count") == 1 and data.get("left_out") == 1, data
+    # Larkspur's run is 100 minutes from 1 pm, past RUN_NEAR_MIN: only
+    # Mossgiel's started near it, so only the count is said.
+    out, data = await _told(s, {"run": "the 1 pm run"})
+    told = out + json.dumps(data)
+    assert "hedge" not in told and "Mend the pug mill" not in told, out
+    assert out == "1 run from other clients' work was left out of this client's chat.", out
+    assert data.get("count") == 0 and data.get("left_out") == 1, data
+
+
+@pytest.mark.asyncio
+async def test_the_no_run_sentence_walls_the_days_runs_before_it_keeps_the_last_eight(tmp_path):
+    """H-34 review 3: the day's runs named when none started near the time
+    are the last eight THIS chat may be told. Cut to the last eight first,
+    eight later runs of Mossgiel's left Larkspur's own run unnamed."""
+    s = await _seed(tmp_path, kinds=())
+    _run(s.p, "Trim the hedge", at=s.at(8, 0), ws=s.lark)
+    for i in range(8):
+        _run(s.p, f"Fire kiln load {i}", at=s.at(9 + i, 0), ws=s.moss)
+    with wall.turn_scope(_larkspur_turn(s)):
+        res = await s.p.registry.get("changes_list").execute({"run": "the 11:30 pm run"}, _ctx(s.p, s.lark))
+    assert res.ok is False
+    assert "Runs that day: “Trim the hedge” at " in res.error, res.error
+    assert "Fire kiln load" not in res.error, res.error
+    assert "8 runs from other clients' work were left out of this client's chat." in res.error, res.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{"story": True}, {"date": "today"}])
+async def test_a_local_only_name_stays_out_on_the_phone_and_for_another_app_where_it_may_be_recalled(
+        tmp_path, args):
+    """H-34: on the phone and in another app's task no Local only name is
+    told (13-a: the phone's messaging service and another app are never on
+    this network), even inside work that may recall Local only work. A
+    Local only run in a folder of nobody's: its name is told off the phone,
+    and on the phone and to another app only in the Local only words."""
+    from iron_jarvis.providers import egress
+
+    s = await _seed(tmp_path, kinds=())
+    sid = _started(s.p, "Quince jam batch", s.at(10, 0), ws=s.plain, options={"local_only": True})
+    w = await _write(s.p, s.plain, sid, "jars.txt", "six jars\n")
+    _stamp(s.p, [w], s.at(10, 5))
+    _ended(s.p, sid, s.at(10, 9))
+    with egress.local_only_scope(True):
+        off, _ = await _told(s, args)
+        token = failure_words.mark_answers_the_phone(True)
+        try:
+            phone = await _told(s, args, turn=wall.turn_wall(s.p.engine, "", ASK))
+        finally:
+            failure_words.reset_answers_the_phone(token)
+        outside = await _told(s, args, turn=wall.outside_and_map(s.p.engine)[0])
+    assert "Quince jam batch" in off and w in off, off
+    for where, (out, data) in (("phone", phone), ("another app", outside)):
+        told = out + json.dumps(data)
+        assert "Quince jam batch" not in told, (where, out)
+        assert w in out and "Local only" in out, (where, out)
+
+
 # --------------------------------------------------------------------------- #
 # 3. another app's task, the phone, a wall that cannot be read
 # --------------------------------------------------------------------------- #

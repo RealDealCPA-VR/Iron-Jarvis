@@ -140,8 +140,13 @@ chat."), never whose. The same holds for "what changed today?", for one run
 ("what did the 2 pm run change?") and in a task an agent runs in that
 folder.
 
+- **One run by its time** is the run nearest that time that this chat may
+  be told: another client's run that started nearer is counted, never
+  named. When no run started near the time, the runs the answer names are
+  the day's last ones this chat may be told.
 - **On your phone**, the answer tells only the work of clients your message
-  names, and no chat whose name names another client.
+  names, and no chat whose name names another client. Neither the phone
+  nor another app is told the name of a Local only chat or run.
 - **Another app's task** (an app connected to Iron Jarvis) that works in a
   folder that is no client's is told no client's work at all. One that
   works in a client's own folder is told only that client's work, and its
@@ -166,10 +171,12 @@ folder.
 computers finishes a task in its own time and sends the answer back, or
 answers a chat you sent there with **Send to desk**, its words are checked
 before they reach the chat or your phone, the name of the model it says
-answered included. An answer whose words read like an order to Iron Jarvis
-is held back, and in its place the line says so in plain words ("desk's
-answer was held back because it looked like text telling the AI to ignore
-its instructions."). What a helper wrote is held back too when it reads
+answered and the names of the files it sends included. An answer whose words
+read like an order to Iron Jarvis is held back, and in its place the line
+says so in plain words ("desk's answer was held back because it looked like
+text telling the AI to ignore its instructions."). The files it sent are
+still saved, under plain names ("file-1.txt"), and a file it sent that could
+not be saved is only counted. What a helper wrote is held back too when it reads
 like an order, when a coding tool that has Iron Jarvis's tools checks on
 work it handed that helper. Either way the bell shows **Blocked 1 suspicious passage from …** and what
 it looked like (for a coding tool, the first time on its connection); for

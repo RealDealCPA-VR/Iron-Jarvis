@@ -21,14 +21,21 @@ user's OWN screens (the room, the chat, the phone), so what it leaves there
 is Iron Jarvis's own plain line (:func:`held_back_words`, the kind in the
 bell's words), never the fence's "[content withheld — suspected …]", which
 quoted the order itself and named the detector's category; a helper's words
-read by a coding tool's model keep the fence's words. Pure but for
-:func:`publish_held_back`; never raises.
+read by a coding tool's model keep the fence's words. H-34 review 3: the
+names another computer gives the files it sends, and the notes on files not
+saved (they quote those names and the addresses it gave), are its words too:
+scanned with the answer, and when it is held back its files are still saved,
+under plain names of Iron Jarvis's own, and the notes only counted
+(:func:`held_back_files`). Pure but for :func:`publish_held_back`; never
+raises.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+import re
+from pathlib import PurePosixPath
+from typing import Any, Iterable
 
 log = logging.getLogger("ironjarvis.agents")
 
@@ -64,12 +71,16 @@ def held_back_words(name: Any, inj: dict[str, Any]) -> str:
     return HELD_BACK.format(name=who, kind=KIND_WORDS.get(category, OTHER_KIND))
 
 
-def scan_answer(message: Any, ending: Any = None, name: Any = "") -> tuple[str, Any, dict[str, Any]]:
+def scan_answer(message: Any, ending: Any = None, name: Any = "",
+                also: Iterable[Any] = ()) -> tuple[str, Any, dict[str, Any]]:
     """``(message, ending, verdict)`` for an answer another computer sent
     home: its message and its own words in ``ending`` (the sentence for how
     its run ended, which opens the line, and the model and provider it
     says answered, which end it: H-34 review 2) scanned together by
-    ``detect_injection``. Flagged: the message is :func:`held_back_words`
+    ``detect_injection``, with ``also`` (H-34 review 3: the names it gave
+    its files and the notes on files not saved, which quote those names and
+    the addresses it gave; the caller then holds them back too,
+    :func:`held_back_files`). Flagged: the message is :func:`held_back_words`
     for the computer ``name`` and those words are dropped (the line then
     opens with Iron Jarvis's own words for the outcome and says no model).
     Otherwise all exactly as they came. Never raises (a scan that fails
@@ -79,7 +90,8 @@ def scan_answer(message: Any, ending: Any = None, name: Any = "") -> tuple[str, 
     try:
         from ..computeruse.safety import detect_injection
 
-        inj = detect_injection("\n".join(b for b in (*own, text) if b))
+        more = [str(b or "") for b in also or ()]
+        inj = detect_injection("\n".join(b for b in (*own, text, *more) if b))
     except Exception:  # noqa: BLE001 — unsure: held back
         log.warning("an answer from another computer could not be scanned; it is held back", exc_info=True)
         inj = {"flagged": True, "category": "unscanned", "reason": "the answer could not be checked"}
@@ -88,6 +100,32 @@ def scan_answer(message: Any, ending: Any = None, name: Any = "") -> tuple[str, 
     if isinstance(ending, dict):
         ending = {k: v for k, v in ending.items() if k not in _ENDING_WORDS}
     return held_back_words(name, inj), ending, inj
+
+
+#: H-34 review 3: the name a file of a held-back answer is saved under, in
+#: the inbox (``remote_files.unique_path`` numbers a second one).
+HELD_FILE_NAME = "file-{n}{ext}"
+#: ... and what "Not saved:" says of files of a held-back answer that were
+#: not saved: how many, never the names and addresses the notes quote.
+HELD_NOT_SAVED = "{n} file{s}"
+_EXT = re.compile(r"\.[A-Za-z0-9]{1,8}")
+
+
+def held_back_files(files: list[tuple[str, bytes]], notes: list[str]) -> tuple[list[tuple[str, bytes]], list[str]]:
+    """``(files, notes)`` of an answer :func:`scan_answer` held back (H-34
+    review 3): every file is still saved, under :data:`HELD_FILE_NAME`
+    (numbered in order; it keeps only a plain extension of its own name, a
+    dot and at most eight letters or digits), and the notes, which quote
+    that computer's names and addresses, become one count
+    (:data:`HELD_NOT_SAVED`). Pure."""
+    kept: list[tuple[str, bytes]] = []
+    for n, (fname, blob) in enumerate(files or [], 1):
+        suffix = PurePosixPath(str(fname or "")).suffix
+        ext = suffix if _EXT.fullmatch(suffix) else ""
+        kept.append((HELD_FILE_NAME.format(n=n, ext=ext), blob))
+    count = len(notes or [])
+    held = [HELD_NOT_SAVED.format(n=count, s="" if count == 1 else "s")] if count else []
+    return kept, held
 
 
 async def publish_held_back(bus: Any, *, source: str, inj: dict[str, Any], chat_thread_id: str = "",
@@ -121,4 +159,7 @@ async def publish_held_back(bus: Any, *, source: str, inj: dict[str, Any], chat_
         log.debug("context.blocked could not be published", exc_info=True)
 
 
-__all__ = ["HELD_BACK", "HELD_BACK_UNCHECKED", "KIND_WORDS", "held_back_words", "publish_held_back", "scan_answer"]
+__all__ = [
+    "HELD_BACK", "HELD_BACK_UNCHECKED", "HELD_FILE_NAME", "HELD_NOT_SAVED", "KIND_WORDS", "held_back_files",
+    "held_back_words", "publish_held_back", "scan_answer",
+]

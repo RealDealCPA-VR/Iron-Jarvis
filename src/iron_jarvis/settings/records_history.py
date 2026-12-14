@@ -1935,25 +1935,27 @@ class ChangesListTool(Tool):
             return await self._story(args, day, recall_local, turn, phone)
         source = None
         session_ids = None
+        runs_held = 0
+        runs_held_words = ""
         run_ref = str(args.get("run") or "").strip()
         if run_ref:
-            def _resolve() -> tuple[Any, Any, str, str]:
+            def _resolve() -> tuple[Any, Any, str, int, str]:
+                # H-34: the run is chosen THROUGH the turn's wall
+                # (``resolve_run_told``): one named by its id that the wall
+                # refuses is counted, never named; one named by its time is
+                # the nearest the wall lets through (H-34 review 3), and the
+                # nearer runs it refused are counted.
                 walled = DW.DayWall.of(engine, turn, phone=phone)
-                src, ids, why = RD.resolve_run(engine, run_ref, day, recall_local=recall_local, wall=walled)
-                if not why and src is not None and not walled.open:
-                    sid = str(src.get("id") or "")
-                    if sid not in walled.runs_told([sid], {sid: str(src.get("name") or "")}):
-                        # H-34: a run of work this turn may not be told:
-                        # counted, never named.
-                        return None, None, "", walled.left(1, "run")
-                return src, ids, why, ""
+                src, ids, why, n = RD.resolve_run_told(engine, run_ref, day, recall_local=recall_local,
+                                                       wall=walled)
+                return src, ids, why, n, walled.left(n, "run")
 
-            source, session_ids, problem, held = await asyncio.to_thread(_resolve)
+            source, session_ids, problem, runs_held, runs_held_words = await asyncio.to_thread(_resolve)
             if problem:
                 return ToolResult(ok=False, error=problem)
-            if held:
-                return ToolResult(ok=True, output=held, data={"changes": [], "count": 0, "cannot": [],
-                                                               "left_out": 1})
+            if runs_held and not session_ids:
+                return ToolResult(ok=True, output=runs_held_words,
+                                  data={"changes": [], "count": 0, "cannot": [], "left_out": runs_held})
         cfg = self.platform.config
 
         def _read() -> tuple[dict[str, Any], int, str]:
@@ -2008,7 +2010,9 @@ class ChangesListTool(Tool):
         gone = str(cleared["words"]) if cleared else ""
         data = {
             "changes": rows, "count": len(rows), "total": total, "hours": hours,
-            "cannot": cannot, "more": listed["more"], "cleared": cleared, "left_out": left_n,
+            # H-34 review 3: the runs nearer the time than the one told,
+            # which the wall refused, are counted with what it left out.
+            "cannot": cannot, "more": listed["more"], "cleared": cleared, "left_out": left_n + runs_held,
             **({"date": day.isoformat()} if day is not None else {}),
             **({"source": _safe_source(source, listed["rows"] + listed["cannot"], recall_local)} if run_ref else {}),
         }
@@ -2024,7 +2028,8 @@ class ChangesListTool(Tool):
                 head = f"No {noun}s are listed {'from ' if run_ref else ''}{span}."
             else:
                 head = f"No {noun}s {'from ' if run_ref else ''}{span}."
-            return ToolResult(ok=True, output=" ".join(b for b in (head, left_words, gone, note) if b), data=data)
+            return ToolResult(ok=True, output=" ".join(
+                b for b in (head, runs_held_words, left_words, gone, note) if b), data=data)
         # H-34 review 2: past the rows one list reads, the total is a floor.
         of = f"at least {total}" if listed.get("scan_capped") else str(total)
         lines = [
@@ -2058,6 +2063,8 @@ class ChangesListTool(Tool):
                 where = "" if run_ref else RD.source_words(src)
                 head = " · ".join(b for b in (c.get("clock") or "", where) if b)
                 lines.append(f"- {head} — {c['what']} ({c['why']})")
+        if runs_held_words:
+            lines.append(runs_held_words)
         if left_words:
             lines.append(left_words)
         if gone:

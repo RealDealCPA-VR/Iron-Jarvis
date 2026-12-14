@@ -1047,7 +1047,7 @@ def _named_runs(db: Any, rows: list[Any]) -> list[tuple[str, Any]]:
 
 
 def resolve_run(
-    engine: Any, ref: Any, day: date | None = None, *, recall_local: bool = False, wall: Any = None,
+    engine: Any, ref: Any, day: date | None = None, *, recall_local: bool = False,
 ) -> tuple[dict[str, Any] | None, list[str], str]:
     """``(source, session_ids, problem)`` for a run named by its id or by
     the time it started ("the 3 pm run": the run of *day*, default today,
@@ -1056,23 +1056,46 @@ def resolve_run(
     helpers. ``problem`` is the sentence when there is no such run (naming
     the day's runs); it is told to a model, so with ``recall_local`` False
     (the default: fail closed) a Local only run is "a Local only run",
-    never its name (40-a review). ``wall`` (H-34, a
-    ``records_day_wall.DayWall``): the day's runs it may not name are left
-    out of that sentence and counted. Blocking."""
+    never its name (40-a review). No client wall: a turn that is walled
+    asks :func:`resolve_run_told`. Blocking."""
+    src, ids, problem, _held = resolve_run_told(engine, ref, day, recall_local=recall_local)
+    return src, ids, problem
+
+
+def resolve_run_told(
+    engine: Any, ref: Any, day: date | None = None, *, recall_local: bool = False, wall: Any = None,
+) -> tuple[dict[str, Any] | None, list[str], str, int]:
+    """:func:`resolve_run` THROUGH a turn's client wall (H-34; ``wall`` a
+    ``records_day_wall.DayWall``, none or open: as :func:`resolve_run`):
+    ``(source, session_ids, problem, held)``. A run named by its id that the
+    wall refuses: no source, no problem, ``held`` 1. A run named by its time
+    (H-34 review 3) is the NEAREST run within ``RUN_NEAR_MIN`` minutes THE
+    WALL LETS THROUGH, never the nearest of all then refused: ``held`` counts
+    the nearer runs it refused (all of them, with no source, when it refused
+    every run near that time). The no-run sentence reads the day's runs
+    through the wall before it keeps the last eight (:func:`_no_run_words`).
+    Blocking."""
     from sqlmodel import select
 
     from ..core.db import session_scope
     from ..core.models import Session
 
+    walled = wall is not None and not getattr(wall, "open", False)
     words = " ".join(str(ref or "").split())[:200]
     if not words:
-        return None, [], "Say which run: its time (\"the 3 pm run\") or its id."
+        return None, [], "Say which run: its time (\"the 3 pm run\") or its id.", 0
     with session_scope(engine) as db:
         if words.startswith("build:") or db.get(Session, words) is not None:
             src = sources_for(db, [words], engine=engine).get(words)
-            return src, (run_family(db, words) if not words.startswith("build:") else [words]), ""
+            if walled and src is not None:
+                sid = str(src.get("id") or words)
+                if sid not in wall.runs_told([sid], {sid: str(src.get("name") or "")}):
+                    # H-34: a run of work this turn may not be told: counted,
+                    # never named.
+                    return None, [], "", 1
+            return src, (run_family(db, words) if not words.startswith("build:") else [words]), "", 0
         if words.lower() in ("chat", "settings"):
-            return None, [], "That is not one run. Name a run by its time, or the changes by their ids."
+            return None, [], "That is not one run. Name a run by its time, or the changes by their ids.", 0
         named = _time_named(words)
         day = day or today_local()
         since, until = day_bounds(day)
@@ -1087,50 +1110,70 @@ def resolve_run(
             return None, [], _no_run_words(
                 db, engine, runs, day, "Say when it started (\"the 3 pm run\") or give its id.", recall_local,
                 wall,
-            )
+            ), 0
         want = datetime.combine(day, dtime(named[0], named[1])).astimezone()
         want_utc = want.astimezone(timezone.utc).replace(tzinfo=None)
-        best, gap = None, None
+        near: list[tuple[float, str]] = []
         for sid, at in runs:
             if at is None:
                 continue
-            at = H._naive(at)
-            d = abs((at - want_utc).total_seconds())
-            if gap is None or d < gap:
-                best, gap = sid, d
-        if best is None or gap is None or gap > RUN_NEAR_MIN * 60:
+            gap = abs((H._naive(at) - want_utc).total_seconds())
+            if gap <= RUN_NEAR_MIN * 60:
+                near.append((gap, sid))
+        # Nearest first; of two as near, the one that started first (stable).
+        near.sort(key=lambda g: g[0])
+        if not near:
             return None, [], _no_run_words(
                 db, engine, runs, day, f"No run started near {clock(want)} on {day_words(day)}.", recall_local,
                 wall,
-            )
-        src = sources_for(db, [best], engine=engine).get(best)
-        return src, run_family(db, best), ""
+            ), 0
+        if not walled:
+            best = near[0][1]
+            return sources_for(db, [best], engine=engine).get(best), run_family(db, best), "", 0
+        ids = [sid for _gap, sid in near]
+        srcs = sources_for(db, ids, engine=engine)
+        told = wall.runs_told(ids, {sid: str((srcs.get(sid) or {}).get("name") or "") for sid in ids})
+        held = 0
+        for sid in ids:
+            if sid in told:
+                return srcs.get(sid), run_family(db, sid), "", held
+            held += 1
+        return None, [], "", held
 
 
 #: A Local only run, as a turn that may not recall Local only work is told it.
 LOCAL_RUN_WORDS = "a Local only run"
+#: The most runs the no-run sentence names.
+NO_RUN_NAMES = 8
 
 
 def _no_run_words(db: Any, engine: Any, runs: list[Any], day: date, head: str, recall_local: bool,
                   wall: Any = None) -> str:
-    """*head*, then the day's runs by name and time (the last eight) — a
-    Local only run named only as :data:`LOCAL_RUN_WORDS` unless
-    *recall_local* (the sentence is told to a model); H-34: a run *wall*
-    may not name is left out and counted. Blocking."""
+    """*head*, then the day's runs by name and time (the last
+    :data:`NO_RUN_NAMES`) — a Local only run named only as
+    :data:`LOCAL_RUN_WORDS` unless *recall_local* (the sentence is told to a
+    model); H-34: a run *wall* may not name is left out and counted, and
+    (H-34 review 3) the day's runs are read through the wall BEFORE the last
+    eight are kept, so another client's later runs never leave this turn's
+    own unnamed. Blocking."""
     if not runs:
         return f"{head} No run started on {day_words(day)}."
-    last = runs[-8:]
-    srcs = sources_for(db, [sid for sid, _at in last], engine=engine)
-    present = [(sid, at) for sid, at in last if sid in srcs]
-    told = {sid for sid, _at in present} if wall is None else wall.runs_told(
-        [sid for sid, _at in present], {sid: str(srcs[sid].get("name") or "") for sid, _at in present},
-    )
+    walled = wall is not None and not getattr(wall, "open", False)
+    pool = runs if walled else runs[-NO_RUN_NAMES:]
+    srcs = sources_for(db, [sid for sid, _at in pool], engine=engine)
+    present = [(sid, at) for sid, at in pool if sid in srcs]
+    held = 0
+    if walled:
+        told = wall.runs_told(
+            [sid for sid, _at in present], {sid: str(srcs[sid].get("name") or "") for sid, _at in present},
+        )
+        held = sum(1 for sid, _at in present if sid not in told)
+        present = [(sid, at) for sid, at in present if sid in told][-NO_RUN_NAMES:]
     listed = ", ".join(
         (f"{LOCAL_RUN_WORDS} at {clock(at)}" if srcs[sid].get("local_only") and not recall_local
          else f"“{srcs[sid]['name']}” at {clock(at)}")
-        for sid, at in present if sid in told
+        for sid, at in present
     )
-    held = sum(1 for sid, _at in present if sid not in told)
     parts = [head]
     if listed:
         parts.append(f"Runs that day: {listed}.")
