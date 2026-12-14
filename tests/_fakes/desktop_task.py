@@ -58,6 +58,10 @@ class FakeDesk:
     def __init__(self, windows: "list[dict[str, Any]] | None" = None) -> None:
         self.windows = [dict(w) for w in (windows if windows is not None else [NOTEPAD])]
         self.nodes = nodes()
+        #: A window's own controls, by its id (35-c review 6: two windows of
+        #: one program, each with its own document); any other window shows
+        #: :attr:`nodes`.
+        self.by_window: dict[str, list[dict[str, Any]]] = {}
         self.asks: list[dict[str, Any]] = []
         self.acts: list[dict[str, Any]] = []
         #: Called with each act request before it is answered.
@@ -69,6 +73,9 @@ class FakeDesk:
 
     def ops(self) -> list[str]:
         return [str(r.get("op")) for r in self.asks]
+
+    def nodes_of(self, window: Any) -> list[dict[str, Any]]:
+        return self.by_window.get(str(window or ""), self.nodes)
 
     async def ask(self, request: dict[str, Any], timeout: float = 0.0) -> dict[str, Any]:
         self.asks.append(json.loads(json.dumps(request)))
@@ -86,7 +93,7 @@ class FakeDesk:
             # As deep as asked, as the reading child reads (its default 12).
             limit = int(request.get("depth") or 12)
             return {"ok": True, "window": {k: target[k] for k in ("id", "title", "product", "rect")},
-                    "nodes": [dict(n) for n in self.nodes if int(n.get("depth") or 0) <= limit],
+                    "nodes": [dict(n) for n in self.nodes_of(target["id"]) if int(n.get("depth") or 0) <= limit],
                     "truncated": False, "hidden_values": 0}
         if op == "picture":
             return {"ok": True, "png": PNG}
@@ -99,7 +106,7 @@ class FakeDesk:
             if asyncio.iscoroutine(maybe):
                 await maybe
         el = request.get("element") or {}
-        for n in self.nodes:
+        for n in self.nodes_of(request.get("window")):
             if n["id"] == el.get("id"):
                 if request.get("action") == "set_value":
                     n["value"] = str(request.get("value") or "")
@@ -157,24 +164,26 @@ def chat_ctx(platform: Any, folder: Any, turn: str, thread: str = "thread-35c") 
     )
 
 
-def note_steps(ctx: Any, *steps: tuple[str, str, dict[str, Any]]) -> None:
+def note_steps(ctx: Any, *steps: tuple[str, str, dict[str, Any]], window: "dict[str, Any] | None" = None) -> None:
     """Note done actions straight into the recorder, as ``acting`` does after
-    each one: ``(action, control name, extra)``."""
+    each one: ``(action, control name, extra)``, in ``window`` (Notepad's
+    "Untitled" window unless named)."""
     from iron_jarvis.desktop import recording
 
     by_name = {n["name"]: n for n in nodes()}
     for action, name, extra in steps:
-        recording.note(ctx, NOTEPAD, by_name[name], action, **extra)
+        recording.note(ctx, window or NOTEPAD, by_name[name], action, **extra)
 
 
 def save_default(platform: Any, folder: Any, *, name: str = TASK, checks: Any = None,
-                 extra_steps: tuple = ()) -> Any:
+                 extra_steps: tuple = (), window: "dict[str, Any] | None" = None) -> Any:
     """A saved task (type the note, tick Word wrap), straight through the
-    recorder and ``save_task``, as the chat tool saves it."""
+    recorder and ``save_task``, as the chat tool saves it; done in ``window``
+    (Notepad's "Untitled" window unless named)."""
     from iron_jarvis.desktop import recording
 
     ctx = chat_ctx(platform, folder, "turn-35c-save")
-    note_steps(ctx, ("set_value", "Text editor", {}), ("press", "Word wrap", {}), *extra_steps)
+    note_steps(ctx, ("set_value", "Text editor", {}), ("press", "Word wrap", {}), *extra_steps, window=window)
     return recording.save_task(
         platform.config.home, recording.chat_key(ctx), ctx, name=name,
         checks=CHECKS if checks is None else checks, always_type={"1": ALWAYS},

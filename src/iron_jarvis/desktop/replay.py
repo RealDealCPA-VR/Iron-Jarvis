@@ -19,6 +19,12 @@ It follows the recorded browser task's contract (``browser/replay.py``,
   found by its exact role and name: none, or more than one, stops the run
   at that step and says which. A program with no window open stops it
   "Needs you". The closing read reads only a window the run did a step in.
+* NEVER TYPED OVER: the title is all a window is told apart by (a file of
+  the same name in another folder looks the same), and typing replaces ALL
+  of a box's text, so a typing step types only into a box that is empty, or
+  holds the very text it types, or what this run typed there
+  (:func:`box_ok`); anything else stops the run "Needs you" with nothing
+  typed, and its words never say what the box holds.
 * THE SAME ONE PATH: each step is done through the shipped acting tool
   (``desktop/acting._ActTool.execute``) on what that look read: the never
   list, the program's own act answer, a Save dialog's path checked by code
@@ -202,6 +208,20 @@ NO_TITLE = "the title of {name}'s window could not be read, so it cannot be told
 SEVERAL_TITLED = "more than one window of {name} has the title “{want}” it had when the task was saved"
 #: The closing read finds no window the run did a step in (``"gone"``).
 GONE = "the window of {name} it worked in is not open now"
+#: A typing step's box holds text this task did not put there
+#: (:func:`box_ok`): typing replaces ALL of a box's text, so nothing is typed.
+#: Never what the box holds (another file's text, someone's draft).
+BOX_HOLDS = (
+    "Needs you: step {n} ({said}) was not done: that box already holds text this task did not put there, "
+    "and typing would replace all of it. Before the next run, leave it empty, or holding only the text the "
+    "task types. Nothing was done in it."
+)
+#: Check it's words for the first step's box (:func:`box_ok`).
+PRECHECK_BOX = (
+    "{who} is open, but the {role} “{name}” the first step types in already holds text this task did not put "
+    "there, so a run would stop there: typing would replace all of it. Leave it empty, or holding only the "
+    "text the task types, then check again."
+)
 
 
 def after_done(words: str, n: int, done: int, total: int, name: str = "") -> str:
@@ -665,6 +685,27 @@ def window_words(
     return OTHER_TITLE.format(name=name, seen=_said_title(seen.get("title")), want=want)
 
 
+def box_ok(node: Mapping[str, Any], text: Any, typed_here: Any = None) -> bool:
+    """Whether a typing step may type ``text`` into the box ``node``, as the
+    look read it just before the step. Typing replaces ALL of a box's text
+    (UI Automation SetValue), and a run tells windows apart by their title
+    only (a file of the same name in another folder looks the same), so only
+    a box that holds nothing, or exactly the text the step types (left by an
+    earlier run), or what THIS run typed there itself (``typed_here``), white
+    space aside. The look gives no value for an empty box (nor for one whose
+    text is its own name). A box whose text is not read (a private field) is
+    the acting tool's to refuse, in its own words. Pure."""
+    from .acting import NOT_READ  # noqa: PLC0415
+
+    value = node.get("value")
+    if value is None or value == NOT_READ:
+        return True
+    have = " ".join(str(value).split())
+    if not have:
+        return True
+    return have in {" ".join(str(t).split()) for t in (text, typed_here) if t is not None}
+
+
 def find_controls(nodes: Iterable[Mapping[str, Any]], control: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The controls a look read that ARE the recorded one: the exact role and
     name (white space and case aside), and, when the recording kept the
@@ -753,6 +794,9 @@ async def run_steps(
     #: put on a title is its own, and the closing read reads only these.
     acted: dict[str, dict[str, Any]] = {}
     acted_order: list[str] = []
+    #: What this run typed, by (window id, control id): a later typing step
+    #: may replace only that, or the text it types (:func:`box_ok`).
+    typed: dict[tuple[str, str], str] = {}
 
     def halted() -> bool:
         if stopped is None:
@@ -846,10 +890,13 @@ async def run_steps(
         why, words, data = miss
         name = str((step.get("program") or {}).get("name") or "the program")
         if why == "unsaved":
-            # Someone's changes may be there: the person saves or closes them.
+            # Someone's changes may be there: the person saves or closes them,
+            # and leaves the window the task was saved in (saving a new
+            # document gives its window a file's name).
             return stop(NEEDS_YOU, n, (
                 f"Needs you: {words}, so step {n} ({step_words(step)}) was not done: a step could replace them. "
-                "Save them or close that window before the next run. Nothing was done in it."
+                f"Before the next run, save or close them, and leave a window of {name} titled "
+                f"“{_flat(step.get('title'), TITLE_SAID)}” open with nothing unsaved in it. Nothing was done in it."
             ))
         if why in _TITLE_WHYS:
             return stop(FAILED, n, (
@@ -922,13 +969,18 @@ async def run_steps(
                     f"Step {n} did not match: more than one {_flat(ctl.get('role'), 30)} “{_flat(ctl.get('name'))}” "
                     "is in the window now."
                 ))
+            kind = step.get("kind")
+            box = (str(seen["window"].get("id") or ""), str(hits[0].get("id") or ""))
+            # A typing step never types over text this task did not put there
+            # (a Save box's name is checked as a path by the acting tool).
+            if kind == "type" and not step.get("path_box") and not box_ok(hits[0], step.get("text"), typed.get(box)):
+                return stop(NEEDS_YOU, n, BOX_HOLDS.format(n=n, said=said))
             if halted():
                 return halt_words(n, f"step {n}")
             tool = tools.get(STEP_TOOL.get(str(step.get("kind") or ""), ""))
             if tool is None:
                 return stop(FAILED, n, f"Step {n} is not a step Iron Jarvis knows.")
             args: dict[str, Any] = {"window": str(seen["window"].get("id") or ""), "control": str(hits[0]["id"])}
-            kind = step.get("kind")
             if kind == "type":
                 args["text"] = str(step.get("text") or "")
             elif kind == "choose":
@@ -938,6 +990,8 @@ async def run_steps(
             res = await tool.execute(args, ctx)
             if res.ok:
                 done += 1
+                if kind == "type":
+                    typed[box] = args["text"]
                 wid = str(seen["window"].get("id") or "")
                 acted[wid] = dict(seen["window"])
                 if wid in acted_order:
@@ -1288,12 +1342,13 @@ def tools_of(reg: Any) -> dict[str, Any]:
     return out
 
 
-def _precheck_window_words(clause: str, why: str) -> str:
+def _precheck_window_words(clause: str, why: str, step: Mapping[str, Any]) -> str:
     """Check it's words for a window that is not the first step's."""
     text = clause[:1].upper() + clause[1:]
     if why == "unsaved":
-        return (f"{text}, so the task would not run in it: a step could replace them. Save them or close that "
-                "window, then check again.")
+        return (f"{text}, so the task would not run in it: a step could replace them. Save or close them, and "
+                f"leave a window titled “{_flat(step.get('title'), TITLE_SAID)}” open with nothing unsaved in it, "
+                "then check again.")
     if why == "several":
         return f"{text}; close the others, then check again."
     if why == "no_title":
@@ -1338,7 +1393,7 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
         who = first["program"]["name"]
         if window is None:
             if why in _TITLE_WHYS:
-                return {"ok": False, "words": _precheck_window_words(window_words(rows, first, why), why)}
+                return {"ok": False, "words": _precheck_window_words(window_words(rows, first, why), why, first)}
             if why == "moved":
                 return {"ok": False, "words": MOVED.format(name=who, what="the task cannot run in it")}
             return {"ok": False, "words": f"{who} has no window open. Open it, then check again."}
@@ -1351,7 +1406,9 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
         read_window = (seen or {}).get("window") if isinstance((seen or {}).get("window"), Mapping) else None
         again = "title" if not _same_window(read_window, window) else window_mismatch(read_window or {}, first)
         if again:
-            return {"ok": False, "words": _precheck_window_words(window_words(rows, first, again, read_window), again)}
+            return {"ok": False, "words": _precheck_window_words(
+                window_words(rows, first, again, read_window), again, first,
+            )}
         nodes = seen["nodes"] if seen else []
         missing = [s for s in wanted[:1] if len(find_controls(nodes, s["control"])) != 1]
         if missing:
@@ -1359,6 +1416,14 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
             return {"ok": False, "words": (
                 f"{who} is open, but its window does not show exactly one {_flat(ctl.get('role'), 30)} "
                 f"“{_flat(ctl.get('name'))}”, which the first step needs."
+            )}
+        if (
+            first.get("kind") == "type" and not first.get("path_box")
+            and not box_ok(find_controls(nodes, first["control"])[0], first.get("text"))
+        ):
+            ctl = first["control"]
+            return {"ok": False, "words": PRECHECK_BOX.format(
+                who=who, role=_flat(ctl.get("role"), 30), name=_flat(ctl.get("name")),
             )}
         return {"ok": True, "words": f"Ready: {who} is open, and its window has what the first step needs. Nothing was changed."}
     finally:

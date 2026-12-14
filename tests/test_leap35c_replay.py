@@ -107,10 +107,13 @@ def test_a_task_done_in_chat_is_saved_and_runs_from_its_schedule_with_its_pictur
     desk.acts.clear()
     # The chat's typing left Notepad's title marked "*" (changes not saved,
     # as Notepad does): a run does nothing in such a window before it did a
-    # step there (review 5), so the document is a new, empty one again
-    # before the run, as the Handbook says.
+    # step there (review 5), and never types over text it did not put there
+    # (review 6), so the document is a new, empty one again before the run,
+    # as the Handbook says.
     assert desk.windows[0]["title"] == "*Untitled - Notepad"
+    assert next(n for n in desk.nodes if n["name"] == "Text editor")["value"] == T.TYPED_IN_CHAT
     desk.windows[0]["title"] = "Untitled - Notepad"
+    desk.nodes = T.nodes()
     after = T.fire_schedule(platform)
     assert after.last_status == "ok", after.last_detail
     assert after.last_detail.startswith("Done: "), after.last_detail
@@ -1038,10 +1041,17 @@ def test_a_window_with_changes_not_saved_is_left_alone_until_the_run_did_a_step_
         "Needs you: Notepad's window “*Untitled - Notepad” has changes that were not saved, so step 1 "
     ), words
     assert "Nothing was done in it." in words, words
+    # Review 6: saving an "Untitled" document gives its window a file's name,
+    # so the words say which window to leave open, not just "save them".
+    assert ("Before the next run, save or close them, and leave a window of Notepad titled “Untitled - Notepad” "
+            "open with nothing unsaved in it.") in words, words
     ready = asyncio.run(DR.precheck(platform, T.TASK))
     assert ready["ok"] is False and "has changes that were not saved" in ready["words"], ready
-    # Saved (or a new empty one): the run goes on, through its own mark.
+    assert "leave a window titled “Untitled - Notepad” open with nothing unsaved in it, then check again" in (
+        ready["words"]), ready
+    # A new, empty one: the run goes on, through its own mark.
     desk.windows = [dict(T.NOTEPAD)]
+    desk.nodes = T.nodes()
     status, words, row = T.fire(platform)
     assert status == BR.DONE and row["steps_done"] == 2, words
     assert desk.windows[0]["title"] == "*Untitled - Notepad"
@@ -1196,3 +1206,162 @@ def test_two_titles_are_compared_with_spaces_capitals_and_a_leading_mark_aside(p
     desk.windows = [dict(T.NOTEPAD, title="UNTITLED  -  notepad")]
     status, words, _row = T.fire(platform)
     assert status == BR.DONE, words
+
+
+# --------------------------------------------------------------------------- #
+# Review 6: a run tells windows apart by their TITLE only, and many programs
+# show a file's name there but not its folder, so a file of the same name in
+# another folder looks the same to it. What keeps that file's text: typing
+# replaces ALL of a box's text, so a typing step types only into a box that
+# is empty, or holds the very text it types, or what THIS run typed there;
+# anything else stops the run "Needs you" with nothing typed, and the words
+# never repeat what the box holds. The closing read reads the NEWEST window
+# the run acted in, and only one of the same process.
+# --------------------------------------------------------------------------- #
+
+_SAME_NAME = "notes.txt - Notepad"
+_ANOTHER_FOLDERS = "another folder's notes.txt, not the recorded file"
+_TYPE_SAID = "type in the document “Text editor” in Notepad"
+
+
+def test_a_file_of_the_same_name_from_another_folder_is_never_typed_over(platform, desk, tmp_path):
+    """THE REVIEWER'S P1: the task was saved in "notes.txt - Notepad"; the
+    only Notepad window now has that very title (another folder's notes.txt:
+    Notepad shows the file's name, not its folder) and holds that file's
+    text. The run takes the window (the title is all it goes by), but the
+    typing step stops "Needs you": nothing is typed or pressed, the text
+    stays, the run is not Done, and the words never repeat the box's text.
+    Check it and a rehearsal say the same."""
+    window = dict(T.NOTEPAD, title=_SAME_NAME)
+    _ready_task(platform, tmp_path, window=window)
+    desk.windows = [dict(window)]
+    _doc(desk)["value"] = _ANOTHER_FOLDERS
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and row["step"] == 1 and row["steps_done"] == 0, (status, words)
+    assert desk.acts == [] and _doc(desk)["value"] == _ANOTHER_FOLDERS
+    assert words.startswith(DR.BOX_HOLDS.format(n=1, said=_TYPE_SAID)), words
+    assert "another folder" not in words and "another folder" not in row["words"], words
+    ready = asyncio.run(DR.precheck(platform, T.TASK))
+    assert ready["ok"] is False, ready
+    assert ready["words"] == DR.PRECHECK_BOX.format(who="Notepad", role="document", name="Text editor"), ready
+    assert "another folder" not in ready["words"]
+    rehearsed = asyncio.run(platform.rehearse_scheduled(platform.scheduler.get(T.SCHEDULE), "rehearsal-35c-r6"))
+    assert rehearsed["ok"] is False and "already holds text this task did not put there" in str(rehearsed), rehearsed
+    assert desk.acts == [] and _doc(desk)["value"] == _ANOTHER_FOLDERS
+
+
+def test_an_unmarked_window_holding_someones_text_is_never_typed_over(platform, desk, tmp_path):
+    """THE REVIEWER'S P2: a program that puts no "*" on its title. An
+    "Untitled - Notepad" with no mark holds a draft someone never saved: the
+    typing rule stops the run there, whatever the title says."""
+    _ready_task(platform, tmp_path)
+    draft = "someone's unsaved draft"
+    _doc(desk)["value"] = draft
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and row["steps_done"] == 0, (status, words)
+    assert desk.acts == [] and _doc(desk)["value"] == draft and draft not in words
+    assert words.startswith(DR.BOX_HOLDS.format(n=1, said=_TYPE_SAID)), words
+
+
+def test_a_box_that_is_empty_or_holds_the_very_text_the_step_types_is_typed_in(platform, desk, tmp_path):
+    """Not narrower than it must be: the text an earlier run left there
+    (white space aside: a program may add a line end), or a box the look
+    gives no value for (an empty one), is typed in, and the run is Done."""
+    window = dict(T.NOTEPAD, title=_SAME_NAME)
+    _ready_task(platform, tmp_path, window=window)
+    for value in ("  Weekly note  for the team\r\n", None, ""):
+        desk.windows = [dict(window)]
+        desk.nodes = T.nodes()
+        if value is None:
+            _doc(desk).pop("value")
+        else:
+            _doc(desk)["value"] = value
+        desk.acts.clear()
+        status, words, row = T.fire(platform)
+        assert status == BR.DONE and row["steps_done"] == 2, (value, status, words)
+        assert [(r["action"], r.get("value")) for r in desk.acts] == [("set_value", T.ALWAYS), ("press", None)]
+
+
+def test_a_second_typing_step_types_over_only_what_this_run_typed_there(platform, desk, tmp_path):
+    """Two typing steps in one box: the second replaces what the FIRST put
+    there (this run's own text). If someone changed the box in between, it
+    is not the run's text any more: the run stops at step 2 and says step 1
+    was done."""
+    ctx = T.chat_ctx(platform, tmp_path, "turn-35c-twice", thread="thread-35c-twice")
+    T.note_steps(ctx, ("set_value", "Text editor", {}), ("set_value", "Text editor", {}))
+    REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK,
+                  checks=[{"kind": "text_present", "value": "Second words"}],
+                  always_type={"1": "First words", "2": "Second words"})
+    T.add_schedule(platform)
+    T.allow(platform)
+    status, words, row = T.fire(platform)
+    assert status == BR.DONE and row["steps_done"] == 2, (status, words)
+    assert [r.get("value") for r in desk.acted("set_value")] == ["First words", "Second words"]
+    # Someone types in the box after step 1: step 2 does not type over it.
+    desk.windows = [dict(T.NOTEPAD)]
+    desk.nodes = T.nodes()
+    desk.acts.clear()
+
+    def someone_types(request, count):
+        if len(desk.acts) == 1:  # after step 1, before step 2's read
+            _doc(desk)["value"] = "First words and someone's own"
+
+    desk.on_windows = someone_types
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and row["step"] == 2 and row["steps_done"] == 1, (status, words)
+    assert [r.get("value") for r in desk.acted("set_value")] == ["First words"]
+    assert _doc(desk)["value"] == "First words and someone's own" and "someone's own" not in words
+    assert words.startswith("Needs you: step 2 (" + _TYPE_SAID + ") was not done: that box already holds"), words
+    assert "1 of 2 steps were done before step 2; nothing more was done." in words, words
+
+
+def test_a_box_whose_text_is_not_read_is_left_to_the_acting_tools_own_refusal(platform, desk, tmp_path):
+    """A private box's text is never read, so the run cannot say what it
+    holds: the acting tool refuses it in its own words, and nothing is
+    typed."""
+    from iron_jarvis.desktop import acting
+
+    _ready_task(platform, tmp_path)
+    _doc(desk)["value"] = acting.NOT_READ
+    status, words, row = T.fire(platform)
+    assert status == BR.FAILED and row["steps_done"] == 0 and desk.acts == [], (status, words)
+    assert "never types into password fields" in words and "did not put there" not in words, words
+
+
+def test_the_closing_read_reads_the_newest_window_the_run_acted_in(platform, desk, tmp_path):
+    """A task that works in two windows of one program (step 1 in a.txt,
+    step 2 in b.txt): the closing checks read b.txt, the window the LAST
+    step was done in, never the older one."""
+    a = dict(T.NOTEPAD, title="a.txt - Notepad")
+    b = dict(T.NOTEPAD, id="w202", hwnd=202, pid=5152, title="b.txt - Notepad")
+    ctx = T.chat_ctx(platform, tmp_path, "turn-35c-two", thread="thread-35c-two")
+    T.note_steps(ctx, ("press", "Word wrap", {}), window=a)
+    T.note_steps(ctx, ("set_value", "Text editor", {}), window=b)
+    REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK,
+                  checks=[{"kind": "text_present", "value": "note for the team"}], always_type={"2": T.ALWAYS})
+    T.add_schedule(platform)
+    T.allow(platform)
+    desk.windows = [dict(a), dict(b)]
+    desk.by_window = {"w201": T.nodes(), "w202": T.nodes()}
+    status, words, row = T.fire(platform)
+    assert status == BR.DONE and row["steps_done"] == 2, (status, words)
+    looks = [r.get("window") for r in desk.asks if r.get("op") == "look"]
+    assert looks == ["w201", "w202", "w202"], looks
+    assert [(r["action"], r["window"]) for r in desk.acts] == [("press", "w201"), ("set_value", "w202")]
+
+
+def test_the_same_window_id_from_another_process_is_not_the_runs_window(platform, desk, tmp_path):
+    """After the last step the window's id is shown by ANOTHER process (the
+    program was closed and a new one took the id): the closing read does not
+    read it as the run's own window, and the run is not Done."""
+    _ready_task(platform, tmp_path)
+
+    def other_process(request, count):
+        if len(desk.acts) == 2:
+            desk.windows[0]["pid"] = 6262
+
+    desk.on_windows = other_process
+    status, words, row = T.fire(platform)
+    assert status == BR.NOT_PROVED and row["steps_done"] == 2, (status, words)
+    assert words.startswith(DR.CHECKS_UNREAD.format(why=DR.GONE.format(name="Notepad"))), words
+    assert [r.get("window") for r in desk.asks if r.get("op") == "look"] == ["w201", "w201"]
