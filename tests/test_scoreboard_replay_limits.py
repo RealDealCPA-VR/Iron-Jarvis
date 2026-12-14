@@ -668,3 +668,217 @@ def test_a_model_a_paired_computer_stopped_sharing_is_named_not_called_pay_per_u
     got = SP.panel(engine, str(repo), platform=platform)["nightly"]
     assert (got["offered"], got["why"]) == (
         False, "Nothing here can be tested at night: desk no longer shares its models with this computer.")
+
+
+# --------------------------------------------------------------------------- #
+# review round 3: the stops during a test reach it from the night look; a
+# step that raises is said and the look moves on; one change is drawn once
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("why", ["account", "stopped"])
+def test_a_stop_during_a_test_reaches_it_from_the_night_look(tmp_path, engine, monkeypatch, why):
+    """The night look starts the account watch beside the test and hands the
+    test its ``stop()``: an account that comes near its limit, or Emergency
+    stop turned on, during the test is what the test reads."""
+    import asyncio as _asyncio
+
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = _repo_with(tmp_path, engine, 1)
+    for t in _tasks(engine, repo):
+        R._VALID[(t.ref, t.commit)] = ""  # noqa: SLF001
+    d = _d(engine, tmp_path, [str(repo)])
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    monkeypatch.setattr(R, "ACCOUNT_LOOK_S", 0.01)
+    monkeypatch.setattr(budget, "_account_refusal",
+                        lambda *a: "your account was at 80%" if why == "account" else "")
+    seen: list = []
+
+    async def fake_run(d_, task, provider, model, ref, *, stop):
+        if why == "stopped":
+            d.platform.config.autonomy_kill_switch = True
+        said = ""
+        for _ in range(500):  # bounded: about 5 seconds at most
+            said = stop()
+            if said:
+                break
+            await _asyncio.sleep(0.01)
+        seen.append(said)
+        R.finish(engine, ref, passed=None, why=said or "never stopped")
+        return None, said or "never stopped"
+
+    monkeypatch.setattr(R, "run_task", fake_run)
+    got = asyncio.run(R.night_pass(d, now=NIGHT))
+    want = {"account": R.WHY_ACCOUNT, "stopped": R.WHY_STOPPED}[why]
+    assert seen == [want] and got["ran"] == 1, (seen, got)
+    assert R.last_line(d.platform.config, str(repo)) == (
+        f"No test ran here on the night of {NIGHT_KEY}: a test ran but was not counted ({want}).")
+
+
+def test_emergency_stop_during_a_changes_first_check_ends_the_look_at_once(tmp_path, engine, monkeypatch):
+    """Checking a new change runs the folder's own check: Emergency stop
+    turned on while it runs kills it, the look ends, and the change is not
+    marked unusable."""
+    import sys
+    import time
+
+    import psutil
+
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    pid_file = tmp_path / "pid.txt"
+    sleeper = (f'"{sys.executable}" -c "import os, pathlib, time; '
+               f"pathlib.Path(r'{pid_file}').write_text(str(os.getpid())); time.sleep(8)\"")
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo, command=sleeper)
+    R._TASKS.clear()  # noqa: SLF001
+    R._VALID.clear()  # noqa: SLF001
+    d = _d(engine, tmp_path, [str(repo)])
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    runs: list = []
+    _fake_runs(monkeypatch, engine, runs)
+
+    def press() -> None:
+        for _ in range(3000):  # bounded: about 30 seconds at most
+            if pid_file.exists():
+                d.platform.config.autonomy_kill_switch = True
+                return
+            time.sleep(0.01)
+
+    presser = threading.Thread(target=press, daemon=True)
+    presser.start()
+    got = asyncio.run(R.night_pass(d, now=NIGHT))
+    presser.join(10)
+    assert runs == [] and got["held"][-1] == R.SKIP_STOPPED, got
+    (task,) = _tasks(engine, repo)
+    assert (task.ref, task.commit) not in R._VALID  # noqa: SLF001 — a stop is never the task's reason
+    try:
+        psutil.Process(int(pid_file.read_text())).wait(timeout=10)  # its tree was killed
+    except psutil.NoSuchProcess:
+        pass
+
+
+def _add(repo: Path, when: str, files: dict) -> None:
+    """A commit of exactly ``files`` (nothing else in the index moves)."""
+    from tests.test_scoreboard_replay_task import write
+
+    for rel, text in files.items():
+        write(repo, rel, text)
+    git(repo, "add", "--", *files)
+    git(repo, "commit", "-q", "-m", "change", when=when)
+
+
+def test_a_change_whose_folder_cannot_be_copied_is_said_and_the_look_moves_on(tmp_path, engine, monkeypatch):
+    """The older change's folder holds a link that points outside it (as a
+    repository made elsewhere can): its copy is refused, the reason is kept
+    as that change's and said under the switch, and the next look tests the
+    next change."""
+    import subprocess
+
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-12-01T08:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER})
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input="../../shared/settings.txt",
+                          capture_output=True, text=True, check=True).stdout.strip()
+    git(repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},docs/shared-settings.txt")
+    git(repo, "commit", "-q", "-m", "link", when="2026-12-01T08:30:00Z")
+    code = CALC
+    for i, (day, link) in enumerate((("02", True), ("03", False))):
+        if not link:
+            git(repo, "rm", "-q", "--cached", "docs/shared-settings.txt")
+            git(repo, "commit", "-q", "-m", "no link", when=f"2026-12-{day}T09:00:00Z")
+        code += f"\n\ndef f{i}(x):\n    return x + {i + 1}\n"
+        test = (f"from calc import f{i}\n\n\ndef test_f{i}_adds_its_own_number_to_what_it_is_given():\n"
+                f"    assert f{i}(10) == {11 + i}, \"the function number {i} should add {i + 1} to ten\"\n")
+        _add(repo, f"2026-12-{day}T11:00:00Z", {"calc.py": code, f"tests/test_f{i}.py": test})
+        kept_piece(engine, repo, sid=f"s{i}", files=("calc.py", f"tests/test_f{i}.py"),
+                   ended=f"2026-12-{day}T10:30:00", request=f"Add f{i} to calc.py.")
+    R._TASKS.clear()  # noqa: SLF001
+    R._VALID.clear()  # noqa: SLF001
+    d = _d(engine, tmp_path, [str(repo)])
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    runs: list = []
+    _fake_runs(monkeypatch, engine, runs)
+    first = asyncio.run(R.night_pass(d, now=NIGHT))
+    assert first["ran"] == 0 and runs == [], first
+    said = R.last_line(d.platform.config, str(repo))
+    assert said == (f"No test ran here on the night of {NIGHT_KEY}: the changes kept here could not be used "
+                    "(the folder's files could not be copied for a test: docs/shared-settings.txt is a link "
+                    "that points outside the folder)."), said
+    second = asyncio.run(R.night_pass(d, now=NIGHT))
+    assert [r[0] for r in runs] == ["s1:t1"] and second["ran"] == 1, second
+
+
+def test_a_check_that_cannot_be_run_is_kept_as_the_tasks_reason(tmp_path, engine, monkeypatch):
+    """Something the check needs raises: the change is unusable, said in
+    plain words and kept, never raised into the look."""
+    from iron_jarvis.harness import main_env
+
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    R._VALID.clear()  # noqa: SLF001
+
+    def broken(*a, **k):
+        raise KeyError("a broken record of the folder's own setup")
+
+    monkeypatch.setattr(main_env, "find", broken)
+    assert R.validate(task, tmp_path / "v") == R.WHY_CHECK_BROKE
+    assert R._VALID[(task.ref, task.commit)] == R.WHY_CHECK_BROKE  # noqa: SLF001
+
+
+def test_a_folder_whose_look_fails_is_said_and_the_next_folder_is_still_looked_at(tmp_path, engine, monkeypatch):
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    bad = str(tmp_path / "broken-folder")
+    repo = _repo_with(tmp_path, engine, 1)
+    for t in _tasks(engine, repo):
+        R._VALID[(t.ref, t.commit)] = ""  # noqa: SLF001
+    real = R.models_of
+
+    def models_of(engine_, key):
+        if key == SB.folder_key(bad):
+            raise RuntimeError("a read that failed")
+        return real(engine_, key)
+
+    monkeypatch.setattr(R, "models_of", models_of)
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    runs: list = []
+    _fake_runs(monkeypatch, engine, runs)
+    d = _d(engine, tmp_path, [bad, str(repo)])
+    got = asyncio.run(R.night_pass(d, now=NIGHT))
+    assert got["ran"] == 1 and [r[0] for r in runs] == ["s0:t1"], got
+    assert R.last_line(d.platform.config, bad) == f"No test ran here on the night of {NIGHT_KEY}: {R.WHY_LOOK_BROKE}."
+
+
+def test_a_change_drawn_through_one_piece_is_never_drawn_again_through_another(tmp_path, engine, monkeypatch):
+    """One kept change is one task: drawn once for a model and version, it is
+    never drawn again through another reply's piece."""
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+
+    repo = _repo_with(tmp_path, engine, 1)
+    (task,) = _tasks(engine, repo)
+    R._VALID[(task.ref, task.commit)] = ""  # noqa: SLF001
+    other = R.ReplayTask(**{**task.__dict__, "ref": "s9:t1"})
+    assert R.claim(engine, other, "ollama", "qwen3", version=SB._version(), night="2026-12-09")[0]  # noqa: SLF001
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(budget, "may_spend", lambda *a, **k: "")
+    runs: list = []
+    _fake_runs(monkeypatch, engine, runs)
+    d = _d(engine, tmp_path, [str(repo)])
+    got = asyncio.run(R.night_pass(d, now=NIGHT))
+    assert runs == [] and got["ran"] == 0, got
+    assert R.last_line(d.platform.config, str(repo)) == f"No test ran here on the night of {NIGHT_KEY}: {R.WHY_ALL_DRAWN}."

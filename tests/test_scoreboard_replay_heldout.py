@@ -13,7 +13,10 @@ Pinned:
   folder give two different task sets;
 * rule 4: a model's nightly line is its newest app version's runs alone;
 * the replay's tools are read-only or journaled, so the record's reading of
-  a model's commit never counts a nightly run.
+  a model's commit never counts a nightly run;
+* a nightly run's turn teaches nothing: both chat lanes' end-of-reply seams
+  (``keep_lookup_miss``, ``learn_from_reply``) keep no miss and no example
+  inside a run (``replay.in_run``).
 """
 
 from __future__ import annotations
@@ -259,3 +262,46 @@ def test_two_nights_draw_two_different_task_sets(tmp_path, monkeypatch, engine):
     assert not nights["first"] & nights["second"], nights
     # The oldest kept changes first, then the next ones.
     assert nights["first"] == {"s0:t1", "s1:t1"} and nights["second"] == {"s2:t1", "s3:t1"}
+
+
+def test_a_nightly_runs_turn_keeps_no_miss_and_no_example(monkeypatch):
+    """Both chat lanes end a reply with ``keep_lookup_miss`` and
+    ``learn_from_reply``: outside a run each keeps what the reply taught;
+    inside a nightly test's run each returns before it keeps anything (the
+    lookup's routing and Improvements never hear of a replayed request)."""
+    from iron_jarvis.capability_search import extensions, learned, misses
+    from iron_jarvis.capability_search import join as cj
+    from iron_jarvis.capability_search import task_step
+    from iron_jarvis.daemon import chat_turn as CT
+    from iron_jarvis.daemon.schemas import ChatBody, ChatMessageBody
+
+    kept: list = []
+    monkeypatch.setattr(cj.FOUND, "last_answer", lambda key: {"query": "bake bread"})
+    monkeypatch.setattr(misses, "miss_of", lambda answer, words="": ("unknown", "", ["bread"]))
+    monkeypatch.setattr(misses, "done_another_way", lambda *a, **k: False)
+    monkeypatch.setattr(misses, "reply_counts", lambda *a, **k: True)
+    monkeypatch.setattr(misses, "keep", lambda engine, **k: kept.append("miss") or "group-1")
+    monkeypatch.setattr(learned, "keep_example", lambda engine, **k: kept.append("example") or "example-1")
+    monkeypatch.setattr(extensions, "directory_for", lambda *a, **k: [])
+    monkeypatch.setattr(task_step, "leaves_network", lambda *a, **k: False)
+    body = ChatBody(messages=[ChatMessageBody(role="user", content="Please bake some bread for the shop.")],
+                    thread_id="th1", turn_id="tu1")
+    ctx = SimpleNamespace(session_id="build:bench-replay-x", turn_id="tu1")
+    d = SimpleNamespace(platform=SimpleNamespace(engine=object(), registry=None, providers=None, config=None))
+
+    async def reply_end():
+        miss = await CT.keep_lookup_miss(d, body, ctx, tools_used=[], trust_state={},
+                                         reply="I can't bake bread.")
+        await CT.learn_from_reply(d, body, ctx, understood=None, tools_used=["read_file", "write_file"],
+                                  trust_state={}, provider="ollama", model="qwen3")
+        return miss
+
+    assert asyncio.run(reply_end()) == "group-1" and kept == ["miss", "example"]
+    kept.clear()
+    token = R._GUARD.set(R._Guard(frozenset()))  # noqa: SLF001 — inside a nightly run
+    try:
+        assert R.in_run() is True
+        assert asyncio.run(reply_end()) is None
+    finally:
+        R._GUARD.reset(token)  # noqa: SLF001
+    assert kept == [] and R.in_run() is False

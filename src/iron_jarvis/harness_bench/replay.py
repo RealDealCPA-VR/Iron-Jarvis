@@ -230,7 +230,7 @@ WHY_NOT_COUNTED = "a test ran but was not counted ({why})"
 WHY_CAP = "tonight's {cap} tests are done"
 #: A change whose folder could not be copied (:func:`export`), and a change
 #: whose check could not be run at all (:func:`validate`): never raised.
-WHY_COPY = "the folder's files could not be copied for a test ({why})"
+WHY_COPY = "the folder's files could not be copied for a test: {why}"
 WHY_CHECK_BROKE = "its check could not be run on this PC"
 #: Anything else that went wrong while one folder was looked at: said for
 #: that folder, and the look moves on to the next folder.
@@ -601,22 +601,22 @@ def _extract(tar_path: Path, dest: Path) -> None:
 
 
 def _copy_problem(exc: BaseException, dest: Path) -> str:
-    """Why a folder's files could not be copied, in plain words, with the
-    file's own name in the folder when it is known. Pure."""
+    """Why a folder's files could not be copied, in plain words, naming the
+    file by its place in the folder when it is known. Pure."""
     name = str(getattr(getattr(exc, "tarinfo", None), "name", "") or "")
     if not name and isinstance(exc, OSError) and exc.filename:
         name = _rel(str(exc.filename), str(dest)) or ""
     if isinstance(exc, (tarfile.LinkOutsideDestinationError, tarfile.AbsoluteLinkError)):
-        said = "a link in it points outside the folder"
-    elif isinstance(exc, (tarfile.OutsideDestinationError, tarfile.AbsolutePathError)):
-        said = "a file in it would be written outside the folder"
-    elif isinstance(exc, tarfile.SpecialFileError):
-        said = "it holds a special file that is not copied"
-    elif isinstance(exc, OSError):
-        said = "a file in it could not be written on this PC"
-    else:
-        said = "the copy did not finish"
-    return f"{said}: {name}" if name else said
+        return f"{name} is a link that points outside the folder" if name else (
+            "a link in it points outside the folder")
+    if isinstance(exc, (tarfile.OutsideDestinationError, tarfile.AbsolutePathError)):
+        return f"{name} would be written outside the folder" if name else (
+            "a file in it would be written outside the folder")
+    if isinstance(exc, tarfile.SpecialFileError):
+        return f"{name} is a special file that is not copied" if name else "it holds a special file"
+    if isinstance(exc, OSError):
+        return f"{name} could not be written on this PC" if name else "a file in it could not be written on this PC"
+    return "the copy did not finish"
 
 
 def export(task: ReplayTask, rev: str, dest: Path, *, paths: "tuple[str, ...]" = ()) -> str:

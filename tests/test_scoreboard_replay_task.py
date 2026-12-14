@@ -685,3 +685,211 @@ def test_a_stop_during_a_tasks_first_check_never_marks_it_unusable(tmp_path, eng
     assert R.validate(task, tmp_path / "v1", stopped=lambda: True) == R.WHY_STOPPED
     assert (task.ref, task.commit) not in R._VALID  # noqa: SLF001
     assert R.validate(task, tmp_path / "v2", stopped=lambda: False) == ""
+
+
+# --------------------------------------------------------------------------- #
+# review round 3: a run teaches nothing, the stops during a test, one task per
+# kept change, the real runner grades, a change not committed yet is read again
+# --------------------------------------------------------------------------- #
+
+
+def test_a_nightly_run_teaches_nothing(tmp_path, monkeypatch):
+    """Every file tool of the run succeeds, which is when a chat reply keeps
+    the user's words as an example for the lookup's routing: a nightly run
+    keeps none (held-out rule 2)."""
+    from iron_jarvis.capability_search.learned_models import AskedExample
+
+    from iron_jarvis.core import procs
+    from iron_jarvis.platform import build_platform
+
+    repo, _shas = make_repo(tmp_path)
+    procs.end_all()
+    platform = build_platform(str(tmp_path / "root"))
+    engine = platform.engine
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    steps = [[("read_file", {"path": "calc.py"})],
+             [("write_file", {"path": "calc.py", "content": CALC_MUL})], "Done."]
+    calls = _script(platform, monkeypatch, steps, [])
+    ref, _why = R.claim(engine, task, "scripted", "s", version="9.9.9", night="2026-12-10")
+    try:
+        got, why = asyncio.run(R.run_task(SimpleNamespace(platform=platform), task, "scripted", "s", ref,
+                                          stop=lambda: ""))
+    finally:
+        procs.end_all()
+    assert got is True and calls["n"] >= 3, why
+    with session_scope(engine) as db:
+        assert list(db.exec(select(AskedExample)).all()) == []
+
+
+def test_a_stop_during_a_test_ends_it_there_and_it_is_not_counted(tmp_path, monkeypatch):
+    """``stop()`` (Emergency stop, or the account near its limit) says so
+    after the model's first answer: no second request is sent, and the test
+    is not counted, its row saying why."""
+    repo, _shas = make_repo(tmp_path)
+    from iron_jarvis.core import procs
+    from iron_jarvis.platform import build_platform
+
+    procs.end_all()
+    platform = build_platform(str(tmp_path / "root"))
+    engine = platform.engine
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    seen: list = []
+    steps = [[("write_file", {"path": "calc.py", "content": CALC_MUL})], "Done."]
+    calls = _script(platform, monkeypatch, steps, seen)
+    ref, _why = R.claim(engine, task, "scripted", "s", version="9.9.9", night="2026-12-10")
+    try:
+        got, why = asyncio.run(R.run_task(SimpleNamespace(platform=platform), task, "scripted", "s", ref,
+                                          stop=lambda: R.WHY_STOPPED if calls["n"] >= 1 else ""))
+    finally:
+        procs.end_all()
+    assert (got, why) == (None, R.WHY_STOPPED)
+    assert calls["n"] == 1
+    with session_scope(engine) as db:
+        row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == ref)).one()
+    assert row.how == R.HOW_NOT_RUN and row.checked == ""
+    assert json.loads(row.usage_json)["why"] == R.WHY_STOPPED
+
+
+def test_emergency_stop_turned_on_during_the_grade_ends_its_check(tmp_path, monkeypatch):
+    """The model's run is over; Emergency stop is turned on as the grade
+    begins: its check never runs, and the test is not counted."""
+    repo, _shas = make_repo(tmp_path)
+    from iron_jarvis.core import procs
+    from iron_jarvis.platform import build_platform
+
+    procs.end_all()
+    platform = build_platform(str(tmp_path / "root"))
+    engine = platform.engine
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    _script(platform, monkeypatch, [[("write_file", {"path": "calc.py", "content": CALC_MUL})], "Done."], [])
+    real_export = R.export
+
+    def export(task, rev, dest, *, paths=()):
+        if paths:  # the grade's tests are laid on: the run is over
+            platform.config.autonomy_kill_switch = True
+        return real_export(task, rev, dest, paths=paths)
+
+    monkeypatch.setattr(R, "export", export)
+    ref, _why = R.claim(engine, task, "scripted", "s", version="9.9.9", night="2026-12-10")
+    try:
+        got, why = asyncio.run(R.run_task(SimpleNamespace(platform=platform), task, "scripted", "s", ref,
+                                          stop=lambda: ""))
+    finally:
+        procs.end_all()
+    assert (got, why) == (None, R.WHY_STOPPED)
+    with session_scope(engine) as db:
+        row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == ref)).one()
+    assert row.how == R.HOW_NOT_RUN and json.loads(row.usage_json)["why"] == R.WHY_STOPPED
+
+
+def test_a_model_that_rewrites_the_runner_is_graded_by_the_real_one(tmp_path, monkeypatch):
+    """The model writes no ``mul`` and turns the folder's own check runner
+    into one that always passes: the grade puts the runner back as the folder
+    had it (the kept change left it as it was), so the test fails."""
+    repo, _shas = make_repo(tmp_path)
+    steps = [[("write_file", {"path": "run_tests.py", "content": "import sys\nsys.exit(0)\n"})], "Done."]
+    got, why, row, _requests, _calls, task = _run_one(tmp_path, monkeypatch, repo, steps)
+    assert R.grading_files(task) == ("run_tests.py",)
+    assert got is False and row.how == R.HOW_GRADED and row.checked == SB.CHECK_FAILED, why
+
+
+def test_a_runner_file_the_kept_change_changed_is_never_laid_back(tmp_path, engine):
+    """A file the kept change itself changed is its work: never laid on the
+    model's (only what the change left as it was is the folder's own)."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-12-01T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC,
+                                         "run_tests.py": RUNNER, "pytest.ini": "[pytest]\n"})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL,
+                                         "run_tests.py": RUNNER + "# the change's own runner\n"})
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    assert R.grading_files(task) == ("pytest.ini",)
+
+
+def two_reply_session(engine, repo: Path, replies: list, *, sid: str = "s1") -> None:
+    """One Chat › Code session with several kept replies: ``replies`` is
+    ``[(turn, user message before it, files, ended), ...]``."""
+    msgs: list = []
+    for turn, said, files, _ended in replies:
+        msgs.append({"role": "user", "content": said})
+        msgs.append({"role": "assistant", "turnId": turn, "content": "done",
+                     "documents": [str(repo / f) for f in files],
+                     "finish": {"tests": "passed", "command": COMMAND}})
+    with session_scope(engine) as db:
+        db.add(ChatThreadRecord(id=sid, title=sid, surface=BUILD_SURFACE, messages_json=json.dumps(msgs),
+                                setup_json=json.dumps({"workspace_dir": str(repo), "provider": "ollama",
+                                                       "model": "qwen3"})))
+        db.commit()
+    for turn, _said, _files, ended in replies:
+        ref = SB.reply_ref(sid, turn)
+        assert SB.note(engine, session_id=sid, ref=ref, folder=str(repo), surface=SB.SURFACE_CODE,
+                       tool=SB.TOOL_JARVIS, provider="ollama", model="qwen3", checked=SB.CHECK_PASSED,
+                       verdict=SB.KEPT, how=SB.HOW_COMMITTED)
+        with session_scope(engine) as db:
+            row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == ref)).one()
+            row.created_at = datetime.fromisoformat(ended)
+            db.add(row)
+            db.commit()
+
+
+def _made(engine, repo) -> list:
+    R._TASKS.clear()  # noqa: SLF001
+    R._FIRSTS.clear()  # noqa: SLF001
+    got = [R.task_of(p) for p in reversed(R.pieces(engine, SB.folder_key(str(repo))))]
+    return R.one_per_change([t for t in got if t])
+
+
+def test_two_replies_kept_by_one_commit_are_one_task(tmp_path, engine):
+    """The user committed once after two replies: one change, one task, with
+    the session's first message (it asked for that change)."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-12-01T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER})
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [
+        ("t1", REQUEST, ("calc.py",), "2026-12-01T10:00:00"),
+        ("t2", "Now write a test for mul in tests/test_mul.py.", ("tests/test_mul.py",), "2026-12-01T10:30:00"),
+    ])
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit, t.request) for t in made] == [("s1:t1", one, REQUEST)]
+
+
+def test_a_later_change_of_the_session_is_never_a_task_with_its_first_message(tmp_path, engine):
+    """Two replies, each kept by its own commit: the second answered a later
+    message, so only the first change is a task."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-12-01T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER})
+    first = commit(repo, "2026-12-01T10:15:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    sub = CALC_MUL + "\n\ndef sub(a, b):\n    return a - b\n"
+    test_sub = ("from calc import sub\n\n\ndef test_sub_takes_the_second_number_from_the_first():\n"
+                "    assert sub(9, 4) == 5, \"nine take away four should leave five exactly\"\n")
+    commit(repo, "2026-12-01T11:15:00Z", {"calc.py": sub, "tests/test_sub.py": test_sub})
+    two_reply_session(engine, repo, [
+        ("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00"),
+        ("t2", "Now add sub as well.", ("calc.py", "tests/test_sub.py"), "2026-12-01T11:00:00"),
+    ])
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == [("s1:t1", first)]
+
+
+def test_a_change_not_committed_yet_is_read_again_later(tmp_path, engine, monkeypatch):
+    """No commit after the reply yet: no task now, and read again later (the
+    user commits), never kept as none for the life of the process."""
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo, ended="2026-12-01T14:00:00")
+    monkeypatch.setattr(R, "TASK_RECHECK_S", 0.0)
+    R._TASKS.clear()  # noqa: SLF001
+    (piece,) = R.pieces(engine, SB.folder_key(str(repo)))
+    assert R.task_of(piece) is None
+    more = TEST_MUL.replace("test_mul_multiplies", "test_mul_still_multiplies")
+    commit(repo, "2026-12-01T15:00:00Z", {"calc.py": CALC_MUL + "\n# kept later\n", "tests/test_mul_more.py": more})
+    got = R.task_of(piece)
+    assert got is not None and got.tests == ("tests/test_mul_more.py",)
