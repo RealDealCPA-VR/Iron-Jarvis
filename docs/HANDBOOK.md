@@ -212,6 +212,14 @@ where it lives** opens the coding session that made it.
 - **A version without the fix is never counted as after.** If one starts
   again within the week, the count ends there and says so ("until a version
   without the fix started").
+- **A version Iron Jarvis cannot read is never called one without the
+  fix.** If a version starts within the week whose release tag is not in
+  your source folder yet (or that could not be read there), the count
+  stops there and names it: "until version 1.553.0 started; whether it
+  contains the fix is not known yet". That result is read again at every
+  count, and once the tag is there, the whole week is counted. If such a
+  version started before the first one known to contain the fix, the fix
+  keeps waiting.
 - **Under five uses** since that version started, it says "Not enough uses
   yet"; under five in the days before, "Not enough earlier uses to compare".
   Neither shows a comparison.

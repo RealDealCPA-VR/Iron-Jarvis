@@ -245,7 +245,8 @@ class AppVersionRecord(SQLModel, table=True):
     a version other than the last one noted). A kept fix to Iron Jarvis is
     counted from the first start of a version whose source holds its commit
     (``fix_proof.after_window``), and a version without it is never counted
-    as after."""
+    as after (nor one not known either way, which is never said to lack it:
+    review 4)."""
 
     __tablename__ = "appversion"
 
