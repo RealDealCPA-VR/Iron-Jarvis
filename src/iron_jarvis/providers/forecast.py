@@ -763,6 +763,10 @@ class Look:
     sentence: str
     group: str = ""
     extras: dict[str, Any] = field(default_factory=dict)
+    #: Next leaps 46-c (D-46.2): the night's plan puts a task marked "any
+    #: model" on one of the user's own local models instead (``{provider,
+    #: model, name}``); only ``harness/night_forecast`` makes one.
+    local_to: "dict[str, Any] | None" = None
 
     @property
     def moved(self) -> bool:
@@ -776,6 +780,8 @@ class Look:
             out.update({"to": str(self.move_to.get("id") or ""),
                         "toName": str(self.move_to.get("name") or ""),
                         "group": self.group})
+        elif self.local_to is not None:
+            out.update({"toName": str(self.local_to.get("name") or ""), "local": True})
         elif self.resets is not None:
             out["resetsAt"] = self.resets.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         return out
@@ -808,6 +814,30 @@ def sentence_for(look_need: Need, fit: _Fit, name: str, now: datetime, *,
     how = _how_far(fit.room.left / fit.need_points if fit.need_points > 0 else 1.0)
     when = clock_words(fit.room.resets, now)
     tail = f" It resets at {when}." if when else ""
+    return f"{head} {left}, so it will likely run out {how}.{tail}"
+
+
+def planned_sentence(look_need: Need, room: Room, need_points: float, name: str, now: datetime, *,
+                     before: float = 0.0, move_to_name: str = "", local_name: str = "") -> str:
+    """Next leaps 46-c: the one sentence for a task the night's plan placed
+    (pure). With nothing held by tonight's earlier tasks it is
+    :func:`sentence_for`'s own sentence (a move, or how far it gets);
+    otherwise it says what they hold of the account (estimated). A task
+    marked "any model" placed on a local model says where."""
+    window = _window_adjective(room)
+    head = _need_words(look_need, need_points, window)
+    left = _left_words(name, room.left, room.read_at, now)
+    if before > 0.0:
+        left = f"{left}, and tonight's tasks before it need about {_percent(before)} of it"
+    if local_name:
+        return f"{head} {left}. Starting on {local_name}, as this task may run on any model."
+    if move_to_name:
+        return f"{head} {left}. Starting on {move_to_name}."
+    when = clock_words(room.resets, now)
+    tail = f" It resets at {when}." if when else ""
+    if before > 0.0:
+        return f"{head} {left}, so there is not enough left for it.{tail}"
+    how = _how_far(room.left / need_points if need_points > 0 else 1.0)
     return f"{head} {left}, so it will likely run out {how}.{tail}"
 
 
@@ -910,6 +940,9 @@ START = "start"
 MOVE = "move"
 HOLD = "hold"
 SKIP = "skip"
+#: Next leaps 46-c (D-46.2): a night task marked "any model" starts on one of
+#: the user's own local models (only the night's plan answers it).
+LOCAL = "local"
 
 #: The user's two answers to work held because it would run its account out.
 CHOICE_ANYWAY = "anyway"
@@ -933,7 +966,9 @@ class Decision:
     keep: "dict[str, Any] | None" = None
     #: The session's first line (:meth:`Look.line`).
     line: "dict[str, Any] | None" = None
-    #: For a move: the account's row (``id``, ``name``, ``provider``).
+    #: For a move: the account's row (``id``, ``name``, ``provider``); for
+    #: :data:`LOCAL` (46-c): the local model (``provider``, ``model``,
+    #: ``name``).
     move_to: "dict[str, Any] | None" = None
 
 
@@ -996,6 +1031,17 @@ def decide_queued(kept: "Mapping[str, Any] | None", look: Any, now: datetime) ->
             if held and not reset_passed:
                 return Decision(kind=SKIP)  # nothing known: it waits on, as it said
             return Decision(keep={} if kept else None)
+        if found.local_to is not None and not found.moved:
+            # Next leaps 46-c (D-46.2): a night task marked "any model" that
+            # no account of its group has room for starts on one of the
+            # user's own local models, said like a move (no account: ``to``
+            # stays empty, ``to_name`` names the model).
+            to = dict(found.local_to)
+            local = {"words": found.sentence, "moved": True, "account": found.account_id,
+                     "account_name": found.account_name, "to_name": str(to.get("name") or "")}
+            if found.read_at is not None:
+                local["read_at"] = _iso(found.read_at)
+            return Decision(kind=LOCAL, line=found.line(), move_to=to, keep=local)
         if found.moved:
             to = found.move_to or {}
             moved = {"words": found.sentence, "moved": True, "account": found.account_id,
@@ -1136,6 +1182,7 @@ __all__ = [
     "KIND_FOLDER",
     "KIND_NIGHT",
     "LAST_RUNS",
+    "LOCAL",
     "Look",
     "MIN_RUNS",
     "MOVE",
@@ -1159,6 +1206,7 @@ __all__ = [
     "need",
     "now_local",
     "observe_call",
+    "planned_sentence",
     "rate",
     "rooms",
     "same_hold",

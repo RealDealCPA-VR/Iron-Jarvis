@@ -1451,7 +1451,9 @@ class NightTaskAddTool(_BuildTool):
         "else the user is asked which folder; never guess one). It runs on its own, unattended, inside the night window from Settings, on a branch of "
         "its own. Optional: `provider` and `model` (as the model list names them), `account` (an account "
         "of that model's vendor), `team` true to let the model hand pieces to the user's model team, or "
-        "`try_on` (2 or 3 of [{provider, model}] or [{tool}]: claude-code, codex …) to ask the council, which does it several ways at once and suggests one. `issue` (a number) queues a "
+        "`try_on` (2 or 3 of [{provider, model}] or [{tool}]: claude-code, codex …) to ask the council, which does it several ways at once and suggests one. "
+        "`any_model` true (only with none of those, when the user says any model will do): tonight's plan may "
+        "start it on another account of its group or on one of the user's own local models. `issue` (a number) queues a "
         "GitHub issue of the folder's own repository instead (\"queue issue 12 for tonight\"): its words are "
         "then Iron Jarvis's own, so leave `words` out unless the user said more. `card` (a card id from "
         "coding_board, like code:… or tool:…) queues that board card's work instead (\"do the cart fix "
@@ -1475,6 +1477,7 @@ class NightTaskAddTool(_BuildTool):
             },
             "issue": {"type": "integer"},
             "card": {"type": "string"},
+            "any_model": {"type": "boolean"},
         },
     }
     user_details = FOLDER_QUESTION
@@ -1598,6 +1601,7 @@ class NightTaskAddTool(_BuildTool):
                 folder=folder, words=str(args.get("words") or ""), provider=str(args.get("provider") or ""),
                 model=str(args.get("model") or ""), team=bool(args.get("team")), try_on=picks,
                 account=str(args.get("account") or ""), issue=_issue_number(args.get("issue")),
+                any_model=args.get("any_model") is True,  # 46-c (D-46.2)
                 **({"from": NightFrom(kind=kind, id=cid)} if kind else {}),
             )
         except ValidationError:
@@ -1638,6 +1642,10 @@ class NightTaskAddTool(_BuildTool):
         when = f"between {start} and {end}" if start and end else "inside the night window"
         stop = " Emergency stop is on, so it will not start until it is turned off." if _emergency_on(self.platform) else ""
         soon = " The night window is open now, so it may start within a minute." if open_now else ""
+        if task.get("any_model") is True:
+            # 46-c: said, so the reply never claims more than the task keeps.
+            soon += (" Any model will do, so tonight's plan may start it on another account of its group "
+                     "or on one of your own local models.")
         # The card on screen names the task whole (this PC's own screen).
         new = f"{_tq(task)} in {task['folder']}, runs {when}"
         data: dict[str, Any] = {"task_id": task["id"]}
@@ -1672,7 +1680,8 @@ class NightTaskListTool(Tool):
 
     name = "night_task_list"
     description = (
-        "List the night shift (Coding sessions › Tonight): the night window, the tasks queued for "
+        "List the night shift (Coding sessions › Tonight): the night window, tonight's plan (which "
+        "account or local model each queued task starts on), the tasks queued for "
         "tonight in the order they start, the ones running, and the ones that ended in the last days — "
         "each with its id, folder and state."
     )
@@ -1715,8 +1724,15 @@ class NightTaskListTool(Tool):
             return f"{_tq(t)} — {state}, in {t.get('folder')} (id {t.get('id')})"
 
         queued = [t for t in tasks if t.get("state") == N.QUEUED]
+        plan = await asyncio.to_thread(_tonight_plan, self.platform, tasks) if queued else None
+        if plan:
+            lines.append(f"Tonight's plan: {str(plan['words']).rstrip('.')} (from each account's last reads, "
+                         "measured, and the size of earlier tasks in each folder, estimated).")
+        placed = (plan or {}).get("tasks") or {}
         for n, t in enumerate(queued, start=1):
             state, why = _queued_state(t)
+            if not why and isinstance(placed.get(t.get("id")), dict):
+                why = str(placed[t.get("id")].get("words") or "")
             line = f"{n}. {named(t, state)}"
             lines.append(f"{line}. {why}" if why else line)
         # 26-c: which folders queue their labelled GitHub issues, and the
@@ -1733,6 +1749,24 @@ class NightTaskListTool(Tool):
             output="\n".join(x for x in lines if x),
             data={"count": len(tasks), "queued": [t.get("id") for t in queued]},
         )
+
+
+def _tonight_plan(platform: Any, tasks: list[dict[str, Any]]) -> "dict[str, Any] | None":
+    """Next leaps 46-c: tonight's plan as Tonight shows it (``GET
+    /build/night``'s ``plan``), or None (nothing known, Emergency stop on).
+    BLOCKING; never raises."""
+    try:
+        from ..harness import night as N
+        from ..harness import night_forecast as NF
+
+        if _emergency_on(platform):
+            return None
+        queued = [t for t in tasks if t.get("state") == N.QUEUED]
+        running = [t for t in tasks if t.get("state") == N.RUNNING]
+        return NF.plan_view(platform, NF.plan_tonight(platform, queued, running, N.now_local(), shared=True),
+                            queued)
+    except Exception:  # noqa: BLE001 — the list stands without it
+        return None
 
 
 def _queued_state(task: dict[str, Any]) -> "tuple[str, str]":

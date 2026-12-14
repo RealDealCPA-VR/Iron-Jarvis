@@ -32,10 +32,12 @@ snapshot): the night pass calls it off the loop. Never raises (``start``).
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
-from ..providers.forecast import HOLD, MOVE, SKIP, START, Decision
+from ..providers.forecast import HOLD, LOCAL, MOVE, SKIP, START, Decision
 
 log = logging.getLogger(__name__)
 
@@ -70,9 +72,13 @@ def _runs_on_an_account(platform: Any, task: dict[str, Any]) -> bool:
         return True
 
 
-def decide(platform: Any, task: dict[str, Any], now: "datetime | None" = None) -> Decision:
+def decide(platform: Any, task: dict[str, Any], now: "datetime | None" = None,
+           plan: "NightPlan | None" = None) -> Decision:
     """The night pass's answer for one queued ``task`` (see the module
-    docstring). Never raises (``start``)."""
+    docstring). Next leaps 46-c: with tonight's ``plan`` (:func:`plan_tonight`)
+    the look ahead is the plan's place for it (what the tasks before it hold
+    counted; a task marked "any model" may start on a local model: ``local``).
+    Never raises (``start``)."""
     try:
         from ..providers import forecast as F
 
@@ -82,6 +88,10 @@ def decide(platform: Any, task: dict[str, Any], now: "datetime | None" = None) -
         kept = task.get("forecast") if isinstance(task.get("forecast"), dict) else {}
 
         def look() -> "tuple[str, Any]":
+            if plan is not None:
+                found = planned_look(platform, plan, task)
+                if found is not None:
+                    return found
             account, picked = planned_account(platform, task)
             if not account:
                 # Runs on no account (a local model, an API key): nothing to
@@ -95,5 +105,376 @@ def decide(platform: Any, task: dict[str, Any], now: "datetime | None" = None) -
         log.debug("night look ahead failed", exc_info=True)
         return Decision()
 
+# --------------------------------------------------------------------------- #
+# Next leaps 46-c (R5.39): tonight's plan across the accounts and local models
+# --------------------------------------------------------------------------- #
 
-__all__ = ["Decision", "HOLD", "MOVE", "SKIP", "START", "decide", "planned_account"]
+#: GET /build/night is read every few seconds while Tonight is open: the
+#: sizes of earlier tasks per folder (the costliest read) are kept this long
+#: for it. The night pass always reads them fresh.
+NEED_CACHE_S = 60.0
+_NEED_CACHE_MAX = 256
+_NEED_CACHE: "dict[str, tuple[float, Any]]" = {}
+_NEED_LOCK = threading.Lock()
+#: The most rows a running task's tokens so far are read from.
+SPENT_ROWS_MAX = 1000
+
+
+@dataclass
+class NightPlan:
+    """Tonight's plan (``harness/night.plan_night``) with what its sentences
+    are made from: each placement by task id, the one-line ``words``, and
+    the reads behind them (``now``: the clock they were made at)."""
+
+    placements: "dict[str, Any]"
+    words: str
+    now: datetime
+    needs: "dict[str, Any]" = field(default_factory=dict)
+    names: "dict[str, str]" = field(default_factory=dict)
+    rows: "dict[str, dict[str, Any]]" = field(default_factory=dict)
+    rooms: "dict[str, list[Any]]" = field(default_factory=dict)
+    groups: "dict[str, str]" = field(default_factory=dict)
+
+    @property
+    def known(self) -> bool:
+        return bool(self.words)
+
+
+def _need_of(engine: Any, folder: str, cache: "dict[str, Any]", *, shared: bool) -> Any:
+    """A folder's night need (``providers.forecast.need``), once per plan;
+    with ``shared`` (the list's read) kept :data:`NEED_CACHE_S` across reads."""
+    import time
+
+    from ..providers import forecast as F
+    from . import sessions as S
+
+    key = S.folder_key(folder)
+    if key in cache:
+        return cache[key]
+    if shared:
+        with _NEED_LOCK:
+            hit = _NEED_CACHE.get(key)
+        if hit is not None and time.monotonic() - hit[0] < NEED_CACHE_S:
+            cache[key] = hit[1]
+            return hit[1]
+    found = F.need(engine, F.KIND_NIGHT, folder) if key else None
+    cache[key] = found
+    if shared and key:
+        with _NEED_LOCK:
+            while len(_NEED_CACHE) >= _NEED_CACHE_MAX:
+                _NEED_CACHE.pop(next(iter(_NEED_CACHE)))
+            _NEED_CACHE[key] = (time.monotonic(), found)
+    return found
+
+
+def _spent(engine: Any, task: "dict[str, Any]") -> int:
+    """The tokens a RUNNING task's session used since it started (bounded
+    read); 0 when not known."""
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import AgentRun
+        from ..providers import forecast as F
+
+        tid = str(task.get("thread_id") or "")
+        began = F._parse(task.get("started_at"))
+        if not tid or began is None:
+            return 0
+        q = (select(AgentRun.input_tokens, AgentRun.output_tokens, AgentRun.provider, AgentRun.created_at)
+             .where(AgentRun.thread_id.in_(F._thread_variants([tid])))  # type: ignore[union-attr]
+             .limit(SPENT_ROWS_MAX))
+        total = 0
+        with session_scope(engine) as db:
+            for tin, tout, provider, created in db.exec(q):
+                if str(provider or "").strip().lower() == "mock":
+                    continue
+                at = F._aware(created)
+                if at is None or at < began - timedelta(seconds=1):
+                    continue
+                total += max(0, int(tin or 0)) + max(0, int(tout or 0))
+        return total
+    except Exception:  # noqa: BLE001 — not known: it holds all of its need
+        log.debug("a running night task's tokens could not be read", exc_info=True)
+        return 0
+
+
+def _local_places(platform: Any) -> list[Any]:
+    """The user's own local models a task marked "any model" may start on
+    (D-46.2), best first: the top of the local ladder the user set, else
+    the largest model whose size is known. Never a model a paired computer
+    shares (``fleet.registry.may_pick_by_itself``: Iron Jarvis never picks
+    one by itself, 42-a), never one whose calls leave this network. Each
+    named "the local model <id> on this PC" (or "on your network").
+    BLOCKING (the manager's cached availability); never raises ([])."""
+    try:
+        from ..fleet.registry import may_pick_by_itself
+        from ..providers import egress
+        from ..providers.local import local_ladder
+        from . import night as N
+
+        manager = getattr(platform, "providers", None)
+        config = getattr(platform, "config", None)
+        if manager is None:
+            return []
+        ladder = local_ladder(manager, config)
+        if getattr(config, "routing_local_ladder", None):
+            ordered = list(reversed(ladder))
+        else:
+            ordered = sorted(ladder, key=lambda e: (e.get("size_b") is None, -(e.get("size_b") or 0.0)))
+        out: list[Any] = []
+        for entry in ordered:
+            provider = str(entry.get("provider") or "")
+            model = str(entry.get("model") or "")
+            if not provider or not may_pick_by_itself(provider):
+                continue
+            place = egress.model_place(provider, manager, config, model)
+            if place == egress.PLACE_THIS_PC:
+                where = "on this PC"
+            elif place == egress.PLACE_NETWORK:
+                where = "on your network"
+            else:
+                continue  # its calls leave this network: never placed there
+            label = model or egress.friendly_name(provider, manager)
+            out.append(N.PlanModel(provider=provider, model=model, name=f"the local model {label} {where}"))
+        return out
+    except Exception:  # noqa: BLE001 — no local model is the safe answer
+        log.debug("tonight's plan could not read the local models", exc_info=True)
+        return []
+
+
+def still_local(platform: Any, provider: str, model: str) -> bool:
+    """Right before a task the plan put on a local model starts: is that
+    model still one Iron Jarvis may pick by itself, answering, and on this
+    network? BLOCKING (cached reads); never raises (False)."""
+    try:
+        from ..fleet.registry import may_pick_by_itself
+        from ..providers import egress
+
+        manager = getattr(platform, "providers", None)
+        if not provider or manager is None or not may_pick_by_itself(provider):
+            return False
+        if not manager.available(provider):
+            return False
+        return egress.stays_on_this_network(provider, manager, getattr(platform, "config", None), model)
+    except Exception:  # noqa: BLE001 — unsure: it starts as it is set
+        return False
+
+
+def _forced(kept: "dict[str, Any]", now: datetime) -> bool:
+    """Start anyway pressed, or Wait for the reset pressed and the reset
+    passed (``providers.forecast.decide_queued``'s first two answers)."""
+    from ..providers import forecast as F
+
+    if kept.get("held") is not True:
+        return False
+    choice = str(kept.get("choice") or "")
+    if choice == F.CHOICE_ANYWAY:
+        return True
+    resets = F._parse(kept.get("resets_at"))
+    return choice == F.CHOICE_WAIT and resets is not None and resets <= now
+
+
+def plan_tonight(platform: Any, queued: "list[dict[str, Any]]", running: "list[dict[str, Any]] | tuple" = (),
+                 now: "datetime | None" = None, *, shared: bool = False) -> "NightPlan | None":
+    """Tonight's plan for ``queued`` (in their order), with ``running``
+    holding what is left of their need: each task's own account (the one
+    it would start on, :func:`planned_account`), its group's other usable
+    accounts (same vendor, not the same Claude sign-in) and, when a task
+    is marked "any model", the user's own local models — read from the
+    cached account snapshot, the learned rates and the earlier tasks'
+    sizes (``shared``: the list's read, sizes kept a minute). BLOCKING;
+    never raises (None)."""
+    try:
+        from ..providers import forecast as F
+        from . import build_accounts as BA
+        from . import night as N
+
+        when = now or F.now_local()
+        engine = getattr(platform, "engine", None)
+        svc = F._svc(platform)
+        snap = BA.snapshot(svc)
+        groups = getattr(getattr(platform, "config", None), "account_groups", None)
+        needs_by_folder: dict[str, Any] = {}
+        accounts: dict[str, Any] = {}
+        rows: dict[str, dict[str, Any]] = {}
+        rooms_of: dict[str, list[Any]] = {}
+
+        def account(aid: str) -> bool:
+            if aid in accounts:
+                return True
+            if snap is None or not aid:
+                return False
+            row = BA.find(svc, aid)
+            if row is None:
+                return False
+            rows[aid] = row
+            rooms = F.rooms(snap[1].get(aid), when)
+            rooms_of[aid] = rooms
+            windows = []
+            for r in rooms:
+                if not r.kind:
+                    continue
+                learned = F.rate(engine, aid, r.kind)
+                windows.append(N.PlanWindow(kind=r.kind, left=r.left,
+                                            rate=learned.rate if learned is not None else None, resets=r.resets))
+            accounts[aid] = N.PlanAccount(id=aid, name=str(row.get("name") or aid), windows=tuple(windows))
+            return True
+
+        def group_for(home: str) -> "tuple[str, tuple[str, ...]]":
+            found = BA.group_of(groups, home)
+            own = rows.get(home)
+            if found is None or snap is None or own is None:
+                return "", ()
+            name, ids = found
+            out: list[str] = []
+            for pid in ids:
+                if pid == home or pid in out:
+                    continue
+                row = BA.find(svc, pid)
+                if row is None or row.get("vendor") != own.get("vendor"):
+                    continue
+                if not BA.usable_now(row, snap[1].get(pid), when):
+                    continue
+                if BA.shares_login(snap, home, pid):
+                    continue  # one Claude sign-in: one account's room
+                if account(pid):
+                    out.append(pid)
+            return name, tuple(out)
+
+        def kept_of(t: "dict[str, Any]") -> "dict[str, Any]":
+            return t.get("forecast") if isinstance(t.get("forecast"), dict) else {}
+
+        tasks: list[Any] = []
+        needs: dict[str, Any] = {}
+        group_names: dict[str, str] = {}
+        for t in running:
+            if t.get("local_only") is True or t.get("try_on"):
+                continue
+            kept = kept_of(t)
+            if kept.get("moved") is True:
+                home = str(kept.get("to") or "")  # "" — started on a local model: it holds no account
+            else:
+                home, _picked = planned_account(platform, t)
+            if not home or not account(home):
+                continue
+            need_ = _need_of(engine, str(t.get("folder") or ""), needs_by_folder, shared=shared)
+            if need_ is None:
+                continue
+            left = max(0, int(need_.tokens) - _spent(engine, t))
+            tasks.append(N.PlanTask(id=str(t["id"]), tokens=float(left), home=home, running=True))
+        for t in queued:
+            tid = str(t["id"])
+            if t.get("local_only") is True or t.get("try_on"):
+                tasks.append(N.PlanTask(id=tid, as_set=True))
+                continue
+            home, picked = planned_account(platform, t)
+            if not home:
+                tasks.append(N.PlanTask(id=tid, as_set=True))
+                continue
+            account(home)
+            need_ = _need_of(engine, str(t.get("folder") or ""), needs_by_folder, shared=shared)
+            needs[tid] = need_
+            gname, group = ("", ()) if picked else group_for(home)
+            group_names[tid] = gname
+            # D-46.2: only a task marked "any model", never one given a
+            # model, an account, the team or the council.
+            any_model = (t.get("any_model") is True and not picked and not t.get("provider")
+                         and not t.get("model") and not t.get("team"))
+            tasks.append(N.PlanTask(
+                id=tid, tokens=float(need_.tokens) if need_ is not None else None, home=home, picked=picked,
+                group=group, any_model=any_model, forced=_forced(kept_of(t), when),
+            ))
+        models = _local_places(platform) if any(pt.any_model for pt in tasks) else []
+        placements = N.plan_night(tasks, list(accounts.values()), models)
+        names = {aid: a.name for aid, a in accounts.items()}
+        return NightPlan(
+            placements={p.task_id: p for p in placements}, words=N.plan_words(placements, names, when),
+            now=when, needs=needs, names=names, rows=rows, rooms=rooms_of, groups=group_names,
+        )
+    except Exception:  # noqa: BLE001 — no plan: each task is looked at alone (46-b)
+        log.debug("tonight's plan could not be made", exc_info=True)
+        return None
+
+
+def planned_look(platform: Any, plan: NightPlan, task: "dict[str, Any]") -> "tuple[str, Any] | None":
+    """``providers.forecast.assess``'s ``(status, Look)`` for one task, from
+    tonight's plan: FITS on its own account; UNKNOWN when its numbers were
+    not known; SHORT with a :class:`Look` that moves it (another account of
+    its group), puts it on a local model, or holds it for its account's
+    reset — its sentence saying what tonight's earlier tasks hold. None when
+    the plan has no place for it. Never raises (None)."""
+    try:
+        from ..providers import forecast as F
+        from . import night as N
+
+        p = plan.placements.get(str(task.get("id") or ""))
+        if p is None:
+            return None
+        if p.place == N.PLACE_AS_SET:
+            return (F.UNKNOWN if _runs_on_an_account(platform, task) else F.FITS), None
+        if p.place == N.PLACE_ACCOUNT and not p.moved:
+            return (F.FITS if p.known else F.UNKNOWN), None
+        need_ = plan.needs.get(p.task_id)
+        room = next((r for r in plan.rooms.get(p.home, []) if r.kind == p.window), None)
+        if need_ is None or room is None or not p.known:
+            return F.UNKNOWN, None
+        name = plan.names.get(p.home) or p.home
+        move_to: "dict[str, Any] | None" = None
+        local_to: "dict[str, Any] | None" = None
+        if p.place == N.PLACE_ACCOUNT:
+            move_to = dict(plan.rows.get(p.account) or {"id": p.account, "name": p.account})
+            sentence = F.planned_sentence(need_, room, p.need_points, name, plan.now, before=p.before,
+                                          move_to_name=str(move_to.get("name") or p.account))
+        elif p.place == N.PLACE_LOCAL and p.model is not None:
+            local_to = {"provider": p.model.provider, "model": p.model.model, "name": p.model.name}
+            sentence = F.planned_sentence(need_, room, p.need_points, name, plan.now, before=p.before,
+                                          local_name=p.model.name)
+        else:
+            sentence = F.planned_sentence(need_, room, p.need_points, name, plan.now, before=p.before)
+        return F.SHORT, F.Look(
+            account_id=p.home, account_name=name, move_to=move_to, need=need_, need_points=p.need_points,
+            left=room.left, window=F._window_adjective(room), read_at=room.read_at, resets=room.resets,
+            sentence=sentence, group=plan.groups.get(p.task_id, "") if move_to is not None else "",
+            local_to=local_to,
+        )
+    except Exception:  # noqa: BLE001 — not known is the safe answer
+        log.debug("a planned look ahead failed", exc_info=True)
+        return None
+
+
+def plan_view(platform: Any, plan: "NightPlan | None", queued: "list[dict[str, Any]]") -> "dict[str, Any] | None":
+    """``GET /build/night``'s ``plan``: the one line, and for each queued
+    task the plan moves, puts on a local model or holds for its reset (and
+    whose row says nothing of its own yet) its place and sentence. None when
+    nothing about tonight is known. Never raises (None)."""
+    try:
+        from ..providers import forecast as F
+        from . import night as N
+
+        if plan is None or not plan.words:
+            return None
+        tasks: dict[str, Any] = {}
+        for t in queued:
+            p = plan.placements.get(str(t.get("id") or ""))
+            if p is None or p.place in (N.PLACE_AS_SET,) or (p.place == N.PLACE_ACCOUNT and not p.moved):
+                continue
+            kept = t.get("forecast") if isinstance(t.get("forecast"), dict) else {}
+            if kept.get("words"):
+                continue  # its row already says why (held, or a press)
+            found = planned_look(platform, plan, t)
+            if found is None or found[0] != F.SHORT or found[1] is None:
+                continue
+            look = found[1]
+            where = (str((look.move_to or {}).get("name") or "") if look.move_to is not None
+                     else str((look.local_to or {}).get("name") or "") if look.local_to is not None
+                     else look.account_name)
+            tasks[p.task_id] = {"place": p.place, "where": where, "words": look.sentence}
+        return {"words": plan.words, "tasks": tasks}
+    except Exception:  # noqa: BLE001 — the list stands without it
+        log.debug("tonight's plan could not be shown", exc_info=True)
+        return None
+
+
+__all__ = ["Decision", "HOLD", "LOCAL", "MOVE", "NightPlan", "SKIP", "START", "decide", "plan_tonight",
+           "plan_view", "planned_account", "planned_look", "still_local"]

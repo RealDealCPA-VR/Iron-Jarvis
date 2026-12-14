@@ -439,8 +439,8 @@ async def test_an_edit_made_while_the_night_pass_decides_never_keeps_the_old_acc
     orig = NF.decide
     plans: list = []
 
-    def decide_then_edit(platform, t, now=None):
-        plan = orig(platform, t, now)
+    def decide_then_edit(platform, t, now=None, tonight=None):  # 46-c: the pass hands tonight's plan
+        plan = orig(platform, t, now, tonight)
         plans.append(plan)
         if t["id"] == task["id"] and len(plans) == 1:
             N.edit_task(engine, t["id"], {"account": "acct-b"})  # the user's edit lands now

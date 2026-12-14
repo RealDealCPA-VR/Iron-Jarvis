@@ -242,6 +242,12 @@ class NightTaskRecord(SQLModel, table=True):
     #: (``choice``: ``anyway`` / ``wait``); ``moved``: it started on another
     #: account of the group. Additive; NULL on an older table reads as "".
     forecast_json: str = ""
+    #: Next leaps 46-c (R5.39, D-46.2): the user marked the task "any model"
+    #: (no model, account, team or council of their own): tonight's plan may
+    #: start it on another account of its group or, when none has room, on
+    #: one of the user's own local models. Never set together with a model
+    #: or an account (the routes refuse it). Additive; NULL reads as False.
+    any_model: bool | None = Field(default=False)
     #: Next leaps 24-b (R4.12): queued from the board's Coding view. ``from_card``
     #: is the card it came from (``code:<thread>``, ``tool:<session>``,
     #: ``night:<task>``): ONE not-ended task per card. ``continue_thread``: a
@@ -486,6 +492,8 @@ def view(row: Any) -> dict[str, Any]:
         **_source_view(row),
         # H-1: queued inside Local only work; its session runs Local only.
         "local_only": getattr(row, "local_only", False) is True,
+        # Next leaps 46-c: marked "any model" (tonight's plan may place it).
+        "any_model": getattr(row, "any_model", False) is True,
         # Next leaps 46-b: what the look ahead said (held for the user's
         # press, or started on another account of the group); {} for none.
         # Review 3: a held row's read is said as a clock time, never as an
@@ -547,6 +555,17 @@ SELF_FIX_ON_LIST = "This fix to Iron Jarvis itself is already on tonight's list.
 CARD_ON_LIST = "That work is already on tonight's list."
 #: The longest hand-off a task keeps (``hosted/tool_switch.MAX_CHARS`` and its fence).
 MAX_MODEL_NOTE = 16_000
+#: Next leaps 46-c (D-46.2): "any model" is the absence of a pick.
+ANY_MODEL_AND_PICK = "Pick a model, an account, the team or the council, or Any model, not both."
+
+
+def _picked_how(row: Any) -> bool:
+    """Did the user pick how the task runs (a model, an account, the team,
+    the council)? A stored row or a task's view. Pure."""
+    get = row.get if isinstance(row, dict) else (lambda k: getattr(row, k, None))
+    picks = get("try_on") if isinstance(row, dict) else try_on_of(row)
+    return bool(str(get("provider") or "").strip() or str(get("model") or "").strip()
+                or str(get("account") or "").strip() or get("team") or picks)
 
 
 def _queued_rows(db: Any) -> list[NightTaskRecord]:
@@ -562,9 +581,10 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
              report_json: str = "", source: str = "", source_ref: str = "", source_url: str = "",
              outside_json: str = "", local_only: bool = False, from_card: str = "",
              continue_thread: str = "", model_note: str = "", start_from: str = "",
-             start_base: str = "") -> dict[str, Any]:
+             start_base: str = "", any_model: bool = False) -> dict[str, Any]:
     """Queue one task LAST. The caller checked the folder and the models
-    (the route). ``start_now`` / ``asked_from`` / ``report_json``: next leaps
+    (the route; next leaps 46-c: ``any_model`` only with no model, account,
+    team or council). ``start_now`` / ``asked_from`` / ``report_json``: next leaps
     12-a, a task the phone's Start made (``harness/phone_code``).
     ``source`` / ``source_ref`` / ``source_url`` / ``outside_json``: 26-c, a
     task made from a GitHub issue (``harness/github_issues.queue``); a second
@@ -596,14 +616,14 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
                 account=account, start_now=start_now, asked_from=asked_from, report_json=report_json,
                 source=source, source_ref=source_ref, source_url=source_url, outside_json=outside_json,
                 local_only=local_only, from_card=from_card, continue_thread=continue_thread,
-                model_note=model_note, start_from=start_from, start_base=start_base,
+                model_note=model_note, start_from=start_from, start_base=start_base, any_model=any_model,
             )
     with session_scope(engine) as db:
         return _insert_task(
             db, folder=folder, words=text, provider=provider, model=model, team=team, try_on=try_on,
             account=account, start_now=start_now, asked_from=asked_from, report_json=report_json,
             source=source, source_ref=source_ref, source_url=source_url, outside_json=outside_json,
-            local_only=local_only,
+            local_only=local_only, any_model=any_model,
         )
 
 
@@ -668,7 +688,7 @@ def _insert_task(db: Any, *, folder: str, words: str, provider: str = "", model:
                  outside_json: str = "", local_only: bool = False, from_card: str = "",
                  continue_thread: str = "", model_note: str = "", start_from: str = "",
                  start_base: str = "", task_id: str = "",
-                 also: "Callable[[Any], None] | None" = None) -> dict[str, Any]:
+                 also: "Callable[[Any], None] | None" = None, any_model: bool = False) -> dict[str, Any]:
     """:func:`add_task`'s write, inside the caller's transaction: the list's
     size, an issue already on the list, then the row, LAST. ``task_id``: an
     id the caller made first; ``also``: the caller's own write, made in this
@@ -705,6 +725,9 @@ def _insert_task(db: Any, *, folder: str, words: str, provider: str = "", model:
         from_card=str(from_card or ""), continue_thread=str(continue_thread or ""),
         model_note=str(model_note or "")[:MAX_MODEL_NOTE], start_from=str(start_from or ""),
         start_base=str(start_base or ""),
+        # 46-c: never beside a model, an account, the team or the council
+        # (the routes refuse it; kept off here too, whatever the caller).
+        any_model=any_model is True and not (provider or model or account or team or try_on),
     )
     db.add(row)
     db.commit()
@@ -773,7 +796,7 @@ def rows_in(engine: Any, state: str) -> list[dict[str, Any]]:
 
 def edit_task(engine: Any, task_id: str, changes: dict[str, Any]) -> dict[str, Any]:
     """PARTIAL edit of a QUEUED task (``folder``, ``words``, ``provider``,
-    ``model``, ``team``, ``try_on``, ``account``). Under the record lock
+    ``model``, ``team``, ``try_on``, ``account``, ``any_model``). Under the record lock
     (46-b review 5): never between the night pass's check and its write of
     a look ahead (``set_forecast``). BLOCKING."""
     with _RECORD_LOCK, session_scope(engine) as db:
@@ -805,6 +828,16 @@ def edit_task(engine: Any, task_id: str, changes: dict[str, Any]) -> dict[str, A
         if "try_on" in changes:
             picks = list(changes["try_on"] or [])
             row.try_on_json = json.dumps(picks) if picks else ""
+        # Next leaps 46-c (D-46.2): "any model" never stands beside a model,
+        # an account, the team or the council. Sent together: refused; a
+        # model (or the rest) picked in this edit over a task marked "any
+        # model": the newer pick wins and the mark goes.
+        if "any_model" in changes:
+            row.any_model = changes["any_model"] is True
+        if row.any_model is True and _picked_how(row):
+            if changes.get("any_model") is True:
+                raise NightRefused(ANY_MODEL_AND_PICK)
+            row.any_model = False
         # Next leaps 46-b: an edited task is looked at again before it starts
         # (its folder, model or account may tell another story).
         row.forecast_json = ""
@@ -842,6 +875,8 @@ def _board_edit_refusal(row: Any, changes: dict[str, Any]) -> None:
                 raise NightRefused(CONTINUE_MODEL, 409)
         if "try_on" in changes and list(changes["try_on"] or []):
             raise NightRefused(CONTINUE_MODEL, 409)
+        if changes.get("any_model") is True:
+            raise NightRefused(CONTINUE_MODEL, 409)  # 46-c: it runs on that session's model
     branch = str(getattr(row, "start_from", "") or "")
     if branch and folder_changed:
         raise NightRefused(START_FROM_FOLDER.format(branch=branch), 409)
@@ -897,16 +932,41 @@ def move_task(engine: Any, task_id: str, direction: str) -> list[dict[str, Any]]
         return [view(r) for r in _queued_rows(db)]
 
 
-def mark_running(engine: Any, task_id: str, night: str = "") -> bool:
+def start_fields(task: Any) -> tuple[Any, ...]:
+    """Next leaps 46-c: what a task starts AS (its words, folder, model,
+    account, team, council and "any model"), from a stored row or the view
+    the night pass read. Pure."""
+    if isinstance(task, dict):
+        get = task.get
+        picks = list(task.get("try_on") or [])
+    else:
+        def get(k: str) -> Any:
+            return getattr(task, k, None)
+        picks = try_on_of(task)
+    return (str(get("words") or ""), str(get("folder") or ""), str(get("provider") or ""),
+            str(get("model") or ""), str(get("account") or ""), bool(get("team")),
+            json.dumps(picks, sort_keys=True), get("any_model") is True)
+
+
+def mark_running(engine: Any, task_id: str, night: str = "", *,
+                 expect: "dict[str, Any] | None" = None) -> bool:
     """queued → running, as one compare-and-set (two passes never start one
-    task twice). ``night`` (v1.399.0): the night it runs in. BLOCKING."""
+    task twice). ``night`` (v1.399.0): the night it runs in. ``expect``
+    (next leaps 46-c): the task as the night pass read and planned it — an
+    edit that landed since (a new model, account or words) is never started
+    over: False, and the next pass reads it again. Checked and written under
+    the record lock (``edit_task`` writes under it). BLOCKING."""
     from sqlalchemy import update
 
     now = utcnow()
     values: dict[str, Any] = {"state": RUNNING, "started_at": now, "updated_at": now}
     if night:
         values["night"] = str(night)
-    with session_scope(engine) as db:
+    with _RECORD_LOCK, session_scope(engine) as db:
+        if expect is not None:
+            row = db.get(NightTaskRecord, str(task_id))
+            if row is None or row.state != QUEUED or start_fields(row) != start_fields(expect):
+                return False
         res = db.exec(
             update(NightTaskRecord)  # type: ignore[call-overload]
             .where(NightTaskRecord.id == str(task_id), NightTaskRecord.state == QUEUED)
@@ -2185,6 +2245,233 @@ def last_reply_line(messages: list[dict[str, Any]], turn_ids: "set[str] | None" 
     return None
 
 
+# --------------------------------------------------------------------------- #
+# Next leaps 46-c (R5.39): tonight's plan
+# --------------------------------------------------------------------------- #
+
+#: Where tonight's plan puts one task: on an account (its own, or another of
+#: its group, D-46.1); on one of the user's own local models (a task marked
+#: "any model" only, D-46.2); waiting for its account's reset; or as it is set
+#: (nothing to plan: Local only, the council, its own local or pay-per-use
+#: model, or no account to read).
+PLACE_ACCOUNT = "account"
+PLACE_LOCAL = "local"
+PLACE_WAIT = "wait"
+PLACE_AS_SET = "as_set"
+
+
+@dataclass(frozen=True)
+class PlanWindow:
+    """One usage window of one account as the plan reads it: the share left
+    (measured), the learned points per 1,000 tokens (estimated; None when
+    none was learned) and when it resets."""
+
+    kind: str
+    left: float
+    rate: "float | None" = None
+    resets: "datetime | None" = None
+
+
+@dataclass(frozen=True)
+class PlanAccount:
+    id: str
+    name: str
+    windows: tuple[PlanWindow, ...] = ()
+
+
+@dataclass(frozen=True)
+class PlanModel:
+    """One of the user's own local models (``name``: how a person reads it)."""
+
+    provider: str
+    model: str
+    name: str
+
+
+@dataclass(frozen=True)
+class PlanTask:
+    """One task as the plan reads it. ``tokens``: its need (estimated; for a
+    running task what is left of it), None when not known. ``home``: the
+    account it runs on as it is set ("" = none). ``picked``: the user picked
+    its model or account, so it is never placed elsewhere. ``group``: the
+    other accounts of its account group it may move to, in the group's order.
+    ``forced``: Start anyway (or its wait is over): it starts on ``home``.
+    ``running``: it is running, so it holds its need on ``home``.
+    ``as_set``: nothing to plan."""
+
+    id: str
+    tokens: "float | None" = None
+    home: str = ""
+    picked: bool = False
+    group: tuple[str, ...] = ()
+    any_model: bool = False
+    forced: bool = False
+    running: bool = False
+    as_set: bool = False
+
+
+@dataclass(frozen=True)
+class Placement:
+    """Where one task goes. ``account``: the account it starts on or waits
+    for; ``home``: its own. The numbers are its own account's deciding window
+    (what its sentence says): ``need_points`` (estimated), ``left``
+    (measured), ``before`` (what tonight's earlier tasks hold of it,
+    estimated) and ``resets``. ``known``: its need and its account's room
+    were both known."""
+
+    task_id: str
+    place: str
+    account: str = ""
+    home: str = ""
+    moved: bool = False
+    model: "PlanModel | None" = None
+    known: bool = False
+    window: str = ""
+    need_points: float = 0.0
+    left: float = 0.0
+    before: float = 0.0
+    resets: "datetime | None" = None
+
+
+def plan_night(tasks: "list[PlanTask] | tuple[PlanTask, ...]",
+               accounts: "list[PlanAccount] | tuple[PlanAccount, ...]",
+               models: "list[PlanModel] | tuple[PlanModel, ...]" = ()) -> list[Placement]:
+    """Tonight's plan (next leaps 46-c, R5.39), a pure function: one
+    :class:`Placement` per task that is not running, in the list's order.
+
+    Running tasks first hold what is left of their need on their account.
+    Then each task, in order: as it is set when there is nothing to plan; on
+    its own account when Start anyway was pressed, when its need or its
+    account's room is not known (nothing known moves nothing), or when it
+    fits what is left after the tasks before it; else (never for a task
+    whose model or account the user picked) on the first other account of
+    its group that it fits; else, for a task marked "any model" only, on
+    the first of ``models``; else it waits for its own account's reset. A
+    placed task holds its need on the account it starts on."""
+    by_id = {a.id: a for a in accounts}
+    held: dict[tuple[str, str], float] = {}
+
+    def look(account_id: str, tokens: "float | None") -> "tuple[bool, PlanWindow, float, float] | None":
+        acct = by_id.get(account_id)
+        if acct is None or tokens is None or tokens <= 0:
+            return None
+        worst: "tuple[tuple[int, float], bool, PlanWindow, float, float] | None" = None
+        for w in acct.windows:
+            if not w.kind or w.rate is None or w.rate < 0:
+                continue
+            points = tokens / 1000.0 * w.rate
+            before = held.get((account_id, w.kind), 0.0)
+            room = max(0.0, w.left - before)
+            fits = points <= room
+            key = (1 if fits else 0, (room / points) if points > 0 else 1e9)
+            if worst is None or key < worst[0]:
+                worst = (key, fits, w, points, before)
+        if worst is None:
+            return None
+        return worst[1], worst[2], worst[3], worst[4]
+
+    def hold(account_id: str, tokens: "float | None") -> None:
+        acct = by_id.get(account_id)
+        if acct is None or tokens is None or tokens <= 0:
+            return
+        for w in acct.windows:
+            if w.kind and w.rate is not None and w.rate >= 0:
+                held[(account_id, w.kind)] = held.get((account_id, w.kind), 0.0) + tokens / 1000.0 * w.rate
+
+    def placed(t: PlanTask, place: str, account: str, found: "tuple[bool, PlanWindow, float, float] | None", *,
+               moved: bool = False, model: "PlanModel | None" = None) -> Placement:
+        if found is None:
+            return Placement(task_id=t.id, place=place, account=account, home=t.home, moved=moved, model=model)
+        _fits, w, points, before = found
+        return Placement(task_id=t.id, place=place, account=account, home=t.home, moved=moved, model=model,
+                         known=True, window=w.kind, need_points=points, left=w.left, before=before,
+                         resets=w.resets)
+
+    for t in tasks:
+        if t.running and t.home:
+            hold(t.home, t.tokens)
+    out: list[Placement] = []
+    for t in tasks:
+        if t.running:
+            continue
+        if t.as_set or not t.home:
+            out.append(Placement(task_id=t.id, place=PLACE_AS_SET, home=t.home))
+            continue
+        found = look(t.home, t.tokens)
+        if t.forced or found is None or found[0]:
+            out.append(placed(t, PLACE_ACCOUNT, t.home, found))
+            hold(t.home, t.tokens)
+            continue
+        if not t.picked:
+            moved_to = ""
+            for other in t.group:
+                if not other or other == t.home:
+                    continue
+                theirs = look(other, t.tokens)
+                if theirs is not None and theirs[0]:
+                    moved_to = other
+                    break
+            if moved_to:
+                out.append(placed(t, PLACE_ACCOUNT, moved_to, found, moved=True))
+                hold(moved_to, t.tokens)
+                continue
+            if t.any_model and models:
+                out.append(placed(t, PLACE_LOCAL, "", found, model=models[0]))
+                continue
+        out.append(placed(t, PLACE_WAIT, t.home, found))
+    return out
+
+
+def plan_words(placements: "list[Placement]", names: "dict[str, str]", now: datetime) -> str:
+    """The plan in one sentence (pure), counted in the order places first
+    appear: accounts, then local models, then as set, then the waits —
+    "3 tasks on Account A, 2 on Account B, 1 on the local model qwen3-coder
+    on this PC, 1 waits for Account A's reset at 2:10 AM." "" when no
+    placement's numbers were known (then it says nothing the list does not)."""
+    from ..providers.forecast import clock_words
+
+    if not any(p.known for p in placements):
+        return ""
+    counts: dict[tuple[str, str], int] = {}
+    labels: dict[tuple[str, str], str] = {}
+    order = {PLACE_ACCOUNT: 0, PLACE_LOCAL: 1, PLACE_AS_SET: 2, PLACE_WAIT: 3}
+    for p in placements:
+        if p.place == PLACE_LOCAL and p.model is not None:
+            key = (PLACE_LOCAL, f"{p.model.provider}:{p.model.model}")
+            labels[key] = p.model.name
+        elif p.place in (PLACE_ACCOUNT, PLACE_WAIT):
+            key = (p.place, p.account)
+            name = names.get(p.account) or p.account
+            if p.place == PLACE_WAIT:
+                when = clock_words(p.resets, now)
+                key = (p.place, f"{p.account}|{when}")
+                labels[key] = f"{name}'s reset at {when}" if when else f"{name}'s reset"
+            else:
+                labels[key] = name
+        else:
+            key = (PLACE_AS_SET, "")
+            labels[key] = ""
+        counts[key] = counts.get(key, 0) + 1
+    keys = sorted(counts, key=lambda k: order.get(k[0], 9))  # stable: first appearance within a kind
+    parts: list[str] = []
+    for i, key in enumerate(keys):
+        n = counts[key]
+        kind, label = key[0], labels[key]
+        if kind == PLACE_WAIT:
+            parts.append(f"{n} {'waits' if n == 1 else 'wait'} for {label}")
+        elif kind == PLACE_AS_SET:
+            parts.append(f"{n} as you set {'it' if n == 1 else 'them'}")
+        else:
+            lead = f"{n} {'task' if n == 1 else 'tasks'}" if i == 0 else str(n)
+            parts.append(f"{lead} on {label}")
+    words = ", ".join(parts)
+    if keys and keys[0][0] in (PLACE_WAIT, PLACE_AS_SET):
+        # "1 task waits …": the first part names what is counted.
+        first, rest = words.split(" ", 1)
+        words = f"{first} {'task' if counts[keys[0]] == 1 else 'tasks'} {rest}"
+    return words + "."
+
+
 __all__ = [
     "BY_CI", "BY_COMMENTS", "BY_NIGHT", "BY_PERSON", "BY_PHONE", "BY_RESTART", "BY_SETTLE", "BY_WAIT", "COMMAND_TOOLS", "DONE", "ENDED",
     "FAILED", "TASK_STARTERS", "WAIT_PAST_LIMIT", "may_run_now", "wait_over",
@@ -2198,4 +2485,6 @@ __all__ = [
     "set_morning", "set_session",
     "set_turn", "stop_unattended_turns", "task_minutes", "try_on_of", "unattended_turns", "view",
     "GUARDED_KEY", "GUARDED_STARTERS", "guarded_by", "reply_waits_on_account",
+    "ANY_MODEL_AND_PICK", "PLACE_ACCOUNT", "PLACE_AS_SET", "PLACE_LOCAL", "PLACE_WAIT", "Placement",
+    "PlanAccount", "PlanModel", "PlanTask", "PlanWindow", "plan_night", "plan_words", "start_fields",
 ]

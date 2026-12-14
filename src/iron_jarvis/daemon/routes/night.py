@@ -1309,7 +1309,10 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
     Next leaps 46-b: ``plan`` (``harness/night_forecast.Decision``) — a
     ``move`` starts the session on another account of the task's group (the
     look ahead's ``account``, validated like any account) and the session's
-    first line (its question's ``forecast``) and the Tonight row say why."""
+    first line (its question's ``forecast``) and the Tonight row say why.
+    Next leaps 46-c: a ``local`` one (tonight's plan, a task marked "any
+    model") starts on that local model the same way; and it starts only while
+    the task is still as the pass read it (``N.mark_running``'s ``expect``)."""
     from .build import (
         CreateRefused,
         SessionBusy,
@@ -1327,8 +1330,11 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
 
     # v1.399.0 (N2): the night it runs in (the morning's summary is per night).
     night = night_key(N.now_local(), *N.window_of(platform.config))
-    if not await asyncio.to_thread(N.mark_running, engine, tid, night):
-        return False  # someone else took it (cancelled, started)
+    # Next leaps 46-c: only while it is still the task this pass read and
+    # planned (an edit since — a new model, account or words — is never
+    # started over: the next pass reads it again).
+    if not await asyncio.to_thread(functools.partial(N.mark_running, engine, tid, night, expect=task)):
+        return False  # someone else took it (cancelled, started, edited)
     _STARTING_TASKS.add(tid)
     try:
         try:
@@ -1360,10 +1366,24 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
             problem = await asyncio.to_thread(S.folder_problem, folder)
             if problem:
                 raise CreateRefused(f"This folder cannot be used: {problem}")
+            from ...harness import night_forecast as NF
+
+            # Next leaps 46-c (D-46.2): tonight's plan put a task marked "any
+            # model" (no model, account, team or council of the user's) on one
+            # of the user's own local models — read again now (a paired
+            # computer's never; still answering; still on this network). Not
+            # so any more: it starts as it is set, as before, and says nothing.
+            local_pair: "tuple[str, str] | None" = None
+            if (plan is not None and getattr(plan, "kind", "") == NF.LOCAL and task.get("any_model") is True
+                    and not N._picked_how(task)):
+                to = dict(getattr(plan, "move_to", None) or {})
+                pair = (str(to.get("provider") or ""), str(to.get("model") or ""))
+                if pair[0] and await asyncio.to_thread(NF.still_local, platform, *pair):
+                    local_pair = pair
             if not task.get("try_on"):
                 # v1.398.0 review: never pay-per-use beyond the user's limit
                 # (attempts and the team apply it to their own models).
-                why = await asyncio.to_thread(pay_problem, platform, *_night_pair(platform, task))
+                why = await asyncio.to_thread(pay_problem, platform, *(local_pair or _night_pair(platform, task)))
                 if why:
                     raise CreateRefused(why)
             if task.get("local_only") is not True and task.get("from_card"):
@@ -1375,6 +1395,8 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                 if str(tid) in await asyncio.to_thread(local_only_tasks, engine, [task]):
                     task = {**task, "local_only": True}
             setup = night_setup(task)
+            if local_pair is not None:
+                setup.update({"provider": local_pair[0], "model": local_pair[1]})
             # v1.424.0 (D6): the account the user chose for this task — checked
             # again now (removed or turned off since, Iron-Proxy off, another
             # vendor's account): refused in words, the task FAILED with the
@@ -1389,8 +1411,6 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                 )
                 if why:
                     raise CreateRefused(why)
-            from ...harness import night_forecast as NF
-
             # 46-b (D-46.1): another account of the group, never the user's
             # own pick (``decide`` moves only a task with no account). A move
             # the account checks refuse now (turned off since) starts it on
@@ -1415,7 +1435,9 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                 start_point=start_point,
                 base=(str(task.get("start_base") or "") or None) if start_point else None,
             )
-            if moved and plan.keep:
+            # 46-c: a task started on a local model keeps its sentence the same way.
+            said = moved or local_pair is not None
+            if said and plan.keep:
                 await asyncio.to_thread(_keep_moved, engine, tid, plan.keep)
             git = B.facts_of(_setup_of(row)) or {}
             await asyncio.to_thread(
@@ -1480,8 +1502,8 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                     d, row.id, task["words"], turn_id,
                     started_by=N.BY_PHONE if task.get("from_phone") else N.BY_NIGHT,
                     # 46-b: the session's first line says why it started on
-                    # another account of the group.
-                    forecast_line=plan.line if moved else None,
+                    # another account of the group (46-c: or on a local model).
+                    forecast_line=plan.line if said else None,
                     model_note="\n\n".join(n for n in (
                         TEAM_NOTE if task.get("team") else "",
                         sealed_model_note(sealed),  # 29-a, 29-c: where its commands run
@@ -1872,6 +1894,12 @@ async def _start_queued(d: Any, out: dict[str, list[str]]) -> None:
     busy = {S.folder_key(t["folder"]) for t in running}
     if room <= 0:
         return
+    # Next leaps 46-c (R5.39): tonight's plan, made again on every pass (so
+    # after each task ends, with the new window reads): the tasks in their
+    # order across the accounts of each one's group and, for a task marked
+    # "any model", the user's own local models. Each task below starts where
+    # it places it.
+    tonight = await asyncio.to_thread(NF.plan_tonight, platform, queued, running, N.now_local())
     for task in queued:
         weight = N.task_weight(task, config)
         if room <= 0:
@@ -1884,7 +1912,7 @@ async def _start_queued(d: Any, out: dict[str, list[str]]) -> None:
         # Next leaps 46-b: will it run its account out? Held for the user's
         # press (Start anyway / Wait for the reset) — skipped, the tasks after
         # it go on — or started on another account of its group.
-        plan = await asyncio.to_thread(NF.decide, platform, task, N.now_local())
+        plan = await asyncio.to_thread(NF.decide, platform, task, N.now_local(), tonight)
         # Review 4: what this pass READ. A press (or an Undo) can land while
         # the tasks before this one start; nothing is written over it, and a
         # task that kept a look ahead is not started on this pass's view of
@@ -1972,6 +2000,10 @@ class NightTaskBody(BaseModel):
     #: and the hand-off from its own records (``routes/board_act.
     #: plan_from_card``); ``folder`` is then ignored.
     from_: "NightFrom | None" = Field(default=None, alias="from")
+    #: Next leaps 46-c (D-46.2): "Any model" — no model, account, team or
+    #: council of the user's: tonight's plan may start it on another account
+    #: of its group or on one of the user's own local models.
+    any_model: bool = False
 
     model_config = {"populate_by_name": True}
 
@@ -1994,6 +2026,7 @@ class NightTaskPatch(BaseModel):
     team: bool | None = None
     try_on: list[TryOnBody] | None = Field(default=None, max_length=10)
     account: str | None = Field(default=None, max_length=120)
+    any_model: bool | None = None  # 46-c
 
 
 class ForecastChoiceBody(BaseModel):
@@ -2133,11 +2166,19 @@ async def add_night_task(d: Any, body: NightTaskBody, *, local_only: bool = Fals
     the session it carries on and the hand-off come from Iron Jarvis's own
     records (``board_act.plan_from_card``); ONE not-ended task per card."""
     if body.from_ is not None:
+        if body.any_model:
+            raise N.NightRefused(ANY_MODEL_FROM_CARD)
         return await _add_from_card(d, body, local_only=local_only)
     folder = await _check_folder(body.folder)
     picks = _picks(body.try_on)
     if body.issue and picks:
         raise N.NightRefused(ISSUE_AND_TRY_ON)
+    # Next leaps 46-c (D-46.2): "Any model" is the absence of a pick.
+    if body.any_model and (body.provider.strip() or body.model.strip() or body.account.strip() or body.team
+                           or picks):
+        raise N.NightRefused(N.ANY_MODEL_AND_PICK)
+    # A Local only task runs as it is set (Local only work is never placed).
+    any_model = body.any_model is True and local_only is not True
     await _check_models(d, body.provider.strip(), body.model.strip(), body.team, picks,
                         local_only=local_only is True)
     account = await _check_account(d, body.account, body.provider.strip(), body.model.strip(), picks)
@@ -2149,19 +2190,22 @@ async def add_night_task(d: Any, body: NightTaskBody, *, local_only: bool = Fals
             queue_issue, d.platform.engine, folder, int(body.issue), body.words,
             provider=body.provider.strip(), model=body.model.strip(), team=body.team, account=account,
             **({"local_only": True} if local_only is True else {}),
+            **({"any_model": True} if any_model else {}),
         ))
     else:
-        task = await asyncio.to_thread(
+        task = await asyncio.to_thread(functools.partial(
             N.add_task, d.platform.engine, folder=folder, words=body.words,
             provider=body.provider.strip(), model=body.model.strip(), team=body.team, try_on=picks,
-            account=account, local_only=local_only is True,
-        )
+            account=account, local_only=local_only is True, any_model=any_model,
+        ))
     wake_night_loop()
     return task
 
 
 #: Next leaps 24-b: a task queued from a board card is that card's work, on one model.
 FROM_ONE_MODEL = "Work queued from the board runs on one model. Pick one model, or none, not several."
+#: Next leaps 46-c: a board card's work runs on its own session's model.
+ANY_MODEL_FROM_CARD = "Work queued from the board runs on its own model, so it cannot be marked Any model."
 
 
 async def _add_from_card(d: Any, body: NightTaskBody, *, local_only: bool = False) -> dict[str, Any]:
@@ -2288,8 +2332,22 @@ def list_view(d: Any) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 — the list stands without it
         log.warning("the GitHub issues part of the night list could not be read", exc_info=True)
         issues = {"label": "jarvis", "folders": [], "offers": []}
+    plan = None
+    if not _emergency(d):
+        # Next leaps 46-c (R5.39): tonight's plan — where each queued task
+        # would start, in order, from the accounts' last reads and the size of
+        # earlier tasks (None when nothing about it is known; nothing starts
+        # under Emergency stop, so no plan is shown then).
+        from ...harness import night_forecast as NF
+
+        queued = [t for t in tasks if t.get("state") == N.QUEUED]
+        if queued:
+            running = [t for t in tasks if t.get("state") == N.RUNNING]
+            plan = NF.plan_view(platform, NF.plan_tonight(platform, queued, running, N.now_local(), shared=True),
+                                queued)
     return {
         "tasks": tasks,
+        "plan": plan,
         "room": room,
         "issues": issues,
         "window": N.window_view(config),
@@ -2405,6 +2463,15 @@ def register(app: FastAPI, d: Any) -> None:
             account = changes.get("account", current.get("account", ""))
             if account and any(k in changes for k in ("provider", "model", "try_on", "account")):
                 changes["account"] = await _check_account(d, account, provider, model, list(picks or []))
+            if "any_model" in fields and body.any_model is not None:
+                # Next leaps 46-c (D-46.2): checked against the task as the
+                # edit leaves it, under the record lock (``N.edit_task``).
+                if body.any_model and current.get("from_card"):
+                    raise N.NightRefused(ANY_MODEL_FROM_CARD)
+                if body.any_model and current.get("source") == "self_fix":
+                    raise N.NightRefused(SELF_FIX_ONE_MODEL)
+                # A Local only task runs as it is set (never placed).
+                changes["any_model"] = body.any_model is True and current.get("local_only") is not True
             task = await asyncio.to_thread(N.edit_task, engine, task_id, changes)
         except N.NightRefused as exc:
             raise _refused(exc) from None

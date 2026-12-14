@@ -1866,6 +1866,9 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         ("agents/model_team.py", "starter_preview"),
         ("harness/attempts.py", "_auto_pick"),
         ("harness/attempts.py", "_resolve_one"),
+        # Next leaps 46-c: tonight's plan puts a task marked "any model" on
+        # one of the user's own local models (never a paired computer's).
+        ("harness/night_forecast.py", "_local_places"),
     }
     through = {  # reads only a list that already asks the rule
         ("providers/router.py", "ModelRouter._fleet_names"),  # runtime_provider_names
@@ -2995,6 +2998,11 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
                                                    "which KEEPS the limit; never a refusal or words",
         ("agents/runtime.py", "run_has_no_step_limit"): "sizes a run's loop the same way: a gone model "
                                                         "keeps the limit; never a refusal or words",
+        # Next leaps 46-c: tonight's plan and its start on a local model.
+        ("harness/night_forecast.py", "_local_places"): "the plan's own pick: may_pick_by_itself first, so a "
+                                                        "paired computer's model (gone or not) is never on it",
+        ("harness/night_forecast.py", "still_local"): "a yes or no before a planned start (may_pick_by_itself "
+                                                      "first); no: it starts as it is set, never words",
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.
