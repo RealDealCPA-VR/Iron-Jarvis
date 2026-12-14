@@ -481,12 +481,14 @@ the laptop's phone chat the message is kept as the desk's, so Jarvis reads it
 as the desk's words, not its own. The desk's card, its refusals and what it
 says about waiting are kept the same way. Everything the desk says is masked
 before your phone, and a folder is named only by the last two parts of its
-path, even one with spaces, a comma or an apostrophe in its name ("Smith,
-John", "Bob's Files", "Jones' Files"), and so is a file or folder inside the folder you
-switched on. Two limits: a folder name of more than eight words is cut where
-its first word ends, and one with a full stop, a closing bracket, a colon,
-"!" or "?" before a space ("J. Smith") is cut there, so the rest of such a
-path reaches your phone.
+path, even one with spaces, a comma, an apostrophe or another quote mark
+anywhere in its name ("Smith, John", "Bob's Files", "Jones' Files", "Class of
+'98", "Bob`s Files"), and so is a file or folder inside the folder you
+switched on. Three limits: a folder name of more than eight words is cut
+where its first word ends, one with a full stop, a closing bracket, a colon,
+"!" or "?" before a space ("J. Smith") is cut there, and so is one whose part
+before a comma reads as a file's name ("Smith.Jones, LLC"), so the rest of
+such a path reaches your phone.
 
 **Local only.** A Local only chat asks a computer only when its address is on
 your own network. Otherwise it asks nothing, and says so.

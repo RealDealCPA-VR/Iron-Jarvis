@@ -57,14 +57,22 @@ ENDED = "ended"
 #: A night task's state, as the answer's ``outcome`` says it.
 _OUTCOME = {"done": "done", "needs_you": "needs_you", "failed": "failed", "stopped": "stopped"}
 
-#: One character of a path: anything but a space, a quote or a character
-#: no file name may hold; an apostrophe only INSIDE a word ("Bob's Files",
-#: "O'Brien": review 2 of H-30; before, the path ended there and the rest
-#: of it reached the phone) or after a word's last letter right before a
-#: separator ("Bobs'\\x.pdf": review 3), never one that opens or closes a
-#: quote. An apostrophe after a word's last letter before a SPACE ("Jones'
-#: Files") is carried on as a comma is (:data:`_MORE`).
-_PATH_CH = r"(?:[^\s\"'`<>|*?]|(?<=\w)'(?=[\w\\/]))"
+#: One character of a path: anything but a space. Review 4 of H-30: every
+#: character a folder's name may hold is one, quote marks included (an
+#: apostrophe that opens a word, "Class of '98", "'90s Archive"; a
+#: backtick, "Bob`s Files"; on a Mac or Linux computer a double quote, "<",
+#: ">", "|" or "*"). Before, each ended the path wherever it was not inside
+#: a word or at a word's end (reviews 2 and 3 took those forms one at a
+#: time), and the folders after it and the file's name reached the phone. A
+#: mark that closes a quote is kept INSIDE the path's last part ("'VR/shop'
+#: moved" reads as before); where a path ends is decided by the space and
+#: the words after it (:data:`_MORE`) and by its sentence's end, which is
+#: read before such a mark (:data:`_CLOSERS`).
+_PATH_CH = r"\S"
+#: Marks that may close a quote or an emphasis right after a path ("'…'.",
+#: "**…**"): its sentence's end, and a file's name before a comma, are read
+#: before them (:func:`_cut_paths`, :data:`_FILE_PART`).
+_CLOSERS = "'`\"*>’”"
 #: An absolute path inside words that leave one computer for the other: a
 #: drive path, a share, or a POSIX path of two parts or more (never a web
 #: address, a branch name or "2/3"). :func:`off_the_wire`.
@@ -82,15 +90,14 @@ _PATH_END = r"(?![^\\/\s\"'`<>|*?.,;:)\]])"
 #: part. Review 1 of H-30: a part of up to this many words is carried whole
 #: ("My Client Files For 2026"; before, three, and a longer folder name was
 #: cut at its first word, so the user's folder reached the phone). Linear:
-#: each try reads at most this many words past the end. Review 3 of H-30: a
-#: word may end on an apostrophe ("Jones' Files", "Williams' Returns"), and
-#: the stretch may start on one right after the path's last letter; it is
-#: carried on only when the words after it reach the path's own separator,
-#: so a closing quote stays outside the path ("'C:\\a\\shop' moved").
+#: each try reads at most this many words past the end. Review 4 of H-30: a
+#: word may hold any quote mark anywhere ("Jones' Files", "Rock 'n' Roll",
+#: "Bob`s Files"); the words are carried on only when they reach the path's
+#: own separator, so a closing quote and the sentence after it stay as they
+#: are ("'C:\\a\\shop' moved").
 PART_WORDS = 8
 _MORE = {
-    sep: re.compile(r"(?:(?<=\w)')?(?: (?:[^\s\\/\"'`<>|*?:]|(?<=\w)'(?=[\w \\/]))+){1,%d}" % (PART_WORDS - 1)
-                    + re.escape(sep) + _PATH_CH + "*")
+    sep: re.compile(r"(?: [^\s\\/:]+){1,%d}" % (PART_WORDS - 1) + re.escape(sep) + _PATH_CH + "*")
     for sep in ("\\", "/")
 }
 #: A path that ends on one of these ends its sentence there ...
@@ -102,8 +109,9 @@ _SENTENCE_END = ".,;:!?)]"
 #: ends its path (:data:`_FILE_PART`: a list of files after one is kept).
 _GOES_ON_PAST = ",;"
 #: A part that is a file's name: a dot, then up to eight letters or digits,
-#: at least one of them a letter ("a.py", "x.7z"; never "v1.2").
-_FILE_PART = re.compile(r"\.(?=[0-9A-Za-z]*[A-Za-z])[0-9A-Za-z]{1,8}$")
+#: at least one of them a letter ("a.py", "x.7z"; never "v1.2"), then any
+#: closing marks ("'a.py',": review 4 of H-30).
+_FILE_PART = re.compile(r"\.(?=[0-9A-Za-z]*[A-Za-z])[0-9A-Za-z]{1,8}[" + re.escape(_CLOSERS) + r"]*$")
 #: What comes before the user's exact words on a card (``phone_code.card_words``).
 CARD_WORDS_LEAD = "\nWhat it will do: "
 
@@ -232,7 +240,8 @@ def _cut_paths(text: str, known: "list[tuple[re.Pattern[str], str]] | None" = No
     up to its own separator are its next part. A path that ends a sentence
     (".", ":", …) is not carried on into the next words; a comma or a
     semicolon is, when those words reach its separator and the part before
-    is no file's name (review 2 of H-30, :data:`_GOES_ON_PAST`). ``known``:
+    is no file's name (review 2 of H-30, :data:`_GOES_ON_PAST`); each read
+    before a closing mark (review 4, :data:`_CLOSERS`). ``known``:
     ``(exact pattern, its cut)`` of each known path, read first where one
     starts. Pure; linear (each pattern's next match is searched for again
     only once the cut has passed it)."""
@@ -264,8 +273,12 @@ def _cut_paths(text: str, known: "list[tuple[re.Pattern[str], str]] | None" = No
             end = tail.end()
         sep = "\\" if "\\" in text[start:end] else "/"
         while True:
-            last = text[end - 1:end]
-            if last in _SENTENCE_END and (last not in _GOES_ON_PAST or _is_file(text, start, end - 1)):
+            # Review 4 of H-30: read before a closing mark ("…\\shop'.").
+            j = end
+            while j > start + 1 and text[j - 1] in _CLOSERS:
+                j -= 1
+            last = text[j - 1:j]
+            if last in _SENTENCE_END and (last not in _GOES_ON_PAST or _is_file(text, start, j - 1)):
                 break
             more = _MORE[sep].match(text, end)
             if more is None or more.end() == end:

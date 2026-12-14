@@ -548,19 +548,25 @@ async def test_the_desks_wait_words_reach_the_phone_masked_and_their_paths_cut_w
 async def test_the_desks_wait_words_cut_a_folder_name_with_a_comma_or_an_apostrophe_whole(tmp_path, monkeypatch, lan):
     """Review 2 of H-30: through Start, the desk's wait words naming
     "Smith, John" and "Bob's Files" reach the phone as the last two parts;
-    review 3: "Jones' Files" too (an apostrophe ending a word)."""
+    review 3: "Jones' Files" too (an apostrophe ending a word); review 4:
+    "Class of '98" and "Rock `n` Roll" (a quote mark opening a word, a
+    backtick)."""
     a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
     wait = ("It waits behind C:\\Users\\VR\\Clients\\Smith, John\\2026\\summary.pdf and "
             "C:\\Users\\VR\\Bob's Files\\2026\\notes.txt and "
-            "C:\\Users\\VR\\Clients\\Jones' Files\\Ann Jones\\2026\\plan.txt first.")
+            "C:\\Users\\VR\\Clients\\Jones' Files\\Ann Jones\\2026\\plan.txt and "
+            "C:\\Users\\VR\\Clients\\Class of '98\\Reunion\\2026\\list.txt and "
+            "C:\\Users\\VR\\Clients\\Rock `n` Roll\\2026\\set.txt first.")
     _desk_answers_start(monkeypatch, {"ok": True, "id": "t1", "started": "queued", "wait": wait})
     assert (await _say(poll, fake, 1, "/code shop on desk: PEER-TASK add hello.py"))["status"] == "code_card"
     res = await _say(poll, fake, 2, "1")
     assert res["status"] == "code_queued", (res, fake.texts)
     said = fake.texts[-1]
-    for leak in ("Smith", "John", "Bob", "Jones", "Ann", "Clients", "Users", "VR"):
+    for leak in ("Smith", "John", "Bob", "Jones", "Ann", "Clients", "Users", "VR", "Class", "Reunion", "Rock",
+                 "Roll"):
         assert leak not in said, (leak, said)
-    assert "behind 2026/summary.pdf and 2026/notes.txt and 2026/plan.txt first." in said, said
+    assert ("behind 2026/summary.pdf and 2026/notes.txt and 2026/plan.txt and 2026/list.txt and 2026/set.txt "
+            "first.") in said, said
 
 
 async def test_the_desks_window_words_reach_the_phone_masked_and_their_paths_cut_whole(tmp_path, monkeypatch, lan):
@@ -667,8 +673,8 @@ def test_off_the_wire_cuts_a_path_with_spaces_whole():
     # Review 1 of H-30: a folder whose name has four words or more is cut
     # whole too (it was cut at its first word: the user's folder and the
     # rest of the path reached the phone).
-    assert PCD.off_the_wire("Saved to C:\\Users\\VR\\My Client Files For 2026\\acme\\ledger.xlsx today") == \
-        "Saved to acme/ledger.xlsx today"
+    assert PCD.off_the_wire("Saved to C:\\Users\\VR\\My Client Files For 2026\\acme\\plan.xlsx today") == \
+        "Saved to acme/plan.xlsx today"
     assert PCD.off_the_wire("Saved to /home/alex/Very Private Client Folder Name/shop now") == \
         "Saved to Very Private Client Folder Name/shop now"
     assert PCD.off_the_wire("In C:\\Users\\Jo\\One Two Three Four Five Six Seven Eight\\shop.") == \
@@ -717,14 +723,57 @@ def test_off_the_wire_cuts_a_folder_name_with_a_comma_or_an_apostrophe_whole():
     # path's own separator, or when the separator follows it at once.
     assert cut("Queued in C:\\Users\\VR\\Clients\\Jones' Files\\Smith Family\\2026\\x.pdf") == "Queued in 2026/x.pdf"
     assert cut("Queued in /home/alex/Clients/Jones' Files/Smith Family/2026/x.pdf") == "Queued in 2026/x.pdf"
-    assert cut("Queued in C:\\Users\\VR\\Clients\\Williams' Returns\\Ann Williams\\x.pdf now") == \
+    assert cut("Queued in C:\\Users\\VR\\Clients\\Williams' Photos\\Ann Williams\\x.pdf now") == \
         "Queued in Ann Williams/x.pdf now"
-    assert cut("Queued in /home/alex/Clients/Williams' Returns/Ann Williams/x.pdf now") == \
+    assert cut("Queued in /home/alex/Clients/Williams' Photos/Ann Williams/x.pdf now") == \
         "Queued in Ann Williams/x.pdf now"
     assert cut("C:\\Users\\VR\\Clients\\Bobs'\\x.pdf") == "Bobs'/x.pdf"
     assert cut("Saved C:\\Users\\VR\\Smith Jones' Files\\x.pdf now") == "Saved Smith Jones' Files/x.pdf now"
     assert cut("Saved C:\\Users\\VR\\Clients\\Parents' Docs\\Jones' Files\\x.pdf now") == \
         "Saved Jones' Files/x.pdf now"
+
+
+def test_off_the_wire_cuts_a_folder_name_with_a_quote_mark_anywhere_whole():
+    """Review 4 of H-30: a quote mark a folder's name may hold still ended
+    the path where it OPENED a word ("Class of '98", "Rock 'n' Roll", "'90s
+    Archive") or was a backtick ("Bob`s Files"), so the folders after it and
+    the file's name reached the phone ("Clients/Class of '98\\Reunion\\…").
+    Every character a name may hold is part of a path now; what ends one is
+    unchanged (a space, then words that do not reach its own separator; a
+    word with a colon; a sentence's end), read before a closing mark."""
+    cut = PCD.off_the_wire
+    for name, rest, short in (
+        ("Class of '98", ("Reunion", "guest list.xlsx"), "Reunion/guest list.xlsx"),
+        ("Rock 'n' Roll", ("2026", "x.pdf"), "2026/x.pdf"),
+        ("Smith 'Family' Photos", ("2026", "x.pdf"), "2026/x.pdf"),
+        ("'90s Archive", ("2026", "x.pdf"), "2026/x.pdf"),
+        ("Bob`s Files", ("2026", "x.pdf"), "2026/x.pdf"),
+        # Three of this review's own: a backtick around a word, a part that
+        # is all one quoted word, and the closing mark right before the
+        # separator.
+        ("`Old` Files", ("2026", "x.pdf"), "2026/x.pdf"),
+        ("'Smith'", ("2026", "x.pdf"), "2026/x.pdf"),
+        ("Ann 'Jo", ("Jo' Smith", "x.pdf"), "Jo' Smith/x.pdf"),
+    ):
+        win = "C:\\Users\\VR\\Clients\\" + name + "\\" + "\\".join(rest)
+        posix = "/home/alex/Clients/" + name + "/" + "/".join(rest)
+        for path in (win, posix):
+            said = cut(f"Queued in {path} now")
+            assert said == f"Queued in {short} now", (path, said)
+    # A Mac or Linux name may hold a double quote, "<", ">", "|" or "*".
+    assert cut('Queued in /home/alex/The "Best" Of/2026/x.pdf now') == "Queued in 2026/x.pdf now"
+    assert cut("Queued in /home/alex/A|B <draft> *new*/2026/x.pdf now") == "Queued in 2026/x.pdf now"
+    # The quotes, backticks and stars AROUND a path stay outside it, and a
+    # sentence's end or a file's name before a comma is read before them.
+    assert cut("'C:\\Users\\VR\\shop' moved") == "'VR/shop' moved"
+    assert cut("see 'C:\\work\\a' and 'D:\\b\\c' now") == "see 'work/a' and 'b/c' now"
+    assert cut('"C:\\Users\\VR\\shop" moved') == '"VR/shop" moved'
+    assert cut("run `C:\\Users\\VR\\shop\\a.py` now") == "run `shop/a.py` now"
+    assert cut("**C:\\Users\\VR\\shop** moved") == "**VR/shop** moved"
+    assert cut("Done in 'C:\\Users\\VR\\shop'. Changed src\\app.py and tests\\t.py.") == \
+        "Done in 'VR/shop'. Changed src\\app.py and tests\\t.py."
+    assert cut("Done in C:\\Users\\VR\\shop.' Changed src\\app.py.") == "Done in VR/shop.' Changed src\\app.py."
+    assert cut("Edited 'C:\\Users\\VR\\shop\\src\\a.py', 'src\\b.py'") == "Edited 'src/a.py', 'src\\b.py'"
 
 
 def test_off_the_wire_cuts_the_rest_of_a_known_folders_path_with_it():
