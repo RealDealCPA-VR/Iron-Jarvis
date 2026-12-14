@@ -371,6 +371,29 @@ function textOf(el: Element, win: Window | null): string {
   return readableText(el, win).text;
 }
 
+/** The element holding the first words of `el`, by the page capture's own
+ *  skip rules. A row's first cell often stacks a name over a line about it
+ *  in inline elements ("Monday backup" over "Back up the shared folder"),
+ *  and the name is the first of them. */
+function firstWordsOwner(el: Element, win: Window | null): Element | null {
+  for (let c = el.firstChild; c; c = c.nextSibling) {
+    if (c.nodeType === 3) {
+      if ((c as Text).data.trim()) return el;
+      continue;
+    }
+    if (c.nodeType !== 1 || skipElement(c as Element, win)) continue;
+    const found = firstWordsOwner(c as Element, win);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The first words of `el`: the first line of the element holding them. */
+function firstWords(el: Element, win: Window | null): string {
+  const owner = firstWordsOwner(el, win);
+  return owner ? firstLine(textOf(owner, win)) : "";
+}
+
 function roleOf(el: Element): string {
   const explicit = (el.getAttribute("role") || "").trim().split(/\s+/)[0] || "";
   if (explicit) return explicit;
@@ -399,8 +422,8 @@ function labelFor(el: Element, doc: Document): Element | null {
 
 /** Its accessible name, as a reader would say it, from what the PAGE wrote:
  *  `aria-label`, the text `aria-labelledby` names, a field's label, a card's
- *  heading, a row's first cell, else its first line. Never a value, never a
- *  placeholder. */
+ *  heading, the first words of a row's first cell, else its first words.
+ *  Never a value. */
 function nameOf(el: Element, doc: Document, win: Window | null): string {
   const aria = (el.getAttribute("aria-label") || "").trim();
   if (aria) return aria;
@@ -424,7 +447,7 @@ function nameOf(el: Element, doc: Document, win: Window | null): string {
   if (tag === "TR") {
     for (const cell of Array.from(el.children)) {
       if (!CELL_TAGS.has(cell.tagName.toUpperCase())) continue;
-      const t = firstLine(textOf(cell, win));
+      const t = firstWords(cell, win);
       if (t) return t;
     }
   } else {
@@ -434,7 +457,7 @@ function nameOf(el: Element, doc: Document, win: Window | null): string {
       if (t) return t;
     }
   }
-  return firstLine(textOf(el, win)) || (el.getAttribute("title") || "").trim();
+  return firstWords(el, win) || (el.getAttribute("title") || "").trim();
 }
 
 /**

@@ -125,6 +125,7 @@ function Page() {
                 <tr data-testid="row-monday">
                   <td>
                     <span data-testid="monday-name">Monday backup</span>
+                    <span>Back up the shared folder</span>
                   </td>
                   <td>Failed: the folder was not found</td>
                   <td>
@@ -254,7 +255,9 @@ describe("Point, then a click on a row", () => {
       name: "Monday backup",
       tag: "tr",
       input_type: "",
-      text: expect.stringContaining("Monday backup | Failed: the folder was not found"),
+      // The row is named by its first words, not by its whole first cell;
+      // its text is the page walk's (cells " | ", every box left out).
+      text: expect.stringMatching(/^Monday backup.*Back up the shared folder \| Failed: the folder was not found \| Delete$/),
       dashboard: true,
     });
     // An input's value is never sent: not the row's box, its choice, its text box.
