@@ -319,6 +319,8 @@ async def test_the_reader_merges_nothing_and_says_the_list(app, repo):
     res = await reader.execute(w["call"], _ctx(app, "chat_read"))
     assert res.ok, res.error
     assert "'Add n'" in res.output and "'Add c'" in res.output and RM.PUSH_LINE in res.output
+    _said, out = await expected(app, w["call"])
+    assert [x["local_only"] for x in out["landings"]] == [False], out["landings"]
     # "Last night" is the newest night with a summary, however old: which
     # night it is, is said first (review 4).
     assert res.output.splitlines()[0] == f"From the night of {M.night_label(NIGHT)}.", res.output
@@ -541,6 +543,9 @@ async def test_a_local_only_folder_that_cannot_be_read_is_named_only_as_one(app,
     reader, tool = p.registry.get(RM.PREVIEW), p.registry.get(RM.MERGE)
     ctx = _ctx(app, "chat_private_unread")
     look = RM.where(NIGHT)
+    # Every landing carries its work's mark, a folder that can be read too.
+    _said, out = await expected(app, w["call"])
+    assert [x["local_only"] for x in out["landings"]] == [True], out["landings"]
 
     async def said() -> list[str]:
         res = await reader.execute(w["call"], ctx)
@@ -707,6 +712,9 @@ async def test_an_undo_of_a_merge_whose_steps_say_nothing_reads_its_work(app, re
     _restep(app, lambda s: {**s, "task_id": "tool:app_x", "thread_id": "app:app_x"})
     said = await words()
     assert f"into main in {repo}" in said and RM.LOCAL_ONLY_FOLDER not in said, said
+    # A record read past the marking reader: a step with no mark counts.
+    assert RM._record_private({"steps": [{"task_id": "x"}]}) is True  # noqa: SLF001
+    assert RM._record_private({"steps": [{"task_id": "x", "local_only": False}]}) is False  # noqa: SLF001
 
 
 async def test_the_boards_merge_of_a_local_only_session_marks_its_step(app, repo):
@@ -740,7 +748,7 @@ async def test_the_boards_merge_of_a_local_only_session_marks_its_step(app, repo
     status, look = await asgi(app, "GET", f"/board/coding/merge?card={s['card']}")
     assert status == 200, look
     [step] = look["landing"]["steps"]
-    assert step["local_only"] is True, step
+    assert step["local_only"] is True and look["landing"]["local_only"] is True, look["landing"]
     status, started = await asgi(app, "POST", "/board/coding/merge",
                                  {"card": s["card"], "preview_id": look["landing"]["id"]})
     assert status == 202, started
