@@ -22,7 +22,6 @@ import { ApiError, get } from "@/lib/api";
 import { ErrorNote, LoaderInline } from "@/components/ui";
 import { PresetAdd } from "@/components/tools/AddPack";
 import {
-  ABOUT_LEFT_OUT,
   FROM_PUBLIC_LIST,
   HIDE_PUBLIC,
   MORE_RESULTS,
@@ -30,6 +29,7 @@ import {
   PUBLIC_LIST_HOST,
   SEARCHING_PUBLIC,
   SEARCH_PUBLIC_LABEL,
+  aboutLeftOutWords,
   accessWords,
   leftOutWords,
   nothingMatches,
@@ -113,7 +113,7 @@ function ResultRow({ r, onAdded }: { r: PublicResult; onAdded: () => void }) {
         </p>
       ) : r.about_left_out ? (
         <p className="mt-1.5 text-[12px] text-tone-warn" data-testid={`public-about-left-out-${r.add_name}`}>
-          {ABOUT_LEFT_OUT}
+          {aboutLeftOutWords(r.about_why)}
         </p>
       ) : null}
       <p className="mt-1 break-words text-[12px] text-zinc-300" data-testid={`public-access-${r.add_name}`}>
@@ -191,6 +191,7 @@ export function PublicResults({
         results: [...answer.results, ...next.results.filter((r) => !have.has(r.add_name) && !have.has(r.id))],
         next: next.next,
         left_out: answer.left_out + next.left_out,
+        left_out_withdrawn: answer.left_out_withdrawn + next.left_out_withdrawn,
       });
     } catch (err) {
       if (newest.current === mine) setError(errorText(err));
@@ -236,7 +237,7 @@ export function PublicResults({
       )}
       {answer && answer.left_out > 0 && (
         <p className="text-[11px] text-zinc-500" data-testid="public-left-out">
-          {leftOutWords(answer.left_out)}
+          {leftOutWords(answer.left_out, answer.left_out_withdrawn)}
         </p>
       )}
       {answer?.next && (

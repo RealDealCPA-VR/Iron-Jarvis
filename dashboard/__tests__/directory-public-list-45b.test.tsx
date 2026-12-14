@@ -15,7 +15,10 @@
  *    with the result's text, then "Add selected" posts /mcp/import/apply with
  *    the same text), and a hosted extension that wants a sign-in shows 45-a's
  *    "Sign in with <company>";
- *  - More results sends the list's cursor and the names already shown.
+ *  - More results sends the list's cursor and the names already shown;
+ *  - an answer that arrives after a newer press never replaces it;
+ *  - what a result needs, and why some were left out, is said only as the
+ *    list says it.
  *
  * The page's data seams are mocked; nothing is sent anywhere.
  */
@@ -59,7 +62,11 @@ vi.mock("@/lib/api", () => ({
     if (path === "/mcp/import/sources") return { sources: [] };
     if (path.startsWith("/mcp/public-search")) {
       if (H.searchError) throw H.searchError;
-      return JSON.parse(JSON.stringify(H.answers.shift() ?? { results: [] }));
+      // An answer may be a promise the test settles later (an answer that
+      // arrives late).
+      const next = H.answers.shift() ?? { results: [] };
+      const value = next instanceof Promise ? await next : next;
+      return JSON.parse(JSON.stringify(value));
     }
     if (path.endsWith("/sign-in")) return { state: "waiting", company: "Example" };
     return {};
@@ -197,7 +204,15 @@ describe("the Directory's search reaches the public list of extensions", () => {
   });
 
   it("Enter sends the typed words once, and the results say what each is", async () => {
-    H.answers = [answer([hosted(), local()], { left_out: 2 })];
+    const unchecked = local({
+      id: "io.github.someone/plain",
+      name: "Plain notes",
+      about_why: "unchecked",
+      needs: [],
+      secret_needs: [],
+      add_name: "plain-notes",
+    });
+    H.answers = [answer([hosted(), local(), unchecked], { left_out: 3, left_out_withdrawn: 1 })];
     const box = await openPage();
     fireEvent.change(box, { target: { value: "  notes " } });
     fireEvent.keyDown(box, { key: "Enter" });
@@ -220,8 +235,19 @@ describe("the Directory's search reaches the public list of extensions", () => {
     expect(within(two).getByTestId("public-access-notes-local").textContent).toBe(
       "Needs a key: NOTES_KEY. Asks for: NOTES_DIR.",
     );
+    // A description the guard could not check is said so, never as instructions;
+    // a program that names nothing is said as the list says it.
+    const three = within(list).getByTestId("public-result-plain-notes");
+    expect(within(three).getByTestId("public-about-left-out-plain-notes").textContent).toBe(
+      "Its description was left out: Iron Jarvis could not check it.",
+    );
+    expect(within(three).getByTestId("public-access-plain-notes").textContent).toBe(
+      "The list names no key or sign-in for it.",
+    );
+    // Each kind left out is said as it is.
     expect(screen.getByTestId("public-left-out").textContent).toBe(
-      "2 more were left out: Iron Jarvis cannot add them as the list describes them.",
+      "2 more were left out: Iron Jarvis cannot add them safely as the list describes them. " +
+        "1 more was left out: the list marks it as removed or no longer recommended.",
     );
     expect(H.posts).toEqual([]);
   });
@@ -337,8 +363,8 @@ describe("the Directory's search reaches the public list of extensions", () => {
 
   it("More results sends the list's cursor and the names already shown", async () => {
     H.answers = [
-      answer([hosted()], { next: "io.example/next:1.0.0" }),
-      answer([local(), hosted()], { next: "" }),
+      answer([hosted()], { next: "io.example/next:1.0.0", left_out: 1, left_out_withdrawn: 1 }),
+      answer([local(), hosted()], { next: "", left_out: 2, left_out_withdrawn: 0 }),
     ];
     const box = await openPage();
     fireEvent.change(box, { target: { value: "notes" } });
@@ -351,6 +377,63 @@ describe("the Directory's search reaches the public list of extensions", () => {
     // A result the page already shows is not shown twice; no next page, no press.
     expect(screen.getAllByTestId("public-result-example-notes")).toHaveLength(1);
     expect(screen.queryByTestId("public-more")).toBeNull();
+    // What was left out is added up page by page, each kind apart.
+    expect(screen.getByTestId("public-left-out").textContent).toBe(
+      "2 more were left out: Iron Jarvis cannot add them safely as the list describes them. " +
+        "1 more was left out: the list marks it as removed or no longer recommended.",
+    );
+  });
+
+  it("an answer to an earlier press that arrives late never replaces the newest one", async () => {
+    let release: (v: unknown) => void = () => {};
+    const late = new Promise<unknown>((r) => {
+      release = r;
+    });
+    H.answers = [late, answer([local()], { words: "notion" })];
+    const box = await openPage();
+    fireEvent.change(box, { target: { value: "notes" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(searches()).toEqual(["/mcp/public-search?q=notes"]));
+    fireEvent.change(box, { target: { value: "notion" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("public-result-notes-local");
+    // Now the first press's answer arrives.
+    await act(async () => {
+      release(answer([hosted()]));
+      await late;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.queryByTestId("public-result-example-notes")).toBeNull();
+    expect(screen.getByTestId("public-result-notes-local")).toBeTruthy();
+    expect(searches()).toEqual(["/mcp/public-search?q=notes", "/mcp/public-search?q=notion"]);
+  });
+
+  it("a press while More results is on its way wins: the old next page is never joined to it", async () => {
+    let release: (v: unknown) => void = () => {};
+    const lateMore = new Promise<unknown>((r) => {
+      release = r;
+    });
+    H.answers = [
+      answer([hosted()], { next: "io.example/next:1.0.0" }),
+      lateMore,
+      answer([hosted({ id: "test.example/fresh", name: "Fresh Notes", add_name: "fresh-notes" })]),
+    ];
+    const box = await openPage();
+    fireEvent.change(box, { target: { value: "notes" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(await screen.findByTestId("public-more"));
+    await waitFor(() => expect(searches()).toHaveLength(2));
+    // A new press while the next page is still on its way.
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("public-result-fresh-notes");
+    await act(async () => {
+      release(answer([local()], { next: "" }));
+      await lateMore;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.queryByTestId("public-result-notes-local")).toBeNull();
+    expect(screen.queryByTestId("public-result-example-notes")).toBeNull();
+    expect(screen.getByTestId("public-result-fresh-notes")).toBeTruthy();
   });
 });
 
@@ -366,15 +449,60 @@ describe("the public list's answer is read defensively", () => {
     expect(read.next).toBe("");
   });
 
-  it("says a key, a sign-in or nothing in one line", () => {
+  it("says a key, a sign-in or nothing in one line, only as the list says it", () => {
     expect(W.accessWords({ runs: "hosted", company: "", needs: [], secret_needs: [] })).toBe(
       "If it asks you to sign in, you do it on its own page.",
     );
-    expect(W.accessWords({ runs: "this_pc", company: "", needs: [], secret_needs: [] })).toBe("Nothing to sign in to.");
+    // A program on this PC that names nothing: the list names nothing (it may
+    // still want a sign-in of its own, which the list cannot say).
+    expect(W.accessWords({ runs: "this_pc", company: "", needs: [], secret_needs: [], optional_needs: [] })).toBe(
+      "The list names no key or sign-in for it.",
+    );
     expect(W.accessWords({ runs: "hosted", company: "X", needs: ["hub_key"], secret_needs: ["hub_key"] })).toBe(
       "Needs a key: hub_key.",
     );
-    expect(W.leftOutWords(1)).toBe("1 more was left out: Iron Jarvis cannot add it as the list describes it.");
+    // A key the list marks optional is never said as needed.
+    expect(
+      W.accessWords({ runs: "this_pc", company: "", needs: ["GH_KEY"], secret_needs: ["GH_KEY"], optional_needs: ["GH_KEY"] }),
+    ).toBe("Can take a key: GH_KEY (optional).");
+    // A hosted one whose key is optional may still ask for a sign-in.
+    expect(
+      W.accessWords({
+        runs: "hosted",
+        company: "Example",
+        needs: ["Authorization"],
+        secret_needs: ["Authorization"],
+        optional_needs: ["Authorization"],
+      }),
+    ).toBe("Can take a key: Authorization (optional). If it asks you to sign in, you do it on Example's own page.");
+    // Required and optional, keys and values: each said as it is.
+    expect(
+      W.accessWords({
+        runs: "this_pc",
+        company: "",
+        needs: ["DIR", "KEY", "THEME", "TOKEN"],
+        secret_needs: ["KEY", "TOKEN"],
+        optional_needs: ["THEME", "TOKEN"],
+      }),
+    ).toBe("Needs a key: KEY. Can take a key: TOKEN (optional). Asks for: DIR. Can take a value: THEME (optional).");
+  });
+
+  it("says each kind left out as it is", () => {
+    expect(W.leftOutWords(1)).toBe("1 more was left out: Iron Jarvis cannot add it safely as the list describes it.");
     expect(W.leftOutWords(0)).toBe("");
+    expect(W.leftOutWords(0, 2)).toBe("");
+    expect(W.leftOutWords(2, 2)).toBe("2 more were left out: the list marks them as removed or no longer recommended.");
+    expect(W.leftOutWords(1, 5)).toBe("1 more was left out: the list marks it as removed or no longer recommended.");
+    expect(W.leftOutWords(3, 1)).toBe(
+      "2 more were left out: Iron Jarvis cannot add them safely as the list describes them. " +
+        "1 more was left out: the list marks it as removed or no longer recommended.",
+    );
+    const read = W.readAnswer({ results: [], left_out: 2, left_out_withdrawn: 9 });
+    expect([read.left_out, read.left_out_withdrawn]).toEqual([2, 2]);
+    expect(W.aboutLeftOutWords("unchecked")).toBe("Its description was left out: Iron Jarvis could not check it.");
+    expect(W.aboutLeftOutWords("instructions")).toBe(W.ABOUT_LEFT_OUT);
+    // A row the daemon says has its description left out never shows one.
+    const row = W.readResult({ ...hosted(), about: "shown?", about_left_out: true });
+    expect([row?.about, row?.about_why]).toEqual(["", "instructions"]);
   });
 });

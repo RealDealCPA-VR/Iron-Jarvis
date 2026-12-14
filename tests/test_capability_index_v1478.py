@@ -249,6 +249,10 @@ def test_another_programs_words_never_enter_the_index(tmp_path):
     # first five).
     ("look up the earlier work in a folder", "work_history"),
     ("remind me what happened with this before", "work_history"),
+    # next leaps 45-b: the public list of extensions is searched on the
+    # Directory's page (found by that page's own sentence).
+    ("search the public list of extensions", "page_directory"),
+    ("search all public extensions for notes", "page_directory"),
 ])
 def test_plain_words_find_the_entry(platform, query, want):
     assert want in [e.id for e in CI.search(platform, query, 5)]

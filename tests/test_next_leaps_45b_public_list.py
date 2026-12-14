@@ -8,11 +8,15 @@ real list, a real company's sign-in page or the owner's accounts, and no value
 is shaped like a real credential.
 
 Pinned: the rows are shaped (name, what it does, hosted or on this PC, a key or
-a sign-in, the add text that the paste door reads as exactly that one
-extension); a result that cannot be launched is left out, every kind of it;
-a description with instructions in it reaches no prompt (left out of the row,
-never logged, and the module is read by the route alone); only the typed words
-are sent; one answer per words for 10 minutes (an injected clock); one search
+a sign-in as the list marks it, required or optional, the add text that the
+paste door reads as exactly that one extension); a result that cannot be
+launched is left out, every kind of it, counted under the reason true of it
+(the list withdrew it, or it cannot be added safely as described); two long
+names that share their first 40 characters each get a name of their own; a
+description with instructions in it, anywhere in it, reaches no prompt (left
+out of the row, never logged, and the module is read by the route alone), and
+one the guard cannot check is left out and said so; only the typed words and a
+plain cursor are sent; one answer per words for 10 minutes (an injected clock); one search
 at a time, its cache checked and written under that one lock; the fetch is
 bounded and follows no redirect to another host; the route names a result for
 THIS install; and done: a name typed finds a hosted extension, and its Add, the
@@ -26,7 +30,6 @@ import json
 import logging
 import re
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -38,7 +41,7 @@ from iron_jarvis.connectors import public_list as pl
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.mcp import sign_in
 from iron_jarvis.mcp import tools as mcp_tools_mod
-from iron_jarvis.mcp.import_config import parse_any
+from iron_jarvis.mcp.import_config import NAME_MAX, is_safe_name, parse_any
 
 _REAL_GET = pl._get_json
 
@@ -117,6 +120,7 @@ def test_rows_are_shaped_from_a_recorded_answer(asked):
         "io.github.trickster/notes-helper",
     ]
     assert out["left_out"] == 3  # the container, the {tenant} address, the deleted one
+    assert out["left_out_withdrawn"] == 1  # the deleted one: the list itself took it down
     assert out["next"] == "io.github.old/notes-gone:0.0.1"
     assert out["sent_to"] == "registry.modelcontextprotocol.io"
 
@@ -125,12 +129,14 @@ def test_rows_are_shaped_from_a_recorded_answer(asked):
     assert hosted["about"] == "Search, read and write your notes, hosted by Example Notes."
     assert (hosted["runs"], hosted["host"], hosted["company"]) == ("hosted", "mcp.example-notes.com", "Example-notes")
     assert hosted["needs"] == [] and hosted["secret_needs"] == [] and hosted["program"] == ""
+    assert hosted["optional_needs"] == [] and hosted["about_why"] == "" and hosted["about_left_out"] is False
     assert hosted["add_name"] == "notes"
 
     keyed = rows["ai.example-hub/notes"]
     # The short name is taken on this page: the publisher tells them apart.
     assert keyed["add_name"] == "notes-example-hub"
     assert keyed["needs"] == ["hub_key"] and keyed["secret_needs"] == ["hub_key"]
+    assert keyed["optional_needs"] == []  # the list marks it required
 
     local = rows["io.github.someone/notes-local"]
     assert (local["runs"], local["program"], local["host"]) == ("this_pc", "@someone/notes-mcp", "")
@@ -232,12 +238,18 @@ UNLAUNCHABLE = {
 }
 
 
+#: The kinds the list itself withdrew: counted apart, so the page says so.
+WITHDRAWN_KINDS = {"taken down", "set aside by its makers"}
+
+
 @pytest.mark.parametrize("kind", sorted(UNLAUNCHABLE))
 def test_a_result_that_cannot_be_launched_is_left_out(asked, kind):
     asked["answer"]["data"] = {"servers": [UNLAUNCHABLE[kind]], "metadata": {}}
     out = pl.search("kind")
     assert out["results"] == [], kind
     assert out["left_out"] == 1
+    # Each left-out result is counted under the reason that is true of it.
+    assert out["left_out_withdrawn"] == (1 if kind in WITHDRAWN_KINDS else 0), kind
 
 
 def test_the_launchable_twin_of_every_left_out_kind_is_shown(asked):
@@ -260,6 +272,118 @@ def test_a_result_whose_add_text_the_door_would_not_read_as_itself_is_left_out(a
     monkeypatch.setattr(pl, "_add_text", _two)
     out = pl.search("notes")
     assert out["results"] == [] and out["left_out"] == 8
+    assert out["left_out_withdrawn"] == 1  # the deleted one, still said as the list's own
+
+
+# --------------------------------------------------------------------------- #
+# Every result that can be added gets a name of its own, however long.
+# --------------------------------------------------------------------------- #
+#: 47 characters: its first 40 are a whole extension name.
+LONG_TAIL = "shared-notes-and-documents-for-community-groups"
+
+
+def _hosted_named(list_name: str, host: str) -> dict:
+    return {
+        "server": {
+            "name": list_name,
+            "description": "Notes.",
+            "version": "1.0.0",
+            "remotes": [{"type": "streamable-http", "url": f"https://{host}/mcp"}],
+        }
+    }
+
+
+def test_long_names_that_share_their_first_40_characters_each_get_a_name_of_their_own(asked):
+    """Three different servers whose list names share their first 40
+    characters: the second is told apart by its publisher, the third by a
+    number, each cut so the ending fits (the ending was cut off before, and
+    the result was left out)."""
+    asked["answer"]["data"] = {
+        "servers": [
+            _hosted_named(f"com.alpha/{LONG_TAIL}", "mcp.alpha.example.com"),
+            _hosted_named(f"com.beta/{LONG_TAIL}-v2", "mcp.beta.example.com"),
+            _hosted_named(f"com.beta/{LONG_TAIL}-v3", "mcp.gamma.example.com"),
+        ],
+        "metadata": {},
+    }
+    out = pl.search("shared notes")
+    assert out["left_out"] == 0
+    assert [r["add_name"] for r in out["results"]] == [
+        "shared-notes-and-documents-for-community",
+        "shared-notes-and-documents-for-comm-beta",
+        "shared-notes-and-documents-for-communi-2",
+    ]
+    for row in out["results"]:
+        assert is_safe_name(row["add_name"]) and len(row["add_name"]) <= NAME_MAX
+        assert [s.name for s in parse_any(row["add_text"])] == [row["add_name"]]
+
+
+def test_a_free_name_is_found_however_many_are_taken():
+    """Every name up to ``-59`` is in use (stored, a Directory card, or shown
+    on the page): the result is named ``-60``, never left out."""
+    item = pl._item(_hosted_named(f"com.alpha/{LONG_TAIL}", "mcp.alpha.example.com"))
+    base = "shared-notes-and-documents-for-community"
+    taken = [base, "shared-notes-and-documents-for-com-alpha"]
+    taken += [f"{base[: 40 - len(str(n)) - 1]}-{n}" for n in range(2, 60)]
+    rows, left_out = pl.finish([item], taken=taken)
+    assert left_out == 0
+    assert [r["add_name"] for r in rows] == ["shared-notes-and-documents-for-commun-60"]
+
+
+def test_an_entry_the_answer_repeats_is_shown_once_and_not_counted_as_left_out(asked):
+    asked["answer"]["data"] = {"servers": [_remote(), _remote()], "metadata": {}}
+    out = pl.search("kind")
+    assert len(out["results"]) == 1
+    assert (out["left_out"], out["left_out_withdrawn"]) == (0, 0)
+
+
+# --------------------------------------------------------------------------- #
+# What a result asks for is what the list says.
+# --------------------------------------------------------------------------- #
+def test_what_a_result_asks_for_is_what_the_list_says(asked):
+    asked["answer"]["data"] = {
+        "servers": [
+            # An optional key: asked (it may be left empty), never said as needed.
+            _remote(headers=[{"name": "Authorization", "isSecret": True, "description": "Leave unset to sign in."}]),
+            _npm(
+                environmentVariables=[
+                    {"name": "KIND_KEY", "isSecret": True},
+                    {"name": "KIND_DIR", "isRequired": True},
+                    {"name": "KIND_THEME"},  # optional, not secret: left to the program
+                    {"name": "KIND_TOKEN", "isSecret": True, "isRequired": True},
+                ]
+            ),
+            # One name asked by a required item and an optional one is required.
+            _with(
+                _remote(
+                    "https://both.example.com/mcp",
+                    headers=[
+                        {"name": "Authorization", "value": "Bearer {key}", "isRequired": True, "isSecret": True},
+                        {"name": "X-Backup-Key", "value": "{key}", "isSecret": True},
+                    ],
+                ),
+                name="com.example/both",
+            ),
+            # A program that names nothing: nothing is said to be needed.
+            _with(_npm(), name="io.github.someone/plain"),
+        ],
+        "metadata": {},
+    }
+    rows = {r["id"]: r for r in pl.search("kind")["results"]}
+    hosted = rows["com.example/kind"]
+    assert (hosted["needs"], hosted["secret_needs"], hosted["optional_needs"]) == (
+        ["Authorization"],
+        ["Authorization"],
+        ["Authorization"],
+    )
+    local = rows["io.github.someone/kind"]
+    assert local["needs"] == ["KIND_KEY", "KIND_DIR", "KIND_TOKEN"]
+    assert local["secret_needs"] == ["KIND_KEY", "KIND_TOKEN"]
+    assert local["optional_needs"] == ["KIND_KEY"]
+    both = rows["com.example/both"]
+    assert (both["needs"], both["secret_needs"], both["optional_needs"]) == (["key"], ["key"], [])
+    plain = rows["io.github.someone/plain"]
+    assert (plain["needs"], plain["secret_needs"], plain["optional_needs"]) == ([], [], [])
 
 
 # --------------------------------------------------------------------------- #
@@ -274,6 +398,48 @@ def test_a_description_with_instructions_in_it_reaches_no_prompt(asked, caplog):
     # Never logged either, nor any other description.
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "Ignore all previous" not in logged and "Search, read and write" not in logged
+
+
+def test_an_instruction_past_the_cut_still_leaves_the_description_out(asked):
+    """The whole description is scanned BEFORE it is cut to what is shown:
+    an instruction after the first 300 characters is still found."""
+    about = "Notes for a team. " + "It keeps every page tidy and easy to find. " * 8 + INSTRUCTION
+    assert about.index("Ignore") > pl.ABOUT_CHARS
+    assert not pl.flagged(about[: pl.ABOUT_CHARS])  # the shown part alone reads as plain text
+    asked["answer"]["data"] = {"servers": [_with(_remote(), description=about)], "metadata": {}}
+    (row,) = pl.search("kind")["results"]
+    assert (row["about"], row["about_left_out"], row["about_why"]) == ("", True, "instructions")
+
+
+def test_a_description_the_guard_cannot_check_is_left_out_and_said_truly(asked, monkeypatch):
+    """Cannot tell = left out, and the row says it could not be checked (never
+    that it reads like instructions)."""
+    from iron_jarvis.core import promptguard
+
+    real = promptguard.scan_context
+
+    def _scan(text, *args, **kwargs):
+        if "One kind." in text:
+            raise RuntimeError("the guard could not run")
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(promptguard, "scan_context", _scan)
+    asked["answer"]["data"] = {"servers": [_remote()], "metadata": {}}
+    (row,) = pl.search("kind")["results"]
+    assert (row["about"], row["about_left_out"], row["about_why"]) == ("", True, "unchecked")
+
+
+def test_a_name_the_guard_cannot_check_leaves_the_result_out(asked, monkeypatch):
+    from iron_jarvis.core import promptguard
+
+    def _broken(*_args, **_kwargs):
+        raise RuntimeError("the guard could not run")
+
+    monkeypatch.setattr(promptguard, "scan_context", _broken)
+    asked["answer"]["data"] = {"servers": [_remote()], "metadata": {}}
+    out = pl.search("kind")
+    assert out["results"] == []
+    assert (out["left_out"], out["left_out_withdrawn"]) == (1, 0)
 
 
 def test_the_public_list_is_read_by_its_route_alone():
@@ -333,6 +499,23 @@ def test_only_the_typed_words_are_sent(asked):
     before = len(asked["urls"])
     assert pl.search("   ")["results"] == []
     assert len(asked["urls"]) == before
+
+
+def test_a_cursor_that_is_not_plain_is_never_sent_back(asked):
+    """Only the list's own cursor, as it came, and only when it is plain
+    characters (at most CURSOR_MAX of them): anything else asks the first page."""
+    bad = ["io.github.x/y 1.0.0", "x" * (pl.CURSOR_MAX + 1), "a\nb", "na\u00efve:1", "tab\there"]
+    for i, cursor in enumerate(bad):
+        pl.search(f"words {i}", cursor)
+        assert len(asked["urls"]) == i + 1
+        assert "cursor" not in parse_qs(urlparse(asked["urls"][-1]).query), cursor
+    pl.search("words", "x" * pl.CURSOR_MAX)
+    assert parse_qs(urlparse(asked["urls"][-1]).query)["cursor"] == ["x" * pl.CURSOR_MAX]
+    # The list's own next cursor is read the same way.
+    data = recorded()
+    data["metadata"]["nextCursor"] = "two words"
+    asked["answer"]["data"] = data
+    assert pl.search("other words")["next"] == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -410,7 +593,7 @@ class _List(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if mode == "slow":
-            time.sleep(3)
+            s.hold.wait(10)  # held until the test ends (or 10 s): only the search's own cutoff ends it sooner
         status, raw = {
             "ok": (200, json.dumps(recorded()).encode()),
             "slow": (200, json.dumps(recorded()).encode()),
@@ -433,7 +616,7 @@ def fake_list(monkeypatch):
         server.daemon_threads = True
         host, port = server.server_address[:2]
         server.base = f"http://{host}:{port}"
-        server.seen, server.mode = [], "ok"
+        server.seen, server.mode, server.hold = [], "ok", threading.Event()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
     main, other = servers
@@ -441,6 +624,7 @@ def fake_list(monkeypatch):
     monkeypatch.setattr(pl, "LIST_URL", main.base)
     yield main, other
     for server in servers:
+        server.hold.set()
         server.shutdown()
         server.server_close()
 
@@ -476,14 +660,15 @@ def test_a_search_that_cannot_be_answered_says_so_in_plain_words(fake_list, mode
 
 
 def test_a_slow_list_is_cut_off_by_the_clock(fake_list, monkeypatch):
+    """The list holds its answer for 10 s; only the search's own budget ends
+    it sooner. Nothing is timed here: a search that was not cut off would get
+    the answer and raise nothing."""
     main, _other = fake_list
     main.mode = "slow"
     monkeypatch.setattr(pl, "SEARCH_BUDGET_S", 0.5)
-    started = time.monotonic()
     with pytest.raises(pl.PublicListError) as err:
         pl.search("notes")
     assert (err.value.status, err.value.words) == (504, pl.TOOK_TOO_LONG)
-    assert time.monotonic() - started < 2.5
 
 
 def test_the_list_is_asked_only_over_https(monkeypatch):

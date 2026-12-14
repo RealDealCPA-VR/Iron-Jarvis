@@ -25,10 +25,11 @@ sign-in shows 45-a's "Sign in with <company>".
 * **What it reads is data.** Only typed fields are read. A name and a
   description are masked (``detections.redact.mask``) and fenced: one line, no
   control or invisible characters, cut to :data:`NAME_CHARS` /
-  :data:`ABOUT_CHARS`; a description the prompt guard flags is left out (the
-  row says so) and a flagged NAME leaves the whole result out. Nothing here is
-  ever handed to a model: the one caller is ``daemon/routes/public_list.py``
-  (pinned by a scan of the source tree), and no description is logged.
+  :data:`ABOUT_CHARS`; a description the prompt guard flags, or one it cannot
+  check (:func:`guard`), is left out and the row says which; a NAME it flags or
+  cannot check leaves the whole result out. Nothing here is ever handed to a
+  model: the one caller is ``daemon/routes/public_list.py`` (pinned by a scan
+  of the source tree), and no description is logged.
 * **Only what the door can launch is shown.** A hosted address that is
   ``https``, names no one and holds no ``{template}`` (and is not this PC or a
   private network address); else an npm package (``npx -y <pkg>@<version>``)
@@ -36,7 +37,12 @@ sign-in shows 45-a's "Sign in with <company>".
   an exact version, whose arguments are plain words and whose settings name
   nothing that changes how the launcher itself runs. The add text built from
   it must parse (``parse_any``) to exactly that one extension. Anything else is
-  left out and counted (``left_out``).
+  left out and counted (``left_out``), and the ones the list itself marks as
+  removed or no longer recommended are counted apart as well
+  (``left_out_withdrawn``), so the page says why of each.
+* **What a result asks for is what the list says.** ``needs`` are the names
+  the add door will ask for, ``secret_needs`` the ones the list marks secret,
+  ``optional_needs`` the ones it marks optional (asked, may be left empty).
 """
 
 from __future__ import annotations
@@ -103,6 +109,23 @@ UNREADABLE = "The public list of extensions answered in a way Iron Jarvis cannot
 STILL_SEARCHING = "Another search of the public list is still going. Try again in a moment."
 #: A description the prompt guard flagged: said in its place, never shown.
 ABOUT_LEFT_OUT = "Its description was left out: it reads like instructions to an assistant."
+#: A description the prompt guard could not check: left out all the same.
+ABOUT_UNCHECKED = "Its description was left out: Iron Jarvis could not check it."
+
+#: Why a result was left out. The list marks it as removed (``deleted``) or
+#: no longer recommended (``deprecated``) ...
+LEFT_WITHDRAWN = "withdrawn"
+#: ... or Iron Jarvis cannot add it safely as the list describes it (it
+#: cannot be started as described, or its name reads like instructions to
+#: an assistant or could not be checked).
+LEFT_NOT_ADDABLE = "not_addable"
+#: The statuses the list uses for an entry it withdrew.
+WITHDRAWN_STATUSES = frozenset({"deleted", "deprecated"})
+
+#: What the prompt guard says of one text.
+CLEAR = "clear"
+INSTRUCTIONS = "instructions"
+UNCHECKED = "unchecked"
 
 
 class PublicListError(Exception):
@@ -145,17 +168,25 @@ def _masked(text: str) -> str:
         return ""
 
 
-def flagged(text: str) -> bool:
-    """Does the prompt guard read *text* as instructions to an assistant?
-    Cannot tell = flagged (the safe side: the text is left out)."""
+def guard(text: str) -> str:
+    """What the prompt guard reads *text* as: :data:`CLEAR`,
+    :data:`INSTRUCTIONS` (instructions to an assistant), or :data:`UNCHECKED`
+    (the guard could not run). Anything but CLEAR is left out; UNCHECKED is
+    never said as "reads like instructions"."""
     if not text.strip():
-        return False
+        return CLEAR
     try:
         from ..core.promptguard import scan_context
 
-        return bool(scan_context(text, source=LIST_NAME, cap=None, strict=True).blocked)
-    except Exception:  # noqa: BLE001
-        return True
+        blocked = bool(scan_context(text, source=LIST_NAME, cap=None, strict=True).blocked)
+    except Exception:  # noqa: BLE001 — cannot tell: left out, and said so truly
+        return UNCHECKED
+    return INSTRUCTIONS if blocked else CLEAR
+
+
+def flagged(text: str) -> bool:
+    """Is *text* left out by the prompt guard (flagged, or not checked)?"""
+    return guard(text) != CLEAR
 
 
 def clean_words(raw: Any) -> str:
@@ -248,6 +279,28 @@ def _ask_name(raw: Any, fallback: str) -> str:
     return text
 
 
+_ASKED = re.compile(r"\$\{([^{}]+)\}")
+
+
+class _Asks:
+    """What the list says of each name the add door will ask for: secret or
+    not, required or optional (a name any required item asks is required)."""
+
+    def __init__(self) -> None:
+        self.secret: list[str] = []
+        self.required: set[str] = set()
+        self.optional: set[str] = set()
+
+    def note(self, text: str, item: dict[str, Any]) -> None:
+        names = [m.group(1) for m in _ASKED.finditer(text)]
+        if _bool(item.get("isSecret")):
+            self.secret += [n for n in names if n not in self.secret]
+        (self.required if _bool(item.get("isRequired")) else self.optional).update(names)
+
+    def way(self) -> dict[str, Any]:
+        return {"secret": list(self.secret), "optional": sorted(self.optional - self.required)}
+
+
 def _value_of(item: dict[str, Any]) -> tuple[str | None, bool]:
     """``(the text to write in, ask for it)`` for one argument, setting or
     header: its fixed ``value``; else, when it is required, its ``default``
@@ -265,7 +318,7 @@ def _value_of(item: dict[str, Any]) -> tuple[str | None, bool]:
     return None, _bool(item.get("isSecret"))
 
 
-def _arguments(items: Any) -> list[str]:
+def _arguments(items: Any, asks: _Asks) -> list[str]:
     """The program's own arguments, as a list of words; a ``{x}`` in a value
     and a required value with none given become ``${x}`` (asked by the door).
     An optional argument with no fixed value is left off."""
@@ -279,24 +332,28 @@ def _arguments(items: Any) -> list[str]:
             raise _NotLaunchable
         kind = arg.get("type")
         value, ask = _value_of(arg)
+        words: list[str] = []
         if kind == "positional":
             if value is not None:
-                out.append(_template(value))
+                words.append(_template(value))
             elif ask:
-                out.append("${" + _ask_name(arg.get("valueHint"), f"value_{i + 1}") + "}")
+                words.append("${" + _ask_name(arg.get("valueHint"), f"value_{i + 1}") + "}")
         elif kind == "named":
             flag = arg.get("name")
             if not isinstance(flag, str) or not _FLAG.fullmatch(flag):
                 raise _NotLaunchable
             if value is not None:
-                out += [flag, _template(value)]
+                words += [flag, _template(value)]
             elif ask:
                 if arg.get("format") == "boolean":
-                    out.append(flag)
+                    words.append(flag)
                 else:
-                    out += [flag, "${" + _ask_name(flag.lstrip("-"), f"value_{i + 1}") + "}"]
+                    words += [flag, "${" + _ask_name(flag.lstrip("-"), f"value_{i + 1}") + "}"]
         else:
             raise _NotLaunchable
+        for word in words:
+            asks.note(word, arg)
+        out += words
     return out
 
 
@@ -305,14 +362,13 @@ def _arguments(items: Any) -> list[str]:
 _SETTING_PIECE = re.compile(r"[^{}\x00-\x1f\x7f]*")
 
 
-def _settings(items: Any) -> tuple[dict[str, str], list[str]]:
-    """``(env, secret names)`` from a package's settings, read by
-    :func:`_value_of`; asked as ``${NAME}``. A setting that changes how the
-    launcher itself runs (:func:`_launcher_name`) leaves the package out."""
+def _settings(items: Any, asks: _Asks) -> dict[str, str]:
+    """The package's settings (env), read by :func:`_value_of`; asked as
+    ``${NAME}``. A setting that changes how the launcher itself runs
+    (:func:`_launcher_name`) leaves the package out."""
     env: dict[str, str] = {}
-    secret: list[str] = []
     if items is None:
-        return env, secret
+        return env
     if not isinstance(items, list) or len(items) > 40:
         raise _NotLaunchable
     for item in items:
@@ -326,18 +382,17 @@ def _settings(items: Any) -> tuple[dict[str, str], list[str]]:
             env[name] = _template(value, piece=_SETTING_PIECE)
         elif ask:
             env[name] = "${" + name + "}"
-        if _bool(item.get("isSecret")) and name in env:
-            secret += [m.group(1) for m in re.finditer(r"\$\{([^{}]+)\}", env[name])]
-    return env, secret
+        if name in env:
+            asks.note(env[name], item)
+    return env
 
 
-def _headers(items: Any) -> tuple[dict[str, str], list[str]]:
-    """``(headers, secret names)`` for a hosted address, read like
-    :func:`_settings`; a ``{key}`` inside a value is asked by its name."""
+def _headers(items: Any, asks: _Asks) -> dict[str, str]:
+    """The headers for a hosted address, read like :func:`_settings`; a
+    ``{key}`` inside a value is asked by its name."""
     out: dict[str, str] = {}
-    secret: list[str] = []
     if items is None:
-        return out, secret
+        return out
     if not isinstance(items, list) or len(items) > 20:
         raise _NotLaunchable
     for item in items:
@@ -351,9 +406,9 @@ def _headers(items: Any) -> tuple[dict[str, str], list[str]]:
             out[name] = _template(value, piece=_HEADER_PIECE)
         elif ask:
             out[name] = "${" + name + "}"
-        if _bool(item.get("isSecret")) and name in out:
-            secret += [m.group(1) for m in re.finditer(r"\$\{([^{}]+)\}", out[name])]
-    return out, secret
+        if name in out:
+            asks.note(out[name], item)
+    return out
 
 
 def address_ok(url: Any) -> bool:
@@ -390,14 +445,15 @@ def _hosted(server: dict[str, Any]) -> dict[str, Any] | None:
         url = remote.get("url")
         if not kind or not address_ok(url):
             continue
+        asks = _Asks()
         try:
-            headers, secret = _headers(remote.get("headers"))
+            headers = _headers(remote.get("headers"), asks)
         except _NotLaunchable:
             continue
         entry: dict[str, Any] = {"type": kind, "url": url}
         if headers:
             entry["headers"] = headers
-        return {"runs": "hosted", "entry": entry, "secret": secret, "url": url}
+        return {"runs": "hosted", "entry": entry, "url": url, **asks.way()}
     return None
 
 
@@ -428,9 +484,10 @@ def _package(server: dict[str, Any]) -> dict[str, Any] | None:
             or any(not isinstance(a, dict) or _bool(a.get("isRequired")) for a in runtime)
         ):
             continue
+        asks = _Asks()
         try:
-            args = _arguments(pkg.get("packageArguments"))
-            env, secret = _settings(pkg.get("environmentVariables"))
+            args = _arguments(pkg.get("packageArguments"), asks)
+            env = _settings(pkg.get("environmentVariables"), asks)
         except _NotLaunchable:
             continue
         if kind == "npm" and base in ("", NPM_BASE) and _NPM_NAME.fullmatch(ident):
@@ -442,7 +499,7 @@ def _package(server: dict[str, Any]) -> dict[str, Any] | None:
         entry = {"command": command, "args": launch + args}
         if env:
             entry["env"] = env
-        return {"runs": "this_pc", "entry": entry, "secret": secret, "package": ident, "kind": kind}
+        return {"runs": "this_pc", "entry": entry, "package": ident, "kind": kind, **asks.way()}
     return None
 
 
@@ -465,35 +522,40 @@ def _publisher(list_name: str) -> str:
     return labels[-1] if labels else ""
 
 
-def _item(item: Any) -> dict[str, Any] | None:
+def _item(item: Any) -> dict[str, Any] | str:
     """One entry of the list's answer as a result without its name chosen
-    yet, or None when it is left out (not active, unnamed, a flagged name,
-    nothing the door can launch)."""
+    yet, or why it is left out: :data:`LEFT_WITHDRAWN` (the list marks it as
+    removed or no longer recommended) or :data:`LEFT_NOT_ADDABLE` (unreadable,
+    unnamed, a name the guard flags or cannot check, nothing the door can
+    launch)."""
     if not isinstance(item, dict) or not isinstance(item.get("server"), dict):
-        return None
+        return LEFT_NOT_ADDABLE
     server = item["server"]
     status = _official(item).get("status")
+    if status in WITHDRAWN_STATUSES:
+        return LEFT_WITHDRAWN
     if status not in (None, "active"):
-        return None
+        return LEFT_NOT_ADDABLE
     list_name = _plain(server.get("name"), 200)
     if not list_name:
-        return None
+        return LEFT_NOT_ADDABLE
     title = _plain(server.get("title"), NAME_CHARS) or _plain(list_name.rsplit("/", 1)[-1], NAME_CHARS)
     shown_name = _masked(title)
     if not shown_name or flagged(f"{title} {list_name}"):
-        return None
+        return LEFT_NOT_ADDABLE
     # Scanned whole, then cut: a cut never hides an instruction from the scan.
     about_raw = _plain(server.get("description"), 4000)
-    about_left_out = flagged(about_raw)
-    about = "" if about_left_out else _masked(_plain(about_raw, ABOUT_CHARS))
+    about_why = guard(about_raw)
+    about = _masked(_plain(about_raw, ABOUT_CHARS)) if about_why == CLEAR else ""
     way = _hosted(server) or _package(server)
     if way is None:
-        return None
+        return LEFT_NOT_ADDABLE
     return {
         "id": _masked(list_name),
         "name": shown_name,
         "about": about,
-        "about_left_out": about_left_out,
+        "about_left_out": about_why != CLEAR,
+        "about_why": "" if about_why == CLEAR else about_why,
         "version": _plain(server.get("version"), 40),
         "publisher": _publisher(list_name),
         "tail": list_name.rsplit("/", 1)[-1],
@@ -505,22 +567,46 @@ def _fold(name: Any) -> str:
     return re.sub(r"[\s_-]+", "", str(name or "").strip().lower())
 
 
+#: The most numbers tried for a free name (never reached in use: the names
+#: in use are far fewer, and each run of numbers of one length is distinct).
+NUMBERED_MAX = 10_000
+#: The most characters of a publisher put after a name.
+PUBLISHER_CHARS = 20
+
+
+def _suffixed(base: str, suffix: str) -> str:
+    """*base* cut so that ``-<suffix>`` fits in an extension's name, then the
+    suffix (so two long names that share their first characters still end
+    differently). ``""`` when nothing name-like is left."""
+    from ..mcp.import_config import NAME_MAX, safe_name
+
+    tail = re.sub(r"[^a-z0-9_-]+", "-", str(suffix).lower()).strip("-_")[:PUBLISHER_CHARS].strip("-_")
+    if not tail:
+        return ""
+    head = base[: max(0, NAME_MAX - len(tail) - 1)].rstrip("-_")
+    return safe_name(f"{head}-{tail}") if head else ""
+
+
 def _choose_name(item: dict[str, Any], taken: set[str], same: Callable[[dict[str, Any]], str]) -> str:
     """The name the add door is given: the stored extension's own name when
     it already runs this same server (the door then says "already added"),
-    else the list's short name, else that with its publisher, else numbered;
-    never a name the Directory or another extension already uses."""
+    else the list's short name, else that with its publisher, else numbered
+    (``-2``, ``-3``…, each cut to fit); never a name the Directory or another
+    extension already uses."""
     from ..mcp.import_config import safe_name
 
     existing = same(item)
     if existing:
         return existing
     base = safe_name(item["tail"]) or safe_name(item["name"]) or "extension"
-    candidates = [base]
+    if _fold(base) not in taken:
+        return base
     if item.get("publisher"):
-        candidates.append(safe_name(f"{base}-{item['publisher']}"))
-    candidates += [safe_name(f"{base}-{n}") for n in range(2, 10)]
-    for name in candidates:
+        name = _suffixed(base, item["publisher"])
+        if name and _fold(name) not in taken:
+            return name
+    for n in range(2, NUMBERED_MAX):
+        name = _suffixed(base, str(n))
         if name and _fold(name) not in taken:
             return name
     return ""
@@ -572,7 +658,8 @@ def finish(
     """``(rows, left out)``: each kept item named for THIS install (*taken*:
     the names already in use, folded; *same*: the stored extension that runs
     the same server, by name) with the text the add door reads. An item whose
-    text does not parse to exactly itself is left out."""
+    text does not parse to exactly itself is left out (Iron Jarvis cannot add
+    it safely as the list describes it)."""
     used = {_fold(t) for t in taken}
     same = same or (lambda _item: "")
     rows: list[dict[str, Any]] = []
@@ -592,6 +679,7 @@ def finish(
                 "name": item["name"],
                 "about": item["about"],
                 "about_left_out": item["about_left_out"],
+                "about_why": item["about_why"],
                 "version": item["version"],
                 "runs": item["runs"],
                 "host": _host(item["url"]) if hosted else "",
@@ -599,6 +687,7 @@ def finish(
                 "program": "" if hosted else item["package"],
                 "needs": needs,
                 "secret_needs": [n for n in needs if n in item["secret"]],
+                "optional_needs": [n for n in needs if n in item["optional"]],
                 "add_name": name,
                 "add_text": text,
             }
@@ -681,19 +770,30 @@ def _ask(words: str, cursor: str) -> dict[str, Any]:
 
 
 def _read(data: dict[str, Any]) -> dict[str, Any]:
-    """The answer as kept: its items (not yet named) and the next cursor."""
+    """The answer as kept: its items (not yet named), how many were left out
+    and how many of those the list itself withdrew, and the next cursor. An
+    entry the answer repeats is shown once and not counted as left out."""
     items: list[dict[str, Any]] = []
     left_out = 0
+    withdrawn = 0
     seen: set[str] = set()
     for raw in data["servers"][:ITEMS_MAX]:
         item = _item(raw)
-        if item is None or item["id"] in seen:
+        if isinstance(item, str):
             left_out += 1
+            withdrawn += item == LEFT_WITHDRAWN
+            continue
+        if item["id"] in seen:
             continue
         seen.add(item["id"])
         items.append(item)
     meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
-    return {"items": items, "left_out": left_out, "next": clean_cursor(meta.get("nextCursor"))}
+    return {
+        "items": items,
+        "left_out": left_out,
+        "left_out_withdrawn": withdrawn,
+        "next": clean_cursor(meta.get("nextCursor")),
+    }
 
 
 def search(
@@ -704,13 +804,21 @@ def search(
     same: Callable[[dict[str, Any]], str] | None = None,
 ) -> dict[str, Any]:
     """Search the public list for *words* (the list's *cursor* for a next
-    page). Answers ``{words, results, next, left_out, sent_to}``; raises
-    :class:`PublicListError` in plain words. BLOCKING and bounded: call it
-    off the event loop. One search at a time; an answer is reused for
-    :data:`CACHE_TTL_S`."""
+    page). Answers ``{words, results, next, left_out, left_out_withdrawn,
+    sent_to}`` (``left_out_withdrawn``: those of ``left_out`` the list marks
+    as removed or no longer recommended); raises :class:`PublicListError` in
+    plain words. BLOCKING and bounded: call it off the event loop. One search
+    at a time; an answer is reused for :data:`CACHE_TTL_S`."""
     text = clean_words(words)
     after = clean_cursor(cursor)
-    out: dict[str, Any] = {"words": text, "results": [], "next": "", "left_out": 0, "sent_to": _host(LIST_URL)}
+    out: dict[str, Any] = {
+        "words": text,
+        "results": [],
+        "next": "",
+        "left_out": 0,
+        "left_out_withdrawn": 0,
+        "sent_to": _host(LIST_URL),
+    }
     if not text:
         return out
     key = (text.casefold(), after)
@@ -733,5 +841,10 @@ def search(
         _SEARCH_LOCK.release()
     rows, unnamed = finish(answer["items"], taken=taken, same=same)
     log.info("searched the public list: %d shown, %d left out", len(rows), answer["left_out"] + unnamed)
-    out.update(results=rows, next=answer["next"], left_out=answer["left_out"] + unnamed)
+    out.update(
+        results=rows,
+        next=answer["next"],
+        left_out=answer["left_out"] + unnamed,
+        left_out_withdrawn=answer["left_out_withdrawn"],
+    )
     return out

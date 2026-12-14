@@ -32,20 +32,44 @@ export const HIDE_PUBLIC = "Hide";
 export const MORE_RESULTS = "More results";
 export const ABOUT_LEFT_OUT =
   "Its description was left out: it reads like instructions to an assistant.";
+/** A description the daemon could not check: left out all the same. */
+export const ABOUT_UNCHECKED = "Its description was left out: Iron Jarvis could not check it.";
+
+/** What is said in place of a description that was left out. */
+export function aboutLeftOutWords(why: PublicResult["about_why"]): string {
+  return why === "unchecked" ? ABOUT_UNCHECKED : ABOUT_LEFT_OUT;
+}
 
 /** Nothing matched. */
 export function nothingMatches(words: string): string {
   return `Nothing in the public list of extensions matches “${words}”.`;
 }
 
-/** Results the daemon left out, counted (never named): ones it cannot
- *  start as the list describes them, ones the list took down, and ones
- *  whose name reads like instructions. */
-export function leftOutWords(n: number): string {
-  if (n <= 0) return "";
-  return n === 1
-    ? "1 more was left out: Iron Jarvis cannot add it as the list describes it."
-    : `${n} more were left out: Iron Jarvis cannot add them as the list describes them.`;
+/** Results the daemon left out, counted (never named), each kind said as it
+ *  is: `withdrawn` of the `n` are ones the list itself marks as removed or no
+ *  longer recommended; the rest are ones Iron Jarvis cannot add safely as
+ *  the list describes them (it cannot start them as described, or their name
+ *  reads like instructions to an assistant or could not be checked). */
+export function leftOutWords(n: number, withdrawn = 0): string {
+  const total = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  const listed = Number.isFinite(withdrawn) && withdrawn > 0 ? Math.min(total, Math.floor(withdrawn)) : 0;
+  const rest = total - listed;
+  const parts: string[] = [];
+  if (rest > 0) {
+    parts.push(
+      rest === 1
+        ? "1 more was left out: Iron Jarvis cannot add it safely as the list describes it."
+        : `${rest} more were left out: Iron Jarvis cannot add them safely as the list describes them.`,
+    );
+  }
+  if (listed > 0) {
+    parts.push(
+      listed === 1
+        ? "1 more was left out: the list marks it as removed or no longer recommended."
+        : `${listed} more were left out: the list marks them as removed or no longer recommended.`,
+    );
+  }
+  return parts.join(" ");
 }
 
 /** One result, as the daemon answers it. Every field is read defensively
@@ -55,13 +79,19 @@ export interface PublicResult {
   name: string;
   about: string;
   about_left_out: boolean;
+  /** Why the description was left out: it reads like instructions, or it
+   *  could not be checked ("" when it is shown). */
+  about_why: "" | "instructions" | "unchecked";
   version: string;
   runs: "hosted" | "this_pc";
   host: string;
   company: string;
   program: string;
+  /** The names the add door will ask for; of those, the ones the list marks
+   *  secret, and the ones it marks optional. */
   needs: string[];
   secret_needs: string[];
+  optional_needs: string[];
   add_name: string;
   add_text: string;
 }
@@ -71,6 +101,8 @@ export interface PublicAnswer {
   results: PublicResult[];
   next: string;
   left_out: number;
+  /** Of `left_out`, the ones the list marks as removed or no longer recommended. */
+  left_out_withdrawn: number;
   sent_to: string;
 }
 
@@ -90,11 +122,13 @@ export function readResult(raw: unknown): PublicResult | null {
   const addText = str(r.add_text);
   const runs = r.runs === "hosted" ? "hosted" : r.runs === "this_pc" ? "this_pc" : null;
   if (!addName || !addText || !runs) return null;
+  const leftOut = r.about_left_out === true;
   return {
     id: str(r.id),
     name: str(r.name) || addName,
-    about: str(r.about),
-    about_left_out: r.about_left_out === true,
+    about: leftOut ? "" : str(r.about),
+    about_left_out: leftOut,
+    about_why: !leftOut ? "" : r.about_why === "unchecked" ? "unchecked" : "instructions",
     version: str(r.version),
     runs,
     host: str(r.host),
@@ -102,9 +136,14 @@ export function readResult(raw: unknown): PublicResult | null {
     program: str(r.program),
     needs: names(r.needs),
     secret_needs: names(r.secret_needs),
+    optional_needs: names(r.optional_needs),
     add_name: addName,
     add_text: addText,
   };
+}
+
+function count(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 }
 
 /** The daemon's answer, read defensively. */
@@ -113,12 +152,13 @@ export function readAnswer(raw: unknown): PublicAnswer {
   const results = (Array.isArray(r.results) ? r.results : [])
     .map(readResult)
     .filter((x): x is PublicResult => x !== null);
-  const left = typeof r.left_out === "number" && r.left_out > 0 ? Math.floor(r.left_out) : 0;
+  const left = count(r.left_out);
   return {
     words: str(r.words),
     results,
     next: str(r.next),
     left_out: left,
+    left_out_withdrawn: Math.min(left, count(r.left_out_withdrawn)),
     sent_to: str(r.sent_to),
   };
 }
@@ -129,21 +169,36 @@ export function runsWords(r: Pick<PublicResult, "runs" | "host">): string {
   return "Runs on this PC";
 }
 
-/** Whether it needs a sign-in or a key, in one line. A hosted extension's
- *  sign-in cannot be known before it is added (nothing is sent to it from
- *  a search), so it is said as it is: if it asks, it is on its own page. */
-export function accessWords(r: Pick<PublicResult, "runs" | "company" | "needs" | "secret_needs">): string {
-  const keys = r.secret_needs;
-  const other = r.needs.filter((n) => !keys.includes(n));
+/** Whether it needs a sign-in or a key, in one line, saying only what the
+ *  list says: a key or a value it marks required, one it marks optional
+ *  ("(optional)": asked, and may be left empty), or that it names none. A
+ *  hosted extension's sign-in cannot be known before it is added (nothing is
+ *  sent to it from a search), so unless it needs a key it is said as it is:
+ *  if it asks, it is on its own page. A program on this PC that names
+ *  nothing may still want a sign-in of its own: the list cannot say. */
+export function accessWords(
+  r: Pick<PublicResult, "runs" | "company" | "needs" | "secret_needs"> & Partial<Pick<PublicResult, "optional_needs">>,
+): string {
+  const optional = r.optional_needs ?? [];
+  const isKey = (n: string) => r.secret_needs.includes(n);
+  const isOptional = (n: string) => optional.includes(n);
+  const keys = r.needs.filter((n) => isKey(n) && !isOptional(n));
+  const optionalKeys = r.needs.filter((n) => isKey(n) && isOptional(n));
+  const values = r.needs.filter((n) => !isKey(n) && !isOptional(n));
+  const optionalValues = r.needs.filter((n) => !isKey(n) && isOptional(n));
   const parts: string[] = [];
-  if (keys.length > 0) parts.push(`Needs a key: ${keys.join(", ")}`);
-  if (other.length > 0) parts.push(`Asks for: ${other.join(", ")}`);
-  if (parts.length > 0) return `${parts.join(". ")}.`;
-  if (r.runs === "hosted") {
+  if (keys.length > 0) parts.push(`Needs a key: ${keys.join(", ")}.`);
+  if (optionalKeys.length > 0) parts.push(`Can take a key: ${optionalKeys.join(", ")} (optional).`);
+  if (values.length > 0) parts.push(`Asks for: ${values.join(", ")}.`);
+  if (optionalValues.length > 0) parts.push(`Can take a value: ${optionalValues.join(", ")} (optional).`);
+  if (r.runs === "hosted" && keys.length === 0) {
     const who = r.company.trim();
-    return who ? `If it asks you to sign in, you do it on ${who}'s own page.` : "If it asks you to sign in, you do it on its own page.";
+    parts.push(
+      who ? `If it asks you to sign in, you do it on ${who}'s own page.` : "If it asks you to sign in, you do it on its own page.",
+    );
   }
-  return "Nothing to sign in to.";
+  if (parts.length === 0) return "The list names no key or sign-in for it.";
+  return parts.join(" ");
 }
 
 /** The address of one search (the words, and the list's own cursor and the
