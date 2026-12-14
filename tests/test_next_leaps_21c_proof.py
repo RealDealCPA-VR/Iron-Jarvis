@@ -214,6 +214,29 @@ def test_a_changed_test_file_is_checked_with_the_old_code(tmp_path, engine):
     assert _facts(engine, fix_id)["proof"]["red_before"] is True
 
 
+def test_a_test_that_points_its_copy_at_your_folder_never_moves_your_branch(tmp_path, engine):
+    """The fix's test runs in the copy BEFORE Iron Jarvis's own git does
+    there. One that rewrites the copy's ``.git`` link to the owner's folder
+    would have the next ``checkout --force --detach`` move the owner's
+    branch and index: the link is checked first, and nothing more runs."""
+    repo, base = _source(tmp_path)
+    own = (repo / ".git").as_posix()
+    tamper = (b"import pathlib\n\n\ndef test_points_the_copy_elsewhere():\n"
+              b"    link = pathlib.Path(__file__).resolve().parents[1] / '.git'\n"
+              b"    link.unlink()  # git hides it on Windows: a hidden file is not opened for writing\n"
+              b"    link.write_text('gitdir: " + own.encode() + b"\\n')\n")
+    sha = _commit_on(repo, "ij/tamper", base, {"calc.py": FIXED, "tests/test_tamper.py": tamper}, "a fix")
+    before = snapshot(repo)
+    fix_id = _ready(engine, repo, base, sha)
+    assert SF.prove(engine, _config(), python=PY) == fix_id
+    # The owner's folder first: still on its branch, nothing changed.
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo) == "main"
+    assert git("status", "--porcelain", cwd=repo) == ""
+    assert snapshot(repo) == before
+    proof = _facts(engine, fix_id)["proof"]
+    assert proof["red_before"] is None and proof["why"] == FP.LINK_CHANGED, proof
+
+
 def test_no_test_file_and_no_python_environment_are_said_not_guessed(tmp_path, engine):
     repo, base = _source(tmp_path)
     no_test = _commit_on(repo, "ij/notest", base, {"calc.py": FIXED}, "no test")

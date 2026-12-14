@@ -155,7 +155,8 @@ How the check runs:
   check's copy. With none, it says so instead of guessing.
 - **Your own copy of the folder is not touched.** The check's copy is made
   beside the repository, no hook of the repository runs in it, and it is
-  removed when the check ends.
+  removed when the check ends. If the fix's test changes how that copy links
+  to your folder, the check stops there and says so.
 - **A fix made in the sealed room is not checked on this PC.** Its night
   task ran its commands with no network and no home folder; the check would
   run its test here, so it says so instead. The same holds when Iron Jarvis

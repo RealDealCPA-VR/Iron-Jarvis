@@ -88,6 +88,10 @@ NOT_GREEN = "its new test did not pass with the fix in its own copy of the folde
 TOO_LONG = "the check did not finish within 10 minutes, so it was stopped"
 NOT_RUN_BEFORE = "its new test could not be run on the code before the fix"
 FAULT = "the check itself failed"
+#: The test, run with the fix, changed its copy's link to the folder's
+#: records (``.git``): Iron Jarvis's own git never runs there after it
+#: (``sandbox/room.git_link_problem``), so the owner's folder is never moved.
+LINK_CHANGED = "its new test changed how its copy links to your folder, so nothing more was run there"
 #: The fix's night task ran in the sealed room (29-a): its test is never run
 #: on this PC by itself, outside the room.
 SEALED = "its night task ran in the sealed room, and this check runs only on this PC"
@@ -285,6 +289,12 @@ def prove_commit(main: str, base: str, sha: str, *, name: str, python: str = "",
             return Proof(None, TOO_LONG)
         if with_fix != PASSED:
             return Proof(None, NOT_GREEN)
+        # The test ran in the copy: its ``.git`` link must still be git's own
+        # (a link pointed at the owner's folder would move ITS branch).
+        from ..sandbox.room import git_link_problem
+
+        if git_link_problem(copy):
+            return Proof(None, LINK_CHANGED)
         guard = B._guarded()
         back = B._g([*guard, "checkout", "--force", "--detach", str(base)], copy, timeout=B.START_S)
         if not back.ok:
@@ -444,7 +454,7 @@ def after_window(engine: Any, folder: str, sha: str, *, made_at: Any) -> "Window
 
 
 __all__ = [
-    "FAILED", "NOT_RUN", "PASSED", "POLL_S", "PROOF_S", "Proof", "ROOM_UNKNOWN", "SEALED", "STOPPED", "TIMED_OUT",
+    "FAILED", "LINK_CHANGED", "NOT_RUN", "PASSED", "POLL_S", "PROOF_S", "Proof", "ROOM_UNKNOWN", "SEALED", "STOPPED", "TIMED_OUT",
     "Window", "after_window",
     "changed_test_side", "contains", "holding_versions", "holds_a_copy", "note_version", "proof_env", "proof_python", "prove_commit", "run_tests",
     "proof_argv", "version_runs",
