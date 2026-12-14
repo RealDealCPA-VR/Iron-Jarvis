@@ -281,12 +281,19 @@ window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
 you committed, merged or opened a pull request for, whose own check passed)
 and gives it again to the models in this folder's record:
 
-- the request is your own first message of that coding session;
+- the request is your own first message of that coding session, so only the
+  first change you kept in that session is used (a later change answered a
+  later message), and a change you committed once after several replies is
+  one test, not several;
 - the model starts from a copy of the folder as it was just before that
   change: its files only, with no history, nothing you did later and none of
   the tests that change added;
 - when the model is done, the folder's own check (the command its reply ran)
-  runs on a copy of its work with those tests laid on top. Passing is a pass.
+  runs on a copy of its work with those tests laid on top, and with the files
+  the check itself runs put back as the folder had them (its runner and its
+  settings, such as `pytest.ini` or `package.json`, where your change left
+  them as they were), so a model cannot pass by changing the runner. Passing
+  is a pass.
 
 A change is used only when its check passes on the change you kept and does
 not pass on the folder before it, so a fail is the model's, never a missing
@@ -313,14 +320,19 @@ the same line.
 - Never under Emergency stop (it stops a test, and a check that is running,
   at once), never outside the night window, never while something else is
   working or a chat was used in the last half hour. These are read again
-  before each check and each test, so a night stops as soon as you are back.
-  A new change is checked (its check runs twice) at most once a look.
+  before each check and each test, so no new test starts once you are back;
+  a test already under way runs to its end (at most 15 minutes, then its
+  check, at most 5 more), unless Emergency stop is turned on or its account
+  comes near its limit, which end it. A new change is checked (its check
+  runs twice) at most once a look.
 - The model may only read and change files in its copy: it runs no command,
   reaches no web page, extension or helper, and every question it would ask is
   answered no. Everything it is sent is read first: a request that carries a
   line of the graded tests (from memory, for example) is not sent, and that
   test does not count. A line the folder already had before the change, or
-  one the model wrote itself, is not a graded line.
+  one the model wrote itself, is not a graded line. A night's tests teach
+  Iron Jarvis nothing: your replayed request is not kept as a way you ask
+  for things, and nothing is added to Improvements.
 - Each change is tested once per model and per version of Iron Jarvis, and
   each night takes changes not tested before. A model's line counts only the
   newest version's tests: each new version of Iron Jarvis starts its count
@@ -330,7 +342,10 @@ the same line.
 
 **A night with no test** says why under the switch and when you ask in chat,
 for example *No test ran here on the night of 2026-12-10: a chat was used in
-the last 30 minutes.*
+the last 30 minutes.* A change that cannot be used says which and why, for
+example *the folder's files could not be copied for a test:
+docs/settings.txt is a link that points outside the folder*, and the next
+look goes on to your next change.
 
 **What it does not do yet.** The tests do not run in a sealed room (the copy
 has no git history for the room to use), and each test's record says so. Only
