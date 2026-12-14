@@ -943,3 +943,77 @@ def test_a_change_drawn_through_one_piece_is_never_drawn_again_through_another(t
     got = asyncio.run(R.night_pass(d, now=NIGHT))
     assert runs == [] and got["ran"] == 0, got
     assert R.last_line(d.platform.config, str(repo)) == f"No test ran here on the night of {NIGHT_KEY}: {R.WHY_ALL_DRAWN}."
+
+
+#: Review round 7: a git read that fails while the kept change is looked for
+#: (``{case: (which read fails, its answer, the words)}``): the read of the
+#: commits after the reply, the same read for the session's first kept
+#: reply, the folder's own top. A folder git says is no repository has no
+#: such change.
+_TIMED_OUT = SimpleNamespace(code=-1, out="", err="", timed_out=True, stdout=b"")
+_LOCKED = SimpleNamespace(code=128, out="", err="fatal: Unable to create 'index.lock': File exists.", timed_out=False,
+                          stdout=b"")
+_NOT_A_REPO = SimpleNamespace(code=128, out="", err="fatal: not a git repository (or any of the parent "
+                              "directories): .git", timed_out=False, stdout=b"")
+GIT_FAILS = {
+    "log_of_the_change": (lambda a: "--reverse" in a, _LOCKED, "unread"),
+    "log_of_the_first_reply": (lambda a: "--reverse" in a and a[-1] == ":(literal)calc.py", _TIMED_OUT, "unread"),
+    "top_of_the_folder": (lambda a: "--show-toplevel" in a, _TIMED_OUT, "unread"),
+    "not_a_repository": (lambda a: "--show-toplevel" in a, _NOT_A_REPO, "none"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GIT_FAILS))
+def test_a_git_read_that_failed_is_said_as_not_all_read_never_as_no_such_change(tmp_path, engine, monkeypatch,
+                                                                              case):
+    """A folder whose kept change makes a task (offered while git answers);
+    one git read fails (timed out, a lock held): the panel, chat's record
+    answer and the night say it could not all be read and is looked at
+    again, never that no such change exists. ``not_a_repository``: git
+    says the folder is none, so no such change exists here."""
+    from iron_jarvis.harness import scoreboard_panel as SP
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+    from iron_jarvis.settings import records_scoreboard as RS
+    from tests.test_scoreboard_replay_task import CARRY_ON
+
+    monkeypatch.setattr(budget, "_pays", lambda platform, p, m: False)
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-11-20T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_calc.py": TEST_CALC2})
+    if case == "log_of_the_first_reply":
+        # The session's first kept reply (calc.py) failed its check; the one
+        # after the daemon's carry-on (its test) passed: one commit kept both.
+        two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py",), "2026-12-01T10:00:00"),
+                                         ("t2", CARRY_ON, ("tests/test_calc.py",), "2026-12-01T10:20:00")],
+                          sid="s1")
+        with session_scope(engine) as db:
+            row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == "s1:t1")).one()
+            row.checked = SB.CHECK_FAILED
+            db.add(row)
+            db.commit()
+    else:
+        two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_calc.py"), "2026-12-01T10:00:00")],
+                          sid="s1")
+    config = Config(home=tmp_path / "home", project_root=tmp_path)
+    config.nightly_test_folders = [str(repo)]
+    platform = SimpleNamespace(engine=engine, config=config, providers=None)
+    assert SP.panel(engine, str(repo), platform=platform)["nightly"]["offered"] is True  # git answering
+    R._TASKS.clear()  # noqa: SLF001
+    R._COMMITS.clear()  # noqa: SLF001
+    fails, answer, reason = GIT_FAILS[case]
+    real = R._git  # noqa: SLF001
+    monkeypatch.setattr(R, "_git", lambda args, cwd, **kw: answer if fails(args) else real(args, cwd, **kw))
+    cannot, why = (R.CANNOT_UNREAD, R.WHY_UNREAD) if reason == "unread" else (R.CANNOT_NO_TASK, R.WHY_NO_TASK)
+    got = SP.panel(engine, str(repo), platform=platform)["nightly"]
+    assert (got["offered"], got["why"]) == (False, cannot)
+    assert R._TASKS and all(v[1] != R._FOREVER for v in R._TASKS.values())  # noqa: SLF001 — read again later
+    told = RS.report(platform, None, str(repo), "", phone=False, withhold=False, settle=False)
+    assert cannot in [ln.strip() for ln in told.output.splitlines()], told.output
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    assert asyncio.run(R.night_pass(SimpleNamespace(platform=platform), now=NIGHT)) == {
+        "ran": 0, "passed": 0, "held": []}
+    assert SP.panel(engine, str(repo), platform=platform)["nightly"]["last"] == (
+        f"No test ran here on the night of {NIGHT_KEY}: {why}.")

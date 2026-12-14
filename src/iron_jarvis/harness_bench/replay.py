@@ -341,6 +341,9 @@ class Other:
     files: tuple[str, ...] = ()
     #: Repository-relative names (a kept attempt's card, on its branch).
     names: tuple[str, ...] = ()
+    #: Its files are a kept attempt's card's: a card never names a file
+    #: under a build or cache folder (``attempts.left_off``).
+    card: bool = False
     #: When the record decided it KEPT (naive UTC; a kept row with no
     #: decision time on record: when it was written); None = not kept.
     kept_at: "datetime | None" = None
@@ -494,15 +497,88 @@ def _log_events(home: Any, sid: str) -> "list[dict[str, Any]] | None":
     return out
 
 
-def _turn_files(events: "list[dict[str, Any]]", folder: str) -> "dict[str, tuple[str, ...]]":
-    """``{turn: the paths its tool's own finished file steps changed}``
-    (``panes.tool_paths``, as the coding record saw them to note the reply),
-    each in its step's own spelling made absolute from ``folder``. A turn
-    whose start (its ``user`` event, always a turn's first) the log no
-    longer holds lost steps from its head, and a turn with no such step
-    changed files some other way: neither is here (not known). Pure."""
-    from ..hosted import panes as PN
+#: A coding tool's file steps that may change SEVERAL files in one step
+#: (Codex's ``apply_patch``, one per ``fileChange`` item; OpenCode's
+#: ``patch``): the ``path`` such a step carries names its FIRST file at most
+#: (:func:`_step_files`).
+SEVERAL_FILES = frozenset({"apply_patch", "patch"})
+#: How a session's log marks a field it cut (``events.clip``) and a value it
+#: masked (``redact.mask``): a name holding either names no file.
+_CUT = "…"
+_MASKED = "***"
 
+
+def _named(name: str) -> bool:
+    return bool(name) and not name.endswith(_CUT) and _MASKED not in name
+
+
+def _diff_files(diff: str) -> "list[str] | None":
+    """The files a unified diff's headers name (``--- a/x`` / ``+++ b/x``,
+    each kept with and without its ``a/`` or ``b/``: a name too many never
+    keeps work out of a change); None when the diff was cut, names none, or
+    does not open with a file's headers (a part before them names no file).
+    Pure."""
+    if not diff or diff.endswith(_CUT):
+        return None
+    lines = diff.split("\n")
+    if len(lines) < 2 or not (lines[0].startswith("--- ") and lines[1].startswith("+++ ")):
+        return None
+    out: list[str] = []
+    for a, b in zip(lines, lines[1:]):
+        if not (a.startswith("--- ") and b.startswith("+++ ")):
+            continue
+        for side, prefix in ((a[4:], "a/"), (b[4:], "b/")):
+            name = side.split("\t", 1)[0].strip()
+            if not name or name == "/dev/null":
+                continue
+            if _MASKED in name:
+                return None
+            out.append(name)
+            if name.startswith(prefix) and len(name) > len(prefix):
+                out.append(name[len(prefix):])
+    return out or None
+
+
+def _step_files(ev: "dict[str, Any]") -> "list[str] | None":
+    """Every file one file step of a coding tool (its event in the
+    session's own log) names, in the step's own spelling; None when it may
+    have changed a file it does not name. A step that changes one file names
+    it in ``path`` (and its diff, if any, adds the names it holds); one that
+    changes SEVERAL (:data:`SEVERAL_FILES`) names them all in Codex's
+    ``input`` list (its first name being ``path``), else in its diff's file
+    headers. No ``path`` for a one-file step, a name or list cut or masked,
+    a list that cannot be read: None. Pure."""
+    name = str(ev.get("name") or "").strip().lower()
+    path = str(ev.get("path") or "").strip()
+    if path and not _named(path):
+        return None
+    diff = _diff_files(str(ev.get("diff") or ""))
+    if name not in SEVERAL_FILES:
+        return [path, *(diff or [])] if path else None
+    listed = str(ev.get("input") or "")
+    if path and (listed == path or listed.startswith(path + ", ")):
+        # Codex: ``input`` names every file of the step, ``path`` first.
+        names = [n.strip() for n in listed.split(", ")]
+        if not all(_named(n) for n in names):
+            return None
+        if os.path.isabs(path) and not all(os.path.isabs(n) for n in names):
+            return None  # a name holding ", " was split: the list cannot be read
+        return names + (diff or [])
+    if diff is None:
+        return None
+    return ([path] if path else []) + diff
+
+
+def _turn_files(events: "list[dict[str, Any]]", folder: str) -> "dict[str, tuple[str, ...]]":
+    """``{turn: every file its tool's own file steps name}``
+    (:func:`_step_files`), each in its step's own spelling made absolute
+    from ``folder``. A turn is here only when its files are all known: its
+    start (its ``user`` event, always a turn's first) is still in the log
+    (else it lost steps from its head), it has a file step (else it changed
+    files some other way), every file step it began ended (done, or failed:
+    a step that failed may have changed part of what it names; one that
+    never ended may have changed its files) and each names every file it
+    changed. Pure."""
     by_turn: dict[str, list[dict[str, Any]]] = {}
     begun: set[str] = set()
     for ev in events:
@@ -516,13 +592,21 @@ def _turn_files(events: "list[dict[str, Any]]", folder: str) -> "dict[str, tuple
     for turn, evs in by_turn.items():
         if turn not in begun:
             continue  # its start was cut from the log: its steps are not all there
+        steps: dict[str, list[dict[str, Any]]] = {}
+        for i, ev in enumerate(evs):
+            if ev.get("type") == "tool" and ev.get("kind") in ("edit", "write"):
+                steps.setdefault(str(ev.get("item") or f"#{i}"), []).append(ev)
         mine: list[str] = []
-        for steps in PN.tool_paths(evs, folder).values():
-            raw = str((steps[0] if steps else {}).get("path") or "").strip()
-            if raw:
+        known = bool(steps)
+        for step in steps.values():
+            named = [_step_files(ev) for ev in step if ev.get("status") in ("done", "failed")]
+            if not named or any(n is None for n in named):
+                known = False  # a step that never ended, or one that does not name all its files
+                break
+            for raw in (r for n in named for r in n or ()):
                 mine.append(raw if os.path.isabs(raw) else os.path.join(folder, raw))
-        if mine:
-            out[turn] = tuple(mine)
+        if known and mine:
+            out[turn] = tuple(dict.fromkeys(mine))
     return out
 
 
@@ -649,6 +733,7 @@ class _OtherWork:
         turn = _turn_of(ref, sid, unit)
         files: tuple[str, ...] = ()
         names: tuple[str, ...] = ()
+        card = False
         first = False
         work_folder = folder
         if surface == SB.SURFACE_TOOL:
@@ -670,12 +755,13 @@ class _OtherWork:
                 got = tries.get(f"{turn}:{ref.rsplit(':', 1)[-1]}")
                 if got is not None:
                     listed, plain = got
+                    card = True
                     if plain:
                         files = tuple(os.path.join(work_folder, n) for n in listed)
                     else:
                         names = listed
         return Other(ref=ref, ended_at=ended, folder=folder, work_folder=work_folder, files=files, names=names,
-                     kept_at=kept_at), sid, first
+                     kept_at=kept_at, card=card), sid, first
 
 
 def pieces(engine: Any, key: str, *, limit: int = PIECES_READ, home: Any = None) -> list[Piece]:
@@ -824,8 +910,8 @@ _TASKS: "dict[str, tuple[ReplayTask | None, float, str]]" = {}
 TASKS_KEPT = 500
 TASK_RECHECK_S = 3600.0
 #: ``{a piece of work's ref: (the commit that kept it or "", read again
-#: after)}``: a session's first kept reply (:func:`_first_change`).
-_COMMITS: "dict[str, tuple[str, float]]" = {}
+#: after, why none)}``: a session's first kept reply (:func:`_first_change`).
+_COMMITS: "dict[str, tuple[str, float, str]]" = {}
 _FOREVER = float("inf")
 
 
@@ -884,55 +970,71 @@ def _repo_paths(files: "tuple[str, ...]", work_folder: str, offset: str) -> list
     return out
 
 
+def _not_a_repository(got: Any) -> bool:
+    """Did git answer that the folder is no repository (as opposed to a read
+    that timed out or failed: not read)?"""
+    return (got.code not in (0, -1) and not getattr(got, "timed_out", False)
+            and "not a git repository" in str(getattr(got, "err", "") or "").lower())
+
+
 def _change_after(folder: str, work_folder: str, files: "tuple[str, ...]", ended_at: datetime,
-                  ) -> "tuple[str, str, str, str, bool, int]":
-    """``(top, offset, commit, parent, final, at)``: the OLDEST commit on the
-    folder's current branch, made at or after ``ended_at``, that changed one
-    of ``files``, its parent and when it was made (whole seconds). ``commit``
-    "" = none (``final`` says whether that can change: a commit not made yet
-    can). BLOCKING (bounded git reads)."""
+                  ) -> "tuple[str, str, str, str, bool, int, str]":
+    """``(top, offset, commit, parent, final, at, why)``: the OLDEST commit on
+    the folder's current branch, made at or after ``ended_at``, that changed
+    one of ``files``, its parent and when it was made (whole seconds, its
+    commit time). ``commit`` "" = none; ``why`` says why:
+    :data:`NOT_OF_THE_KIND` (git says the folder is no repository, none of
+    ``files`` is in it, no such commit yet), :data:`SET_ASIDE_UNREAD` (a git
+    read failed: timed out, a lock held) or :data:`SET_ASIDE_MIXED` (that
+    commit was WRITTEN before ``ended_at``, its later commit time given by a
+    rebase, a cherry-pick or an amend: older work, or work holding it, so
+    never taken as the reply's change); ``final`` says whether that can
+    change (a commit not made yet, a read that failed, can). BLOCKING
+    (bounded git reads)."""
     top_r = _git(["rev-parse", "--show-toplevel"], folder)
     top = top_r.out.strip() if top_r.code == 0 else ""
     if not top:
-        return "", "", "", "", False, 0
+        return "", "", "", "", False, 0, NOT_OF_THE_KIND if _not_a_repository(top_r) else SET_ASIDE_UNREAD
     offset = "" if RF.key(top) == RF.key(folder) else (_rel(folder, top) or "")
     rels = _repo_paths(files, work_folder, offset)
     if not rels:
-        return top, offset, "", "", True, 0
+        return top, offset, "", "", True, 0, NOT_OF_THE_KIND
     floor = _epoch(ended_at)
-    lg = _git(["log", "--reverse", "--no-renames", f"--since=@{max(0, floor - 1)}", "--format=%H %ct %P",
+    lg = _git(["log", "--reverse", "--no-renames", f"--since=@{max(0, floor - 1)}", "--format=%H %ct %at %P",
                "HEAD", "--", *[f":(literal){r}" for r in rels]], top)
     if lg.code != 0:
-        return top, offset, "", "", False, 0
+        return top, offset, "", "", False, 0, SET_ASIDE_UNREAD
     for line in lg.out.splitlines():
         parts = line.split()
-        if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) >= floor:
+        if len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit() and int(parts[1]) >= floor:
+            if int(parts[2]) < floor:
+                return top, offset, "", "", True, 0, SET_ASIDE_MIXED  # written before the reply ended
             # A first commit has no parent: nothing to start from.
-            return top, offset, parts[0], (parts[2] if len(parts) >= 3 else ""), True, int(parts[1])
-    return top, offset, "", "", False, 0
+            return top, offset, parts[0], (parts[3] if len(parts) >= 4 else ""), True, int(parts[1]), ""
+    return top, offset, "", "", False, 0, NOT_OF_THE_KIND
 
 
 def _commit_of(ref: str, folder: str, work_folder: str, files: "tuple[str, ...]",
-               ended_at: datetime) -> "tuple[str, bool]":
-    """``(commit, final)``: the commit that kept one piece of work (its files,
-    after it ended), "" = none yet. Kept as :data:`_COMMITS` says.
-    BLOCKING."""
+               ended_at: datetime) -> "tuple[str, bool, str]":
+    """``(commit, final, why none)``: the commit that kept one piece of work
+    (its files, after it ended), "" = none yet (``why`` as
+    :func:`_change_after` says). Kept as :data:`_COMMITS` says. BLOCKING."""
     got = _COMMITS.get(ref)
     if got is not None and time.monotonic() < got[1]:
-        return got[0], got[1] == _FOREVER
-    _top, _offset, commit, _parent, final, _at = _change_after(folder, work_folder, files, ended_at)
+        return got[0], got[1] == _FOREVER, got[2]
+    _top, _offset, commit, _parent, final, _at, why = _change_after(folder, work_folder, files, ended_at)
     final = bool(commit) or final
     if len(_COMMITS) >= TASKS_KEPT:
         _COMMITS.clear()
-    _COMMITS[ref] = (commit, _FOREVER if final else time.monotonic() + TASK_RECHECK_S)
-    return commit, final
+    _COMMITS[ref] = (commit, _FOREVER if final else time.monotonic() + TASK_RECHECK_S, why)
+    return commit, final, why
 
 
-def _first_change(piece: Piece) -> "tuple[str, bool]":
-    """``(commit, final)`` of the session's FIRST kept reply (``piece`` itself
-    when it is that reply). BLOCKING."""
+def _first_change(piece: Piece) -> "tuple[str, bool, str]":
+    """``(commit, final, why none)`` of the session's FIRST kept reply
+    (``piece`` itself when it is that reply). BLOCKING."""
     if not piece.first_ref:
-        return "", True
+        return "", True, ""
     return _commit_of(piece.first_ref, piece.folder, piece.work_folder, piece.first_files,
                       piece.first_ended_at or piece.ended_at)
 
@@ -942,16 +1044,25 @@ def _first_change(piece: Piece) -> "tuple[str, bool]":
 LOG_PATHS = 100
 
 
+def _first_time(times: str) -> "int | None":
+    """Of a commit's commit and author times (``"%ct %at"``), the EARLIER:
+    a rebase, a cherry-pick or an amend gives a commit a later commit time
+    than when its work was written. None when not read. Pure."""
+    got = [int(t) for t in times.split() if t.isdigit()]
+    return min(got) if len(got) == 2 else None
+
+
 def _last_commits(top: str, parent: str, touched: "set[str]", since: int) -> "dict[str, int] | None":
     """``{file: when the newest commit on ``parent``'s history that touched
-    it was made}`` (whole seconds) for each of ``touched``, read back to
-    ``since``: 0 = no commit at or after ``since`` touched it. None when git
-    could not say. BLOCKING (bounded git reads, :data:`LOG_PATHS` files a
-    read)."""
+    it was made}`` (whole seconds, :func:`_first_time`: a commit a rebase
+    moved counts from when it was written, so it never stands for work that
+    ended after that) for each of ``touched``, read back to ``since``: 0 = no
+    commit at or after ``since`` touched it. None when git could not say.
+    BLOCKING (bounded git reads, :data:`LOG_PATHS` files a read)."""
     out = {f: 0 for f in touched}
     names = sorted(touched)
     for i in range(0, len(names), LOG_PATHS):
-        got = _git(["log", "-z", "--no-renames", f"--since=@{max(0, since - 1)}", "--format=%x01%ct",
+        got = _git(["log", "-z", "--no-renames", f"--since=@{max(0, since - 1)}", "--format=%x01%ct %at",
                     "--name-only", parent, "--", *[f":(literal){n}" for n in names[i:i + LOG_PATHS]]],
                    top, timeout=60.0)
         if got.code != 0:
@@ -960,18 +1071,19 @@ def _last_commits(top: str, parent: str, touched: "set[str]", since: int) -> "di
         for token in got.out.split("\0"):
             token = token.lstrip("\n")
             if token.startswith("\x01"):
-                when = int(token[1:]) if token[1:].isdigit() else 0
+                when = _first_time(token[1:]) or 0
             elif token in out and when >= since:
                 out[token] = max(out[token], when)
     return out
 
 
 def _made_at(top: str, rev: str) -> "int | None":
-    """When the commit ``rev`` was made (whole seconds); None when git could
-    not say. BLOCKING (one git read)."""
-    got = _git(["show", "-s", "--format=%ct", rev], top)
-    when = got.out.strip() if got.code == 0 else ""
-    return int(when) if when.isdigit() else None
+    """When the commit ``rev`` was made (whole seconds, :func:`_first_time`:
+    the earlier of its commit and author times, so work kept after it was
+    written is never taken as kept before it); None when git could not say.
+    BLOCKING (one git read)."""
+    got = _git(["show", "-s", "--format=%ct %at", rev], top)
+    return _first_time(got.out) if got.code == 0 else None
 
 
 def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: str, at: int,
@@ -986,15 +1098,20 @@ def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: 
     FILE BY FILE: its work on a file the change touches is in the change
     when no commit up to the parent touched THAT file at or after the work
     ended (a commit that kept another of its files, the parent included,
-    says nothing about this one). Its files are those the record keeps (a
-    Chat › Code reply's own, a coding tool's own finished steps in its
-    session's log, a kept attempt's card: :meth:`_OtherWork.other`). Work
-    whose files cannot be read (a command's changes, a session, log or card
-    no longer on record, a log that lost the turn's start, a card that may
-    have left names out) is out of the change when the record KEPT it before
-    the parent was made (a commit, merge, pull request or kept attempt the
-    user pressed for before the commit the change was made from); else it
-    may have changed any file the change touches.
+    says nothing about this one; a commit counts from when it was WRITTEN
+    when a rebase gave it a later time: :func:`_last_commits`). Its files are
+    those the record keeps (a Chat › Code reply's own; a coding tool's own
+    file steps in its session's log, every one naming all its files:
+    :func:`_turn_files`; a kept attempt's card, plus any file of the change
+    under a build or cache folder, which a card never names:
+    :meth:`_OtherWork.other`). Work whose files cannot be read (a command's
+    changes, a session, log or card no longer on record, a log that lost the
+    turn's start, a step that never ended or does not name all its files, a
+    card that may have left names out) is out of the change when the record
+    KEPT it before the parent was WRITTEN (:func:`_made_at`: a commit,
+    merge, pull request or kept attempt the user pressed for before the
+    commit the change was made from); else it may have changed any file the
+    change touches.
 
     The work is read BY TIME, up to the change (:meth:`_OtherWork.upto`);
     when there is more than one read takes, what was not read ended at or
@@ -1025,6 +1142,12 @@ def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: 
             continue  # it ended after the change was made: not in it
         if other.files or other.names:
             files = (set(_repo_paths(other.files, other.work_folder, offset)) | set(other.names)) & touched
+            if other.card:
+                from ..harness import attempts as A
+
+                # A card never names a file under a build or cache folder:
+                # the attempt may have changed any such file of the change.
+                files |= {f for f in touched if A.left_off(f)}
         else:
             if other.kept_at is not None:
                 if parent_at is None:
@@ -1053,20 +1176,23 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool, str]":
     or changed or more than :data:`TESTS_MAX`, a request that carries a line
     of those tests. ``final`` False = that can change (read again later).
     ``why``: :data:`SET_ASIDE_MIXED` or :data:`SET_ASIDE_UNREAD` for a change
-    set aside (:func:`_holds_other_work`), :data:`SET_ASIDE_UNREAD` too for a
-    read of the change that failed, else :data:`NOT_OF_THE_KIND`. BLOCKING
-    (bounded git reads); never raises."""
+    set aside (:func:`_holds_other_work`); :data:`SET_ASIDE_UNREAD` too for
+    ANY git read that failed (the folder's top, the commits after the reply
+    or after the session's first kept reply, the change itself), and
+    :data:`SET_ASIDE_MIXED` for a commit after the reply that was written
+    before it (:func:`_change_after`); else :data:`NOT_OF_THE_KIND`.
+    BLOCKING (bounded git reads); never raises."""
     try:
         if not piece.first_asked:
             return None, True, NOT_OF_THE_KIND  # the request, the session's first message, did not ask for it
-        top, offset, commit, parent, final, at = _change_after(piece.folder, piece.work_folder, piece.files,
-                                                               piece.ended_at)
+        top, offset, commit, parent, final, at, why = _change_after(piece.folder, piece.work_folder, piece.files,
+                                                                    piece.ended_at)
         if not commit or not parent:
-            return None, final, NOT_OF_THE_KIND
+            return None, final, why or NOT_OF_THE_KIND  # a git read that failed is never "none of the kind"
         if piece.first_ref:
-            first, first_final = _first_change(piece)
+            first, first_final, first_why = _first_change(piece)
             if first != commit:
-                return None, first_final, NOT_OF_THE_KIND
+                return None, first_final, (first_why if not first else "") or NOT_OF_THE_KIND
         diff = _git(["diff-tree", "-r", "--no-commit-id", "--no-renames", "--name-status", "-z", parent, commit],
                     top)
         if diff.code != 0:

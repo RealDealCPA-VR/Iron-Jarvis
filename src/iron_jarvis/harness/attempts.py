@@ -1376,7 +1376,6 @@ def changed_files(facts: "dict[str, Any] | None", base_commit: str) -> list[str]
     not, new files included (the folder's ``.gitignore`` respected), caches
     and build droppings left out. BLOCKING; [] when it cannot be read."""
     from . import branches as B
-    from .folder_changes import _skip_dirs, cache_dir, cache_file
 
     try:
         if not facts:
@@ -1395,17 +1394,24 @@ def changed_files(facts: "dict[str, Any] | None", base_commit: str) -> list[str]
         for rel in B._untracked(wt):  # noqa: SLF001
             if rel and rel not in names:
                 names.append(rel)
-        skip = _skip_dirs()
-        out = []
-        for rel in names:
-            bits = rel.replace("\\", "/").split("/")
-            if any(b in skip or cache_dir(b) for b in bits[:-1]) or cache_file(bits[-1]):
-                continue
-            out.append(rel)
+        out = [rel for rel in names if not left_off(rel)]
         return sorted(out)[:MAX_FILES]
     except Exception:  # noqa: BLE001
         log.debug("reading an attempt's changes failed", exc_info=True)
         return []
+
+
+def left_off(rel: str) -> bool:
+    """Is ``rel`` (``/`` or ``\\`` separated) a file :func:`changed_files`
+    never names, so an attempt's card never does: one under a skipped or
+    cache folder (``build``, ``dist``, ``.venv``...), or a cache file? The
+    nightly test reads a card naming none of a change's files as the
+    attempt's whole work only for files it would name. Pure."""
+    from .folder_changes import _skip_dirs, cache_dir, cache_file
+
+    bits = str(rel).replace("\\", "/").split("/")
+    skip = _skip_dirs()
+    return any(b in skip or cache_dir(b) for b in bits[:-1]) or cache_file(bits[-1])
 
 
 # --------------------------------------------------------------------------- #

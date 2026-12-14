@@ -1524,3 +1524,199 @@ def test_work_whose_files_cannot_be_read_is_out_of_a_change_only_when_kept_befor
     made = _made(engine, repo, tmp_path / "home")
     assert [(t.ref, t.commit) for t in made] == ([("s1:t1", one)] if task else [])
     assert _final("s1:t1")
+
+
+# --------------------------------------------------------------------------- #
+# review round 7: a coding tool's reply counts its files only when every file
+# step it began names all the files it changed, each step as its tool's driver
+# writes it in the session's own log; a commit that a rebase, a cherry-pick or
+# an amend rewrote is read by the time that keeps more work in the change; a
+# kept attempt's card never names a file under a build or cache folder
+# --------------------------------------------------------------------------- #
+def _steps_session(engine, home: Path, repo: Path, steps: list) -> None:
+    """A Build › Code session ``b1`` in ``repo`` whose turn ``u1`` (the day
+    the change was made, before it, never decided) is ``steps``, written in
+    the session's own log as the tool's driver writes them."""
+    from iron_jarvis.hosted import store
+    from iron_jarvis.hosted.events import session_dir
+    from iron_jarvis.hosted.models import HostedSessionRecord
+
+    store.ensure_table(engine)
+    with session_scope(engine) as db:
+        db.add(HostedSessionRecord(id="b1", harness="codex", folder=str(repo)))
+        db.commit()
+    lines = [{"type": "user", "turn": "u1", "text": "Tidy the app."}, *({**s, "turn": "u1"} for s in steps),
+             {"type": "done", "turn": "u1"}]
+    where = session_dir(home, "b1")
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "events.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    _other_row(engine, repo, sid="b1", ref="b1:u1", at="2026-12-01T09:30:00", surface=SB.SURFACE_TOOL)
+
+
+def _step(item: str, name: str, *, ends: str = "done", kind: str = "edit", **fields) -> list:
+    """One file step: its start and, unless ``ends`` is "", its end (done or
+    failed), each carrying the step's fields as the drivers write them."""
+    start = {"type": "tool", "kind": kind, "status": "running", "item": item, "name": name, **fields}
+    return [start] + ([{**start, "status": ends}] if ends else [])
+
+
+def _codex(repo: Path, names: list, *, cut: bool = False) -> list:
+    """Codex's one step for one ``fileChange`` item (``hosted/codex.py``):
+    ``path`` is the FIRST file only, ``input`` names them all (cut to 300
+    characters with an ellipsis), an update's diff has no file names."""
+    listed = ", ".join(str(repo / n) for n in names)
+    if cut:
+        listed = listed[:299] + "…"
+    return _step("i1", "apply_patch", title=f"Edit {names[0]}", input=listed, path=str(repo / names[0]),
+                 diff="@@ -1 +1 @@\n-x = 1\n+x = 2\n")
+
+
+def _patch(item: str, diff_of: str = "") -> list:
+    """OpenCode's ``patch`` step (ACP): its input is the patch text, it has
+    no ``path``; its diff, when the tool sent one, names each file."""
+    from iron_jarvis.hosted.events import unified_replace
+
+    text = json.dumps({"patchText": "*** Begin Patch\n*** Update File: calc.py\n@@\n-a\n+b\n*** End Patch"})
+    fields = {"title": "Edit a file", "input": text[:299] + "…" if len(text) > 300 else text}
+    if diff_of:
+        fields["diff"] = unified_replace(diff_of, "a", "b")
+    return _step(item, "patch", **fields)
+
+
+#: ``{case: (the turn's steps (given the folder), the change is still a task)}``.
+#: The change touches calc.py and tests/test_mul.py; app.py and docs/ are not
+#: in it.
+TOOL_STEPS = {
+    # the review's CODEX probe: one step changed app.py AND calc.py
+    "codex_names_a_file_of_the_change_second": (lambda r: _codex(r, ["app.py", "calc.py"]), False),
+    "codex_names_no_file_of_the_change": (lambda r: _codex(r, ["app.py", "docs/notes.md"]), True),
+    # its list cut: calc.py may be in what was cut
+    "codex_list_cut": (lambda r: _codex(r, ["app.py"] + [f"docs/note{i}.md" for i in range(30)], cut=True), False),
+    # the review's OPENCODE probe: a patch step with no path
+    "patch_with_no_path": (lambda r: _step("i1", "edit", path="app.py") + _patch("i2"), False),
+    "patch_named_by_its_diff": (lambda r: _step("i1", "edit", path="app.py") + _patch("i2", str(r / "calc.py")),
+                                False),
+    "patch_diff_names_no_file_of_the_change": (lambda r: _patch("i2", str(r / "app.py")), True),
+    # a step that never ended (the reply was cut off) may have changed its file
+    "step_never_ended": (lambda r: _step("i1", "edit", path="app.py") + _step("i2", "edit", ends="", path="calc.py"),
+                         False),
+    # a step that failed may have changed part of what it names
+    "step_failed": (lambda r: _step("i1", "edit", path="app.py") + _step("i2", "edit", ends="failed", path="calc.py"),
+                    False),
+    # a path cut to the log's 500 characters names no file
+    "path_cut": (lambda r: _step("i1", "write", kind="write", path=str(r / ("d" * 480)) + "…"), False),
+    "edit_and_write_elsewhere": (lambda r: _step("i1", "edit", path="app.py")
+                                 + _step("i2", "Write", kind="write", path=str(r / "docs" / "notes.md")), True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(TOOL_STEPS))
+def test_a_coding_tools_reply_counts_every_file_each_of_its_steps_names(tmp_path, engine, case):
+    """A Build › Code reply before the change, never decided, each step as
+    its tool writes it: one that changed a file of the change (calc.py, with
+    no commit since) holds the change back as it may hold that work; one whose
+    steps do not all name their files (no path, a list or path cut, a step
+    that never ended) may have changed any file of the change; one whose
+    every step names only other files leaves it a task."""
+    repo = _shop(tmp_path)
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    home = tmp_path / "home"
+    steps, task = TOOL_STEPS[case]
+    _steps_session(engine, home, repo, steps(repo))
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    made = _made(engine, repo, home)
+    assert [(t.ref, t.commit) for t in made] == ([("s1:t1", one)] if task else [])
+    assert R._TASKS["s1:t1"][2] == ("" if task else R.SET_ASIDE_MIXED)  # noqa: SLF001
+    assert _final("s1:t1")
+
+
+def _rewritten(repo: Path, written: str, committed: str, files: dict) -> str:
+    """A commit whose author time is ``written`` and whose commit time is
+    ``committed``: as a rebase, a cherry-pick or an amend leaves it."""
+    for rel, text in files.items():
+        write(repo, rel, text)
+    git(repo, "add", "-A")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_AUTHOR_DATE=written, GIT_COMMITTER_DATE=committed)
+    got = subprocess.run(["git", *GIT_ID, "commit", "-q", "-m", "rewritten"], cwd=repo, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stderr
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_a_commit_written_before_the_reply_is_never_taken_for_its_change(tmp_path, engine):
+    """A commit written at 09:40 (sub and its test) that a rebase gave the
+    commit time 10:30, after the reply that added mul ended (10:00): read by
+    its commit time alone it was "the oldest commit of the reply's files
+    after it", and the model would be graded on sub's test. It is set aside
+    for good."""
+    repo = _shop(tmp_path)
+    _rewritten(repo, "2026-12-01T09:40:00Z", "2026-12-01T10:30:00Z",
+               {"calc.py": CALC + "\n\ndef sub(a, b):\n    return a - b\n", "tests/test_sub.py": TEST_SUB})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    assert _made(engine, repo) == []
+    assert R._TASKS["s1:t1"][2] == R.SET_ASIDE_MIXED  # noqa: SLF001
+    assert _final("s1:t1")
+
+
+def test_a_rebased_commit_counts_from_when_it_was_written_for_other_work(tmp_path, engine):
+    """Another session's work on app.py ended at 10:00; a commit of app.py
+    written at 09:40 was rebased at 10:30, so it cannot hold that work; the
+    change (11:00) holds it with calc.py. Read by its commit time, app.py
+    "had a commit since" and the change was a task."""
+    repo = _shop(tmp_path)
+    _rewritten(repo, "2026-12-01T09:40:00Z", "2026-12-01T10:30:00Z", {"app.py": "x = 0\n"})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL, "app.py": "x = 2\n"})
+    two_reply_session(engine, repo, [("t1", "Set x to two.", ("app.py",), "2026-12-01T10:00:00")], sid="s2")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:15:00")])
+    assert _made(engine, repo) == []
+    assert R._TASKS["s1:t1"][2] == R.SET_ASIDE_MIXED  # noqa: SLF001
+
+
+@pytest.mark.parametrize("kind", sorted(NOT_READ))
+def test_work_kept_after_its_parent_was_written_may_be_in_a_change_whose_parent_was_rebased(tmp_path, engine, kind):
+    """The parent of the change was written at 12:30 and rebased at 13:00;
+    the work whose files cannot be read was kept at 12:45, after the parent
+    was written: it may be in the change (calc.py had no commit since), so no
+    task. Read by the parent's commit time it was "kept before the parent"."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-11-20T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER,
+                                          "app.py": "x = 1\n"})
+    spec = dict(NOT_READ[kind])
+    if kind == "command":
+        two_reply_session(engine, repo, [("t1", "Tidy the app with a script.", (), "2026-11-24T12:00:00")],
+                          sid="s0")
+        with session_scope(engine) as db:
+            row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == "s0:t1")).one()
+            row.decided_at = datetime.fromisoformat("2026-11-24T12:45:00")
+            db.add(row)
+            db.commit()
+    else:
+        _other_row(engine, repo, at="2026-11-24T12:00:00", verdict=SB.KEPT, decided="2026-11-24T12:45:00", **spec)
+    _rewritten(repo, "2026-11-24T12:30:00Z", "2026-11-24T13:00:00Z", {"app.py": "x = 2\n"})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    assert _made(engine, repo, tmp_path / "home") == []
+    assert R._TASKS["s1:t1"][2] == R.SET_ASIDE_MIXED  # noqa: SLF001
+
+
+@pytest.mark.parametrize("left_off, task", [("build/notes.txt", False), (".pytest_cache/v/x", False),
+                                            ("docs/notes.txt", True)])
+def test_a_kept_attempt_may_have_changed_a_file_its_card_never_names(tmp_path, engine, left_off, task):
+    """An attempt's card never names a file under a build or cache folder
+    (``attempts.changed_files``), so the card naming app.py alone does not
+    say the attempt left build/notes.txt alone: a change holding such a file
+    (no commit since) may hold the attempt's work. A file a card would name
+    (docs/notes.txt, not named) leaves the change a task."""
+    repo = _shop(tmp_path)
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL,
+                                                left_off: "made\n"})
+    _tries_session(engine, repo, "s7", "u1", {"a1": ("app.py",)})
+    _other_row(engine, repo, sid="s7", ref="s7:u1:a1", at="2026-12-01T09:30:00", unit=SB.UNIT_ATTEMPT,
+               verdict=SB.KEPT, how=SB.HOW_ATTEMPT_KEPT, decided="2026-12-02T09:00:00")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == ([("s1:t1", one)] if task else [])
