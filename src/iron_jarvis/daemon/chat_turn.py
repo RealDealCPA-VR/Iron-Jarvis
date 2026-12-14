@@ -98,6 +98,7 @@ from .doors import (
 )
 from .mcp_turn import read_turn_resources as _read_turn_resources
 from ..harness.helpers import HELPER_TOOLS as _HELPER_TOOLS
+from ..tools.base import failure_quotes_content
 from ..harness.helpers import invoke_helper as _invoke_helper
 from .chat_refs import read_thread_refs as _read_thread_refs
 # v1.436.0 (chat-first plan Wave 5 group K): a reply that CLAIMS a setting or a
@@ -17641,11 +17642,15 @@ async def run_chat_turn(
                 # rides ``result.error`` verbatim — so a pack tool's failure
                 # is fenced + scanned exactly like its success. A repeated-
                 # call refusal is this lane's own sentence and stays bare;
-                # every non-pack failure is the registry's own words. ``ran``
+                # every other failure is the registry's own words, except
+                # one the tool marked as quoting the file it read (H-31,
+                # ``tools.base.failure_quotes_content``: a deck's shape
+                # names, a form's field names), fenced the same way. ``ran``
                 # stays False: a failed call is not "ran". MIRROR NOTE
                 # (lock-step): routes/chat.py's ``_settle`` does the same.
                 _pack_failure = (
-                    not ran and not _refused[i] and tc.name.startswith("mcp__")
+                    not ran and not _refused[i]
+                    and (tc.name.startswith("mcp__") or failure_quotes_content(result))
                 )
                 if ran or _pack_failure:
                     # FENCE + TAINT (v1.298.0) — the shared helper; for a

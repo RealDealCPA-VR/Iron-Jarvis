@@ -12,23 +12,23 @@ How to use this file: read the contents list, then read only the entries your ch
 - L70: **A CONNECTED APP (Claude desktop, Codex) holds its own key that opens ONE box, and Iron Jarvis changes that app's settings only by the owner's press, only its own entry** (v1.528.0)
 - L79: **Packs, spreadsheets and the phone** (v1.291.0)
 - L127: **A pack SAYS WHY it failed, where the model and the user each read** (v1.342.0)
-- L185: **A pack is added through ONE door, from any dialect, and a secret never crosses the browser** (v1.343.0)
-- L242: **Microsoft 365 is LOCKED DOWN for client data: read and draft only, one account, the firm's own app, a locked install, the user's own models only** (v1.428.0)
-- L346: **A catalog pack that STARTS today: an unpinned uvx/npx package can break when an upstream library moves** (v1.460.0)
-- L372: **A catalog names a package that EXISTS; a proxy's picker offers its real models** (v1.350.1)
-- L417: **A pack can ASK only where someone can answer, and a pack's model request is answered by THE TURN'S model or refused** (v1.324.0)
-- L457: **An `npx -y` / `uvx` pack's server starts DIRECTLY once its launcher has SAID which files it runs; anything uncertain starts exactly as before** (v1.415.0)
-- L573: **A stray request never ends a sign-in, and an expired sign-in is refused** (v1.499.3)
-- L575: **A call through the tools door is checked again after its card, and has the per-call time limit** (v1.520.0)
-- L587: **The tools door's card names who asks, what, and the site's host, and every answer is honoured as "once"** (v1.524.0)
-- L602: **The tools bridge starts a new session by itself, never uses a proxy, and the door answers 404 for a session id it does not know** (v1.526.0)
-- L619: **A connected app starts Iron Jarvis's own bridge copy, never a program in the install folder, and Iron Jarvis keeps it working by itself** (v1.538.0)
-- L622: **Connect and Remove name Claude desktop as the cause only when it is running; a refused swap with it quit is written in place, and every write is read back** (v1.643.0)
-- L625: **Every Claude desktop Connect or Remove failure ends with ONE plain step that fixes it** (v1.645.0)
-- L628: **Another app hands Jarvis a task only through its "work" box, only while the owner's switch for THAT app is on, at low trust, and what goes back passes the outside wall** (v1.647.0)
-- L636: **Another app runs one of the owner's saved workflows only by its NAME, only after the owner's card EVERY time, and only one the outside wall lets it be told about, and gets its result back through the same wall as a task's; "redact this PDF" is a 44-a task** (v1.728.0)
-- L650: **An extension reached by its address signs in on its company's own page through `mcp/sign_in`: the token and the client id live ONLY in the vault, every fetch is bounded, off the loop and follows no redirect to another host, and a sign-in that cannot renew says "needs you to sign in again" with the same press** (v1.650.0)
-- L663: **The understanding step is shown ONLY a connected, switched-on, trusted extension's tools, never in Local only, with the extension's own description capped, scanned and fenced as data; what it names joins through `extensions.join_one` and nowhere else** (v1.693.0)
+- L188: **A pack is added through ONE door, from any dialect, and a secret never crosses the browser** (v1.343.0)
+- L245: **Microsoft 365 is LOCKED DOWN for client data: read and draft only, one account, the firm's own app, a locked install, the user's own models only** (v1.428.0)
+- L349: **A catalog pack that STARTS today: an unpinned uvx/npx package can break when an upstream library moves** (v1.460.0)
+- L375: **A catalog names a package that EXISTS; a proxy's picker offers its real models** (v1.350.1)
+- L420: **A pack can ASK only where someone can answer, and a pack's model request is answered by THE TURN'S model or refused** (v1.324.0)
+- L460: **An `npx -y` / `uvx` pack's server starts DIRECTLY once its launcher has SAID which files it runs; anything uncertain starts exactly as before** (v1.415.0)
+- L576: **A stray request never ends a sign-in, and an expired sign-in is refused** (v1.499.3)
+- L578: **A call through the tools door is checked again after its card, and has the per-call time limit** (v1.520.0)
+- L590: **The tools door's card names who asks, what, and the site's host, and every answer is honoured as "once"** (v1.524.0)
+- L605: **The tools bridge starts a new session by itself, never uses a proxy, and the door answers 404 for a session id it does not know** (v1.526.0)
+- L622: **A connected app starts Iron Jarvis's own bridge copy, never a program in the install folder, and Iron Jarvis keeps it working by itself** (v1.538.0)
+- L625: **Connect and Remove name Claude desktop as the cause only when it is running; a refused swap with it quit is written in place, and every write is read back** (v1.643.0)
+- L628: **Every Claude desktop Connect or Remove failure ends with ONE plain step that fixes it** (v1.645.0)
+- L631: **Another app hands Jarvis a task only through its "work" box, only while the owner's switch for THAT app is on, at low trust, and what goes back passes the outside wall** (v1.647.0)
+- L639: **Another app runs one of the owner's saved workflows only by its NAME, only after the owner's card EVERY time, and only one the outside wall lets it be told about, and gets its result back through the same wall as a task's; "redact this PDF" is a 44-a task** (v1.728.0)
+- L653: **An extension reached by its address signs in on its company's own page through `mcp/sign_in`: the token and the client id live ONLY in the vault, every fetch is bounded, off the loop and follows no redirect to another host, and a sign-in that cannot renew says "needs you to sign in again" with the same press** (v1.650.0)
+- L666: **The understanding step is shown ONLY a connected, switched-on, trusted extension's tools, never in Local only, with the extension's own description capped, scanned and fenced as data; what it names joins through `extensions.join_one` and nowhere else** (v1.693.0)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -168,7 +168,10 @@ How to use this file: read the contents list, then read only the entries your ch
   unregister (the v1.328.1 leak at three more doors). CHAT (lock-step): a
   FAILED `mcp__*` call's `result.error` goes through `_fence_tool_output`
   (fence + injection scan + taint) in BOTH lanes; non-MCP failures keep the
-  registry's own words; `ran` stays False. DASHBOARD: ToolsPage `packState()`
+  registry's own words, except one the tool marked as quoting the file it
+  read (H-31: `tools.base.quoting_content`, used by `pptx_edit`, `docx_edit`
+  and `pdf_form_fill`; `docs/rules/documents.md`), fenced the same way; `ran`
+  stays False. DASHBOARD: ToolsPage `packState()`
   words (Starting / N tools / Didn't start / Failing: N calls), the folded
   "Last output", Retry for failed/failing/zero-tool packs, no green Enabled
   for a broken pack, env by key name, Delete says "Removed."; DirectoryPage

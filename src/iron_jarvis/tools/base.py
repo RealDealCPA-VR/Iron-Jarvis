@@ -275,6 +275,35 @@ class ToolResult:
     whole: str | None = None
 
 
+#: H-31: the key a FAILED result carries when its words may quote the file
+#: the tool read (a deck's shape names, a form's field names, a paragraph
+#: outside the selected part). Both chat lanes then fence and scan the
+#: failure as they fence a ``returns_untrusted_content`` tool's success (the
+#: agent runtime fences every failure of such a tool already); a registry
+#: refusal of the same tool, which never comes from ``execute``, stays bare.
+QUOTES_CONTENT_KEY = "quotes_the_file"
+
+
+def quoting_content(result: ToolResult) -> ToolResult:
+    """*result*, when it FAILED, marked as words that may quote the file the
+    tool read (:data:`QUOTES_CONTENT_KEY`); a result that succeeded, as it
+    is. A new result; never mutated."""
+    if result.ok:
+        return result
+    from dataclasses import replace
+
+    return replace(result, data={**(result.data or {}), QUOTES_CONTENT_KEY: True})
+
+
+def failure_quotes_content(result: Any) -> bool:
+    """Did the tool mark this FAILED result as quoting the file it read? Only
+    an exact ``True`` under :data:`QUOTES_CONTENT_KEY` on a result that is not
+    ok counts. Never raises."""
+    data = getattr(result, "data", None)
+    return (getattr(result, "ok", True) is False and isinstance(data, dict)
+            and data.get(QUOTES_CONTENT_KEY) is True)
+
+
 class Reversibility(str, Enum):
     """Whether a tool's effect can be UNDONE (TX-01 time-travel).
 

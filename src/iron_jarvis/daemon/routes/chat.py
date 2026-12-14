@@ -49,6 +49,7 @@ from ...core import risk_door as _risk_door
 from ...core import auto_approve as _auto
 from ...core.turns import CHAT_INFLIGHT, STOP_BY_YOU, TURNS, thread_key
 from ...tools.reversible import call_reversible_flag as _call_reversible_flag
+from ...tools.base import failure_quotes_content
 from ...eval import call_ledger as _call_ledger
 from ...providers import egress as _egress
 from ...providers.adapters.base import refusal_of as _refusal_of
@@ -8929,13 +8930,16 @@ async def chat_stream(
                     # tail, rides ``result.error`` verbatim — so a pack
                     # tool's failure is fenced + scanned exactly like its
                     # success. A repeated-call refusal is this lane's own
-                    # sentence and stays bare; every non-pack failure is the
-                    # registry's own words. ``ran`` stays False. MIRROR NOTE
-                    # (lock-step): chat_turn.py's ``_settle`` does the same.
+                    # sentence and stays bare; every other failure is the
+                    # registry's own words, except one the tool marked as
+                    # quoting the file it read (H-31,
+                    # ``tools.base.failure_quotes_content``), fenced the same
+                    # way. ``ran`` stays False. MIRROR NOTE (lock-step):
+                    # chat_turn.py's ``_settle`` does the same.
                     _pack_failure = (
                         not ran
                         and not _plans[i]["refused"]
-                        and tc.name.startswith("mcp__")
+                        and (tc.name.startswith("mcp__") or failure_quotes_content(result))
                     )
                     if ran or _pack_failure:
                         # FENCE + TAINT (v1.298.0) — the shared helper

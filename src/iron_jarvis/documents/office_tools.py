@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import threading
 from pathlib import Path
 from typing import Any
@@ -27,12 +28,102 @@ from ..tools.base import (
     Tool,
     ToolContext,
     ToolResult,
+    quoting_content,
     safe_path,
     unwritable_workspace_error,
 )
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
 from . import doc_links as _doc_links
 from .tools import _resolve_read_path
+
+log = logging.getLogger(__name__)
+
+#: H-31 (B2): the copy a call chose for itself when it named none, by the
+#: call's own arguments object (the registry hands ``capture_undo`` and
+#: ``execute`` the same one, the H-16 rule), so the Undo it keeps and the
+#: file it writes are one file even when another copy appears in between.
+_CHOSEN: "dict[int, tuple[dict[str, Any], Path]]" = {}
+_CHOSEN_MAX = 64
+_CHOSEN_LOCK = threading.Lock()
+
+#: The most copies of one original a folder holds by these names
+#: ("Deck (edited).pptx", "Deck (edited 2).pptx", …) before a call must name
+#: its own.
+COPIES_MAX = 999
+
+
+class NoFreeCopyName(PermissionError):
+    """Every copy name of an original is taken (:data:`COPIES_MAX`)."""
+
+
+def _free_copy(workspace: Path, stem: str, label: str, suffix: str) -> Path:
+    """H-31 (B2): ``<stem> (<label>)<suffix>`` in the chat's folder or, when a
+    file has that name already, ``<stem> (<label> 2)<suffix>``, 3, …: a second
+    change to the same original never writes over the first copy. BLOCKING
+    (stats)."""
+    for n in range(1, COPIES_MAX + 1):
+        name = f"{stem} ({label}){suffix}" if n == 1 else f"{stem} ({label} {n}){suffix}"
+        target = safe_path(workspace, name)
+        if not target.exists():
+            return target
+    raise NoFreeCopyName(
+        f"this folder already holds {COPIES_MAX} copies of {stem}{suffix}; name the new copy with output"
+    )
+
+
+def _own_copy(args: dict[str, Any], workspace: Path, stem: str, label: str, suffix: str) -> Path:
+    """The copy THIS call writes when it names none: the one chosen when its
+    Undo was kept (:data:`_CHOSEN`), else the first free name, kept for it."""
+    with _CHOSEN_LOCK:
+        kept = _CHOSEN.get(id(args))
+    if kept is not None and kept[0] is args:
+        return kept[1]
+    target = _free_copy(workspace, stem, label, suffix)
+    with _CHOSEN_LOCK:
+        while len(_CHOSEN) >= _CHOSEN_MAX:
+            _CHOSEN.pop(next(iter(_CHOSEN)))
+        _CHOSEN[id(args)] = (args, target)
+    return target
+
+
+def _appeared(args: dict[str, Any], target: Path) -> "ToolResult | None":
+    """H-31 (B2): a copy name chosen as FREE (no ``output``, not in place)
+    that a file took meanwhile is never written over: its Undo was kept as
+    "take the new copy away", which would take that file away too. BLOCKING
+    (a stat)."""
+    if (str(args.get("output") or "").strip() or args.get("in_place") or args.get("scope_blocks")
+            or not target.exists()):
+        return None
+    return ToolResult(ok=False, error=(
+        f"{target.name} appeared in the folder while this change was being prepared, so it was not "
+        "written over and nothing was changed. Ask again"
+    ))
+
+
+def _forget_copy(args: dict[str, Any]) -> None:
+    """The call is over: its chosen copy is not kept any longer."""
+    with _CHOSEN_LOCK:
+        kept = _CHOSEN.get(id(args))
+        if kept is not None and kept[0] is args:
+            _CHOSEN.pop(id(args), None)
+
+
+def _replaced_words(args: dict[str, Any], target: Path, existed: bool) -> str:
+    """H-31 (B2): the line a reply adds when the copy the call NAMED was
+    already there: said plainly, with the way back."""
+    if not existed or bool(args.get("in_place")) or not str(args.get("output") or "").strip():
+        return ""
+    return f"\nIt replaced the earlier {target.name}; Undo brings that back."
+
+
+def _failed_unexpectedly(what: str, exc: BaseException) -> ToolResult:
+    """H-31 (B3): a failure no rule foresaw, said without the library's own
+    words (a class name, an in-memory file, the parser's text); the detail
+    goes to the log."""
+    log.warning("%s failed unexpectedly: %s: %s", what, type(exc).__name__, exc)
+    return ToolResult(ok=False, error=f"{what} could not be changed because of an unexpected problem, "
+                                      "so nothing was changed")
+
 
 #: What a ``docx_edit`` operation FINDS or names, never what it writes: a
 #: figure there is not one the call wrote (idea 30-c), and a figure link
@@ -91,6 +182,11 @@ class DocxEditTool(Tool):
     workspace_paths = ('output',)
     reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes / created file
     risk_class = RiskClass.PAGE_ACTION
+    #: H-31 (B1): its answers can quote the document (a paragraph outside the
+    #: selected part, a style's name), so they are fenced and scanned as data
+    #: in both chat lanes and in agent runs; every failure it gives is marked
+    #: (``quoting_content``) so the chat lanes fence that too.
+    returns_untrusted_content = True
     description = (
         "Edit an EXISTING Word document while keeping how it looks — its "
         "letterhead, fonts, styles, headers, footers and numbering all stay as "
@@ -99,7 +195,7 @@ class DocxEditTool(Tool):
         "text is split across runs), `set_cell` (one table cell, 1-based table/"
         "row/column), `insert_after` (new paragraph(s) after the paragraph "
         "containing `anchor`), `set_header_footer`. Saves a copy named "
-        "'<name> (edited).docx' in the workspace unless `in_place` is true, "
+        "'<name> (edited).docx' (or '(edited 2)', … when that is taken) in the workspace unless `in_place` is true, "
         "which is allowed only for a document already in the workspace. If any "
         "`replace` finds nothing the whole call FAILS and no file is written — "
         "never report such a call as done. Undoable. "
@@ -158,12 +254,15 @@ class DocxEditTool(Tool):
         # file on the canvas itself, never a copy beside it.
         if bool(args.get("in_place")) or bool(args.get("scope_blocks")):
             return source, safe_path(workspace, str(source))
-        wanted = str(args.get("output") or "").strip() or f"{source.stem} (edited).docx"
-        return source, safe_path(workspace, wanted)
+        wanted = str(args.get("output") or "").strip()
+        if wanted:
+            return source, safe_path(workspace, wanted)
+        # H-31 (B2): never over an earlier copy of the same original.
+        return source, _own_copy(args, workspace, source.stem, "edited", ".docx")
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
         try:
-            _source, target = self._paths(args, ctx)
+            _source, target = await asyncio.to_thread(self._paths, args, ctx)
         except Exception:  # noqa: BLE001 — execute reports the real reason
             return None
         return await _capture_output_undo(target, _rel(target, ctx), ctx)
@@ -176,6 +275,14 @@ class DocxEditTool(Tool):
         return res
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """H-31: every failure marked as words that may quote the document
+        (the chat lanes fence it), and the copy chosen for this call let go."""
+        try:
+            return quoting_content(await self._execute(args, ctx))
+        finally:
+            _forget_copy(args)
+
+    async def _execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .docx_edit import DocxEditError, edit_docx
 
         raw = args.get("operations")
@@ -185,7 +292,9 @@ class DocxEditTool(Tool):
         if not operations:
             return ToolResult(ok=False, error="pass at least one operation (replace, set_cell, insert_after, set_header_footer)")
         try:
-            source, target = self._paths(args, ctx)
+            source, target = await asyncio.to_thread(self._paths, args, ctx)
+        except NoFreeCopyName as exc:
+            return ToolResult(ok=False, error=str(exc))
         except PermissionError:
             if args.get("scope_blocks"):
                 return ToolResult(ok=False, error=(
@@ -196,13 +305,12 @@ class DocxEditTool(Tool):
             return ToolResult(
                 ok=False,
                 error=(
-                    "in_place can only edit a document that is already in this "
-                    "conversation's folder — leave it out and an edited copy is "
-                    "saved there instead"
-                ) if args.get("in_place") else "the output path escapes the workspace",
+                    "the document itself can be changed only when it is already in this "
+                    "conversation's folder — an edited copy can be saved there instead"
+                ) if args.get("in_place") else "the edited copy can be saved only in this conversation's folder",
             )
         except Exception as exc:  # noqa: BLE001
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            return _failed_unexpectedly(str(args.get("path") or "the document"), exc)
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
@@ -215,9 +323,13 @@ class DocxEditTool(Tool):
                 " — convert it to .docx first with convert_document"
                 if source.suffix.lower() == ".doc" else ""
             )
-            return ToolResult(ok=False, error=f"docx_edit only edits .docx files, not {source.suffix or source.name}{extra}")
+            return ToolResult(ok=False, error=f"only a Word document (.docx) is changed here, not "
+                                              f"{source.suffix or source.name}{extra}")
         if target.suffix.lower() != ".docx":
-            return ToolResult(ok=False, error="the output name must end in .docx")
+            return ToolResult(ok=False, error="the copy's name must end in .docx")
+        taken = await asyncio.to_thread(_appeared, args, target)
+        if taken is not None:
+            return taken
         existed = target.is_file()
         links: dict[str, Any] = {}
 
@@ -235,12 +347,13 @@ class DocxEditTool(Tool):
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            return _failed_unexpectedly(source.name, exc)
         abs_path = str(target.resolve())
         kept = await self._keep_links(ctx, target, links)
         return ToolResult(
             ok=True,
             output=f"edited {source.name}: " + "; ".join(lines) + f"\nSaved to: {abs_path}"
+            + _replaced_words(args, target, existed)
             + _doc_links.kept_words(kept),
             data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines,
                   **({"figure_links": kept} if kept else {})},
@@ -348,7 +461,7 @@ class DocxEditTool(Tool):
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            return _failed_unexpectedly(source.name, exc)
         abs_path = str(target.resolve())
         kept = await self._keep_links(ctx, target, links)
         try:
@@ -411,6 +524,12 @@ class PptxEditTool(Tool):
     workspace_paths = ('output',)
     reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes / created file
     risk_class = RiskClass.PAGE_ACTION
+    #: H-31 (B1): its answers quote the deck (a shape's name, read from the
+    #: file, in what it set and in the list a refusal gives), so they are
+    #: fenced and scanned as data in both chat lanes and in agent runs; every
+    #: failure it gives is marked (``quoting_content``) so the chat lanes
+    #: fence that too.
+    returns_untrusted_content = True
     description = (
         "Edit a SAVED PowerPoint deck (.pptx) while keeping how it looks: its theme, "
         "layouts, master and pictures are kept byte for byte (write_document would "
@@ -421,7 +540,8 @@ class PptxEditTool(Tool):
         "`set_cell` (one table cell: slide, table, row, column, 1-based), `set_notes` "
         "(a slide's speaker notes, when it has some). Read one slide first with "
         "read_document and page_range (\"3\" is slide 3). Saves a copy named "
-        "'<name> (edited).pptx' in the workspace unless `in_place` is true, which is "
+        "'<name> (edited).pptx' (or '(edited 2)', … when that is taken) in the workspace unless `in_place` is "
+        "true, which is "
         "allowed only for a deck already in the workspace. If any operation finds "
         "nothing the whole call FAILS and no file is written: never report such a call "
         "as done. Undoable. Slides are not added, copied, moved or removed here; a deck "
@@ -461,14 +581,17 @@ class PptxEditTool(Tool):
         workspace = Path(ctx.workspace)
         if bool(args.get("in_place")):
             return source, safe_path(workspace, str(source))
-        wanted = str(args.get("output") or "").strip() or f"{source.stem} (edited).pptx"
-        return source, safe_path(workspace, wanted)
+        wanted = str(args.get("output") or "").strip()
+        if wanted:
+            return source, safe_path(workspace, wanted)
+        # H-31 (B2): never over an earlier copy of the same original.
+        return source, _own_copy(args, workspace, source.stem, "edited", ".pptx")
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
         from .pptx_edit import too_big
 
         try:
-            _source, target = self._paths(args, ctx)
+            _source, target = await asyncio.to_thread(self._paths, args, ctx)
         except Exception:  # noqa: BLE001 — execute reports the real reason
             return None
         if too_big(target):
@@ -507,6 +630,14 @@ class PptxEditTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """H-31: every failure marked as words that may quote the deck (the
+        chat lanes fence it), and the copy chosen for this call let go."""
+        try:
+            return quoting_content(await self._execute(args, ctx))
+        finally:
+            _forget_copy(args)
+
+    async def _execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from . import versions
         from .office_live import deck_has_open
         from .pptx_edit import SUFFIXES, PptxEditError, edit_pptx, too_big
@@ -515,17 +646,19 @@ class PptxEditTool(Tool):
         if not operations:
             return ToolResult(ok=False, error="pass at least one operation (replace, set_text, set_cell, set_notes)")
         try:
-            source, target = self._paths(args, ctx)
+            source, target = await asyncio.to_thread(self._paths, args, ctx)
+        except NoFreeCopyName as exc:
+            return ToolResult(ok=False, error=str(exc))
         except PermissionError:
             return ToolResult(
                 ok=False,
                 error=(
-                    "in_place can only edit a deck that is already in this conversation's "
-                    "folder — leave it out and an edited copy is saved there instead"
-                ) if args.get("in_place") else "the output path escapes the workspace",
+                    "the deck itself can be changed only when it is already in this conversation's "
+                    "folder — an edited copy can be saved there instead"
+                ) if args.get("in_place") else "the edited copy can be saved only in this conversation's folder",
             )
         except Exception as exc:  # noqa: BLE001
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            return _failed_unexpectedly(str(args.get("path") or "the deck"), exc)
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
@@ -538,9 +671,14 @@ class PptxEditTool(Tool):
                 " (a deck with macros, a template or a slide show is not changed here)"
                 if source.suffix.lower() in (".pptm", ".potx", ".potm", ".ppsx", ".ppsm") else ""
             )
-            return ToolResult(ok=False, error=f"pptx_edit only edits .pptx decks, not {source.suffix or source.name}{extra}")
+            return ToolResult(ok=False, error=f"only a PowerPoint deck saved as .pptx is changed here, not "
+                                              f"{source.suffix or source.name}{extra}")
         if target.suffix.lower() != ".pptx":
-            return ToolResult(ok=False, error="the output name must end in .pptx")
+            # A deck's bytes under another kind's name would open as nothing.
+            return ToolResult(ok=False, error="the copy's name must end in .pptx")
+        taken = await asyncio.to_thread(_appeared, args, target)
+        if taken is not None:
+            return taken
         seen = self._take_seen(args, target)
 
         def _edit() -> "tuple[list[str], bool, bool]":
@@ -561,7 +699,7 @@ class PptxEditTool(Tool):
                     # copy, say): never written over under it.
                     raise PptxEditError(
                         f"{target.name} is open in PowerPoint, so it was not written over and nothing was "
-                        "changed. Close it there, or name another output"
+                        "changed. Close it there, or give the copy another name"
                     )
                 over = too_big(target)
                 if over:
@@ -569,7 +707,7 @@ class PptxEditTool(Tool):
                     # never written over.
                     raise PptxEditError(
                         f"{over} — nothing was changed" if versions._lock_key(source) == versions._lock_key(target)
-                        else f"{over}, so it was not written over and nothing was changed. Name another output"
+                        else f"{over}, so it was not written over and nothing was changed. Give the copy another name"
                     )
                 if seen is not None and _file_sha(target) != seen:
                     raise PptxEditError(
@@ -586,7 +724,7 @@ class PptxEditTool(Tool):
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            return _failed_unexpectedly(source.name, exc)
         abs_path = str(target.resolve())
         note = (
             f"\nNote: {source.name} is open in PowerPoint; this copy was made from the file as last saved, "
@@ -596,7 +734,7 @@ class PptxEditTool(Tool):
             ok=True,
             output=f"edited {source.name}: " + "; ".join(lines)
             + ". Its theme, layouts, master and pictures are unchanged."
-            + f"\nSaved to: {abs_path}" + note,
+            + f"\nSaved to: {abs_path}" + _replaced_words(args, target, existed) + note,
             data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines},
             created_paths=None if existed else [abs_path],
         )
@@ -712,10 +850,16 @@ class PdfFormFillTool(Tool):
     workspace_paths = ('output',)
     reversibility = Reversibility.REVERSIBLE
     risk_class = RiskClass.PAGE_ACTION
+    #: H-31 (B1): its answers quote the form (its fields' names and choices,
+    #: read from the file, in what it filled, what is still empty and the list
+    #: a refusal gives), so they are fenced and scanned as data in both chat
+    #: lanes and in agent runs; every failure it gives is marked
+    #: (``quoting_content``) so the chat lanes fence that too.
+    returns_untrusted_content = True
     description = (
         "Fill a PDF form's fields into a COPY (the original is never changed): "
         "pass `values` as {field name: value}; checkboxes take yes/no or a "
-        "state name. The copy is saved as '<name> (filled).pdf' in the "
+        "state name. The copy is saved as '<name> (filled).pdf' (or '(filled 2)', …) in the "
         "workspace unless `output` says otherwise, then RE-OPENED to verify "
         "every value took — if any did not, the copy is deleted and the call "
         "fails. Use pdf_form_fields first to see the names. Undoable."
@@ -732,12 +876,15 @@ class PdfFormFillTool(Tool):
 
     def _paths(self, args: dict[str, Any], ctx: ToolContext) -> tuple[Path, Path]:
         source = _resolve_read_path(str(args.get("path") or ""), ctx)
-        wanted = str(args.get("output") or "").strip() or f"{source.stem} (filled).pdf"
-        return source, safe_path(Path(ctx.workspace), wanted)
+        wanted = str(args.get("output") or "").strip()
+        if wanted:
+            return source, safe_path(Path(ctx.workspace), wanted)
+        # H-31 (B2): never over an earlier filled copy of the same form.
+        return source, _own_copy(args, Path(ctx.workspace), source.stem, "filled", ".pdf")
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
         try:
-            _source, target = self._paths(args, ctx)
+            _source, target = await asyncio.to_thread(self._paths, args, ctx)
         except Exception:  # noqa: BLE001
             return None
         return await _capture_output_undo(target, _rel(target, ctx), ctx)
@@ -746,15 +893,27 @@ class PdfFormFillTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """H-31: every failure marked as words that may quote the form (the
+        chat lanes fence it), and the copy chosen for this call let go."""
+        try:
+            return quoting_content(await self._execute(args, ctx))
+        finally:
+            _forget_copy(args)
+
+    async def _execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .pdf_forms import FormError, fill_form
 
         values = args.get("values")
         if not isinstance(values, dict) or not values:
             return ToolResult(ok=False, error="pass `values` as {field name: value} — nothing to fill")
         try:
-            source, target = self._paths(args, ctx)
+            source, target = await asyncio.to_thread(self._paths, args, ctx)
+        except NoFreeCopyName as exc:
+            return ToolResult(ok=False, error=str(exc))
+        except PermissionError:
+            return ToolResult(ok=False, error="the filled copy can be saved only in this conversation's folder")
         except Exception as exc:  # noqa: BLE001
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            return _failed_unexpectedly(str(args.get("path") or "the form"), exc)
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
@@ -770,6 +929,9 @@ class PdfFormFillTool(Tool):
             same = False
         if same:
             return ToolResult(ok=False, error="the filled copy must be a different file from the form itself")
+        taken = await asyncio.to_thread(_appeared, args, target)
+        if taken is not None:
+            return taken
         existed = target.is_file()
         try:
             result = await asyncio.to_thread(fill_form, source, target, dict(values))
@@ -778,7 +940,7 @@ class PdfFormFillTool(Tool):
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            return _failed_unexpectedly(source.name, exc)
         abs_path = str(target.resolve())
         filled = ", ".join(f"{k} = {v}" for k, v in list(result["values"].items())[:12])
         more = f" (+{len(result['values']) - 12} more)" if len(result["values"]) > 12 else ""
@@ -791,7 +953,7 @@ class PdfFormFillTool(Tool):
             ok=True,
             output=(
                 f"filled {result['filled']} field(s) in a copy of {source.name}: "
-                f"{filled}{more}\nSaved to: {abs_path}{tail}"
+                f"{filled}{more}\nSaved to: {abs_path}{_replaced_words(args, target, existed)}{tail}"
             ),
             data={
                 "path": _rel(target, ctx), "abs_path": abs_path, "source": str(source),

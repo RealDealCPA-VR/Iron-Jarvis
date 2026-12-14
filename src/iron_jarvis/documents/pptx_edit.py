@@ -97,12 +97,98 @@ _LINKS = (f"{_A}hlinkClick", f"{_A}hlinkMouseOver")
 
 class PptxEditError(ValueError):
     """An operation that could not be applied. The message is shown to the
-    model (and relayed to the user), so it names what was not found."""
+    model (and relayed to the user), so it names what was not found, in
+    plain words (H-31: never a member's name inside the file, a content
+    type, the parser's own text, or this tool's name)."""
+
+
+#: H-31: what each member of a deck's file is, in the words a refusal uses
+#: (first match wins; the file's own name for a member is never shown).
+_PIECES = (
+    ("ppt/slides/_rels/", "the links of one of its slides"),
+    ("ppt/slides/", "one of its slides"),
+    ("ppt/notesSlides/", "the speaker notes of one of its slides"),
+    ("ppt/theme/", "its theme"),
+    ("ppt/slideLayouts/", "one of its layouts"),
+    ("ppt/slideMasters/", "its master"),
+    ("ppt/media/", "a picture, video or sound in it"),
+    ("ppt/embeddings/", "a file kept inside it"),
+    ("ppt/fonts/", "a font kept inside it"),
+    ("ppt/charts/", "a chart in it"),
+    ("ppt/presentation.xml", "its list of slides"),
+    ("docprops/", "its details (title, author)"),
+    ("[content_types].xml", "its list of what it holds"),
+)
+
+
+def _piece(member: str) -> str:
+    """*member* (a name inside the deck's file) in plain words."""
+    low = str(member or "").lower()
+    for start, words in _PIECES:
+        if low.startswith(start):
+            return words
+    if low.endswith(".rels"):
+        return "the links between its pieces"
+    return "another piece of it"
+
+
+def _cannot_read(name: str, exc: OSError) -> "PptxEditError":
+    """H-31: the deck could not be READ (another program holds it locked,
+    say): said as that, never as a folder that cannot be written."""
+    if isinstance(exc, FileNotFoundError):
+        return PptxEditError(f"{name} could not be read: it is no longer there — nothing was changed")
+    if isinstance(exc, PermissionError):
+        return PptxEditError(
+            f"{name} could not be read: another program may have it open and locked, or this "
+            "app may not read it. Close it there and ask again — nothing was changed"
+        )
+    return PptxEditError(f"{name} could not be read — nothing was changed")
+
+
+def _not_a_deck(name: str, original: bytes) -> "PptxEditError":
+    """H-31: a file python-pptx would not open as a deck, in plain words
+    (its own message names an in-memory file and a content type)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(original)) as z:
+            types = z.read("[Content_Types].xml")
+    except Exception:  # noqa: BLE001 — then it is simply not a deck this opens
+        types = b""
+    what = (
+        "a slide show" if b"slideshow.main+xml" in types or b"slideshow.macroEnabled" in types else
+        "a template" if b"template.main+xml" in types or b"template.macroEnabled" in types else
+        "a deck with macros" if b"macroEnabled" in types else ""
+    )
+    if what:
+        return PptxEditError(f"{name} is {what} saved under a .pptx name, so it is not changed here "
+                             "— nothing was changed")
+    return PptxEditError(f"{name} is damaged, or is not a PowerPoint deck this can open — nothing was changed")
 
 
 def _size(n: int) -> str:
     mb = 1024 * 1024
     return f"{n / mb:.0f} MB" if n >= mb else f"{max(1, round(n / 1024))} KB"
+
+
+def _size_over(n: int, limit: "int | None" = None) -> str:
+    """The size of something over *limit* (:data:`MAX_BYTES` when None), in
+    words that say it is bigger (H-31: "is 100 MB, and a deck over 100 MB"
+    gave no reason at all). The megabytes (kilobytes under one megabyte) are
+    cut, never rounded up, to as many places as show the difference, two at
+    most; past that, the bytes themselves beside the limit's."""
+    limit = MAX_BYTES if limit is None else limit
+    unit, word = (1024 * 1024, "MB") if n >= 1024 * 1024 else (1024, "KB")
+    for places in (0, 1, 2):
+        cut = int(n * 10 ** places // unit) / 10 ** places
+        if cut * unit > limit:
+            return f"{cut:.{places}f} {word}"
+    return f"{n:,} bytes (the limit is {limit:,})"
+
+
+def _over_words(name: str, n: int, *, unpacked: bool = False) -> str:
+    """"Deck.pptx is 100.5 MB, and a deck over 100 MB is not edited here"
+    (or "holds … once unpacked")."""
+    said = f"holds {_size_over(n)} once unpacked" if unpacked else f"is {_size_over(n)}"
+    return f"{name} {said}, and a deck over {_size(MAX_BYTES)} is not edited here"
 
 
 def too_big(path: Path) -> "str | None":
@@ -115,7 +201,7 @@ def too_big(path: Path) -> "str | None":
         return None
     if size <= MAX_BYTES:
         return None
-    return f"{path.name} is {_size(size)}, and a deck over {_size(MAX_BYTES)} is not edited here"
+    return _over_words(path.name, size)
 
 
 def _unpacked_words(name: str, infos: "list[zipfile.ZipInfo]") -> "str | None":
@@ -125,7 +211,7 @@ def _unpacked_words(name: str, infos: "list[zipfile.ZipInfo]") -> "str | None":
     total = sum(max(0, int(i.file_size)) for i in infos)
     if total <= MAX_BYTES:
         return None
-    return f"{name} holds {_size(total)} once unpacked, and a deck over {_size(MAX_BYTES)} is not edited here"
+    return _over_words(name, total, unpacked=True)
 
 
 # --------------------------------------------------------------- traversal ---
@@ -526,25 +612,26 @@ def _changed_parts(prs: Any, before: "list[tuple[Any, str, bytes, bytes]]", touc
     out: dict[str, bytes] = {}
     after = {id(p) for p in prs.part.package.iter_parts()}
     if after != {id(part) for part, *_rest in before}:
-        raise PptxEditError("the change would add or remove a part of the deck — nothing was changed or saved")
+        raise PptxEditError("the change would add a piece to the deck or take one away — nothing was changed or saved")
     for part, member, was, rels in before:
         if part.partname.membername != member:
             raise PptxEditError(
-                f"the change would rename {member} — nothing was changed or saved"
+                f"the change would move {_piece(member)} inside the file — nothing was changed or saved"
             )
         now = _part_bytes(part)
         if _rels_bytes(part) != rels:
             raise PptxEditError(
-                f"the change would alter the links of {member} — nothing was changed or saved"
+                f"the change would alter the links of {_piece(member)} — nothing was changed or saved"
             )
         if now == was:
             continue
         if part not in touched or not isinstance(part, (SlidePart, NotesSlidePart)):
             raise PptxEditError(
-                f"the change would alter {member}, which no operation meant to change — nothing was changed or saved"
+                f"the change would alter {_piece(member)}, which no operation meant to change — nothing was "
+                "changed or saved"
             )
         if member not in names:
-            raise PptxEditError(f"{member} is not where the deck's file lists it — nothing was changed or saved")
+            raise PptxEditError(f"{_piece(member)} is not where the deck's file lists it — nothing was changed or saved")
         out[member] = now
     return out
 
@@ -622,7 +709,8 @@ def _write(src_name: str, original: bytes, infos: "list[zipfile.ZipInfo]",
                     _copy_member(src, info, out, zi)
                 except _DAMAGED as exc:  # first unpacked here: a damaged picture, say
                     raise PptxEditError(
-                        f"{src_name} has a damaged part ({info.filename}), so it was not copied — nothing was changed"
+                        f"{src_name} is damaged in {_piece(info.filename)}, so it could not be copied — nothing "
+                        "was changed"
                     ) from exc
         _prove(src_name, tmp, original, changed, shown)
         os.replace(tmp, dst)
@@ -649,7 +737,7 @@ def _prove(src_name: str, written: Path, original: bytes, changed: "dict[str, by
     with zipfile.ZipFile(written) as z, zipfile.ZipFile(io.BytesIO(original)) as src:
         got = [i.filename for i in z.infolist()]
         if len(got) != len(set(got)) or set(got) != set(src.namelist()):
-            raise PptxEditError(f"the written copy of {src_name} did not hold the same parts — nothing was saved")
+            raise PptxEditError(f"the written copy of {src_name} did not hold the same pieces — nothing was saved")
         for info in z.infolist():
             name = info.filename
             try:
@@ -661,11 +749,12 @@ def _prove(src_name: str, written: Path, original: bytes, changed: "dict[str, by
             except _DAMAGED:
                 same = False
             if not same:
-                raise PptxEditError(f"the written copy of {src_name} differed in {name} — nothing was saved")
+                raise PptxEditError(
+                    f"the written copy of {src_name} differed in {_piece(name)} — nothing was saved")
     try:
         back = _shown(Presentation(_hollow(written)))
     except Exception as exc:  # noqa: BLE001
-        raise PptxEditError(f"the written copy of {src_name} did not open as a deck ({exc}) — nothing was saved") from exc
+        raise PptxEditError(f"the written copy of {src_name} did not open as a deck — nothing was saved") from exc
     if len(back) != len(shown):
         raise PptxEditError(f"the written copy of {src_name} did not show the same slides — nothing was saved")
     for n, (got_slide, meant) in enumerate(zip(back, shown), 1):
@@ -704,13 +793,17 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
     try:
         _guard_office_encrypted(src)
     except ValueError as exc:
-        raise PptxEditError(str(exc)) from exc
+        raise PptxEditError(
+            f"{src.name} is protected by a password, so it cannot be read — save a copy without the "
+            "password and ask again; nothing was changed") from exc
     # The deck is read ONCE: these bytes are what is opened, copied and
     # compared, so a save made meanwhile can never mix into the copy.
-    original = src.read_bytes()
+    try:
+        original = src.read_bytes()
+    except OSError as exc:  # H-31: locked by another program: it cannot be READ
+        raise _cannot_read(src.name, exc) from exc
     if len(original) > MAX_BYTES:  # it grew after its size was read
-        raise PptxEditError(f"{src.name} is {_size(len(original))}, and a deck over {_size(MAX_BYTES)} "
-                            "is not edited here — nothing was changed")
+        raise PptxEditError(f"{_over_words(src.name, len(original))} — nothing was changed")
     try:
         with zipfile.ZipFile(io.BytesIO(original)) as z:
             infos = z.infolist()
@@ -718,7 +811,7 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
         raise PptxEditError(f"{src.name} is not a PowerPoint deck this can open — nothing was changed") from exc
     names = {i.filename for i in infos}
     if len(names) != len(infos):
-        raise PptxEditError(f"{src.name} lists one of its parts twice — nothing was changed")
+        raise PptxEditError(f"{src.name} holds one of its pieces twice — nothing was changed")
     unpacked = _unpacked_words(src.name, infos)
     if unpacked:
         raise PptxEditError(f"{unpacked} — nothing was changed")
@@ -737,7 +830,9 @@ def _apply(name: str, original: bytes, names: "set[str]", operations: "list[dict
     try:
         prs = Presentation(_hollow(original))
     except Exception as exc:  # noqa: BLE001 — a damaged member included
-        raise PptxEditError(f"{name} did not open as a deck ({exc}) — nothing was changed") from exc
+        # H-31: in plain words (python-pptx names an in-memory file and a
+        # content type; the XML parser quotes the file's own text).
+        raise _not_a_deck(name, original) from exc
     before = _snapshot(prs)
     edit = _Edit(prs, name)
     lines: list[str] = []

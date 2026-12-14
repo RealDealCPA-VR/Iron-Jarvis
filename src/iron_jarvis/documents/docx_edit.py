@@ -278,8 +278,25 @@ def edit_docx(
         raise DocxEditError("nothing to do — pass at least one operation")
     if len(operations) > MAX_OPERATIONS:
         raise DocxEditError(f"too many operations ({len(operations)}); the limit is {MAX_OPERATIONS}")
-    _guard_office_encrypted(src)
-    doc = docx.Document(str(src))
+    try:
+        _guard_office_encrypted(src)
+    except ValueError as exc:
+        raise DocxEditError(
+            f"{src.name} is protected by a password, so it cannot be read — save a copy without the "
+            "password and ask again; nothing was changed") from exc
+    try:
+        doc = docx.Document(str(src))
+    except FileNotFoundError as exc:
+        raise DocxEditError(f"{src.name} could not be read: it is no longer there — nothing was changed") from exc
+    except PermissionError as exc:  # H-31: locked by another program: it cannot be READ
+        raise DocxEditError(
+            f"{src.name} could not be read: another program may have it open and locked, or this app may "
+            "not read it. Close it there and ask again — nothing was changed") from exc
+    except OSError as exc:
+        raise DocxEditError(f"{src.name} could not be read — nothing was changed") from exc
+    except Exception as exc:  # noqa: BLE001 — a damaged file: said plainly, never the library's words
+        raise DocxEditError(
+            f"{src.name} is damaged, or is not a Word document this can open — nothing was changed") from exc
     # The blocks as the ORIGINAL file numbers them: a replace_block names its
     # block by these ids even after an earlier operation added paragraphs.
     units = docx_units(doc)

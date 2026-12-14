@@ -1216,8 +1216,10 @@ def test_undo_of_an_edit_keeps_only_the_links_of_the_bytes_put_back(tmp_path, cl
     assert _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
         {"op": "replace", "find": "TBD", "replace": "48,210.00"}]}, ctx).ok
     first = file_hash(out)
-    assert _invoke(platform, "docx_edit", {"path": "letter.docx", "in_place": False, "operations": [
-        {"op": "replace", "find": "TBD", "replace": "3,500.00"}]}, ctx).ok
+    # H-31: a second change makes a copy of its own unless it NAMES the first.
+    assert _invoke(platform, "docx_edit", {"path": "letter.docx", "in_place": False, "output": out.name,
+                                           "operations": [{"op": "replace", "find": "TBD", "replace": "3,500.00"}]},
+                   ctx).ok
     assert set(_sidecar(out)["written"]) == {first, file_hash(out)}
     from iron_jarvis.daemon.routes.undo import perform_undo
 

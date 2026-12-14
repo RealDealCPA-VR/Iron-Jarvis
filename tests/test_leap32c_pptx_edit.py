@@ -388,9 +388,10 @@ def test_a_slide_changed_by_no_operation_is_never_written(deck, tmp_path, monkey
     assert not out.exists()
 
 
-@pytest.mark.parametrize(("member", "how"), [("ppt/theme/", "copied"), ("ppt/media/", "copied"),
-                                             ("ppt/slides/slide3.xml", "written anew")])
-def test_the_written_file_is_read_back_before_it_takes_the_place(deck, tmp_path, monkeypatch, member, how):
+@pytest.mark.parametrize(("member", "how", "says"), [("ppt/theme/", "copied", "its theme"),
+                                                     ("ppt/media/", "copied", "a picture, video or sound in it"),
+                                                     ("ppt/slides/slide3.xml", "written anew", "one of its slides")])
+def test_the_written_file_is_read_back_before_it_takes_the_place(deck, tmp_path, monkeypatch, member, how, says):
     """A written member that is not what was meant stops the write: one the
     edit did not change (copied from the original a piece at a time, a
     picture included) and the slide it changed alike."""
@@ -414,7 +415,8 @@ def test_the_written_file_is_read_back_before_it_takes_the_place(deck, tmp_path,
 
         monkeypatch.setattr(zipfile.ZipFile, "writestr", wrong)
     before = deck.read_bytes()
-    with pytest.raises(PptxEditError, match=f"differed in {member}"):
+    # H-31: in plain words, never the name inside the file.
+    with pytest.raises(PptxEditError, match=f"differed in {says} — nothing was saved"):
         edit_pptx(deck, deck, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
     assert deck.read_bytes() == before
     assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
@@ -490,7 +492,8 @@ def test_a_deck_over_the_size_limit_is_refused_before_any_of_it_is_read(deck, tm
     monkeypatch.setattr(readers, "_guard_office_encrypted", lambda p: read.append(f"head of {p.name}"))
     out = tmp_path / "o.pptx"
     with pytest.raises(PptxEditError,
-                       match=r"^Deck\.pptx is \d+ KB, and a deck over \d+ KB is not edited here — nothing was changed$"):
+                       match=r"^Deck\.pptx is [\d,]+ bytes \(the limit is [\d,]+\), and a deck over \d+ KB is not edited "
+                             r"here — nothing was changed$"):
         edit_pptx(deck, out, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
     assert read == [] and not out.exists()
 
@@ -543,7 +546,7 @@ def test_a_deck_whose_slide_is_not_named_as_xml_is_refused_not_emptied(tmp_path)
     assert [s.shapes[0].text_frame.text for s in Presentation(str(odd)).slides][1] == "Words of A", (
         "python-pptx opens it as it is")
     out = tmp_path / "o.pptx"
-    with pytest.raises(PptxEditError, match="did not open as a deck"):
+    with pytest.raises(PptxEditError, match="is damaged, or is not a PowerPoint deck this can open"):
         edit_pptx(odd, out, [{"op": "replace", "find": "Words of B", "replace": "x"}])
     assert not out.exists()
 
@@ -562,7 +565,7 @@ def test_a_damaged_picture_is_named_and_nothing_is_written(deck, tmp_path):
         raw[k] ^= 0xFF
     deck.write_bytes(bytes(raw))
     before = deck.read_bytes()
-    with pytest.raises(PptxEditError, match=rf"has a damaged part \({pic.filename}\), so it was not copied"):
+    with pytest.raises(PptxEditError, match="is damaged in a picture, video or sound in it, so it could not be copied"):
         edit_pptx(deck, deck, [{"op": "replace", "find": "Schedule", "replace": "Plan"}])
     assert deck.read_bytes() == before
     assert not [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
@@ -586,7 +589,7 @@ def test_a_change_to_a_slides_links_or_its_parts_writes_nothing(deck, tmp_path, 
     monkeypatch.setattr(P._Edit, "replace", and_more)
     out = tmp_path / "o.pptx"
     how["do"] = lambda part: part.relate_to("https://example.com/new", RT.HYPERLINK, is_external=True)
-    with pytest.raises(PptxEditError, match=r"would alter the links of ppt/slides/slide3\.xml"):
+    with pytest.raises(PptxEditError, match="would alter the links of one of its slides"):
         edit_pptx(deck, out, [{"op": "replace", "slide": 3, "find": "Schedule", "replace": "Plan"}])
     assert not out.exists()
     from PIL import Image
@@ -594,7 +597,7 @@ def test_a_change_to_a_slides_links_or_its_parts_writes_nothing(deck, tmp_path, 
     other = io.BytesIO()
     Image.new("RGB", (5, 5), (10, 200, 30)).save(other, format="PNG")
     how["do"] = lambda part: part.get_or_add_image_part(io.BytesIO(other.getvalue()))
-    with pytest.raises(PptxEditError, match="would add or remove a part"):
+    with pytest.raises(PptxEditError, match="would add a piece to the deck or take one away"):
         edit_pptx(deck, out, [{"op": "replace", "slide": 3, "find": "Schedule", "replace": "Plan"}])
     assert not out.exists()
 
@@ -740,7 +743,7 @@ def test_a_slide_file_renamed_while_editing_writes_nothing(tmp_path, monkeypatch
 
     monkeypatch.setattr(P._Edit, "replace", and_renumber)
     out = tmp_path / "r.pptx"
-    with pytest.raises(PptxEditError, match="would rename ppt/slides/slide"):
+    with pytest.raises(PptxEditError, match="would move one of its slides inside the file"):
         edit_pptx(src, out, [{"op": "replace", "slide": 1, "find": "Words of C", "replace": "x"}])
     assert not out.exists()
 
@@ -764,7 +767,7 @@ def test_the_read_back_refuses_a_change_written_under_another_slides_file(deck, 
 
 
 @pytest.mark.parametrize(("body", "says"), [(b"not a deck", "is not a PowerPoint deck"),
-                                            (bytes.fromhex("d0cf11e0a1b11ae1") + b"\0" * 64, "password-protected")])
+                                            (bytes.fromhex("d0cf11e0a1b11ae1") + b"\0" * 64, "protected by a password")])
 def test_a_file_that_is_not_an_open_deck_is_refused(tmp_path, body, says):
     f = tmp_path / "Bad.pptx"
     f.write_bytes(body)
@@ -831,7 +834,7 @@ async def test_in_place_only_in_the_chats_folder_and_undo_puts_the_bytes_back(pl
                                             ("Macro.pptm", "not changed here"),
                                             ("Template.potx", "not changed here"),
                                             ("Show.ppsx", "a slide show is not changed here"),
-                                            ("Notes.docx", "only edits .pptx decks")])
+                                            ("Notes.docx", "only a PowerPoint deck saved as .pptx is changed here")])
 async def test_other_files_are_refused_with_the_way_forward(platform, tmp_path, name, says):
     ws = tmp_path / "ws"
     ctx, tool = _ctx(platform, ws), _tool()
@@ -935,7 +938,8 @@ async def test_a_deck_open_in_powerpoint_is_never_written_under_it(platform, tmp
     made = ws / "Deck (edited).pptx"
     was = made.read_bytes()
     (ws / "~$Deck (edited).pptx").write_bytes(b"owner")
-    again = await tool.execute({"path": "Deck.pptx", "operations": ops}, ctx)
+    # H-31: a copy NAMED on purpose (an unnamed one gets a name of its own).
+    again = await tool.execute({"path": "Deck.pptx", "output": made.name, "operations": ops}, ctx)
     assert again.ok is False and "Deck (edited).pptx is open in PowerPoint" in again.error, again.error
     assert made.read_bytes() == was
     (ws / "~$Deck (edited).pptx").unlink()
@@ -986,7 +990,7 @@ async def test_powerpoint_is_looked_for_now_and_only_beside_an_owner_file(platfo
     made = ws / "Deck (edited).pptx"
     was = made.read_bytes()
     (ws / "~$Deck (edited).pptx").write_bytes(b"\x05owner")
-    again = await tool.execute({"path": "Deck.pptx", "operations": ops}, ctx)
+    again = await tool.execute({"path": "Deck.pptx", "output": made.name, "operations": ops}, ctx)
     assert again.ok is False and "Deck (edited).pptx is open in PowerPoint" in again.error, again.error
     assert made.read_bytes() == was
     running.update(powerpoint=False)
@@ -1123,8 +1127,8 @@ async def test_a_file_over_the_size_limit_is_never_read_whole_for_undo_nor_writt
     assert "Big.pptx" not in read, "Undo did not read the big file whole"
     res = await tool.execute(args, ctx)
     assert res.ok is False and res.error == (
-        f"Big.pptx is {P._size(big.stat().st_size)}, and a deck over {P._size(P.MAX_BYTES)} is not edited here, "
-        "so it was not written over and nothing was changed. Name another output"), res.error
+        f"Big.pptx is {P._size_over(big.stat().st_size)}, and a deck over {P._size(P.MAX_BYTES)} is not edited here, "
+        "so it was not written over and nothing was changed. Give the copy another name"), res.error
     assert big.read_bytes() == b"x" * (deck.stat().st_size + 10)
     read.clear()
     monkeypatch.setattr(P, "MAX_BYTES", deck.stat().st_size - 1)
@@ -1133,7 +1137,7 @@ async def test_a_file_over_the_size_limit_is_never_read_whole_for_undo_nor_writt
     assert await tool.capture_undo(in_place, ctx) is None
     res = await tool.execute(in_place, ctx)
     assert res.ok is False and res.error == (
-        f"Deck.pptx is {P._size(deck.stat().st_size)}, and a deck over {P._size(P.MAX_BYTES)} is not edited here "
+        f"Deck.pptx is {P._size_over(deck.stat().st_size)}, and a deck over {P._size(P.MAX_BYTES)} is not edited here "
         "— nothing was changed"), res.error
     assert read == [] and real(deck) == before, "never read whole, never written"
     # Over the limit when Undo looked, under it by the write: refused as changed.
@@ -1272,7 +1276,7 @@ def test_the_tool_runs_off_the_event_loop():
 
     from iron_jarvis.documents.office_tools import PptxEditTool
 
-    src = inspect.getsource(PptxEditTool.execute)
+    src = inspect.getsource(PptxEditTool._execute)  # H-31: ``execute`` marks its failures
     assert "await asyncio.to_thread(_edit)" in src
     assert "edit_pptx(" in src.split("def _edit()")[1].split("try:")[0]
 
