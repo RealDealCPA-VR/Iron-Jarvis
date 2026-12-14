@@ -473,7 +473,7 @@ async def test_with_more_open_rows_than_it_asks_about_the_newest_is_asked_and_th
     assert len(_stops_sent(net)) == 3, net.calls
     assert _state(b, task["id"]) == N.STOPPED, "the newest work, the real one, was not asked to stop"
     [line] = await _lines()
-    assert line == {"computer": "desk", "state": "not_asked", "words": (
+    assert line == {"computer": "desk", "state": "not_asked", "unasked": 1, "words": (
         "desk stopped 1 of the 4 coding tasks this computer sent it, so it will not start there. "
         "desk answered that it does not have 2 of the 4 coding tasks this computer sent it. "
         "Iron Jarvis did not ask desk to stop 1 of the 4 coding tasks this computer sent it (it asks about the "
@@ -491,11 +491,15 @@ async def test_a_computer_none_of_whose_work_was_asked_about_still_has_its_line(
     [task] = _desk_tasks(b)
     monkeypatch.setattr(PCD, "STOP_ROWS_MAX", 1)
     _stale_open_rows(a, "old-pc", "pr-gone", 2)
-    await _press_emergency_stop()
+    out = await _press_emergency_stop()
+    # Review 4 of H-33: the press's own answer says which computer was asked
+    # and how many rows of each were not (the page's flash counts from it).
+    assert [(line["computer"], line["state"], line.get("unasked", 0)) for line in out["other_computers"]] == [
+        ("desk", "asking", 0), ("old-pc", "not_asked", 2)], out
     assert _state(b, task["id"]) == N.STOPPED, "the desk's newer work was not asked to stop"
     lines = {line["computer"]: line for line in await _lines()}
     assert lines["desk"]["state"] == "stopped", lines
-    assert lines.get("old-pc") == {"computer": "old-pc", "state": "not_asked", "words": (
+    assert lines.get("old-pc") == {"computer": "old-pc", "state": "not_asked", "unasked": 2, "words": (
         "Iron Jarvis did not ask old-pc to stop the coding work this computer sent it (it asks about the newest "
         "1 only), so it may still be running there. To stop it, open Iron Jarvis on old-pc: Coding sessions › "
         "Tonight, or turn on Emergency stop there.")}, lines
@@ -506,11 +510,12 @@ def test_a_line_with_rows_not_asked_about_is_never_stopped():
     as stopped, beside the answers of the rows that were asked."""
     some = PCD._stop_line("desk", [{"kind": "stopped"}], stale=False, unasked=2)
     assert some["state"] == "not_asked" and "stopped 1 of the 3" in some["words"], some
+    assert some["unasked"] == 2, some
     assert "did not ask desk to stop 2 of the 3" in some["words"], some
     alone = PCD._stop_line("desk", [], stale=False, unasked=1)
     assert alone["state"] == "not_asked" and "may still be running there" in alone["words"], alone
     asking = PCD._stop_line("desk", [{"kind": "asking"}], stale=False, unasked=1)
-    assert asking["state"] == "asking", asking
+    assert asking["state"] == "asking" and asking["unasked"] == 1, asking
     assert asking["words"].startswith("Asking desk to stop 1 of the 2 coding tasks this computer sent it…"), asking
     assert "did not ask desk to stop 1 of the 2" in asking["words"], asking
     worst = PCD._stop_line("desk", [{"kind": "no_answer"}], stale=False, unasked=1)

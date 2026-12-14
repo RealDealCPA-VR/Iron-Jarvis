@@ -166,7 +166,9 @@ never says a computer stopped when it did not answer.
   other computers. If there are more, each computer's line counts the ones it
   did not ask about, says they may still be running there and how to stop
   them there, and never counts them as stopped. A computer none of whose work
-  was asked about still gets its line.
+  was asked about still gets its line. The message right after you press
+  Emergency stop on the Autonomy page counts only the computers it asked,
+  and when some work was not asked about it says so.
 - The setting's description in Settings says the same: what runs on this
   computer is stopped here; coding work on your other computers is asked to
   stop there.

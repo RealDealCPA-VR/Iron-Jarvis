@@ -88,6 +88,14 @@ const NO_ANSWER =
   "Emergency stop there.";
 const STOPPED = "studio stopped the coding work this computer sent it, so it will not start there.";
 const ASKING = "Asking desk to stop the coding work this computer sent it…";
+const NOT_ASKED_OLD =
+  "Iron Jarvis did not ask old-pc to stop the coding work this computer sent it (it asks about the newest 1 " +
+  "only), so it may still be running there. To stop it, open Iron Jarvis on old-pc: Coding sessions › Tonight, " +
+  "or turn on Emergency stop there.";
+const ASKING_SOME =
+  "Asking desk to stop 1 of the 2 coding tasks this computer sent it… Iron Jarvis did not ask desk to stop 1 of " +
+  "the 2 coding tasks this computer sent it (it asks about the newest 1 only), so it may still be running there. " +
+  "To stop it, open Iron Jarvis on desk: Coding sessions › Tonight, or turn on Emergency stop there.";
 
 function autonomy(kill: boolean, others: unknown = []) {
   H.responses["/autonomy"] = {
@@ -198,6 +206,37 @@ describe("the Autonomy page", () => {
       "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer. " +
         "Asked 1 other computer to stop the coding work this computer sent it: see below.",
     );
+  });
+
+  // Review 4 of H-33: a press with more open work than it asks about. The
+  // computer none of whose work was asked about is never counted as asked,
+  // and the flash says some work was not asked about.
+  const ENGAGED = "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer.";
+  const SOME_LEFT =
+    " Some coding work this computer sent to your other computers was not asked about, so it may still be running: see below.";
+
+  async function pressWith(others: unknown[]) {
+    primePage(false);
+    H.postResponses["/autonomy/kill"] = { kill_switch: true, stopped: 0, other_computers: others };
+    render(<AutonomyPage />);
+    const btn = await screen.findByRole("button", { name: /^\s*Emergency stop\s*$/ });
+    await waitFor(() => expect(btn).toBeEnabled());
+    fireEvent.click(btn);
+  }
+
+  it("the flash never counts a computer it did not ask as asked", async () => {
+    await pressWith([
+      { computer: "desk", state: "asking", words: ASKING },
+      { computer: "old-pc", state: "not_asked", unasked: 2, words: NOT_ASKED_OLD },
+    ]);
+    await screen.findByText(`${ENGAGED} Asked 1 other computer to stop coding work this computer sent it.${SOME_LEFT}`);
+    expect(document.body.textContent).not.toMatch(/Asked 2 other computers/);
+  });
+
+  it("a computer asked about only some of its work: the flash says the rest was not asked about", async () => {
+    await pressWith([{ computer: "desk", state: "asking", unasked: 1, words: ASKING_SOME }]);
+    await screen.findByText(`${ENGAGED} Asked 1 other computer to stop coding work this computer sent it.${SOME_LEFT}`);
+    expect(document.body.textContent).not.toMatch(/to stop the coding work this computer sent it: see below/);
   });
 });
 

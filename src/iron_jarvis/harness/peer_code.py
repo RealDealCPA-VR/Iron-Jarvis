@@ -1394,7 +1394,7 @@ def _spawn_stop(platform: Any, sweep: str, rows: list[dict[str, Any]]) -> None:
     task.add_done_callback(td._PENDING_TASKS.discard)  # noqa: SLF001
 
 
-async def stop_sent_work(platform: Any) -> list[dict[str, str]]:
+async def stop_sent_work(platform: Any) -> list[dict[str, Any]]:
     """Emergency stop turned on by a press that waits for its answer (``POST
     /autonomy/kill``): the rows are marked, the asking runs on its own
     tracked task, and the lines as they stand now come back (each computer
@@ -1427,9 +1427,11 @@ def stop_sent_work_from(platform: Any, loop: Any) -> bool:
         return False
 
 
-def stop_answers(engine: Any) -> list[dict[str, str]]:
+def stop_answers(engine: Any) -> list[dict[str, Any]]:
     """What the last Emergency stop's stops came to, one line per computer,
-    read from the rows' own records: ``{computer, state, words}``, ``state``
+    read from the rows' own records: ``{computer, state, words}`` (and
+    ``unasked``, the count of its rows not asked about, when there are any:
+    review 4 of H-33), ``state``
     "asking", "stopped" (every row an answer that it stopped, is stopping,
     had ended or was not there), "no_answer", "unreached" or "refused" (the
     worst of the rest), "not_asked" (the rest were open rows this turn-on
@@ -1493,14 +1495,24 @@ def stop_answers(engine: Any) -> list[dict[str, str]]:
         return []
 
 
-def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool, unasked: int = 0) -> dict[str, str]:
+def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool, unasked: int = 0) -> dict[str, Any]:
     """One computer's line: its marked rows' answers, and ``unasked`` open
     rows this turn-on did not ask about (review 2 of H-33: counted, never
-    as stopped)."""
+    as stopped). Review 4 of H-33: a line with rows not asked about also
+    carries their count (``unasked``), so a surface that counts the
+    computers asked never counts work that was not."""
+    unasked = max(0, int(unasked or 0))
+    line: dict[str, Any] = _stop_words(computer, marks, stale, unasked)
+    if unasked:
+        line["unasked"] = unasked
+    return line
+
+
+def _stop_words(computer: str, marks: list[dict[str, Any]], stale: bool, unasked: int) -> dict[str, Any]:
+    """:func:`_stop_line`'s ``{computer, state, words}``."""
     kinds = [str(m.get("kind") or "") for m in marks]
     if stale:
         kinds = ["no_answer" if k == "asking" else k for k in kinds]
-    unasked = max(0, int(unasked or 0))
     total = len(kinds) + unasked
     not_asked = ""
     if unasked:

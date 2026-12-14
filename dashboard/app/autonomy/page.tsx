@@ -61,7 +61,7 @@ import { GoalListLine } from "@/components/GoalListLine";
 import { GoalWakeLine } from "@/components/GoalWakeLine";
 // v1.446.0 (review item 23): the app-wide Emergency stop store — this page
 // feeds it from its own read and its button's answer.
-import { noteEmergencyStop, otherComputerStops } from "@/components/EmergencyStopStrip";
+import { askedOf, noteEmergencyStop, otherComputerStops } from "@/components/EmergencyStopStrip";
 import {
   useLiveGoals,
   spentVsBudget,
@@ -193,14 +193,23 @@ function count(v: number | null | undefined): string {
 /** The flash after Emergency stop is engaged (v1.351.0, G13): what no longer
  *  starts, and how many runs it stopped (the daemon's count). H-33: on THIS
  *  computer; the paired computers holding coding work it sent are asked to
- *  stop it (`asked`, the daemon's own count of lines), and the notice below
- *  says what each one answered. Pure. */
-function killEngagedWords(stopped: number | null | undefined, asked = 0): string {
+ *  stop it (`asked`, the computers the daemon's lines say were asked), and
+ *  the notice below says what each one answered. Review 4 of H-33: a
+ *  computer none of whose work was asked about is never counted as asked,
+ *  and when some work was not asked about (`someLeft`) the flash says so,
+ *  never "the coding work". Pure. */
+function killEngagedWords(stopped: number | null | undefined, asked = 0, someLeft = false): string {
   const n = typeof stopped === "number" && Number.isFinite(stopped) && stopped > 0 ? Math.floor(stopped) : 0;
   const base = "Emergency stop is on — schedules, goals, rules, phone tasks and autonomy will not start on this computer.";
   const here = n > 0 ? `${base} Stopped ${n} running ${n === 1 ? "task" : "tasks"}.` : base;
-  if (asked <= 0) return here;
-  return `${here} Asked ${asked === 1 ? "1 other computer" : `${asked} other computers`} to stop the coding work this computer sent ${asked === 1 ? "it" : "them"}: see below.`;
+  const who = asked === 1 ? "1 other computer" : `${asked} other computers`;
+  const them = asked === 1 ? "it" : "them";
+  if (!someLeft) {
+    if (asked <= 0) return here;
+    return `${here} Asked ${who} to stop the coding work this computer sent ${them}: see below.`;
+  }
+  const askedWords = asked > 0 ? ` Asked ${who} to stop coding work this computer sent ${them}.` : "";
+  return `${here}${askedWords} Some coding work this computer sent to your other computers was not asked about, so it may still be running: see below.`;
 }
 
 /** The flash after Emergency stop is turned off (v1.446.0). */
@@ -366,8 +375,9 @@ export default function AutonomyPage() {
       );
       // v1.351.0 (readiness audit G13): the switch really stops self-started
       // work now — say what it stopped, in the daemon's own count.
-      const asked = otherComputerStops(r?.other_computers).length;
-      flash(enabled ? killEngagedWords(r?.stopped, asked) : EMERGENCY_STOP_OFF_WORDS);
+      // H-33 review 4: only the computers asked are counted as asked.
+      const { asked, someLeft } = askedOf(otherComputerStops(r?.other_computers));
+      flash(enabled ? killEngagedWords(r?.stopped, asked, someLeft) : EMERGENCY_STOP_OFF_WORDS);
       // v1.446.0 (review item 23): the app-wide strip follows the press at once.
       noteEmergencyStop(typeof r?.kill_switch === "boolean" ? r.kill_switch : enabled, r?.other_computers);
       status.reload();

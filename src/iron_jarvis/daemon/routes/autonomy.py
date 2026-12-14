@@ -263,7 +263,7 @@ def register(app: FastAPI, d) -> None:
             "other_computers": _other_computers(getattr(cfg, "autonomy_kill_switch", False)),
         }
 
-    def _other_computers(on: Any) -> list[dict[str, str]]:
+    def _other_computers(on: Any) -> list[dict[str, Any]]:
         if not bool(on):
             return []
         from ...harness.peer_code import stop_answers
@@ -321,7 +321,7 @@ def register(app: FastAPI, d) -> None:
             return len(stopped)
 
         stopped = await asyncio.to_thread(engage)
-        others: list[dict[str, str]] = []
+        others: list[dict[str, Any]] = []
         if bool(d.platform.config.autonomy_kill_switch):
             from ...harness.peer_code import stop_sent_work
 

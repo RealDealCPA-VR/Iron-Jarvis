@@ -47,11 +47,15 @@ import { useEvents } from "@/lib/useEvents";
  *  what the stop Emergency stop sent it came to, in the daemon's own words
  *  (`GET /autonomy`'s `other_computers`: `state` "asking", "stopped",
  *  "no_answer", "unreached", "refused", "not_asked" or "not_yet"). Never
- *  said here in other words. */
+ *  said here in other words. Review 4 of H-33: `unasked`, the daemon's count
+ *  of that computer's work Emergency stop did not ask about, when there is
+ *  any. In a press's answer a computer's line is "not_asked" only when none
+ *  of its work was asked about. */
 export interface OtherComputerStop {
   computer: string;
   state: string;
   words: string;
+  unasked?: number;
 }
 
 export interface EmergencyStopState {
@@ -72,17 +76,31 @@ export function otherComputerStops(raw: unknown): OtherComputerStop[] {
     const r = row as Record<string, unknown>;
     const words = typeof r.words === "string" ? r.words.trim() : "";
     if (!words) continue;
+    const unasked = typeof r.unasked === "number" && Number.isFinite(r.unasked) ? Math.floor(r.unasked) : 0;
     out.push({
       computer: typeof r.computer === "string" ? r.computer : "",
       state: typeof r.state === "string" ? r.state : "",
       words,
+      ...(unasked > 0 ? { unasked } : {}),
     });
   }
   return out;
 }
 
+/** Review 4 of H-33: what a press's answer says was asked. `asked` counts the
+ *  computers asked about any of their work (never a "not_asked" line);
+ *  `someLeft` is true when some work was not asked about (a "not_asked" line,
+ *  or a line with `unasked`). */
+export function askedOf(others: OtherComputerStop[]): { asked: number; someLeft: boolean } {
+  return {
+    asked: others.filter((o) => o.state !== "not_asked").length,
+    someLeft: others.some((o) => o.state === "not_asked" || (o.unasked ?? 0) > 0),
+  };
+}
+
 function sameOthers(a: OtherComputerStop[], b: OtherComputerStop[]): boolean {
-  return a.length === b.length && a.every((o, i) => o.words === b[i].words && o.state === b[i].state);
+  return a.length === b.length && a.every(
+    (o, i) => o.words === b[i].words && o.state === b[i].state && (o.unasked ?? 0) === (b[i].unasked ?? 0));
 }
 
 let state: EmergencyStopState = { known: false, on: false, others: [] };
