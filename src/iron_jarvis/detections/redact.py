@@ -16,6 +16,7 @@ what kind of thing was sent: ``Authorization: Bearer ***``, ``password=***``,
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 
 MASK = "***"
 
@@ -172,6 +173,65 @@ _STRONG = frozenset({
 #: word in these rules, so a run of them splits one way only.
 _ZW = "\u200b-\u200d\u2060\ufeff"
 _H = r"(?:[^\S\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]|[" + _ZW + r"])"
+#: H-31: a run of spaces of any kind, line breaks and signs that take no
+#: room. :func:`said_secrets` reads every such run as ONE space, or as its
+#: line breaks (at most :data:`_RUN_BREAKS`), so a rule that reads a few
+#: spaces reads any run ("PIN:" and ten spaces, "passcode:" then a new line
+#: and spaces: the validator's finding of 2026-12-14).
+_SPACE_RUN = re.compile(r"(?:\s|[" + _ZW + r"])+")
+_RUN_BREAK = re.compile(r"\r\n|[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+#: One more than :data:`_GAP` reads, so a value four lines or more below its
+#: label is still read as further away.
+_RUN_BREAKS = 4
+#: H-31: full-width forms of the signs, letters and digits (U+FF01 to U+FF5E,
+#: "PIN\uff1a44179") read as their plain forms, and look-alikes of ``:`` and ``=``
+#: as those signs: one sign for one, so where each sign is never moves.
+_PLAIN_FORMS: dict[int, "int | str"] = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
+_PLAIN_FORMS.update({ord(c): ":" for c in "\u2236\ua789\ufe13\ufe55"})
+_PLAIN_FORMS.update({ord(c): "=" for c in "\ufe66"})
+
+
+def _spaced(value: str) -> "tuple[str, list[int], list[tuple[int, int, int, int]]]":
+    """H-31: ``(view, starts, runs)``: *value* as the rules read it, every
+    run of spaces (:data:`_SPACE_RUN`) written as one space, or as its line
+    breaks ("\\n", at most :data:`_RUN_BREAKS`), and the plain forms of
+    :data:`_PLAIN_FORMS`; *runs* holds ``(view start, view end, start, end)``
+    of each run, *starts* their view starts (for :func:`_in_value`). One
+    pass, linear."""
+    src = value.translate(_PLAIN_FORMS)
+    parts: list[str] = []
+    starts: list[int] = []
+    runs: list[tuple[int, int, int, int]] = []
+    at = size = 0
+    for m in _SPACE_RUN.finditer(src):
+        parts.append(src[at:m.start()])
+        size += m.start() - at
+        breaks = 0
+        for _ in _RUN_BREAK.finditer(m.group(0)):
+            breaks += 1
+            if breaks >= _RUN_BREAKS:
+                break
+        one = "\n" * breaks if breaks else " "
+        starts.append(size)
+        runs.append((size, size + len(one), m.start(), m.end()))
+        parts.append(one)
+        size += len(one)
+        at = m.end()
+    parts.append(src[at:])
+    return "".join(parts), starts, runs
+
+
+def _in_value(starts: list[int], runs: "list[tuple[int, int, int, int]]", q: int) -> "tuple[int, int]":
+    """H-31: ``(start, end)`` in the text of the character at *q* in the
+    view :func:`_spaced` made (a run's one space stands for all of it)."""
+    i = bisect_right(starts, q) - 1
+    if i < 0:
+        return q, q + 1
+    view_start, view_end, start, end = runs[i]
+    if q < view_end:
+        return start, end
+    at = end + (q - view_end)
+    return at, at + 1
 #: What may stand between a label and its value: ``:`` ``=`` ``->`` ``=>`` a
 #: dash between spaces, or "is" / "was" / "are" / "were" ("my password is
 #: X"), after an optional "for / of / on / to / at / in / with / from" and
@@ -353,6 +413,11 @@ def key_shaped(run: str) -> bool:
     return False
 
 
+#: H-31: nothing but spaces from here to the end of the text (in the view
+#: :func:`_spaced` made, a run is at most a few signs long).
+_AT_END = re.compile(r"(?:\s|[" + _ZW + r"])*\Z")
+
+
 def _value_at(text: str, at: int) -> "tuple[int, int, str] | None":
     """``(start, end, value)`` of the value that starts at *at* (trailing
     sentence marks left out), or None when none does."""
@@ -378,6 +443,8 @@ def _judged(text: str, at: int, strong: bool, *, sym: bool, dash: bool,
     ("is expired") is read one word on."""
     got = _value_at(text, at)
     if got is None:
+        if _AT_END.match(text, at) is None:
+            return None, True, None  # H-31: a sign no value starts with ("PIN: )"): fail closed
         return None, strong and not sym, None  # "my password is" and nothing after it
     start, end, value = got
     folded = value.casefold()
@@ -425,6 +492,8 @@ def _verb_judged(text: str, v: "re.Match[str]", strong: bool,
     reset", read one word on)."""
     got = _value_at(text, v.end())
     if got is None:
+        if _AT_END.match(text, v.end()) is None:
+            return None, True, None  # H-31: a sign no value starts with: fail closed
         return None, strong, None  # "change my password to" and nothing after it
     start, end, value = got
     folded = value.casefold()
@@ -675,7 +744,7 @@ def _tail(text: str, at: int, strong: bool, thing: bool = False,
             continue
         got = _value_at(text, pos)
         if got is None:
-            return spans, strong  # a sign the rules do not know
+            return spans, True  # a sign the rules do not know (H-31: after any label, fail closed)
         start, stop, word = got
         pos = stop
         folded = word.casefold().strip("'’")
@@ -881,10 +950,18 @@ def said_secrets(value: str) -> tuple[str, bool]:
       a password or PIN label (:func:`_before_label`: "4417 is my PIN").
       Every space on the same line counts (a no-break space too: :data:`_H`).
 
+    * H-31: the rules read the text with every run of spaces, tabs and
+      line breaks written as one space or its line breaks (:func:`_spaced`),
+      so "PIN:" and ten spaces, or "passcode:" then a new line and spaces,
+      reads as "PIN: " and "passcode:\\n"; full-width signs and letters as
+      plain ones ("PIN：44179"). What is hidden is hidden in *value* as it
+      was written (each run whole). A label and its sign followed by a sign
+      no value starts with ("PIN: )") cannot be judged (fail closed).
+
     Linear in the text (each label reads a bounded stretch around it). Pure."""
     if not isinstance(value, str) or not value:
         return (value if isinstance(value, str) else ""), False
-    text = value
+    text, starts, runs = _spaced(value)
     spans: list[tuple[int, int]] = []
     unjudged = False
     for m in _SAID_LABEL.finditer(text):
@@ -905,7 +982,9 @@ def said_secrets(value: str) -> tuple[str, bool]:
             start = m.start() + m.group(0).index(core)
             spans.append((start, start + len(core)))
     if not spans:
-        return text, unjudged
+        return value, unjudged
+    # H-31: each span read in the view is hidden where it was written.
+    spans = [(_in_value(starts, runs, s)[0], _in_value(starts, runs, e - 1)[1]) for s, e in spans if e > s]
     # Spans that touch or overlap are hidden as ONE ("password: '***'").
     spans.sort()
     merged: list[list[int]] = []
@@ -917,10 +996,10 @@ def said_secrets(value: str) -> tuple[str, bool]:
     out: list[str] = []
     at = 0
     for start, end in merged:
-        out.append(text[at:start])
+        out.append(value[at:start])
         out.append(MASK)
         at = end
-    out.append(text[at:])
+    out.append(value[at:])
     return "".join(out), unjudged
 
 
