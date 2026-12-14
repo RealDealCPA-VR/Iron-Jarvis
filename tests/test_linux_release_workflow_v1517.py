@@ -93,8 +93,11 @@ def test_a_windows_release_is_never_left_waiting_for_machines():
     py = doc["jobs"]["python"]["strategy"]
     assert py["matrix"]["shard"] == [1, 2, 3, 4, 5, 6] and py["max-parallel"] == 3 and py["fail-fast"] is False
     assert "strategy" not in doc["jobs"]["dashboard"] and "strategy" not in doc["jobs"]["build"]
-    # python x3 + dashboard + build at the same time: five.
-    assert doc["concurrency"] == {"group": "linux-release", "cancel-in-progress": False}
+    # python x3 + dashboard + build at the same time: five. H-33: only a run
+    # that may build waits in the one queue (its group is evaluated per
+    # trigger in tests/test_h33_linux_release_queue.py).
+    assert doc["concurrency"]["cancel-in-progress"] is False
+    assert "'linux-release'" in doc["concurrency"]["group"]
     assert all(job["runs-on"] == "ubuntu-latest" for job in doc["jobs"].values())
 
 
