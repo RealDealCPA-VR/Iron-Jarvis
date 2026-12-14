@@ -270,16 +270,26 @@ _TAMPER = {
     "removed": b"",
     # A folder in its place (a repository of its own, made inside the copy).
     "a-folder": b"    link.mkdir()\n    (link / 'HEAD').write_text('ref: refs/heads/main\\n')\n",
-    # A symbolic link to the owner's records (needs no special right on Linux).
+    # A symbolic link to the owner's records (needs no special right on Linux;
+    # on Windows only where links are allowed, as on a PC in developer mode).
     "a-link": b"    link.symlink_to(r'{own}', target_is_directory=True)\n",
 }
 
 
-@pytest.mark.parametrize("how", [
-    *[h for h in _TAMPER if h != "a-link"],
-    pytest.param("a-link", marks=pytest.mark.skipif(sys.platform == "win32",
-                                                    reason="a symbolic link needs a special right on Windows")),
-])
+def _links_allowed(tmp_path: Path) -> bool:
+    """This PC lets a program make a symbolic link to a folder (review 3: the
+    a-link case runs wherever it can, not only on Linux)."""
+    target, link = tmp_path / "link-target", tmp_path / "can-link"
+    target.mkdir()
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        return False
+    link.unlink()
+    return True
+
+
+@pytest.mark.parametrize("how", list(_TAMPER))
 def test_a_test_that_points_its_copy_at_your_folder_never_moves_your_branch(tmp_path, engine, how):
     """The fix's test runs in the copy BEFORE Iron Jarvis's own git does
     there. One that rewrites the copy's ``.git`` link to the owner's folder
@@ -289,6 +299,8 @@ def test_a_test_that_points_its_copy_at_your_folder_never_moves_your_branch(tmp_
     refuses to remove a copy whose link is not its own, even with
     ``--force``): never left beside the folder pointing at the owner's
     branch, whatever the test did to the link."""
+    if how == "a-link" and not _links_allowed(tmp_path):
+        pytest.skip("this PC does not let a program make a symbolic link")
     repo, base = _source(tmp_path)
     own = (repo / ".git").as_posix()
     tamper = (b"import pathlib\n\n\ndef test_points_the_copy_elsewhere():\n"
@@ -479,11 +491,17 @@ def test_only_a_proof_copy_is_ever_removed(tmp_path):
     plain = copy.parent / "proof-plain"
     plain.mkdir()
     (plain / "keep.txt").write_bytes(b"mine\n")
+    # Review 3: a plain folder with a check's whole name, that git's record
+    # does not list, is not one either.
+    unlisted = copy.parent / "proof-fix_00cd"
+    unlisted.mkdir()
+    (unlisted / "keep.txt").write_bytes(b"mine\n")
     session = copy.parent / "a-session"
     git("worktree", "add", "-q", "--detach", str(session), base, cwd=repo)
-    for other in (repo, plain, session):
+    for other in (repo, plain, unlisted, session):
         assert B.drop_proof_copy(str(repo), other) is False and other.exists()
     assert (plain / "keep.txt").read_bytes() == b"mine\n" and (repo / "calc.py").exists()
+    assert (unlisted / "keep.txt").read_bytes() == b"mine\n"
     assert B.drop_proof_copy(str(repo), copy) is True and not copy.exists()
     git("worktree", "remove", "--force", str(session), cwd=repo)
 

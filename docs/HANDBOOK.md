@@ -171,9 +171,12 @@ How the check runs:
   works only in the check's own copy, made beside the repository, and no
   hook of the repository runs there. The copy is removed when the check ends
   (one that could not be removed, for example a file another program held,
-  is removed by the next check once it is an hour old). If the fix's test
+  is removed by the next check once it is an hour old; one the fix's test
+  put on a branch of its own is left where it is). If the fix's test
   changes how that copy links to your folder, the check stops there, says
-  so, and still removes the copy, cutting that link first.
+  so, and still removes the copy, cutting that link first. Only the check's
+  own copies are removed: a session's copy of the folder beside them is
+  never removed, whatever the session is called.
 - **The fix's test itself runs as a program on this PC**, as it did in its
   night task, so it could change files outside the copy. Iron Jarvis reads
   your source folder just before the test runs and again after the check
