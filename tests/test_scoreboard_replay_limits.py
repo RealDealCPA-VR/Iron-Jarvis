@@ -642,3 +642,29 @@ def test_a_night_with_no_test_says_why_under_the_switch_and_in_chat(tmp_path, en
     d.platform.config.nightly_test_folders = []
     told = RS.report(platform, None, str(repo), "", phone=False, withhold=False, settle=False)
     assert "No test ran here" not in told.output
+
+
+def test_the_settings_row_states_what_a_night_may_use():
+    from iron_jarvis.settings.schema import BY_KEY
+
+    row = BY_KEY["nightly_test_folders"]
+    assert f"At most {R.RUNS_A_NIGHT} tests a night, each at most {R.REQUESTS_A_TEST} requests" in row.help
+    assert "own, apart from the night review's" in row.help
+
+
+def test_a_model_a_paired_computer_stopped_sharing_is_named_not_called_pay_per_use(tmp_path, engine, monkeypatch):
+    """Next leaps 42-a: the only model here was one a paired computer shared
+    and no longer does; the cost readers call it billed per use, which is
+    untrue. The switch's line says what really happened."""
+    from iron_jarvis.harness import scoreboard_panel as SP
+    from iron_jarvis.providers import egress
+
+    monkeypatch.setattr(egress, "peer_gone_name", lambda p, manager=None: "desk" if p == "fleet-desk" else "")
+    platform = SimpleNamespace(engine=engine, config=Config(home=tmp_path / "home", project_root=tmp_path),
+                               providers=None)
+    R._TASKS.clear()  # noqa: SLF001
+    repo, _ = make_repo(tmp_path)
+    kept_piece(engine, repo, provider="fleet-desk", model="qwen3")
+    got = SP.panel(engine, str(repo), platform=platform)["nightly"]
+    assert (got["offered"], got["why"]) == (
+        False, "Nothing here can be tested at night: desk no longer shares its models with this computer.")

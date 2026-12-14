@@ -2890,6 +2890,10 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("goals/tools.py", "local_only_refusal"), ("harness/attempts.py", "check_target"),
         ("harness/council.py", "_reviewer_candidate"), ("harness/council.py", "review_refusal"),
         ("harness/phone_code.py", "problem"), ("improve/budget.py", "may_spend"),
+        # Next leaps 28-c: the nightly test's switch, offered or why not (its
+        # behaviour test: tests/test_scoreboard_replay_limits.py
+        # ::test_a_model_a_paired_computer_stopped_sharing_is_named_not_called_pay_per_use).
+        ("harness_bench/replay.py", "offer"),
         # Next leaps 12-b: a carry-on from the phone, refused before its card
         # (its behaviour test: tests/test_leap12b_carry_on.py
         # ::test_a_carry_on_whose_model_a_paired_computer_stopped_sharing_says_so_by_name).

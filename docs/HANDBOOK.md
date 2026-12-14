@@ -268,7 +268,13 @@ model menu) now has a switch at its foot: **Test models on this folder's past
 changes at night**. It is off until you turn it on, one folder at a time. You
 can also turn it on in Settings (Agents & automation, Night shift) or by
 asking in chat, for example *test models on this folder's past changes at
-night*; each change has an Undo.
+night*; each change has an Undo. Its note names the models it will test.
+
+The switch is offered only where something can be tested: a model that worked
+here in Chat › Code and does not bill per use, and a change you kept that makes
+a test. Otherwise one quiet line says why instead, for example *Nothing here
+can be tested at night: every model that worked here in Chat › Code bills per
+use, and the nightly test never spends money.*
 
 **What happens at night.** While your PC has nothing else to do in the night
 window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
@@ -300,18 +306,31 @@ the same line.
   one that bills per use, and only while each account is under 70% of its
   limits (read before each test and every minute during one). Work you kept
   Local only is tested only on a model that stays on your network.
-- At most 4 tests a night, every folder together, one model at a time; never
-  under Emergency stop (it stops a test at once), never outside the night
-  window, never while something else is working or a chat was used in the
-  last half hour.
+- At most 4 tests a night, every folder together, one model at a time, each
+  at most 40 requests to the model (a test that reaches them is graded on
+  what it made). This cap is its own: the night review's limit does not count
+  these tests, and they do not use up its requests.
+- Never under Emergency stop (it stops a test, and a check that is running,
+  at once), never outside the night window, never while something else is
+  working or a chat was used in the last half hour. These are read again
+  before each check and each test, so a night stops as soon as you are back.
+  A new change is checked (its check runs twice) at most once a look.
 - The model may only read and change files in its copy: it runs no command,
   reaches no web page, extension or helper, and every question it would ask is
   answered no. Everything it is sent is read first: a request that carries a
   line of the graded tests (from memory, for example) is not sent, and that
-  test does not count.
+  test does not count. A line the folder already had before the change, or
+  one the model wrote itself, is not a graded line.
 - Each change is tested once per model and per version of Iron Jarvis, and
   each night takes changes not tested before. A model's line counts only the
-  newest version's tests.
+  newest version's tests: each new version of Iron Jarvis starts its count
+  again.
+- A copy of the folder left behind when Iron Jarvis stopped during a test is
+  removed the next time the nightly test looks.
+
+**A night with no test** says why under the switch and when you ask in chat,
+for example *No test ran here on the night of 2026-12-10: a chat was used in
+the last 30 minutes.*
 
 **What it does not do yet.** The tests do not run in a sealed room (the copy
 has no git history for the room to use), and each test's record says so. Only

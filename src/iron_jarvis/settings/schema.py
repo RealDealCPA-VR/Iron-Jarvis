@@ -987,12 +987,14 @@ SETTINGS: tuple[SettingDef, ...] = (
     # from chat asks.
     S("nightly_test_folders", "Test models on this folder's past changes at night", "automation", "list",
       "For each folder here, each night while your PC has nothing else to do, Iron Jarvis gives a "
-      "change you kept in it, from before that change, to the models in the folder's record, then "
+      "change you kept in it, from before that change, to the Chat › Code models in the folder's record, then "
       "runs the folder's own check with the tests that change added. The next morning This folder's "
       "record shows a second line per model, for example Nightly test: passed 4 of 6, apart from your "
-      "real work. Only models on this PC, on your own network or on a plan with room are used, never "
-      "one that bills per use, and only while each account is under 70% of its limits. One folder "
-      "per line. Empty: nothing is tested.",
+      "real work. At most 4 tests a night, each at most 40 requests to the model; this cap is its "
+      "own, apart from the night review's. Only models on this PC, on your own network or on a plan "
+      "with room are used, never one that bills per use, and only while each account is under 70% of "
+      "its limits. The model's code runs on this PC, not in a sealed room. One folder per line. "
+      "Empty: nothing is tested.",
       tier="ask", section="Night shift", advanced=True,
       normalize=_nightly_folders,
       aliases=("nightly test", "nightly tests", "test models at night", "test models on past changes",

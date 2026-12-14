@@ -625,9 +625,13 @@ def test_a_test_ends_at_its_requests_and_is_graded_on_what_it_made(tmp_path, mon
     repo, _shas = make_repo(tmp_path)
     steps = [[("write_file", {"path": "calc.py", "content": CALC_MUL})]] + [
         [("read_file", {"path": "calc.py", "offset": 1, "limit": n})] for n in range(1, 60)]
+    from iron_jarvis.improve import budget
+
+    budget.reset()
     got, why, row, _requests, calls, _task = _run_one(tmp_path, monkeypatch, repo, steps)
     assert calls["n"] == 3, calls
     assert got is True and row.how == R.HOW_GRADED, why
+    assert budget._MINE == {}  # noqa: SLF001 — its requests are its own, not the night review's
 
 
 def test_the_run_reads_only_its_own_copy(tmp_path, monkeypatch):

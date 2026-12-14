@@ -178,6 +178,9 @@ CANNOT_PAY = (
     "Nothing here can be tested at night: every model that worked here in Chat › Code bills per use, "
     "and the nightly test never spends money."
 )
+#: Next leaps 42-a: a model a paired computer no longer shares is not
+#: "billed per use"; asked first (``egress.peer_gone_name``).
+CANNOT_GONE = "Nothing here can be tested at night: {name} no longer shares its models with this computer."
 CANNOT_NO_TASK = (
     "Nothing here can be tested at night yet: it needs a change you kept from Chat › Code whose check "
     "passed and whose commit added or changed tests."
@@ -1483,9 +1486,21 @@ def offer(platform: Any, folder: Any) -> dict[str, Any]:
     if not models:
         return {"can": False, "models": [], "why": CANNOT_NO_MODEL}
     from ..improve import budget
+    from ..providers.egress import peer_gone_name
 
-    free = [(p, m) for p, m in models if not budget._pays(platform, p, m)]  # noqa: SLF001
+    manager = getattr(platform, "providers", None)
+    gone: dict[tuple[str, str], str] = {}
+    for p, m in models:
+        try:
+            name = peer_gone_name(p, manager)
+        except Exception:  # noqa: BLE001 — judged by the cost below
+            name = ""
+        if name:
+            gone[(p, m)] = name
+    free = [(p, m) for p, m in models if (p, m) not in gone and not budget._pays(platform, p, m)]  # noqa: SLF001
     if not free:
+        if gone:
+            return {"can": False, "models": [], "why": CANNOT_GONE.format(name=next(iter(gone.values())))}
         return {"can": False, "models": [], "why": CANNOT_PAY}
     labels = [f"{p}/{m}" for p, m in free]
     deadline = time.monotonic() + OFFER_LOOK_S
