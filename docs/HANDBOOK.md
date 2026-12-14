@@ -279,7 +279,9 @@ each was set aside for a reason below, the line says that reason, for example
 *Nothing here can be tested at night yet: the changes you kept here that could
 otherwise be used may also hold other work done here (another request's, or a
 coding tool's), so none is used.*, never that there is no such change; chat
-and a night with no test say the same.
+and a night with no test say the same. When the folder's history could not
+be read this time (it was busy, for example), the line says your kept changes
+could not all be read and that it looks again later.
 
 **What happens at night.** While your PC has nothing else to do in the night
 window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
@@ -294,15 +296,22 @@ and gives it again to the models in this folder's record:
   kept) on a file of the change that had no commit since that work, even when
   you committed that work in two parts. So a model is not graded on that
   work. Iron Jarvis reads which files that work changed from its own record:
-  a reply's own file steps, a coding tool's own steps in its session, the
-  files an attempt's card names. Where it cannot read them (a
-  change made by a command, or a session or card no longer there), that work
-  is left out only if you kept it (committed, merged, opened a pull request
-  for, or kept the attempt) before the commit the change was made from;
-  otherwise it may be in any file of the change. A change with more work
-  before it than Iron Jarvis reads at once (200 pieces) is used only when
-  every file it touches had a commit since the oldest of them. Two replies to
-  that first message that you committed once are one test, not two;
+  a reply's own file steps; a coding tool's own file steps in its session,
+  each naming every file it changed (a step that changes several files at
+  once, as Codex's do, is read from the list of files it names); the files
+  an attempt's card names, and any file of the change in a build or cache
+  folder, which a card never lists. Where it cannot read them (a change made
+  by a command, a session or card no longer there, a step that names no
+  file, whose list was cut or that never finished), that work is left out
+  only if you kept it (committed, merged, opened a pull request for, or kept
+  the attempt) before the commit the change was made from was written;
+  otherwise it may be in any file of the change. A commit that a rebase or
+  an amend gave a later time counts from when it was written, and one
+  written before the reply is never taken for its change. A change with more
+  work before it than Iron Jarvis reads at once (200 pieces) is used only
+  when every file it touches had a commit since the oldest of them. Two
+  replies to that first message that you committed once are one test, not
+  two;
 - the model starts from a copy of the folder as it was just before that
   change: its files only, with no history, nothing you did later and none of
   the tests that change added;

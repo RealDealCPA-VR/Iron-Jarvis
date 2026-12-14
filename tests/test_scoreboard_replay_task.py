@@ -1603,6 +1603,12 @@ TOOL_STEPS = {
     # a step that failed may have changed part of what it names
     "step_failed": (lambda r: _step("i1", "edit", path="app.py") + _step("i2", "edit", ends="failed", path="calc.py"),
                     False),
+    # a step that failed counts what it names, nothing more
+    "step_failed_elsewhere": (lambda r: _step("i1", "edit", path="app.py")
+                              + _step("i2", "edit", ends="failed", path="docs/notes.md"), True),
+    # a one-file step with no path (an ACP tool's move, its arguments not read)
+    "edit_with_no_path": (lambda r: _step("i1", "edit", path="app.py") + _step("i2", "move_file", title="Move a file"),
+                          False),
     # a path cut to the log's 500 characters names no file
     "path_cut": (lambda r: _step("i1", "write", kind="write", path=str(r / ("d" * 480)) + "…"), False),
     "edit_and_write_elsewhere": (lambda r: _step("i1", "edit", path="app.py")
