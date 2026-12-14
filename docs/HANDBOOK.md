@@ -129,6 +129,70 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Emergency stop reaches coding work you sent to another computer, and Turn off stays off (v1.739.1)
+
+**Emergency stop** now also asks each of your other computers that holds
+coding work this computer sent it to stop that work, the same stop your phone
+sends with **stop 2**. It says, for each computer, what really happened, and
+never says a computer stopped when it did not answer.
+
+- **Where it says so.** Under the Emergency stop banner on the Autonomy page,
+  and in the strip across every page, one line per computer: for example
+  **Desk stopped the coding work this computer sent it, so it will not start
+  there.** While it asks, the line says **Asking Desk to stop the coding work
+  this computer sent it…**; the lines change by themselves when the answers
+  come.
+- **When a computer did not answer, or could not be reached,** the line says
+  so, and that the work may still be running there (or start when that
+  computer is back), and how to stop it there: open Iron Jarvis on that
+  computer, Coding sessions › Tonight, or turn on Emergency stop there. When
+  a computer refuses, its own words are shown, with anything that looks like
+  a key or a password hidden.
+- It works whichever way you turn Emergency stop on: the Autonomy page, the
+  strip, Settings, from chat or from your phone. Work the other computer had
+  already finished is not asked about, and turning Emergency stop off asks
+  nothing.
+- The setting's description in Settings says the same: what runs on this
+  computer is stopped here; coding work on your other computers is asked to
+  stop there.
+
+**Turn off stays off.** In Settings › Programs, **Turn off** beside **May run
+with nobody there** (and choosing **No** or **Read only** for the program, or
+putting it on the list Jarvis never touches) now also takes back every
+schedule's yes to run a recorded task in it. Allowing the program again does
+not bring those yeses back: each schedule needs its own **Allow** (two
+presses) again. The button's tip says so.
+
+**Recorded tasks are more careful.**
+
+- If Jarvis cannot read what a box in the program already holds, the run
+  stops with **Needs you** instead of typing over it. Nothing is typed.
+- When a box already holds text the task did not put there, the run names the
+  window it looked at, and says it may be showing another file of the same
+  name, or work someone has not saved: leave its text as it is and open the
+  file the task works on. It never tells you to empty the box.
+- When the program is open only from another place (a program of the same
+  name, somewhere else), the run says just that, and that Jarvis does not act
+  in a program from another place unless you let it again in a chat. It no
+  longer suggests it may be an update.
+- A check that would pass whatever the task did is refused when you save the
+  task: words the task types itself, or words the window's title already
+  showed before the task did anything. Use a check only the task's result
+  shows, like the name of the file it saved.
+
+**Pairing codes stay off the page Jarvis reads.** The six digits shown to
+pair another computer or your phone are never part of what Jarvis is shown
+when you point at something or ask about the page. A row whose first cell is
+hidden from Jarvis is no longer named by that cell.
+
+**A sorting rule never moves a file into a client's folder it does not name.**
+When a sorting rule runs by itself, every move it plans is checked, including
+folders the model proposes: a file headed into a client's folder whose own
+name and opening text do not name that client stays where it is, with the
+reason on its row. A file that names that client still goes there.
+
+---
+
 ## Your day, as it happened (v1.740.0)
 
 **Your day** on the Activity page now has two ways to show a day. **By
