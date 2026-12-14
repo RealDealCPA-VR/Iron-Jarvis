@@ -65,6 +65,45 @@ function isTyping(el: Element | null): boolean {
   return (el as HTMLElement).isContentEditable === true || el.closest("[contenteditable='true'],[contenteditable='']") !== null;
 }
 
+type Box = { left: number; top: number; right: number; bottom: number };
+
+/** The overflow values that cut off what does not fit. */
+const CLIPS = new Set(["hidden", "auto", "scroll", "clip", "overlay"]);
+
+/** The part of `el` the page shows: its box cut by every ancestor that clips
+ *  what overflows it (a table that scrolls sideways inside its card) and by
+ *  the window. Null when none of it shows; a box with no size at all (a page
+ *  not laid out) is kept as it is. */
+export function shownRect(el: Element, doc: Document = document): Box | null {
+  const b = el.getBoundingClientRect();
+  const r: Box = { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+  if (b.width <= 0 && b.height <= 0) return r;
+  const win = doc.defaultView;
+  for (let a = el.parentElement; a && a !== doc.documentElement && a !== doc.body; a = a.parentElement) {
+    const cs = win?.getComputedStyle(a);
+    if (!cs) break;
+    const clipsX = CLIPS.has(cs.overflowX);
+    const clipsY = CLIPS.has(cs.overflowY);
+    if (!clipsX && !clipsY) continue;
+    const c = a.getBoundingClientRect();
+    if (clipsX) {
+      r.left = Math.max(r.left, c.left);
+      r.right = Math.min(r.right, c.right);
+    }
+    if (clipsY) {
+      r.top = Math.max(r.top, c.top);
+      r.bottom = Math.min(r.bottom, c.bottom);
+    }
+  }
+  if (win) {
+    r.left = Math.max(r.left, 0);
+    r.top = Math.max(r.top, 0);
+    r.right = Math.min(r.right, win.innerWidth);
+    r.bottom = Math.min(r.bottom, win.innerHeight);
+  }
+  return r.right > r.left && r.bottom > r.top ? r : null;
+}
+
 /**
  * Start a pick. Returns `stop()` (idempotent). `onPick` gets what is sent
  * about the picked thing; `onEnd` is called once, whatever ended it.
@@ -108,17 +147,17 @@ export function startPointing(opts: {
 
   const outline = (el: Element | null) => {
     shown = el;
-    if (!el) {
+    const r = el ? shownRect(el, doc) : null;
+    if (!r) {
       box.style.display = "none";
       return;
     }
-    const r = el.getBoundingClientRect();
     Object.assign(box.style, {
       display: "block",
       left: `${r.left - 3}px`,
       top: `${r.top - 3}px`,
-      width: `${r.width + 6}px`,
-      height: `${r.height + 6}px`,
+      width: `${r.right - r.left + 6}px`,
+      height: `${r.bottom - r.top + 6}px`,
     });
   };
 

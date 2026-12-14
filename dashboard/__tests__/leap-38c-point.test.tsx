@@ -91,7 +91,7 @@ vi.mock("remark-gfm", () => ({ default: () => {} }));
 
 import { RideAlong } from "@/components/RideAlong";
 import { CHAT_BESIDE_OPEN_KEY, __resetChatBeside, pointedLabel } from "@/lib/chatBeside";
-import { POINT_TIMEOUT_MS, POINTING_ATTR, startPointing } from "@/lib/besidePoint";
+import { POINT_TIMEOUT_MS, POINTING_ATTR, shownRect, startPointing } from "@/lib/besidePoint";
 import { meantElement, pointedFrom } from "@/lib/pageContext";
 
 const SECRETS = ["SECRET-TYPED-NOTE", "SECRET-TYPED-ADDRESS", "SECRET-CHOSEN", "SECRET-DRAFT", "SECRET-TEXTAREA"];
@@ -310,6 +310,44 @@ describe("Point, then a click on a row", () => {
     ]) {
       expect(meantElement(el)).toBeNull();
       expect(pointedFrom(el)).toBeNull();
+    }
+  });
+});
+
+describe("the outline", () => {
+  it("is cut to what the page shows: a row wider than its scrolling card stops at the card", async () => {
+    openPanel();
+    const card = screen.getByTestId("card-schedules");
+    const row = screen.getByTestId("row-monday");
+    card.style.overflowX = "auto";
+    card.style.overflowY = "auto";
+    // jsdom lays nothing out (its window is 1024 x 768): the boxes are given.
+    let rowBox = [550, 280, 1270, 410];
+    const spy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const [left, top, right, bottom] = this === card ? [540, 160, 1000, 520] : this === row ? rowBox : [0, 0, 0, 0];
+      return { left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+    try {
+      expect(shownRect(row)).toEqual({ left: 550, top: 280, right: 1000, bottom: 410 });
+      await pressPoint();
+      const box = () => document.querySelector("[data-testid='beside-point-box']") as HTMLElement;
+      fireEvent.mouseOver(screen.getByTestId("monday-name"));
+      expect(box().style.display).toBe("block");
+      expect([box().style.left, box().style.top, box().style.width, box().style.height]).toEqual([
+        "547px",
+        "277px",
+        "456px",
+        "136px",
+      ]);
+      // Scrolled out of its card: none of it shows, so no outline.
+      rowBox = [550, 600, 1270, 700];
+      expect(shownRect(row)).toBeNull();
+      fireEvent.mouseOver(screen.getByTestId("monday-name"));
+      expect(box().style.display).toBe("none");
+    } finally {
+      spy.mockRestore();
+      card.style.overflowX = "";
+      card.style.overflowY = "";
     }
   });
 });
