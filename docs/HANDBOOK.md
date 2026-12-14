@@ -145,13 +145,18 @@ other extensions goes with them.
 **What a result says.** Each result under **From the public list of
 extensions** shows its name, what it does, and either **Hosted at** its web
 address (it runs at the company that made it) or **Runs on this PC** (with the
-program it starts). It also says whether it needs a key (**Needs a key:**), a
-value you fill in (**Asks for:**), or a sign-in on the company's own page. A
-description that reads like instructions to an assistant is not shown; the
-result says **Its description was left out**. A result Iron Jarvis cannot add
-as the list describes it (it could not start it safely, or the list took it
-down) is not shown; a line under the results says how many were left out.
-**More results** asks for the next page.
+program it starts). It also says what the list says it needs: a key
+(**Needs a key:**, or **Can take a key:** when the list marks it optional), a
+value you fill in (**Asks for:**), or, for a hosted one, that a sign-in would
+be on the company's own page. When the list names nothing for a program on
+this PC, the result says **The list names no key or sign-in for it.** (the
+program may still ask for one of its own when it starts). A description that
+reads like instructions to an assistant, or one Iron Jarvis could not check,
+is not shown; the result says **Its description was left out** and why. A
+result Iron Jarvis cannot add safely as the list describes it, and one the
+list marks as removed or no longer recommended, is not shown; a line under the
+results says how many of each were left out. **More results** asks for the
+next page.
 
 **Add one.** Press **Add** on a result. The same rows as when you paste an
 extension open under it: check what it starts, type any key or value it asks
