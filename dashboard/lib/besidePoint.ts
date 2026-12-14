@@ -10,10 +10,16 @@
  *    never to the page: every pointer and mouse event there is swallowed in
  *    the CAPTURE phase on the window, before React's root sees it, so
  *    pointing at "Delete" (or at its icon, or at a switch's knob) deletes
- *    nothing and a tile is not dragged. The click picks `meantElement` (the
- *    row or card around it). A press there that it cannot pick (a nav inside
- *    the page, a terminal's screen, the content's own padding) is swallowed
- *    too and the pick goes on (`onPageContent`: it fails closed);
+ *    nothing and a tile is not dragged. A touch's start and end there are
+ *    kept from the page too (so a long press drags no tile) but not
+ *    cancelled, so the tap still sends its click. The click picks
+ *    `meantElement` (the row or card around it). A press there that it
+ *    cannot pick (a nav inside the page, a terminal's screen, the content's
+ *    own padding) is swallowed too and the pick goes on (`onPageContent`:
+ *    it fails closed);
+ *  - a press on the scroll root around the content (`<main>`, where a press
+ *    on its scrollbar lands: `aroundPageContent`) goes through untouched, so
+ *    the scrollbar scrolls, and the pick goes on;
  *  - Enter or Space on a focused part of the page picks it the same way
  *    (the keyboard's way to point), and neither the key nor its release
  *    reaches the page; in a box being typed in (a text box, a text area, a
@@ -35,7 +41,7 @@
  * value.
  */
 
-import { meantElement, onPageContent, pointedFrom, type PointedThing } from "@/lib/pageContext";
+import { aroundPageContent, meantElement, onPageContent, pointedFrom, type PointedThing } from "@/lib/pageContext";
 
 /** A pick left waiting gives the page its clicks back after a minute (the
  *  add-on's picker waits as long). */
@@ -59,6 +65,12 @@ const PRESS_EVENTS = [
   "auxclick",
   "contextmenu",
 ] as const;
+
+/** A touch's start and end over the page: kept from the page (a long press
+ *  on a Build › Code card would start dnd-kit's TouchSensor drag) but never
+ *  cancelled, so the tap still scrolls and still sends its click, which
+ *  picks. */
+const TOUCH_EVENTS = ["touchstart", "touchend"] as const;
 
 /** The press that ends a pick when it lands where the pick cannot take it. */
 const LEAVING_EVENTS = new Set<string>(["pointerdown", "mousedown"]);
@@ -215,8 +227,17 @@ export function startPointing(opts: {
       swallow(e);
       return;
     }
+    // The scroll root around the page (a press on its scrollbar): the press
+    // goes to the scrollbar untouched, and the pick goes on.
+    if (aroundPageContent(e.target as Node | null, doc)) return;
     // Not the page: the press goes where it was going.
     if (LEAVING_EVENTS.has(e.type)) end("left");
+  };
+
+  const onTouch = (e: Event) => {
+    if (ownTarget(e.target)) return;
+    const target = e.target as Node | null;
+    if (meantElement(target, doc) || onPageContent(target, doc)) e.stopImmediatePropagation();
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -255,6 +276,7 @@ export function startPointing(opts: {
     ended = true;
     clearTimeout(timer);
     for (const type of PRESS_EVENTS) win!.removeEventListener(type, onPress, true);
+    for (const type of TOUCH_EVENTS) win!.removeEventListener(type, onTouch, true);
     win!.removeEventListener("keydown", onKey, true);
     win!.removeEventListener("mouseover", onOver, true);
     win!.removeEventListener("focusin", onOver, true);
@@ -265,6 +287,7 @@ export function startPointing(opts: {
   }
 
   for (const type of PRESS_EVENTS) win.addEventListener(type, onPress, true);
+  for (const type of TOUCH_EVENTS) win.addEventListener(type, onTouch, { capture: true, passive: true });
   win.addEventListener("keydown", onKey, true);
   win.addEventListener("mouseover", onOver, true);
   win.addEventListener("focusin", onOver, true);

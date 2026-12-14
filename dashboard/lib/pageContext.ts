@@ -269,6 +269,16 @@ export const POINTED_SHORT_MAX = 40;
 export const POINTED_NAME_MAX = 200;
 export const POINTED_TEXT_MAX = 300;
 
+/** On a page's own record row that is drawn as a plain block, neither a
+ *  table row nor a list item: a rule on Rules, a schedule in Rules' "At a
+ *  time" card, a setting on Settings. A click inside it means that row, not
+ *  the card it sits in (leap-38c-point-rows pins each, on the real page). */
+export const ROW_ATTR = "data-ij-row";
+/** On the part of a row that holds its name (a rule's name, a setting's
+ *  label): the row is named by the words that part holds itself, never by a
+ *  tag beside them ("protected", "after a restart"). */
+export const ROW_NAME_ATTR = "data-ij-row-name";
+
 /** A row or a card: what a click inside one means. A table's header row is
  *  not a row of the list (`meantElement` steps past it). */
 const THING_SELECTOR = [
@@ -278,6 +288,7 @@ const THING_SELECTOR = [
   "[role='listitem']",
   "article",
   "[role='article']",
+  `[${ROW_ATTR}]`,
   // components/ui.Card: every card on a page is this section.
   ".card-surface",
 ].join(",");
@@ -394,9 +405,28 @@ function firstWords(el: Element, win: Window | null): string {
   return owner ? firstLine(textOf(owner, win)) : "";
 }
 
+/** The name a page wrote for a row (`ROW_NAME_ATTR` inside `el`, and not
+ *  inside a row within it): the words that part holds itself, outside the
+ *  tags drawn beside them, else its first words. "" when there is none. */
+function markedName(el: Element, win: Window | null): string {
+  for (const part of Array.from(el.querySelectorAll(`[${ROW_NAME_ATTR}]`))) {
+    if (part.closest(THING_SELECTOR) !== el || inSkippedPart(part) || skipElement(part, win)) continue;
+    const own = Array.from(part.childNodes)
+      .filter((n) => n.nodeType === 3)
+      .map((n) => (n as Text).data)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const t = own || firstWords(part, win);
+    if (t) return t;
+  }
+  return "";
+}
+
 function roleOf(el: Element): string {
   const explicit = (el.getAttribute("role") || "").trim().split(/\s+/)[0] || "";
   if (explicit) return explicit;
+  if (el.hasAttribute(ROW_ATTR)) return "row";
   if (el.classList.contains("card-surface")) return "card";
   const tag = el.tagName.toUpperCase();
   if (tag === "INPUT") {
@@ -421,9 +451,9 @@ function labelFor(el: Element, doc: Document): Element | null {
 }
 
 /** Its accessible name, as a reader would say it, from what the PAGE wrote:
- *  `aria-label`, the text `aria-labelledby` names, a field's label, a card's
- *  heading, the first words of a row's first cell, else its first words.
- *  Never a value. */
+ *  `aria-label`, the text `aria-labelledby` names, a field's label, the part
+ *  a row marks as its name (`ROW_NAME_ATTR`), a card's heading, the first
+ *  words of a row's first cell, else its first words. Never a value. */
 function nameOf(el: Element, doc: Document, win: Window | null): string {
   const aria = (el.getAttribute("aria-label") || "").trim();
   if (aria) return aria;
@@ -444,6 +474,8 @@ function nameOf(el: Element, doc: Document, win: Window | null): string {
     const label = labelFor(el, doc);
     return label && !inSkippedPart(label) ? firstLine(textOf(label, win)) : "";
   }
+  const marked = markedName(el, win);
+  if (marked) return marked;
   if (tag === "TR") {
     for (const cell of Array.from(el.children)) {
       if (!CELL_TAGS.has(cell.tagName.toUpperCase())) continue;
@@ -550,6 +582,27 @@ export function onPageContent(node: Node | null, doc: Document = document): bool
     return el.closest(PASSING_SELECTOR) === null;
   } catch {
     return true;
+  }
+}
+
+/**
+ * True when `node` is the scroll root around the page's content: the
+ * shell's `<main>` (or a part inside it) that holds `#main-content`. Its
+ * scrollbar is outside the content, so a press on the scrollbar lands here.
+ * A pick lets that press through untouched (the scrollbar still scrolls) and
+ * goes on: it is neither a pick nor a press that leaves the page. False for
+ * the content itself, for anything beside it in `<main>` (a banner above the
+ * page), and outside `<main>`.
+ */
+export function aroundPageContent(node: Node | null, doc: Document = document): boolean {
+  try {
+    const el = node && node.nodeType === 3 ? node.parentElement : (node as Element | null);
+    if (!el || el.nodeType !== 1) return false;
+    const root = contentRoot(doc);
+    if (!root || el === root || !el.contains(root)) return false;
+    return el.closest("main") !== null;
+  } catch {
+    return false;
   }
 }
 

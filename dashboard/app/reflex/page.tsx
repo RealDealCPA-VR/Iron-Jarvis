@@ -825,6 +825,8 @@ export default function ReflexPage() {
         key={r.id}
         id={`rule-${r.id}`}
         data-testid={`reflex-row-${r.id}`}
+        // Next leaps 38-c: a row Chat beside's Point can point at.
+        data-ij-row=""
         className={`rounded-xl border bg-white/[0.02] p-4 transition-colors hover:bg-white/[0.03] ${
           focusRule === r.id ? "border-accent/40" : "border-white/[0.06]"
         }`}
@@ -834,9 +836,13 @@ export default function ReflexPage() {
             <div className="flex items-center gap-2">
               <Badge value={meta.badge} tone={meta.tone} />
               {r.name ? (
-                <span className="truncate font-medium text-zinc-100">{r.name}</span>
+                <span data-ij-row-name="" className="truncate font-medium text-zinc-100">
+                  {r.name}
+                </span>
               ) : (
-                <span className="text-zinc-600">unnamed</span>
+                <span data-ij-row-name="" className="text-zinc-600">
+                  unnamed
+                </span>
               )}
               {r.project_id && (
                 <span
@@ -1691,6 +1697,8 @@ export default function ReflexPage() {
                   key={row.id}
                   href={row.href}
                   data-testid={`reflex-schedule-${row.id}`}
+                  // Next leaps 38-c: a row Chat beside's Point can point at.
+                  data-ij-row=""
                   className="block min-w-0 rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-3 transition-colors hover:bg-white/[0.04]"
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-2">

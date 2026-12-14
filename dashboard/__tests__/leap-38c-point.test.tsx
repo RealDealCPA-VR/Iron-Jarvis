@@ -124,11 +124,16 @@ function counted(key: keyof typeof calls) {
     onContextMenu: n,
     onKeyDown: n,
     onKeyUp: n,
+    // A touch (dnd-kit's TouchSensor starts a drag on touchstart).
+    onTouchStart: n,
+    onTouchEnd: n,
   };
 }
 
-/** Every press event but the click, on `el`. */
+/** Every press event but the click, on `el` (a touch's start and end too). */
 function pressEveryWayButClick(el: Element) {
+  fireEvent.touchStart(el);
+  fireEvent.touchEnd(el);
   fireEvent.pointerDown(el);
   fireEvent.mouseDown(el);
   fireEvent.pointerUp(el);
@@ -302,13 +307,8 @@ describe("Point, then a click on a row", () => {
     // none of them (a double click, a middle click, a right click included),
     // and the click picks the row.
     const del = screen.getByTestId("monday-delete");
-    fireEvent.pointerDown(del);
-    fireEvent.mouseDown(del);
-    fireEvent.pointerUp(del);
-    fireEvent.mouseUp(del);
-    fireEvent.doubleClick(del);
-    fireEvent(del, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
-    fireEvent.contextMenu(del);
+    pressEveryWayButClick(del);
+    expect(calls.del).toBe(0);
     expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
     fireEvent.click(del);
     expect(calls.del).toBe(0);
@@ -441,6 +441,17 @@ describe("a press on a control's icon or a switch's knob", () => {
     expect(calls.tab).toBe(0);
     expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
     expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+    // The scroll root around the page (`<main>`: a press on its scrollbar
+    // lands on it, outside #main-content) is neither a pick nor a way out:
+    // the press goes to the scrollbar untouched, and the pick goes on.
+    const scroller = document.querySelector("main") as HTMLElement;
+    for (const make of [createEvent.pointerDown, createEvent.mouseDown, createEvent.pointerUp, createEvent.mouseUp]) {
+      const press = make(scroller);
+      fireEvent(scroller, press);
+      expect(press.defaultPrevented).toBe(false);
+    }
+    expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(true);
     // A dialog over the page is not the page: its press goes through and ends the pick.
     const ok = screen.getByTestId("dialog-ok");
     fireEvent.pointerDown(ok);
@@ -449,6 +460,22 @@ describe("a press on a control's icon or a switch's knob", () => {
     expect(calls.dialog).toBe(1);
     await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
     expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+  });
+
+  it("after a drag on the page's scrollbar, the next click on a row's Delete points at the row and deletes nothing", async () => {
+    openPanel();
+    await pressPoint();
+    // The user drags the scrollbar to reach a row lower down.
+    const scroller = document.querySelector("main") as HTMLElement;
+    fireEvent.pointerDown(scroller);
+    fireEvent.mouseDown(scroller);
+    fireEvent.pointerUp(scroller);
+    fireEvent.mouseUp(scroller);
+    const del = screen.getByTestId("monday-delete");
+    pressEveryWayButClick(del);
+    fireEvent.click(del);
+    expect(calls.del).toBe(0);
+    await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
   });
 });
 
@@ -560,13 +587,18 @@ describe("the ways a pick ends", () => {
   it("Space on a focused check box or list of a row points at the row; in a text box, keys pass", async () => {
     openPanel();
     await pressPoint();
-    // A text box is typed in: its Space is the user's, and the pick goes on.
-    const note = screen.getByLabelText("Note");
-    note.focus();
-    const typed = createEvent.keyDown(note, { key: " " });
-    fireEvent(note, typed);
-    expect(typed.defaultPrevented).toBe(false);
-    expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+    // A text box and a text area are typed in: their Space and Enter are the
+    // user's, and the pick goes on.
+    for (const box of [screen.getByLabelText("Note"), screen.getByLabelText("Why")]) {
+      box.focus();
+      for (const key of [" ", "Enter"]) {
+        const typed = createEvent.keyDown(box, { key });
+        fireEvent(box, typed);
+        expect(typed.defaultPrevented).toBe(false);
+        expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+        expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+      }
+    }
     // A check box and a list to choose from are pressed, not typed in.
     for (const el of [screen.getByTestId("monday-notify"), screen.getByLabelText("Repeat")]) {
       if (!screen.queryByTestId("chat-beside-pointing")) await pressPoint();

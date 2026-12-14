@@ -285,13 +285,20 @@ export function SettingRow({
     <div
       id={id}
       data-testid={id}
+      // Next leaps 38-c: a row Chat beside's Point can point at, named by
+      // its label (the tags beside the label are not its name).
+      data-ij-row=""
       data-changed={changed ? "true" : undefined}
       className={`grid scroll-mt-24 grid-cols-[minmax(0,1fr)] gap-2 rounded-xl px-3 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,18rem)] sm:items-start sm:gap-6 ${
         highlight ? "ring-2 ring-accent/50" : ""
       } ${changed ? "bg-accent/[0.04]" : ""}`}
     >
       <div className="min-w-0">
-        <div id={`${id}-label`} className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-zinc-100">
+        <div
+          id={`${id}-label`}
+          data-ij-row-name=""
+          className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-zinc-100"
+        >
           {def.label}
           {def.tier === "ask-floor" && (
             <span
