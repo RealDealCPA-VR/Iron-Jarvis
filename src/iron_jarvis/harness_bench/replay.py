@@ -460,6 +460,21 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
                 rows[sid] = None
         return rows[sid]
 
+    #: ``{session: (which message each turn answered, each turn's files,
+    #: its working folder)}``, each session's messages read once.
+    facts: dict[str, "tuple[dict[str, int], dict[str, list[str]], str] | None"] = {}
+
+    def _facts_of(sid: str) -> "tuple[dict[str, int], dict[str, list[str]], str] | None":
+        if sid not in facts:
+            row = _row(sid) if sid else None
+            try:
+                facts[sid] = None if row is None else (
+                    _asked(S._messages(row)), SB._documents_by_turn(row),  # noqa: SLF001
+                    S.folder_of(row) or S.checkout_of(row))
+            except Exception:  # noqa: BLE001 — read as not known
+                facts[sid] = None
+        return facts[sid]
+
     # ``(other, its session, answered its session's first message)``
     known: list[tuple[Other, str, bool]] = []
     for ref, sid, at, unit, folder in work:
@@ -467,19 +482,17 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
         ended = _naive_utc(at)
         if not ref or ended is None:
             continue
-        row = _row(sid) if sid else None
         turn = _turn_of(ref, sid, str(unit or ""))
+        got_facts = _facts_of(sid) if turn else None
         files: tuple[str, ...] = ()
         first = False
         work_folder = str(folder or "")
-        if row is not None and turn:
-            try:
-                first = _asked(S._messages(row)).get(turn, -1) == 0  # noqa: SLF001
-                if unit != SB.UNIT_ATTEMPT:
-                    files = tuple(SB._documents_by_turn(row).get(turn) or ())  # noqa: SLF001
-                work_folder = S.folder_of(row) or S.checkout_of(row) or work_folder
-            except Exception:  # noqa: BLE001 — read as not known
-                files, first = (), False
+        if got_facts is not None:
+            asked, docs, own_folder = got_facts
+            first = asked.get(turn, -1) == 0
+            if unit != SB.UNIT_ATTEMPT:
+                files = tuple(docs.get(turn) or ())
+            work_folder = own_folder or work_folder
         known.append((Other(ref=ref, ended_at=ended, folder=str(folder or ""), work_folder=work_folder,
                             files=files), sid, first))
     out: list[Piece] = []
