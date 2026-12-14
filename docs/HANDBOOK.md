@@ -1073,12 +1073,10 @@ screen with its own icon.
   words stored out of order, show as the link's words) are taken out of
   every alert, and the words are also looked for in the order your phone
   draws them beside right-to-left writing such as Hebrew or Arabic, with
-  or without brackets around it. One gap is known and still open: a line
-  break that does not start a new paragraph (a line separator, or a form
-  feed) is read as if the lines on either side of it were one line, while
-  your phone draws each of them on its own, so beside right-to-left writing
-  a copy laid out over such a break can still reach your phone as it is,
-  address and all. A later fix release closes it. A copy
+  or without brackets around it. A line break that does not start a new
+  paragraph (a line separator, a form feed or a vertical tab) is sent as an
+  ordinary new line, so the lines your phone draws one by one are the lines
+  Iron Jarvis reads for a copy. A copy
   with more of its letters swapped is
   read as text in that other script and left as it is, and so is one with a
   letter drawn from two keyboard characters (`\/` for a v). The same goes

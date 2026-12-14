@@ -1134,6 +1134,17 @@ def _untappable(token: str) -> str:
     return _DOT.sub("[.]", out)
 
 
+#: H-30 (part D; H-29's known and open row): a FORCED line break that is no
+#: paragraph break (U+2028 LINE SEPARATOR, class WS; a form feed, WS; a
+#: vertical tab, S). A phone breaks the line there and orders each line on
+#: its own, while the drawn orders (:func:`_drawn_orders`) split only at
+#: class B, so a copy put in order on the line after it was never read.
+#: Each becomes a new line (class B) FIRST, before the copy check and so
+#: before the text is sent: the text read is the text drawn.
+FORCED_BREAKS = "\u2028\x0c\x0b"
+_FORCED_TO_NEW_LINE = str.maketrans({c: "\n" for c in FORCED_BREAKS})
+
+
 def defang(text: str) -> str:
     """``text`` with every imitation of the link line made harmless. When it
     spells the link's words (any case, any spacing, the known look-alike
@@ -1157,12 +1168,15 @@ def defang(text: str) -> str:
     holds, read each way a text engine pairs them, H-29 review 2). What it
     then reads and what it sends differ only by
     format characters of class BN, which UAX #9 removes before anything is
-    ordered, so the text checked is drawn as the text sent.
+    ordered, so the text checked is drawn as the text sent. H-30: each
+    forced line break that is no paragraph break (:data:`FORCED_BREAKS`)
+    becomes a new line with them, first, so the lines a phone orders one by
+    one are the paragraphs the check reads.
     Pure; its work grows in step with the text (every pattern it runs has
     bounded repeats), but it reads every character, so an async caller runs
     it off the event loop. Never raises."""
     try:
-        s = str(text if text is not None else "").translate(_NO_DIRECTION)
+        s = str(text if text is not None else "").translate(_NO_DIRECTION).translate(_FORCED_TO_NEW_LINE)
         if not _copy_spans(s):
             return s
         seen = "".join(c for c in s if unicodedata.category(c) != "Cf")
@@ -1185,6 +1199,6 @@ def defang(text: str) -> str:
     except Exception:  # noqa: BLE001 — never hold an alert back over this
         log.warning("an alert's text could not be checked for a copy of the link", exc_info=True)
         try:
-            return str(text if text is not None else "").translate(_NO_DIRECTION)
+            return str(text if text is not None else "").translate(_NO_DIRECTION).translate(_FORCED_TO_NEW_LINE)
         except Exception:  # noqa: BLE001
             return ""

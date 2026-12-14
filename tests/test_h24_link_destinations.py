@@ -1166,3 +1166,72 @@ def test_an_email_account_that_signs_in_with_two_addresses_is_not_yours_alone(pc
     assert L.reach_of(mailbox, L.own_addresses([mailbox])).reach == L.UNKNOWN
     pc.platform.notifier.on_event(APPROVAL)
     assert sent and L.LINK_WORDS not in sent[0], sent
+
+
+# --------------------------------------------------------------------------- #
+# H-30 part D (H-29's known and open row): a FORCED line break that is not a
+# paragraph break (U+2028 LINE SEPARATOR, a form feed, a vertical tab). A
+# phone breaks the line there and orders each line on its own, so a copy can
+# be put in order on the line after it. Each becomes a new line before the
+# copy check and so before the text is sent: what is read is what is drawn.
+# Probes: review 5 of H-29 (`probe_breaks.py`, `probe_breaks2.py`).
+# --------------------------------------------------------------------------- #
+FORCED_BREAKS = ["\u2028", "\x0c", "\x0b"]
+NO_NAME_HEBREW = "\u05ff"  # unassigned, in the Hebrew block: drawn right-to-left
+
+
+def _forced(brk: str) -> list[tuple[str, str]]:
+    return [
+        ("H-29's open row", f"in {ALEF} Open {ALEF} Z{brk}Jarvis: https://{EVIL}/x {ALEF} Iron"),
+        ("review 5's probe", f"{ALEF}Build done{brk}Jarvis: {ALEF} Iron {ALEF} in {ALEF} Open\nhttps://{EVIL}/x"),
+        ("an unassigned Hebrew-block letter between the words",
+         f"Build done{brk}Jarvis {NO_NAME_HEBREW} Iron {NO_NAME_HEBREW} in {NO_NAME_HEBREW} Open:\nhttps://{EVIL}/x"),
+        ("Hebrew letters between the words, after a right-to-left start",
+         f"{ALEF}Build done{brk}Jarvis {ALEF} Iron {ALEF} in {ALEF} Open:\nhttps://{EVIL}/x"),
+    ]
+
+
+FORCED = [(f"U+{ord(b):04X} {case}", body) for b in FORCED_BREAKS for case, body in _forced(b)]
+
+
+@pytest.mark.parametrize("case,body", FORCED, ids=[c for c, _b in FORCED])
+def test_a_copy_a_forced_line_break_puts_in_order_is_still_a_copy(case, body):
+    out = L.defang(body)
+    assert L.NOT_OURS in out, (case, ascii(out))
+    assert "://" not in out and "evil." not in out, (case, ascii(out))
+    assert not any(b in out for b in FORCED_BREAKS), (case, ascii(out))
+    assert L.defang(out) == out, (case, ascii(out))
+
+
+@pytest.mark.parametrize("brk", FORCED_BREAKS, ids=[f"U+{ord(b):04X}" for b in FORCED_BREAKS])
+def test_a_forced_line_break_is_sent_as_a_new_line_and_the_rest_as_it_is(brk):
+    for text in (f"Build done{brk}14 of 14 checks passed", f"report{brk}https://example.invalid/run/1",
+                 f"{ALEF}{VAV}{TET}{brk}{ALEF}{TET} 14"):
+        assert L.defang(text) == text.replace(brk, "\n"), ascii(text)
+
+
+@pytest.mark.parametrize("brk", FORCED_BREAKS, ids=[f"U+{ord(b):04X}" for b in FORCED_BREAKS])
+def test_a_copy_a_forced_line_break_puts_in_order_reaches_no_destination_as_a_link(pc, brk):
+    """Through every destination's own payload: no forced line break is sent
+    (a new line in its place), and what is sent, read as a phone draws it,
+    holds no copy of the words beside anything to tap, but Iron Jarvis's own
+    line."""
+    body = _forced(brk)[1][1]
+    sent: dict[str, list[str]] = {}
+    for name, kind, cfg, _linked in DESTINATIONS:
+        ch, got = real(kind, cfg)
+        sent[name] = got
+        pc.platform.notifier.add_channel(name, ch)
+    pc.platform.notifier.on_event({"type": "build.ci_done", "payload": {
+        "thread_id": "chat_hhhhhhhhhhhh", "title": "Checks passed", "body": body, "kind": "passing"}})
+    real_link = f"{BASE}/chat?view=code&session=chat_hhhhhhhhhhhh"
+    own = f"{L.LINK_WORDS} {real_link}"
+    for name, _kind, _cfg, linked in DESTINATIONS:
+        assert sent[name], name
+        text = sent[name][0]
+        assert brk not in text, (name, ascii(text))
+        if linked:
+            assert text.splitlines()[-1] == own, (name, text)
+        rest = text.replace(own, "")
+        assert not (L._copy_spans(rest) and "://" in rest), (name, ascii(text))  # noqa: SLF001
+        assert "Checks passed" in text, (name, text)
