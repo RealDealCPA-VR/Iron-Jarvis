@@ -161,6 +161,12 @@ class SlackChannel(Channel):
         send is silently dropped while the status code says delivered.
     """
 
+    #: H-31 (review 6): a message with buttons is drawn from its text block,
+    #: which holds at most 3,000 characters (:func:`slack_blocks` cuts it
+    #: there). Each piece of a long reply is checked as it is sent, so it must
+    #: be drawn whole.
+    chunk_limit = 3000
+
     name = "slack"
     #: Socket Mode gives Slack a receive leg (outbound WebSocket — no public
     #: URL needed); the inbound pipeline gates on inbound_enabled + allowlist.
@@ -329,6 +335,10 @@ class DiscordChannel(Channel):
     """Discord via incoming webhook. config: ``{"webhook_url": "..."}``."""
 
     name = "discord"
+    #: H-31 (review 6): a webhook's ``content`` holds at most 2,000
+    #: characters; a longer one is refused by Discord. Each piece of a long
+    #: reply is checked as it is sent, so it must be sent whole.
+    chunk_limit = 2000
 
     def send(self, message: str, **kw: Any) -> dict[str, Any]:
         webhook = self.config.get("webhook_url")

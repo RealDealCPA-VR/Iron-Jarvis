@@ -36,7 +36,7 @@ ALEF = "א"
 LEAD = "Iron Jarvis: "
 #: Every destination kind a phone reply or question can go to, with a
 #: setting each needs to send at all. Each is sent on its OWN class's
-#: ``chunk_limit`` (Telegram 4096, the others 3500).
+#: ``chunk_limit`` (Telegram 4096, Slack 3000, Discord 2000, email 3500).
 KINDS: dict[str, dict[str, Any]] = {
     "slack": {**SLACK_BOT, "channel": "D0TESTDM1"},
     "telegram": {**TG, "chat_id": 4242},
@@ -183,6 +183,31 @@ def test_the_validators_own_first_line_is_read_as_a_forced_line_break_is():
     assert L.defang(old[0] + "\u2028" + old[1]) == old[0] + "\n" + old[1]
     assert _send("reply", ch, text)
     assert got == old
+
+
+#: Review 6 of H-31: the most one message holds where each service takes it:
+#: a Discord webhook's ``content`` 2,000 characters, the text block a Slack
+#: message with buttons is drawn in 3,000 (``slack_blocks`` cuts it there),
+#: a Telegram message 4,096. A piece is checked as sent only if it is sent
+#: whole.
+SERVICE_LIMITS = {"discord": 2000, "slack": 3000, "telegram": 4096}
+
+
+@pytest.mark.parametrize("kind", sorted(SERVICE_LIMITS))
+def test_each_destination_cuts_where_its_service_takes_a_message_whole(kind):
+    ch, got = real(kind, KINDS[kind])
+    assert ch.chunk_limit == SERVICE_LIMITS[kind], (kind, ch.chunk_limit)
+    assert _send("reply", ch, _words(SERVICE_LIMITS[kind] * 2))
+    assert len(got) >= 2 and all(len(m) <= SERVICE_LIMITS[kind] for m in got), [len(m) for m in got]
+
+
+def test_a_slack_message_with_buttons_is_never_cut_by_its_text_block():
+    """The text Slack draws over the buttons is the message whole: the block
+    cut (3,000) is never reached by a piece."""
+    from iron_jarvis.comm.channels import SlackChannel, slack_blocks
+
+    text = _words(SlackChannel.chunk_limit)
+    assert slack_blocks(text, [("Open", "ij:x")])[0]["text"]["text"] == text
 
 
 @pytest.mark.parametrize("kind", sorted(KINDS))
