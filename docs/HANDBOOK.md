@@ -455,9 +455,16 @@ line.
 - **Only Jarvis's own tools can say which words are theirs.** What an
   extension, the browser add-on, another computer or another coding tool
   answers is always read as words from outside, never as Jarvis's own,
-  whatever the answer says about itself. An extension's answer, and the
-  answer another computer or another coding tool gives to work Jarvis handed
-  it, are also checked, and held back when they read like an order. A page
+  whatever the answer says about itself. An extension's answer is also
+  checked, and held back when it reads like an order, and so is the answer
+  another computer or another coding tool gives while Jarvis waits on the
+  work it handed it. Two answers are not checked or held back: what another
+  computer sends back later, once Jarvis has stopped waiting (a task it
+  finishes in its own time, or what comes back from a chat you sent there
+  with **Send to desk**), and what a helper wrote when a coding tool that has
+  Iron Jarvis's tools checks on work it handed that helper. Each is set apart
+  as that computer's or that helper's words, never as Jarvis's own, but the
+  chat does not go on carefully because of them. A page
   the browser add-on reads is not held back: it is shown whole, as words
   from outside, with a warning above it when it reads like an order. Nor is
   the answer a person at another computer types when Jarvis asks them about
