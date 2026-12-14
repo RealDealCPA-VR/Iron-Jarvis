@@ -202,6 +202,16 @@ function contentRoot(doc: Document): Element | null {
   return doc.getElementById("main-content") || doc.querySelector("main") || doc.body;
 }
 
+/** The page's own name: its h1 first (document.title can carry the bell's
+ *  "(3)" count prefix, the h1 is what the user reads on screen), else the
+ *  shell's `data-ij-title`, else the document's title. */
+function pageTitle(doc: Document, root: Element | null): string {
+  const h1 = (root && root.querySelector("h1")) || doc.querySelector("h1");
+  const title = clip(h1?.textContent || "", PAGE_TITLE_MAX);
+  if (title) return title;
+  return clip(doc.documentElement?.getAttribute("data-ij-title") || doc.title || "", PAGE_TITLE_MAX);
+}
+
 /**
  * Capture the page the user is looking at. Never throws: a page that cannot
  * be read comes back with empty text (the daemon injects nothing for it).
@@ -214,24 +224,281 @@ export function capturePageContext(doc: Document = document): PageContext {
     const win = doc.defaultView;
     path = clip(win?.location?.pathname || "", PAGE_PATH_MAX);
     const root = contentRoot(doc);
+    title = pageTitle(doc, root);
     if (root) {
-      // The page's own name first: document.title can carry the bell's
-      // "(3)" count prefix, the h1 is what the user reads on screen.
-      const h1 = root.querySelector("h1") || doc.querySelector("h1");
-      title = clip(h1?.textContent || "", PAGE_TITLE_MAX);
       const { text: body, overflow } = readableText(root, win);
       // A walk that stopped early is a cut even when what it kept is short
       // (a page that is mostly whitespace collapses below the cap).
       text = capText(body, PAGE_CONTEXT_MAX_CHARS, overflow);
     }
-    if (!title) {
-      const named = doc.documentElement?.getAttribute("data-ij-title") || doc.title || "";
-      title = clip(named, PAGE_TITLE_MAX);
-    }
   } catch {
     /* a page that cannot be read is an empty capture, never a throw */
   }
   return { title, path, text };
+}
+
+/* ------------------------------------------------------------------------ *
+ * Point at a thing on the page (next leaps 38-c, R5.32)
+ * ------------------------------------------------------------------------ */
+
+/**
+ * What Chat beside's **Point** sends about the ONE thing the user clicked:
+ * the shape the browser add-on's "Point at it" already sends
+ * (`schemas.PointedElement`), without what only a web page has (a tab, a css
+ * selector); the turn body adds `dashboard: true`. Read with the SAME skip
+ * rules as the page capture above, so it is never a field's value, never
+ * what is typed in a box, never this panel, a dialog, the sidebar or a
+ * terminal's screen.
+ */
+export interface PointedThing {
+  /** The page's own name (its h1), as the page capture reads it. */
+  title: string;
+  /** The page's path ("/schedules"). */
+  url: string;
+  role: string;
+  name: string;
+  tag: string;
+  /** A field's declared TYPE ("text", "password"): never what is in it. */
+  input_type: string;
+  /** The visible text of the thing, outside any field. */
+  text: string;
+}
+
+/** The daemon's bounds (`schemas.POINTED_SHORT_CHARS`, `_NAME_`, `_TEXT_`). */
+export const POINTED_SHORT_MAX = 40;
+export const POINTED_NAME_MAX = 200;
+export const POINTED_TEXT_MAX = 300;
+
+/** A row or a card: what a click inside one means. A table's header row is
+ *  not a row of the list (`meantElement` steps past it). */
+const THING_SELECTOR = [
+  "tr",
+  "[role='row']",
+  "li",
+  "[role='listitem']",
+  "article",
+  "[role='article']",
+  // components/ui.Card: every card on a page is this section.
+  ".card-surface",
+].join(",");
+
+/** A control: what a click means when it is in no row or card. */
+const CONTROL_SELECTOR = [
+  "button",
+  "a[href]",
+  "summary",
+  "input",
+  "select",
+  "textarea",
+  "[role='button']",
+  "[role='link']",
+  "[role='tab']",
+  "[role='menuitem']",
+  "[role='checkbox']",
+  "[role='switch']",
+  "[role='radio']",
+  "[role='option']",
+].join(",");
+
+/** Fields: their value is what the user typed or chose, and is never read. */
+const FIELD_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA"]);
+
+/** Roles a tag has without a `role` attribute (what a reader would say). */
+const IMPLICIT_ROLES: Record<string, string> = {
+  TR: "row",
+  LI: "listitem",
+  ARTICLE: "article",
+  BUTTON: "button",
+  SUMMARY: "button",
+  SELECT: "combobox",
+  TEXTAREA: "textbox",
+  H1: "heading",
+  H2: "heading",
+  H3: "heading",
+  H4: "heading",
+  H5: "heading",
+  H6: "heading",
+  TABLE: "table",
+  TD: "cell",
+  TH: "columnheader",
+  P: "paragraph",
+  UL: "list",
+  OL: "list",
+  FORM: "form",
+  SECTION: "region",
+};
+
+/** Inside `root`, and not `root` itself (pointing at the whole page is
+ *  "about this page", which every message already carries). */
+function within(root: Element, el: Element): boolean {
+  return el !== root && root.contains(el);
+}
+
+/** In a part the page capture never reads (this panel, a dialog, the
+ *  sidebar, a box being typed in, a hidden part, a terminal's screen). */
+function inSkippedPart(el: Element): boolean {
+  try {
+    return el.closest(SKIP_SELECTOR) !== null;
+  } catch {
+    return true;
+  }
+}
+
+function fieldType(el: Element): string {
+  const tag = el.tagName.toUpperCase();
+  if (tag === "INPUT") return (el.getAttribute("type") || "text").trim().toLowerCase() || "text";
+  return tag.toLowerCase();
+}
+
+/** One line, runs of space collapsed, cut to `max` with "…". */
+function flatCap(raw: string, max: number): string {
+  const t = (raw || "").replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+function firstLine(raw: string): string {
+  for (const line of (raw || "").split("\n")) {
+    const t = line.trim();
+    if (t) return t;
+  }
+  return "";
+}
+
+/** The readable text of one element, by the page capture's own walk (fields,
+ *  hidden parts and the panel skipped). "" for a part the walk skips. */
+function textOf(el: Element, win: Window | null): string {
+  if (skipElement(el, win)) return "";
+  return readableText(el, win).text;
+}
+
+function roleOf(el: Element): string {
+  const explicit = (el.getAttribute("role") || "").trim().split(/\s+/)[0] || "";
+  if (explicit) return explicit;
+  if (el.classList.contains("card-surface")) return "card";
+  const tag = el.tagName.toUpperCase();
+  if (tag === "INPUT") {
+    const t = fieldType(el);
+    if (t === "checkbox" || t === "radio") return t;
+    if (t === "range") return "slider";
+    if (t === "button" || t === "submit" || t === "reset" || t === "image") return "button";
+    return "textbox";
+  }
+  if (tag === "A") return el.hasAttribute("href") ? "link" : "";
+  return IMPLICIT_ROLES[tag] ?? "";
+}
+
+function labelFor(el: Element, doc: Document): Element | null {
+  const id = el.getAttribute("id");
+  if (id) {
+    for (const label of Array.from(doc.querySelectorAll("label"))) {
+      if (label.getAttribute("for") === id) return label;
+    }
+  }
+  return el.closest("label");
+}
+
+/** Its accessible name, as a reader would say it, from what the PAGE wrote:
+ *  `aria-label`, the text `aria-labelledby` names, a field's label, a card's
+ *  heading, a row's first cell, else its first line. Never a value, never a
+ *  placeholder. */
+function nameOf(el: Element, doc: Document, win: Window | null): string {
+  const aria = (el.getAttribute("aria-label") || "").trim();
+  if (aria) return aria;
+  const by = (el.getAttribute("aria-labelledby") || "").trim();
+  if (by) {
+    const words = by
+      .split(/\s+/)
+      .map((id) => doc.getElementById(id))
+      .filter((x): x is HTMLElement => !!x && !FIELD_TAGS.has(x.tagName.toUpperCase()) && !inSkippedPart(x))
+      .map((x) => firstLine(textOf(x, win)))
+      .filter(Boolean)
+      .join(" ");
+    if (words) return words;
+  }
+  const tag = el.tagName.toUpperCase();
+  if (FIELD_TAGS.has(tag)) {
+    // A field is named by its label, never by what is in it.
+    const label = labelFor(el, doc);
+    return label && !inSkippedPart(label) ? firstLine(textOf(label, win)) : "";
+  }
+  if (tag === "TR") {
+    for (const cell of Array.from(el.children)) {
+      if (!CELL_TAGS.has(cell.tagName.toUpperCase())) continue;
+      const t = firstLine(textOf(cell, win));
+      if (t) return t;
+    }
+  } else {
+    const heading = el.querySelector("h1, h2, h3, h4, h5, h6, [role='heading']");
+    if (heading && !inSkippedPart(heading)) {
+      const t = firstLine(textOf(heading, win));
+      if (t) return t;
+    }
+  }
+  return firstLine(textOf(el, win)) || (el.getAttribute("title") || "").trim();
+}
+
+/**
+ * The element a click on `node` means on an Iron Jarvis page: the nearest
+ * ROW or CARD around it (a click on a schedule's name means its row), else
+ * the nearest control, else the nearest block. Null when it is outside the
+ * page's content (`#main-content`), inside a part the page capture never
+ * reads (this panel, a dialog, the sidebar, a box being typed in, a hidden
+ * part, a terminal's screen), or the whole page itself. Never throws.
+ */
+export function meantElement(node: Node | null, doc: Document = document): Element | null {
+  try {
+    const start = node && node.nodeType === 3 ? node.parentElement : (node as Element | null);
+    if (!start || start.nodeType !== 1) return null;
+    const root = contentRoot(doc);
+    if (!root || !within(root, start) || inSkippedPart(start)) return null;
+    let thing = start.closest(THING_SELECTOR);
+    while (thing && thing.tagName.toUpperCase() === "TR" && thing.parentElement?.tagName.toUpperCase() === "THEAD") {
+      thing = thing.parentElement.closest(THING_SELECTOR);
+    }
+    if (thing && within(root, thing)) return thing;
+    const control = start.closest(CONTROL_SELECTOR);
+    if (control && within(root, control)) return control;
+    for (let el: Element | null = start; el && el !== root; el = el.parentElement) {
+      const tag = el.tagName.toUpperCase();
+      if (BLOCK_TAGS.has(tag) || CELL_TAGS.has(tag)) return el;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What is sent about one pointed thing, or null when there is nothing to say
+ * (or it is not part of the page's content). The same skip rules as the page
+ * capture: a field is described by its role, its label and its TYPE, never
+ * its value; a row's text leaves out every box in it. Every field is cut to
+ * the daemon's bound. Never throws.
+ */
+export function pointedFrom(el: Element | null, doc: Document = document): PointedThing | null {
+  if (!el) return null;
+  try {
+    const root = contentRoot(doc);
+    if (!root || !within(root, el) || inSkippedPart(el)) return null;
+    const win = doc.defaultView;
+    const tag = el.tagName.toUpperCase();
+    const field = FIELD_TAGS.has(tag);
+    const role = flatCap(roleOf(el), POINTED_SHORT_MAX);
+    const name = flatCap(nameOf(el, doc, win), POINTED_NAME_MAX);
+    const text = field ? "" : flatCap(textOf(el, win), POINTED_TEXT_MAX);
+    if (!role && !name && !text) return null;
+    return {
+      title: pageTitle(doc, root),
+      url: clip(win?.location?.pathname || "", PAGE_PATH_MAX),
+      role,
+      name,
+      tag: flatCap(tag.toLowerCase(), POINTED_SHORT_MAX),
+      input_type: field ? flatCap(fieldType(el), POINTED_SHORT_MAX) : "",
+      text,
+    };
+  } catch {
+    return null;
+  }
 }
 
 interface Stashed {

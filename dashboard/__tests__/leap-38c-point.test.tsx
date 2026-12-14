@@ -1,0 +1,431 @@
+/**
+ * Next leaps 38-c (R5.32): point at a thing on the page.
+ *
+ * In Chat beside, **Point** lets the user click ONE row or card on the page;
+ * their next message is about that thing ("why did this one fail?"). What
+ * must hold:
+ *  - the click goes to Iron Jarvis, never to the page (pointing at "Delete"
+ *    deletes nothing), and picks the row or card around it;
+ *  - the next message carries the thing as `pointed` (the add-on's shape,
+ *    `dashboard: true`): its role, name, tag, a field's TYPE and the visible
+ *    text, the page's title and path; NEVER an input's value (a box in the
+ *    row, a box pointed at itself, a chosen option, a box being typed in);
+ *  - it is for that one message: the chip goes at the send, the next message
+ *    carries none, and the model's history holds the user's words only;
+ *  - the sent message keeps one line naming what it was about, saved with
+ *    the chat;
+ *  - Esc cancels, a press the pick cannot take goes through and ends it, a
+ *    minute ends it, the keyboard can point (Enter on a focused control),
+ *    and going to another page drops what was pointed at;
+ *  - on a phone the sheet steps aside while the user clicks; its bar has
+ *    Cancel.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+const routerState = vi.hoisted(() => ({ pathname: "/schedules" }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => routerState.pathname,
+  useRouter: () => ({ push: () => {} }),
+}));
+vi.mock("next/link", () => ({
+  default: ({ children, href, ...rest }: React.ComponentProps<"a">) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+const H = vi.hoisted(() => ({
+  puts: [] as { path: string; body: Record<string, unknown> }[],
+  threads: {} as Record<string, Record<string, unknown>>,
+}));
+vi.mock("@/lib/api", () => {
+  class ApiError extends Error {
+    status: number;
+    constructor(message: string, status = 500) {
+      super(message);
+      this.status = status;
+    }
+  }
+  return {
+    ApiError,
+    API_BASE: "",
+    ijToken: () => "",
+    get: async (path: string) => {
+      if (path === "/settings") return { settings: {} };
+      const kept = path.startsWith("/chat/threads/") ? H.threads[decodeURIComponent(path.slice(14))] : undefined;
+      if (kept) return kept;
+      throw new ApiError("not found", 404);
+    },
+    post: async () => ({}),
+    put: async (path: string, body: Record<string, unknown>) => {
+      H.puts.push({ path, body });
+      return { id: "th_point" };
+    },
+  };
+});
+
+const S = vi.hoisted(() => ({ bodies: [] as Record<string, unknown>[] }));
+vi.mock("@/lib/useChatStream", () => ({
+  useLiveText: (s: { text?: string }) => s?.text ?? "",
+  StreamError: class StreamError extends Error {
+    partial = "";
+  },
+  useChatStream: () => ({
+    streaming: false,
+    text: "",
+    tools: [],
+    approval: null,
+    run: async (body: Record<string, unknown>) => {
+      S.bodies.push(body);
+      return { reply: "It could not find the folder." };
+    },
+    abort: () => {},
+  }),
+}));
+vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: [], connected: false }) }));
+vi.mock("react-markdown", () => ({ default: ({ children }: { children?: string }) => <div>{children}</div> }));
+vi.mock("remark-gfm", () => ({ default: () => {} }));
+
+import { RideAlong } from "@/components/RideAlong";
+import { CHAT_BESIDE_OPEN_KEY, __resetChatBeside, pointedLabel } from "@/lib/chatBeside";
+import { POINT_TIMEOUT_MS, POINTING_ATTR, startPointing } from "@/lib/besidePoint";
+import { meantElement, pointedFrom } from "@/lib/pageContext";
+
+const SECRETS = ["SECRET-TYPED-NOTE", "SECRET-TYPED-ADDRESS", "SECRET-CHOSEN", "SECRET-DRAFT", "SECRET-TEXTAREA"];
+
+const calls = { del: 0, nav: 0, card: 0 };
+
+function Page() {
+  return (
+    <>
+      <nav>
+        <button type="button" data-testid="nav-watchers" onClick={() => (calls.nav += 1)}>
+          Watchers
+        </button>
+      </nav>
+      <main>
+        <div id="main-content">
+          <h1>Schedules</h1>
+          <section className="card-surface" data-testid="card-schedules">
+            <header>
+              <h2>Schedules · 2</h2>
+            </header>
+            <table>
+              <thead>
+                <tr data-testid="head-row">
+                  <th data-testid="head-name">Name</th>
+                  <th>Last result</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-testid="row-monday">
+                  <td>
+                    <span data-testid="monday-name">Monday backup</span>
+                  </td>
+                  <td>Failed: the folder was not found</td>
+                  <td>
+                    <input aria-label="Note" defaultValue="SECRET-TYPED-NOTE" />
+                    <select aria-label="Repeat" defaultValue="b">
+                      <option value="a">Daily</option>
+                      <option value="b">SECRET-CHOSEN</option>
+                    </select>
+                    <textarea aria-label="Why" defaultValue="SECRET-TEXTAREA" />
+                    <button type="button" data-testid="monday-delete" onClick={() => (calls.del += 1)}>
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+                <tr data-testid="row-friday">
+                  <td>Friday prices</td>
+                  <td>Ran fine</td>
+                  <td />
+                </tr>
+              </tbody>
+            </table>
+          </section>
+          <section className="card-surface" data-testid="card-plain" onMouseDown={() => (calls.card += 1)}>
+            <header>
+              <h2>Add schedule</h2>
+            </header>
+            <p>Pick a time.</p>
+          </section>
+          <label htmlFor="who">Send to</label>
+          <input id="who" type="email" data-testid="who" defaultValue="SECRET-TYPED-ADDRESS" />
+          <div contentEditable suppressContentEditableWarning data-testid="draft">
+            SECRET-DRAFT
+          </div>
+          <div role="dialog" data-testid="a-dialog">
+            <button type="button">In a dialog</button>
+          </div>
+        </div>
+      </main>
+    </>
+  );
+}
+
+function openPanel() {
+  window.localStorage.setItem(CHAT_BESIDE_OPEN_KEY, "1");
+  return render(
+    <>
+      <Page />
+      <RideAlong />
+    </>,
+  );
+}
+
+async function pressPoint() {
+  fireEvent.click(await screen.findByTestId("chat-beside-point"));
+  await waitFor(() => expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument());
+}
+
+async function send(words: string) {
+  const before = S.bodies.length;
+  fireEvent.change(screen.getByTestId("chat-beside-box"), { target: { value: words } });
+  fireEvent.click(screen.getByTestId("chat-beside-send"));
+  await waitFor(() => expect(S.bodies.length).toBe(before + 1));
+  return S.bodies[before] as Record<string, unknown> & { pointed?: Record<string, unknown> };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  __resetChatBeside();
+  H.puts = [];
+  H.threads = {};
+  S.bodies = [];
+  calls.del = 0;
+  calls.nav = 0;
+  calls.card = 0;
+  routerState.pathname = "/schedules";
+  window.history.pushState({}, "", "/schedules");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  window.history.pushState({}, "", "/");
+});
+
+describe("Point, then a click on a row", () => {
+  it("the click goes to Iron Jarvis, and the next message carries that row as data", async () => {
+    openPanel();
+    await pressPoint();
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(true);
+    // A click on the row's own Delete: the page never sees it, the row is picked.
+    fireEvent.pointerDown(screen.getByTestId("monday-delete"));
+    fireEvent.mouseDown(screen.getByTestId("monday-delete"));
+    fireEvent.click(screen.getByTestId("monday-delete"));
+    expect(calls.del).toBe(0);
+    await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
+    expect(screen.queryByTestId("chat-beside-pointing")).toBeNull();
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
+    // The pick is over: the page has its clicks back.
+    fireEvent.click(screen.getByTestId("monday-delete"));
+    expect(calls.del).toBe(1);
+
+    const body = await send("why did this one fail?");
+    expect(body.pointed).toEqual({
+      title: "Schedules",
+      url: "/schedules",
+      role: "row",
+      name: "Monday backup",
+      tag: "tr",
+      input_type: "",
+      text: expect.stringContaining("Monday backup | Failed: the folder was not found"),
+      dashboard: true,
+    });
+    // An input's value is never sent: not the row's box, its choice, its text box.
+    const wire = JSON.stringify(body);
+    for (const secret of SECRETS) expect(wire).not.toContain(secret);
+    // The model's history holds the user's words only.
+    expect(body.messages).toEqual([{ role: "user", content: "why did this one fail?" }]);
+    // The chip is gone; the sent message names what it was about, and is saved so.
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+    expect(screen.getByTestId("chat-beside-pointed-at")).toHaveTextContent("Pointed at “Monday backup”");
+    await waitFor(() => expect(H.puts.length).toBeGreaterThan(0));
+    const saved = H.puts[H.puts.length - 1].body.messages as Record<string, unknown>[];
+    expect(saved[0]).toMatchObject({ role: "user", content: "why did this one fail?", pointedAt: "Monday backup" });
+
+    // For one message only.
+    await waitFor(() => expect(screen.getByText("It could not find the folder.")).toBeInTheDocument());
+    const next = await send("and the Friday one?");
+    expect("pointed" in next).toBe(false);
+  });
+
+  it("an input's value is never sent: a box pointed at itself gives its label and its type", async () => {
+    openPanel();
+    await pressPoint();
+    fireEvent.click(screen.getByTestId("who"));
+    await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Send to”"));
+    const body = await send("who gets this?");
+    expect(body.pointed).toMatchObject({ role: "textbox", name: "Send to", tag: "input", input_type: "email", text: "" });
+    const wire = JSON.stringify(body);
+    for (const secret of SECRETS) expect(wire).not.toContain(secret);
+  });
+
+  it("a card is named by its heading; a header row means the card it is in", () => {
+    openPanel();
+    const card = screen.getByTestId("card-plain");
+    expect(meantElement(card.querySelector("p"))).toBe(card);
+    expect(pointedFrom(card)).toMatchObject({ role: "card", name: "Add schedule", tag: "section" });
+    expect(meantElement(screen.getByTestId("head-name"))).toBe(screen.getByTestId("card-schedules"));
+    expect(meantElement(screen.getByTestId("monday-name").firstChild)).toBe(screen.getByTestId("row-monday"));
+  });
+
+  it("a part the page capture never reads cannot be pointed at", async () => {
+    openPanel();
+    const panel = await screen.findByTestId("chat-beside");
+    for (const el of [
+      panel,
+      screen.getByTestId("draft"),
+      screen.getByTestId("a-dialog").querySelector("button"),
+      screen.getByTestId("nav-watchers"),
+      document.getElementById("main-content"),
+    ]) {
+      expect(meantElement(el)).toBeNull();
+      expect(pointedFrom(el)).toBeNull();
+    }
+  });
+});
+
+describe("the ways a pick ends", () => {
+  it("Esc cancels it and leaves the panel open", async () => {
+    openPanel();
+    await pressPoint();
+    fireEvent.keyDown(screen.getByTestId("chat-beside-box"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+    expect(screen.getByTestId("chat-beside")).toBeInTheDocument();
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
+    expect(document.querySelector("[data-testid='beside-point-box']")).toBeNull();
+  });
+
+  it("a press it cannot take goes through and ends it", async () => {
+    openPanel();
+    await pressPoint();
+    const nav = screen.getByTestId("nav-watchers");
+    fireEvent.pointerDown(nav);
+    fireEvent.mouseDown(nav);
+    fireEvent.click(nav);
+    expect(calls.nav).toBe(1);
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+    // A box being typed in is not taken either: the press goes to it.
+    await pressPoint();
+    fireEvent.pointerDown(screen.getByTestId("draft"));
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+  });
+
+  it("the panel's own presses are its own: Point again stops, and the box takes typing", async () => {
+    openPanel();
+    await pressPoint();
+    fireEvent.change(screen.getByTestId("chat-beside-box"), { target: { value: "typed while pointing" } });
+    expect((screen.getByTestId("chat-beside-box") as HTMLTextAreaElement).value).toBe("typed while pointing");
+    expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("chat-beside-point"));
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+  });
+
+  it("Enter on a focused control of a row points at the row, and the control does not run", async () => {
+    openPanel();
+    await pressPoint();
+    const del = screen.getByTestId("monday-delete");
+    del.focus();
+    fireEvent.keyDown(del, { key: "Enter" });
+    fireEvent.keyUp(del, { key: "Enter" });
+    expect(calls.del).toBe(0);
+    await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
+    // The question is next: the box has the focus.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("chat-beside-box")));
+  });
+
+  it("going to another page drops what was pointed at", async () => {
+    const view = openPanel();
+    await pressPoint();
+    fireEvent.click(screen.getByTestId("row-friday"));
+    await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Friday prices"));
+    routerState.pathname = "/watchers";
+    view.rerender(
+      <>
+        <Page />
+        <RideAlong />
+      </>,
+    );
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointed")).toBeNull());
+    const body = await send("and this?");
+    expect("pointed" in body).toBe(false);
+  });
+
+  it("the chip's Remove drops it before the send", async () => {
+    openPanel();
+    await pressPoint();
+    fireEvent.click(screen.getByTestId("row-friday"));
+    fireEvent.click(await screen.findByTestId("chat-beside-pointed-remove"));
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+    const body = await send("what is on this page?");
+    expect("pointed" in body).toBe(false);
+  });
+
+  it("a minute with no click gives the page its clicks back", () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, "", "/schedules");
+    render(<Page />);
+    const ends: string[] = [];
+    startPointing({ own: () => [], onPick: () => {}, onEnd: (why) => ends.push(why) });
+    vi.advanceTimersByTime(POINT_TIMEOUT_MS - 1);
+    expect(ends).toEqual([]);
+    // Still picking: a press on the card goes to Iron Jarvis.
+    fireEvent.mouseDown(screen.getByTestId("card-plain"));
+    expect(calls.card).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(ends).toEqual(["timeout"]);
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
+    fireEvent.mouseDown(screen.getByTestId("card-plain"));
+    expect(calls.card).toBe(1);
+  });
+});
+
+describe("on a phone", () => {
+  it("the sheet steps aside while the user clicks; its bar has Cancel", async () => {
+    openPanel();
+    const aside = await screen.findByTestId("chat-beside");
+    expect(aside.className).toMatch(/(^| )fixed inset-0 z-50 flex /);
+    await pressPoint();
+    expect(aside.className).toContain("hidden md:flex");
+    expect(aside.className).not.toMatch(/(^| )flex /);
+    const bar = screen.getByTestId("chat-beside-point-bar");
+    expect(bar.className).toContain("md:hidden");
+    expect(bar.className).toContain("fixed");
+    expect(bar.hasAttribute("data-no-page-context")).toBe(true);
+    // The bar's own press is the panel's: it is not swallowed as a pick.
+    fireEvent.click(screen.getByTestId("chat-beside-point-bar-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-point-bar")).toBeNull());
+    expect(aside.className).toMatch(/(^| )fixed inset-0 z-50 flex /);
+  });
+});
+
+describe("the words", () => {
+  it("a chip names the thing by its name, else its first words, cut", () => {
+    expect(pointedLabel({ name: "Monday backup", text: "x", role: "row", tag: "tr" })).toBe("Monday backup");
+    expect(pointedLabel({ name: "", text: "  Nightly   run failed ", role: "", tag: "p" })).toBe("Nightly run failed");
+    const long = pointedLabel({ name: "n".repeat(200), text: "", role: "", tag: "" });
+    expect(long.length).toBe(60);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("a kept chat shows what a message was about", async () => {
+    window.localStorage.setItem("ij.beside.thread", "th_kept");
+    H.threads.th_kept = {
+      messages: [
+        { role: "user", content: "why did this one fail?", pointedAt: "Monday backup" },
+        { role: "assistant", content: "The folder was gone." },
+      ],
+    };
+    openPanel();
+    expect(await screen.findByTestId("chat-beside-pointed-at")).toHaveTextContent("Pointed at “Monday backup”");
+  });
+});
+

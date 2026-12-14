@@ -16,7 +16,7 @@
  */
 
 import { useSyncExternalStore } from "react";
-import { isChatSurface, type PageContext } from "@/lib/pageContext";
+import { isChatSurface, type PageContext, type PointedThing } from "@/lib/pageContext";
 
 /** The chat's Auto tools switch on this device: `lib/deviceSettings`'s
  *  AUTO_TOOLS_STORAGE_KEY (pinned equal by the 38-a test). Not imported from
@@ -30,6 +30,35 @@ export const CHAT_BESIDE_WORDS = "Chat beside";
 export const OPEN_IN_CHAT_WORDS = "Open in Chat";
 /** The empty panel's one line. */
 export const CHAT_BESIDE_EMPTY_WORDS = "Ask about this page, or ask for a change to it.";
+
+/** 38-c: the press that lets the user click one row or card on the page
+ *  (VOCABULARY.md), and what it does when the pointer rests on it. */
+export const POINT_WORDS = "Point";
+export const POINT_TITLE_WORDS = "Point at a row or card on the page";
+/** The line while the pick waits for the click (and its way out). */
+export const POINTING_WORDS = "Click a row or card on the page.";
+export const POINT_CANCEL_WORDS = "Cancel";
+/** The chip's press that drops what was pointed at. */
+export const POINT_REMOVE_WORDS = "Remove";
+/** The longest name a chip or a sent message's line shows. */
+export const POINT_LABEL_MAX = 60;
+
+/** The words a chip or a sent message's line names the thing by: its name,
+ *  else its first words, else what it is; one line, cut. */
+export function pointedLabel(t: Pick<PointedThing, "name" | "text" | "role" | "tag">): string {
+  const raw = [t.name, t.text, t.role, t.tag].map((s) => (s || "").replace(/\s+/g, " ").trim()).find(Boolean) || "";
+  return raw.length > POINT_LABEL_MAX ? `${raw.slice(0, POINT_LABEL_MAX - 1)}…` : raw;
+}
+
+/** The chip above the box: what the next message is about. */
+export function pointingAtWords(label: string): string {
+  return `Pointing at “${label}”`;
+}
+
+/** Over a sent message: what it was about. */
+export function pointedAtWords(label: string): string {
+  return `Pointed at “${label}”`;
+}
 
 /** Open or closed, on this device (localStorage). */
 export const CHAT_BESIDE_OPEN_KEY = "ij.beside.open";
@@ -149,6 +178,9 @@ export interface BesideMessage {
 export function besideTurnBody(a: {
   history: readonly BesideMessage[];
   page: PageContext | null;
+  /** 38-c: the one thing pointed at for THIS message (`ChatBody.pointed`,
+   *  the add-on's shape with `dashboard: true`); never in the history. */
+  pointed?: PointedThing | null;
   threadId?: string | null;
   turnId?: string;
   autoTools?: boolean;
@@ -156,9 +188,24 @@ export function besideTurnBody(a: {
   /** Local only (lib/localOnlyChat): the daemon keeps the reply on this PC. */
   localOnly?: boolean;
 }): Record<string, unknown> {
+  const p = a.pointed;
   return {
     messages: a.history.map(({ role, content }) => ({ role, content })),
     ...(a.page ? { page_context: { title: a.page.title, path: a.page.path, text: a.page.text } } : {}),
+    ...(p
+      ? {
+          pointed: {
+            title: p.title,
+            url: p.url,
+            role: p.role,
+            name: p.name,
+            tag: p.tag,
+            input_type: p.input_type,
+            text: p.text,
+            dashboard: true,
+          },
+        }
+      : {}),
     ...(a.autoTools ? { auto_tools: true } : {}),
     ...(a.localOnly ? { local_only: true } : {}),
     ...(a.turnId ? { turn_id: a.turnId } : {}),

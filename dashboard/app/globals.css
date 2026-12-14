@@ -1031,3 +1031,11 @@ table {
     animation: none;
   }
 }
+
+/* Next leaps 38-c: while Chat beside's Point waits for a click, the page's
+   content shows a crosshair (lib/besidePoint sets the attribute on <html>
+   and always takes it off when the pick ends). */
+html[data-ij-pointing] #main-content,
+html[data-ij-pointing] #main-content * {
+  cursor: crosshair !important;
+}

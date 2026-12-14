@@ -1,0 +1,203 @@
+/**
+ * POINT (next leaps 38-c, R5.32 of the build-out plan): in Chat beside, the
+ * user presses **Point**, then clicks ONE row or card on the page; their
+ * next message is about that thing ("why did this one fail?"). This is the
+ * DOM half, the pick itself; the panel (components/ChatBesidePanel.tsx)
+ * draws the press, the line while it waits and the chip after it.
+ *
+ * WHILE A PICK RUNS
+ *  - a press on the page's content (`#main-content`) goes to Iron Jarvis,
+ *    never to the page: every pointer and mouse event whose target the pick
+ *    can take is swallowed in the CAPTURE phase on the window, before
+ *    React's root sees it, so pointing at "Delete" deletes nothing and a
+ *    tile is not dragged. The click picks `meantElement` (the row or card
+ *    around it);
+ *  - Enter or Space on a focused part of the page picks it the same way
+ *    (the keyboard's way to point); in a box being typed in, keys pass;
+ *  - the row under the pointer (or the focus) is outlined by one box that
+ *    takes no pointer events and is never part of the page capture;
+ *  - a press the pick cannot take (the sidebar, the title bar, a dialog, a
+ *    box being typed in) goes through untouched and ENDS the pick; the
+ *    panel's own parts (`own`) are never touched;
+ *  - Esc, a minute with no pick, or `stop()` end it.
+ *
+ * The dashboard is Iron Jarvis's own page: no other party's script runs in
+ * it, so unlike the browser add-on's picker (content/picker.ts) a press is
+ * not checked for `isTrusted`. A pick only fills the chip the user sees;
+ * nothing is sent until they send their message.
+ *
+ * What is sent about a pick is `pageContext.pointedFrom`: never a field's
+ * value.
+ */
+
+import { meantElement, pointedFrom, type PointedThing } from "@/lib/pageContext";
+
+/** A pick left waiting gives the page its clicks back after a minute (the
+ *  add-on's picker waits as long). */
+export const POINT_TIMEOUT_MS = 60_000;
+
+/** On `<html>` while a pick runs: globals.css shows a crosshair over the page. */
+export const POINTING_ATTR = "data-ij-pointing";
+
+/** Why a pick ended. */
+export type PointEnd = "picked" | "cancelled" | "left" | "timeout" | "stopped";
+
+/** Pointer and mouse events a pick swallows over the page (a press, its
+ *  release, its click, a double click, a middle click, a right click). */
+const PRESS_EVENTS = [
+  "pointerdown",
+  "pointerup",
+  "mousedown",
+  "mouseup",
+  "click",
+  "dblclick",
+  "auxclick",
+  "contextmenu",
+] as const;
+
+/** The press that ends a pick when it lands where the pick cannot take it. */
+const LEAVING_EVENTS = new Set<string>(["pointerdown", "mousedown"]);
+
+function isTyping(el: Element | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName.toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return (el as HTMLElement).isContentEditable === true || el.closest("[contenteditable='true'],[contenteditable='']") !== null;
+}
+
+/**
+ * Start a pick. Returns `stop()` (idempotent). `onPick` gets what is sent
+ * about the picked thing; `onEnd` is called once, whatever ended it.
+ */
+export function startPointing(opts: {
+  /** The panel's own elements: their events are never touched. */
+  own: () => readonly (Element | null | undefined)[];
+  onPick: (thing: PointedThing) => void;
+  onEnd: (why: PointEnd) => void;
+  doc?: Document;
+  timeoutMs?: number;
+}): () => void {
+  const doc = opts.doc ?? document;
+  const win = doc.defaultView;
+  if (!win) {
+    opts.onEnd("stopped");
+    return () => {};
+  }
+  let ended = false;
+  let shown: Element | null = null;
+
+  const box = doc.createElement("div");
+  box.setAttribute("data-no-page-context", "");
+  box.setAttribute("aria-hidden", "true");
+  box.setAttribute("data-testid", "beside-point-box");
+  Object.assign(box.style, {
+    position: "fixed",
+    display: "none",
+    pointerEvents: "none",
+    zIndex: "2147483646",
+    border: "2px solid rgb(var(--accent-rgb, 34 211 238))",
+    borderRadius: "8px",
+    background: "rgb(var(--accent-rgb, 34 211 238) / 0.08)",
+  } satisfies Partial<CSSStyleDeclaration>);
+  doc.body.appendChild(box);
+
+  const ownTarget = (t: EventTarget | null): boolean => {
+    if (!t || !(t as Node).nodeType) return false;
+    return opts.own().some((o) => !!o && o.contains(t as Node));
+  };
+
+  const outline = (el: Element | null) => {
+    shown = el;
+    if (!el) {
+      box.style.display = "none";
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    Object.assign(box.style, {
+      display: "block",
+      left: `${r.left - 3}px`,
+      top: `${r.top - 3}px`,
+      width: `${r.width + 6}px`,
+      height: `${r.height + 6}px`,
+    });
+  };
+
+  const swallow = (e: Event) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+
+  const pick = (el: Element): boolean => {
+    const thing = pointedFrom(el, doc);
+    if (!thing) return false;
+    opts.onPick(thing);
+    end("picked");
+    return true;
+  };
+
+  const onPress = (e: Event) => {
+    if (ownTarget(e.target)) return;
+    const meant = meantElement(e.target as Node | null, doc);
+    if (!meant) {
+      // Not something on the page: the press goes where it was going.
+      if (LEAVING_EVENTS.has(e.type)) end("left");
+      return;
+    }
+    swallow(e);
+    if (e.type === "click") pick(meant);
+  };
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      swallow(e);
+      end("cancelled");
+      return;
+    }
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const target = e.target as Element | null;
+    if (ownTarget(target) || isTyping(target)) return;
+    const meant = meantElement(target, doc);
+    if (!meant) return;
+    swallow(e);
+    if (pick(meant)) {
+      // The key's release must not press the control it was on either.
+      const once = (up: KeyboardEvent) => {
+        win.removeEventListener("keyup", once, true);
+        if (up.key === e.key) swallow(up);
+      };
+      win.addEventListener("keyup", once, true);
+    }
+  };
+
+  const onOver = (e: Event) => {
+    if (ownTarget(e.target)) return outline(null);
+    outline(meantElement(e.target as Node | null, doc));
+  };
+
+  const onScroll = () => outline(shown);
+
+  // The global clock (the window's, in a page), so a test can move it.
+  const timer = setTimeout(() => end("timeout"), opts.timeoutMs ?? POINT_TIMEOUT_MS);
+
+  function end(why: PointEnd) {
+    if (ended) return;
+    ended = true;
+    clearTimeout(timer);
+    for (const type of PRESS_EVENTS) win!.removeEventListener(type, onPress, true);
+    win!.removeEventListener("keydown", onKey, true);
+    win!.removeEventListener("mouseover", onOver, true);
+    win!.removeEventListener("focusin", onOver, true);
+    win!.removeEventListener("scroll", onScroll, true);
+    box.remove();
+    doc.documentElement.removeAttribute(POINTING_ATTR);
+    opts.onEnd(why);
+  }
+
+  for (const type of PRESS_EVENTS) win.addEventListener(type, onPress, true);
+  win.addEventListener("keydown", onKey, true);
+  win.addEventListener("mouseover", onOver, true);
+  win.addEventListener("focusin", onOver, true);
+  win.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  doc.documentElement.setAttribute(POINTING_ATTR, "");
+  return () => end("stopped");
+}

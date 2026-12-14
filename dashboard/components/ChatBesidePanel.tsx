@@ -26,6 +26,16 @@
  * lands as a card, the card announces it (lib/recordChanged), and the page
  * reads its rows again.
  *
+ * POINT (next leaps 38-c, R5.32): the composer's **Point** lets the user
+ * click one row or card on the page (lib/besidePoint: the click goes to Iron
+ * Jarvis, never to the page); a chip names it, and the NEXT message carries
+ * it as `pointed` (lib/pageContext.pointedFrom: never a field's value). It is
+ * for that one message: the chip goes at the send, and going to another page
+ * drops it. The sent message keeps one line naming what it was about
+ * (`pointedAt`, saved with the chat; the model's history is role and words
+ * only). On a phone the sheet steps aside while the user clicks, and a bar
+ * at the foot of the screen says what to do, with Cancel.
+ *
  * Local only follows the chat page's rule (lib/localOnlyChat, decision D3):
  * a NEW conversation starts on when "Start new chats local only" is on, else
  * on the user's last choice (both read at that moment, never cached: the panel
@@ -36,13 +46,15 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
-import { ArrowUp, MessageSquarePlus, Square, X } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { ArrowUp, MessageSquarePlus, MousePointerClick, Square, X } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
 import { useChatStream, StreamError, useLiveText } from "@/lib/useChatStream";
 import { mintTurnId } from "@/lib/turnRejoin";
 import { getDeviceId } from "@/lib/device";
 import { turnErrorText } from "@/lib/failureLine";
-import { capturePageContext } from "@/lib/pageContext";
+import { capturePageContext, type PointedThing } from "@/lib/pageContext";
+import { startPointing } from "@/lib/besidePoint";
 import { decodeConfigCards, type ConfigCard } from "@/lib/configCards";
 import { readLocalOnlyDefault } from "@/lib/localOnly";
 import { newChatLocalOnly } from "@/lib/localOnlyChat";
@@ -52,9 +64,17 @@ import {
   CHAT_BESIDE_WIDTH_KEY,
   CHAT_BESIDE_WORDS,
   OPEN_IN_CHAT_WORDS,
+  POINTING_WORDS,
+  POINT_CANCEL_WORDS,
+  POINT_REMOVE_WORDS,
+  POINT_TITLE_WORDS,
+  POINT_WORDS,
   besideAutoTools,
   besideTitle,
   besideTurnBody,
+  pointedAtWords,
+  pointedLabel,
+  pointingAtWords,
   readBesideThread,
   setChatBesideOpen,
   writeBesideThread,
@@ -122,7 +142,55 @@ export function ChatBesidePanel() {
   const [width, setWidth] = usePaneWidth(CHAT_BESIDE_WIDTH_KEY);
   const rootRef = useRef<HTMLElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const turnRef = useRef<string>("");
+  // 38-c: Point. A pick runs while `pointing`; what it picked waits for the
+  // next message in `pointed` (a ref too: the send reads it synchronously).
+  const pathname = usePathname() || "/";
+  const [pointing, setPointing] = useState(false);
+  const [pointed, setPointedState] = useState<PointedThing | null>(null);
+  const pointedRef = useRef<PointedThing | null>(null);
+  const stopPointRef = useRef<(() => void) | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const setPointed = useCallback((next: PointedThing | null) => {
+    pointedRef.current = next;
+    setPointedState(next);
+  }, []);
+  const stopPointing = useCallback(() => {
+    const stop = stopPointRef.current;
+    stopPointRef.current = null;
+    stop?.();
+    setPointing(false);
+  }, []);
+  function togglePoint() {
+    if (stopPointRef.current) {
+      stopPointing();
+      return;
+    }
+    stopPointRef.current = startPointing({
+      own: () => [rootRef.current, barRef.current],
+      onPick: (thing) => setPointed(thing),
+      onEnd: () => {
+        stopPointRef.current = null;
+        setPointing(false);
+      },
+    });
+    setPointing(true);
+  }
+  // A pick never outlives the panel.
+  useEffect(() => () => stopPointRef.current?.(), []);
+  // What was pointed at is about THIS page: another page drops it.
+  const pathRef = useRef(pathname);
+  useEffect(() => {
+    if (pathRef.current === pathname) return;
+    pathRef.current = pathname;
+    stopPointing();
+    setPointed(null);
+  }, [pathname, stopPointing, setPointed]);
+  // The question is next: once something is picked, the box has the focus.
+  useEffect(() => {
+    if (pointed) boxRef.current?.focus();
+  }, [pointed]);
   // One save at a time; the id is read INSIDE the chain so the first save's
   // "new" becomes a real id before the next save runs (the chat page's rule).
   const saveTarget = useRef<{ id: string | null }>({ id: null });
@@ -194,6 +262,10 @@ export function ChatBesidePanel() {
     if (!text || busy || turnRef.current) return;
     const turnId = mintTurnId();
     turnRef.current = turnId;
+    // 38-c: what was pointed at goes with THIS message only.
+    const pointedNow = pointedRef.current;
+    if (stopPointRef.current) stopPointing();
+    setPointed(null);
     setInput("");
     setError("");
     setBusy(true);
@@ -207,7 +279,10 @@ export function ChatBesidePanel() {
         kept ??
         (saveTarget.current.id ? false : newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal()));
     }
-    const history: Msg[] = [...messagesRef.current, { role: "user", content: text, turnId }];
+    const history: Msg[] = [
+      ...messagesRef.current,
+      { role: "user", content: text, turnId, ...(pointedNow ? { pointedAt: pointedLabel(pointedNow) } : {}) },
+    ];
     setMessages(history);
     queueSave(history);
     const box = saveTarget.current;
@@ -226,6 +301,7 @@ export function ChatBesidePanel() {
         besideTurnBody({
           history,
           page,
+          pointed: pointedNow,
           threadId: box.id,
           turnId,
           autoTools: besideAutoTools(),
@@ -304,7 +380,32 @@ export function ChatBesidePanel() {
 
   const ready = !!input.trim() && !busy;
   const asking = !!stream.approval;
+  const pointedName = pointed ? pointedLabel(pointed) : "";
   return (
+    <>
+    {pointing && (
+      // 38-c, a phone: the sheet steps aside while the user clicks the page;
+      // this bar at the foot of the screen says what to do (md and up the
+      // line sits in the panel's composer instead).
+      <div
+        ref={barRef}
+        role="status"
+        data-testid="chat-beside-point-bar"
+        data-no-page-context=""
+        className="fixed inset-x-3 bottom-3 z-50 flex items-center gap-3 rounded-xl border border-white/[0.08] bg-ink-950 px-3 py-2 text-[13px] text-zinc-200 shadow-2xl md:hidden"
+      >
+        <MousePointerClick size={15} aria-hidden className="shrink-0 text-accent-soft" />
+        <span className="min-w-0 flex-1">{POINTING_WORDS}</span>
+        <button
+          type="button"
+          onClick={stopPointing}
+          data-testid="chat-beside-point-bar-cancel"
+          className="shrink-0 rounded-lg px-2 py-1 text-[12px] text-accent-soft hover:bg-white/[0.06]"
+        >
+          {POINT_CANCEL_WORDS}
+        </button>
+      </div>
+    )}
     <aside
       ref={rootRef}
       aria-label={CHAT_BESIDE_WORDS}
@@ -314,10 +415,11 @@ export function ChatBesidePanel() {
       onKeyDown={onPanelKey}
       style={width === null ? undefined : ({ "--side-w": `${width}px` } as React.CSSProperties)}
       className={
-        // A phone: the whole screen, as a sheet over the page. A tablet
-        // (md): a panel over the right of the page, under the title bar.
+        // A phone: the whole screen, as a sheet over the page (stepped
+        // aside while Point waits for a click on the page). A tablet (md): a
+        // panel over the right of the page, under the title bar.
         // From lg: a column beside the page; from xl its width is the user's.
-        "fixed inset-0 z-50 flex flex-col bg-ink-950 " +
+        `fixed inset-0 z-50 ${pointing ? "hidden md:flex" : "flex"} flex-col bg-ink-950 ` +
         "md:left-auto md:top-10 md:z-30 md:w-[380px] md:border-l md:border-white/[0.06] md:shadow-2xl " +
         "lg:relative lg:inset-auto lg:z-auto lg:shrink-0 lg:bg-ink-950/60 lg:shadow-none " +
         // (Written out whole: Tailwind reads class names from the source.)
@@ -366,7 +468,17 @@ export function ChatBesidePanel() {
         )}
         {messages.map((m, i) =>
           m.role === "user" ? (
-            <div key={`${m.turnId ?? ""}-u-${i}`} className="flex justify-end">
+            <div key={`${m.turnId ?? ""}-u-${i}`} className="flex flex-col items-end gap-1">
+              {typeof m.pointedAt === "string" && m.pointedAt ? (
+                // 38-c: what this message was about (saved with the chat).
+                <p
+                  className="flex max-w-full items-center gap-1 truncate text-[11px] text-zinc-500"
+                  data-testid="chat-beside-pointed-at"
+                >
+                  <MousePointerClick size={11} aria-hidden className="shrink-0" />
+                  <span className="truncate">{pointedAtWords(m.pointedAt)}</span>
+                </p>
+              ) : null}
               <div className={PANE_USER_BUBBLE}>{m.content}</div>
             </div>
           ) : (
@@ -398,11 +510,52 @@ export function ChatBesidePanel() {
           aria-hidden={asking || undefined}
           className={`${asking ? "hidden" : "flex"} ${PANE_COMPOSER_CARD}`}
         >
+          {pointing ? (
+            // 38-c: the pick waits for a click on the page.
+            <div
+              role="status"
+              data-testid="chat-beside-pointing"
+              className="flex items-center gap-2 px-3 pt-2 text-[12px] text-zinc-300"
+            >
+              <MousePointerClick size={13} aria-hidden className="shrink-0 text-accent-soft" />
+              <span className="min-w-0 flex-1">{POINTING_WORDS}</span>
+              <button
+                type="button"
+                onClick={stopPointing}
+                data-testid="chat-beside-point-cancel"
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-accent-soft hover:bg-white/[0.06]"
+              >
+                {POINT_CANCEL_WORDS}
+              </button>
+            </div>
+          ) : pointed ? (
+            // 38-c: what the next message is about.
+            <div className="flex px-2 pt-2">
+              <span
+                data-testid="chat-beside-pointed"
+                className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] py-0.5 pl-2 pr-0.5 text-[12px] text-zinc-200"
+              >
+                <MousePointerClick size={12} aria-hidden className="shrink-0 text-accent-soft" />
+                <span className="truncate">{pointingAtWords(pointedName)}</span>
+                <button
+                  type="button"
+                  onClick={() => setPointed(null)}
+                  aria-label={POINT_REMOVE_WORDS}
+                  title={POINT_REMOVE_WORDS}
+                  data-testid="chat-beside-pointed-remove"
+                  className="grid h-5 w-5 shrink-0 place-items-center rounded-full text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                >
+                  <X size={11} aria-hidden />
+                </button>
+              </span>
+            </div>
+          ) : null}
           <label htmlFor="chat-beside-box" className="sr-only">
             Message
           </label>
           <textarea
             id="chat-beside-box"
+            ref={boxRef}
             data-testid="chat-beside-box"
             rows={2}
             value={input}
@@ -411,7 +564,21 @@ export function ChatBesidePanel() {
             placeholder="Ask about this page"
             className={PANE_COMPOSER_BOX}
           />
-          <div className="flex items-center justify-end px-2 pb-2">
+          <div className="flex items-center justify-between gap-2 px-2 pb-2">
+            <button
+              type="button"
+              onClick={togglePoint}
+              aria-pressed={pointing}
+              title={POINT_TITLE_WORDS}
+              data-testid="chat-beside-point"
+              className={
+                "flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-white/[0.06] " +
+                (pointing ? "bg-white/[0.06] text-accent-soft" : "text-zinc-400 hover:text-zinc-100")
+              }
+            >
+              <MousePointerClick size={14} aria-hidden />
+              {POINT_WORDS}
+            </button>
             {busy ? (
               <button
                 type="button"
@@ -440,5 +607,6 @@ export function ChatBesidePanel() {
         </div>
       </div>
     </aside>
+    </>
   );
 }
