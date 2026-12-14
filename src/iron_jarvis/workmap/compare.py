@@ -229,10 +229,11 @@ _ASK_END_RX = re.compile(
 _SECOND_ASK_RX = re.compile(r"^\s*(?:[,;:&]|(?:and|or|but|then|also|plus|vs|versus)\b)", re.IGNORECASE)
 #: How many more ends one ask may take in.
 _ASK_ENDS = 3
-#: H-31 (part D; H-30's open item, review 5): right after an end of an ask,
-#: an apostrophe s and a word: the end says WHOSE something is ("last
-#: time's figures", "last year's subscribers"), so it names something.
-_NAMES_SOMETHING_RX = re.compile(r"['\u2019]s\s+\w")
+#: H-31 (part D; H-30's open item, review 5; review 6 of H-31, the brief's
+#: rule): right after an end of an ask, an apostrophe s (straight or curly):
+#: the end says WHOSE something is ("last time's figures", "last year's
+#: venue"), so it is part of a name and the ask may run past it.
+_PART_OF_A_NAME_RX = re.compile(r"['\u2019]s\b")
 
 
 def _ask(words: str) -> "tuple[str, str, bool] | None":
@@ -245,12 +246,15 @@ def _ask(words: str) -> "tuple[str, str, bool] | None":
     the answer the line of choices suggests for "Budget with last time's
     figures" asked about "Budget" and told that other work's time.
 
-    H-31 (part D): a later end that names something
-    (:data:`_NAMES_SOMETHING_RX`: "… before I send it to last year's
-    subscribers") never closes an ask whose own end names nothing ("compare
-    the newsletter with last time"): the words between are the owner's own
-    sentence going on, not part of a name. After an end that names
-    something ("Budget with last time's figures"), the ask still runs on."""
+    H-31 (part D, the brief's rule): the ask runs past an end only when
+    that end is itself part of a name: followed straight away by an
+    apostrophe s (:data:`_PART_OF_A_NAME_RX`: "Budget with last time's
+    figures"), or by the next end with nothing between ("with last time
+    with last year"). Any other words after an end are the owner's own
+    sentence going on ("compare the newsletter with last time before I send
+    it to last year's subscribers", "... to check it against last year"),
+    so the ask ends there; a name holding an end with no apostrophe s
+    ("Budget with last time figures") is read to that end."""
     m = _ASK_RX.search(words)
     if not m:
         return None
@@ -263,7 +267,7 @@ def _ask(words: str) -> "tuple[str, str, bool] | None":
         between = n.group("between")
         if _SECOND_ASK_RX.match(between) or keys.words(between) & _COMPARE_FORMS:
             break
-        if not _NAMES_SOMETHING_RX.match(words, at) and _NAMES_SOMETHING_RX.match(words, n.end()):
+        if between.strip() and not _PART_OF_A_NAME_RX.match(words, at):
             break
         stop, at, last, held = n.start("end"), n.end(), bool(n.group("last")), True
     return words[start:stop], (LAST_TIME if last else A_YEAR_AGO), held

@@ -1871,14 +1871,17 @@ counts its work **By month and by year**. You do nothing different.
   as it is (with or without the "…"), it finds that work. A full stop,
   question mark or exclamation mark in a name is listed as a comma (inside
   a word, a space; at its start or end, left off), so a name holding them
-  works copied as it is listed. A name that itself holds "with last time"
-  or "to last year" works too: your ask runs to its last "with last time",
-  so that work's own earlier time is told, never the time of other work
-  whose name is its start ("Budget" for "Budget with last time's
-  figures"). Words later in the same sentence that say whose something is
-  ("Compare the newsletter with last time before I send it to last year's
-  subscribers.") are your own sentence going on, never part of the ask, so
-  the newsletter's last time is told. When two works'
+  works copied as it is listed. A name that itself holds "with last
+  time's" or "to last year's" works too: your ask runs on past those
+  words, so that work's own earlier time is told, never the time of other
+  work whose name is its start ("Budget" for "Budget with last time's
+  figures"). Without the "'s" ("Budget with last time figures") the ask
+  stops at the first "with last time" and reads "Budget": name such work
+  another way. Words later in the same sentence are your own sentence
+  going on, never part of the ask ("Compare the newsletter with last time
+  before I send it to last year's subscribers.", "Compare the report with
+  last time to check it against last year."), so the newsletter's or the
+  report's last time is told. When two works'
   names shorten to the same words, the reply asks you which you mean. An
   ask in such a chat that names no work is asked again. Work
   kept Local only, set aside or another client's is never among the names.
