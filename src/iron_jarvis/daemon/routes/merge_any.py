@@ -16,6 +16,8 @@ passing tasks, together in ONE preview (``harness/landing.preview_for``).
   the newest night with a summary). Git reads only, off the loop. The
   session's Branch view reads it for its own card (``Merge into <base>…``);
   chat's ``night_land_preview`` / ``night_land`` read it too.
+  ``&records=1``: only the sessions' merge records (no git call), which the
+  Branch view shows with their Undo in every state (review 6).
 * ``POST /build/merge {cards, night, preview_id}`` — MERGE exactly the
   landing with that id: the preview is read again and must still have it
   ("changed since you looked" otherwise, nothing changed); then 25-a's own
@@ -235,6 +237,42 @@ def look(d: Any, cards: list[str], night_raw: Any, *, leave_fixes: bool = False)
             "merges": merges[:5]}
 
 
+#: At most this many merge records in one answer.
+MAX_RECORDS = 5
+
+
+def records_of(d: Any, cards: list[str]) -> dict[str, Any]:
+    """THE MERGES of coding sessions' own branches (review 6 of 25-c):
+    ``{merges}``, the records kept under ``landing.BOARD_NIGHT`` (the Branch
+    view's, the board's and chat's merges of sessions only) that hold a step
+    of one of ``cards`` (``code:<thread>``, ``tool:<session>``), newest
+    first, at most :data:`MAX_RECORDS`. The session's Branch view shows the
+    newest one (its result, its Undo, why an Undo is refused) in every state
+    chat's words send the person there in: running, merged, stopped, undone,
+    and after its copy of the folder was removed. No git call; a card that
+    is not a session's matches nothing. BLOCKING (a database read)."""
+    from . import board_act as BA
+    from . import night_land as NL
+
+    mine: set[str] = set()
+    for card in clean_cards(cards):
+        kind, cid = BA.parse_card(card)
+        if kind in ("code", "tool") and cid:
+            mine.add(f"{kind}:{cid}")
+    if not mine:
+        return {"merges": []}
+    engine = d.platform.engine
+    active = NL._active_ids()  # noqa: SLF001
+    out: list[dict[str, Any]] = []
+    for rec in L.records_for_night(engine, L.BOARD_NIGHT):
+        steps = L._loads(rec.steps_json, [])  # noqa: SLF001
+        if any(isinstance(s, dict) and str(s.get("task_id") or "") in mine for s in steps):
+            out.append(L.view(L.settle_stale(engine, rec, active)))
+            if len(out) >= MAX_RECORDS:
+                break
+    return {"merges": out}
+
+
 async def look_now(d: Any, cards: list[str], night_raw: Any, *, leave_fixes: bool = False,
                    put_back: bool = True) -> dict[str, Any]:
     """:func:`look` off the loop; a night's settle a closed Iron Jarvis left
@@ -315,9 +353,13 @@ class MergeAnyBody(BaseModel):
 
 def register(app: FastAPI, d: Any) -> None:
     @app.get("/build/merge")
-    async def merge_look(card: list[str] = Query(default=[]), night: str = "") -> Any:  # noqa: B008
+    async def merge_look(card: list[str] = Query(default=[]), night: str = "",  # noqa: B008
+                         records: bool = False) -> Any:
         """25-c: the preview of any coding branches (and a night's passing
-        tasks) — git reads only."""
+        tasks) — git reads only. ``records``: only the sessions' merge
+        records (:func:`records_of`, no git call) — the Branch view's."""
+        if records:
+            return await asyncio.to_thread(records_of, d, clean_cards(card))
         try:
             return await look_now(d, clean_cards(card), night)
         except _Refusal as r:
@@ -338,4 +380,5 @@ def register(app: FastAPI, d: Any) -> None:
         return done
 
 
-__all__ = ["MAX_CARDS", "clean_cards", "entries_for", "look", "look_now", "night_of", "register", "start"]
+__all__ = ["MAX_CARDS", "MAX_RECORDS", "clean_cards", "entries_for", "look", "look_now", "night_of", "records_of",
+           "register", "start"]

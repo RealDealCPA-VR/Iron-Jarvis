@@ -197,14 +197,27 @@ export function PreviewCard({
   );
 }
 
-export function ResultLine({ merge, onChanged }: { merge: MergeRecord; onChanged: () => void }) {
+export function ResultLine({
+  merge,
+  onChanged,
+  onUndone,
+}: {
+  merge: MergeRecord;
+  onChanged: () => void;
+  /** Review 6 of 25-c: the Undo answered that this merge is undone (the
+   *  Branch view stops saying its work is in the base). */
+  onUndone?: (merge: MergeRecord) => void;
+}) {
   const [plan, setPlan] = useState<MergeRecord | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const read = useCallback(async () => {
+  const read = useCallback(async (): Promise<MergeRecord | null> => {
     try {
-      setPlan(await readMerge(merge.id));
+      const now = await readMerge(merge.id);
+      setPlan(now);
+      return now;
     } catch {
       setPlan(null);
+      return null;
     }
   }, [merge.id]);
   useEffect(() => {
@@ -256,9 +269,12 @@ export function ResultLine({ merge, onChanged }: { merge: MergeRecord; onChanged
                     try {
                       const done = await undoMerge(merge.id, undo.how);
                       if (done) setPlan(done);
+                      if (done?.undone) onUndone?.(done);
                     } catch (e) {
                       setProblem(errorWords(e));
-                      await read();
+                      // Undone elsewhere meanwhile (chat, Last night): said too.
+                      const now = await read();
+                      if (now?.undone) onUndone?.(now);
                     }
                     onChanged();
                   }}

@@ -16,7 +16,9 @@
  *    SAME preview and merge as Last night's "Merge all that passed" opens in
  *    place — its commits, files and clash before any press; "Merge it"
  *    merges exactly that in a copy with the tests after it, with Undo;
- *    components/harness/BranchMerge) — then "Remove the
+ *    components/harness/BranchMerge; the session's newest merge, its result
+ *    and its Undo, stays on this view in every state: BranchMergeRecord) —
+ *    then "Remove the
  *    worktree" — and Discard (two presses: the worktree goes to the trash,
  *    the branch stays, the session is archived);
  *  - v1.452.0 (readiness item 43, the owner's decision): ONE press, "Keep
@@ -33,8 +35,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { GitBranch, Loader2, RefreshCw } from "lucide-react";
 import { decodeChanges, type FileChange } from "@/components/chat/ChangedFiles";
 import { ChangesReview } from "@/components/harness/ChangesReview";
-import { BranchMerge } from "@/components/harness/BranchMerge";
+import { BranchMerge, BranchMergeRecord } from "@/components/harness/BranchMerge";
 import { sessionCard } from "@/lib/mergeAny";
+import type { MergeRecord } from "@/lib/nightLand";
 import { ConfirmButton } from "@/components/ui";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
@@ -134,10 +137,24 @@ export function BranchView({
   const [prFallback, setPrFallback] = useState(false);
   const [pr, setPr] = useState<PrInfo | null>(null);
   const [prUrl, setPrUrl] = useState(git.prUrl);
-  const [merged, setMerged] = useState<{ into: string; where: string } | null>(null);
+  // `record`/`note`: a merge made by the merge card (25-c) — its record's id,
+  // and the note it put on screen.
+  const [merged, setMerged] = useState<{ into: string; where: string; record?: string; note?: string } | null>(null);
   // 25-c: the merge card (the preview) is open in place.
   const [merging, setMerging] = useState(false);
   const [round, setRound] = useState(0);
+  // Review 6 of 25-c: an Undo of the merge this view made (from its card, its
+  // record line or chat) takes back "The work is in main" and its offer to
+  // remove the folder, and "Merge into main…" comes back once the branch is
+  // read again. A merge made another way (Keep these changes) is not a record.
+  const mergedRef = useRef(merged);
+  mergedRef.current = merged;
+  const mergeUndone = useCallback((m: MergeRecord) => {
+    const cur = mergedRef.current;
+    if (!m.undone || !cur?.record || cur.record !== m.id) return;
+    setMerged(null);
+    setNote((n) => (n === cur.note ? null : n));
+  }, []);
 
   const removed = git.removed;
   // Review (v1.378.0): only the NEWEST read is drawn — a read that started
@@ -375,11 +392,22 @@ export function BranchView({
       ? `Confirm: ${uncommitted === 1 ? "1 uncommitted file goes" : `${uncommitted} uncommitted files go`} to the trash`
       : "Confirm discard";
 
+  const card = sessionCard(sessionId, root);
+  const recordKey = `${refreshKey}:${round}`;
+  const bumpRound = () => {
+    setRound((n) => n + 1);
+    onChanged?.();
+  };
+
   if (removed) {
     return (
-      <p data-testid="pane-branch-removed" className="text-[13px] text-zinc-400">
-        This session&apos;s own copy of the folder was removed. The branch {git.branch} is kept in the repository.
-      </p>
+      <div className="min-w-0 space-y-2">
+        <p data-testid="pane-branch-removed" className="text-[13px] text-zinc-400">
+          This session&apos;s own copy of the folder was removed. The branch {git.branch} is kept in the repository.
+        </p>
+        {/* Review 6 of 25-c: its merge's result and Undo stay here. */}
+        <BranchMergeRecord card={card} readKey={recordKey} onChanged={bumpRound} />
+      </div>
     );
   }
 
@@ -504,19 +532,27 @@ export function BranchView({
         // 25-c: the same preview and merge as Merge all that passed; it
         // stays open once merged, so its result line and Undo stay here.
         <BranchMerge
-          card={sessionCard(sessionId, root)}
+          card={card}
           base={base}
           onClose={() => setMerging(false)}
-          onChanged={() => {
-            setRound((n) => n + 1);
-            onChanged?.();
-          }}
+          onChanged={bumpRound}
           onMerged={(m) => {
-            setMerged({ into: m.base || base, where: "" });
-            setNote(`Merged into ${m.base || base}.`);
+            const said = `Merged into ${m.base || base}.`;
+            setMerged({ into: m.base || base, where: "", record: m.id, note: said });
+            setNote(said);
           }}
+          onUndone={mergeUndone}
         />
       ) : null}
+      {/* Review 6 of 25-c: the newest merge's result and Undo, in every state
+          (the card shows its own while it is open). */}
+      <BranchMergeRecord
+        card={card}
+        readKey={recordKey}
+        hidden={merging && !!base}
+        onChanged={bumpRound}
+        onRecord={mergeUndone}
+      />
 
       {mode === "commit" ? (
         <div data-testid="branch-commit-box" className="space-y-1.5 rounded-xl bg-white/[0.03] p-2">

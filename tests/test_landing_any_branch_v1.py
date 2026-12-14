@@ -364,6 +364,55 @@ async def test_a_session_in_its_folder_directly_has_no_branch_to_merge(app, repo
     assert look["refused"] == [{"card": f"code:{view['id']}", "why": BA.MERGE_NO_BRANCH}], look
 
 
+async def test_a_sessions_merge_records_are_read_without_git_in_every_state_its_branch_view_shows(
+        app, repo, monkeypatch):
+    """Review 6 of 25-c: chat sends the person to the session's Branch view
+    for a merge of sessions' own branches (its result, its Undo, why an Undo
+    is refused). ``GET /build/merge?card=…&records=1`` answers that card's
+    records under the board's key, newest first, with no git call — also
+    once the session is merged and once it is archived (its copy of the
+    folder removed). A night's record and another session's are not its."""
+    from datetime import timezone
+
+    engine = app.state.platform.engine
+    code = await code_branch(app, repo, {"r.py": "R = 1\n"}, "Add r")
+    other = await code_branch(app, repo, {"q.py": "Q = 1\n"}, "Add q")
+    step = {"task_id": code["card"], "thread_id": code["sid"], "title": "Add r", "state": L.STEP_MERGED}
+    older = L.create_record(engine, night=L.BOARD_NIGHT, folder=str(repo), repo=str(repo), base="main",
+                            state=L.STOPPED, steps_json=json.dumps([step]), words="Stopped.")
+    newer = L.create_record(engine, night=L.BOARD_NIGHT, folder=str(repo), repo=str(repo), base="main",
+                            state=L.MERGED, steps_json=json.dumps([step]), words="Merged 1 branch into main.")
+    with session_scope(engine) as db:
+        rec = db.get(L.LandRecord, older["id"])
+        rec.created_at = rec.created_at - timedelta(minutes=5)
+        db.add(rec)
+        db.commit()
+    L.create_record(engine, night=NIGHT, folder=str(repo), repo=str(repo), base="main", state=L.MERGED,
+                    steps_json=json.dumps([step]), words="A night's merge.")
+    L.create_record(engine, night=L.BOARD_NIGHT, folder=str(repo), repo=str(repo), base="main", state=L.MERGED,
+                    steps_json=json.dumps([{**step, "task_id": other["card"]}]), words="Another session's.")
+
+    def no_git(*_a, **_k):
+        raise AssertionError("the records are read with no git call")
+
+    monkeypatch.setattr(B, "_g", no_git)
+    status, out = await asgi(app, "GET", url([code["card"]]) + "&records=1")
+    assert status == 200, out
+    assert [m["id"] for m in out["merges"]] == [newer["id"], older["id"]], out
+    assert out["merges"][0]["words"] == "Merged 1 branch into main." and "landings" not in out, out
+    # Archived (its copy of the folder removed): still its records.
+    with session_scope(engine) as db:
+        g = db.get(ChatThreadRecord, code["sid"])
+        g.archived_at = datetime.now(timezone.utc)
+        db.add(g)
+        db.commit()
+    status, out = await asgi(app, "GET", url([code["card"]]) + "&records=1")
+    assert status == 200 and [m["id"] for m in out["merges"]] == [newer["id"], older["id"]], out
+    # A card that is not a session's matches nothing.
+    status, out = await asgi(app, "GET", url(["night:abc", "pr:x"]) + "&records=1")
+    assert status == 200 and out == {"merges": []}, out
+
+
 def test_the_board_and_merge_all_read_the_same_preview():
     """One reader of a folder's landing (``landing._preview_group``): Merge
     all's ``preview`` and the board's ``preview_branch`` are this preview

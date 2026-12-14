@@ -13,16 +13,103 @@
  * card shows what is true now. At 390 px every line wraps.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { PreviewCard, ResultLine } from "@/components/harness/LastNightMerge";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
-import { decodeMergeLook, readMergeLook, startMergeAny, type MergeLook } from "@/lib/mergeAny";
+import { decodeMergeLook, readMergeLook, readMergeRecords, startMergeAny, type MergeLook } from "@/lib/mergeAny";
 import { MERGE_POLL_MS, mergeRunning, readMerge, runningWords, type MergeRecord } from "@/lib/nightLand";
 
 function errorWords(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Review 6 of 25-c: the session's NEWEST merge record, in its Branch view,
+ * with its result, its Undo (D-25.1) and why an Undo is refused — in every
+ * state chat's words send the person here in ("its result and its Undo are
+ * in the session's Changes pane, under Branch"): running (read again only
+ * while it runs and the window is visible), merged (when "Merge into main…"
+ * is gone), stopped, undone, and once its copy of the folder was removed.
+ * Read when the view opens and again on `readKey` (a turn ended, a press
+ * here), never the preview's git reads (GET /build/merge?…&records=1).
+ * `hidden`: the merge card is open and shows the record itself; this one
+ * still reads, so an Undo made elsewhere (chat) is told to the view.
+ */
+export function BranchMergeRecord({
+  card,
+  readKey,
+  hidden = false,
+  onChanged,
+  onRecord,
+}: {
+  card: string;
+  readKey: string;
+  hidden?: boolean;
+  onChanged: () => void;
+  /** Each record read or answered (an undone one: the view stops saying
+   *  the work is in the base). */
+  onRecord?: (merge: MergeRecord) => void;
+}) {
+  const [merge, setMerge] = useState<MergeRecord | null>(null);
+  const seq = useRef(0);
+  // A new callback from the parent never reads again.
+  const told = useRef(onRecord);
+  told.current = onRecord;
+  useEffect(() => {
+    const n = ++seq.current;
+    readMergeRecords([card]).then(
+      (all) => {
+        if (n !== seq.current) return;
+        const newest = all[0] ?? null;
+        setMerge(newest);
+        if (newest) told.current?.(newest);
+      },
+      () => {
+        // keep what was shown
+      },
+    );
+  }, [card, readKey]);
+
+  const running = mergeRunning(merge);
+  const poll = useCallback(async () => {
+    if (!merge) return;
+    try {
+      const now = await readMerge(merge.id);
+      if (now) {
+        setMerge(now);
+        if (!mergeRunning(now)) {
+          told.current?.(now);
+          onChanged();
+        }
+      }
+    } catch {
+      // read again on the next beat
+    }
+  }, [merge, onChanged]);
+  useVisibleInterval(() => void poll(), MERGE_POLL_MS, running);
+
+  if (!merge || hidden) return null;
+  return (
+    <div data-testid="branch-merge-record" className="min-w-0 space-y-1 rounded-xl bg-white/[0.03] p-2">
+      {running ? (
+        <p role="status" className="break-words text-[13px] text-zinc-300">
+          <Loader2 size={12} className="mr-1 inline animate-spin" aria-hidden />
+          {runningWords(merge)}
+        </p>
+      ) : (
+        // Its state in the key: a record read again as undone (an Undo from
+        // chat) is drawn from the record, never from a plan read before it.
+        <ResultLine
+          key={`${merge.id}:${merge.state}:${merge.undone}`}
+          merge={merge}
+          onChanged={onChanged}
+          onUndone={(m) => told.current?.(m)}
+        />
+      )}
+    </div>
+  );
 }
 
 export function BranchMerge({
@@ -31,6 +118,7 @@ export function BranchMerge({
   onClose,
   onMerged,
   onChanged,
+  onUndone,
 }: {
   /** The session's board card (`code:<id>` / `tool:<id>`, lib/mergeAny.sessionCard). */
   card: string;
@@ -41,6 +129,8 @@ export function BranchMerge({
   onMerged: (merge: MergeRecord) => void;
   /** Something changed (a merge ended, an Undo). */
   onChanged: () => void;
+  /** Review 6: an Undo here answered that the merge is undone. */
+  onUndone?: (merge: MergeRecord) => void;
 }) {
   const [look, setLook] = useState<MergeLook | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -146,7 +236,7 @@ export function BranchMerge({
             {runningWords(merge)}
           </p>
         ) : (
-          <ResultLine merge={merge} onChanged={onChanged} />
+          <ResultLine merge={merge} onChanged={onChanged} onUndone={onUndone} />
         )
       ) : landing ? (
         <>
@@ -157,7 +247,7 @@ export function BranchMerge({
           ) : null}
           <PreviewCard landing={landing} busy={busy} onMerge={() => void press()} />
           <p className="break-words text-[12px] text-zinc-500">Nothing is pushed. Undo puts it back.</p>
-          {look?.merges[0] ? <ResultLine merge={look.merges[0]} onChanged={onChanged} /> : null}
+          {look?.merges[0] ? <ResultLine merge={look.merges[0]} onChanged={onChanged} onUndone={onUndone} /> : null}
         </>
       ) : null}
       {problem ? (

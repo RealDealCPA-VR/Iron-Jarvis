@@ -80,6 +80,15 @@ export async function readMergeLook(cards: readonly string[], night = ""): Promi
   return decodeMergeLook(await get<unknown>(`/build/merge?${query(cards, night)}`));
 }
 
+/** Review 6 of 25-c: a session's own merge records only (no git call),
+ *  newest first: what its Branch view shows with its Undo in every state
+ *  chat's words send the person there in (running, merged, stopped, undone,
+ *  its copy of the folder removed). */
+export async function readMergeRecords(cards: readonly string[]): Promise<MergeRecord[]> {
+  const r = rec(await get<unknown>(`/build/merge?${query(cards)}&records=1`));
+  return list(r?.merges).map(decodeMerge).filter((m): m is MergeRecord => m !== null);
+}
+
 /** "Merge it": exactly the preview's landing (its id). */
 export async function startMergeAny(cards: readonly string[], previewId: string, night = ""): Promise<MergeRecord | null> {
   const r = rec(await post<unknown>("/build/merge", { cards: [...cards], night, preview_id: previewId }));

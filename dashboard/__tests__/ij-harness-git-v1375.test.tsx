@@ -477,6 +477,126 @@ describe("the Branch view", () => {
     expect((posted("/build/merge")[1].body as { preview_id: string }).preview_id).toBe("prev-2");
   });
 
+  // Review 6 of 25-c: the merge's Undo takes back what the view said about
+  // the merge, wherever the Undo is made (the card, the record line, chat),
+  // and the merge's record (its result, its Undo, why an Undo is refused)
+  // stays on the Branch view in every state chat's words send the person
+  // there in.
+  const RECORDS = "/build/merge?card=code%3As1&records=1";
+  const UNDONE = {
+    ...RECORD("merged"), undone: true, undo_how: "put_back",
+    undo_words: "Undone: main is back at abc1234, exactly as it was. Nothing was pushed.",
+  };
+  async function mergeThroughCard() {
+    api.gets["/build/merge?card=code%3As1"] = { night: "", landings: [LANDING], refused: [], merges: [] };
+    api.posts["POST /build/merge"] = { merge: RECORD("merged") };
+    api.gets["/build/night/land/land_1"] = RECORD("merged");
+    renderBranch();
+    await screen.findByText("cart.py");
+    fireEvent.click(screen.getByRole("button", { name: "Merge into main…" }));
+    const card = await screen.findByTestId("branch-merge-card");
+    // The record line reads the merge it made once it ends.
+    api.gets[RECORDS] = { merges: [RECORD("merged")] };
+    fireEvent.click(await within(card).findByRole("button", { name: "Merge it" }));
+    await screen.findByTestId("branch-merged");
+    expect(screen.getByTestId("branch-note")).toHaveTextContent("Merged into main.");
+    expect(screen.queryByRole("button", { name: "Merge into main…" })).toBeNull();
+    return card;
+  }
+  function saysNotMerged() {
+    expect(screen.queryByTestId("branch-merged")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove its copy of the folder" })).toBeNull();
+    expect(screen.queryByTestId("branch-note")).toBeNull();
+  }
+
+  it("review 6: an Undo from the merge card takes back 'The work is in main' and Merge into main… comes back", async () => {
+    const card = await mergeThroughCard();
+    api.posts["POST /build/night/land/land_1/undo"] = UNDONE;
+    fireEvent.click(await within(card).findByRole("button", { name: "Undo: put main back at abc1234" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Undo this merge?" }));
+    expect(await within(card).findByTestId("merge-undone")).toHaveTextContent("Undone: main is back at abc1234");
+    await waitFor(() => expect(screen.queryByTestId("branch-merged")).toBeNull());
+    saysNotMerged();
+    expect(posted("/build/night/land/land_1/undo")[0].body).toEqual({ how: "put_back" });
+    // The branch is read again (not in main): it can be merged again.
+    expect(await screen.findByRole("button", { name: "Merge into main…" })).toBeInTheDocument();
+  });
+
+  it("review 6: an Undo from the record line (the card closed) takes back the same", async () => {
+    const card = await mergeThroughCard();
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    const line = await screen.findByTestId("branch-merge-record");
+    expect(within(line).getByTestId("merge-result")).toHaveTextContent("Merged 1 branch into main.");
+    api.posts["POST /build/night/land/land_1/undo"] = UNDONE;
+    fireEvent.click(await within(line).findByRole("button", { name: "Undo: put main back at abc1234" }));
+    fireEvent.click(within(line).getByRole("button", { name: "Undo this merge?" }));
+    await waitFor(() => expect(screen.queryByTestId("branch-merged")).toBeNull());
+    saysNotMerged();
+    expect(await screen.findByRole("button", { name: "Merge into main…" })).toBeInTheDocument();
+  });
+
+  it("review 6: an Undo made elsewhere (chat) is read on the next read, and the view stops saying it is merged", async () => {
+    const card = await mergeThroughCard();
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    const line = await screen.findByTestId("branch-merge-record");
+    // Its Undo, read from the record before chat undid it.
+    expect(await within(line).findByRole("button", { name: "Undo: put main back at abc1234" })).toBeInTheDocument();
+    api.gets[RECORDS] = { merges: [UNDONE] };
+    api.gets["/build/night/land/land_1"] = UNDONE;
+    fireEvent.click(screen.getByRole("button", { name: "Read the branch again" }));
+    expect(await within(screen.getByTestId("branch-merge-record")).findByTestId("merge-undone")).toHaveTextContent(
+      "Undone: main is back at abc1234",
+    );
+    expect(within(screen.getByTestId("branch-merge-record")).queryByRole("button", { name: /^Undo/ })).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("branch-merged")).toBeNull());
+    saysNotMerged();
+    expect(posted("/build/night/land/land_1/undo")).toEqual([]);
+  });
+
+  it("review 6: a merged session's Branch view shows its merge, its Undo, and why an Undo is refused", async () => {
+    api.gets["/build/sessions/s1/git"] = status({ in_base: true, uncommitted: 0 });
+    api.gets[RECORDS] = { merges: [RECORD("merged")] };
+    api.gets["/build/night/land/land_1"] = RECORD("merged");
+    renderBranch({ git: { ...GIT, merged: true, merged_into: "main" } });
+    const line = await screen.findByTestId("branch-merge-record");
+    expect(within(line).getByTestId("merge-result")).toHaveTextContent("Merged 1 branch into main.");
+    expect(await within(line).findByRole("button", { name: "Undo: put main back at abc1234" })).toBeInTheDocument();
+    // "Merge into main…" is gone (it is merged); the record is not a preview.
+    expect(screen.queryByRole("button", { name: "Merge into main…" })).toBeNull();
+    expect(api.calls.filter((c) => c.path === "/build/merge?card=code%3As1")).toEqual([]);
+    cleanup();
+    // An Undo that cannot run says why, here (chat sends the person here).
+    const why = "Your checkout of main at C:\\work\\shop has changes that are not committed, so Undo cannot run now.";
+    api.gets["/build/night/land/land_1"] = { ...RECORD("merged"), undo: { how: "refused", words: why, button: "" } };
+    renderBranch({ git: { ...GIT, merged: true, merged_into: "main" } });
+    const again = await screen.findByTestId("branch-merge-record");
+    expect(await within(again).findByTestId("merge-undo-refused")).toHaveTextContent(why);
+    expect(within(again).queryByRole("button", { name: /^Undo/ })).toBeNull();
+  });
+
+  it("review 6: a merge started from chat is said here while it runs, and read until it ends", async () => {
+    api.gets[RECORDS] = { merges: [RECORD("running")] };
+    api.gets["/build/night/land/land_1"] = RECORD("running");
+    renderBranch();
+    const line = await screen.findByTestId("branch-merge-record");
+    await waitFor(() => expect(line).toHaveTextContent("Merging"));
+    api.gets["/build/night/land/land_1"] = RECORD("merged");
+    expect(
+      await within(screen.getByTestId("branch-merge-record")).findByTestId("merge-result", {}, { timeout: 4000 }),
+    ).toHaveTextContent("Merged 1 branch into main.");
+  });
+
+  it("review 6: once its copy of the folder was removed, its merge and its Undo are still here", async () => {
+    api.gets[RECORDS] = { merges: [RECORD("merged")] };
+    api.gets["/build/night/land/land_1"] = RECORD("merged");
+    renderBranch({ git: { ...GIT, removed: true, merged: true, merged_into: "main" } });
+    expect(await screen.findByTestId("pane-branch-removed")).toBeInTheDocument();
+    const line = await screen.findByTestId("branch-merge-record");
+    expect(within(line).getByTestId("merge-result")).toHaveTextContent("Merged 1 branch into main.");
+    expect(await within(line).findByRole("button", { name: "Undo: put main back at abc1234" })).toBeInTheDocument();
+    expect(api.calls.filter((c) => c.path.startsWith("/build/sessions/s1/git"))).toEqual([]);
+  });
+
   it("review: Discard's second press says nothing more when everything is committed", async () => {
     api.gets["/build/sessions/s1/git"] = status({ uncommitted: 0 });
     api.posts["POST /build/sessions/s1/git/discard"] = { moved: true, trash: "C:\\home\\trash\\x", note: "kept" };
