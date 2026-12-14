@@ -134,9 +134,11 @@ job waiting for an answer — one quiet line appears above the chat box, with
 In **Chat beside**, press **Point** (beside the send button), then click a row
 or a card on the page: a schedule, a watcher, a rule, a setting. The click goes to
 Iron Jarvis, not to the page, so pointing at a row's Delete button, at a
-button's icon or at a switch changes nothing; it points at the row. A click on
-a part of the page that cannot be pointed at, such as a terminal's screen,
-does nothing while you point. A chip
+button's icon or at a switch changes nothing; it points at the row. A double
+click counts as one: its second click does not reach the page either. A click
+on a part of the page that cannot be pointed at, such as a terminal's screen,
+does nothing while you point, and a preview inside the page (of an app you
+are building, or of a document) does not take the click. A chip
 above the message box says what you pointed at, for example
 **Pointing at “Monday backup”**. Now ask "why did this one fail?": your
 message goes with what that row shows on screen, and the answer is about it.
@@ -161,12 +163,15 @@ too.
 
 **With the keyboard,** press **Point**, move to a button, a link or a check box
 in the row with Tab, and press Enter or Space: that points at its row, and the
-button is not pressed. In a box you type in, the keys type as usual.
+button is not pressed. Holding the key down presses nothing and sends
+nothing, and holding Esc stops pointing without closing Chat beside. In a box
+you type in, the keys type as usual.
 
 **On a phone,** Chat beside steps aside while you tap a row, and a bar at the
 foot of the screen says what to do, with **Cancel**. After the tap it comes
 back with the chip. A touch on the page while you point does not reach the
-page, so a long press does not drag a card.
+page, so a long press does not drag a card, and a double tap counts as one
+tap.
 
 The line that says what a message was about shows in Chat beside; on the
 Chat page (**Open in Chat**) the message shows your words alone.
