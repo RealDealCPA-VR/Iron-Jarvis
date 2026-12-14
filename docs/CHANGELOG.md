@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.740.2
+
+**Emergency stop reaches coding work you sent to another computer, and Turn off stays off.** **Emergency stop** now also asks each of your other computers that holds coding work this computer sent it to stop that work, the same stop your phone sends with **stop 2**.
+
 ## v1.740.0
 
 **Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
@@ -77,7 +81,3 @@
 ## v1.722.0
 
 **Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
-
-## v1.721.0
-
-**Search by meaning finds past chats and past work too.** With **search by meaning** on, Iron Jarvis now finds an old conversation, an agent run or a piece of work by what it was about, not only by its words.
