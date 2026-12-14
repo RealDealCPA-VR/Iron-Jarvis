@@ -1814,6 +1814,9 @@ NOTED_WHY = (
 NOTED_BUILD_STATE = "Its build is under Fixes to Iron Jarvis itself: {words}"
 NOTED_BUILD_KEPT = "Its build was kept: the branch {branch} stays in your source folder."
 NOTED_BUILD_KEPT_NO_BRANCH = "Its build was kept on a branch of its own in your source folder."
+#: H-31: a kept note's title that names a client (or may name someone) is
+#: walled as the note's ways are: the card and chat's list say this instead.
+NOTED_WALLED_TITLE = "a request that may name someone (its words are left out, as in the note)"
 
 
 def noted_item(view: dict[str, Any], gate: Any = None, fix: Any = None, *, buildable: str = "",
@@ -1882,16 +1885,26 @@ def _noted(d: Any) -> Read:
     if str(getattr(config, "self_dev_root", "") or "").strip():
         gate = SF.build_gate(config, engine)
     tables: Any = None
-    if gate is not None and gate.code == SF.OPEN:
+    try:
+        # H-31: read once for every note: each title is walled as its ways are.
+        tables = M._client_tables(engine)
+    except Exception:  # noqa: BLE001 — not checked: no build offered unchecked, no title shown
+        log.warning("improvements inbox: the client list could not be read for the notes", exc_info=True)
+        tables = False
+
+    def walled(view: dict[str, Any]) -> bool:
+        if tables is False:
+            return True  # unsure: the title stays out (fail closed)
         try:
-            tables = M._client_tables(engine)
-        except Exception:  # noqa: BLE001 — not checked: no build offered unchecked
-            log.warning("improvements inbox: the client list could not be read for the notes", exc_info=True)
-            tables = False
+            return M.walled_title(view.get("title"), tables)
+        except Exception:  # noqa: BLE001 — unsure: the title stays out
+            return True
 
     def build(view: dict[str, Any]) -> dict[str, Any]:
         gid = str(view.get("id") or "")
         fix = fixes.get(gid)
+        if walled(view):
+            view = {**view, "title": NOTED_WALLED_TITLE}
         buildable = ""
         if gate is not None and gate.code == SF.OPEN and SF.note_builds_again(fix):
             if tables is False:

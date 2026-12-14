@@ -146,6 +146,9 @@ _SAID_LABEL = re.compile(
     r"(?<![^\W_])("
     r"api[ _-]?keys?|access[ _-]?(?:keys?|codes?|tokens?)|secret[ _-]?keys?|private[ _-]?keys?"
     r"|security[ _-]?codes?|pin[ _-]?(?:codes?|numbers?)"
+    # H-31: a label written as two words or with a sign ("pass code",
+    # "pass word", "pass-phrase"); "pass" alone is one only before ":" "="
+    r"|pass[ _-](?:words?|codes?|phrases?)"
     r"|passwords?|passwd|passcodes?|passphrases?|pwd|pw|pass"
     r"|pins?|secrets?|tokens?|keys?|log-?ins?|logons?|credentials?"
     r"|passwort|kennwort|contrase(?:ñ|n)as?|senhas?|mot de passe"
@@ -164,6 +167,9 @@ _STRONG = frozenset({
     "access_key", "access code", "access-code", "access_code", "access token", "access-token", "access_token",
     "security code", "security-code", "security_code", "pin code", "pin-code", "pin_code", "pincode",
     "pin number", "pin-number", "pin_number",
+    # H-31: written as two words or with a sign
+    "pass word", "pass-word", "pass_word", "pass code", "pass-code", "pass_code", "pass phrase", "pass-phrase",
+    "pass_phrase",
 })
 #: H-28 review round 3: a space on the same line, of any kind (a no-break
 #: space or an ideographic space looks like a space), or a sign that takes
@@ -241,7 +247,12 @@ def _in_value(starts: list[int], runs: "list[tuple[int, int, int, int]]", q: int
 #: as ``:`` (the value is hidden after every label, whatever it is).
 _SAID_SEP = re.compile(
     r"(?:\s{1,8}(?:for|of|on|to|at|in|with|from)(?:\s{1,8}[^\s:=]{1,40}){1,3}?)?"
-    r"(?:\s{0,8}(?P<sym>->|=>|[:=])|\s{1,8}(?P<dash>[-–—])(?=\s)"
+    # H-31: "#" or "№" ("PIN # 4417 please"), and "no" / "nr" / "num"
+    # before a word holding a digit ("PIN no 4417"), say "number": the next
+    # word is the value
+    r"(?:\s{0,8}(?P<sym>->|=>|[:=]|[#№](?:\s{0,8}[:=])?"
+    r"|(?<=\s)(?:no|nr|num)\.?(?:\s{0,8}[:=])?(?=\s{1,8}[^\s\d]{0,40}\d))"
+    r"|\s{1,8}(?P<dash>[-–—])(?=\s)"
     r"|(?:\s{1,8}(?P<word>is|was|are|were)\b|(?P<poss>['’]s)\b)(?:" + _H + r"{0,8}(?P<wsym>[:=]|[-–—](?=\s)))?)"
     r"\s{0,8}",
     re.IGNORECASE,
@@ -363,11 +374,14 @@ _SAID_CLAUSE = re.compile(
 #: A run that may be a key pasted bare: letters, digits and signs, 12 or
 #: more (a run of 11 or fewer is read again from each of its characters at
 #: most, so a search is linear).
-_KEY_RUN = re.compile(r"[A-Za-z0-9+=~!@#$%^&*._-]{12,}")
+#: H-31: "/" too (base64's sign: a key holding it was read in pieces, and the
+#: lookup's ways are split at each "/", so a piece reached the note as a way
+#: of its own); a path's pieces are read one by one (:data:`_KEY_PIECES`).
+_KEY_RUN = re.compile(r"[A-Za-z0-9+=~!@#$%^&*./_-]{12,}")
 #: Signs a word or a file name does not hold: one of them in a run of 12 or
 #: more with letters or digits makes it key-shaped ("pa$$w0rd!!xyz").
 _KEY_SIGNS = frozenset("+=~!@#$%^&*")
-_KEY_PIECES = re.compile(r"[._-]+")
+_KEY_PIECES = re.compile(r"[./_-]+")
 #: A piece of plain words: lower case, Capitalised or camelCase words, or
 #: CAPITALS ("getElementById", "PDF"). Each capital starts a word, so the
 #: split is unique (no backtracking blow-up).
@@ -389,12 +403,13 @@ def key_shaped(run: str) -> bool:
     """H-28: is *run* (letters, digits and signs, no space) a key pasted
     bare? 12 or more characters (signs at its ends aside), not already
     masked, and: a sign no word holds (``+ = ~ ! @ # $ % ^ & *``) with
-    letters or digits; or a piece (split at ``.`` ``_`` ``-``) of 24 or more
+    letters or digits; or a piece (split at ``.`` ``_`` ``-``, and H-31
+    ``/``: a path's pieces are plain words) of 24 or more
     hex characters; or a piece mixing letters and digits with no dictionary
     shape (:data:`_PLAIN_PIECE`: "ljoQoaF1Llqs" is a key, "invoice2024" and
     "lopez_maria_1040.pdf" are not); or a piece of 16 or more letters that
     are not plain words ("QWxhZGRpbjpvcGVu"). Pure."""
-    core = run.strip("._-")
+    core = run.strip("./_-")
     if len(core) < 12 or MASK in core:
         return False
     if any(c in _KEY_SIGNS for c in core) and any(c.isalnum() for c in core):
@@ -712,6 +727,7 @@ def _tail(text: str, at: int, strong: bool, thing: bool = False,
         return spans, strong  # "password-sunshine": it may be the password
     fresh = False  # a new clause or sentence started with a function word
     copula = False  # in it, is / was / 's ("My password? It is X")
+    first = True  # H-31: no word or sign read yet
     for _ in range(_TAIL_TOKENS):
         space = _ANY_SPACE.match(text, pos)
         ended = _LINE_BREAK.search(space.group(0)) is not None
@@ -751,7 +767,15 @@ def _tail(text: str, at: int, strong: bool, thing: bool = False,
         if _sign_only(word):
             if boundary or thing or fresh:
                 return spans, False
+            if first and not strong and word not in ("/", "\\"):
+                # H-31: a sign straight after a label that is not a password
+                # label ("PIN → 4417", "PIN | 4417 | gate"): a word with a
+                # value's shape after it is the value ("/" stays the sign
+                # between two ways of the lookup).
+                boundary = True
+            first = False
             continue  # "/" "&" "#" between words: read on
+        first = False
         if sym:
             if folded in _FUNCTION_WORDS:
                 return spans, True  # "password for the county site: the …"
@@ -978,7 +1002,7 @@ def said_secrets(value: str) -> tuple[str, bool]:
         unjudged = unjudged or unsure
     for m in _KEY_RUN.finditer(text):
         if key_shaped(m.group(0)):
-            core = m.group(0).strip("._-")
+            core = m.group(0).strip("./_-")
             start = m.start() + m.group(0).index(core)
             spans.append((start, start + len(core)))
     if not spans:

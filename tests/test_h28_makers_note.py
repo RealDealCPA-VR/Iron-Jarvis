@@ -228,41 +228,64 @@ def _best_time(text: str) -> float:
 #: Below this a read is too short to time against another: a quadratic read
 #: of the larger text would take seconds.
 LINEAR_FLOOR_S = 0.1
+#: H-31: the two sizes are SIXTEEN times apart, so a linear read takes about
+#: 16 times as long on the larger and a quadratic one about 256 times; the
+#: limit, 64 times, leaves a factor of four either way (a busy PC slowed the
+#: larger read 1.5 times when the sizes were twice apart and the limit three
+#: times: the validator's red of 2026-12-14).
+LINEAR_SIZES = (12_500, 200_000)
+LINEAR_LIMIT = 64.0
+#: The pieces each text is made of: label after label, separators, runs of
+#: signs and spaces.
+LINEAR_PIECES = (
+    "password is ", "pin: ", "my api key ", "a" * 11 + " ", "-" * 30, "token is the ", "key " * 3,
+    "x1" * 40 + " ",
+    # H-28 review: a clause after a label, a word that names the
+    # value, and line breaks after a label
+    "password I use for the ", "the password a b c d e f g ", "login name ", "pin\n", "key\r\n\r\n",
+    # H-28 review round 2: "to" after a word of setting, "is:",
+    # "'s", a modal, and up to four verb words before "to"
+    "set the key to ", "change my password to ", "the pin is: ", "password's ", "password will ",
+    "password set set set set to ", "the password we use should be ",
+    # H-28 review round 3: a label's tail, the value before its
+    # label, a no-break space, a quote never closed
+    "password, ", "is my password ", "password\u00a0", "password for the ", "password? ",
+    'password: "a ', "pin no. ", "the pin for the gate, ", "password is currently a ",
+    "the password? It is ", "the password, which ", "test_a_password_in_a_",
+    # H-28 review round 4: a second value after a comma, "and" or
+    # "/", and a value before "as the password" or "(my password)"
+    "passwords: a1, ", "my passwords are a1 and ", "login: a / ", "a1 as the password ",
+    "a1 (my password) ", "a1 for the PIN ",
+    # H-31: runs of spaces and line breaks, a label in two words, a
+    # number sign, a full-width colon, a key holding "/"
+    "PIN:" + " " * 40, "pin" + " \t\n" * 20, " " * 500, "pass code is ", "PIN # ", "PIN no 4 ",
+    "PIN\uff1a", "ab1/" * 10 + " ", "a/" * 30,
+)
+
+
+def _growth(piece: str) -> tuple[float, float]:
+    small, large = ((piece * (n // len(piece) + 1))[:n] for n in LINEAR_SIZES)
+    return _best_time(small), _best_time(large)
 
 
 def test_the_wider_rules_are_linear_on_long_input():
     """The owner's texts are read whole (up to 400,000 characters): label
-    after label, separators and runs of signs. H-28 review round 4: the
-    test measures how the time GROWS (50,000 then 100,000 characters: at
-    most three times the time, where a linear read takes twice and a
-    quadratic one four times), not a
-    wall-clock limit a slower runner could cross (the slowest piece, "pin
-    no. ", took 1.6 s over 400,000 characters on this PC with other work
-    running)."""
-    pieces = ("password is ", "pin: ", "my api key ", "a" * 11 + " ", "-" * 30, "token is the ", "key " * 3,
-              "x1" * 40 + " ",
-              # H-28 review: a clause after a label, a word that names the
-              # value, and line breaks after a label
-              "password I use for the ", "the password a b c d e f g ", "login name ", "pin\n", "key\r\n\r\n",
-              # H-28 review round 2: "to" after a word of setting, "is:",
-              # "'s", a modal, and up to four verb words before "to"
-              "set the key to ", "change my password to ", "the pin is: ", "password's ", "password will ",
-              "password set set set set to ", "the password we use should be ",
-              # H-28 review round 3: a label's tail, the value before its
-              # label, a no-break space, a quote never closed
-              "password, ", "is my password ", "password\u00a0", "password for the ", "password? ",
-              'password: "a ', "pin no. ", "the pin for the gate, ", "password is currently a ",
-              "the password? It is ", "the password, which ", "test_a_password_in_a_",
-              # H-28 review round 4: a second value after a comma, "and" or
-              # "/", and a value before "as the password" or "(my password)"
-              "passwords: a1, ", "my passwords are a1 and ", "login: a / ", "a1 as the password ",
-              "a1 (my password) ", "a1 for the PIN ")
-    half = M.HIDDEN_SCAN_CHARS // 8
-    for piece in pieces:
-        small = (piece * (half // len(piece) + 1))[:half]
-        large = (piece * (2 * half // len(piece) + 1))[:2 * half]
-        t_small, t_large = _best_time(small), _best_time(large)
-        assert t_large < LINEAR_FLOOR_S or t_large < 3.0 * t_small, (piece, t_small, t_large)
+    after label, separators and runs of signs. The test measures how the
+    time GROWS, not a wall-clock limit a slower runner could cross (H-28
+    review round 4); H-31: between sizes sixteen times apart, with a factor
+    of four of room either way (:data:`LINEAR_LIMIT`), and a piece over it
+    read again (three times at most) before it counts."""
+    for piece in LINEAR_PIECES:
+        # A piece over the limit is read again, three times at most: a pause
+        # of the PC slows one read, a quadratic rule every read.
+        tries = []
+        for _ in range(3):
+            t_small, t_large = _growth(piece)
+            tries.append((t_small, t_large))
+            if t_large < LINEAR_FLOOR_S or t_large < LINEAR_LIMIT * t_small:
+                break
+        else:
+            raise AssertionError((piece, tries))
 
 
 #: H-28 review: plain words with no digit, sign or capital inside (built from

@@ -795,13 +795,18 @@ times: send a fax". It waits for nothing, so it is in no count.
   letters.
 - **What is hidden.** A password or a key is replaced with *** when you
   wrote it next to a label (password, passcode, passphrase, PIN, secret,
-  token, api key, key, login, logon or credentials). After the label, in
+  token, api key, key, login, logon or credentials; "pass code", "pass
+  word" and "pass phrase" in two words or with a hyphen too). After the label, in
   forms such as "password: …", "password, …", "my password is …", "the PIN
   is: …", "my password's …", "the PIN for the portal is …", "the password I
   use for the portal is …", "set my password to …", "my password was
   changed to …", "the password should be …" (or "will be …", "must be …"),
-  "PIN …", "PIN no. …", "login name …", "api key …", with any kind of space
-  between (a no-break space too), on the line after the label, or every
+  "PIN …", "PIN no. …", "PIN # …", "PIN no 4417 …", "login name …", "api
+  key …", with any run of spaces, tabs and line breaks between ("PIN:" and
+  ten spaces, a no-break space, the value on a line below the label), a
+  full-width colon ("PIN：…"), a sign such as → or | after a PIN, key,
+  token, login or secret when the value has a digit or a sign ("PIN →
+  4417"), or every
   word of a value in quotes ('password: "two words"'); before a password or
   PIN label, as in "4417 is my PIN", "use 4417 as the PIN", "4417 for the
   PIN" or "4417 (my PIN)" ("to" after a PIN, key, token,
@@ -809,7 +814,8 @@ times: send a fax". It waits for nothing, so it is in no count.
   comes before it: "set the PIN to …", never "the key to success"); when it
   has a known key shape; or when it is pasted bare as a long run of 12 or
   more letters, digits and signs that does not look like a word or a file
-  name. A word that usually
+  name (one holding "/" is read whole, so no piece of it is copied as a way
+  of its own; a path of plain words is not taken for a key). A word that usually
   follows such a label is not taken for a value ("key points", "login page",
   "token count", "password manager"). It is hidden wherever the lookup's
   words repeat it, even without the label, before they are kept, when the
@@ -836,7 +842,9 @@ times: send a fax". It waits for nothing, so it is in no count.
   ("the password is the name of my dog", "the password will remain …",
   "send the password to my accountant"). After a PIN, key, token or
   secret, a second value with a digit or a sign after a comma, "and", "or"
-  or a "/" ("PINs: 4417, 9305") is not hidden but counts the same way.
+  or a "/" ("PINs: 4417, 9305") is not hidden but counts the same way, and
+  so does any label followed by ":", "=" or "is" (or "to" after a word such
+  as set or change) and then a sign no value starts with ("PIN: )").
   That
   word stays in your words on this PC, and none of the ways that request
   was looked up with is copied. A password label at the end of what you
@@ -846,10 +854,12 @@ times: send a fax". It waits for nothing, so it is in no count.
   sentence. **A plain word used as a password with no label next to it
   cannot be recognised**, nor a value after a label Iron Jarvis does not
   know ("username", "code" on its own, a verification or one-time code, the
-  answer to a security question, "pass" without a ":" or "=", or a label
-  written as two words: "pass code", "pass word", "pass phrase"), nor
-  "PIN # …" with more words after it ("my PIN # 4417 please"), nor,
-  after a PIN, key, token, login or secret, a plain word after a comma or
+  answer to a security question, "pass" without a ":" or "="), nor,
+  after a PIN, key, token, login or secret, a value with more words after
+  it that follows "/", "\", an opening bracket with a space, "of" or
+  "being" ("PIN / 4417 for the gate", "PIN ( 4417 )", "the PIN of 4417
+  for the gate"), a plain word after a sign such as → or | ("token →
+  sunshine"), a plain word after a comma or
   the end of a sentence ("PIN, sunshine"), after a PIN, key, token or
   secret a second plain word after the value it hid ("PINs: 4417,
   sunshine"), after a few words ("the PIN for
@@ -859,7 +869,8 @@ times: send a fax". It waits for nothing, so it is in no count.
   nor an everyday word used as a password before "as" or "for" ("use link
   as the password"), nor a password in a
   later sentence that does not say what it is ("I forgot my password. Can
-  you use sunshine"), and neither can a password written only in a file,
+  you use sunshine"), nor a key pasted bare whose pieces between its "/"
+  are all letters with no digit, each shorter than 16, and neither can a password written only in a file,
   on a page, in a chat pointed to with @, in memory, in a project's
   instructions or in Iron Jarvis's own reply, or one the lookup wrote in
   other words: read the note before you copy it.
@@ -896,7 +907,14 @@ times: send a fax". It waits for nothing, so it is in no count.
 - **Local only stays home.** A way of putting it said only in **Local
   only** chats is in the note you copy from the page, but never in what a
   coding model is sent, and chat gives it only in a chat that stays on your
-  network.
+  network. A chat that does not says its note leaves those ways out and that
+  the page's note has them; it calls its note the same text as the page's
+  only when it is.
+- **A title that may name someone is not shown.** A note whose title names
+  a client on your list (or holds a name, a path inside a client's folder,
+  or a sign that turns the direction text is drawn in) is listed on the card
+  and in chat as "a request that may name someone (its words are left out,
+  as in the note)". A way holding such a sign is left out of the note.
 - **From chat.** Ask "show me the notes for the next version": they are
   listed last, and "copy the fax one for the makers" gives that note's text.
   "Build it tonight" asks on a card first.

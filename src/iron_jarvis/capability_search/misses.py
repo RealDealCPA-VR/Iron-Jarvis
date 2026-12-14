@@ -645,16 +645,24 @@ def said_check(words: Any, seen: Iterable[Any] = ()) -> tuple[frozenset[str], bo
     if not text.strip():
         return frozenset(), False
     masked, unjudged = _masked(text)
-    said = Counter(r.casefold() for r in _RUN.findall(text))
-    left = Counter(r.casefold() for r in _RUN.findall(str(masked or "")))
+    said = Counter(_run_key(r) for r in _RUN.findall(text))
+    left = Counter(_run_key(r) for r in _RUN.findall(str(masked or "")))
     return frozenset(r for r, n in said.items() if left.get(r, 0) < n), unjudged
+
+
+def _run_key(run: str) -> str:
+    """H-31: a run of letters and digits as :func:`hidden_runs` compares it:
+    in its plain form (full-width digits and letters as plain ones, NFKC: a
+    value typed "\uff14\uff14" and written "44" by the lookup is one run),
+    case folded."""
+    return unicodedata.normalize("NFKC", run).casefold()
 
 
 def _is_hidden(word: str, hidden: frozenset[str]) -> bool:
     """Is *word* (one run, any case) one of *hidden*, or, at
     :data:`HIDDEN_PART_CHARS` letters or more, does it hold one or is it part
     of one?"""
-    w = word.casefold()
+    w = _run_key(word)
     if w in hidden:
         return True
     if len(w) < HIDDEN_PART_CHARS:
@@ -1189,6 +1197,35 @@ def _client_tables(engine: Any) -> _Wall:
     return _Wall(store.load_map(engine))
 
 
+#: H-31: the signs that change the direction text is drawn in (embeddings,
+#: overrides, isolates, the marks): a way holding one may be DRAWN as words
+#: it does not hold ("‮zepol rof xaf" shows as "fax for lopez"), so it is
+#: left out of the note.
+_DIRECTION_SIGNS = re.compile("[؜‎‏‪-‮⁦-⁩]")
+
+
+def _names_a_client(text: str, walls: Any) -> bool:
+    """H-31: the note's client wall on ONE whole text (a way, or a kept
+    note's title): a name (:func:`name_words`), a client on the list in any
+    case, a distinctive word of one's name, a path under a client's folder,
+    or a sign that changes the direction it is drawn in. RAISES as the
+    wall does."""
+    from ..workmap.clients import names as client_names
+
+    return bool(name_words(text) or any(client_names.named_in(text, t, any_case=True) for t in walls)
+                or _holds_a_name_word(text, walls) or _client_paths(text, walls)
+                or _DIRECTION_SIGNS.search(text))
+
+
+def walled_title(title: Any, walls: Any) -> bool:
+    """H-31: is a kept note's *title* walled as its ways are
+    (:func:`_names_a_client` on it masked whole)? The Improvements card and
+    chat's suggestion_list then name the note in neutral words. RAISES when
+    the mask or the wall faults (the caller leaves the title out)."""
+    text = _clean(str(title or ""), MASK_CHARS)
+    return bool(text) and _names_a_client(text, walls)
+
+
 def _spellings(entry: Any) -> list[str]:
     """Every spelling of one client the list holds: its name, signature and
     aliases."""
@@ -1553,7 +1590,6 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
     from sqlmodel import select
 
     from ..core.db import session_scope
-    from ..workmap.clients import names as client_names
 
     with session_scope(engine) as db:
         group = db.get(MissGroup, str(group_id or ""))
@@ -1647,12 +1683,12 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
             # its kept words never showed).
             left += 1
             continue
-        if (cut or not whole_way or (local and not local_only_ok) or name_words(whole_way)
-                or any(client_names.named_in(whole_way, t, any_case=True) for t in walls)
+        if (cut or not whole_way or (local and not local_only_ok)
                 # H-28: a distinctive word of a client's name, in any case,
                 # possessive, joined or with look-alike letters; a path under
-                # a client's folder, or a piece of one.
-                or _holds_a_name_word(whole_way, walls) or piece or _client_paths(whole_way, walls)
+                # a client's folder, or a piece of one. H-31: a sign that
+                # changes the direction it is drawn in.
+                or _names_a_client(whole_way, walls) or piece
                 # H-28: a password label followed by a word the wider rules
                 # cannot judge ("password sunshine"): it may be the password.
                 or _masked(whole_way)[1]

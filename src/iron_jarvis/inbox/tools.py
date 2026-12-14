@@ -125,6 +125,15 @@ NOTED_HEAD = ("Notes for the next version: things the user asked for that Iron J
 NOTE_LEAD = ("The note for the makers, the same text Copy for the makers gives on the Improvements page. Show it "
              "to the user whole, in one block they can copy: the user sends it themselves, Iron Jarvis sends "
              "nothing.")
+#: H-31: said instead of :data:`NOTE_LEAD` by a chat that is not Local only
+#: when the note it is given leaves out ways said only in Local only chats
+#: (the page's note keeps them, so it is not the same text).
+NOTE_LEAD_LOCAL_LEFT_OUT = (
+    "The note for the makers, without the ways this request was put only in Local only chats: this chat is not "
+    "Local only, so those are not given here, and Copy for the makers on the Improvements page gives the note "
+    "with them. Show it to the user whole, in one block they can copy: the user sends it themselves, Iron "
+    "Jarvis sends nothing."
+)
 NOTE_GONE = "No note for the next version {!r} is on the list now, so there is nothing to copy."
 #: H-28 review round 2: said only when the ways held back are Local only ones
 #: (the same note, with Local only ways allowed, has something to copy);
@@ -550,7 +559,19 @@ class SuggestionListTool(Tool):
             return ToolResult(ok=False, error=NOTE_GONE.format(nid), data={"door": HREF})
         except Exception:  # noqa: BLE001 — never a note given unchecked
             return ToolResult(ok=False, error=M.NOTE_NOT_CHECKED, data={"door": HREF})
-        return ToolResult(ok=True, output=NOTE_LEAD + "\n\n" + text, data={"suggestion": nid, "note_chars": len(text)})
+        lead = NOTE_LEAD
+        if not home:
+            # H-31: "the same text" only when it is: the page's note keeps the
+            # ways said only in Local only chats. The text read here is only
+            # compared, never handed on.
+            try:
+                page = await asyncio.to_thread(functools.partial(
+                    M.note_text, self.platform.engine, str(it.get("ref") or ""), local_only_ok=True))
+            except Exception:  # noqa: BLE001 — unsure: never "the same text"
+                page = None
+            if page != text:
+                lead = NOTE_LEAD_LOCAL_LEFT_OUT
+        return ToolResult(ok=True, output=lead + "\n\n" + text, data={"suggestion": nid, "note_chars": len(text)})
 
     async def _report(self, items: list[dict[str, Any]], rid: str) -> ToolResult:
         """21-a: "Copy the report" in chat (and so from the phone): the masked
