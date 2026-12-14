@@ -174,6 +174,10 @@ REFUSED: tuple[Refusal, ...] = (
     # H-15: the desktop app's word that its Stop button and key are up.
     _r("other_doors", {"POST"}, r"^/desktop/acting/shown$",
        "That door is for this PC's own app, not for your phone.", "/settings"),
+    # 35-c: the steps a saved task's run is doing in a program's window, read
+    # by the desktop app to show their Stop control.
+    _r("other_doors", {"GET"}, r"^/desktop/acting/tasks$",
+       "That door is for this PC's own app, not for your phone.", "/settings"),
     # 37-c: "Hey Jarvis" is this PC's microphone, streamed by the desktop app
     # itself; a phone never opens that socket (its status may be read).
     _r("other_doors", {"WS"}, r"^/voice/wake$",

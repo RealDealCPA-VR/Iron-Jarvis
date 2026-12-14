@@ -31,6 +31,13 @@ Permissions & ledger › Programs.
   the Stop button and the Stop key are up for the action ``id`` (it sends it
   once it shows them for the action's start frame). Jarvis does nothing in
   a program's window until it comes (``desktop/acting.stop_shown``).
+* ``GET   /desktop/acting/tasks``: 35-c. The steps of saved desktop tasks'
+  runs under way (``steps``: each start frame and whether it still waits for
+  the Stop control) and how many runs there are (``tasks``). The desktop app
+  reads it every few seconds, with or without a window open, and shows the
+  Stop button and key for each step itself: with the window closed to the
+  tray, or not opened since sign-in, no page hears ``desktop.acting``. A
+  chat's actions are never listed.
 
 Registered from ``routes/browser.register`` so the app factory is unchanged.
 """
@@ -171,6 +178,14 @@ def register(app: FastAPI, d: Any) -> None:
 
         # On the loop, no I/O: wakes the action waiting for its Stop control.
         return {"ok": acting.stop_shown(str(body.id or "").strip()[:64])}
+
+    @app.get("/desktop/acting/tasks")
+    async def desktop_acting_tasks() -> dict[str, Any]:
+        from ...desktop import acting, replay  # noqa: PLC0415
+
+        # On the loop, no I/O: the steps of saved tasks' runs under way.
+        turns = replay.task_turns()
+        return {"steps": acting.task_steps(turns), "tasks": len(turns)}
 
     @app.get("/desktop/replays/{schedule}")
     async def desktop_replay_state(schedule: str) -> dict[str, Any]:

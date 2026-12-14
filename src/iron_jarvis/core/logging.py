@@ -207,6 +207,9 @@ QUIET_PATHS = frozenset(
         # v1.333.0 (D12): the home line's ~20 s poll was 337 of ~550 log lines
         # since boot on the user's install.
         "/ui/status-line",
+        # 35-c: the desktop app's read of saved tasks' steps, every 3 s (every
+        # 1 s while one runs), with or without a window open.
+        "/desktop/acting/tasks",
     }
 )
 

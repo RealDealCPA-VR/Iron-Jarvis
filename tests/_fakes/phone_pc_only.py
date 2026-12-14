@@ -276,6 +276,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/comm/slack/events/{name}'): 'other_doors',
     ('POST', '/system/idle'): 'other_doors',
     ('POST', '/desktop/acting/shown'): 'other_doors',  # H-15: the desktop app says its Stop control is up
+    ('GET', '/desktop/acting/tasks'): 'other_doors',  # 35-c: the desktop app reads a task's steps to show Stop
     ('WS', '/voice/wake'): 'other_doors',  # 37-c: "Hey Jarvis" streams THIS PC's microphone, from its own app
     ('POST', '/webhooks/{slug}'): 'other_doors',
     # programs

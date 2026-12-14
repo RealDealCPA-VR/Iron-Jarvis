@@ -283,6 +283,8 @@ def test_access_filter_ignores_records_of_another_shape():
             "/sessions/interrupted",
             # v1.333.0: the home line's ~20 s poll.
             "/ui/status-line",
+            # 35-c: the desktop app's read of saved tasks' steps.
+            "/desktop/acting/tasks",
         }
     )
 

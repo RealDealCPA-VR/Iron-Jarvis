@@ -746,8 +746,10 @@ def test_a_run_stopped_after_a_step_was_done_never_says_nothing_was_done(platfor
     for said in (words, row["words"]):
         assert not _NOTHING.search(said), said
         assert DR.DONE_BEFORE.format(done=1, total=2, n=2) in said, said
-    # The bell's line is the same words (cut at its own length).
-    assert seen and seen[-1]["words"] == words[:300] and not _NOTHING.search(seen[-1]["words"])
+    # The bell's line is the same words, cut to its own length with the count kept.
+    assert seen and seen[-1]["words"] == DR.bell_line(words) and not _NOTHING.search(seen[-1]["words"])
+    assert DR.DONE_BEFORE.format(done=1, total=2, n=2) in seen[-1]["words"]
+    assert len(seen[-1]["words"]) <= DR.BELL_MAX
 
 
 def test_with_nothing_done_yet_a_refusal_still_says_nothing_was_done(platform, desk, tmp_path):
@@ -834,11 +836,18 @@ def test_a_program_whose_file_moved_is_said_as_moved(platform, desk, tmp_path):
     assert "look" not in desk.ops() and desk.acts == [] and row["steps_done"] == 0
     ready = asyncio.run(DR.precheck(platform, T.TASK))
     assert ready == {"ok": False, "words": DR.MOVED.format(name="Notepad", what="the task cannot run in it")}
-    # Another publisher's notepad.exe elsewhere is not Notepad moved.
-    desk.windows = [dict(moved, publisher="Someone Else")]
-    status, words, _row = T.fire(platform)
-    assert "Notepad has no window open" in words and "another place" not in words, words
-    assert asyncio.run(DR.precheck(platform, T.TASK))["words"] == "Notepad has no window open. Open it, then check again."
+    # Another publisher's notepad.exe elsewhere is not Notepad moved; nor is
+    # the same publisher's OTHER program from another folder (review 3: both
+    # halves of "moved", the publisher and the program file's name).
+    for other in (dict(moved, publisher="Someone Else"),
+                  dict(moved, path=_MOVED_PATH.replace("notepad.exe", "paint.exe"), product="Paint")):
+        desk.windows = [other]
+        status, words, _row = T.fire(platform)
+        assert status == BR.NEEDS_YOU and "Notepad has no window open" in words, (other, words)
+        assert "another place" not in words, (other, words)
+        assert asyncio.run(DR.precheck(platform, T.TASK))["words"] == (
+            "Notepad has no window open. Open it, then check again."
+        ), other
 
 
 def test_a_program_moved_before_the_closing_read_is_said_there(platform, desk, tmp_path):

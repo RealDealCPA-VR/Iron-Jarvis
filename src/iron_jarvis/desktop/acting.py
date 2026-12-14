@@ -368,6 +368,9 @@ LOOK_AGAIN = "The window may have changed: read it again (desktop_look) before t
 #: (``POST /desktop/acting/shown``) within :data:`STOP_SHOWN_S` of the start
 #: frame: no desktop app (a chat in a plain browser tab, the app's window
 #: closed to the tray), or it could not show them. Nothing is done then.
+#: 35-c: a saved task's step is shown by the desktop app with or without a
+#: window (:func:`task_steps`); a run says its own words then
+#: (``replay.NO_STOP_IN_RUN``).
 NO_STOP = (
     "Nothing was done in {name}: Jarvis acts in a program's window only while the Iron Jarvis app on this PC "
     "is open to show its Stop Jarvis button and Stop key, and they did not come up in time, so make sure the "
@@ -376,6 +379,12 @@ NO_STOP = (
 #: How long the start frame waits for the desktop app to say the Stop
 #: control is up (seconds; the tests' seam).
 STOP_SHOWN_S = 6.0
+#: 35-c: how long a saved task's step waits for it. Nobody waits on that
+#: reply, and the desktop app may have no window open (closed to the tray,
+#: or not opened since sign-in): it then learns of the step from ``GET
+#: /desktop/acting/tasks`` (:func:`task_steps`), which it reads every few
+#: seconds, not from a page (the tests' seam).
+STOP_SHOWN_TASK_S = 20.0
 #: Why the door to the child sent nothing, or cut the action off
 #: (:meth:`_ActTool._go`).
 _EMERGENCY = "emergency"
@@ -524,15 +533,45 @@ def running() -> list[str]:
 #: H-15: the actions whose start frame waits for the desktop app to say its
 #: Stop button and Stop key are up (:func:`stop_shown`).
 _SHOWN: dict[str, tuple[asyncio.Event, asyncio.AbstractEventLoop]] = {}
+#: 35-c: each of those actions' start frame (what the desktop app draws),
+#: written and taken away with its :data:`_SHOWN` entry.
+_FRAMES: dict[str, dict[str, Any]] = {}
+#: What of a start frame the desktop app is given by :func:`task_steps`.
+_FRAME_KEYS: tuple[str, ...] = ("id", "program", "rect", "point", "words")
 
 
-def _await_shown(call_id: str) -> asyncio.Event:
+def _await_shown(call_id: str, frame: dict[str, Any] | None = None) -> asyncio.Event:
     """Register ``call_id``'s wait for the Stop control BEFORE its start
-    frame goes out, so an answer that comes at once is not lost."""
+    frame goes out, so an answer that comes at once is not lost, and keep
+    the frame for :func:`task_steps`."""
     event = asyncio.Event()
     with _STATE:
         _SHOWN[call_id] = (event, asyncio.get_running_loop())
+        if frame is not None:
+            _FRAMES[call_id] = {k: frame.get(k) for k in (*_FRAME_KEYS, "turn")}
     return event
+
+
+def task_steps(turns: Any) -> list[dict[str, Any]]:
+    """35-c: the actions under way in ``turns`` (the turns saved tasks' runs
+    act in, ``replay.task_turns``), each with its start frame and whether it
+    still waits for the Stop control (``waiting``). ``GET
+    /desktop/acting/tasks``: the desktop app reads it with or without a
+    window open, so a run with nobody there gets its Stop button and key when
+    no page is there to hear ``desktop.acting``. A chat's actions are never
+    listed (a chat with no app window still acts in none, H-15). Thread
+    safe, no I/O."""
+    want = {str(t) for t in (turns or ()) if t}
+    out: list[dict[str, Any]] = []
+    if not want:
+        return out
+    with _STATE:
+        for call_id, (event, _loop) in _SHOWN.items():
+            frame = _FRAMES.get(call_id)
+            if frame is None or str(frame.get("turn") or "") not in want:
+                continue
+            out.append({**{k: frame.get(k) for k in _FRAME_KEYS}, "waiting": not event.is_set()})
+    return out
 
 
 def stop_shown(call_id: str) -> bool:
@@ -565,6 +604,7 @@ def _reset_for_tests() -> None:
         _RECENT.clear()
         _TRACES.clear()
         _SHOWN.clear()
+        _FRAMES.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -1693,10 +1733,11 @@ class _ActTool(Tool):
         child: asyncio.Future[Any] | None = None
         waiter: asyncio.Future[Any] | None = None
         outcome = "stopped"
-        shown = _await_shown(call_id)
+        frame = {"state": "start", "id": call_id, "turn": turn, "program": name,
+                 "rect": target.get("rect"), "point": point, "words": doing}
+        shown = _await_shown(call_id, frame)
         try:
-            await self._publish({"state": "start", "id": call_id, "turn": turn, "program": name,
-                                 "rect": target.get("rect"), "point": point, "words": doing})
+            await self._publish(frame)
             # H-15: nothing is done until the desktop app says its Stop
             # button and Stop key are up (a plain browser tab, or no app,
             # never says it). Read with no await when it already did, so a
@@ -1737,18 +1778,23 @@ class _ActTool(Tool):
                 waiter.cancel()
             with _STATE:
                 _SHOWN.pop(call_id, None)
+                _FRAMES.pop(call_id, None)
             _end(call_id)
             await self._publish({"state": "end", "id": call_id, "turn": turn, "program": name, "outcome": outcome})
 
     @staticmethod
     async def _stop_control(shown: asyncio.Event, live: _Live) -> str:
-        """Wait, at most :data:`STOP_SHOWN_S`, for the desktop app's word
-        that the Stop control is up, raced against Stop: "" once it is up,
+        """Wait, at most :data:`STOP_SHOWN_S` (a saved task's step:
+        :data:`STOP_SHOWN_TASK_S`), for the desktop app's word that the Stop
+        control is up, raced against Stop: "" once it is up,
         :data:`_NOT_BEGUN` for a Stop first, :data:`_NO_STOP` for no word."""
+        from .replay import task_turns  # noqa: PLC0415
+
+        wait = STOP_SHOWN_TASK_S if live.turn in task_turns() else STOP_SHOWN_S
         up = asyncio.ensure_future(shown.wait())
         halt = asyncio.ensure_future(live.event.wait())
         try:
-            await asyncio.wait({up, halt}, timeout=STOP_SHOWN_S, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({up, halt}, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for f in (up, halt):
                 f.cancel()

@@ -3787,6 +3787,58 @@ function openDesktopActing(payload) {
   return true;
 }
 
+// Next leaps 35-c: a recorded task runs from its schedule while nobody is at
+// the PC, when the Iron Jarvis window is often closed to the tray
+// (hideToTray destroys it) or was never opened since sign-in (start at login
+// boots hidden). Then no dashboard page hears `desktop.acting` to ask for the
+// Stop control above, and the daemon does no step until it is up (H-15). So
+// this app reads the steps of recorded tasks under way itself
+// (GET /desktop/acting/tasks), with or without a window: each one still
+// waiting gets its border and its Stop button and key (openDesktopActing,
+// which tells the daemon they are up), and each one the daemon no longer
+// lists is taken away. Read every DESKTOP_TASK_POLL_MS while a task runs,
+// else every DESKTOP_TASK_IDLE_MS; on Windows only (a task runs only there).
+// A chat's actions are never listed: a chat still needs a dashboard window.
+const DESKTOP_TASK_POLL_MS = 1000;
+const DESKTOP_TASK_IDLE_MS = 3000;
+const desktopTaskSteps = new Set(); // step ids this reader saw under way
+
+/** One read of the steps under way; resolves to the delay before the next. */
+function desktopTaskTick() {
+  return daemonRequest("GET", "/desktop/acting/tasks", null)
+    .then((res) => {
+      const steps = res && Array.isArray(res.steps) ? res.steps : null;
+      if (!steps) return DESKTOP_TASK_IDLE_MS;
+      const now = new Set();
+      for (const step of steps) {
+        const id = String((step && step.id) || "").slice(0, 64);
+        if (!id) continue;
+        now.add(id);
+        if (step.waiting === true && !desktopActing.has(id)) openDesktopActing(step);
+        if (desktopActing.has(id)) desktopTaskSteps.add(id);
+      }
+      for (const id of [...desktopTaskSteps]) {
+        if (now.has(id)) continue;
+        desktopTaskSteps.delete(id);
+        closeDesktopActing(id);
+      }
+      return steps.length > 0 || Number(res.tasks) > 0 ? DESKTOP_TASK_POLL_MS : DESKTOP_TASK_IDLE_MS;
+    })
+    .catch(() => DESKTOP_TASK_IDLE_MS); // daemon busy or down: read again later
+}
+
+function installDesktopTaskWatcher() {
+  if (process.platform !== "win32") return false;
+  const next = () => {
+    desktopTaskTick().then((ms) => {
+      const timer = setTimeout(next, ms);
+      if (timer && typeof timer.unref === "function") timer.unref();
+    });
+  };
+  next();
+  return true;
+}
+
 function toggleSpotlight() {
   // 36-a: while Quick Ask's answer window is on screen the hotkey goes back
   // to it (one at a time), with the cursor in its box.
@@ -9995,6 +10047,7 @@ async function startup() {
   showWindowWhenReady = false;
   installDaemonWatchdog(); // v1.226.0: a daemon that is up but not answering gets restarted
   installAskWatcher(); // v1.249.0 (R-03): waiting jobs reach a closed window
+  installDesktopTaskWatcher(); // 35-c: a recorded task's Stop control, window or not
   maybeOfferStartWithWindows(); // v1.249.0 (R-04); v1.310.0: a day after the first launch
   checkForUpdates();
   // Long-lived tray apps must keep looking for updates, not just at boot.

@@ -142,6 +142,16 @@ NOBODY_THERE = (
     "Needs you: {name} may not run with nobody there. Press Allow on the schedule's row on the Schedules "
     "page. Nothing was done."
 )
+#: A step's act found no Stop button and Stop key up in time
+#: (``acting.NO_STOP``, code ``no_stop``): in a run that is the desktop app
+#: not running, or not able to show them; never "ask again", nobody is there.
+NO_STOP_IN_RUN = (
+    "Needs you: step {n} ({said}) was not done: the Iron Jarvis app did not show its Stop Jarvis button and Stop "
+    "key in time, and Jarvis acts only while they are up. Keep the app running on this PC; closed to the tray is "
+    "enough. Nothing was done."
+)
+#: How much of a run's words the bell's line keeps (:func:`bell_line`).
+BELL_MAX = 300
 NO_PICTURE = "No picture could be saved."
 #: The closing picture was not taken ON PURPOSE: the run was stopped, or the
 #: window may not be read now (the never list, the program's answer taken
@@ -190,6 +200,57 @@ def after_done(words: str, n: int, done: int, total: int, name: str = "") -> str
     if text[:1].islower():
         text = text[:1].upper() + text[1:]
     return (text + " " + DONE_BEFORE.format(done=done, total=total, n=n)).strip()
+
+
+#: The sentence that says what a run did: how many steps were done, or that
+#: nothing was (:func:`bell_line` keeps it whole).
+_OUTCOME_SENTENCE = r"[^.!?]*\b(?:\d+ of \d+ steps were done|[Nn]othing was \w+)\b[^.!?]*[.!?]"
+
+
+def _cut_at_end(text: str, room: int, *, words_ok: bool = True) -> str:
+    """``text`` in at most ``room`` characters: whole, else cut after its
+    last sentence that fits, else (``words_ok``) after its last whole word
+    that fits, with "…". Never inside a word. Pure."""
+    import re  # noqa: PLC0415
+
+    text = text.strip()
+    if len(text) <= room:
+        return text
+    if room < 2:
+        return ""
+    head = text[:room]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", text[: room + 1]) if m.end() <= room]
+    if ends:
+        return head[: ends[-1]].strip()
+    if not words_ok:
+        return ""
+    words = head[: room - 1]
+    if text[room - 1:room].strip():  # the cut falls inside a word: drop it
+        words = words.rsplit(" ", 1)[0] if " " in words else ""
+    words = words.rstrip(" ,;:")
+    return f"{words}…" if words else ""
+
+
+def bell_line(words: str, limit: int = BELL_MAX) -> str:
+    """A run's words for the bell's line, at most ``limit`` characters: whole
+    when they fit; else the LAST sentence that says how many steps were done
+    (or that nothing was done) is kept whole, what comes before it is cut at a
+    sentence's end (or a word's, with "…"), and what comes after it is kept
+    as whole sentences that fit. Never cut inside a word. Pure."""
+    import re  # noqa: PLC0415
+
+    text = " ".join(str(words or "").split())
+    if len(text) <= limit:
+        return text
+    found = list(re.finditer(_OUTCOME_SENTENCE, text))
+    keep = found[-1].group(0).strip() if found else ""
+    if not keep or len(keep) > limit - 20:
+        return _cut_at_end(text, limit)
+    start, end = found[-1].start(), found[-1].end()
+    head = _cut_at_end(text[:start], limit - len(keep) - 1)
+    line = f"{head} {keep}".strip()
+    after = _cut_at_end(text[end:], limit - len(line) - 1, words_ok=False)
+    return f"{line} {after}".strip() if after else line
 
 
 class ReplayRefused(ValueError):
@@ -339,6 +400,15 @@ def in_flight(ctx: Any) -> bool:
     started by this module: the one door, besides a chat on this PC, the
     desktop reading and acting tools let through (``desktop/tools._chat_page``)."""
     return _live_of(ctx) is not None
+
+
+def task_turns() -> set[str]:
+    """The turns the saved tasks' runs with nobody there act in now: the
+    desktop app gives their steps the Stop button and key with or without a
+    window (``acting.task_steps``, ``GET /desktop/acting/tasks``), and their
+    steps wait ``acting.STOP_SHOWN_TASK_S`` for them. Thread safe, no I/O."""
+    with _LIVE_LOCK:
+        return {live.turn for live in _LIVE.values() if live.unattended}
 
 
 def with_nobody_there(ctx: Any) -> bool:
@@ -685,6 +755,8 @@ async def run_steps(
                     f"Needs you: step {n} ({said}) needs your OK, and nobody was there to give it. Nothing was "
                     "done in it."
                 ))
+            if data.get("code") == "no_stop":
+                return stop(NEEDS_YOU, n, NO_STOP_IN_RUN.format(n=n, said=said))
             if data.get("outcome") == "unknown":
                 return stop(FAILED, n, (
                     f"Step {n} ({said}) got no answer in time, so it is not known whether it was done. It was not "
@@ -1180,7 +1252,7 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
         bus = getattr(platform, "event_bus", None)
         if bus is not None:
             maybe = bus.publish(EVENT_FINISHED, {
-                "schedule": schedule, "status": result.status, "words": result.words[:300],
+                "schedule": schedule, "status": result.status, "words": bell_line(result.words),
                 "picture_url": row.get("picture_url") or "", "run_id": run_id, "where": "desktop",
             })
             if asyncio.iscoroutine(maybe):
@@ -1194,6 +1266,7 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
 
 __all__ = [
     "ACTS_THROUGH", "CHECK_KINDS", "DesktopReplayRun", "KNOB", "REPLAY_TOOL", "ReplayRefused", "allow_schedule",
-    "check_schedule_knob", "consent_state", "fire", "find_controls", "in_flight", "last_runs", "pick_window",
-    "precheck", "replay_args", "run_checks", "run_steps", "stop_all", "with_nobody_there",
+    "bell_line", "check_schedule_knob", "consent_state", "fire", "find_controls", "in_flight", "last_runs",
+    "pick_window", "precheck", "replay_args", "run_checks", "run_steps", "stop_all", "task_turns",
+    "with_nobody_there",
 ]
