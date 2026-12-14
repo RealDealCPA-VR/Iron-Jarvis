@@ -13,6 +13,12 @@
  *                                         one confirmation that lists them
  *                                         (D-40.1); at most 100
  *
+ *   GET  /changes/day?date=…&story=1      next leaps 40-c: the same day, and
+ *                                         `story`, the whole day in time order
+ *                                         (what was asked, what ran, what each
+ *                                         schedule did, the reports, the
+ *                                         changes in place by their ids)
+ *
  * Every read is decoded defensively: a file's or a run's name is text, never
  * markup. Its own file (not lib/api.ts, which ~70 test files mock).
  */
@@ -34,6 +40,22 @@ export const FIRST_DAY = "2000-01-01";
 export const DAY_REFRESH_MS = 4000;
 /** The events that mean today's list may have changed. */
 export const DAY_EVENT_TYPES = ["action.reverted", "tool.executed"] as const;
+/** 40-c: the day in order also moves when a run starts or ends, a workflow
+ *  ends, a schedule fires or a report comes in. */
+export const STORY_EVENT_TYPES = [
+  ...DAY_EVENT_TYPES,
+  "session.created",
+  "session.completed",
+  "workflow.completed",
+  "schedule.fired",
+  "chat.thread_updated",
+] as const;
+
+/** Next leaps 40-c: how Your day is shown, `?order=time` (as it happened) or
+ *  by place (40-a's, the first view). */
+export const ORDER_TIME = "time";
+export const ORDER_PLACE = "place";
+export type DayOrder = typeof ORDER_TIME | typeof ORDER_PLACE;
 
 export type ChangeState = "can" | "undone" | "cannot";
 export type SourceKind = "chat" | "run" | "schedule" | "coding" | "settings" | "other";
@@ -96,6 +118,28 @@ export interface DayChanges {
   count: number;
   more: boolean;
   cleared: DayCleared | null;
+  /** 40-c: the whole day in time order, oldest first (only a `story=1` read). */
+  story: StoryEntry[] | null;
+  /** 40-c: the day held more than `story` lists (the newest are kept). */
+  storyMore: boolean;
+}
+
+/** Next leaps 40-c: one entry of the day as it happened. `ref` is the chat,
+ *  the run, the workflow run, or (a change, what cannot be undone) the
+ *  change's id, which the page draws with its Undo and Before and after. */
+export type StoryKind = "asked" | "run" | "workflow" | "fired" | "report" | "change" | "cannot";
+export interface StoryEntry {
+  kind: StoryKind;
+  ref: string;
+  at: string | null;
+  clock: string;
+  lastClock: string;
+  hour: number | null;
+  words: string;
+  href: string;
+  ending: string;
+  why: string;
+  count: number;
 }
 
 export interface Side {
@@ -205,6 +249,28 @@ export function decodeCannot(raw: unknown): DayCannot | null {
   };
 }
 
+const STORY_KINDS: readonly StoryKind[] = ["asked", "run", "workflow", "fired", "report", "change", "cannot"];
+
+export function decodeStoryEntry(raw: unknown): StoryEntry | null {
+  const r = obj(raw);
+  const kind = r.kind as StoryKind;
+  const words = str(r.words, 300);
+  if (!STORY_KINDS.includes(kind) || !words) return null;
+  return {
+    kind,
+    ref: str(r.ref, 200),
+    at: str(r.at, 60) || null,
+    clock: str(r.clock, 20),
+    lastClock: str(r.last_clock, 20),
+    hour: num(r.hour),
+    words,
+    href: safeHref(r.href),
+    ending: str(r.ending, 40),
+    why: str(r.why, 300),
+    count: Math.max(1, num(r.count) ?? 1),
+  };
+}
+
 export function decodeDay(raw: unknown): DayChanges {
   const r = obj(raw);
   const groups: DayGroup[] = [];
@@ -225,6 +291,10 @@ export function decodeDay(raw: unknown): DayChanges {
     count: num(r.count) ?? groups.reduce((n, g) => n + g.changes.length, 0),
     more: r.more === true,
     cleared: decodeCleared(r.cleared),
+    story: Array.isArray(r.story)
+      ? r.story.slice(0, 1000).map(decodeStoryEntry).filter((x): x is StoryEntry => x !== null)
+      : null,
+    storyMore: r.story_more === true,
   };
 }
 
@@ -285,8 +355,9 @@ export function decodeUndoMany(raw: unknown): UndoManyResult {
 
 /* ---- reads and the press --------------------------------------------- */
 
-export async function readDay(date: string): Promise<DayChanges> {
-  return decodeDay(await get<unknown>(`/changes/day?date=${encodeURIComponent(date)}`));
+export async function readDay(date: string, order: DayOrder = ORDER_PLACE): Promise<DayChanges> {
+  const story = order === ORDER_TIME ? "&story=1" : "";
+  return decodeDay(await get<unknown>(`/changes/day?date=${encodeURIComponent(date)}${story}`));
 }
 
 export async function readBeforeAfter(id: string): Promise<BeforeAfterView> {
@@ -336,6 +407,26 @@ export function viewFromSearch(search: string): { view: ActivityView | null; dat
   const v = q.get("view");
   const date = q.get("date");
   return { view: v === DAY_VIEW ? DAY_VIEW : v === TIMELINE_VIEW ? TIMELINE_VIEW : null, date: isDay(date) ? date : null };
+}
+
+/** 40-c: how an address asks Your day to be shown (`?order=time`). */
+export function orderFromSearch(search: string): DayOrder {
+  try {
+    return new URLSearchParams(search).get("order") === ORDER_TIME ? ORDER_TIME : ORDER_PLACE;
+  } catch {
+    return ORDER_PLACE;
+  }
+}
+
+/** 40-c: the day's entries split by the hour they happened, oldest first. */
+export function storyByHour(entries: StoryEntry[]): { hour: number | null; entries: StoryEntry[] }[] {
+  const out: { hour: number | null; entries: StoryEntry[] }[] = [];
+  for (const e of entries) {
+    const last = out[out.length - 1];
+    if (last && last.hour === e.hour) last.entries.push(e);
+    else out.push({ hour: e.hour, entries: [e] });
+  }
+  return out;
 }
 
 /** "3 pm" for an hour of the day. */

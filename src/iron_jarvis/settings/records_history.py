@@ -180,7 +180,14 @@ _CHANGES_LIST_RX = re.compile(
     r"|\bhistory\s+of\s+(?:your|the|my)\s+changes\b"
     # Next leaps 40-a: "what did the 3 pm run change?"
     r"|\bwhat\s+(?:did|has)\s+(?:the|my|this|that|today'?s|yesterday'?s)\s+[^.!?\n]{0,30}?\b(?:run|schedule)\s+"
-    r"(?:change|changed|edit|edited|touch|touched|do|did)\b",
+    r"(?:change|changed|edit|edited|touch|touched|do|did)\b"
+    # Next leaps 40-c: the day as it happened. "what did you do today?",
+    # "what have you been up to this morning?", "walk me through my day".
+    r"|\bwhat\s+(?:did|have|has)\s+" + _ACTOR + r"\s+(?:been\s+)?"
+    r"(?:do|done|doing|get\s+done|got\s+done|up\s+to|work\s+on|worked\s+on|working\s+on)\s+(?:all\s+)?"
+    r"(?:today|yesterday|this\s+(?:morning|afternoon|evening)|so\s+far(?:\s+today)?)\b"
+    r"|\bwalk\s+me\s+through\s+(?:my|the|your|today'?s|yesterday'?s)\s+day\b"
+    r"|\b(?:my|the|your)\s+day\s+(?:as\s+it\s+happened|in\s+order)\b",
     re.IGNORECASE,
 )
 _CHANGE_UNDO_RX = re.compile(
@@ -1856,7 +1863,10 @@ class ChangesListTool(Tool):
         "`hours` (default 24) is how far back; `date` (YYYY-MM-DD, today, yesterday) lists that whole "
         "day instead, grouped by where each change came from; `run` lists what one run changed (its "
         "id, or the time it started: \"the 3 pm run\", on `date`, default today); `kind` narrows it "
-        "(setting, record, file, memory). Names and plain words only, never a value or a file's "
+        "(setting, record, file, memory). `story`: true lists the whole day (`date`, default today) "
+        "in time order instead: what was asked in chat, what ran and how it ended, what each "
+        "schedule and workflow did, the reports that came in, and the changes between — the answer "
+        "to \"what did you do today?\". Names and plain words only, never a value or a file's "
         "contents. To undo one, call change_undo with its id; several, with action_ids; everything "
         "one run changed, with run."
     )
@@ -1868,6 +1878,7 @@ class ChangesListTool(Tool):
             "run": {"type": "string"},
             "kind": {"type": "string", "enum": list(CHANGE_KINDS)},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            "story": {"type": "boolean"},
         },
     }
     reversibility = Reversibility.READONLY
@@ -1893,6 +1904,8 @@ class ChangesListTool(Tool):
 
         recall_local = egress.may_recall_local_only_chats()
         engine = self.platform.engine
+        if args.get("story") is True or str(args.get("story") or "").strip().lower() in ("true", "1", "yes"):
+            return await self._story(args, day, recall_local)
         source = None
         session_ids = None
         run_ref = str(args.get("run") or "").strip()
@@ -1975,6 +1988,31 @@ class ChangesListTool(Tool):
             f"{RD.CHAT_IDS_MAX}); everything one run changed, with run."
         )
         return ToolResult(ok=True, output="\n".join(lines), data=data)
+
+    async def _story(self, args: dict[str, Any], day: Any, recall_local: bool) -> ToolResult:
+        """Next leaps 40-c: the whole day in time order (``records_story``),
+        the same list the Activity page's "Your day" shows in order, told as
+        names only (a Local only chat's or run's name withheld unless this
+        turn may recall Local only work). A whole day only: one run or one
+        kind is refused in words, never quietly widened."""
+        from . import records_day as RD
+        from . import records_story as RS
+
+        for key, what in (("run", "run"), ("kind", "kind")):
+            value = str(args.get(key) or "").strip().lower()
+            if value and value != "any":
+                return ToolResult(ok=False, error=RS.WHOLE_DAY.format(what=what))
+        day = day or RD.today_local()
+        cfg = self.platform.config
+        listed = await asyncio.to_thread(
+            RS.day_story, self.platform.engine, day, home=cfg.home,
+            keep_days=getattr(cfg, "event_retention_days", 0),
+        )
+        output, told = RS.told_story(listed, day, recall_local)
+        data = {"story": told, "count": len(told), "date": day.isoformat(),
+                "more": bool(listed.get("story_more")) or len(told) < len(listed.get("story") or []),
+                "cleared": listed.get("cleared")}
+        return ToolResult(ok=True, output=output, data=data)
 
 
 class ChangeUndoTool(Tool):

@@ -13,7 +13,17 @@ import { AgentHistoryCard } from "@/components/AgentHistory";
 import { ViewSwitch } from "@/components/ViewSwitch";
 import { DayRewind } from "@/components/activity/DayRewind";
 import { usdPrecise } from "@/lib/format";
-import { DAY_VIEW, TIMELINE_VIEW, todayLocal, viewFromSearch, type ActivityView } from "@/lib/dayChanges";
+import {
+  DAY_VIEW,
+  ORDER_PLACE,
+  ORDER_TIME,
+  orderFromSearch,
+  TIMELINE_VIEW,
+  todayLocal,
+  viewFromSearch,
+  type ActivityView,
+  type DayOrder,
+} from "@/lib/dayChanges";
 
 /** Next leaps 40-a (R2.18): the page's two tabs — the Timeline as it was,
  *  and Your day (`?view=day&date=…`). A tab, not a page of its own (G2). */
@@ -50,6 +60,9 @@ export default function ActivityPage() {
   // reload keeps it.
   const [view, setView] = useState<ActivityView>(TIMELINE_VIEW);
   const [day, setDay] = useState<string>(() => todayLocal());
+  // Next leaps 40-c: by place (40-a's, the first view) or as it happened
+  // (`?order=time`, the door chat's "what did you do today?" opens).
+  const [order, setOrder] = useState<DayOrder>(ORDER_PLACE);
   // Neither tab's body is drawn until the address is read, so opening
   // `?view=day` never starts the Timeline's reads for nothing (G7).
   const [ready, setReady] = useState(false);
@@ -58,6 +71,7 @@ export default function ActivityPage() {
       const asked = viewFromSearch(window.location.search);
       setView(asked.view ?? TIMELINE_VIEW);
       if (asked.date) setDay(asked.date);
+      setOrder(orderFromSearch(window.location.search));
     } catch {
       /* no address */
     }
@@ -68,16 +82,19 @@ export default function ActivityPage() {
     window.addEventListener("popstate", readAddress);
     return () => window.removeEventListener("popstate", readAddress);
   }, [readAddress]);
-  const writeAddress = useCallback((nextView: ActivityView, nextDay: string) => {
+  const writeAddress = useCallback((nextView: ActivityView, nextDay: string, nextOrder: DayOrder) => {
     try {
       const url = new URL(window.location.href);
       if (nextView === DAY_VIEW) {
         url.searchParams.set("view", DAY_VIEW);
         if (nextDay !== todayLocal()) url.searchParams.set("date", nextDay);
         else url.searchParams.delete("date");
+        if (nextOrder === ORDER_TIME) url.searchParams.set("order", ORDER_TIME);
+        else url.searchParams.delete("order");
       } else {
         url.searchParams.delete("view");
         url.searchParams.delete("date");
+        url.searchParams.delete("order");
       }
       // 40-a review: `null`, never `window.history.state`. Next's own state
       // (`__NA`) makes its patched replaceState skip the router, so
@@ -92,16 +109,23 @@ export default function ActivityPage() {
   const chooseView = useCallback(
     (next: ActivityView) => {
       setView(next);
-      writeAddress(next, day);
+      writeAddress(next, day, order);
     },
-    [day, writeAddress],
+    [day, order, writeAddress],
   );
   const chooseDay = useCallback(
     (next: string) => {
       setDay(next);
-      writeAddress(DAY_VIEW, next);
+      writeAddress(DAY_VIEW, next, order);
     },
-    [writeAddress],
+    [order, writeAddress],
+  );
+  const chooseOrder = useCallback(
+    (next: DayOrder) => {
+      setOrder(next);
+      writeAddress(DAY_VIEW, day, next);
+    },
+    [day, writeAddress],
   );
   const onDay = view === DAY_VIEW;
 
@@ -125,7 +149,9 @@ export default function ActivityPage() {
           title="Activity"
           subtitle={
             onDay
-              ? "Everything Iron Jarvis changed on one day, how it was before, and Undo for one or many."
+              ? order === ORDER_TIME
+                ? "One day as it happened: what you asked, what ran, and what changed, each with its Undo."
+                : "Everything Iron Jarvis changed on one day, how it was before, and Undo for one or many."
               : "Every action, tool, token, and decision — replayable, newest first. Undo what the action allows, so handing over control feels safe."
           }
           center={
@@ -170,7 +196,7 @@ export default function ActivityPage() {
           <Reveal>
             <Card title="Your day" icon={<CalendarDays size={15} />} pad={false}>
               <div className="p-4 sm:p-5">
-                <DayRewind date={day} onDate={chooseDay} />
+                <DayRewind date={day} onDate={chooseDay} order={order} onOrder={chooseOrder} />
               </div>
             </Card>
           </Reveal>

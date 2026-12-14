@@ -129,6 +129,41 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Your day, as it happened (v1.739.0)
+
+**Your day** on the Activity page now has two ways to show a day. **By
+place** is the view you know: every change, grouped by where it came from.
+**As it happened** shows the whole day in one list, in time order, split by
+the hour:
+
+- what you asked, and in which chat ("You asked in “Supplier prices”"; a
+  chat's replies in a row are one line, "9:00 am to 9:02 am"),
+- what ran: "The run “Tidy the reports” started", or "The schedule “Nightly
+  backup” ran" for a run a schedule started, with how it ended (**Done**,
+  **Needs you**, **Failed**, …) or **Still going**. A run that began the day
+  before shows when it finished,
+- a workflow that ran, and the reports that came into a chat,
+- and the changes in between, each with its **Before and after** and
+  **Undo**, and what cannot be undone in its place, with its reason.
+
+Each line opens its chat or its run. Ticking changes and pressing **Undo
+these** works the same as in By place. A helper's run is part of its lead's
+run, and a workflow's steps are part of the workflow, so neither has a line
+of its own.
+
+**From chat:** ask "What did you do today?" (or "walk me through my day",
+"what did you get done yesterday?"). The answer comes from the same list, and
+its link opens Your day as it happened. A chat that is not Local only is never
+told the name of a Local only chat or run: it hears "You asked in a Local only
+chat" and "A Local only run started" instead. If Iron Jarvis cannot tell which
+chats are Local only, it leaves every name out.
+
+For you, nothing changes unless you choose **As it happened** or ask in chat.
+Days older than the **Keep activity history** setting are shown as they were
+before.
+
+---
+
 ## A task Jarvis did in a program's window can run on a schedule while you are away (v1.739.0)
 
 When Jarvis has done something in a program's window in a chat while you

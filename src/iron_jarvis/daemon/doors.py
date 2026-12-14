@@ -213,6 +213,16 @@ _SESSION_ID = re.compile(r"chat_[A-Za-z0-9]{4,40}")
 #: 22-d: a Build terminal's id (``core/ids.new_id("term")``), the one shape a
 #: terminal door is built from.
 _TERMINAL_ID = re.compile(r"term_[A-Za-z0-9]{4,40}")
+#: Next leaps 40-c: the day told in order (``changes_list`` with ``story``)
+#: opens Your day in order; a day of the one shape (YYYY-MM-DD) only.
+_DAY_HREF = "/activity?view=day"
+_DAY_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _today_iso() -> str:
+    from datetime import datetime
+
+    return datetime.now().astimezone().date().isoformat()
 
 
 def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
@@ -255,6 +265,20 @@ def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
         except Exception:  # noqa: BLE001 — no door beats no reply
             pass
         return None
+    if tool_name == "changes_list":
+        # Next leaps 40-c: the day told in order opens Your day in order
+        # (``order=time``), on that day when it is not today. Built from a
+        # date of the one shape only, never the tool's text as an address.
+        try:
+            data = getattr(result, "data", None)
+            if isinstance(data, dict) and data.get("story"):
+                href = f"{_DAY_HREF}&order=time"
+                day = str(data.get("date") or "")
+                if _DAY_DATE.fullmatch(day) and day != _today_iso():
+                    href += f"&date={day}"
+                return {"href": href, "label": _CATALOG["changes_list"]["label"]}
+        except Exception:  # noqa: BLE001 — no door beats no reply
+            pass
     if tool_name == "coding_reply_check":
         # 22-d (R5.13): chat answered about a Build terminal's check (it never
         # starts one: the press is on the terminal), so the door opens THAT

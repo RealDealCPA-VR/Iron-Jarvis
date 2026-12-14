@@ -673,12 +673,15 @@ def register(app: FastAPI, d) -> None:
     # the loop; before and after is for the person's own screen (D-40.2).
 
     @app.get("/changes/day")
-    async def changes_day(date: str = "") -> dict[str, Any]:
+    async def changes_day(date: str = "", story: str = "") -> dict[str, Any]:
         """One LOCAL day's changes, grouped by where they came from, with
         what cannot be undone listed apart (``records_day.day_changes``).
         40-a review: a day older than the history keeps ("Keep activity
         history", or a cleanup) says so in ``cleared``, never as a day with
-        no changes."""
+        no changes. Next leaps 40-c (R5.33): ``story=1`` adds ``story``, the
+        whole day in time order (what was asked, what ran, what each schedule
+        did, the reports, the changes in place), read from the event log
+        through the audit timeline (``records_story.day_story``)."""
         from ...settings import records_day as RD
 
         day = RD.parse_day(date) if str(date or "").strip() else RD.today_local()
@@ -687,6 +690,13 @@ def register(app: FastAPI, d) -> None:
             # 9999) is refused here in words, never an OSError's.
             raise HTTPException(status_code=422, detail=f"date is {RD.DAY_RULE}")
         cfg = d.platform.config
+        if str(story or "").strip().lower() in ("1", "true", "yes"):
+            from ...settings import records_story as RS
+
+            return await asyncio.to_thread(
+                RS.day_story, d.platform.engine, day, home=cfg.home,
+                keep_days=getattr(cfg, "event_retention_days", 0),
+            )
         return await asyncio.to_thread(
             RD.day_changes, d.platform.engine, day, home=cfg.home,
             keep_days=getattr(cfg, "event_retention_days", 0),

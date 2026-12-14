@@ -177,12 +177,21 @@ def _clip(text: Any, cap: int = 80) -> str:
         return ""
 
 
+#: Next leaps 40-c: the origin the scheduler stamps on the run a schedule
+#: fires (``platform``: ``origin=f"schedule:{task.name}"``).
+SCHEDULE_ORIGIN = "schedule:"
+
+
 def _schedule_names(db: Any, sessions: dict[str, Any]) -> dict[str, str]:
     """A schedule's name for each run it started: the run's own report line
-    (a schedule made in chat says its name there), else the schedule whose
-    newest run it was. Blocking; never raises."""
+    (a schedule made in chat says its name there), else the name its origin
+    carries (40-c: ``schedule:<name>``, the scheduler's own stamp), else the
+    schedule whose newest run it was. Blocking; never raises."""
     out: dict[str, str] = {}
     for sid, s in sessions.items():
+        origin = str(getattr(s, "origin", "") or "")
+        if origin.startswith(SCHEDULE_ORIGIN) and origin[len(SCHEDULE_ORIGIN):].strip():
+            out[sid] = origin[len(SCHEDULE_ORIGIN):].strip()
         try:
             opts = json.loads(getattr(s, "options_json", "") or "{}")
         except (TypeError, ValueError):

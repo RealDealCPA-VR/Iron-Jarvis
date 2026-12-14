@@ -22,6 +22,12 @@
  *  - Calm (G7): read when the day is opened; while TODAY is on screen a new
  *    change or Undo refreshes it, at most every few seconds. Nothing moves
  *    while idle. At 390 px every row stacks and wraps (G11).
+ *  - Next leaps 40-c (R5.33): **As it happened** shows the same day in time
+ *    order (`?order=time`): what you asked, what ran and how it ended, what
+ *    each schedule and workflow did, the reports that came in, and the
+ *    changes in between, each linked to its chat or run. A change keeps its
+ *    own row (tick, Before and after, Undo), so "Undo these" works the same
+ *    in either view. **By place** is 40-a's view, and the first one.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -36,6 +42,12 @@ import {
   byHour,
   changeName,
   DAY_EVENT_TYPES,
+  ORDER_PLACE,
+  ORDER_TIME,
+  STORY_EVENT_TYPES,
+  storyByHour,
+  type DayOrder,
+  type StoryEntry,
   DAY_REFRESH_MS,
   FIRST_DAY,
   hourWords,
@@ -62,6 +74,14 @@ const SOURCE_WORDS: Record<DaySource["kind"], string> = {
 };
 
 export const NOTHING_LINE = "Iron Jarvis changed nothing on this day.";
+/** 40-c: an empty day, as it happened. */
+export const NOTHING_HAPPENED_LINE = "Nothing is recorded for this day.";
+export const STORY_MORE_LINE = "This day holds more than is shown; the newest are here.";
+/** 40-c: the two ways to show the day (VOCABULARY.md). */
+const ORDERS: { value: DayOrder; label: string }[] = [
+  { value: ORDER_PLACE, label: "By place" },
+  { value: ORDER_TIME, label: "As it happened" },
+];
 // 40-a review: true of every row under it; each row says its own reason
 // (a terminal's line stayed on this PC; a message sent left it).
 export const CANNOT_LINE = "There is no way back for these. Each says why.";
@@ -169,7 +189,52 @@ function ChangeRow({
   );
 }
 
-export function DayRewind({ date, onDate }: { date: string; onDate: (next: string) => void }) {
+/** 40-c: one entry of the day that is not a change of its own: what you
+ *  asked, a run, a workflow, a schedule, a report, what cannot be undone. */
+function StoryRow({ entry }: { entry: StoryEntry }) {
+  const when =
+    entry.kind === "asked" && entry.count > 1 && entry.lastClock && entry.lastClock !== entry.clock
+      ? `${entry.clock} to ${entry.lastClock}`
+      : entry.clock;
+  return (
+    <li
+      data-testid="day-story-entry"
+      data-kind={entry.kind}
+      className="flex min-w-0 flex-col gap-0.5 py-2 sm:flex-row sm:items-baseline sm:gap-3"
+    >
+      <span className="min-w-0 text-[13px] text-zinc-200 [overflow-wrap:anywhere]">
+        {entry.href ? (
+          <Link href={entry.href} className="hover:underline">
+            {entry.words}
+          </Link>
+        ) : (
+          entry.words
+        )}
+      </span>
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[12px] text-zinc-500">
+        {when && <span>{when}</span>}
+        {entry.ending && <span data-testid="day-story-ending">{entry.ending}</span>}
+        {entry.kind === "cannot" && (
+          <span className="text-tone-warn [overflow-wrap:anywhere]">Can&apos;t be undone: {entry.why}</span>
+        )}
+      </span>
+    </li>
+  );
+}
+
+export function DayRewind({
+  date,
+  onDate,
+  order = ORDER_PLACE,
+  onOrder,
+}: {
+  date: string;
+  onDate: (next: string) => void;
+  /** 40-c: by place (40-a's) or as it happened (`?order=time`). */
+  order?: DayOrder;
+  onOrder?: (next: DayOrder) => void;
+}) {
+  const inOrder = order === ORDER_TIME;
   const today = todayLocal();
   const [day, setDay] = useState<DayChanges | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -185,7 +250,7 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
-      const next = await readDay(date);
+      const next = await readDay(date, order);
       if (mine !== seq.current) return;
       setDay(next);
       setError(null);
@@ -196,7 +261,7 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
       if (mine !== seq.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [date]);
+  }, [date, order]);
 
   useEffect(() => {
     setDay(null);
@@ -210,10 +275,13 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
   // G7: while TODAY is on screen, a new change or an Undo made elsewhere
   // refreshes the list, at most once every DAY_REFRESH_MS. An older day
   // never refreshes by itself.
-  const { events } = useEvents(20, { types: [...DAY_EVENT_TYPES] });
+  // 40-c: in order, a run's start or end, a workflow's end, a schedule's
+  // fire or a report moves the day too (the same pause).
+  const { events } = useEvents(20, { types: [...STORY_EVENT_TYPES] });
   const lastSeen = useRef<string | null>(null);
   useEffect(() => {
-    const newest = events[0]?.id ?? null;
+    const moves: readonly string[] = inOrder ? STORY_EVENT_TYPES : DAY_EVENT_TYPES;
+    const newest = events.find((e) => moves.includes(e.type))?.id ?? null;
     if (lastSeen.current === null) {
       lastSeen.current = newest ?? "";
       return;
@@ -222,7 +290,7 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
     lastSeen.current = newest;
     const t = setTimeout(() => void load(), DAY_REFRESH_MS);
     return () => clearTimeout(t);
-  }, [events, date, today, load]);
+  }, [events, date, today, load, inOrder]);
 
   useEffect(() => {
     if (!armed) return;
@@ -231,6 +299,8 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
   }, [armed]);
 
   const all = useMemo(() => (day ? day.groups.flatMap((g) => g.changes) : []), [day]);
+  const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
+  const story = inOrder ? day?.story ?? null : null;
   const picked = useMemo(() => all.filter((c) => ticked.has(c.id)), [all, ticked]);
 
   const tick = (id: string, on: boolean) =>
@@ -322,6 +392,24 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
           />
           {day?.words && <span className="text-[13px] text-zinc-400">{day.today ? `Today, ${day.words}` : day.words}</span>}
         </div>
+        {onOrder && (
+          <div role="group" aria-label="Show the day" data-testid="day-order" className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-0.5">
+            {ORDERS.map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                data-testid={`day-order-${o.value}`}
+                aria-pressed={order === o.value}
+                onClick={() => onOrder(o.value)}
+                className={`inline-flex h-7 items-center rounded-md px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+                  order === o.value ? "bg-white/[0.08] font-medium text-zinc-100" : "text-zinc-500 hover:text-zinc-200"
+                }`}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        )}
         {picked.length > 0 && (
           <Button
             variant="primary"
@@ -355,7 +443,42 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
       {error && <ErrorNote>This day could not be read: {error}</ErrorNote>}
       {!day && !error && <SkeletonRows rows={4} />}
 
-      {day && day.cannot.length > 0 && (
+      {/* 40-c: as it happened — what cannot be undone sits in its place. */}
+      {story && story.length > 0 && (
+        <ol data-testid="day-story" className="flex min-w-0 flex-col gap-2">
+          {storyByHour(story).map((h, i) => (
+            <li key={`${h.hour}-${i}`} className="min-w-0">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">{hourWords(h.hour)}</div>
+              <ul className="flex min-w-0 flex-col divide-y divide-white/[0.04]">
+                {h.entries.map((e, j) => {
+                  const c = e.kind === "change" ? byId.get(e.ref) : undefined;
+                  return c ? (
+                    <ChangeRow
+                      key={`change-${c.id}`}
+                      change={c}
+                      ticked={ticked.has(c.id)}
+                      onTick={(on) => tick(c.id, on)}
+                      open={opened.has(c.id)}
+                      onOpen={() => toggleOpen(c.id)}
+                      armed={armed === c.id}
+                      busy={undoing === c.id}
+                      onUndo={() => void undoOne(c.id)}
+                    />
+                  ) : (
+                    <StoryRow key={`${e.kind}-${e.ref}-${j}`} entry={e} />
+                  );
+                })}
+              </ul>
+            </li>
+          ))}
+        </ol>
+      )}
+      {story && story.length === 0 && !day?.cleared && (
+        <Empty icon={<CalendarDays size={22} aria-hidden />}>{NOTHING_HAPPENED_LINE}</Empty>
+      )}
+      {story && day?.storyMore && <p className="text-[12px] text-zinc-500">{STORY_MORE_LINE}</p>}
+
+      {!inOrder && day && day.cannot.length > 0 && (
         <section data-testid="day-cannot" className="min-w-0 rounded-xl border border-white/[0.06] p-3">
           <h3 className="text-sm font-medium text-zinc-100">Can&apos;t be undone</h3>
           <p className="mt-0.5 text-[12px] text-zinc-500">{CANNOT_LINE}</p>
@@ -380,18 +503,23 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
 
       {/* 40-a review: a day older than the history keeps lost its changes to
           the cleanup; it never reads as a day when nothing changed. */}
-      {day && day.groups.length === 0 && day.cannot.length === 0 && (
+      {!inOrder && day && day.groups.length === 0 && day.cannot.length === 0 && (
         <Empty icon={<CalendarDays size={22} aria-hidden />}>
           {day.cleared ? <span data-testid="day-cleared">{day.cleared.words}</span> : NOTHING_LINE}
         </Empty>
       )}
-      {day?.cleared && (day.groups.length > 0 || day.cannot.length > 0) && (
+      {inOrder && day?.cleared && (
+        <p data-testid="day-cleared" className="text-[12px] text-zinc-500 [overflow-wrap:anywhere]">
+          {day.cleared.words}
+        </p>
+      )}
+      {!inOrder && day?.cleared && (day.groups.length > 0 || day.cannot.length > 0) && (
         <p data-testid="day-cleared" className="text-[12px] text-zinc-500 [overflow-wrap:anywhere]">
           {day.cleared.words}
         </p>
       )}
 
-      {day?.groups.map((g) => (
+      {!inOrder && day?.groups.map((g) => (
         <section key={g.source.id || g.source.name} data-testid="day-group" className="min-w-0">
           <SourceHead source={g.source} count={g.changes.length} />
           {byHour(g.changes).map((h) => (
@@ -417,7 +545,7 @@ export function DayRewind({ date, onDate }: { date: string; onDate: (next: strin
         </section>
       ))}
 
-      {day?.more && (
+      {!inOrder && day?.more && (
         <p className="text-[12px] text-zinc-500">This day holds more changes than are shown; the newest are here.</p>
       )}
 
