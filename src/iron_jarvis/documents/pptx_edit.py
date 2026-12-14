@@ -69,6 +69,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..tools.base import apart
+
 #: Operations per call, as ``docx_edit``.
 MAX_OPERATIONS = 200
 
@@ -119,6 +121,32 @@ _PIECES = (
     ("docprops/", "its details (title, author)"),
     ("[content_types].xml", "its list of what it holds"),
 )
+
+
+class Line(str):
+    """H-31 (review 9): one operation's line, whole (as ``applied``, the
+    canvas and the tests read it), with the words read from the deck said
+    apart: ``own`` (the tool's words and the call's: what it set, where, to
+    what) and ``read`` (a shape's name, read from the file)."""
+
+    own: str
+    read: str
+
+    def __new__(cls, whole: str, own: str, read: str = "") -> "Line":
+        line = super().__new__(cls, whole)
+        line.own, line.read = own, read
+        return line
+
+
+def own_of(line: str) -> str:
+    """*line* without the words read from the deck (a plain line is all the
+    tool's and the call's own)."""
+    return line.own if isinstance(line, Line) else str(line)
+
+
+def read_of(line: str) -> str:
+    """The words *line* holds that were read from the deck ("" for none)."""
+    return line.read if isinstance(line, Line) else ""
 
 
 def _piece(member: str) -> str:
@@ -391,7 +419,9 @@ class _Edit:
             if notes is not None:
                 in_body(notes, slide.notes_slide.part, f"the notes of slide {n}")
         if total == 0:
-            raise PptxEditError(f"operation {op_no}: " + self._not_found(find, rx, numbers))
+            # Review 9: the words it was asked to find, the deck's name and
+            # slide numbers: all the call's own (never scanned as the deck's).
+            raise apart(PptxEditError, f"operation {op_no}: " + self._not_found(find, rx, numbers))
         return f"replaced \"{find}\" with \"{repl}\" ({total}×: {', '.join(places)})"
 
     def _not_found(self, find: str, rx: "re.Pattern[str]", numbers: "list[int]") -> str:
@@ -442,26 +472,34 @@ class _Edit:
             if expect and _norm(_plain(body)) != _norm(expect):
                 continue
             found.append((sh, body))
+        # Review 9: a shape's name is read from the deck, so it is said apart
+        # from the call's own words (what was asked, where, the new words):
+        # only it is fenced and scanned as the deck's.
         if not found:
             names = ", ".join(f"'{sh.name}'" for sh in _shapes(slide.shapes)
                               if getattr(sh, "has_text_frame", False) and not getattr(sh, "has_table", False))
             asked = " and ".join(x for x in (f"named '{shape}'" if shape else "",
                                             f"holding \"{expect}\"" if expect else "") if x)
-            raise PptxEditError(
-                f"operation {op_no}: slide {n} has no shape {asked} (its shapes with words: "
-                f"{names or 'none'}) — nothing was changed or saved"
+            raise apart(
+                PptxEditError,
+                f"operation {op_no}: slide {n} has no shape {asked} — nothing was changed or saved",
+                f"The shapes with words on slide {n}, by the deck's own names: {names or 'none'}",
             )
         if len(found) > 1:
-            raise PptxEditError(
-                f"operation {op_no}: more than one shape on slide {n} fits "
-                f"({', '.join(repr(sh.name) for sh, _b in found)}); give `shape` (its name) and `expect` "
-                "(its words now) — nothing was changed or saved"
+            raise apart(
+                PptxEditError,
+                f"operation {op_no}: more than one shape on slide {n} fits; give `shape` (its name) and "
+                "`expect` (its words now) — nothing was changed or saved",
+                f"The shapes that fit, by the deck's own names: {', '.join(repr(sh.name) for sh, _b in found)}",
             )
         sh, body = found[0]
-        self._guard(body, f"'{sh.name}' on slide {n}", op_no)
+        self._guard(body, f"the shape on slide {n}", op_no,
+                    read=f"The shape, by the deck's own name: '{sh.name}'")
         _set_body_text(body, text)
         self.touched.add(slide.part)
-        return f"set the words of '{sh.name}' on slide {n} to \"{_short(text)}\""
+        return Line(f"set the words of '{sh.name}' on slide {n} to \"{_short(text)}\"",
+                    f"set the words of a shape on slide {n} to \"{_short(text)}\"",
+                    f"'{sh.name}' on slide {n}")
 
     def set_cell(self, n: int, table: int, row: int, column: int, value: str, op_no: int) -> str:
         slide = self.slide(n, op_no)
@@ -510,17 +548,21 @@ class _Edit:
         return f"set the notes of slide {n} to \"{_short(text)}\""
 
     @staticmethod
-    def _guard(body: Any, where: str, op_no: int) -> None:
+    def _guard(body: Any, where: str, op_no: int, *, read: str = "") -> None:
+        """*where*: the call's own words for the place; *read*: the deck's
+        own name for it, said apart (review 9)."""
         if any(True for _ in body.iter(_FLD)):
-            raise PptxEditError(
+            raise apart(
+                PptxEditError,
                 f"operation {op_no}: {where} holds a date, slide number or footer that PowerPoint fills in "
                 "by itself, so its words are not replaced whole; use replace for the other words — "
-                "nothing was changed or saved"
+                "nothing was changed or saved", read,
             )
         if _has_link(body):
-            raise PptxEditError(
+            raise apart(
+                PptxEditError,
                 f"operation {op_no}: {where} holds a link, which new words would lose or move; use replace "
-                "for the words around it — nothing was changed or saved"
+                "for the words around it — nothing was changed or saved", read,
             )
 
 

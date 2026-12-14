@@ -290,6 +290,14 @@ def _user_facing_tool_output(name: str, content: str) -> str:
         # (read_file since D5) is fenced like its output, and the breaker's
         # words then sat behind the fence's header.
         text = m.group(1)
+    else:
+        # H-31 (review 9): the call's own words stand before the fence
+        # (``computeruse.safety.fence_outside_words``): kept, then the body.
+        from ..computeruse.safety import fence_body
+
+        body = fence_body(text.strip())
+        if body is not None:
+            text = body
     if "repeated-failure breaker" in text[:200]:
         return (
             f"Its last call to {name} was refused: the same call had already "
@@ -7122,22 +7130,19 @@ class AgentRuntime:
                     # v1.502.0 (D5): a coding session's OWN repository file
                     # (``tools/builtins.is_own_source``) is not outside text.
                     if getattr(tool, "returns_untrusted_content", False) and not is_own_source(result):
-                        from ..computeruse.safety import (
-                            detect_injection,
-                            wrap_untrusted,
-                        )
+                        # H-31 (review 9): the ONE helper the chat lanes call
+                        # too — only the words read from the file are scanned
+                        # and fenced when the tool marked the rest as its own
+                        # and the call's own (what was done, where, the words
+                        # it was asked to write); else the whole, as before.
+                        from ..computeruse.safety import fence_outside_words
 
-                        inj = detect_injection(content)
+                        content, inj = fence_outside_words(content, result)
                         if inj["flagged"]:
                             # TAINT (v1.298.0): the run READ something that
                             # tried to instruct it; from here on it is low —
                             # kept-away tools refused, shell isolated. Once.
                             await self._lower_trust(session, tc.name, inj)
-                        content = wrap_untrusted(
-                            f"[content withheld — suspected {inj['category']}: {inj['reason']}]"
-                            if inj["flagged"]
-                            else content
-                        )
                 # Release 8 of the intelligence plan: a result over the cap is
                 # put by here (what comes back now is the cut, as always) and
                 # kept whole once the step's results are in (`settle` below).

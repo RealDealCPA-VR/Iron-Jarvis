@@ -29,6 +29,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..tools.base import apart
+
 #: Operations per call — a guard against a runaway model loop, far above any
 #: real edit request.
 MAX_OPERATIONS = 200
@@ -189,9 +191,8 @@ def _insert_after(doc: Any, anchor: str, text: str, style: str | None) -> str:
         low = anchor.casefold()
         idx = next((i for i, p in enumerate(body) if low in p.text.casefold()), None)
     if idx is None:
-        raise DocxEditError(
-            f"no paragraph contains \"{anchor}\" — nothing was inserted"
-        )
+        # H-31 (review 9): the call's own words (never scanned as the file's).
+        raise apart(DocxEditError, f"no paragraph contains \"{anchor}\" — nothing was inserted")
     target = body[idx]
     if style:
         style_name = style
@@ -214,6 +215,8 @@ def _insert_after(doc: Any, anchor: str, text: str, style: str | None) -> str:
         try:
             para.style = style_name
         except KeyError as exc:
+            if style:  # the call's own words; a style read from the file is not
+                raise apart(DocxEditError, f"this document has no style named \"{style_name}\"") from exc
             raise DocxEditError(f"this document has no style named \"{style_name}\"") from exc
         para.add_run(line)
         last = para
@@ -326,7 +329,10 @@ def edit_docx(
                 limit=limit,
             )
             if got == 0:
-                raise DocxEditError(
+                # H-31 (review 9): the words it was asked to find and the
+                # document's name: the call's own, never scanned as the file's.
+                raise apart(
+                    DocxEditError,
                     f"operation {n}: \"{find}\" was not found in {src.name} — "
                     "nothing was changed or saved"
                 )

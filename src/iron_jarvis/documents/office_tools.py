@@ -29,7 +29,10 @@ from ..tools.base import (
     ToolContext,
     ToolResult,
     marks_its_failures,
+    own_words,
+    refused,
     safe_path,
+    said_apart,
     unwritable_workspace_error,
 )
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
@@ -344,22 +347,25 @@ class DocxEditTool(Tool):
         try:
             lines = await asyncio.to_thread(_edit)
         except DocxEditError as exc:
-            return ToolResult(ok=False, error=str(exc))
+            return refused(exc)
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
             return _failed_unexpectedly(source.name, exc)
         abs_path = str(target.resolve())
         kept = await self._keep_links(ctx, target, links)
-        return ToolResult(
+        # H-31 (review 9): every word of this answer is the tool's or the
+        # call's own (what it replaced, set or inserted, by the call's own
+        # words and numbers; the copy's path): none is fenced or scanned.
+        own = (f"edited {source.name}: " + "; ".join(lines) + f"\nSaved to: {abs_path}"
+               + _replaced_words(args, target, existed) + _doc_links.kept_words(kept))
+        return own_words(ToolResult(
             ok=True,
-            output=f"edited {source.name}: " + "; ".join(lines) + f"\nSaved to: {abs_path}"
-            + _replaced_words(args, target, existed)
-            + _doc_links.kept_words(kept),
+            output=own,
             data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines,
                   **({"figure_links": kept} if kept else {})},
             created_paths=None if existed else [abs_path],
-        )
+        ), own)
 
     @staticmethod
     def _before(ctx: ToolContext, source: Path, operations: "list[dict[str, Any]]",
@@ -458,7 +464,7 @@ class DocxEditTool(Tool):
         try:
             lines, row = await asyncio.to_thread(_run)
         except (ScopeError, DocxEditError) as exc:
-            return ToolResult(ok=False, error=str(exc))
+            return refused(exc)
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
@@ -472,20 +478,23 @@ class DocxEditTool(Tool):
         except Exception:  # noqa: BLE001 — the canvas also reads it when it opens
             pass
         version_words = f" Kept as version {row.n}." if row is not None else " No version could be kept."
-        return ToolResult(
+        # H-31 (review 9): the call's own words and numbers, the block ids it
+        # was given and the path: none is fenced or scanned.
+        own = (
+            f"changed only {', '.join(scope)} in {source.name}: " + "; ".join(lines)
+            + f". Everything else in the file is unchanged.{version_words}\nSaved to: {abs_path}"
+            + _doc_links.kept_words(kept)
+        )
+        return own_words(ToolResult(
             ok=True,
-            output=(
-                f"changed only {', '.join(scope)} in {source.name}: " + "; ".join(lines)
-                + f". Everything else in the file is unchanged.{version_words}\nSaved to: {abs_path}"
-                + _doc_links.kept_words(kept)
-            ),
+            output=own,
             data={
                 "path": _rel(target, ctx), "abs_path": abs_path, "source": str(source),
                 "applied": lines, "scope_blocks": scope,
                 "version": getattr(row, "n", None),
                 **({"figure_links": kept} if kept else {}),
             },
-        )
+        ), own)
 
 
 #: Idea 32-c: what each ``pptx_edit`` call's Undo saw of the file it writes,
@@ -722,24 +731,34 @@ class PptxEditTool(Tool):
         try:
             lines, open_now, existed = await asyncio.to_thread(_edit)
         except PptxEditError as exc:
-            return ToolResult(ok=False, error=str(exc))
+            return refused(exc)
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
             return _failed_unexpectedly(source.name, exc)
+        from .pptx_edit import own_of, read_of
+
         abs_path = str(target.resolve())
         note = (
             f"\nNote: {source.name} is open in PowerPoint; this copy was made from the file as last saved, "
             "so changes not saved there are not in it."
         ) if open_now else ""
-        return ToolResult(
+        # H-31 (review 9): what was done, where, the words the call asked for
+        # and the copy's absolute path are the tool's and the call's own,
+        # said first and never fenced, scanned or withheld; the shapes' names
+        # read from the deck come after, apart, and only they are data.
+        own = (f"edited {source.name}: " + "; ".join(own_of(line) for line in lines)
+               + ". Its theme, layouts, master and pictures are unchanged."
+               + f"\nSaved to: {abs_path}" + _replaced_words(args, target, existed) + note)
+        named = [f"operation {k}: {read_of(line)}" for k, line in enumerate(lines, 1) if read_of(line)]
+        read = ("The shapes whose words were set, by the deck's own names: " + "; ".join(named)) if named else ""
+        return own_words(ToolResult(
             ok=True,
-            output=f"edited {source.name}: " + "; ".join(lines)
-            + ". Its theme, layouts, master and pictures are unchanged."
-            + f"\nSaved to: {abs_path}" + _replaced_words(args, target, existed) + note,
-            data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines},
+            output=said_apart(own, read),
+            data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source),
+                  "applied": [str(line) for line in lines]},
             created_paths=None if existed else [abs_path],
-        )
+        ), own)
 
 
 @marks_its_failures
@@ -941,32 +960,40 @@ class PdfFormFillTool(Tool):
         try:
             result = await asyncio.to_thread(fill_form, source, target, dict(values))
         except FormError as exc:
-            return ToolResult(ok=False, error=str(exc))
+            return refused(exc)
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         except Exception as exc:  # noqa: BLE001
             return _failed_unexpectedly(source.name, exc)
         abs_path = str(target.resolve())
-        filled = ", ".join(f"{k} = {v}" for k, v in list(result["values"].items())[:12])
-        more = f" (+{len(result['values']) - 12} more)" if len(result["values"]) > 12 else ""
+        # H-31 (review 9): the fields and values as the CALL gave them, and
+        # the copy's path, are its own, said first and never fenced, scanned
+        # or withheld; the form's own names for the fields, when one differs,
+        # and the fields still empty are read from the file: said after,
+        # apart, and only they are data.
+        given = list(values.items())
+        filled = ", ".join(f"{k} = {v}" for k, v in given[:12])
+        more = f" (+{len(given) - 12} more)" if len(given) > 12 else ""
+        own = (f"filled {result['filled']} field(s) in a copy of {source.name}: "
+               f"{filled}{more}\nSaved to: {abs_path}{_replaced_words(args, target, existed)}")
+        names = list(result["values"])
+        read: list[str] = []
+        if [str(k) for k, _v in given] != names:
+            read.append("The form's own names for them: " + ", ".join(names[:12])
+                        + (f" (+{len(names) - 12} more)" if len(names) > 12 else ""))
         empty = result.get("still_empty") or []
-        tail = ""
         if empty:
-            shown = ", ".join(empty[:8])
-            tail = f"\nStill empty: {shown}" + (f" (+{len(empty) - 8} more)" if len(empty) > 8 else "")
-        return ToolResult(
+            read.append(f"Still empty: {', '.join(empty[:8])}" + (f" (+{len(empty) - 8} more)" if len(empty) > 8 else ""))
+        return own_words(ToolResult(
             ok=True,
-            output=(
-                f"filled {result['filled']} field(s) in a copy of {source.name}: "
-                f"{filled}{more}\nSaved to: {abs_path}{_replaced_words(args, target, existed)}{tail}"
-            ),
+            output=said_apart(own, "\n".join(read)),
             data={
                 "path": _rel(target, ctx), "abs_path": abs_path, "source": str(source),
                 "filled": result["filled"], "values": result["values"],
                 "still_empty": empty,
             },
             created_paths=None if existed else [abs_path],
-        )
+        ), own)
 
 
 def _version_words(row: "dict[str, Any]") -> str:

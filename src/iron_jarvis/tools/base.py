@@ -335,6 +335,64 @@ def failure_quotes_content(result: Any) -> bool:
             and data.get(QUOTES_CONTENT_KEY) is True)
 
 
+#: H-31 (review 9): the key a result of a ``returns_untrusted_content`` tool
+#: carries when its FIRST words are the tool's own and the call's own (what
+#: was done, the copy's absolute path, the words the call was asked to write
+#: or find) and only the words after them, if any, were read from the file.
+#: Both chat lanes and the agent runtime then fence and scan only those
+#: (``computeruse.safety.fence_outside_words``): the user's own words never
+#: lower the turn, and a change that was made is never withheld with its
+#: path. The registry drops the mark from a call a script's kept value
+#: filled (``_from_script``): those words are a script's, not the model's.
+OWN_WORDS_KEY = "own_words"
+
+
+def said_apart(own: str, read: str = "") -> str:
+    """*own*, then *read* (the words read from the file) on a line of its
+    own; *own* alone when nothing was read."""
+    return own if not str(read or "").strip() else f"{own}\n{read}"
+
+
+def own_words(result: ToolResult, own: str) -> ToolResult:
+    """*result* with its first words, *own*, marked as the tool's and the
+    call's own (:data:`OWN_WORDS_KEY`). A new result; never mutated."""
+    from dataclasses import replace
+
+    return replace(result, data={**(result.data or {}), OWN_WORDS_KEY: str(own)})
+
+
+def own_split(result: Any, content: Any) -> "tuple[str, str] | None":
+    """``(own, read)`` when *result* marked its first words as its own and
+    *content* begins with exactly those words (*read*: the rest); None
+    otherwise, and the caller scans the whole (fail closed). Never raises."""
+    data = getattr(result, "data", None)
+    own = data.get(OWN_WORDS_KEY) if isinstance(data, dict) else None
+    if not isinstance(own, str) or not own or not isinstance(content, str) or not content.startswith(own):
+        return None
+    return own, content[len(own):]
+
+
+def apart(exc_type: type, own: str, read: str = "") -> BaseException:
+    """An *exc_type* refusal whose words are *own* (the call's and the
+    tool's), then *read* (words read from the file), said apart
+    (:func:`said_apart`), with *own* kept on it for :func:`refused`."""
+    exc = exc_type(said_apart(own, read))
+    exc.own_words = own
+    return exc
+
+
+def refused(exc: BaseException) -> ToolResult:
+    """A failed result in *exc*'s words; the words :func:`apart` kept as the
+    call's own are marked (:data:`OWN_WORDS_KEY`), any other refusal is not
+    (it is scanned whole where it is fenced)."""
+    text = str(exc)
+    result = ToolResult(ok=False, error=text)
+    own = getattr(exc, "own_words", None)
+    if isinstance(own, str) and own and text.startswith(own):
+        return own_words(result, own)
+    return result
+
+
 class Reversibility(str, Enum):
     """Whether a tool's effect can be UNDONE (TX-01 time-travel).
 

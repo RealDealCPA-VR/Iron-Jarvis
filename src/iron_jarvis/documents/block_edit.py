@@ -29,6 +29,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from ..tools.base import apart
+
 from .blocks import (
     BLOCK_ID_RX,
     W_NS,
@@ -861,7 +863,8 @@ def edit_markdown(src: Path, dst: Path, operations: "list[dict[str, Any]]", scop
                     fixed.append(ln.replace(find, repl))
                 new_lines[k] = fixed
             if not got:
-                raise ScopeError(f"operation {n}: \"{find}\" was not found — nothing was changed or saved")
+                # H-31 (review 9): the call's own words (never scanned as the file's).
+                raise apart(ScopeError, f"operation {n}: \"{find}\" was not found — nothing was changed or saved")
             out_lines.append(f"replaced \"{find}\" with \"{repl}\" ({got}×)")
         else:
             raise ScopeError(

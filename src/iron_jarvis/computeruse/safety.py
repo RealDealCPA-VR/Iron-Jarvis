@@ -140,3 +140,65 @@ def wrap_untrusted(text: str | None) -> str:
         "---\n"
         f"{_FENCE_BOTTOM}"
     )
+
+
+_CLEAN = {"flagged": False, "reason": "", "category": None}
+
+#: A text :func:`wrap_untrusted` fenced whole: group 1 is its body.
+_WHOLE_FENCE = re.compile(
+    r"^" + re.escape(_FENCE_TOP) + r"\n.*?\n---\n(.*)\n---\n" + re.escape(_FENCE_BOTTOM) + r"\s*$", re.S,
+)
+
+
+def fence_body(text: Any) -> "str | None":
+    """For a PERSON to read (a step's detail, a run's result): *text*'s words
+    with the fence taken off: the body of a text fenced whole, or the call's
+    own words then the body of what :func:`fence_outside_words` gives (H-31,
+    review 9); None when *text* is neither. The model is handed the fenced
+    text; this never feeds it. Pure."""
+    s = "" if text is None else str(text)
+    m = _WHOLE_FENCE.match(s)
+    if m:
+        return m.group(1)
+    head, sep, rest = s.partition("\n" + _FENCE_TOP + "\n")
+    if sep and _FENCE_TOP not in head:
+        m = _WHOLE_FENCE.match(_FENCE_TOP + "\n" + rest)
+        if m:
+            return head + "\n" + m.group(1)
+    return None
+
+
+def _withheld(inj: dict[str, Any]) -> str:
+    return f"[content withheld — suspected {inj['category']}: {inj['reason']}]"
+
+
+def fence_outside_words(content: Any, result: Any = None) -> "tuple[str, dict[str, Any]]":
+    """``(text, verdict)``: what a ``returns_untrusted_content`` tool's answer
+    *content* hands the model, fenced as data, and :func:`detect_injection`'s
+    verdict on the words that were scanned. A flagged part is withheld.
+
+    H-31 (review 9): when *result* marked its first words as the tool's own
+    and the call's own (``tools.base.own_split``: what was done, the copy's
+    absolute path, the words the call was asked to write or find), ONLY the
+    words after them are scanned and fenced; the own words stand before the
+    fence (any fence marker in them defanged) and are never withheld. So the
+    user's own words never lower the turn, and a change that was made is
+    said, with where, even when what was read from the file is withheld.
+    Anything else (no mark, words that do not begin with the marked ones, no
+    result) is scanned and fenced whole, as before (fail closed). The ONE
+    helper both chat lanes (``chat_turn._fence_tool_output``) and the agent
+    runtime call."""
+    from ..tools.base import own_split
+
+    text = "" if content is None else str(content)
+    split = own_split(result, text)
+    if split is None:
+        inj = detect_injection(text)
+        return wrap_untrusted(_withheld(inj) if inj["flagged"] else text), inj
+    own, read = split
+    own = defang_fence_markers(own)
+    read = read.lstrip("\r\n")
+    if not read.strip():
+        return own, dict(_CLEAN)
+    inj = detect_injection(read)
+    return own + "\n" + wrap_untrusted(_withheld(inj) if inj["flagged"] else read), inj

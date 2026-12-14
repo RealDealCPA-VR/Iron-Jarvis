@@ -265,7 +265,13 @@ def test_both_chat_loops_fence_on_the_same_attribute(site, module_name):
     assert src.count("await _fence_tool_output(") == 1 + extra
     helper = inspect.getsource(chat_turn._fence_tool_output)
     assert helper.count('"returns_untrusted_content", False)') == 1
-    assert helper.count("wrap_untrusted(") == 1
+    # H-31 (review 9): the helper fences through the ONE function the agent
+    # runtime calls too (only the words read from a file, when the tool
+    # marked the rest as its own; else the whole), which wraps them.
+    from iron_jarvis.computeruse import safety
+
+    assert helper.count("fence_outside_words(") == 1
+    assert inspect.getsource(safety.fence_outside_words).count("wrap_untrusted(") == 2
 
 
 def test_the_two_chat_fence_sites_total_exactly_two():

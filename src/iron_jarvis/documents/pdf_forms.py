@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ..tools.base import apart
+
 _TYPES = {"/Tx": "text", "/Ch": "choice", "/Sig": "signature"}
 _TRUE = {"1", "true", "yes", "y", "x", "on", "checked", "check", "tick", "ticked"}
 _FALSE = {"", "0", "false", "no", "n", "off", "unchecked", "none"}
@@ -94,9 +96,12 @@ def _resolve_names(fields: dict[str, dict[str, Any]], values: dict[str, Any]) ->
     if unknown:
         sample = ", ".join(list(fields)[:25])
         more = f" (and {len(fields) - 25} more)" if len(fields) > 25 else ""
-        raise FormError(
-            "no form field named " + ", ".join(f"\"{u}\"" for u in unknown)
-            + f". This form's fields are: {sample}{more}"
+        # H-31 (review 9): the names the call gave are its own; the form's
+        # own names, read from the file, are said apart (only they are data).
+        raise apart(
+            FormError,
+            "no form field named " + ", ".join(f"\"{u}\"" for u in unknown) + ".",
+            f"This form's fields are: {sample}{more}",
         )
     return out
 
@@ -118,10 +123,13 @@ def _on_state(field: dict[str, Any], value: Any) -> str:
         elif low in _FALSE:
             want_on = False
         else:
-            raise FormError(
+            # H-31 (review 9): the value the call gave is its own; the
+            # field's name and states, read from the form, are said apart.
+            raise apart(
+                FormError,
+                f"\"{text}\" is not yes, no or one of the states the form gives this field — nothing was written.",
                 f"\"{field['name']}\" is a {field['type']}: use one of "
-                + ", ".join(states or ["/Off", "/Yes"])
-                + f", or yes/no — not \"{text}\""
+                + ", ".join(states or ["/Off", "/Yes"]) + ", or yes/no",
             )
     if not want_on:
         return "/Off"
@@ -167,8 +175,12 @@ def fill_form(src: Path, dst: Path, values: dict[str, Any]) -> dict[str, Any]:
             text = "" if value is None else str(value)
             opts = f.get("options") or []
             if f["type"] == "choice" and opts and text not in opts:
-                raise FormError(
-                    f"\"{name}\" only accepts one of: {', '.join(opts)} — not \"{text}\""
+                # H-31 (review 9): the value given, apart from the form's own
+                # name for the field and its choices.
+                raise apart(
+                    FormError,
+                    f"\"{text}\" is not one of the choices the form gives this field — nothing was written.",
+                    f"\"{name}\" only accepts one of: {', '.join(opts)}",
                 )
             resolved[name] = text
 

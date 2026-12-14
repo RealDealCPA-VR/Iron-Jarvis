@@ -4812,20 +4812,13 @@ def kept_pins_for(name: Any, args: Any, ctx: Any) -> "dict[str, str] | None":
 def _unfenced(text: str) -> str:
     """*text* with the chat lane's untrusted fence (``_fence_tool_output`` →
     ``wrap_untrusted``) removed, so the runtime fences a carried output ONCE.
-    Text that is not fenced passes through."""
-    global _CHAT_FENCE_RE
-    if _CHAT_FENCE_RE is None:
-        import re as _re
+    H-31 (review 9): a result whose own words stand before its fence
+    (``computeruse.safety.fence_outside_words``) keeps them, then the body
+    (``fence_body``). Text that is not fenced passes through."""
+    from ..computeruse.safety import fence_body
 
-        from ..computeruse.safety import _FENCE_BOTTOM, _FENCE_TOP
-
-        _CHAT_FENCE_RE = _re.compile(
-            r"^" + _re.escape(_FENCE_TOP) + r"\n.*?\n---\n(.*)\n---\n"
-            + _re.escape(_FENCE_BOTTOM) + r"\s*$",
-            _re.S,
-        )
-    m = _CHAT_FENCE_RE.match(text)
-    return m.group(1) if m else text
+    body = fence_body(text)
+    return text if body is None else body
 
 
 #: How much of a tool's args / output is MASKED before the display cut
@@ -4931,6 +4924,10 @@ def _step_unfenced(text: str) -> str:
     from ..computeruse.safety import _FENCE_BOTTOM, _FENCE_TOP
 
     if not text.startswith(_FENCE_TOP + "\n"):
+        # H-31 (review 9): the call's own words, then a fence the runtime cut.
+        head, sep, rest = text.partition("\n" + _FENCE_TOP + "\n")
+        if sep and _FENCE_TOP not in head:
+            return head + "\n" + _step_unfenced(_FENCE_TOP + "\n" + rest)
         return text
     at = text.find("\n---\n")
     if at < 0:
@@ -5239,21 +5236,22 @@ async def _fence_tool_output(
     taint has landed before any writer of the round starts.
     v1.502.0 (D5): ``result`` — the call's own result, when the lane has it —
     lets a coding session's OWN repository file through unfenced
-    (``tools/builtins.is_own_source``); every other caller passes none."""
+    (``tools/builtins.is_own_source``); every other caller passes none.
+    H-31 (review 9): with ``result``, only the words a tool read from its
+    file are fenced and scanned when it marked the rest as its own and the
+    call's own (``computeruse.safety.fence_outside_words``, the helper the
+    agent runtime calls too): the words a change was asked to write never
+    lower the turn, and the change and its path are never withheld."""
     from ..tools.builtins import is_own_source
 
     if not getattr(tool, "returns_untrusted_content", False) or is_own_source(result):
         return content
-    from ..computeruse.safety import detect_injection, wrap_untrusted
+    from ..computeruse.safety import fence_outside_words
 
-    inj = detect_injection(str(content))
+    fenced, inj = fence_outside_words(content, result)
     if inj["flagged"]:
         await _taint_chat_turn(d, state, overrides, name, inj)
-    return wrap_untrusted(
-        f"[content withheld — suspected {inj['category']}: {inj['reason']}]"
-        if inj["flagged"]
-        else str(content)
-    )
+    return fenced
 
 
 # --------------------------------------------------------------------------- #
