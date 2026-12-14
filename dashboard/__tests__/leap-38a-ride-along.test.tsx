@@ -22,7 +22,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const routerState = vi.hoisted(() => ({ pathname: "/schedules" }));
@@ -143,6 +143,13 @@ function Page({ text }: { text: string }) {
     </main>
   );
 }
+
+// RideAlong loads the panel with next/dynamic: loaded once here, so the first
+// test's one-second wait is not spent on the first import (a busy run of 32
+// files took longer, 2026-12-13; the 38-c test does the same).
+beforeAll(async () => {
+  await import("@/components/ChatBesidePanel");
+}, 60_000);
 
 beforeEach(() => {
   window.localStorage.clear();

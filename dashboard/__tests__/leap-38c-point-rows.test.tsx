@@ -240,7 +240,7 @@ describe("Settings: a setting is a row", () => {
       <>
         <h1>Settings</h1>
         <Card title="General">
-          <SettingRow def={SOUND} value={true} changed={false} onChange={onChange} onOpenMaintenance={onChange} />
+          <SettingRow def={SOUND} value={true} changed={false} onChange={onChange} onOpenMaintenance={() => onChange("maintenance")} />
           <SettingRow def={NAME} value={SECRET} changed={false} onChange={onChange} />
           <SettingRow def={FOLDERS} value={[SECRET]} changed={false} onChange={onChange} />
         </Card>

@@ -18,12 +18,16 @@
  *    icon `aria-hidden`; a knob is `aria-hidden`) goes to Iron Jarvis like a
  *    press on the control, and picks its row; a press on the page that the
  *    pick cannot take (a nav inside the page, its empty space) still never
- *    reaches the page, and the pick goes on;
+ *    reaches the page, and the pick goes on; a touch's start and end on the
+ *    page never reach it either (no drag starts); a press on the scroll root
+ *    around the page (its scrollbar) goes to it untouched and the pick goes
+ *    on, so the next click still points;
  *  - Esc cancels, a press outside the page (or in a dialog or a box being
  *    typed in) goes through and ends it, a minute ends it, the keyboard can
  *    point (Enter or Space on a focused control, a check box, a list to
  *    choose from; neither the key nor its release reaches the page; keys in
- *    a text box pass), and going to another page drops what was pointed at;
+ *    a text box or a text area pass), and going to another page drops what
+ *    was pointed at;
  *  - on a phone the sheet steps aside while the user clicks; its bar has
  *    Cancel.
  */
