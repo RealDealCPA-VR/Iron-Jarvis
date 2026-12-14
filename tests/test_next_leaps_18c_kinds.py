@@ -385,7 +385,11 @@ def test_an_extension_in_use_before_the_asks_began_is_not_a_change(engine):
 # --------------------------------------------------------------------------- #
 # not measured: never a number
 # --------------------------------------------------------------------------- #
-def test_a_memory_tidy_up_and_a_fix_are_not_measured_and_show_no_number(engine):
+def test_a_memory_tidy_up_is_not_measured_and_a_kept_fix_waits_with_no_number(engine):
+    """21-c moved the kept fix ON PURPOSE: it is no longer "not measured" but
+    WAITS for a version that holds it (``metrics.WAITS_FOR``; its count is
+    pinned in ``test_next_leaps_21c_proof``). This one has no source folder
+    to read, so it waits, with no number."""
     tidy = MemoryProposalRecord(kind="duplicate", rationale="Two notes say the same thing.",
                                 suggested_action="Merge the two notes", status="approved", decided_at=ACCEPTED_AT)
     fix = SelfFixRecord(id="selffix_1", title="The page reader keeps failing", status="kept", commit_sha="abc123",
@@ -398,9 +402,10 @@ def test_a_memory_tidy_up_and_a_fix_are_not_measured_and_show_no_number(engine):
     views = {r["id"]: r for r in R.page(engine, now=SOON)}
     t, f = views[f"tidy_up:{tidy.id}"], views["self_fix:selffix_1"]
     assert t["words"] == "Not measured: a tidy-up changes notes, not how work goes."
-    assert f["words"] == M.NOT_MEASURED_WHY[M.KIND_SELF_FIX]
+    assert f["words"] == M.WAITS_FOR[M.KIND_SELF_FIX]
+    assert (t["state"], f["state"]) == (M.NOT_MEASURED, M.WAITING)
     for v in (t, f):
-        assert v["state"] == M.NOT_MEASURED and v["before"] is None and v["after"] is None
+        assert v["before"] is None and v["after"] is None
         assert v["verdict"] == "" and v["warning"] is False and v["undo"] is None
         assert not re.search(r"\d", v["words"])
     assert t["title"] == "Memory tidy-up: Merge the two notes"

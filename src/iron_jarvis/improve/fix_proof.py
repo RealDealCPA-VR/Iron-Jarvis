@@ -1,0 +1,424 @@
+"""PROOF THAT A FIX TO IRON JARVIS IS REAL, AND THAT IT HELPED (next leaps
+21-c, build-out plan R5.12, idea 21 "Jarvis fixes itself, and you approve
+the change").
+
+TWO PROOFS, each from Iron Jarvis's own records, never from a model's words:
+
+1. ITS NEW TEST FAILS ON THE CODE BEFORE THE FIX (:func:`prove_commit`). A
+   fix whose night task ended with tests passed (21-b's ``ready``) has its
+   test files run twice in Iron Jarvis's OWN copy of the folder
+   (``harness/branches.proof_copy``: a detached copy at the fix's commit,
+   no branch, no hook of the repository): first at the fix (they must pass
+   there, else nothing is shown), then on the code its branch started from
+   with only the fix's test files brought over. Failing there is
+   ``red_before: true``; passing there is ``false`` (the test may not test
+   the problem); anything else is ``null`` with the reason in words.
+
+   Each run is ONE ``python -m pytest`` child (no workers: well under the
+   plan's "at most 4"), started through ``core/procs.spawn`` in the
+   background lane (below-normal priority, its own Job: :func:`core.procs.
+   kill_tree` ends the whole tree), its output thrown away. Both runs share
+   ONE bound, :data:`PROOF_S` (10 minutes), read on an injected clock; a
+   proof past it is killed and says so. Emergency stop (``stop``) kills the
+   child at once and nothing is recorded (it is tried again later). The
+   copy is removed in a ``finally``. Only the project's own Python
+   environment (``harness/main_env``: the source folder's ``.venv``,
+   pointed at the copy's code) runs it; with none, it says so.
+
+2. IT HELPED (:func:`after_window`, read by ``improve/results``): a kept fix
+   is counted from the FIRST start, on this PC, of a version whose source
+   holds its commit — the versions that ran are noted at start-up
+   (:func:`note_version`, ``AppVersionRecord``), and whether a version holds
+   the commit is read in the source folder (``git merge-base --is-ancestor
+   <commit> v<version>``, else ``git cherry`` for a copy of the same change
+   made by a rebase). A version without it is NEVER counted as after: the
+   after side ends where one starts. No tag, no source folder: not counted
+   (fail closed; the result waits).
+
+Nothing here merges, pushes, releases or changes the owner's own copy of
+the folder. BLOCKING throughout: callers run it off the event loop.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from sqlmodel import select
+
+from ..core.db import session_scope
+from ..core.ids import new_id, utcnow
+from . import metrics as M
+from .models import AppVersionRecord
+
+log = logging.getLogger(__name__)
+
+#: The whole proof's bound: both test runs together (the plan: 10 minutes).
+PROOF_S = 600.0
+#: How often a running child is looked at (its own wait, never a sleep).
+POLL_S = 0.5
+#: The most test files one proof runs (a fix touches a few).
+FILES_MAX = 40
+#: The most version starts a fix's "which version holds it" read looks at.
+VERSIONS_MAX = 1000
+
+# What one run of the tests came to.
+PASSED, FAILED, NOT_RUN, TIMED_OUT, STOPPED = "passed", "failed", "not_run", "timed_out", "stopped"
+
+# Why a proof could not be shown (each ends the sentence
+# ``self_fix.PROOF_UNKNOWN``).
+NO_TEST = "it added or changed no test file"
+NOT_PYTHON = "its new test is not a Python test, the only kind this check runs"
+NO_BASE = "the commit its branch started from is not known"
+NO_PYTHON = "the source folder has no Python environment of its own (.venv) to run it with"
+UNTRUSTED = "the source folder's Python environment could not be pointed at the check's copy"
+NO_COPY = "its own copy of the folder could not be made"
+NOT_GREEN = "its new test did not pass with the fix in its own copy of the folder"
+TOO_LONG = "the check did not finish within 10 minutes, so it was stopped"
+NOT_RUN_BEFORE = "its new test could not be run on the code before the fix"
+FAULT = "the check itself failed"
+
+#: pytest's own exit codes: 1 = tests failed, 2 = a test file could not be
+#: collected (the code before the fix lacks what the test imports).
+_RED = (1, 2)
+
+
+@dataclass(frozen=True)
+class Proof:
+    """``red_before``: True (fails on the code before the fix), False (passes
+    there too) or None (not shown: ``why``). ``stopped``: Emergency stop or
+    a shutdown cut it off; nothing is recorded."""
+
+    red_before: "bool | None"
+    why: str = ""
+    stopped: bool = False
+
+
+def _is_test_side(path: str) -> bool:
+    from .self_fix import _TEST_DIRS
+
+    parts = [p for p in str(path or "").replace("\\", "/").split("/") if p]
+    return len(parts) >= 2 and any(p.lower() in _TEST_DIRS for p in parts[:-1])
+
+
+def changed_test_side(main: str, base: str, sha: str) -> "tuple[list[str], list[str]] | None":
+    """``(test files, test-side paths)`` the fix ADDED or CHANGED between its
+    branch's start ``base`` and ``sha`` (``git diff --name-status``):
+    the test files (``self_fix._is_test_file``) are what is run; every
+    path under a test folder (a ``conftest.py``, a fixture) is brought over
+    to the code before the fix with them. None when it cannot be read."""
+    from ..harness import branches as B
+    from .self_fix import _is_test_file
+
+    got = B._g(["diff", "--name-status", "--no-renames", str(base), str(sha)], main, reads=True)
+    if not got.ok:
+        return None
+    files: list[str] = []
+    side: list[str] = []
+    for line in str(got.out or "").splitlines():
+        status, _, path = line.partition("\t")
+        path = path.strip()
+        if status.strip().upper()[:1] not in ("A", "M", "T") or not path:
+            continue
+        if _is_test_side(path):
+            side.append(path)
+            if _is_test_file(path):
+                files.append(path)
+    return files, side
+
+
+def proof_python(main: str, copy: str) -> tuple[str, Any, str]:
+    """``(python, the environment found, why not)``: the source folder's own
+    ``.venv`` (``harness/main_env.find``, its editable install pointed at the
+    COPY's code). ``("", None, why)`` when there is none or it cannot be
+    pointed at the copy. BLOCKING (stats)."""
+    from ..harness.main_env import find
+
+    found = find(main, copy, main, copy)
+    if found is None or not found.venv_bin:
+        return "", None, NO_PYTHON
+    if found.untrusted:
+        return "", None, UNTRUSTED
+    exe = Path(found.venv_bin) / ("python.exe" if os.name == "nt" else "python")
+    if not exe.exists():
+        return "", None, NO_PYTHON
+    return str(exe), found, ""
+
+
+def proof_env(found: Any = None) -> dict[str, str]:
+    """The child's environment: a Build session's (``sandbox/native.
+    build_env``: no secret, no git pointed elsewhere, no stale bytecode)
+    without any pytest or Python path setting of the daemon's own, then the
+    source folder's environment in front (``MainEnv.apply``)."""
+    from ..sandbox.native import build_env
+
+    env = build_env()
+    for name in list(env):
+        up = name.upper()
+        if up.startswith("PYTEST_") or up in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONSAFEPATH",
+                                               "PYTHONSTARTUP", "PYTHONINSPECT"):
+            env.pop(name, None)
+    if found is not None:
+        env = found.apply(env)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def proof_argv(python: str, copy: str, files: list[str]) -> list[str]:
+    """ONE pytest process over the fix's test files: no workers (the
+    project's own ``addopts`` are cleared, so none asks for any), no cache
+    written, the copy as its root."""
+    return [python, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-o", "addopts=",
+            f"--rootdir={copy}", *files]
+
+
+def run_tests(argv: list[str], cwd: str, env: dict[str, str], *, deadline: float,
+              clock: Callable[[], float], stop: Callable[[], bool]) -> tuple[str, "int | None"]:
+    """Run ONE test child through ``core/procs`` (background lane, its own
+    Job) until it ends, ``deadline`` passes on ``clock``, or ``stop()`` says
+    so — then its whole tree is killed. ``(outcome, exit code)``. The Job is
+    always released (nothing it started outlives the call)."""
+    from ..core import procs
+
+    if stop():
+        return STOPPED, None
+    proc = procs.spawn(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, background=True)
+    try:
+        while True:
+            code = proc.poll()
+            if code is not None:
+                break
+            if stop():
+                procs.kill_tree(proc)
+                return STOPPED, None
+            if clock() >= deadline:
+                procs.kill_tree(proc)
+                return TIMED_OUT, None
+            try:
+                proc.wait(timeout=POLL_S)
+            except subprocess.TimeoutExpired:
+                pass
+    except BaseException:
+        procs.kill_tree(proc)
+        raise
+    finally:
+        procs.release(proc)
+    if code == 0:
+        return PASSED, code
+    if code in _RED:
+        return FAILED, code
+    return NOT_RUN, code
+
+
+def prove_commit(main: str, base: str, sha: str, *, name: str, python: str = "",
+                 clock: Callable[[], float] = time.monotonic, stop: Callable[[], bool] = lambda: False,
+                 budget_s: float = PROOF_S) -> Proof:
+    """The proof (the module docstring, part 1) for the fix at ``sha`` whose
+    branch started at ``base``, in the source folder ``main``. ``python``:
+    a given interpreter instead of the folder's own (a test). BLOCKING;
+    never raises."""
+    from ..harness import branches as B
+
+    deadline = clock() + max(1.0, float(budget_s))
+    if not base or not sha:
+        return Proof(None, NO_BASE)
+    try:
+        listed = changed_test_side(main, base, sha)
+    except Exception:  # noqa: BLE001
+        log.warning("fix proof: the fix's test files could not be read", exc_info=True)
+        listed = None
+    if listed is None:
+        return Proof(None, FAULT)
+    files, side = listed
+    if not files:
+        return Proof(None, NO_TEST)
+    py_files = [f for f in files if f.lower().endswith(".py")][:FILES_MAX]
+    if not py_files:
+        return Proof(None, NOT_PYTHON)
+    if stop():
+        return Proof(None, stopped=True)
+    try:
+        copy = B.proof_copy(main, sha, name)
+    except B.GitRefused:
+        return Proof(None, NO_COPY)
+    except Exception:  # noqa: BLE001
+        log.warning("fix proof: the check's copy could not be made", exc_info=True)
+        return Proof(None, NO_COPY)
+    try:
+        if python:
+            exe, env = python, proof_env(None)
+        else:
+            exe, found, why = proof_python(main, str(copy))
+            if not exe:
+                return Proof(None, why)
+            env = proof_env(found)
+        argv = proof_argv(exe, str(copy), py_files)
+        with_fix, _code = run_tests(argv, str(copy), env, deadline=deadline, clock=clock, stop=stop)
+        if with_fix == STOPPED:
+            return Proof(None, stopped=True)
+        if with_fix == TIMED_OUT:
+            return Proof(None, TOO_LONG)
+        if with_fix != PASSED:
+            return Proof(None, NOT_GREEN)
+        guard = B._guarded()
+        back = B._g([*guard, "checkout", "--force", "--detach", str(base)], copy, timeout=B.START_S)
+        if not back.ok:
+            return Proof(None, NO_COPY)
+        brought = B._g([*guard, "checkout", str(sha), "--pathspec-from-file=-", "--pathspec-file-nul"], copy,
+                       timeout=B.START_S, input="\0".join(side).encode("utf-8"))
+        if not brought.ok:
+            return Proof(None, NO_COPY)
+        before, _code = run_tests(argv, str(copy), env, deadline=deadline, clock=clock, stop=stop)
+        if before == STOPPED:
+            return Proof(None, stopped=True)
+        if before == TIMED_OUT:
+            return Proof(None, TOO_LONG)
+        if before == FAILED:
+            return Proof(True)
+        if before == PASSED:
+            return Proof(False)
+        return Proof(None, NOT_RUN_BEFORE)
+    except Exception:  # noqa: BLE001 — a step that raises is a failed check, said so
+        log.warning("fix proof: the check failed", exc_info=True)
+        return Proof(None, FAULT)
+    finally:
+        B.drop_proof_copy(main, copy)
+
+
+# --------------------------------------------------------------------------- #
+# the versions that ran, and which of them holds a fix
+# --------------------------------------------------------------------------- #
+def note_version(engine: Any, version: str, *, at: "datetime | None" = None) -> bool:
+    """Start-up: note ``version`` as running from ``at`` when the last version
+    noted is another one. True when a row was written. BLOCKING."""
+    version = str(version or "").strip()
+    if not version:
+        return False
+    moment = M.naive(at) or M.naive(utcnow())
+    with session_scope(engine) as db:
+        last = db.exec(select(AppVersionRecord).order_by(AppVersionRecord.first_at.desc()).limit(1)).first()  # type: ignore[attr-defined]
+        if last is not None and last.version == version:
+            return False
+        db.add(AppVersionRecord(id=new_id("ver"), version=version, first_at=moment))
+        db.commit()
+        return True
+
+
+def version_runs(engine: Any, *, since: "datetime | None" = None) -> list[tuple[str, datetime]]:
+    """``[(version, first start)]`` oldest first, the ones that started at or
+    after ``since``, at most :data:`VERSIONS_MAX`. BLOCKING."""
+    floor = M.naive(since)
+    with session_scope(engine) as db:
+        q = select(AppVersionRecord.version, AppVersionRecord.first_at)
+        if floor is not None:
+            q = q.where(AppVersionRecord.first_at >= floor)  # type: ignore[operator]
+        rows = db.exec(q.order_by(AppVersionRecord.first_at).limit(VERSIONS_MAX)).all()  # type: ignore[arg-type]
+    return [(str(v), at) for v, at in ((v, M.naive(a)) for v, a in rows) if at is not None]
+
+
+def _ask(args: list[str], folder: str) -> Any:
+    from ..harness import branches as B
+
+    got = B._g(args, folder, reads=True)
+    if getattr(got, "timed_out", False):
+        raise TimeoutError("git did not answer in time")
+    return got
+
+
+def holding_versions(folder: str, sha: str) -> set[str]:
+    """The versions whose release tag (``v<version>``) has the commit ``sha``
+    as an ancestor: ONE ``git tag --contains`` in the source folder. A commit
+    git does not know there: none (fail closed). RAISES when the folder is
+    gone or git did not answer in time."""
+    if not Path(str(folder or "")).is_dir():
+        raise LookupError("the source folder is not there")
+    got = _ask(["tag", "--contains", str(sha), "--list", "v*"], folder)
+    if not got.ok:
+        return set()
+    return {ln.strip()[1:] for ln in str(got.out or "").splitlines() if ln.strip().startswith("v")}
+
+
+def holds_a_copy(folder: str, sha: str, version: str) -> bool:
+    """``v<version>`` holds a COPY of the change ``sha`` made (a rebase or a
+    pick gives it another commit): ``git cherry v<version> <sha> <sha>^``
+    marks it ``-``. RAISES as :func:`holding_versions`."""
+    got = _ask(["cherry", f"refs/tags/v{version}", str(sha), f"{sha}^"], folder)
+    lines = [ln.strip() for ln in str(got.out or "").splitlines() if ln.strip()]
+    return got.ok and len(lines) == 1 and lines[0].startswith("- ")
+
+
+#: The most versions one count asks ``git cherry`` about for one fix.
+COPIES_MAX = 30
+
+
+def contains(folder: str, sha: str, version: str) -> bool:
+    """Does the source of ``version`` hold the commit ``sha`` (or a copy of
+    its change)? RAISES as :func:`holding_versions`."""
+    return version in holding_versions(folder, sha) or holds_a_copy(folder, sha, version)
+
+
+@dataclass(frozen=True)
+class Window:
+    """Where a kept fix is counted: from ``start`` (the first start of
+    ``version``, which holds it) for ``days`` whole days, ended by the days
+    (``M.ENDED_DAYS``) or by the start of a version without it
+    (``M.ENDED_WITHOUT``)."""
+
+    version: str
+    start: datetime
+    days: int
+    ended: str
+
+    @property
+    def end(self) -> datetime:
+        return self.start + timedelta(days=self.days)
+
+
+def after_window(engine: Any, folder: str, sha: str, *, made_at: Any) -> "Window | None":
+    """The kept fix's after side (the module docstring, part 2), or None
+    while no version that holds it has started here. Only versions that
+    started after the fix was made are looked at (one from before cannot
+    hold a commit made later). RAISES when the source folder cannot be
+    read."""
+    runs = version_runs(engine, since=made_at)
+    if not runs:
+        return None
+    ancestors = holding_versions(folder, sha)
+    asked: dict[str, bool] = {}
+
+    def holds(version: str) -> bool:
+        if version in ancestors:
+            return True
+        if version not in asked:
+            if len(asked) >= COPIES_MAX:
+                return False  # not asked: never counted as holding it
+            asked[version] = holds_a_copy(folder, sha, version)
+        return asked[version]
+
+    for i, (version, start) in enumerate(runs):
+        if not holds(version):
+            continue
+        end, ended = start + timedelta(days=M.SELF_FIX_DAYS), M.ENDED_DAYS
+        for later, at in runs[i + 1:]:
+            if at >= end:
+                break
+            if not holds(later):
+                end, ended = at, M.ENDED_WITHOUT
+                break
+        days = M.SELF_FIX_DAYS if ended == M.ENDED_DAYS else int((end - start) // timedelta(days=1))
+        return Window(version, start, max(0, days), ended)
+    return None
+
+
+__all__ = [
+    "FAILED", "NOT_RUN", "PASSED", "POLL_S", "PROOF_S", "Proof", "STOPPED", "TIMED_OUT", "Window", "after_window",
+    "changed_test_side", "contains", "holding_versions", "holds_a_copy", "note_version", "proof_env", "proof_python", "prove_commit", "run_tests",
+    "proof_argv", "version_runs",
+]

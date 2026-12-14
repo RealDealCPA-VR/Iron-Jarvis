@@ -389,8 +389,8 @@ SELF_FIX_KEPT = "kept"
 
 def _self_fix_changes(engine: Any, since: datetime) -> list[Change]:
     """18-c: a fix to Iron Jarvis itself the owner kept (``selffix`` rows
-    with a commit, 21-b). Not measured here: a fix is counted once a version
-    that contains it is installed (21-c)."""
+    with a commit, 21-b). 21-c counts it once a version that contains it has
+    started here (:func:`_measure_self_fixes`)."""
     from .models import SelfFixRecord as F
 
     with session_scope(engine) as db:
@@ -979,9 +979,93 @@ def _measure_tools(engine: Any, changes: list[Change], now: datetime) -> dict[st
     return _each(changes, read, "a tool's calls")
 
 
+def self_fix_tool_counts(engine: Any, name: str, since: datetime, until: datetime) -> tuple[int, int]:
+    """21-c: ``(uses, failures)`` of the tool ``name`` in ``[since, until)``
+    (the ledger; an undo and a refused call never counted): a failure is a
+    failed call whose error is Iron Jarvis's own (``harness/failure_kind``:
+    its code, or an ability it lacks), the kind that made the fix. Local only
+    and low-trust work is counted too: only the numbers are shown. RAISES on
+    a failed read, and when the read hit its bound."""
+    from ..core.models import PermissionMode, ToolInvocation as T
+    from ..harness import failure_kind as FK
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(T.ok, T.verdict, T.args_json, T.output).where(T.tool == str(name))
+            .where(T.created_at >= since, T.created_at < until)  # type: ignore[operator]
+            .where(T.undo_of.is_(None))  # type: ignore[union-attr]
+            .limit(CALLS_MAX + 1)
+        ).all()
+    if len(rows) > CALLS_MAX:
+        raise Truncated("too many calls to read")
+    uses = failures = 0
+    for ok, verdict, args_json, output in rows:
+        if verdict == PermissionMode.DENY or str(verdict) in ("deny", "PermissionMode.DENY"):
+            continue  # refused: never a use of the tool
+        uses += 1
+        if not ok and FK.classify(str(name), args_json, output) in (FK.HARNESS, FK.MISSING):
+            failures += 1
+    return uses, failures
+
+
+def _self_fix_counts(engine: Any, fix: Any, lo: datetime, hi: datetime, days: int) -> tuple[int, int]:
+    """21-c: ``(work, times)`` of a kept fix's problem in ``[lo, hi)`` (``days``
+    whole days), by where the fix came from: a tool that kept failing (its
+    uses and failures), a problem coding sessions ran into (the coding
+    sessions and how often it came up, ``agents/fix_request.gather``, the
+    count that made it) or a build for a note (the chat tasks and the asks
+    with no way to do them). RAISES when the record cannot be read."""
+    from . import self_fix as SF
+
+    source = str(fix.source or "")
+    if source == SF.SOURCE_TOOL:
+        return self_fix_tool_counts(engine, str(fix.tool or ""), lo, hi)
+    if source == SF.SOURCE_MISSING:
+        group = str(fix.key or "")[len(SF.KEY_MISSING):]
+        tasks, misses = extension_outcomes(engine, group, lo, hi)
+        return len(tasks), len(misses)
+    from ..agents import fix_request as FR
+
+    g = FR.gather(engine, days=max(1, days), now=hi.replace(tzinfo=timezone.utc))
+    if g.unreadable:
+        raise RuntimeError("the coding sessions could not be read")
+    return int(g.sessions or 0), sum(int(p.count or 0) for p in g.problems if SF._problem_key(p) == fix.key)
+
+
+def _measure_self_fixes(engine: Any, changes: list[Change], now: datetime) -> "dict[str, M.Counted | None]":
+    """21-c: each kept fix from the first start of a version that holds it
+    (``fix_proof.after_window``) — None (waiting, ``metrics.WAITS_FOR``)
+    while none has started here; a version without it is never after."""
+    from . import fix_proof as FP
+    from . import self_fix as SF
+    from .models import SelfFixRecord
+
+    def read(c: Change) -> "M.Counted | None":
+        with session_scope(engine) as db:
+            fix = db.get(SelfFixRecord, c.ref)
+            if fix is None:
+                raise LookupError("the fix is gone")
+            db.expunge(fix)
+        sha = str(fix.commit_sha or "")
+        folder, _base = SF.where_of(engine, fix)
+        win = FP.after_window(engine, folder, sha, made_at=fix.created_at) if sha and folder else None
+        if win is None:
+            return None
+        days = max(0, win.days)
+        span = timedelta(days=days)
+        before = _self_fix_counts(engine, fix, win.start - span, win.start, days) if days else (0, 0)
+        after = _self_fix_counts(engine, fix, win.start, win.start + span, days) if days else (0, 0)
+        thing = f"“{SF._name(str(fix.tool or ''))}”" if fix.source == SF.SOURCE_TOOL else ""
+        return M.self_fix_sides(before, after, source=str(fix.source or ""), thing=thing, version=win.version,
+                                start=win.start, days=days, ended=win.ended)
+
+    return _each(changes, read, "fixes to Iron Jarvis")  # type: ignore[arg-type]
+
+
 #: ``(the kinds, the measurer)``: ``{change id: Counted}`` for the changes
 #: of those kinds, RAISING when their record cannot be read. The kinds in
-#: ``metrics.NOT_MEASURED_WHY`` have none: nothing honest to count.
+#: ``metrics.NOT_MEASURED_WHY`` have none: nothing honest to count. 21-c: a
+#: fix's measurer answers None for one still waiting (``metrics.WAITS_FOR``).
 MEASURERS: tuple[tuple[tuple[str, ...], Callable[[Any, list[Change], datetime], dict[str, M.Counted]]], ...] = (
     ((KIND_COACH,), _measure_coach),
     ((KIND_SKILL, KIND_REFINE), _measure_skills),
@@ -990,6 +1074,7 @@ MEASURERS: tuple[tuple[tuple[str, ...], Callable[[Any, list[Change], datetime], 
     ((KIND_PREFERENCE,), _measure_preferences),
     ((KIND_TOOL,), _measure_tools),
     ((KIND_EXTENSION,), _measure_extensions),
+    ((KIND_SELF_FIX,), _measure_self_fixes),
 )
 
 
@@ -1085,6 +1170,10 @@ def _write(engine: Any, changes: list[Change], measured: dict[str, M.Counted], e
                 db.add(row)
                 continue
             counted = measured.get(c.id)
+            if counted is None and c.kind in M.WAITS_FOR and row.state == M.NOT_MEASURED:
+                # 21-c: a fix an older version called "not measured" waits.
+                row.state, row.verdict = M.WAITING, ""
+                db.add(row)
             if counted is None and c.id in existing:
                 continue  # not measured this time: it keeps what it had
             if counted is not None:
@@ -1172,7 +1261,7 @@ def _refresh(engine: Any, moment: datetime) -> dict[str, Any]:
         log.warning("change results: the results could not be saved", exc_info=True)
         out["unreadable"] = list(dict.fromkeys(unreadable + ["results"]))
         return out
-    out["measured"] = len(measured)
+    out["measured"] = sum(1 for v in measured.values() if v is not None)
     out["unreadable"] = list(dict.fromkeys(unreadable))
     if changes:
         log.info("change results: %d change(s), %d measured, %d new", len(changes), len(measured), out["made"])
@@ -1371,14 +1460,16 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
         "warning": warning, "kept": row.kept_at is not None, "undone": row.undone_at is not None,
         **UC.answers(row.id, UC.loads(row.undo_json) or dict(way or {}), warning, home),
     }
-    if row.state == M.NOT_MEASURED or row.kind in M.NOT_MEASURED_WHY:
+    waits = row.kind in M.WAITS_FOR
+    if not waits and (row.state == M.NOT_MEASURED or row.kind in M.NOT_MEASURED_WHY):
         # 18-c: nothing honest to count: one sentence why, never a number.
         return {**base, "state": M.NOT_MEASURED, "verdict": "", "warning": False, "before": None, "after": None,
                 "undo": None, "keep": None, "cannot": None,
                 "words": M.NOT_MEASURED_WHY.get(row.kind, NOT_MEASURED_ELSE)}
-    if row.state == M.WAITING or before is None or after is None:
+    if row.state in (M.WAITING, M.NOT_MEASURED) or before is None or after is None:
+        # 21-c: a fix to Iron Jarvis waits for a version that holds it.
         words = (NOT_READ_YET.format(day=M.day_words((check or {}).get("at"), moment)) if unread
-                 else NOT_MEASURED_YET)
+                 else M.WAITS_FOR.get(row.kind, NOT_MEASURED_YET))
         return {**base, "state": M.WAITING, "verdict": "", "before": None, "after": None,
                 "words": _undone_words(row, moment) or words}
     end = M.naive(after_raw.get("end")) or M.after_end(M.naive(row.accepted_at) or moment)[0]

@@ -2051,6 +2051,76 @@ def remove_worktree(home: Any, facts: dict[str, str]) -> dict[str, Any]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 21-c: a proof's own copy of the folder
+# --------------------------------------------------------------------------- #
+
+#: Next leaps 21-c: the name a fix's PROOF copy starts with, beside the
+#: sessions' copies in ``<repo>.ij-worktrees`` (``improve/fix_proof``).
+PROOF_PREFIX = "proof-"
+_PROOF_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _guarded() -> list[str]:
+    from ..sandbox.room import host_git_args
+
+    return host_git_args()
+
+
+def is_proof_copy(path: Any) -> bool:
+    """A proof's own copy: a LINKED worktree (its ``.git`` is a file) named
+    :data:`PROOF_PREFIX`… inside a ``<repo>.ij-worktrees`` folder. Nothing
+    else is ever removed as one."""
+    p = Path(str(path or ""))
+    return (p.is_absolute() and p.name.startswith(PROOF_PREFIX)
+            and p.parent.name.endswith(WORKTREES_SUFFIX) and (p / ".git").is_file())
+
+
+def drop_proof_copy(main: str, path: Any) -> bool:
+    """Remove a proof's own copy (:func:`is_proof_copy` only): ``git worktree
+    remove --force`` — a fresh checkout of a commit that Iron Jarvis made for
+    one check, nothing of the user's in it — then git forgets it
+    (:func:`_forget_worktree`). Hooks off. True when it is gone. BLOCKING;
+    never raises."""
+    p = Path(str(path or ""))
+    try:
+        if is_proof_copy(p) and main and Path(main).is_dir():
+            _g([*_guarded(), "worktree", "remove", "--force", str(p)], main, timeout=START_S)
+            _forget_worktree(main, p)
+        return not p.exists()
+    except Exception:  # noqa: BLE001 — a leftover is removed by the next proof of the same fix
+        log.warning("a proof's copy of the folder could not be removed", exc_info=True)
+        return False
+
+
+def proof_copy(main: str, sha: str, name: str) -> Path:
+    """Next leaps 21-c: Iron Jarvis's OWN copy of the folder at commit
+    ``sha``, for ONE proof (``improve/fix_proof``): ``git worktree add
+    --detach <repo>.ij-worktrees/proof-<name> <sha>`` in the source folder
+    ``main`` — no branch is made, the main checkout's files, index and
+    branch are untouched, and no hook of the repository runs (hooks pointed
+    at an empty folder, ``sandbox/room.host_git_args``). A leftover of an
+    earlier proof of the same name is removed first. Bounded by
+    :data:`START_S`. Raises :class:`GitRefused` in words."""
+    wt_dir = worktrees_dir_for(main)
+    if not wt_dir or not Path(main).is_dir():
+        raise GitRefused(NOT_A_REPO, 400)
+    path = Path(wt_dir) / f"{PROOF_PREFIX}{_PROOF_NAME.sub('-', str(name or 'fix'))[:60]}"
+    if path.exists():
+        drop_proof_copy(main, path)
+        if path.exists():
+            raise GitRefused("A copy of the folder from an earlier check is still there.", 409)
+    try:
+        Path(wt_dir).mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise GitRefused("The folder for the check's copy could not be made.", 400, _masked(str(exc))) from None
+    got = _g([*_guarded(), "worktree", "add", "--detach", str(path), str(sha)], main, timeout=START_S)
+    if not got.ok or not is_proof_copy(path):
+        drop_proof_copy(main, path)
+        raise GitRefused("Git could not make the check's copy of the folder.", 409, _masked(got.err or got.out))
+    return path
+
+
 __all__ = [
     "BRANCH_PREFIX",
     "GitRefused",

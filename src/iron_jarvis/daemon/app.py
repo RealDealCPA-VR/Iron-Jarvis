@@ -1540,6 +1540,23 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
         _rehydrate_step("reconcile_tool_calls", _reconcile_tool_calls)
 
+        # Next leaps 21-c: which version of Iron Jarvis runs from now (one
+        # small row when it is another than the last one noted), so a kept
+        # fix is counted from the first start of a version that holds it.
+        # Off the loop and bounded; a failure only leaves a fix waiting.
+        def _note_version() -> None:
+            from ..core.self_dev import app_version
+            from ..improve.fix_proof import note_version
+
+            note_version(platform.engine, app_version())
+
+        try:
+            await asyncio.wait_for(asyncio.to_thread(_note_version), timeout=10.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — never blocks the start
+            log.warning("the running version could not be noted", exc_info=True)
+
         # v1.336.0: a daemon-owned chat turn still "running" on disk was cut
         # off with the process; its log now ends saying so, so a reopened
         # window shows what it had written and offers Retry.
@@ -3116,6 +3133,14 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 from .routes.night_land import stop_all as _stop_merges
 
                 _stop_merges()
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                pass
+            # 21-c: so does a fix's proof (its test child is killed, nothing
+            # is recorded; it runs again after the next start).
+            try:
+                from .routes.night import stop_proof as _stop_proof
+
+                _stop_proof(platform)
             except Exception:  # noqa: BLE001 — shutdown never raises
                 pass
             # 25-b: a running Settle it stops (its test is killed, its review

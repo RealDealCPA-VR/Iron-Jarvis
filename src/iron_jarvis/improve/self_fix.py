@@ -847,14 +847,36 @@ def failed_words(facts: dict[str, Any]) -> str:
     return f"This fix is not ready. {why}" if why else "This fix is not ready."
 
 
+# 21-c: whether the fix's new test fails on the code before the fix
+# (``fix_proof.prove_commit``, read off ``facts["proof"]``).
+PROOF_RED = "Its new test fails on the code before the fix."
+PROOF_GREEN = "Its new test does not fail without the fix, so it may not test the problem."
+PROOF_UNKNOWN = "Whether its new test fails without the fix could not be shown: {why}."
+
+
+def proof_words(facts: dict[str, Any]) -> str:
+    """21-c: the proof's ONE sentence ("" while it has not run). Pure."""
+    proof = (facts or {}).get("proof")
+    if not isinstance(proof, dict):
+        return ""
+    red = proof.get("red_before")
+    if red is True:
+        return PROOF_RED
+    if red is False:
+        return PROOF_GREEN
+    why = str(proof.get("why") or "").strip().rstrip(".")
+    return PROOF_UNKNOWN.format(why=why or "the check itself failed")
+
+
 def state_words(status: str, facts: dict[str, Any]) -> str:
-    """Where a fix stands, in words ("" while it waits for Fix it tonight)."""
+    """Where a fix stands, in words ("" while it waits for Fix it tonight).
+    21-c: a ready fix adds whether its new test fails without it."""
     if status == FIX_QUEUED:
         return QUEUED_WORDS
     if status == FIX_RUNNING:
         return RUNNING_WORDS
     if status == FIX_READY:
-        return ready_words(facts)
+        return " ".join(w for w in (ready_words(facts), proof_words(facts)) if w)
     if status == FIX_FAILED:
         return failed_words(facts)
     return ""
@@ -1239,6 +1261,9 @@ def task_facts(engine: Any, task: dict[str, Any]) -> dict[str, Any]:
         "new_tests": len(new) if new is not None else None, "new_test_files": list(new or [])[:20],
         "commit": sha, "subject": str((commit or {}).get("subject") or ""), "branch": str(row.get("branch") or ""),
         "main_changed": bool(row.get("main_changed")), "night": str(task.get("night") or ""),
+        # 21-c: where its commit lives and where its branch started (the proof
+        # and the count after it is installed read them).
+        "folder": where, "base_commit": str((git or {}).get("base_commit") or ""),
         "why": why, "ready": not why,
     }
 
@@ -1310,6 +1335,96 @@ def settle(engine: Any) -> list[str]:
         except Exception:  # noqa: BLE001 — one fix never stops the night
             log.warning("self fix %s could not be settled", fid, exc_info=True)
     return changed
+
+
+# --------------------------------------------------------------------------- #
+# 21-c: the proof that its new test fails without it (BLOCKING)
+# --------------------------------------------------------------------------- #
+def where_of(engine: Any, row: Any) -> tuple[str, str]:
+    """``(source folder, the commit its branch started from)`` of a fix: off
+    its facts (21-c's ``task_facts``), else its coding session's git facts
+    (a fix made before 21-c). ``("", "")`` when neither is known. BLOCKING."""
+    facts = _facts(row)
+    folder, base = str(facts.get("folder") or ""), str(facts.get("base_commit") or "")
+    if not (folder and base) and str(getattr(row, "thread_id", "") or ""):
+        try:
+            git = _git_of(engine, str(row.thread_id)) or {}
+        except Exception:  # noqa: BLE001 — not known: said so
+            git = {}
+        folder = folder or str(git.get("main") or git.get("repo") or "")
+        base = base or str(git.get("base_commit") or "")
+    return folder, (base if _SHA.fullmatch(base or "") else "")
+
+
+def to_prove(engine: Any) -> "SelfFixRecord | None":
+    """The oldest READY fix with a commit whose proof has not run (one at a
+    time). BLOCKING."""
+    with session_scope(engine) as db:
+        rows = list(db.exec(
+            select(SelfFixRecord).where(SelfFixRecord.status == FIX_READY, SelfFixRecord.commit_sha != "")
+            .order_by(SelfFixRecord.created_at)  # type: ignore[arg-type]
+        ))
+        for r in rows:
+            db.expunge(r)
+    return next((r for r in rows if "proof" not in _facts(r)), None)
+
+
+def _write_proof(engine: Any, fix_id: str, sha: str, proof: dict[str, Any]) -> bool:
+    """Compare-and-set under :data:`_LOCK`: the proof is written only on the
+    SAME fix, still ready, on the same commit, with no proof yet (a fix kept
+    or thrown away while it ran gets none)."""
+    with _LOCK, session_scope(engine) as db:
+        live = db.get(SelfFixRecord, str(fix_id))
+        if live is None or live.status != FIX_READY or str(live.commit_sha or "") != sha:
+            return False
+        facts = _facts(live)
+        if "proof" in facts:
+            return False
+        facts["proof"] = proof
+        live.facts_json = json.dumps(facts)
+        db.add(live)
+        db.commit()
+        return True
+
+
+def prove(engine: Any, config: Any, *, python: str = "", clock: "Callable[[], float] | None" = None,
+          stop: "Callable[[], bool] | None" = None) -> "str | None":
+    """21-c: ONE proof — the oldest ready fix not yet checked has its new
+    test run on the code before the fix (``improve/fix_proof``), and
+    ``facts["proof"]`` says ``{red_before: true | false | null, why, at}``.
+    Only while Self-development is on and Emergency stop is not engaged
+    (``stop`` is asked again while it runs; cut off, nothing is recorded and
+    it is tried again later). Returns the fix it wrote, else None.
+    BLOCKING; never raises."""
+    from ..agents.orchestrator import emergency_stop_on
+    from . import fix_proof as FP
+
+    def halted() -> bool:
+        return (getattr(config, "self_dev_enabled", False) is not True or emergency_stop_on(config)
+                or bool(stop is not None and stop()))
+
+    try:
+        if halted():
+            return None
+        row = to_prove(engine)
+        if row is None:
+            return None
+        sha = str(row.commit_sha or "")
+        folder, base = where_of(engine, row)
+        if not folder or not Path(folder).is_dir():
+            got = FP.Proof(None, FP.NO_COPY)
+        elif not base:
+            got = FP.Proof(None, FP.NO_BASE)
+        else:
+            got = FP.prove_commit(folder, base, sha, name=str(row.id), python=python,
+                                  clock=clock or time.monotonic, stop=halted)
+        if got.stopped:
+            return None
+        proof = {"red_before": got.red_before, "why": got.why, "at": utcnow().isoformat()}
+        return str(row.id) if _write_proof(engine, str(row.id), sha, proof) else None
+    except Exception:  # noqa: BLE001 — never stops the night; tried again at the next pass
+        log.warning("self fix: the proof could not be run", exc_info=True)
+        return None
 
 
 def keep(engine: Any, fix_id: str) -> dict[str, Any]:
@@ -1506,4 +1621,6 @@ __all__ = [
     "new_test_files", "press_of", "queue", "ready_untold", "ready_words", "release_throw", "report", "reset",
     "settle", "source_folder", "start_problem", "state_words", "task_facts", "task_words", "told_words",
     "too_soon_words", "versions_words", "view", "waiting", "wrap",
+    # 21-c
+    "PROOF_GREEN", "PROOF_RED", "PROOF_UNKNOWN", "proof_words", "prove", "to_prove", "where_of",
 ]

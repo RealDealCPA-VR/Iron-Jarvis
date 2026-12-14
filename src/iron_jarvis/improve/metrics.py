@@ -27,8 +27,10 @@ counter per kind:
   often, in the :data:`AFTER_DAYS` days before the accept and since, with
   the owner's chat tasks there as the work; an extension has no verdict).
   :data:`NOT_MEASURED_WHY`: the kinds with nothing honest to count (a
-  memory tidy-up, a fix to Iron Jarvis), each with its one sentence and
-  never a number.
+  memory tidy-up), each with its one sentence and never a number.
+* 21-c: :func:`self_fix_sides` (a kept fix to Iron Jarvis): how often its
+  problem happened in the week before and the week from the first start of
+  a version that holds it (:data:`WAITS_FOR` until one has started).
 
 THE RULES, FIXED HERE BEFORE ANY RECORD IS READ (the held-out rule: they are
 never moved after reading which changes they flag):
@@ -86,8 +88,9 @@ WAITING, NOT_ENOUGH, READY, NOT_MEASURED = "waiting", "not_enough", "ready", "no
 BETTER, SAME, WORSE = "better", "same", "worse"
 # What is counted.
 HANDS_OFF, ENDED_WELL, TEAM_RECORD = "hands_off", "ended_well", "team_record"
-# Why the after side ended (``Counted.ended``).
-ENDED_DAYS, ENDED_NEXT, ENDED_REMOVED = "days", "next", "removed"
+# Why the after side ended (``Counted.ended``). 21-c: ``without``, a
+# version of Iron Jarvis without the fix started (never counted as after).
+ENDED_DAYS, ENDED_NEXT, ENDED_REMOVED, ENDED_WITHOUT = "days", "next", "removed", "without"
 
 KIND_COACH, KIND_SKILL, KIND_REFINE, KIND_HABIT = "coach", "skill", "skill_refine", "habit"
 # 18-c: every other kind of change the owner accepts.
@@ -101,8 +104,27 @@ CORRECTIONS, CALLS_WORKED, MISSES = "corrections", "calls_worked", "misses"
 #: that says why. They never carry a number (``state`` ``not_measured``).
 NOT_MEASURED_WHY = {
     KIND_TIDY_UP: "Not measured: a tidy-up changes notes, not how work goes.",
+}
+#: 21-c: the kinds that WAIT for something before they can be counted, each
+#: with the ONE sentence that says what (``state`` ``waiting``, no number):
+#: a kept fix to Iron Jarvis is counted from the first start of a version
+#: that holds it (``improve/fix_proof.after_window``).
+WAITS_FOR = {
     KIND_SELF_FIX: ("Not measured yet: a fix to Iron Jarvis is counted once a version that contains it is "
                     "installed."),
+}
+#: 21-c: a kept fix is counted over this many whole days on each side of
+#: the first start of a version that holds it (a week, as its item counted
+#: the failures that made it).
+SELF_FIX_DAYS = 7
+#: 21-c: what a fix's counted thing is, by where the fix came from
+#: (``SelfFixRecord.source``): ``(what happened, in words with {thing} and
+#: {times}; the work it happened in; graded: each piece of work either
+#: failed or did not, so a share and a verdict)``.
+SELF_FIX_COUNTS = {
+    "tool_failures": ("{thing} failed {times}", "uses", True),
+    "fix_request": ("this problem came up {times}", "coding sessions", False),
+    "missing": ("you asked for this {times} with no way to do it", "chat tasks", False),
 }
 #: 18-c: the kinds counted as how OFTEN something happened in two equal
 #: stretches of days (:data:`AFTER_DAYS` before the accept and after it),
@@ -319,6 +341,29 @@ def count_times(tasks: Iterable[Outcome], hits: Iterable[Any], accepted_at: Any,
     return Counted(side(floor, accepted), side(accepted, end), end, ended)
 
 
+def self_fix_sides(before: tuple[int, int], after: tuple[int, int], *, source: str, thing: str, version: str,
+                   start: Any, days: int, ended: str) -> Counted:
+    """21-c: a kept fix to Iron Jarvis: ``(work, times)`` on each side of the
+    first start of ``version`` (one that holds it), over ``days`` whole days
+    each (:data:`SELF_FIX_DAYS`, fewer when a version without it started
+    sooner, ``ended`` :data:`ENDED_WITHOUT`). A side's ``detail`` keeps how
+    often (``times``) and what the words need. Graded sources
+    (:data:`SELF_FIX_COUNTS`): good = the work that did not fail."""
+    begin = naive(start)
+    if begin is None:
+        raise ValueError("a fix with no version start cannot be split")
+    _what, _unit, graded = SELF_FIX_COUNTS.get(source, SELF_FIX_COUNTS["fix_request"])
+    detail = {"source": source, "thing": thing, "version": version, "from": begin.isoformat(),
+              "days": max(0, int(days))}
+
+    def side(raw: tuple[int, int]) -> Side:
+        n, times = max(0, int(raw[0])), max(0, int(raw[1]))
+        good = max(0, n - times) if graded else None
+        return Side(n=n, good=good, words=f"{_times(times)} in {n}", detail={**detail, "times": times})
+
+    return Counted(side(before), side(after), begin + timedelta(days=max(0, int(days))), ended)
+
+
 def _team_side(raw: Any) -> Side:
     view = raw if isinstance(raw, dict) else {}
     pieces = view.get("pieces")
@@ -430,6 +475,8 @@ def judge(kind: str, counted: Counted, *, accepted_at: Any, now: Any, name: str 
 
     over = moment >= counted.end
     final = moment >= counted.end + timedelta(days=SETTLE_DAYS)
+    if kind == KIND_SELF_FIX:
+        return _judge_self_fix(counted, moment, over, final)
     if kind == KIND_TOOL:
         return _judge_tool(a, day, over, final)
     if kind in COUNT_KINDS:
@@ -505,6 +552,38 @@ def _judge_times(kind: str, counted: Counted, day: str, over: bool, final: bool,
     return Judged(READY, verdict(b, a), head + tail, over, final)
 
 
+def _days(n: int) -> str:
+    return "the week" if n == SELF_FIX_DAYS else ("the day" if n == 1 else f"the {n} days")
+
+
+def _judge_self_fix(counted: Counted, moment: datetime, over: bool, final: bool) -> Judged:
+    """21-c: "Since version 1.552.0 was installed on 12 March, the PDF reader
+    failed 0 times in 12 uses. In the week before, 5 times in 9." Built
+    from the numbers alone; "since" only while its days run."""
+    b, a = counted.before, counted.after
+    d = a.detail
+    source = str(d.get("source") or "")
+    what, unit, graded = SELF_FIX_COUNTS.get(source, SELF_FIX_COUNTS["fix_request"])
+    days = d.get("days") if isinstance(d.get("days"), int) and not isinstance(d.get("days"), bool) else 0
+    since = f"version {d.get('version') or ''} was installed on {day_words(d.get('from'), moment)}"
+    if days < 1:
+        return Judged(NOT_ENOUGH, "", f"Not enough time to tell: a version without the fix started within a day "
+                      f"after {since}.", True, final)
+    span = _days(days)
+    cut = " (until a version without the fix started)" if counted.ended == ENDED_WITHOUT else ""
+    if not a.enough:
+        words = (f"Not enough {unit} yet: {a.n} of {MIN_TASKS} since {since}." if not over else
+                 f"Not enough {unit} to tell: {a.n} of {MIN_TASKS} in {span} after {since}{cut}.")
+        return Judged(NOT_ENOUGH, "", words, over, final)
+    if not b.enough:
+        return Judged(NOT_ENOUGH, "", f"Not enough earlier {unit} to compare: {b.n} of {MIN_TASKS} in {span} "
+                      f"before {since}.", over, final)
+    head = f"Since {since}" if not over else f"In {span} after {since}{cut}"
+    did = what.format(thing=str(d.get("thing") or "it"), times=_times(times_of(a)))
+    words = f"{head}, {did} in {a.n} {unit}. In {span} before, {_times(times_of(b))} in {b.n}."
+    return Judged(READY, verdict(b, a) if graded else "", words, over, final)
+
+
 #: 18-b: the head of a result that may be making things worse.
 WORSE_HEAD = "This change may be making things worse"
 
@@ -524,6 +603,10 @@ def warning_words(kind: str, before: Side, after: Side) -> str:
     if kind == KIND_PREFERENCE:
         return (f"{WORSE_HEAD}: you corrected this {_times(times_of(a))} since, {_times(times_of(b))} in the two "
                 "weeks before.")
+    if kind == KIND_SELF_FIX:
+        thing = str(a.detail.get("thing") or "it")
+        return (f"{WORSE_HEAD}: {thing} failed {_times(times_of(a))} in {a.n} uses since version "
+                f"{a.detail.get('version') or ''}, {_times(times_of(b))} in {b.n} before.")
     what = ("tasks ended well" if kind == KIND_REFINE else
             "coding tasks without help" if kind == KIND_LESSON else "without help")
     return f"{WORSE_HEAD}: {a.good} of {a.n} {what} since, {b.good} of {b.n} before."
@@ -532,7 +615,8 @@ def warning_words(kind: str, before: Side, after: Side) -> str:
 __all__ = [
     "AFTER_DAYS", "AFTER_MAX", "BEFORE_DAYS", "BETTER", "CALLS_WORKED", "CORRECTIONS", "COUNT_KINDS", "Counted",
     "KIND_EXTENSION", "KIND_LESSON", "KIND_PREFERENCE", "KIND_SELF_FIX", "KIND_TIDY_UP", "KIND_TOOL", "MISSES",
-    "NOT_MEASURED_WHY", "count_lesson", "count_times", "count_tool", "times_of", "ENDED_DAYS", "ENDED_NEXT", "ENDED_REMOVED",
+    "NOT_MEASURED_WHY", "SELF_FIX_COUNTS", "SELF_FIX_DAYS", "WAITS_FOR", "count_lesson", "count_times", "count_tool",
+    "self_fix_sides", "times_of", "ENDED_DAYS", "ENDED_NEXT", "ENDED_REMOVED", "ENDED_WITHOUT",
     "ENDED_WELL", "HANDS_OFF", "Judged", "KIND_COACH", "KIND_HABIT", "KIND_REFINE", "KIND_SKILL", "MIN_TASKS",
     "NOT_ENOUGH", "NOT_MEASURED", "Outcome", "READY", "SAME", "SETTLE_DAYS", "SHIFT", "Side", "TEAM_RECORD",
     "WAITING", "WORSE", "WORSE_HEAD", "after_end", "count_coach", "count_refine", "count_skill", "day_words",

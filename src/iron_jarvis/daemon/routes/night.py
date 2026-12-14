@@ -1645,6 +1645,69 @@ async def _settle_fixes(d: Any) -> None:
         await asyncio.to_thread(SF.settle, d.platform.engine)
     except Exception:  # noqa: BLE001 — a fix never stops the night
         log.warning("self fix settle failed", exc_info=True)
+    start_proof(d)
+
+
+#: Next leaps 21-c: the ONE proof running in the background (per platform),
+#: and the switch that stops it when the daemon goes down (:func:`stop_proof`).
+_PROOF_ATTR = "_self_fix_proof_task"
+_PROOF_STOP_ATTR = "_self_fix_proof_stop"
+
+
+def stop_proof(platform: Any) -> None:
+    """The daemon goes down: a running proof kills its test child and
+    records nothing (it runs again after the next start). Never raises."""
+    event = getattr(platform, _PROOF_STOP_ATTR, None)
+    if event is not None:
+        event.set()
+
+
+def start_proof(d: Any) -> bool:
+    """Next leaps 21-c: a ready fix whose new test has not been checked
+    against the code before it gets its proof (``self_fix.prove``) on a
+    tracked background task, ONE at a time, never inside the night pass's
+    lock (a proof may take minutes), only while Self-development is on and
+    Emergency stop is not engaged. True when one started. Never raises."""
+    try:
+        platform = d.platform
+        config = getattr(platform, "config", None)
+        if getattr(config, "self_dev_enabled", False) is not True or _emergency(d):
+            return False
+        running = getattr(platform, _PROOF_ATTR, None)
+        if running is not None and not running.done():
+            return False
+        loop = asyncio.get_running_loop()
+        import threading
+
+        from ...improve import self_fix as SF
+
+        stop = getattr(platform, _PROOF_STOP_ATTR, None)
+        if stop is None:
+            stop = threading.Event()
+            setattr(platform, _PROOF_STOP_ATTR, stop)
+        if stop.is_set():
+            return False  # the daemon is going down
+
+        async def _run() -> None:
+            try:
+                if await asyncio.to_thread(SF.to_prove, platform.engine) is not None:
+                    await asyncio.to_thread(SF.prove, platform.engine, config, stop=stop.is_set)
+            except Exception:  # noqa: BLE001 — tried again at the next pass
+                log.warning("self fix proof failed", exc_info=True)
+
+        # Held on the platform (never collected while it runs); ONE at a time.
+        setattr(platform, _PROOF_ATTR, loop.create_task(_run()))
+        return True
+    except Exception:  # noqa: BLE001
+        log.warning("self fix proof could not start", exc_info=True)
+        return False
+
+
+async def proof_settled(d: Any) -> None:
+    """Wait for the background proof, if one runs (a clean stop; the tests)."""
+    task = getattr(getattr(d, "platform", None), _PROOF_ATTR, None)
+    if task is not None and not task.done():
+        await asyncio.wait({task})
 
 
 async def _night_pass(d: Any) -> dict[str, list[str]]:

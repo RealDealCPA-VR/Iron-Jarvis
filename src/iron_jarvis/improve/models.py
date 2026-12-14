@@ -239,6 +239,21 @@ class SelfFixRecord(SQLModel, table=True):
     decided_at: datetime | None = None
 
 
+class AppVersionRecord(SQLModel, table=True):
+    """21-c: WHICH version of Iron Jarvis ran on this PC from when
+    (``improve/fix_proof.note_version``, one row each time the start-up finds
+    a version other than the last one noted). A kept fix to Iron Jarvis is
+    counted from the first start of a version whose source holds its commit
+    (``fix_proof.after_window``), and a version without it is never counted
+    as after."""
+
+    __tablename__ = "appversion"
+
+    id: str = Field(primary_key=True)
+    version: str = ""
+    first_at: datetime = Field(default_factory=utcnow, index=True)
+
+
 __all__ = [
     "ChangeResultCheck", "ChangeResultRecord", "DONE", "FIX_DECLINED", "FIX_FAILED", "FIX_KEPT", "FIX_QUEUED",
     "FIX_READY", "FIX_RUNNING", "FIX_STATUSES", "FIX_THROWN_AWAY", "FIX_WAITING", "NightReviewRecord", "RUNNING",
