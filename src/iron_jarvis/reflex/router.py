@@ -159,11 +159,34 @@ def slack_context(*, text: str, channel: str = "", sender: str = "") -> dict[str
     }
 
 
+#: Leap 05-a: the most characters of one start's file paths (one per line).
+#: Idea 31-c (review 3): ``triggers/starts.fitting_groups`` splits a start
+#: so its paths fit, and :func:`file_context` never cuts a path in two.
+FILE_PATHS_CHARS = 4000
+#: The most characters of one start's file names (one per line).
+FILE_NAMES_CHARS = 2000
+
+
+def _whole_lines(lines: list[str], limit: int) -> str:
+    """``lines`` one per line, only as many WHOLE lines as fit in ``limit``
+    (the first always, so one start names at least its first file whole)."""
+    out: list[str] = []
+    size = 0
+    for line in lines:
+        grow = len(line) + (1 if out else 0)
+        if out and size + grow > limit:
+            break
+        out.append(line)
+        size += grow
+    return "\n".join(out)
+
+
 def file_context(paths: list[str], *, rule_id: str) -> dict[str, str]:
     """Leap 05-a: the context a rule-mode watcher hands the hub for the new
     file(s) that settled in its folder. ``text`` (what a keyword is matched
     against) is the file NAME; one start may carry several files (a rule with
-    ``per_file`` off), named one per line."""
+    ``per_file`` off), named one per line, each whole (idea 31-c, review 3:
+    a run's arrivals are read from ``path``)."""
     import os
 
     paths = [str(p) for p in paths if str(p or "").strip()]
@@ -171,10 +194,10 @@ def file_context(paths: list[str], *, rule_id: str) -> dict[str, str]:
     names = [os.path.basename(p) or p for p in paths]
     return {
         "rule_id": str(rule_id or ""),
-        "path": "\n".join(paths)[:4000],
-        "file": "\n".join(names)[:2000],
+        "path": _whole_lines(paths, FILE_PATHS_CHARS),
+        "file": _whole_lines(names, FILE_NAMES_CHARS),
         "folder": os.path.dirname(first)[:500],
-        "text": "\n".join(names)[:2000],
+        "text": _whole_lines(names, FILE_NAMES_CHARS),
         "body": "",
         "slug": "",
     }
@@ -1342,6 +1365,29 @@ def file_rule_options(rule: Any, context: "dict[str, str] | None") -> dict[str, 
     if wants_sort_arrivals(rule_words(getattr(rule, "task_template", ""))):
         out[RULE_SORTS_OPTION] = True
     return out
+
+
+#: Idea 31-c (review 3): a sorting FILE rule's rehearsal pressed while no
+#: file it could sort is known (only "(sample)"). Its run sorts only the
+#: files whose arrival started it, so a rehearsal on the sample would plan
+#: nothing, hold no move, and its Keep it would give the move no kept OK.
+SORT_SAMPLE_LEAD = ("“{name}” sorts the files that arrive in its folder, so it rehearses on a real one, and none "
+                    "has arrived since Iron Jarvis started.")
+SORT_SAMPLE_NEXT = " The next file that arrives there runs as its rehearsal. Nothing was run."
+SORT_SAMPLE_AGAIN = " Rehearse it again once a file has arrived there. Nothing was run."
+
+
+def sort_sample_problem(rule: Any, sample: "dict[str, str] | None") -> str:
+    """"" unless ``rule`` is a FILE rule whose own words sort what arrives
+    (:func:`file_rule_options`) and ``sample`` names no file; then the words
+    a rehearsal of it is refused in (``tools/rehearsal_runs.start``). Pure."""
+    options = file_rule_options(rule, sample)
+    if not options.get(RULE_SORTS_OPTION) or options.get(RULE_FILES_OPTION):
+        return ""
+    from ..tools import rehearse_first as _RF
+
+    tail = SORT_SAMPLE_NEXT if _RF.mode_of("rule", rule) == _RF.NEXT else SORT_SAMPLE_AGAIN
+    return SORT_SAMPLE_LEAD.format(name=str(getattr(rule, "name", "") or "This rule")) + tail
 
 
 #: Leap 05-b: why a ``run_ended`` rule's work starts carefully.

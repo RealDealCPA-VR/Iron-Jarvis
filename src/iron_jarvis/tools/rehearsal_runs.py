@@ -228,6 +228,12 @@ async def start(platform: Any, kind: str, ident: str) -> dict[str, Any]:
         if router is None:
             raise RehearsalRefused("Rules are not running in this copy of Iron Jarvis.", status=409)
         sample = router.sample_for(subject)
+        # Idea 31-c (review 3): a sorting file rule rehearses on a real file.
+        from ..reflex.router import sort_sample_problem
+
+        why = sort_sample_problem(subject, sample)
+        if why:
+            raise RehearsalRefused(why, status=409)
         rec = await asyncio.to_thread(
             lambda: store.create(kind="rule", subject_id=subject.id, name=subject.name or subject.id, sample=sample,
                                  shape=_shape_of("rule", subject))

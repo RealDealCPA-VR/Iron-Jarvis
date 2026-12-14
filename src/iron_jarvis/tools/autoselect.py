@@ -4300,20 +4300,44 @@ def wants_folder_sort(text: str) -> bool:
 #: folders", "file them away", "organize each new scan", "move the new file
 #: into its folder", "put new scans where they belong". Never "summarize the
 #: new file", "move it to the archive folder" (one place for everything) or
-#: "sort them by date" (an order, not a place). Bounded, linear.
+#: "sort them by date" (an order, not a place). Review 3: a bare "sort",
+#: "organize", "tidy" or "file" counts only when what it sorts is the file
+#: that arrived ("sort it", "organize the incoming scans") and nothing else
+#: follows in its clause but a place; never "organize the details of it
+#: into my budget spreadsheet", "tidy up the formatting of it" or "file it
+#: under the client name". Bounded, linear.
 _ARRIVAL_OBJECT = (r"(?:it|them|this|these|that|those|each|every|any|all|the|new|incoming|arriving|arrived"
                    r"|files?|documents?|docs|scans?|pdfs?|statements?|bills?)")
+#: Every word of what a bare verb sorts: the file that arrived, as a rule
+#: names it ("it", "each new file", "the incoming scans").
+_ARRIVAL_WORD = (r"(?:it|them|this|these|that|those|each|every|any|all|the|new|incoming|arriving|arrived|one|ones"
+                 r"|files?|documents?|docs|scans?|pdfs?|statements?|bills?|downloads?|receipts?|invoices?|letters?)")
 #: Up to three more words of the object ("the new file", "each one").
 _ARRIVAL_MORE = r"(?:\s+[\w'-]+){0,3}?"
-_ARRIVAL_HOME = r"(?:its|their|the\s+right|the\s+correct|the\s+proper)\s+(?:place|folder|home)s?"
+#: A file's own place: "its folder", "their own folders", "the right
+#: subfolder", "the matching folder".
+_ARRIVAL_HOME = (r"(?:(?:its|their)(?:\s+own)?|(?:the|a)\s+(?:right|correct|proper|matching|appropriate|relevant))"
+                 r"\s+(?:place|(?:sub-?)?folder|home|spot)s?")
+#: Where a file goes: "away", "where it belongs", "into its folder",
+#: "into folders", "into separate subfolders".
+_ARRIVAL_PLACE = (r"(?:away|where\s+(?:it|they)\s+belongs?|(?:in|into|to)\s+" + _ARRIVAL_HOME
+                  + r"|(?:in|into)\s+(?:(?:separate|new|their\s+own|proper)\s+)?(?:sub-?)?folders)")
 _ARRIVAL_SORT_RX = re.compile(
-    r"(?i)\b(?:(?:sort(?:\s+out)?|organi[sz]e|tidy(?:\s+up)?)\s+" + _ARRIVAL_OBJECT + r"\b"
-    r"|file\s+(?:it|them|each|every|away)\b"
-    r"|(?:file|put)\s+" + _ARRIVAL_OBJECT + _ARRIVAL_MORE
-    + r"\s+(?:away|where\s+(?:it|they)\s+belongs?|in(?:to)?\s+" + _ARRIVAL_HOME + r")\b"
+    r"(?i)\b(?:(?:sort(?:\s+out)?|organi[sz]e|tidy(?:\s+up)?|file|put|place)\s+" + _ARRIVAL_OBJECT + _ARRIVAL_MORE
+    + r"\s+" + _ARRIVAL_PLACE + r"\b"
     r"|move\s+" + _ARRIVAL_OBJECT + _ARRIVAL_MORE
-    + r"\s+(?:where\s+(?:it|they)\s+belongs?|(?:in)?to\s+" + _ARRIVAL_HOME + r")\b)"
+    + r"\s+(?:where\s+(?:it|they)\s+belongs?|(?:in|into|to)\s+" + _ARRIVAL_HOME
+    + r"|(?:in|into)\s+(?:(?:separate|new|their\s+own|proper)\s+)?(?:sub-?)?folders)\b)"
 )
+#: A bare verb and the file that arrived, every word of it.
+_ARRIVAL_BARE_RX = re.compile(
+    r"(?i)\b(?:sort(?:\s+out)?|organi[sz]e|tidy(?:\s+up)?|file)(?:\s+" + _ARRIVAL_WORD + r"){1,4}(?![\w'-])"
+)
+#: What may follow a bare "sort it": the end of its clause, or the next part
+#: of the sentence ("sort it and tell me", "sort it: it").
+_ARRIVAL_BARE_END_RX = re.compile(r"(?i)\s*(?:$|[,:)\]]|(?:and|then|but|or|once|when|whenever|as|after|so)\b)")
+_ARRIVAL_PLACE_RX = re.compile(r"(?i)\s*" + _ARRIVAL_PLACE + r"\b")
+_ARRIVAL_BY_RX = re.compile(r"(?i)\s*by\b")
 
 
 def wants_sort_arrivals(text: str) -> bool:
@@ -4332,6 +4356,15 @@ def wants_sort_arrivals(text: str) -> bool:
         end = _STACK_CLAUSE_END_RX.search(rest, m.end() - m.start())
         clause = rest[:end.start()] if end else rest
         if not _FOLDER_ORDER_RX.search(clause):
+            return True
+    for m in _ARRIVAL_BARE_RX.finditer(msg):
+        after = msg[m.end():m.end() + _STACK_CLAUSE_CHARS]
+        end = _STACK_CLAUSE_END_RX.search(after)
+        clause = after[:end.start()] if end else after
+        if _ARRIVAL_BARE_END_RX.match(clause) or _ARRIVAL_PLACE_RX.match(clause):
+            return True
+        # "sort them by type" groups into folders; "by date" only orders.
+        if _ARRIVAL_BY_RX.match(clause) and not _FOLDER_ORDER_RX.search(clause):
             return True
     return False
 

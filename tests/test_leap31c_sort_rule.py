@@ -9,8 +9,14 @@ nobody there:
   plans it into the folder the last one went to and moves it there (the
   user's yes was the rule's kept OK); the rule's own move never starts it
   again, a file the user drops in its place does; a file any Undo puts back
-  (of its own sort, a sort made in a chat, a rename) does not start it
-  either;
+  (of its own sort, a sort made in a chat, a rename, a download moved, a
+  coding tool's patch: every kind of Undo is read or named as leaving no
+  file) does not start it either, nor does a file Iron Jarvis moved or
+  renamed inside the watched folder (a file moved in from outside does);
+* a start with ``per_file`` off names every one of its files whole, so each
+  is among its run's arrivals;
+* a sorting rule's Rehearse pressed before any file arrived says so and
+  runs nothing;
 * only a rule's OWN run (read from the run's row) skips "the user has not
   seen the plan": a chat still is refused; a rule's run is refused a move
   with no plan, a plan it did not make, a move its plan does not hold, and
@@ -609,6 +615,12 @@ _RULE_WORDS = [
     ("Move {path} to the archive folder", "nw_feb.txt", False),
     ("Sort {path} by date", "nw_feb.txt", False),
     ("Don't sort {path}, just tell me it arrived", "nw_feb.txt", False),
+    # Review 3: a place word the first list missed, and words about the
+    # file's CONTENTS, never where it goes.
+    ("Move {path} to the right subfolder", "nw_feb.txt", True),
+    ("Put {file} in the matching folder", "nw_feb.txt", True),
+    ("Organize the details of {file} into my budget spreadsheet", "nw_feb.txt", False),
+    ("File {file} under the client name", "nw_feb.txt", False),
 ]
 
 
@@ -649,6 +661,411 @@ def test_only_a_file_rule_names_its_arrivals_and_one_start_names_each_of_its_fil
     ("sort the new files by name", False),
     ("summarize the new file and email me", False),
     ("never sort it", False),
+    # Review 3: every place word, and a bare verb only for the file itself.
+    ("Sort it", True),
+    ("File it", True),
+    ("Sort it and tell me where it went", True),
+    ("sort each new scan by sender", True),
+    ("Move it to the right subfolder", True),
+    ("Put it in the matching folder", True),
+    ("put them into separate subfolders", True),
+    ("Organize the details of it into my budget spreadsheet", False),
+    ("Tidy up the formatting of it and save a copy", False),
+    ("Sort out the totals in it and email me a summary", False),
+    ("File it under the client name", False),
+    ("sort the new files into my spreadsheet", False),
+    ("sort it by date", False),
 ])
 def test_what_counts_as_sorting_what_arrives(text, want):
     assert wants_sort_arrivals(text) is want
+
+
+# --------------------------------------------------------------------------- #
+# review 3: every kind of Undo that puts a file back, read
+# --------------------------------------------------------------------------- #
+def _sha(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _undone_row(p, tool: str, kind: str, meta: dict, *, pre_sha256: "str | None" = None) -> None:
+    """An Undo journal row whose Undo was made now (as ``perform_undo``
+    stamps it), in the shape its tool writes."""
+    from iron_jarvis.core.ids import utcnow
+
+    with session_scope(p.engine) as db:
+        inv = ToolInvocation(session_id="chat", agent_run_id="chat", tool=tool, ok=True)
+        db.add(inv)
+        db.add(UndoJournal(action_id=inv.id, session_id="chat", tool=tool, kind=kind, applied_at=utcnow(),
+                           pre_sha256=pre_sha256, pre_inline=json.dumps(meta)))
+        db.commit()
+
+
+def test_each_kind_of_undo_that_may_leave_a_file_is_read(desk, tmp_path):
+    """Review 3: EVERY kind of :data:`starts.PUT_BACK_KINDS` is read, each
+    in the shape its tool writes: a sort's old place, a rename's old name, a
+    download's old place, a file a patch removed, a before-copy written back
+    (a file, a note). Each counts with the bytes it was left with; a kind
+    that keeps no bytes (a rename) counts by its place. What leaves no file
+    is not read: a download's copy (its Undo trashes it), a file a patch
+    made or changed in place."""
+    import base64
+
+    from iron_jarvis.tools.undo import sha256_target
+
+    _app, p, _client, ws, _planner = desk
+    rule = SimpleNamespace(id="rule_sorter", name="Intake sorter")
+    norm = starts._norm  # noqa: SLF001
+    elsewhere = tmp_path / "Elsewhere"
+    files = {kind: _write(ws, f"nw_{i:02d}.txt", kind) for i, kind in enumerate(starts.PUT_BACK_KINDS)}
+    rel = {k: f.name for k, f in files.items()}
+    samples = {
+        "files_rename": ("files_move", {"moves": [{"from": str(files["files_rename"]),
+                                                    "to": str(elsewhere / "a.txt"),
+                                                    "sha256": _sha(files["files_rename"])}]}, None),
+        "file_rename": ("rename_file", {"path": str(elsewhere / "b.txt"), "mode": "rename",
+                                        "rename_from": str(files["file_rename"])}, None),
+        "download_change": ("download_manage", {"action": "move", "from": str(files["download_change"]),
+                                                "to": str(elsewhere / "c.txt"),
+                                                "print": {"size": files["download_change"].stat().st_size,
+                                                          "sha256": _sha(files["download_change"])}}, None),
+        "files_patch": ("apply_patch", {"workspace": str(ws), "files": [
+            {"path": rel["files_patch"], "existed": True, "post_sha256": None,
+             "data": base64.b64encode(files["files_patch"].read_bytes()).decode("ascii")}]}, None),
+        "file_restore": ("write_file", {"workspace": str(ws), "path": rel["file_restore"], "mode": "raw"},
+                         _sha(files["file_restore"])),
+        "memory_restore": ("ltm_append", {"path": str(files["memory_restore"]), "mode": "text"},
+                           sha256_target(files["memory_restore"], "text")),
+    }
+    assert set(samples) == set(starts.PUT_BACK_KINDS), "each kind read has its sample here"
+    for kind, (tool, meta, pre) in samples.items():
+        _undone_row(p, tool, kind, meta, pre_sha256=pre)
+    # What leaves no file: a download's copy, a file a patch made or changed.
+    copy = _write(ws, "hb_copy.txt")
+    made = _write(ws, "hb_made.txt")
+    changed = _write(ws, "hb_changed.txt")
+    _undone_row(p, "download_manage", "download_change", {"action": "copy", "from": str(copy),
+                                                          "to": str(elsewhere / "copy.txt"), "print": {}})
+    _undone_row(p, "apply_patch", "files_patch", {"workspace": str(ws), "files": [
+        {"path": made.name, "existed": False, "post_sha256": _sha(made), "data": None},
+        {"path": changed.name, "existed": True, "post_sha256": _sha(changed), "data": None}]})
+
+    paths = [str(f) for f in files.values()] + [str(copy), str(made), str(changed)]
+    assert starts.own_output(p.engine, rule, paths) == {norm(str(f)) for f in files.values()}
+    # Other bytes in each place: new, except where only the place is known.
+    for f in files.values():
+        f.write_text("a file the user dropped with this name", encoding="utf-8")
+    assert starts.own_output(p.engine, rule, paths) == {norm(str(files["file_rename"]))}
+
+
+def _census_of_undo_kinds() -> set[str]:
+    """Every Undo journal kind the source names: a ``kind`` given to
+    ``make_file_descriptor`` or ``UndoJournal``, a ``"kind"`` written in a
+    ``capture_undo`` (or by a constant named ``*UNDO_KIND`` anywhere), the
+    kinds ``routes/undo.perform_undo`` branches on, and the phone's lists."""
+    import ast
+
+    from iron_jarvis.phone import allowed as A
+
+    root = Path(starts.__file__).resolve().parents[1]
+    trees = {}
+    #: Each module's own top-level names, and every string constant by name.
+    local: dict[Path, dict[str, ast.AST]] = {}
+    consts: dict[str, set[str]] = {}
+    for f in root.rglob("*.py"):
+        try:
+            tree = ast.parse(f.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        trees[f] = tree
+        local[f] = {}
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom):  # "import X as Y": Y is X
+                local[f].update({a.asname: ast.Name(id=a.name) for a in node.names if a.asname})
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                local[f][node.targets[0].id] = node.value
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    consts.setdefault(node.targets[0].id, set()).add(node.value.value)
+
+    def value(v, f: Path, depth: int = 0) -> "str | None":
+        if isinstance(v, ast.Constant) and isinstance(v.value, str):
+            return v.value
+        if depth > 4:
+            return None
+        if isinstance(v, ast.Name) and v.id in local[f]:
+            return value(local[f][v.id], f, depth + 1)  # the module's own name first
+        name = v.id if isinstance(v, ast.Name) else v.attr if isinstance(v, ast.Attribute) else ""
+        found = consts.get(name) or set()
+        return next(iter(found)) if len(found) == 1 else None
+
+    kinds: set[str] = set()
+    for f, tree in trees.items():
+        captures = [n for n in ast.walk(tree)
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "capture_undo"]
+        inside = {id(x) for fn in captures for x in ast.walk(fn)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call):
+                callee = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                if callee in ("make_file_descriptor", "UndoJournal"):
+                    kinds |= {k for kw in n.keywords if kw.arg == "kind" for k in [value(kw.value, f)] if k}
+            elif isinstance(n, ast.Dict):
+                for k, v in zip(n.keys, n.values):
+                    if not (isinstance(k, ast.Constant) and k.value == "kind"):
+                        continue
+                    named = isinstance(v, (ast.Name, ast.Attribute)) and (
+                        getattr(v, "id", getattr(v, "attr", "")).endswith("UNDO_KIND")
+                        or getattr(v, "id", getattr(v, "attr", "")) == "RECORD_RESTORE")
+                    if id(n) in inside or named:
+                        got = value(v, f)
+                        if got:
+                            kinds.add(got)
+    undo_route = (root / "daemon" / "routes" / "undo.py").read_text(encoding="utf-8")
+    kinds |= set(re.findall(r'journal_kind == "(\w+)"', undo_route))
+    return kinds | A.PHONE_UNDO_JOURNAL_KINDS | A.PC_UNDO_JOURNAL_KINDS | {A.RECORD_JOURNAL_KIND}
+
+
+def test_every_undo_kind_is_read_or_named_as_leaving_no_file():
+    """Review 3: a kind of Undo added later must be read for what it puts
+    back (:data:`starts.PUT_BACK_KINDS`) or named as leaving no file
+    (:data:`starts.NO_PUT_BACK_KINDS`), never neither."""
+    from iron_jarvis.tools import undo as TU
+
+    census = _census_of_undo_kinds()
+    # The census sees the kinds of every way a file comes back.
+    assert {FM.UNDO_KIND, TU.PATCH_UNDO_KIND, "file_rename", "download_change", "file_restore",
+            "memory_restore", "file_delete", "files_delete", "secret_restore"} <= census, census
+    put, none = set(starts.PUT_BACK_KINDS), set(starts.NO_PUT_BACK_KINDS)
+    assert not put & none
+    assert sorted(census - put - none) == [], "a kind of Undo nobody read"
+    assert set(starts.MOVE_KINDS) <= put
+
+
+def test_a_download_moved_away_or_a_file_a_patch_removed_is_not_new_once_undone(desk, tmp_path):
+    """Review 3, the reviewer's own case, through the real tools and the
+    real Undo: a download moved out of the watched folder, then "undo that",
+    comes back and starts nothing; so does a file a coding tool's patch
+    removed. A file the user drops in either place with other bytes starts
+    the rule as any new file does."""
+    _app, p, client, ws, _planner = desk
+    rule = SimpleNamespace(id="rule_sorter", name="Downloads sorter")
+    norm = starts._norm  # noqa: SLF001
+    report = ws / "report.pdf"
+    report.write_bytes(b"%PDF-1.4 a downloaded file")
+    entry = p.browser.downloads.record({
+        "download_id": 31, "filename": str(report), "local_path": str(report),
+        "final_url": "https://downloads.example.com/report.pdf", "bytes": report.stat().st_size,
+        "mime": "application/pdf", "timestamp": "2026-12-13T09:00:00+00:00",
+    })
+    elsewhere = tmp_path / "Documents"
+    elsewhere.mkdir()
+    moved = _invoke(p, "download_manage", {"download": entry["id"], "action": "move", "to": str(elsewhere)},
+                    _chat_ctx(p, ws, "turn-1"))
+    assert moved.ok and not report.exists(), moved.error
+    bill = _write(ws, "cp_feb.txt")
+    patch = "*** Begin Patch\n*** Delete File: cp_feb.txt\n*** End Patch\n"
+    removed = _invoke(p, "apply_patch", {"patch": patch}, _chat_ctx(p, ws, "turn-2"))
+    assert removed.ok and not bill.exists(), removed.error
+    with session_scope(p.engine) as db:
+        actions = {r.tool: r.id for r in db.exec(select(ToolInvocation)).all()}
+    for tool in ("download_manage", "apply_patch"):
+        res = client.post(f"/undo/{actions[tool]}")
+        assert res.status_code == 200, res.text
+    assert report.is_file() and bill.is_file(), "both Undos put the file back"
+
+    back = [str(report), str(bill)]
+    assert starts.own_output(p.engine, rule, back) == {norm(x) for x in back}
+    report.write_bytes(b"%PDF-1.4 another file the user saved here")
+    bill.write_text("a file the user dropped with this name", encoding="utf-8")
+    assert starts.own_output(p.engine, rule, back) == set()
+
+
+# --------------------------------------------------------------------------- #
+# review 3: a file Iron Jarvis moved or renamed INSIDE the watched folder
+# --------------------------------------------------------------------------- #
+def test_a_file_iron_jarvis_moved_or_renamed_inside_the_watched_folder_is_not_new(desk, tmp_path):
+    """Review 3: a name the user gave in a chat, or on a sort's card, stays:
+    a file Iron Jarvis renamed where it is, or brought up from a folder
+    inside, is not new to the rule. A file moved INTO the folder from
+    outside is an arrival. Bytes count where they were kept; a change older
+    than the days read is not read."""
+    from datetime import timedelta
+
+    from iron_jarvis.core.ids import utcnow
+
+    _app, p, client, ws, _planner = desk
+    rule = SimpleNamespace(id="rule_sorter", name="Intake sorter")
+    norm = starts._norm  # noqa: SLF001
+    # A rename in a chat, where the file is.
+    _write(ws, "nw_jan.txt")
+    assert _invoke(p, "rename_file", {"path": "nw_jan.txt", "new_path": "Northwind January.txt"},
+                   _chat_ctx(p, ws, "turn-1")).ok
+    renamed = ws / "Northwind January.txt"
+    # A file brought up from a folder inside.
+    _write(ws / "Old", "cp_jan.txt")
+    assert _invoke(p, "rename_file", {"path": "Old/cp_jan.txt", "new_path": str(ws / "cp_jan.txt")},
+                   _chat_ctx(p, ws, "turn-2")).ok
+    up = ws / "cp_jan.txt"
+    # A sort's card that keeps a file in the folder under a new name.
+    _write(ws, "nw_feb.txt")
+    card = _invoke(p, "stack_plan", {"path": str(ws), "files": [str(ws / "nw_feb.txt")]},
+                   _chat_ctx(p, ws, "turn-3")).data["stack_plan"]
+    res = client.post(f"/documents/stack/{card['plan_id']}/move",
+                      json={"rows": [{"from": "nw_feb.txt", "to": "Northwind February.txt"}]})
+    assert res.status_code == 200, res.text
+    kept = ws / "Northwind February.txt"
+    # A download renamed where it is; another moved in from outside.
+    def _download(folder: Path, name: str, n: int) -> dict:
+        f = folder / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(f"%PDF-1.4 download {n}".encode())
+        return p.browser.downloads.record({
+            "download_id": n, "filename": str(f), "local_path": str(f),
+            "final_url": f"https://downloads.example.com/{n}.pdf", "bytes": f.stat().st_size,
+            "mime": "application/pdf", "timestamp": "2026-12-13T09:00:00+00:00",
+        })
+
+    here = _download(ws, "hb_mar.pdf", 1)
+    assert _invoke(p, "download_manage", {"download": here["id"], "action": "rename", "to": "Harbor March.pdf"},
+                   _chat_ctx(p, ws, "turn-4")).ok
+    dl_renamed = ws / "Harbor March.pdf"
+    outside = _download(tmp_path / "Downloads", "hb_apr.pdf", 2)
+    assert _invoke(p, "download_manage", {"download": outside["id"], "action": "move", "to": str(ws)},
+                   _chat_ctx(p, ws, "turn-5")).ok
+    came_in = ws / "hb_apr.pdf"
+    assert all(f.is_file() for f in (renamed, up, kept, dl_renamed, came_in))
+
+    paths = [str(f) for f in (renamed, up, kept, dl_renamed, came_in)]
+    mine = {norm(str(f)) for f in (renamed, up, kept, dl_renamed)}
+    assert starts.own_output(p.engine, rule, paths, folder=str(ws)) == mine
+    assert starts.own_output(p.engine, rule, paths) == set(), "only with the watched folder named"
+    # Other bytes where bytes were kept (the card's, the download's): new.
+    kept.write_text("a file the user dropped with this name", encoding="utf-8")
+    dl_renamed.write_bytes(b"%PDF-1.4 another file the user saved here")
+    assert starts.own_output(p.engine, rule, paths, folder=str(ws)) == {norm(str(renamed)), norm(str(up))}
+    # A change older than the days read: new, as any file is.
+    with session_scope(p.engine) as db:
+        for j in db.exec(select(UndoJournal)).all():
+            j.created_at = utcnow() - timedelta(days=starts.OWN_RUNS_DAYS + 1)
+            db.add(j)
+        db.commit()
+    assert starts.own_output(p.engine, rule, paths, folder=str(ws)) == set()
+
+
+def test_the_watched_folder_is_the_part_of_its_path_before_any_pattern(tmp_path):
+    norm = starts._norm  # noqa: SLF001
+
+    def watcher(path: str):
+        return SimpleNamespace(decoded_config=lambda: {"path": path})
+
+    assert starts.watched_root(watcher(str(tmp_path / "Intake"))) == norm(str(tmp_path / "Intake"))
+    assert starts.watched_root(watcher(str(tmp_path / "Intake" / "*.pdf"))) == norm(str(tmp_path / "Intake"))
+    assert starts.watched_root(watcher("")) == ""
+
+
+class _RecordingHub:
+    """The hub a rule's watcher hands its files to: it records each start's
+    context and starts nothing."""
+
+    def __init__(self, store) -> None:
+        self.router = SimpleNamespace(store=store)
+        self.calls: list[dict] = []
+
+    async def signal(self, kind, ctx):
+        self.calls.append(dict(ctx))
+        return [{"ok": True}]
+
+
+def test_a_rules_watcher_names_each_file_whole_and_starts_nothing_on_a_rename_inside_it(desk):
+    """Review 3, through the real watcher and its callback: with ``per_file``
+    off, the 20 files of one scan are split into starts that each name
+    every file whole, so each is among its run's arrivals (one start used
+    to cut its paths at 4,000 characters: the files past the cut were seen
+    and never sorted). A file a chat renamed inside the folder starts
+    nothing."""
+    import threading
+
+    _app, p, _client, ws, _planner = desk
+    _write(ws, "nw_jan.txt")
+    rule = p.reflex.add(name="Intake sorter", source="file", match="", action="session", task_template=SORT_TASK,
+                        agent_name="builder", workspace_root=str(ws), start={"path": str(ws), "per_file": False})
+    starts.ensure_file_watcher(p, rule)  # the baseline: nw_jan.txt was there
+    hub = _RecordingHub(p.reflex)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    p.sentinels.rule_fire = starts.file_rule_fire(lambda: hub, lambda: loop)
+
+    def scan_twice() -> None:  # new, then settled
+        p.sentinels.poll_once(None, rules_only=True)
+        p.sentinels.poll_once(None, rules_only=True)
+
+    try:
+        assert _invoke(p, "rename_file", {"path": "nw_jan.txt", "new_path": "Northwind January.txt"},
+                       _chat_ctx(p, ws, "turn-1")).ok
+        scan_twice()
+        assert hub.calls == [], "a file renamed inside the folder started the rule"
+
+        length = max(40, 222 - len(str(ws)))
+        made = [ws / f"{i:02d} {'x' * (length - 7)}.txt" for i in range(20)]
+        for f in made:
+            f.write_text("a new file", encoding="utf-8")
+        scan_twice()
+        assert len(hub.calls) >= 2, "the 20 files fit no one start, whole"
+        named: list[str] = []
+        for ctx in hub.calls:
+            arrived = reflex_router.file_rule_options(rule, ctx)[reflex_router.RULE_FILES_OPTION]
+            assert all(Path(a).is_file() for a in arrived), "a path cut in two"
+            named += arrived
+        assert sorted(named) == sorted(str(f) for f in made)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=30)
+        loop.close()
+
+
+def test_one_starts_context_never_cuts_a_path_in_two():
+    """Review 3: the reviewer's 60 paths, 4,739 characters: the context
+    names whole paths only, and the split puts each in a start whole."""
+    base = Path("/Users/someone/Documents/Intake").resolve()
+    paths = [str(base / f"2026-03 statement from a bank number {i:03d}.pdf") for i in range(60)]
+    ctx = file_context(paths, rule_id="r")
+    rule = SimpleNamespace(source="file", task_template="Sort each new file into its folder")
+    arrived = reflex_router.file_rule_options(rule, ctx)[reflex_router.RULE_FILES_OPTION]
+    assert arrived == paths[:len(arrived)] and len(ctx["path"]) <= reflex_router.FILE_PATHS_CHARS
+    groups = starts.fitting_groups([(i, {"path": x}) for i, x in enumerate(paths)])
+    assert [it["path"] for g in groups for _i, it in g] == paths
+    for g in groups:
+        sub = file_context([it["path"] for _i, it in g], rule_id="r")
+        assert reflex_router.file_rule_options(rule, sub)[reflex_router.RULE_FILES_OPTION] == [it["path"] for _i, it in g]
+        assert sub["file"].split("\n") == [Path(it["path"]).name for _i, it in g]
+
+
+# --------------------------------------------------------------------------- #
+# review 3: a sorting rule rehearses on a real file
+# --------------------------------------------------------------------------- #
+def test_a_sorting_rules_rehearse_before_any_file_arrived_says_so_and_runs_nothing(desk):
+    """Review 3: a sorting rule's run sorts only the files whose arrival
+    started it, so a rehearsal on the sample planned nothing and held no
+    move, and its Keep it gave the move no kept OK: every live run then
+    stopped to ask. Pressed before a file arrived, Rehearse says so and runs
+    nothing; with a file it arrived on, it would rehearse on that file."""
+    _app, p, client, ws, _planner = desk
+    sorter = p.reflex.add(name="Intake sorter", source="file", match="", action="session", task_template=SORT_TASK,
+                          agent_name="builder", workspace_root=str(ws), start={"path": str(ws)})
+    res = client.post("/rehearsals", json={"kind": "rule", "id": sorter.id})
+    assert res.status_code == 409, res.text
+    words = res.json()["detail"]
+    assert words == (reflex_router.SORT_SAMPLE_LEAD.format(name="Intake sorter")
+                     + reflex_router.SORT_SAMPLE_AGAIN), words
+    assert client.get("/rehearsals?kind=rule").json()["rehearsals"] == [], "nothing was run"
+    nxt = p.reflex.add(name="Intake sorter 2", source="file", match="", action="session", task_template=SORT_TASK,
+                       agent_name="builder", workspace_root=str(ws), start={"path": str(ws)}, mode="rehearse_next")
+    res = client.post("/rehearsals", json={"kind": "rule", "id": nxt.id})
+    assert res.status_code == 409 and res.json()["detail"].endswith(reflex_router.SORT_SAMPLE_NEXT), res.text
+    # A file it arrived on, or a rule that does not sort: no such refusal.
+    arrived = file_context([str(ws / "nw_feb.txt")], rule_id=sorter.id)
+    assert reflex_router.sort_sample_problem(sorter, arrived) == ""
+    summary = SimpleNamespace(source="file", task_template="Summarize {path}", name="Summaries", mode="live")
+    assert reflex_router.sort_sample_problem(summary, p.reflex_router.sample_for(sorter)) == ""
+    assert reflex_router.sort_sample_problem(sorter, p.reflex_router.sample_for(sorter)) != ""

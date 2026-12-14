@@ -638,3 +638,93 @@ def test_a_clients_folder_the_plan_would_spell_another_way_is_never_used(desk, m
     # A folder put under a client's never changes the client's part.
     assert M.under("Clients/Hartley_Co", "Statements", clean=S.clean_folder,
                    depth_max=S.FOLDER_DEPTH_MAX) == "Clients/Hartley_Co"
+
+
+def test_a_read_more_press_keeps_the_local_only_wall(desk, monkeypatch):
+    """Review 3: the third door that reads learned folders, the "Read N more
+    pages" press, under the plan's OWN Local only verdict: a scan planned
+    outside Local only work never takes a folder learned in it (its pages
+    went to the model the card named, and Confirm would report the paths to
+    the chat's model), and a Local only scan keeps the folder it learned."""
+    from iron_jarvis.documents import ocr as _ocr
+    from iron_jarvis.documents import stack as S
+
+    p, client, ws, _planner = desk
+    monkeypatch.setattr(p.router, "complete", ScanPlanner().complete)
+    (ws / "Money" / "Northwind").mkdir(parents=True)
+    with egress.local_only_scope(True):
+        first = _plan(p, ws, path=_scan(ws / "scan_jan.pdf", "January"), turn_id="turn-1")
+    res = client.post(f"/documents/stack/{first['plan_id']}/apply", json={"documents": _edits(first)})
+    assert res.status_code == 200, res.text
+
+    monkeypatch.setattr(S, "vision_choice", lambda router, config: {"provider": "anthropic", "model": None,
+                                                                     "name": "Claude"})
+    monkeypatch.setattr(_ocr, "pdf_page_scan_images", lambda path, max_pages=0, pages=None: (
+        [b"picture"] * len(pages or ()), 4, [n + 1 for n in pages or ()]))
+
+    async def transcribe(blobs, router, *, route_kwargs, label_pages, page_numbers=None):
+        return [f"[page {n}]\nNorthwind Bank\nBank statement for February 2026, page {n}"
+                for n in page_numbers], ""
+
+    monkeypatch.setattr(_ocr, "_transcribe", transcribe)
+
+    def read_more(card: dict) -> list:
+        plan = S.load_plan(p.config.home, card["plan_id"])
+        plan["pages"]["2"] = {"how": S.HOW_UNREAD, "text": ""}
+        S.save_plan(p.config.home, plan)
+        res = client.post(f"/documents/stack/{card['plan_id']}/read-more", json={"provider": "anthropic"})
+        assert res.status_code == 200, res.text
+        assert res.json()["read"] == 1, res.json()
+        return _folders(res.json()["card"])
+
+    feb = _scan(ws / "scan_feb.pdf", "February")
+    plain = _plan(p, ws, path=feb, turn_id="turn-2")
+    assert _folders(plain) == ["Statements", "Bills"]
+    assert read_more(plain) == ["Statements", "Bills"], "a folder learned in Local only work, used outside it"
+    with egress.local_only_scope(True):
+        local = _plan(p, ws, path=feb, turn_id="turn-3")
+    assert _folders(local) == ["Money/Northwind", "Bills"]
+    assert read_more(local) == ["Money/Northwind", "Bills"], "a Local only scan lost what it learned"
+
+
+def test_a_client_with_two_folders_inside_the_folder_sorted_gets_neither(desk):
+    """Review 3: a document naming one client goes into that client's folder
+    only when the client has exactly ONE folder inside the folder sorted;
+    with two, the plan cannot tell which, and keeps the model's folder."""
+    p, client, ws, _planner = desk
+    _confirmed_client(p, ws / "Clients" / "Hartley")
+    second = ws / "Archive" / "Hartley"
+    second.mkdir(parents=True)
+    with session_scope(p.engine) as db:
+        db.add(WorkClientFolder(folder_key=keys.folder_key(keys.home_folder(str(second))),
+                                client_id=HARTLEY_ID, folder=str(second)))
+        db.commit()
+    store.bump_version()
+    _write(ws, "nw_jan.txt", "Prepared for Hartley")
+    card = _plan(p, ws, turn_id="turn-1")
+    assert _row(card, "nw_jan.txt")["to"] == "Statements/nw_jan.txt", card["rows"]
+
+
+def test_a_learned_folder_that_is_a_link_is_never_used(tmp_path):
+    """Review 3: a learned folder is used only while it is a PLAIN folder:
+    never a link (or, on Windows, a junction) that leads somewhere else."""
+    base = tmp_path / "Intake"
+    real = tmp_path / "Elsewhere"
+    plain = base / "Bills"
+    plain.mkdir(parents=True)
+    real.mkdir()
+    link = base / "Money"
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system makes no folder links for this user")
+    places = {"link": [str(link)], "plain": [str(plain)]}
+    opts = {"text": "", "clients": None, "clean": lambda rel: rel, "depth_max": 3}
+    assert M.place_for("plain", places, base, **opts) == "Bills"
+    assert M.place_for("link", places, base, **opts) is None
+    if os.name == "nt":
+        import _winapi
+
+        junction = base / "Letters"
+        _winapi.CreateJunction(str(real), str(junction))
+        assert M.place_for("junction", {"junction": [str(junction)]}, base, **opts) is None
