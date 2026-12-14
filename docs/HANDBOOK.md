@@ -148,9 +148,10 @@ address (it runs at the company that made it) or **Runs on this PC** (with the
 program it starts). It also says whether it needs a key (**Needs a key:**), a
 value you fill in (**Asks for:**), or a sign-in on the company's own page. A
 description that reads like instructions to an assistant is not shown; the
-result says **Its description was left out**. Results Iron Jarvis could not
-start as the list describes them are not shown, and the list says how many
-were left out. **More results** asks for the next page.
+result says **Its description was left out**. A result Iron Jarvis cannot add
+as the list describes it (it could not start it safely, or the list took it
+down) is not shown; a line under the results says how many were left out.
+**More results** asks for the next page.
 
 **Add one.** Press **Add** on a result. The same rows as when you paste an
 extension open under it: check what it starts, type any key or value it asks

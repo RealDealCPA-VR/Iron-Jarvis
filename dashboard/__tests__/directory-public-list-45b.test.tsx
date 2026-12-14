@@ -221,7 +221,7 @@ describe("the Directory's search reaches the public list of extensions", () => {
       "Needs a key: NOTES_KEY. Asks for: NOTES_DIR.",
     );
     expect(screen.getByTestId("public-left-out").textContent).toBe(
-      "2 more were left out: the list does not say how Iron Jarvis can start them.",
+      "2 more were left out: Iron Jarvis cannot add them as the list describes them.",
     );
     expect(H.posts).toEqual([]);
   });
@@ -374,7 +374,7 @@ describe("the public list's answer is read defensively", () => {
     expect(W.accessWords({ runs: "hosted", company: "X", needs: ["hub_key"], secret_needs: ["hub_key"] })).toBe(
       "Needs a key: hub_key.",
     );
-    expect(W.leftOutWords(1)).toBe("1 more was left out: the list does not say how Iron Jarvis can start it.");
+    expect(W.leftOutWords(1)).toBe("1 more was left out: Iron Jarvis cannot add it as the list describes it.");
     expect(W.leftOutWords(0)).toBe("");
   });
 });

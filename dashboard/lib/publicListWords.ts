@@ -38,12 +38,14 @@ export function nothingMatches(words: string): string {
   return `Nothing in the public list of extensions matches “${words}”.`;
 }
 
-/** Results the daemon could not offer to add, counted (never named). */
+/** Results the daemon left out, counted (never named): ones it cannot
+ *  start as the list describes them, ones the list took down, and ones
+ *  whose name reads like instructions. */
 export function leftOutWords(n: number): string {
   if (n <= 0) return "";
   return n === 1
-    ? "1 more was left out: the list does not say how Iron Jarvis can start it."
-    : `${n} more were left out: the list does not say how Iron Jarvis can start them.`;
+    ? "1 more was left out: Iron Jarvis cannot add it as the list describes it."
+    : `${n} more were left out: Iron Jarvis cannot add them as the list describes them.`;
 }
 
 /** One result, as the daemon answers it. Every field is read defensively
