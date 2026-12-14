@@ -21,9 +21,10 @@ Permissions & ledger › Programs.
 * ``GET   /desktop/replays/{schedule}`` 35-c: what running a schedule's saved
   desktop task with nobody there still needs: each program by name, and
   whether its standing OK for the task as it is now is live.
-* ``POST  /desktop/replays/{schedule}/allow`` ``{programs}``: 35-c. The
-  person's yes, naming every program the task works in
-  (``desktop/replay.allow_schedule``).
+* ``POST  /desktop/replays/{schedule}/allow`` ``{programs, steps_hash}``:
+  35-c. The person's yes, naming every program the task works in, for the
+  version of the task the row showed (``steps_hash`` from the GET above;
+  another version is refused: ``desktop/replay.allow_schedule``).
 * ``POST  /desktop/precheck`` ``{task}``: 35-c. A saved task's pre-check: find
   its first window and the control its first step needs. Reads only.
 * ``POST  /desktop/acting/shown`` ``{id}``: H-15. The desktop app's word that
@@ -69,9 +70,11 @@ class ProgramBody(BaseModel):
 
 
 class AllowBody(BaseModel):
-    """``POST /desktop/replays/{schedule}/allow``: every program named."""
+    """``POST /desktop/replays/{schedule}/allow``: every program named, and
+    the version of the task the row showed."""
 
     programs: list[str]
+    steps_hash: str = ""
 
 
 class PrecheckBody(BaseModel):
@@ -183,7 +186,7 @@ def register(app: FastAPI, d: Any) -> None:
         from ...desktop.replay import ReplayRefused, allow_schedule  # noqa: PLC0415
 
         try:
-            return await asyncio.to_thread(allow_schedule, d.platform, schedule, body.programs)
+            return await asyncio.to_thread(allow_schedule, d.platform, schedule, body.programs, body.steps_hash)
         except ReplayRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         except ValueError:

@@ -660,3 +660,281 @@ def test_a_window_gone_after_a_step_was_done_says_what_a_new_run_does(platform, 
     assert status == BR.NEEDS_YOU and row["step"] == 2 and row["steps_done"] == 1
     assert "1 of 2 steps were done before it" in words and "starts again from step 1" in words, words
     assert "run the task again" not in words, words
+
+
+# --------------------------------------------------------------------------- #
+# Review 2: a run stopped after steps were done never says "Nothing was done";
+# a program whose file moved is said as moved; a Save box's path is checked
+# when the task is saved and at every run, against the task's folder.
+# --------------------------------------------------------------------------- #
+
+import os
+import re
+
+from iron_jarvis.desktop import never as _N
+
+from ._fakes import desktop_host as H
+
+_NOTHING = re.compile(r"(?i)\bnothing was\b")
+
+
+def _grey_word_wrap(desk):
+    def on_act(request):
+        for n in desk.nodes:
+            if n["name"] == "Word wrap":
+                n["enabled"] = False
+    return on_act
+
+
+def _drop_word_wrap(desk):
+    def on_act(request):
+        desk.nodes = [n for n in desk.nodes if n["name"] != "Word wrap"]
+    return on_act
+
+
+def _after_step_one(platform, desk, how: str) -> None:
+    """What changes once step 1 (typing) is done: before step 2's look
+    (``look_*``, on the act), or between its look and its act (``act_*``)."""
+    path = T.NOTEPAD["path"]
+    takes = {
+        "nobody_there": lambda: platform.desktop_programs.unattended_off(path),
+        "switched_no": lambda: platform.desktop_programs.switch(path, "off"),
+        "read_only": lambda: platform.desktop_programs.switch(path, "read"),
+        "fixed_never": lambda: _N._EXES.__setitem__("passwords", _N._EXES["passwords"] | {"notepad.exe"}),
+    }
+    where, _, what = how.partition("_")
+    if how == "act_greyed_out":
+        desk.on_look = lambda request, looks: looks == 2 and _grey_word_wrap(desk)(request)
+    elif how == "control_gone":
+        desk.on_act = _drop_word_wrap(desk)
+    elif how == "two_windows":
+        desk.on_act = lambda request: desk.windows.append(dict(T.NOTEPAD, id=202, pid=5152))
+    elif how == "moved":
+        desk.on_act = lambda request: desk.windows.__setitem__(0, dict(T.NOTEPAD, path=_MOVED_PATH))
+    elif where == "look":
+        desk.on_act = lambda request: takes[what]()
+    else:
+        desk.on_look = lambda request, looks: looks == 2 and takes[what]()
+
+
+_MOVED_PATH = r"C:\Programs\Notepad 11.2\notepad.exe"
+
+
+@pytest.mark.parametrize("how", [
+    "look_nobody_there", "look_switched_no", "look_read_only", "look_fixed_never",
+    "act_nobody_there", "act_switched_no", "act_read_only", "act_fixed_never", "act_greyed_out",
+    "control_gone", "two_windows", "moved",
+])
+def test_a_run_stopped_after_a_step_was_done_never_says_nothing_was_done(platform, desk, tmp_path, how):
+    """Whatever stops step 2 (the look's refusal, the act's, a greyed-out
+    control, a control gone, two windows, a moved program), step 1 HAD typed
+    into Notepad: the run's words, its row and its bell say how many steps
+    were done, never "Nothing was done" or "Nothing was read"."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    passwords = _N._EXES["passwords"]
+    seen: list = []
+    platform.event_bus.add_handler(lambda ev: ev.type == BR.EVENT_FINISHED and seen.append(dict(ev.payload)))
+    _after_step_one(platform, desk, how)
+    try:
+        status, words, row = T.fire(platform)
+    finally:
+        _N._EXES["passwords"] = passwords
+    assert status in (BR.NEEDS_YOU, BR.FAILED), (status, words)
+    assert [r["action"] for r in desk.acts] == ["set_value"] and row["steps_done"] == 1 and row["step"] == 2
+    for said in (words, row["words"]):
+        assert not _NOTHING.search(said), said
+        assert DR.DONE_BEFORE.format(done=1, total=2, n=2) in said, said
+    # The bell's line is the same words (cut at its own length).
+    assert seen and seen[-1]["words"] == words[:300] and not _NOTHING.search(seen[-1]["words"])
+
+
+def test_with_nothing_done_yet_a_refusal_still_says_nothing_was_done(platform, desk, tmp_path):
+    """The control: taken back before step 1, the look's own words stand."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    desk.on_look = lambda request, looks: platform.desktop_programs.unattended_off(T.NOTEPAD["path"])
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and row["steps_done"] == 0 and desk.acts == []
+    assert "Nothing was done." in words and "steps were done before" not in words, words
+
+
+def test_a_risky_step_after_two_done_says_how_many_were_done(platform, desk, tmp_path):
+    T.save_default(platform, tmp_path, extra_steps=(("press", "Delete", {}),))
+    T.add_schedule(platform)
+    T.allow(platform)
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and row["steps_done"] == 2
+    assert words.startswith("Needs you: step 3 (press the button “Delete” in Notepad) needs your OK"), words
+    assert not _NOTHING.search(words) and DR.DONE_BEFORE.format(done=2, total=3, n=3) in words, words
+
+
+def _strings_of(module) -> list[str]:
+    """Every sentence-like string in ``module`` that says "nothing was ...":
+    its constants and f-strings (a placeholder read as "Notepad"), never a
+    docstring, never a piece of an f-string."""
+    import ast
+
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                and isinstance(body[0].value, ast.Constant):
+            skip.add(id(body[0].value))
+        if isinstance(node, ast.JoinedStr):
+            skip.update(id(v) for v in node.values)
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) else "Notepad" for v in node.values)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+            text = node.value
+        else:
+            continue
+        text = re.sub(r"\{[a-z_]*\}", "Notepad", text)
+        if _NOTHING.search(text) and "." in text:
+            out.append(text)
+    return out
+
+
+def test_every_nothing_was_sentence_a_run_can_pass_on_is_recounted():
+    """CLOSES THE KIND: every "Nothing was ..." sentence the look, the act,
+    the dialogs, the never list, the task's tool and the run itself can say,
+    read from their code, is recounted by ``after_done`` once a step was
+    done, and left as it is when none was."""
+    from iron_jarvis.desktop import acting, dialogs, never, replay, replay_tool, tools
+
+    found = [s for m in (acting, tools, dialogs, never, replay, replay_tool) for s in _strings_of(m)]
+    assert len(found) >= 40, len(found)
+    tail = DR.DONE_BEFORE.format(done=1, total=2, n=2)
+    for text in found:
+        out = DR.after_done(f"Step 2 (press the menu item “Word wrap” in Notepad) could not be done: {text}",
+                            2, 1, 2, "Notepad")
+        assert not _NOTHING.search(out) and out.endswith(tail), (text, out)
+        assert DR.after_done(text, 1, 0, 2, "Notepad") == text.strip()
+
+
+def test_a_program_whose_file_moved_is_said_as_moved(platform, desk, tmp_path):
+    """An update moved Notepad's folder: it is open, but not as the recorded
+    file. The run, Check it and the closing read say so (never "has no
+    window open"), and nothing is read or done in it."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    moved = dict(T.NOTEPAD, path=_MOVED_PATH)
+    desk.windows = [moved]
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU, words
+    assert words.startswith("Needs you: Notepad is open, but from another place than when the task was saved"), words
+    assert "Let Jarvis act in it again in a chat, then do the task again and save it." in words
+    assert "has no window open" not in words and "Nothing was done." in words
+    assert "look" not in desk.ops() and desk.acts == [] and row["steps_done"] == 0
+    ready = asyncio.run(DR.precheck(platform, T.TASK))
+    assert ready == {"ok": False, "words": DR.MOVED.format(name="Notepad", what="the task cannot run in it")}
+    # Another publisher's notepad.exe elsewhere is not Notepad moved.
+    desk.windows = [dict(moved, publisher="Someone Else")]
+    status, words, _row = T.fire(platform)
+    assert "Notepad has no window open" in words and "another place" not in words, words
+    assert asyncio.run(DR.precheck(platform, T.TASK))["words"] == "Notepad has no window open. Open it, then check again."
+
+
+def test_a_program_moved_before_the_closing_read_is_said_there(platform, desk, tmp_path):
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    desk.on_act = lambda request: (request.get("action") == "press"
+                                   and desk.windows.__setitem__(0, dict(T.NOTEPAD, path=_MOVED_PATH)))
+    status, words, row = T.fire(platform)
+    assert status == BR.NOT_PROVED and row["steps_done"] == 2
+    assert words.startswith(DR.CHECKS_UNREAD.format(
+        why="Notepad is open now from another place than when the task was saved")), words
+
+
+# A Save dialog of Notepad: its file name box, as a look reads it.
+_SAVE_AS = H.window(203, T.NOTEPAD["path"], title="Save as", product="Notepad", publisher="Example Software",
+                    cls="#32770", pid=5151)
+_ELSEWHERE = "C:\\Elsewhere" if os.name == "nt" else "/Elsewhere"
+
+
+def _save_nodes() -> list[dict]:
+    return [
+        {"depth": 0, "role": "window", "name": "Save as", "enabled": True, "id": "7.1"},
+        {"depth": 1, "role": "combo box", "name": "File name:", "enabled": True, "id": "7.1.1",
+         "aid": "FileNameControlHost"},
+        {"depth": 2, "role": "edit", "name": "File name:", "enabled": True, "id": "7.1.1.1", "aid": "1001",
+         "value": "notes.txt"},
+        {"depth": 1, "role": "button", "name": "Save", "enabled": True, "id": "7.1.2", "aid": "1"},
+        {"depth": 1, "role": "button", "name": "Cancel", "enabled": True, "id": "7.1.3", "aid": "2"},
+    ]
+
+
+def _typed_into_the_save_box(platform, desk, folder: Path, want: Path) -> object:
+    """In a chat whose folder is ``folder``, Jarvis typed ``want`` into
+    Notepad's Save box (the real look and type tools). Returns its ctx."""
+    desk.windows = [dict(_SAVE_AS)]
+    desk.nodes = _save_nodes()
+    turn = open_chat_turn(Answers(), "turn-35c-save-box")
+    try:
+        ctx = T.chat_ctx(platform, folder, turn, thread="thread-35c-save-box")
+
+        async def chat() -> None:
+            assert (await _invoke(platform, ctx, "desktop_look", {"program": "Notepad"})).ok
+            typed = await _invoke(platform, ctx, "desktop_type",
+                                  {"program": "Notepad", "control": "7.1.1.1", "text": str(want)})
+            assert typed.ok, typed.error
+
+        asyncio.run(chat())
+    finally:
+        close_chat_turn(turn)
+    assert REC.noted(REC.chat_key(ctx))[0]["path_box"] is True
+    return ctx
+
+
+def test_a_save_box_path_outside_the_chats_folder_is_refused_when_the_task_is_saved(platform, desk, tmp_path):
+    folder = tmp_path / "work"
+    want = folder / "Weekly" / "note.txt"
+    want.parent.mkdir(parents=True)
+    ctx = _typed_into_the_save_box(platform, desk, folder, want)
+    outside = os.path.join(_ELSEWHERE, "note.txt")
+    with pytest.raises(REC.TaskRefused) as err:
+        REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK,
+                      checks=[{"kind": "title_contains", "value": "Save as"}], always_type={"1": outside})
+    assert str(err.value).startswith("Step 1: ") and "only inside this chat's folder" in str(err.value)
+    assert str(err.value).endswith("Nothing was saved.")
+    assert not (Path(platform.config.home) / REC.TASKS_DIR).exists()
+
+
+def test_a_save_box_path_runs_only_inside_the_tasks_folder(platform, desk, tmp_path):
+    """Saved from a chat in ``work``, the Save box's path is typed at every
+    run as the path checked against THAT folder (the run's own folder is the
+    task's). A task whose folder no longer holds the path stops at that step
+    and types nothing."""
+    folder = tmp_path / "work"
+    want = folder / "Weekly" / "note.txt"
+    want.parent.mkdir(parents=True)
+    ctx = _typed_into_the_save_box(platform, desk, folder, want)
+    REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK,
+                  checks=[{"kind": "title_contains", "value": "Save as"}], always_type={"1": str(want)})
+    T.add_schedule(platform)
+    T.allow(platform)
+    desk.acts.clear()
+    status, words, _row = T.fire(platform)
+    assert status == BR.DONE, words
+    assert [(r["action"], r.get("dialog")) for r in desk.acts] == [("set_value", {"checked": str(want.resolve())})]
+    # The task's folder changed by hand (and allowed again): the same path is
+    # outside it now, so the step is refused and nothing is typed.
+    other = tmp_path / "other"
+    other.mkdir()
+    task = REC.load_task(platform.config.home, T.TASK)
+    doc = json.loads(task.path.read_text(encoding="utf-8"))
+    doc["folder"] = str(other)
+    task.path.write_text(json.dumps(doc), encoding="utf-8")
+    T.allow(platform)
+    desk.acts.clear()
+    status, words, row = T.fire(platform)
+    assert status == BR.FAILED and row["step"] == 1 and row["steps_done"] == 0, words
+    assert "only inside this chat's folder" in words and "Nothing was typed." in words, words
+    assert desk.acts == []

@@ -15,7 +15,9 @@
  *    program "may run with nobody there" and the schedule gets a standing OK
  *    for this exact task. A changed task asks again. Until it is allowed, the
  *    row says each typing step with the text it types every time (read from
- *    the saved task by the daemon), so that text is read before Allow.
+ *    the saved task by the daemon), so that text is read before Allow. The
+ *    press sends back the version of the task the row showed (`steps_hash`):
+ *    a task changed since is refused, and the row reads it again.
  *  - Check it: the pre-check (`POST /desktop/precheck`) finds the first
  *    window and the control its first step needs, and changes nothing.
  */
@@ -28,6 +30,8 @@ import { replayProofOf } from "@/components/schedules/RecordedTaskRow";
 
 export interface DesktopConsent {
   task?: string;
+  /** The version of the task the steps were read from; Allow sends it back. */
+  steps_hash?: string;
   programs?: { path: string; name: string; may_act?: boolean; allowed: boolean }[];
   /** Every step as it will run; a typing step's words carry its text. */
   steps?: { n: number; kind: string; words: string }[];
@@ -84,10 +88,14 @@ export function DesktopTaskRow({
     try {
       await post(`/desktop/replays/${encodeURIComponent(name)}/allow`, {
         programs: programs.map((p) => p.path),
+        steps_hash: consent?.steps_hash ?? "",
       });
       await load();
       onChanged?.();
     } catch (err) {
+      // Refused (the task changed since the row showed it, say): the row
+      // reads the task again, so what it shows is what the next Allow is for.
+      await load();
       setNote(err instanceof ApiError ? err.message : String(err));
     } finally {
       setBusy(null);

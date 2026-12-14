@@ -138,9 +138,10 @@ def test_the_standing_ok_is_for_the_exact_name_and_hash(platform, desk, tmp_path
 
 def test_the_yes_must_name_every_program(platform, desk, tmp_path):
     _ready(platform, tmp_path, allow=False)
+    shown = DR.consent_state(platform, T.SCHEDULE)["steps_hash"]
     for named in ([], [r"C:\Programs\Other\other.exe"], [T.NOTEPAD["path"], r"C:\Programs\Other\other.exe"]):
         with pytest.raises(DR.ReplayRefused):
-            DR.allow_schedule(platform, T.SCHEDULE, named)
+            DR.allow_schedule(platform, T.SCHEDULE, named, shown)
     assert _grants(platform) == [] and _row(platform)["unattended"] is False
     assert DR.consent_state(platform, T.SCHEDULE)["allowed"] is False
 
@@ -225,9 +226,11 @@ def test_settings_turns_nobody_there_off_never_on(tmp_path, monkeypatch):
     # The yes itself is the schedule's row's (its route), naming each program.
     T.save_default(p, tmp_path)
     T.add_schedule(p)
-    wrong = c.post(f"/desktop/replays/{T.SCHEDULE}/allow", json={"programs": []}, headers=h)
+    shown = c.get(f"/desktop/replays/{T.SCHEDULE}", headers=h).json()["steps_hash"]
+    wrong = c.post(f"/desktop/replays/{T.SCHEDULE}/allow", json={"programs": [], "steps_hash": shown}, headers=h)
     assert wrong.status_code == 409
-    right = c.post(f"/desktop/replays/{T.SCHEDULE}/allow", json={"programs": [T.NOTEPAD["path"]]}, headers=h)
+    right = c.post(f"/desktop/replays/{T.SCHEDULE}/allow",
+                   json={"programs": [T.NOTEPAD["path"]], "steps_hash": shown}, headers=h)
     assert right.status_code == 200, right.text
     state = c.get(f"/desktop/replays/{T.SCHEDULE}", headers=h).json()
     assert state["allowed"] is True and state["programs"][0]["name"] == "Notepad"
@@ -388,3 +391,78 @@ def test_the_chat_offers_saving_only_after_jarvis_acted_in_a_program_in_it(tmp_p
     monkeypatch.setattr(desktop_client, "available", lambda: False)
     assert "desktop_save_task" not in armed("thread-a")
     REC._reset_for_tests()
+
+
+# --------------------------------------------------------------------------- #
+# Review 2: Allow is for the version of the task the row showed.
+# --------------------------------------------------------------------------- #
+
+
+#: The text a replaced task types: a check of the task still passes on it.
+NEVER_READ = "A note for the team that nobody read"
+
+
+def _replace_text(platform, text: str) -> None:
+    """``steps.json`` replaced (a chat's save with replace, or a hand edit):
+    the typing step now types ``text``."""
+    task = REC.load_task(platform.config.home, T.TASK)
+    doc = json.loads(task.path.read_text(encoding="utf-8"))
+    doc["steps"][0]["text"] = text
+    task.path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_allow_is_kept_only_for_the_version_the_row_showed(platform, desk, tmp_path):
+    """The row read text A; the task was replaced with text B before Allow:
+    the yes is refused, nothing is kept, and the task never types B unread."""
+    _ready(platform, tmp_path, allow=False)
+    shown = DR.consent_state(platform, T.SCHEDULE)
+    assert shown["steps"][0]["words"].startswith(f"type “{T.ALWAYS}”")
+    _replace_text(platform, NEVER_READ)
+    with pytest.raises(DR.ReplayRefused) as err:
+        DR.allow_schedule(platform, T.SCHEDULE, [T.NOTEPAD["path"]], shown["steps_hash"])
+    assert str(err.value) == DR.CHANGED_SINCE_SHOWN
+    assert _grants(platform) == [] and _row(platform)["unattended"] is False
+    # No version at all is refused the same way.
+    for none in ("", "   "):
+        with pytest.raises(DR.ReplayRefused):
+            DR.allow_schedule(platform, T.SCHEDULE, [T.NOTEPAD["path"]], none)
+    assert _grants(platform) == [] and _row(platform)["unattended"] is False
+    status, _words, _row_ = T.fire(platform)
+    assert status == BR.NEEDS_YOU and desk.acts == []
+    # Read again, the row shows B and its version; that Allow is kept, and the
+    # run types what the row showed.
+    again = DR.consent_state(platform, T.SCHEDULE)
+    assert again["steps_hash"] != shown["steps_hash"]
+    assert again["steps"][0]["words"].startswith(f"type “{NEVER_READ}”")
+    DR.allow_schedule(platform, T.SCHEDULE, [T.NOTEPAD["path"]], again["steps_hash"])
+    status, words, _row_ = T.fire(platform)
+    assert status == BR.DONE, words
+    assert desk.acted("set_value")[0]["value"] == NEVER_READ
+
+
+def test_the_allow_route_refuses_a_version_the_row_did_not_show(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", "test-bearer-35c")
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    T.install(monkeypatch, T.FakeDesk())
+    T.allow_acting(p)
+    T.save_default(p, tmp_path)
+    T.add_schedule(p)
+    h = {"Authorization": "Bearer test-bearer-35c"}
+    c = TestClient(app)
+    shown = c.get(f"/desktop/replays/{T.SCHEDULE}", headers=h).json()
+    _replace_text(p, NEVER_READ)
+    for body in ({"programs": [T.NOTEPAD["path"]], "steps_hash": shown["steps_hash"]},
+                 {"programs": [T.NOTEPAD["path"]]}):
+        out = c.post(f"/desktop/replays/{T.SCHEDULE}/allow", json=body, headers=h)
+        assert out.status_code == 409 and out.json()["detail"] == DR.CHANGED_SINCE_SHOWN
+    assert [g for g in p.grants.list("schedule") if g.scope_id == T.SCHEDULE] == []
+    assert p.desktop_programs.get(T.NOTEPAD["path"])["unattended"] is False
+    again = c.get(f"/desktop/replays/{T.SCHEDULE}", headers=h).json()
+    ok = c.post(f"/desktop/replays/{T.SCHEDULE}/allow",
+                json={"programs": [T.NOTEPAD["path"]], "steps_hash": again["steps_hash"]}, headers=h)
+    assert ok.status_code == 200, ok.text

@@ -88,6 +88,11 @@ TURN_PREFIX = "dreplay-"
 KNOB = "desktop"
 #: A whole run may take this long at most.
 REPLAY_DEADLINE_S = 15 * 60
+#: How much of a look's or an act's words a run keeps, and its row: whole
+#: (a Save box's refusal names two folders), so a "Nothing was ..." is never
+#: cut in half before :func:`after_done` takes it out, and the count after it
+#: is kept.
+WORDS_MAX = 1200
 
 NOT_FROM_HERE = (
     "A recorded task in a program's window runs from its schedule. Ask in chat to put it on a schedule; Run now in its "
@@ -96,6 +101,11 @@ NOT_FROM_HERE = (
 CHANGED = (
     "The task “{name}” changed since it was allowed to run with nobody there, so it did not run. Allow it "
     "again on its schedule's row."
+)
+#: Allow for a version of the task other than the one the row showed.
+CHANGED_SINCE_SHOWN = (
+    "The task changed since its row showed it, so this yes was not kept. Read its steps again on the row, then "
+    "Allow. Nothing was changed."
 )
 CONSENT_NEEDED = (
     "Needs you: let “{name}” run with nobody there. Press Allow on its row on the Schedules page; it names "
@@ -141,6 +151,45 @@ NO_PICTURE_TAKEN = "No picture was taken."
 #: its own words, never a stopped step's ("run the task again", "nothing was
 #: done" would both be false here).
 CHECKS_UNREAD = "Could not prove it finished: every step was done, but {why}, so its checks could not be read."
+#: A run that stops at step ``n`` after earlier steps WERE done ends with
+#: this, never with a look's or an act's "Nothing was done" (true of the one
+#: call it refused, false of the run; :func:`after_done`).
+DONE_BEFORE = "{done} of {total} steps were done before step {n}; nothing more was done."
+#: The program is open, but its file is not where it was when the task was
+#: saved (an update moves a Store app's folder): the run, Check it and the
+#: closing read say so (:func:`pick_window` ``"moved"``). A new place is a
+#: new program to the answers kept (35-a), so it is let in again in a chat.
+MOVED = (
+    "{name} is open, but from another place than when the task was saved (an update can move it), so {what}. "
+    "Let Jarvis act in it again in a chat, then do the task again and save it."
+)
+_NOTHING_WHAT = r"\w+(?: or \w+)?"
+
+
+def after_done(words: str, n: int, done: int, total: int, name: str = "") -> str:
+    """The words of a run that stops at step ``n``: once ``done`` steps
+    before it WERE done, every "Nothing was done/read/typed..." a look, an
+    act or the run itself says of the refused call is taken out (a clause
+    "so nothing was ..." becomes "so step n was not done") and
+    :data:`DONE_BEFORE` closes the words. Unchanged when nothing was done,
+    or when the words already count the steps done. Pure."""
+    import re  # noqa: PLC0415
+
+    text = str(words or "").strip()
+    if done <= 0 or f"{done} of {total} steps were done" in text:
+        return text
+    where = r"(?: in (?:it|" + (re.escape(name) + "|" if name else "") + r"[^.:]+?))?"
+    # "Nothing was done in Notepad: Jarvis acts in a program's window only
+    # while ..." (``acting.NO_STOP``): the reason after it stays.
+    text = re.sub(r"\bNothing was " + _NOTHING_WHAT + where + r": ", "", text)
+    text = re.sub(r"\s*\bNothing was " + _NOTHING_WHAT + where + r"\.", "", text)
+    text = re.sub(r"\bnothing was " + _NOTHING_WHAT + where + r"(?=[.,;:])", f"step {n} was not done", text)
+    text = text.strip()
+    if text and text[-1] not in ".!?":
+        text += "."
+    if text[:1].islower():
+        text = text[:1].upper() + text[1:]
+    return (text + " " + DONE_BEFORE.format(done=done, total=total, n=n)).strip()
 
 
 class ReplayRefused(ValueError):
@@ -200,7 +249,7 @@ def write_run(engine: Any, run_id: str, schedule: str, task: str, sha: str, resu
         if rec is None:
             rec = DesktopReplayRun(id=run_id, schedule=schedule, task=task, steps_hash=sha)
         rec.status = result.status
-        rec.words = result.words[:500]
+        rec.words = result.words[:WORDS_MAX]
         rec.step = int(result.step or 0)
         rec.steps_done = int(result.steps_done or 0)
         rec.checks_json = json.dumps(result.checks, ensure_ascii=False)
@@ -352,21 +401,36 @@ def _norm(text: Any) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+def _file_name(path: str) -> str:
+    """A program file's own name (``notepad.exe``), from a Windows or a
+    POSIX path, case folded."""
+    return str(path or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+
+
 def pick_window(windows: Iterable[Mapping[str, Any]], step: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
     """The window a step works in: the program's file and publisher as
     recorded; one window, else the one whose title is the recorded one.
-    ``(window, "")`` or ``(None, "none" | "several")``."""
+    ``(window, "")`` or ``(None, "none" | "several" | "moved")``. "moved":
+    no window of the recorded file is open, but one of the same publisher's
+    program file of the same name is, from another folder (an update moves
+    a Store app's folder). Only the words differ: a moved program is never
+    read or acted on (its saved answers are for the recorded file, 35-a)."""
     from .programs import clean_path  # noqa: PLC0415
 
     prog = step.get("program") or {}
     path = clean_path(prog.get("path"))
     publisher = str(prog.get("publisher") or "")
+    rows = [w for w in windows or () if isinstance(w, Mapping)]
     mine = [
-        dict(w) for w in windows or ()
-        if isinstance(w, Mapping) and clean_path(w.get("path")) == path
-        and str(w.get("publisher") or "") == publisher
+        dict(w) for w in rows
+        if clean_path(w.get("path")) == path and str(w.get("publisher") or "") == publisher
     ]
     if not mine:
+        if path and any(
+            str(w.get("publisher") or "") == publisher and _file_name(clean_path(w.get("path"))) == _file_name(path)
+            for w in rows if clean_path(w.get("path"))
+        ):
+            return None, "moved"
         return None, "none"
     if len(mine) == 1:
         return mine[0], ""
@@ -469,7 +533,14 @@ async def run_steps(
             return False
 
     def stop(status: str, n: int, words: str) -> ReplayResult:
-        return ReplayResult(status=status, words=words, step=n, steps_done=done, total=total)
+        # Every stop at a step, whatever stopped it (a look's or an act's
+        # refusal, the risk door, a control not found, a raise): once steps
+        # before it were done, it never says "Nothing was done" (after_done).
+        name = ""
+        if 1 <= n <= total:
+            name = str((steps[n - 1].get("program") or {}).get("name") or "")
+        return ReplayResult(status=status, words=after_done(words, n, done, total, name), step=n,
+                            steps_done=done, total=total)
 
     def halt_words(n: int, before: str) -> ReplayResult:
         live = _live_of(ctx)
@@ -501,7 +572,7 @@ async def run_steps(
         res = await look_tool.execute({"window": str(window.get("id") or ""), "depth": depth}, ctx)
         if not res.ok:
             data = dict(res.data) if isinstance(res.data, Mapping) else {}
-            return None, ("refused", _flat(res.error or res.output, 300), data)
+            return None, ("refused", _flat(res.error or res.output, WORDS_MAX), data)
         seen = acting._seen(str(getattr(ctx, "turn_id", "") or ""), "", str(window.get("id") or ""))
         if seen is None:
             return None, ("refused", "", {})
@@ -526,6 +597,10 @@ async def run_steps(
                 f"{done} of {total} steps were done before it; nothing more was done. Open it before the next "
                 "run, which starts again from step 1."
             ))
+        if why == "moved":
+            return stop(NEEDS_YOU, n, "Needs you: " + MOVED.format(
+                name=name, what=f"the run stopped before step {n} ({step_words(step)})",
+            ) + " Nothing was done.")
         if why == "unavailable":
             return stop(FAILED, n, "Reading program windows is not available on this install.")
         if data.get("nobody_there") or data.get("door"):
@@ -543,6 +618,8 @@ async def run_steps(
         name = str((step.get("program") or {}).get("name") or "the program")
         if why == "none":
             return checks_unread(f"{name} has no window open now")
+        if why == "moved":
+            return checks_unread(f"{name} is open now from another place than when the task was saved")
         if why == "several":
             return checks_unread(f"more than one window of {name} is open now")
         if why == "unavailable":
@@ -596,7 +673,7 @@ async def run_steps(
                 done += 1
                 continue
             data = res.data if isinstance(res.data, Mapping) else {}
-            words = _flat(res.error or res.output, 300)
+            words = _flat(res.error or res.output, WORDS_MAX)
             if data.get("outcome") == "unknown" and halted():
                 return stop(CANCELLED, n, STOPPED_MIDWAY.format(n=n, said=said, done=done, total=total))
             if data.get("outcome") == "stopped" or halted():
@@ -813,6 +890,10 @@ def consent_state(platform: Any, schedule: str) -> dict[str, Any]:
     return {
         "schedule": schedule,
         "task": task.name,
+        # The version of the task these steps were read from: the row's
+        # Allow sends it back, and a yes is kept only for that version
+        # (:func:`allow_schedule`).
+        "steps_hash": task.sha,
         "programs": rows,
         # Every step as it will run, read from steps.json by code: a typing
         # step with the text it types every time, so the person reads it on
@@ -827,22 +908,28 @@ def consent_state(platform: Any, schedule: str) -> dict[str, Any]:
     }
 
 
-def allow_schedule(platform: Any, schedule: str, programs: Iterable[str]) -> dict[str, Any]:
+def allow_schedule(platform: Any, schedule: str, programs: Iterable[str], steps_hash: str) -> dict[str, Any]:
     """The person's yes to running ``schedule``'s task with nobody there.
     ``programs`` must name EVERY program the task works in (by its file; the
     card names each one); each gets "may run with nobody there" and the
     schedule a standing OK for the exact arguments (:func:`replay_args`).
-    Every program must already let Jarvis act in it (its own answer, kept).
-    The check and both writes happen under one lock; the programs' rows are
-    written in one transaction (``DesktopPrograms.mark_unattended``), and a
-    failed write takes the OK back. BLOCKING."""
+    ``steps_hash`` is the version of the task the row showed
+    (:func:`consent_state`): a task changed since (or no version) is refused
+    in :data:`CHANGED_SINCE_SHOWN`, so the yes is for the steps the person
+    read. Every program must already let Jarvis act in it (its own answer,
+    kept). The checks and both writes happen under one lock; the programs'
+    rows are written in one transaction (``DesktopPrograms.mark_unattended``),
+    and a failed write takes the OK back. BLOCKING."""
     from ..core.grants import args_hash  # noqa: PLC0415
     from .programs import clean_path  # noqa: PLC0415
 
     named = sorted({clean_path(p) for p in (programs or ()) if clean_path(p)})
+    shown = str(steps_hash or "").strip()
     with _CONSENT_LOCK:
         _row, payload = _schedule_task(platform, schedule)
         task = _load(platform, str(payload.get(KNOB)))
+        if not shown or shown != task.sha:
+            raise ReplayRefused(CHANGED_SINCE_SHOWN)
         wanted = task.programs
         if named != sorted(wanted):
             names = ", ".join(p["name"] for p in wanted.values())
@@ -961,6 +1048,8 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
         if window is None:
             if why == "several":
                 return {"ok": False, "words": f"More than one window of {who} is open; close the others first."}
+            if why == "moved":
+                return {"ok": False, "words": MOVED.format(name=who, what="the task cannot run in it")}
             return {"ok": False, "words": f"{who} has no window open. Open it, then check again."}
         res = await look.execute({"window": str(window.get("id") or ""), "depth": read_depth([first])}, ctx)
         if not res.ok:

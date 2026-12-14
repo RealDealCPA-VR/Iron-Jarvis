@@ -177,9 +177,12 @@ def add_schedule(platform: Any, *, schedule: str = SCHEDULE, task: str = TASK) -
 
 
 def allow(platform: Any, schedule: str = SCHEDULE) -> dict[str, Any]:
+    """The row's Allow, as the row presses it: for the version of the task
+    its state showed (``consent_state``'s ``steps_hash``)."""
     from iron_jarvis.desktop import replay
 
-    return replay.allow_schedule(platform, schedule, [NOTEPAD["path"]])
+    shown = replay.consent_state(platform, schedule)["steps_hash"]
+    return replay.allow_schedule(platform, schedule, [NOTEPAD["path"]], shown)
 
 
 def fire(platform: Any, schedule: str = SCHEDULE) -> tuple[str, str, dict[str, Any]]:

@@ -8,7 +8,9 @@
  *  - the row shows the last run's words and a Picture link to where it
  *    finished (the daemon's file route with the token); no picture, no link;
  *  - Allow names every program first, and its second press sends exactly
- *    those programs to `POST /desktop/replays/{name}/allow`;
+ *    those programs to `POST /desktop/replays/{name}/allow`, with the version
+ *    of the task the row showed; refused (the task changed since), the row
+ *    reads the task again and says why;
  *  - once allowed, no Allow press, the programs are named instead;
  *  - until it is allowed, each typing step is said with the text it types
  *    every time (from the daemon's own read of the saved task), so it is
@@ -36,6 +38,7 @@ const api = vi.hoisted(() => {
     patches: [] as { path: string; body: unknown }[],
     responses: {} as Record<string, unknown>,
     postAnswers: {} as Record<string, unknown>,
+    postErrors: {} as Record<string, string>,
     FakeApiError,
   };
 });
@@ -54,6 +57,8 @@ vi.mock("@/lib/api", () => ({
   },
   post: (path: string, body?: unknown) => {
     api.posts.push({ path, body });
+    const refused = api.postErrors[path];
+    if (refused !== undefined) return Promise.reject(new api.FakeApiError(refused, 409));
     return Promise.resolve(api.postAnswers[path] ?? {});
   },
   patch: (path: string, body?: unknown) => {
@@ -82,6 +87,7 @@ afterEach(() => {
   api.patches.length = 0;
   for (const k of Object.keys(api.responses)) delete api.responses[k];
   for (const k of Object.keys(api.postAnswers)) delete api.postAnswers[k];
+  for (const k of Object.keys(api.postErrors)) delete api.postErrors[k];
 });
 
 const proof = {
@@ -121,6 +127,7 @@ describe("a recorded task in a program's window on a schedule's row", () => {
         { path: NOTEPAD, name: "Notepad", may_act: true, allowed: false },
         { path: "c:\\programs\\sheets\\sheets.exe", name: "Sheets", may_act: true, allowed: true },
       ],
+      steps_hash: "a1b2c3",
       allowed: false,
     };
     render(<DesktopTaskRow name="weekly-note" task="Weekly note" proof={null} />);
@@ -132,8 +139,39 @@ describe("a recorded task in a program's window on a schedule's row", () => {
     await waitFor(() => expect(api.posts.length).toBe(1));
     expect(api.posts[0]).toEqual({
       path: "/desktop/replays/weekly-note/allow",
-      body: { programs: [NOTEPAD, "c:\\programs\\sheets\\sheets.exe"] },
+      body: { programs: [NOTEPAD, "c:\\programs\\sheets\\sheets.exe"], steps_hash: "a1b2c3" },
     });
+  });
+
+  it("Allow refused because the task changed reads the task again and says why", async () => {
+    const shown = {
+      programs: [{ path: NOTEPAD, name: "Notepad", may_act: true, allowed: false }],
+      steps: [{ n: 1, kind: "type", words: "type “Weekly note for the team” in the document “Text editor” in Notepad" }],
+      steps_hash: "version-one",
+      allowed: false,
+    };
+    api.responses[STATE] = shown;
+    const changed = "The task changed since its row showed it, so this yes was not kept. Read its steps again on the row, then Allow. Nothing was changed.";
+    api.postErrors["/desktop/replays/weekly-note/allow"] = changed;
+    render(<DesktopTaskRow name="weekly-note" task="Weekly note" proof={null} />);
+    const allow = await screen.findByTestId("desktop-task-allow-weekly-note");
+    // The task is replaced meanwhile: the daemon now holds another version.
+    api.responses[STATE] = {
+      ...shown,
+      steps: [{ n: 1, kind: "type", words: "type “Another text” in the document “Text editor” in Notepad" }],
+      steps_hash: "version-two",
+    };
+    fireEvent.click(allow);
+    await waitFor(() => expect(allow.textContent).toBe("Allow in Notepad?"));
+    fireEvent.click(allow);
+    await waitFor(() => expect(screen.getByTestId("desktop-task-note-weekly-note").textContent).toBe(changed));
+    expect(api.posts[0].body).toEqual({ programs: [NOTEPAD], steps_hash: "version-one" });
+    await waitFor(() =>
+      expect(screen.getByTestId("desktop-task-typing-weekly-note").textContent).toBe(
+        "Step 1: type “Another text” in the document “Text editor” in Notepad.",
+      ),
+    );
+    expect(api.gets.filter((g) => g === STATE).length).toBe(2);
   });
 
   it("says each typing step with its text before Allow, and not once allowed", async () => {
