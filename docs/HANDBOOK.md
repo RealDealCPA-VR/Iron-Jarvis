@@ -184,6 +184,9 @@ Tonight's list from a Local only session's card is Local only work too,
 whether it carries that session on or starts a new one from it: it runs
 Local only, chat names it the same way, and the night's message on your
 phone leaves its words out, also when it was put there before this update.
+A coding session where such work ran is Local only work too: chat names it
+the same way when it merges it, puts it on Tonight's list, turns its sealed
+room off or reads its pull request's comments.
 That holds when a merge or an Undo of Local only work cannot run, too (a
 session is still answering, your checkout has changes that are not
 committed, its folder cannot be read, or something fails): chat's model
@@ -191,10 +194,14 @@ hears only that it could not, and where to look, which is Coding sessions ›
 Last night for a night's work and the session's **Changes** pane for a
 session's own branch. It holds for the Undo of a merge made before this
 update, or from the board, as well: chat looks up whether the work it merged
-is Local only. Two answers still say more: when chat's Undo of a change to
-Tonight's list cannot run, its reason names the task by its words; and in a
+is Local only. Some answers still say more: when chat's Undo of a change to
+Tonight's list cannot run, its reason names the task by its words; in a
 chat from your phone, the coding work you start or follow there names the
-folder a Local only piece of work is in, by the folder's name.
+folder a Local only piece of work is in, by the folder's name; and chat's
+search of your past chats, the work record and the list of changes go by
+each chat's own Local only switch, so to them a coding session where work
+from a Local only session's card ran before this update, or before you made
+that session Local only, is an ordinary chat they can name.
 
 **On your phone.** The night's message now says how many passed: *5 passed:
 merge them in the app.* It merges nothing, and neither does a reply to it:
