@@ -1564,10 +1564,26 @@ class NightTaskListTool(Tool):
             lines.append("Emergency stop is on: no night task starts until it is turned off.")
         if not tasks:
             lines.append("Nothing is queued for the night shift.")
+        # H-1 (25-c review, the board reader's kind): in a turn that may not
+        # hear Local only work, a task queued inside it is named only as one,
+        # with its id: its words and its folder stay on this PC.
+        from ..harness.board import _task_local_only
+        from ..harness.night_morning import LOCAL_ONLY_TITLE
+
+        hide = _withhold_local_only()
+        withheld = False
+
+        def named(t: dict[str, Any], state: str) -> str:
+            nonlocal withheld
+            if hide and _task_local_only(t):
+                withheld = True
+                return f"{LOCAL_ONLY_TITLE} — {state} (id {t.get('id')})"
+            return f"{_tq(t)} — {state}, in {t.get('folder')} (id {t.get('id')})"
+
         queued = [t for t in tasks if t.get("state") == N.QUEUED]
         for n, t in enumerate(queued, start=1):
             state, why = _queued_state(t)
-            line = f"{n}. {_tq(t)} — {state}, in {t.get('folder')} (id {t.get('id')})"
+            line = f"{n}. {named(t, state)}"
             lines.append(f"{line}. {why}" if why else line)
         # 26-c: which folders queue their labelled GitHub issues, and the
         # issues labelled by someone else that wait for the user's Queue it.
@@ -1575,10 +1591,9 @@ class NightTaskListTool(Tool):
         for t in tasks:
             if t.get("state") == N.QUEUED:
                 continue
-            lines.append(
-                f"- {_tq(t)} — {_STATE_WORDS.get(str(t.get('state')), str(t.get('state')))}, "
-                f"in {t.get('folder')} (id {t.get('id')})"
-            )
+            lines.append(f"- {named(t, _STATE_WORDS.get(str(t.get('state')), str(t.get('state'))))}")
+        if withheld:
+            lines.append("Names of Local only work stay on this PC: they are on Coding sessions › Tonight.")
         return ToolResult(
             ok=True,
             output="\n".join(x for x in lines if x),
@@ -4078,11 +4093,16 @@ class CodingBoardTool(Tool):
         view = await asyncio.to_thread(coding_board_view, self.platform, folder)
         from ..harness import board as BD
 
-        return ToolResult(ok=True, output=BD.words(view, folder=folder),
+        # H-1 (25-c review): in a turn that may not hear Local only work, its
+        # words AND its data name a Local only session or night task only as
+        # one, with its card's id (``board.told``), as night_land_preview does.
+        hide = _withhold_local_only()
+        keys = ("id", "lane", "title", "folder", "why", "check", "local_only")
+        return ToolResult(ok=True, output=BD.words(view, folder=folder, hide=hide),
                           data={"counts": view.get("counts"), "folder": folder,
-                                "cards": [{k: c.get(k) for k in ("id", "lane", "title", "folder", "why", "check")}
-                                          for c in view.get("cards") or []
-                                          if c.get("id") not in (view.get("parents") or {})][:50]})
+                                "cards": [{k: t[k] for k in keys if k in t}
+                                          for t in (BD.told(c, hide=hide) for c in view.get("cards") or []
+                                                    if c.get("id") not in (view.get("parents") or {}))][:50]})
 
 
 def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:

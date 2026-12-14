@@ -426,3 +426,98 @@ def test_a_helper_in_another_lane_than_its_lead_is_its_own_card(engine, folder):
     said = BD.words(view)
     assert "Needs you 1" in said and "\"Helper\"" in said
     assert ".." not in said  # each why already ends in its own period
+
+
+# --------------------------------------------------------------------------- #
+# H-1 (25-c review): Local only work, on every kind of card, and as chat's
+# reader tells it
+# --------------------------------------------------------------------------- #
+
+
+def test_local_only_work_is_marked_on_each_kind_of_card_and_told_only_as_one(engine, folder, tmp_path):
+    """Each card of Local only work carries ``local_only``: a Chat › Code
+    session whose setup says so, one whose setup cannot be read (H-18), one
+    whose night task was queued inside Local only work, the attempts nested
+    under one, a queued night task, and an archived one's open pull request.
+    Chat's reader (``told``, with ``hide``) names each only as "A Local only
+    task" with its id, in every line of ``words``; ordinary work is named."""
+    from iron_jarvis.harness import ci_fix as CI
+    from iron_jarvis.harness.night_morning import LOCAL_ONLY_TITLE
+
+    private = session(engine, folder, "Private cart", lines=[passed_line()], setup={"local_only": True})
+    changed(engine, private, folder, checked="passed")
+    unread = session(engine, folder, "Unread cart", lines=[passed_line()])
+    changed(engine, unread, folder, checked="passed")
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, unread)
+        r.setup_json = "not json"
+        db.add(r)
+        db.commit()
+    by_night = session(engine, folder, "Quiet night work", git={}, lines=[passed_line()])
+    changed(engine, by_night, folder, checked="passed")
+    task = N.add_task(engine, folder=folder, words="Do it quietly", local_only=True)
+    N.mark_running(engine, task["id"], "2026-11-27")
+    N.set_session(engine, task["id"], thread_id=by_night, turn_id="t1")
+    attempts = {"items": [{"id": "try1", "label": "Claude", "state": "done"}]}
+    council = session(engine, folder, "Private council", setup={"local_only": True},
+                      lines=[{"role": "assistant", "turnId": "t1", "content": "", "attempts": attempts}])
+    assert SB.note(engine, session_id=council, ref=SB.attempt_ref(council, "t1", "try1"), folder=folder,
+                   surface=SB.SURFACE_CODE, tool=SB.TOOL_JARVIS, unit=SB.UNIT_ATTEMPT)
+    queued = N.add_task(engine, folder=folder, words="Queued quietly", local_only=True)
+    archived = session(engine, folder, "Archived private", setup={"local_only": True})
+    CI.ensure(engine, archived, {"pr_url": "https://example.com/shop/pull/7", "pr_number": "7",
+                                 "branch": "ij/archived-private"})
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, archived)
+        r.archived_at = datetime(2026, 11, 28, 11, 0)
+        db.add(r)
+        db.commit()
+    blog = tmp_path / "blog"
+    blog.mkdir()
+    plain = session(engine, str(blog), "Plain cart", lines=[passed_line()])
+    changed(engine, plain, str(blog), checked="passed")
+    plain_queued = N.add_task(engine, folder=str(blog), words="Queued plainly")
+
+    view = board(engine)
+    by_id = {c["id"]: c for c in view["cards"]}
+    kids = [c["id"] for c in view["cards"] if view["parents"].get(c["id"]) == f"code:{council}"]
+    marked = [f"code:{private}", f"code:{unread}", f"code:{by_night}", f"code:{council}", *kids,
+              f"night:{queued['id']}", f"pr:{archived}"]
+    assert len(kids) == 1, view["parents"]
+    for cid in marked:
+        assert by_id[cid]["local_only"] is True, (cid, by_id[cid])
+    for cid in (f"code:{plain}", f"night:{plain_queued['id']}"):
+        assert by_id[cid]["local_only"] is False, (cid, by_id[cid])
+
+    secrets = ("Private cart", "Unread cart", "Quiet night work", "Do it quietly", "Private council",
+               "Queued quietly", "Archived private", "shop", folder)
+    hidden = BD.words(view, hide=True)
+    for secret in secrets:
+        assert secret not in hidden, (secret, hidden)
+    for cid in (f"code:{private}", f"code:{unread}", f"code:{by_night}", f"night:{queued['id']}", f"pr:{archived}"):
+        assert f"{LOCAL_ONLY_TITLE} (card {cid})" in hidden, (cid, hidden)
+    assert '"Plain cart" (blog)' in hidden and '"Queued plainly" (blog)' in hidden, hidden
+    assert BD.LOCAL_ONLY_SEE in hidden, hidden
+    # Not hidden (a turn that stays on this network): every name, no stand-in.
+    whole = BD.words(view)
+    assert '"Private cart" (shop)' in whole and LOCAL_ONLY_TITLE not in whole and BD.LOCAL_ONLY_SEE not in whole
+    for cid in marked:
+        t = BD.told(by_id[cid], hide=True)
+        assert (t["title"], t["folder"], t["folder_name"], t["local_only"]) == (LOCAL_ONLY_TITLE, "", "", True), t
+        assert t["why"] in BD._FIXED_WHY or t["why"] in (BD.LOCAL_ONLY_WHY, "Merged into its branch."), t  # noqa: SLF001
+        assert BD.told(by_id[cid])["title"] == by_id[cid]["title"]
+
+
+def test_a_local_only_cards_own_words_stay_home_and_the_boards_fixed_words_are_kept():
+    """A why that is not one of the board's own fixed words (a night task's
+    notes, a reply's own words) is ``LOCAL_ONLY_WHY``; a merge's branch is
+    "its branch"; the fixed words are kept."""
+    base = {"id": "code:x", "lane": BD.NEEDS_YOU, "title": "T", "folder": "/f", "folder_name": "f",
+            "check": BD.CHECK_FAILED_WORDS, "local_only": True}
+    assert BD.told({**base, "why": "The notes say: call Sam about the cart."}, hide=True)["why"] == BD.LOCAL_ONLY_WHY
+    assert BD.told({**base, "why": BD.W_TESTS_FAILED}, hide=True)["why"] == BD.W_TESTS_FAILED
+    assert BD.told({**base, "why": "Merged into release-sam."}, hide=True)["why"] == "Merged into its branch."
+    assert BD.told({**base, "why": BD.W_TESTS_FAILED}, hide=True)["check"] == BD.CHECK_FAILED_WORDS
+    # Not Local only, or a turn that may hear it: the card as it is.
+    told = BD.told({**base, "local_only": False, "why": "Merged into release-sam."}, hide=True)
+    assert told["title"] == "T" and told["why"] == "Merged into release-sam." and "local_only" not in told

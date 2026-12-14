@@ -36,6 +36,7 @@ import pytest
 from iron_jarvis.daemon.chat_turn import run_chat_turn
 from iron_jarvis.daemon.routes import merge_any as MA
 from iron_jarvis.daemon.schemas import ChatBody
+from iron_jarvis.harness import board as BD
 from iron_jarvis.harness import landing as L
 from iron_jarvis.harness import night_morning as M
 from iron_jarvis.phone import allowed as PA
@@ -760,6 +761,210 @@ async def test_the_boards_merge_of_a_local_only_session_marks_its_step(app, repo
     assert ucheck is not None and ucheck.ask is True
     assert str(repo) not in ucheck.words and "Add a" not in ucheck.words, ucheck.words
     assert RM.LOCAL_ONLY_FOLDER in ucheck.words, ucheck.words
+
+
+# --------------------------------------------------------------------------- #
+# the board's reader a merge turn arms: Local only work named only as one
+# --------------------------------------------------------------------------- #
+
+#: A merge that names a session: it arms ``coding_board`` (and the merge).
+BOARD_ASK = "merge my coding session's branch into main"
+
+
+async def board_world(app, repo: Path, tmp_path: Path) -> dict:
+    """On the board: a Local only Chat › Code session on its own branch in
+    its own folder ("garden"), Ready to review and mergeable; a Local only
+    night task queued in that folder; and an ordinary session in ``repo``
+    ("shop"), Ready to review and mergeable."""
+    import json
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import board as BD
+    from iron_jarvis.harness import night as N
+    from tests.test_board_coding_drop_v1 import board, branch_work, card_of
+
+    garden = make_repo(tmp_path / "garden")
+    plain = await branch_work(app, repo, {"b.py": "B = 1\n"}, "Add b", check="passed")
+    private = await branch_work(app, garden, {"a.py": "A = 1\n"}, "Add a", check="passed")
+    engine = app.state.platform.engine
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, private["sid"])
+        setup = json.loads(r.setup_json or "{}")
+        setup["local_only"] = True
+        r.setup_json = json.dumps(setup)
+        db.add(r)
+        db.commit()
+    task = N.add_task(engine, folder=str(garden), words="Tidy the notes", local_only=True)
+    BD.forget_cache()
+    cards = await board(app)
+    for s in (plain, private):
+        card = card_of(cards, s["card"])
+        assert card["lane"] == BD.READY and card["merge"] is True and card["tonight"] is True, card
+    assert card_of(cards, private["card"])["local_only"] is True
+    assert card_of(cards, plain["card"])["local_only"] is False
+    assert card_of(cards, f"night:{task['id']}")["local_only"] is True
+    return {"plain": plain, "private": private, "garden": garden, "task": task["id"],
+            "secrets": ("Add a", private["branch"], "Tidy the notes", str(garden), garden.name)}
+
+
+def _heard(messages: list) -> str:
+    """What the model was told by its tools in one round (the tool messages)."""
+    said = []
+    for m in messages:
+        role = m.get("role") if isinstance(m, dict) else getattr(m, "role", "")
+        if role == "tool":
+            said.append(str(m.get("content") if isinstance(m, dict) else getattr(m, "content", "")))
+    assert said, "no tool result reached the model"
+    return "\n".join(said)
+
+
+def _says_the_board_named_local_only_work_as_one(said: str, w: dict) -> None:
+    for secret in w["secrets"]:
+        assert secret not in said, (secret, said)
+    private, task = w["private"]["card"], f"night:{w['task']}"
+    # Each line that names a card: the lane listings, Tonight's, and the
+    # cards that can be merged (25-c's new line).
+    assert "Ready to review: " in said and f"A Local only task (card {private}): Its tests passed" in said, said
+    assert f"A Local only task (card {task}): Queued for tonight" in said, said
+    assert "Can go on Tonight's list: " in said and f"A Local only task is card {private}" in said, said
+    merged_line = said[said.index("Can be merged: "):]
+    assert f"A Local only task is card {private}" in merged_line, said
+    assert BD.LOCAL_ONLY_SEE in said, said
+    # Anti-vacuity: the ordinary session is named by its title and folder.
+    assert '"Add b" (shop)' in said and f'"Add b" is card {w["plain"]["card"]}' in merged_line, said
+
+
+def board_model(app, monkeypatch) -> dict[str, Any]:
+    """The chat's own model (the stream lane): while ``coding_board`` is
+    armed, round one calls it; later rounds say "Done."."""
+    router = app.state.platform.router
+    seen: dict[str, Any] = {"rounds": 0, "tools": [], "messages": []}
+
+    async def stream(**kw):
+        names = _names(kw.get("tools"))
+        seen["tools"].append(names)
+        seen["messages"].append(list(kw.get("messages") or []))
+        i = seen["rounds"]
+        seen["rounds"] += 1
+        if i == 0 and RM.BOARD in names:
+            resp = LLMResponse(text="", tool_calls=[ToolCall(id="b0", name=RM.BOARD, arguments={})])
+        else:
+            resp = LLMResponse(text="Done.")
+        yield {"type": "final", "response": resp, "provider": "mock", "model": "mock"}
+
+    monkeypatch.setattr(router, "stream", stream)
+    return seen
+
+
+class _BoardPostModel:
+    """The chat's own model (the POST lane): round one calls ``coding_board``
+    while it is armed."""
+
+    default_provider = "mock"
+
+    def __init__(self) -> None:
+        self.rounds: list[dict] = []
+
+    async def complete(self, **kw):
+        self.rounds.append({"tools": _names(kw.get("tools")), "messages": list(kw.get("messages") or [])})
+        if len(self.rounds) == 1 and RM.BOARD in self.rounds[0]["tools"]:
+            return RouteResult(LLMResponse(text="", tool_calls=[ToolCall(id="p0", name=RM.BOARD, arguments={})],
+                                           usage={}), "mock", "mock")
+        return RouteResult(LLMResponse(text="Done.", usage={}), "mock", "mock")
+
+
+async def post_board_turn(app, **body) -> list[dict]:
+    platform = app.state.platform
+    real_router = platform.router
+    model = _BoardPostModel()
+    try:
+        platform.router = model
+        await run_chat_turn(platform, {}, ChatBody(messages=[{"role": "user", "content": BOARD_ASK}],
+                                                   auto_tools=True, **body))
+    finally:
+        platform.router = real_router
+    assert RM.BOARD in model.rounds[0]["tools"], model.rounds[0]["tools"]
+    assert len(model.rounds) >= 2, model.rounds
+    return model.rounds
+
+
+async def test_the_boards_reader_names_local_only_work_only_as_one_in_both_lanes(app, repo, tmp_path,
+                                                                                    monkeypatch):
+    """Review 5 of 25-c (fix b, widened): a merge that names a session arms
+    ``coding_board`` (``merge_tools_for``), whose words name each card that
+    can be merged. In a turn that may not hear Local only work, the reader
+    names a Local only session or night task only as "A Local only task"
+    with its card's id, in EVERY line (the lanes, Tonight's, "Can be merged")
+    and in its data, as night_land_preview does. Through BOTH chat lanes."""
+    w = await board_world(app, repo, tmp_path)
+    # The stream lane.
+    seen = board_model(app, monkeypatch)
+    body = {"messages": [{"role": "user", "content": BOARD_ASK}], "auto_tools": True, "approval_mode": "auto",
+            "turn_id": "turn-board-private", "mcp_cards": True}
+    await _drive_stream(app, body)
+    assert seen["tools"] and RM.BOARD in seen["tools"][0] and RM.MERGE in seen["tools"][0], seen["tools"]
+    assert seen["rounds"] >= 2, seen
+    _says_the_board_named_local_only_work_as_one(_heard(seen["messages"][1]), w)
+    # The POST lane.
+    rounds = await post_board_turn(app, thread_id="chat_board_post")
+    _says_the_board_named_local_only_work_as_one(_heard(rounds[1]["messages"]), w)
+    # Its data: the cards' fields carry no title, folder or branch of it.
+    import json
+
+    res = await app.state.platform.registry.get(RM.BOARD).execute({}, _ctx(app, "chat_board_data"))
+    assert res.ok, res.error
+    kept = json.dumps(res.data)
+    for secret in w["secrets"]:
+        assert secret not in kept, (secret, kept)
+    by_id = {c["id"]: c for c in res.data["cards"]}
+    private = by_id[w["private"]["card"]]
+    assert private["title"] == RM.LOCAL_ONLY_NAME and private["folder"] == "" and private["local_only"] is True
+    assert by_id[w["plain"]["card"]]["title"] == "Add b" and "local_only" not in by_id[w["plain"]["card"]]
+
+
+async def test_a_local_only_chat_still_hears_the_boards_names(app, repo, tmp_path):
+    """A chat that is Local only itself (its turn stays on this network)
+    hears the board whole: the Local only session's title and folder, in its
+    words and its data."""
+    from iron_jarvis.providers.egress import local_only_scope
+
+    w = await board_world(app, repo, tmp_path)
+    rounds = await post_board_turn(app, thread_id="chat_board_local", local_only=True)
+    heard = _heard(rounds[1]["messages"])
+    assert '"Add a" (garden): Its tests passed' in heard, heard
+    assert f'"Add a" is card {w["private"]["card"]}' in heard[heard.index("Can be merged: "):], heard
+    assert '"Tidy the notes" (garden)' in heard and RM.LOCAL_ONLY_NAME not in heard, heard
+    with local_only_scope(True):
+        res = await app.state.platform.registry.get(RM.BOARD).execute({}, _ctx(app, "chat_board_local"))
+    by_id = {c["id"]: c for c in res.data["cards"]}
+    assert by_id[w["private"]["card"]]["title"] == "Add a" and by_id[w["private"]["card"]]["folder"] == str(
+        w["garden"]), by_id
+
+
+async def test_tonights_list_names_local_only_work_only_as_one(app, repo, tmp_path):
+    """The same kind, the other reader a merge turn can arm ("merge last
+    night's work and show tonight's list" arms ``night_task_list``): a task
+    queued inside Local only work is named only as one, with its id; a Local
+    only turn hears its words and folder."""
+    from iron_jarvis.harness import night as N
+    from iron_jarvis.providers.egress import local_only_scope
+
+    assert "night_task_list" in REC.record_tools_for("merge last night's work and show tonight's list")
+    garden = make_repo(tmp_path / "garden")
+    engine = app.state.platform.engine
+    private = N.add_task(engine, folder=str(garden), words="Tidy the notes", local_only=True)
+    N.add_task(engine, folder=str(repo), words="Update the changelog")
+    reader = app.state.platform.registry.get("night_task_list")
+    res = await reader.execute({}, _ctx(app, "chat_tonight"))
+    assert res.ok, res.error
+    for secret in ("Tidy the notes", str(garden), garden.name):
+        assert secret not in res.output, (secret, res.output)
+    assert f"{RM.LOCAL_ONLY_NAME} — queued (id {private['id']})" in res.output, res.output
+    assert "“Update the changelog” — queued, in " in res.output, res.output
+    with local_only_scope(True):
+        heard = await reader.execute({}, _ctx(app, "chat_tonight"))
+    assert "“Tidy the notes” — queued, in " in heard.output and str(garden) in heard.output, heard.output
 
 
 async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):

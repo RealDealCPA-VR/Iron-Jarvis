@@ -582,6 +582,59 @@ def _pr_chip(url: str, number: str, checks: str) -> "dict[str, Any] | None":
 
 
 # --------------------------------------------------------------------------- #
+# H-1: Local only work, as chat's reader tells it (25-c review)
+# --------------------------------------------------------------------------- #
+
+#: What chat's ``coding_board`` says after the cards it named only as Local
+#: only work (a turn that may not hear it: ``records_build.
+#: _withhold_local_only``). Their names are on the board itself.
+LOCAL_ONLY_SEE = ("Names of Local only work stay on this PC: they are on the board itself "
+                  "(Agent runs › Board › Coding).")
+#: A Local only card's why when the board's why is not one of its own fixed
+#: words (a night task's notes, a reply's own words).
+LOCAL_ONLY_WHY = "Why stays on this PC."
+#: The board's own fixed words for why a card is where it is: they name no
+#: work, so a Local only card keeps them.
+_FIXED_WHY = frozenset({
+    W_ASKING, W_RUNNING, W_NIGHT_RUNNING, W_CHECKING, W_FIXING, W_QUEUED, W_QUEUED_NOW, W_LIMIT,
+    W_NIGHT_FAILED, W_NIGHT_NEEDS, W_REPLY_FAILED, W_AT_LIMIT, W_TESTS_FAILED, W_PR_FAILING, W_NO_ATTEMPT,
+    W_CHOOSE, W_PASSED, W_UNCHECKED, W_PR_PASSING, W_PR_OPEN, W_COMMITTED, W_PR_MERGED, W_ATTEMPT_MERGED,
+    W_CANT_TELL, W_TERM_UNCHECKED, W_TERM_PASSED,
+})
+
+
+def _task_local_only(task: Any) -> bool:
+    """A night task queued inside Local only work (its own mark, or its
+    morning's: ``records_merge._step_local_only`` reads the same two)."""
+    if not isinstance(task, dict):
+        return False
+    morning = task.get("morning") if isinstance(task.get("morning"), dict) else {}
+    return task.get("local_only") is True or morning.get("local_only") is True
+
+
+def told(card: dict[str, Any], *, hide: bool = False) -> dict[str, Any]:
+    """ONE card as chat's ``coding_board`` tells it, in its words and its
+    data: ``{id, lane, title, folder, folder_name, why, check}``. With
+    ``hide`` (a turn that may not hear Local only work), a card marked
+    ``local_only`` (:func:`cards`) is ``night_morning.LOCAL_ONLY_TITLE`` with
+    its id, lane and check only: no title, branch, folder or folder name,
+    and a why only from the board's own fixed words (:data:`LOCAL_ONLY_WHY`
+    else; a merge's "Merged into its branch."). The card on the screen is
+    not this: it shows the card whole. Pure."""
+    keep = {"id": card.get("id"), "lane": card.get("lane"), "title": card.get("title"),
+            "folder": card.get("folder"), "folder_name": card.get("folder_name"), "why": card.get("why"),
+            "check": card.get("check")}
+    if not (hide and card.get("local_only")):
+        return keep
+    from .night_morning import LOCAL_ONLY_TITLE
+
+    why = str(card.get("why") or "")
+    if why not in _FIXED_WHY:
+        why = W_MERGED_INTO.format(into="its branch") if why.startswith("Merged into ") else LOCAL_ONLY_WHY
+    return {**keep, "title": LOCAL_ONLY_TITLE, "folder": "", "folder_name": "", "why": why, "local_only": True}
+
+
+# --------------------------------------------------------------------------- #
 # 24-c: coding tools in Build terminals (BLOCKING)
 # --------------------------------------------------------------------------- #
 
@@ -834,7 +887,12 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     each terminal holding a Build › Code session's conversation, which is
     that session's card instead (its lane from the holding terminals' live
     state, with the lead terminal's ``terminal_id`` and ``term_check``, and
-    ``merge`` False)."""
+    ``merge`` False).
+
+    H-1 (25-c review): a Chat › Code session's card, its attempts, its pull
+    request's card and a night task's card carry ``local_only`` (its setup
+    says Local only or cannot be read, or its night task was queued inside
+    Local only work); chat's reader tells such a card by :func:`told`."""
     from ..core.models import BUILD_SURFACE, ChatThreadRecord
     from . import branches as B
     from . import night as N
@@ -862,6 +920,13 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     chat_rows = [r for r in chat_rows if not is_hidden(r[4] or "")]
     if len(chat_rows) > MAX_PER_KIND:
         truncated, chat_rows = True, chat_rows[:MAX_PER_KIND]
+    # H-1 (25-c review): the Chat › Code sessions that run Local only, by
+    # their setup (one that cannot be read counts: ``sessions._setup`` reads
+    # it as Local only, H-18). Each card of their work carries ``local_only``.
+    private_threads = {
+        str(r[0]) for r in chat_rows
+        if _setup(type("Row", (), {"id": str(r[0]), "setup_json": r[4]})()).get("local_only") is True
+    }
     try:
         tasks = N.list_tasks(engine, now=moment)
     except Exception:  # noqa: BLE001 — no night table yet: nothing queued
@@ -992,6 +1057,9 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             else CHECK_FAILED_WORDS if facts["check"] == "failed" else "",
             "why": why_of(facts, lane), "at": _iso(updated), "thread_id": tid,
             "night": bool(task),
+            # H-1: its setup says Local only (or cannot be read), or its night
+            # task was queued inside Local only work.
+            "local_only": tid in private_threads or _task_local_only(task),
         }
         if task:
             card["task_id"] = str(task.get("id") or "")
@@ -1013,7 +1081,8 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
                     "title": f"Attempt: {item.get('label') or 'a model'}", "tool": TOOL_JARVIS,
                     "folder": shown, "branch": "", "pr": None, "check": "",
                     "why": "It finished." if item.get("finished") else (item.get("ended") or "It did not finish."),
-                    "at": _iso(updated), "thread_id": tid, **acts_of(KIND_ATTEMPT, lane),
+                    "at": _iso(updated), "thread_id": tid, "local_only": card["local_only"],
+                    **acts_of(KIND_ATTEMPT, lane),
                 }
                 pieces.append(child)
                 parents[child["id"]] = card["id"]
@@ -1048,6 +1117,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "folder": str(t.get("folder") or ""), "branch": str(t.get("branch") or ""), "pr": None, "check": "",
             "why": why_of(facts, lane), "at": str(t.get("updated_at") or t.get("created_at") or ""),
             "task_id": str(t.get("id") or ""), "thread_id": tid, "night": True,
+            "local_only": _task_local_only(t) or tid in private_threads,
             **acts_of(KIND_NIGHT, lane, on_list=state in (N.QUEUED, N.RUNNING),
                       from_issue=bool(t.get("source")), stop="night" if state == N.RUNNING else ""),
         })
@@ -1071,6 +1141,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "tool": TOOL_JARVIS, "folder": "", "branch": str(getattr(watch, "branch", "") or ""),
             "pr": _pr_chip(pr.get("url", ""), pr.get("number", ""), pr.get("checks", "")),
             "check": "", "why": why_of(facts, lane), "at": _iso(watch.updated_at), "thread_id": tid,
+            "local_only": tid in private_threads,
             **acts_of(KIND_PR, lane),
         })
 
@@ -1267,10 +1338,13 @@ def acts_of(kind: str, lane: str, *, own_branch: bool = False, base: str = "", m
             "stop": stop if lane == WORKING and stop in ("night", "turn", "tool") else ""}
 
 
-def words(view: dict[str, Any], *, folder: str = "") -> str:
+def words(view: dict[str, Any], *, folder: str = "", hide: bool = False) -> str:
     """The board in a few sentences, by lane with counts (chat's
     ``coding_board``); a card that can go on Tonight's list names its id
-    (24-b), and so does a card that can be merged (25-c). Pure."""
+    (24-b), and so does a card that can be merged (25-c). ``hide`` (a turn
+    that may not hear Local only work): EVERY line names a Local only card
+    only by :func:`told` ("A Local only task" and its card's id), and says
+    where its name is (:data:`LOCAL_ONLY_SEE`). Pure."""
     counts = view.get("counts") or {}
     total = sum(int(counts.get(lane) or 0) for lane in LANES)
     where = f" in {folder}" if folder else ""
@@ -1282,13 +1356,23 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
     head = ", ".join(f"{LANE_WORDS[lane]} {counts.get(lane) or 0}" for lane in LANES)
     said = [f"The board's Coding view{where}: {head}."]
     parents = view.get("parents") or {}
+    withheld = False
+
+    def name(c: dict[str, Any], *, place: bool) -> str:
+        # The ONE way a card is named in these words (``told``).
+        nonlocal withheld
+        t = told(c, hide=hide)
+        if t.get("local_only"):
+            withheld = True
+            return f"{t['title']} (card {t.get('id')})" if place else str(t["title"])
+        return f"\"{t.get('title')}\" ({t.get('folder_name') or 'no folder'})" if place else f"\"{t.get('title')}\""
+
     for lane in (NEEDS_YOU, WORKING, READY, QUEUED, MERGED):
         rows = [c for c in view.get("cards") or [] if c.get("lane") == lane and c.get("id") not in parents]
         if not rows:
             continue
         shown = "; ".join(
-            f"\"{c.get('title')}\" ({c.get('folder_name') or 'no folder'}): {str(c.get('why') or '').rstrip('.')}"
-            for c in rows[:5])
+            f"{name(c, place=True)}: {str(told(c, hide=hide).get('why') or '').rstrip('.')}" for c in rows[:5])
         more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
         said.append(f"{LANE_WORDS[lane]}: {shown}{more}.")
     # 24-b: the ids of the cards that can go on Tonight's list, so a chat can
@@ -1296,18 +1380,20 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
     able = [c for c in view.get("cards") or [] if c.get("tonight") and c.get("id") not in parents][:10]
     if able:
         said.append("Can go on Tonight's list: " + "; ".join(
-            f"\"{c.get('title')}\" is card {c.get('id')}" for c in able) + ".")
+            f"{name(c, place=False)} is card {c.get('id')}" for c in able) + ".")
     # 25-c: the ids of the cards that can be merged (``acts_of``'s ``merge``),
     # so a chat can merge one (``night_land``'s ``cards``).
     mergeable = [c for c in view.get("cards") or [] if c.get("merge") and c.get("id") not in parents][:10]
     if mergeable:
         said.append("Can be merged: " + "; ".join(
-            f"\"{c.get('title')}\" is card {c.get('id')}" for c in mergeable) + ".")
+            f"{name(c, place=False)} is card {c.get('id')}" for c in mergeable) + ".")
+    if withheld:
+        said.append(LOCAL_ONLY_SEE)
     return " ".join(said) + hidden
 
 
 __all__ = [
     "LANES", "LANE_WORDS", "MAX_PER_KIND", "MERGED_SHOWN_DAYS", "acts_of", "cards", "count_words", "install",
     "lane_of",
-    "NOT_CODING_TOOLS", "line_facts", "terminal_facts", "terminal_source", "why_of", "words",
+    "NOT_CODING_TOOLS", "line_facts", "terminal_facts", "terminal_source", "told", "why_of", "words",
 ]
