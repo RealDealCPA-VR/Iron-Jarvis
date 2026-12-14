@@ -268,7 +268,11 @@ Monday at 9."
   in the chat. A typing step needs the text to type there every time, said by
   you for the task; text that looks like a password or a key is refused. If
   a control's name reads like instructions to the AI, the task is not saved:
-  leave that step out and save again.
+  leave that step out and save again. A new chat works too: do the task in
+  its first message, then ask to save it in the next. Jarvis keeps what it
+  did for a chat while Iron Jarvis runs, for up to 6 hours, until a task is
+  saved from it; if it holds nothing for the chat, it says so and saves
+  nothing.
 - **Allow it.** On **Schedules** its row says **Runs the recorded task
   “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
   also says each typing step with the text it will type every time, like

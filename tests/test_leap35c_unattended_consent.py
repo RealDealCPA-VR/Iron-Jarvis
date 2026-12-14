@@ -615,6 +615,10 @@ def test_a_linked_replys_steps_come_first_stay_bounded_and_its_first_link_stands
         T.note_steps(first, ("press", "Word wrap", {}))
         assert REC.noted("t:thread-35c-other") == []
         assert len(REC.noted(f"t:{NEW_THREAD}")) == 3
+        # The linked reply itself saves the chat's steps, and that clears
+        # them for the chat.
+        saved = REC.save_task(platform.config.home, REC.chat_key(first), first, name=T.TASK, checks=T.CHECKS)
+        assert len(saved.steps) == 3 and REC.noted(f"t:{NEW_THREAD}") == []
         # Bounded: a long first reply keeps the newest STEPS_MAX, the chat's
         # later steps last.
         REC._reset_for_tests()
