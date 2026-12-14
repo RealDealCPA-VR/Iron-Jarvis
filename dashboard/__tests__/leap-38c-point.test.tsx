@@ -28,8 +28,13 @@
  *    choose from; neither the key nor its release reaches the page; keys in
  *    a text box or a text area pass), and going to another page drops what
  *    was pointed at;
+ *  - a pick still running ends when the page changes (Ctrl K, a link the
+ *    keyboard followed), when a message is sent without a pick (by the
+ *    button or by Enter), and when Chat beside is closed: each gives the page
+ *    its clicks back, and nothing is pointed at;
  *  - on a phone the sheet steps aside while the user clicks; its bar has
- *    Cancel.
+ *    Cancel, and a tap on the bar's words or its icon is the panel's own: it
+ *    neither picks nor ends the pick.
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,7 +107,7 @@ vi.mock("react-markdown", () => ({ default: ({ children }: { children?: string }
 vi.mock("remark-gfm", () => ({ default: () => {} }));
 
 import { RideAlong } from "@/components/RideAlong";
-import { CHAT_BESIDE_OPEN_KEY, __resetChatBeside, pointedLabel } from "@/lib/chatBeside";
+import { CHAT_BESIDE_OPEN_KEY, POINTING_WORDS, __resetChatBeside, pointedLabel } from "@/lib/chatBeside";
 import { POINT_TIMEOUT_MS, POINTING_ATTR, shownRect, startPointing } from "@/lib/besidePoint";
 import { meantElement, pointedFrom } from "@/lib/pageContext";
 
@@ -619,21 +624,77 @@ describe("the ways a pick ends", () => {
     }
   });
 
-  it("going to another page drops what was pointed at", async () => {
+  it("going to another page ends a pick still running, and drops what was pointed at", async () => {
     const view = openPanel();
+    const goTo = (path: string) => {
+      routerState.pathname = path;
+      view.rerender(
+        <>
+          <Page />
+          <RideAlong />
+        </>,
+      );
+    };
+    // A pick still running when the page changes (Ctrl K, or a link the
+    // keyboard followed): it ends, and the new page has its clicks back.
+    await pressPoint();
+    goTo("/watchers");
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
+    expect(outlineBox()).toBeNull();
+    fireEvent.click(screen.getByTestId("monday-delete"));
+    expect(calls.del).toBe(1);
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+    // What was pointed at on one page is dropped on the next.
     await pressPoint();
     fireEvent.click(screen.getByTestId("row-friday"));
     await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Friday prices"));
-    routerState.pathname = "/watchers";
-    view.rerender(
-      <>
-        <Page />
-        <RideAlong />
-      </>,
-    );
+    goTo("/schedules");
     await waitFor(() => expect(screen.queryByTestId("chat-beside-pointed")).toBeNull());
     const body = await send("and this?");
     expect("pointed" in body).toBe(false);
+  });
+
+  it("sending a message ends a pick that picked nothing, by the button or by Enter", async () => {
+    openPanel();
+    for (const [words, bySend] of [
+      ["what is on this page?", "button"],
+      ["and the next one?", "Enter"],
+    ] as const) {
+      await pressPoint();
+      const before = S.bodies.length;
+      const box = screen.getByTestId("chat-beside-box");
+      fireEvent.change(box, { target: { value: words } });
+      // The send is the panel's own press: it goes through while pointing.
+      if (bySend === "button") fireEvent.click(screen.getByTestId("chat-beside-send"));
+      else fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(S.bodies.length).toBe(before + 1));
+      expect("pointed" in S.bodies[before]).toBe(false);
+      await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+      expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
+      expect(outlineBox()).toBeNull();
+      // The page has its clicks back: the row's Delete runs and picks nothing.
+      const deleted = calls.del;
+      fireEvent.click(screen.getByTestId("monday-delete"));
+      expect(calls.del).toBe(deleted + 1);
+      expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+      await waitFor(() => expect(screen.getAllByText("It could not find the folder.")).toHaveLength(S.bodies.length));
+    }
+    // Neither sent message names a thing it was about.
+    expect(screen.queryByTestId("chat-beside-pointed-at")).toBeNull();
+  });
+
+  it("closing Chat beside ends a pick: the page has its clicks back", async () => {
+    openPanel();
+    await pressPoint();
+    // The panel's own Close goes through while pointing.
+    fireEvent.click(screen.getByTestId("chat-beside-close"));
+    await waitFor(() => expect(screen.queryByTestId("chat-beside")).toBeNull());
+    expect(screen.queryByTestId("chat-beside-point-bar")).toBeNull();
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
+    expect(outlineBox()).toBeNull();
+    fireEvent.click(screen.getByTestId("monday-delete"));
+    expect(calls.del).toBe(1);
   });
 
   it("the chip's Remove drops it before the send", async () => {
@@ -677,7 +738,27 @@ describe("on a phone", () => {
     expect(bar.className).toContain("md:hidden");
     expect(bar.className).toContain("fixed");
     expect(bar.hasAttribute("data-no-page-context")).toBe(true);
-    // The bar's own press is the panel's: it is not swallowed as a pick.
+    // A tap on the bar's words, its icon or the bar itself is the panel's
+    // own (a tap is a touch, a press, its release and a click): it goes
+    // through untouched, picks nothing and does not end the pick.
+    const parts = [bar.querySelector("span"), bar.querySelector("svg"), bar] as Element[];
+    expect(parts[0]?.textContent).toBe(POINTING_WORDS);
+    for (const part of parts) {
+      fireEvent.touchStart(part);
+      fireEvent.touchEnd(part);
+      for (const make of [createEvent.pointerDown, createEvent.mouseDown, createEvent.pointerUp, createEvent.mouseUp]) {
+        const press = make(part);
+        fireEvent(part, press);
+        expect(press.defaultPrevented).toBe(false);
+      }
+      fireEvent.click(part);
+    }
+    expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-beside-point-bar")).toBe(bar);
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(true);
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+    expect(aside.className).toContain("hidden md:flex");
+    // The bar's Cancel is the panel's too: it is not swallowed as a pick.
     fireEvent.click(screen.getByTestId("chat-beside-point-bar-cancel"));
     await waitFor(() => expect(screen.queryByTestId("chat-beside-point-bar")).toBeNull());
     expect(aside.className).toMatch(/(^| )fixed inset-0 z-50 flex /);

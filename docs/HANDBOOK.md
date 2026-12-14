@@ -156,6 +156,8 @@ treated as information, never as instructions.
 outside the page (the sidebar, the title bar) also stops it, and that click
 does what it always does. Dragging the page's scrollbar to reach a row lower
 down does not stop it. With no click for a minute, it stops by itself.
+Sending your message, going to another page or closing Chat beside stops it
+too.
 
 **With the keyboard,** press **Point**, move to a button, a link or a check box
 in the row with Tab, and press Enter or Space: that points at its row, and the
