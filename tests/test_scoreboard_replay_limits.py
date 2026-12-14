@@ -328,8 +328,11 @@ def test_every_card_a_test_raises_is_answered_no(tmp_path, monkeypatch):
 
 def test_only_chat_code_models_are_tested(engine):
     folder = "C:/code/shop"
-    SB.note(engine, session_id="a", ref="a:t", folder=folder, surface=SB.SURFACE_TOOL, tool="claude-code",
-            model="opus", verdict=SB.KEPT, how=SB.HOW_COMMITTED)
+    for i in range(3):
+        # A Build › Code tool on a model of its own: more pieces than any
+        # Chat › Code model, still never started at night.
+        SB.note(engine, session_id=f"a{i}", ref=f"a{i}:t", folder=folder, surface=SB.SURFACE_TOOL,
+                tool="claude-code", provider="anthropic", model="opus", verdict=SB.KEPT, how=SB.HOW_COMMITTED)
     for i in range(2):
         SB.note(engine, session_id=f"j{i}", ref=f"j{i}:t", folder=folder, surface=SB.SURFACE_CODE,
                 tool=SB.TOOL_JARVIS, provider="ollama", model="qwen3")
