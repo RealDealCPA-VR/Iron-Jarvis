@@ -10,11 +10,13 @@ import { expect, test, type Page } from "@playwright/test";
  * A day is written straight into the scratch daemon's fresh database (the
  * tables the daemon itself writes: two chats, one Local only, three replies,
  * a schedule's run, a run that needs you, one still going, their events, a
- * report, a workflow's end, a file change and a message sent), then the page
+ * report, a workflow's end, a run's file change, a file change a reply in
+ * "Supplier prices" made (40-b's stamp) and a message sent), then the page
  * reads it through the daemon's OWN `GET /changes/day?story=1`, as the door
  * chat's "what did you do today?" opens it.
  *
- * At each size: every entry is there in time order, the page never pans
+ * At each size: every entry is there in time order, each change names its
+ * chat or run beside its time, linked (40-c review), the page never pans
  * sideways (scrollWidth = clientWidth), and every entry, change row and the
  * By place / As it happened switch sits inside the window; By place then
  * shows 40-a's view and writes its address. `IJ_DAY_STORY_OUT=<folder>`
@@ -78,6 +80,14 @@ with session_scope(eng) as db:
                                               "mode": "raw", "data": None})))
     db.add(ToolInvocation(session_id=tidy.id, agent_run_id="r_fit", tool="notify", ok=True, output="sent",
                           reversibility="irreversible", created_at=at(10, 6)))
+    # 40-c review: a reply in "Supplier prices" made a file; 40-b stamps its chat on the call
+    said = ToolInvocation(session_id="chat", agent_run_id="chat", thread_id="chat_fit_sp", tool="write_file",
+                          ok=True, output="wrote", reversibility="reversible", created_at=at(9, 5))
+    db.add(said)
+    db.flush()
+    db.add(UndoJournal(action_id=said.id, session_id="chat", agent_run_id="chat", tool="write_file",
+                       kind="file_delete", reversible=True,
+                       pre_inline=json.dumps({"path": "spring-price-notes.txt", "mode": "raw", "data": None})))
     db.commit()
 print(json.dumps({"ok": True}))
 `;
@@ -132,6 +142,7 @@ const IN_ORDER = [
   "The schedule “Nightly backup” ran",
   "A report came into “Supplier prices",
   "You asked in “Supplier prices",
+  "spring-price-notes.txt",
   "The run “Tidy the quarterly reports",
   "quarterly-summary-of-every-shop-we-buy-from.txt",
   "Can't be undone: it left this PC (a message sent)",
@@ -164,6 +175,13 @@ for (const size of SIZES) {
       await expect(story.getByText("You asked in “Supplier prices", { exact: false })).toHaveAttribute(
         "href", "/chat?thread=chat_fit_sp",
       );
+      // 40-c review: each change names its chat or its run beside its time, linked.
+      const chatChange = story.getByTestId("day-change").filter({ hasText: "spring-price-notes.txt" });
+      await expect(chatChange.getByTestId("day-change-place")).toHaveAttribute("href", "/chat?thread=chat_fit_sp");
+      await expect(chatChange.getByTestId("day-change-place")).toContainText("Supplier prices");
+      const runChange = story.getByTestId("day-change").filter({ hasText: "quarterly-summary-of-every-shop" });
+      await expect(runChange.getByTestId("day-change-place")).toHaveAttribute("href", /^\/sessions\//);
+      await expect(runChange.getByTestId("day-change-place")).toContainText("Tidy the quarterly reports");
       const parts = [
         '[data-testid="day-story"]',
         '[data-testid="day-story-entry"]',
@@ -173,6 +191,7 @@ for (const size of SIZES) {
         '[data-testid="day-change"]',
         '[data-testid="day-change"] > *',
         '[data-testid="day-change"] button',
+        '[data-testid="day-change-place"]',
         '[data-testid="day-order"]',
         '[data-testid="day-order"] button',
       ];

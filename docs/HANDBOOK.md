@@ -143,20 +143,23 @@ the hour:
   **Needs you**, **Failed**, …) or **Still going**. A run that began the day
   before shows when it finished,
 - a workflow that ran, and the reports that came into a chat,
-- and the changes in between, each with its **Before and after** and
-  **Undo**, and what cannot be undone in its place, with its reason.
+- and the changes in between, with **Before and after** and **Undo** where
+  there is one, and what cannot be undone in its place, with its reason.
 
-Each line opens its chat or its run. Ticking changes and pressing **Undo
-these** works the same as in By place. A helper's run is part of its lead's
-run, and a workflow's steps are part of the workflow, so neither has a line
-of its own.
+A line opens its chat or its run (a workflow's, the Workflows page), and a
+change shows the name of its chat or run beside its time, linked. Ticking
+changes and pressing **Undo these** works the same as in By place. A
+helper's run is part of its lead's run, and a workflow's steps are part of
+the workflow, so neither has a line of its own. If the runs and reports of a
+day cannot be read, the day says so instead of looking empty.
 
 **From chat:** ask "What did you do today?" (or "walk me through my day",
 "what did you get done yesterday?"). The answer comes from the same list, and
 its link opens Your day as it happened. A chat that is not Local only is never
-told the name of a Local only chat or run: it hears "You asked in a Local only
-chat" and "A Local only run started" instead. If Iron Jarvis cannot tell which
-chats are Local only, it leaves every name out.
+told the name of a Local only chat, run or workflow: it hears "You asked in a
+Local only chat", "A Local only run started" or "A Local only workflow ran"
+instead. If Iron Jarvis cannot tell which chats or workflows are Local only,
+it leaves every name out.
 
 For you, nothing changes unless you choose **As it happened** or ask in chat.
 Days older than the **Keep activity history** setting are shown as they were

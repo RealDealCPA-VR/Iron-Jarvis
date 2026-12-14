@@ -296,11 +296,19 @@ async def test_an_unreadable_local_only_list_withholds_every_chats_name(tmp_path
     _asked(p, "chat_sp", _local_utc(day, 9, 0))
     sid = _started(p, "Sort the inbox", _local_utc(day, 10, 0), ws=tmp_path / "ws")
     _ended(p, sid, _local_utc(day, 10, 5))
+    # 40-c review: a report and a workflow (with its own record, not Local only)
+    _event(p, "chat.thread_updated", _local_utc(day, 10, 30), thread_id="chat_sp", who="report", entries=1)
+    _workflow_run(p, "wfr_plain", "Weekly tidy")
+    _event(p, "workflow.completed", _local_utc(day, 10, 40), workflow="Weekly tidy", status="completed",
+           run_id="wfr_plain")
     monkeypatch.setattr(egress, "local_only_thread_ids", lambda engine: None)
     res = await p.registry.get("changes_list").execute({"story": True}, _ctx(p, tmp_path))
     assert res.ok, res.error
-    assert "Supplier prices" not in res.output and "Sort the inbox" not in res.output, res.output
-    assert RS.LOCAL_CHAT_ASKED in res.output and RS.LOCAL_RUN_STARTED in res.output, res.output
+    told = res.output + json.dumps(res.data)
+    for name in ("Supplier prices", "Sort the inbox", "Weekly tidy"):
+        assert name not in told, (name, res.output)
+    for words in (RS.LOCAL_CHAT_ASKED, RS.LOCAL_RUN_STARTED, RS.LOCAL_REPORT, RS.WORKFLOW_UNNAMED):
+        assert words in res.output, (words, res.output)
 
 
 @pytest.mark.asyncio
