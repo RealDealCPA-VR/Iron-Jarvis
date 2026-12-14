@@ -61,6 +61,31 @@ vi.mock("@/lib/api", () => {
     del: (p: string) => answer("DELETE", p),
   };
 });
+// Review 7 of 25-c: every visible-only interval is fired by the test itself
+// (`beat`), never by the clock: a merge's record is read again on a beat.
+const beats = vi.hoisted(() => new Map<object, { fn: () => void; ms: number; enabled: boolean }>());
+vi.mock("@/lib/useVisibleInterval", async () => {
+  const React = await import("react");
+  return {
+    useVisibleInterval: (fn: () => void, ms: number, enabled = true) => {
+      const key = React.useRef({}).current;
+      beats.set(key, { fn, ms, enabled: enabled && ms > 0 });
+      React.useEffect(
+        () => () => {
+          beats.delete(key);
+        },
+        [key],
+      );
+    },
+  };
+});
+/** One beat of every enabled interval of `ms` now on screen. */
+async function beat(ms: number) {
+  await act(async () => {
+    for (const b of [...beats.values()]) if (b.enabled && b.ms === ms) b.fn();
+  });
+}
+
 vi.mock("@/lib/daemon", () => ({
   useDaemon: () => ({
     online: true,
@@ -80,8 +105,11 @@ vi.mock("@/components/terminal/DirectoryTree", () => ({
 import { HarnessStartFolder } from "@/components/harness/HarnessStartFolder";
 import { HarnessPanes, type SessionTerminalApi } from "@/components/harness/HarnessPanes";
 import { HarnessSession } from "@/components/harness/HarnessSession";
+import { CodePanes } from "@/components/buildCode/CodePanes";
+import { decodeCodeSession } from "@/lib/buildApp";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { decodeSessionView } from "@/lib/buildSessions";
+import { MERGE_POLL_MS } from "@/lib/nightLand";
 import { branchLine, decodeBranchStatus, statusLine } from "@/lib/buildGit";
 
 const REPO = "C:\\work\\shop";
@@ -445,8 +473,12 @@ describe("the Branch view", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Merge it" }));
     await waitFor(() => expect(posted("/build/merge")).toHaveLength(1));
     expect(posted("/build/merge")[0].body).toEqual({ cards: ["code:s1"], night: "", preview_id: "prev-1" });
-    // The record is read while it runs; merged, the result line and the offer.
-    const offer = await screen.findByTestId("branch-merged", {}, { timeout: 4000 });
+    // The record is read again on the poll's beat while it runs; merged, the
+    // result line and the offer.
+    expect(await within(card).findByTestId("branch-merge-running")).toBeInTheDocument();
+    expect(screen.queryByTestId("branch-merged")).toBeNull();
+    await beat(MERGE_POLL_MS);
+    const offer = await screen.findByTestId("branch-merged");
     expect(within(card).getByTestId("merge-result")).toHaveTextContent("Merged 1 branch into main.");
     fireEvent.click(within(offer).getByRole("button", { name: "Remove its copy of the folder" }));
     expect(posted("/build/sessions/s1/git/discard")).toEqual([]);
@@ -593,10 +625,17 @@ describe("the Branch view", () => {
     renderBranch();
     const line = await screen.findByTestId("branch-merge-record");
     await waitFor(() => expect(line).toHaveTextContent("Merging"));
+    // It ends: its record says merged, in both reads (the record, and the
+    // session's records read again once it ended).
     api.gets["/build/night/land/land_1"] = RECORD("merged");
-    expect(
-      await within(screen.getByTestId("branch-merge-record")).findByTestId("merge-result", {}, { timeout: 4000 }),
-    ).toHaveTextContent("Merged 1 branch into main.");
+    api.gets[RECORDS] = { merges: [RECORD("merged")] };
+    expect(screen.queryByTestId("merge-result")).toBeNull();
+    await beat(MERGE_POLL_MS);
+    expect(await within(screen.getByTestId("branch-merge-record")).findByTestId("merge-result")).toHaveTextContent(
+      "Merged 1 branch into main.",
+    );
+    // Read until it ends, and no more: its poll is off once it ended.
+    expect([...beats.values()].filter((b) => b.ms === MERGE_POLL_MS && b.enabled)).toEqual([]);
   });
 
   it("review 6: once its copy of the folder was removed, its merge and its Undo are still here", async () => {
@@ -608,6 +647,84 @@ describe("the Branch view", () => {
     expect(within(line).getByTestId("merge-result")).toHaveTextContent("Merged 1 branch into main.");
     expect(await within(line).findByRole("button", { name: "Undo: put main back at abc1234" })).toBeInTheDocument();
     expect(api.calls.filter((c) => c.path.startsWith("/build/sessions/s1/git"))).toEqual([]);
+  });
+
+  // Review 7 of 25-c: the same in Build › Code, through its own Changes pane
+  // (CodePanes): a session whose copy of the folder was removed still offers
+  // Branch, and its merge's result and Undo are there.
+  it("review 7: in Build › Code, once its copy of the folder was removed, Branch still shows its merge and its Undo", async () => {
+    const records = "/build/merge?card=tool%3Aapp_1&records=1";
+    api.gets[records] = { merges: [RECORD("merged")] };
+    api.gets["/build/night/land/land_1"] = RECORD("merged");
+    api.gets["/build/app/sessions/app_1/changes"] = { source: "none", words: "", changes: [] };
+    const session = decodeCodeSession({
+      id: "app_1", harness: "claude-code", folder: WT, title: "Cart", account: "", model: "", effort: "", mode: "ask",
+      harness_session_id: "", created_at: "2026-10-30T09:00:00Z", updated_at: "2026-10-30T09:00:00Z",
+      archived_at: "2026-10-30T10:00:00Z", last_error: "",
+      git: { ...GIT, removed: true, merged: true, merged_into: "main" },
+    });
+    if (!session) throw new Error("bad fixture");
+    render(<CodePanes session={session} tools={[]} events={[]} running={false} />);
+    fireEvent.click(await screen.findByTestId("code-changes-scope-branch"));
+    expect(await screen.findByTestId("pane-branch-removed")).toHaveTextContent(`The branch ${BRANCH} is kept`);
+    const line = await screen.findByTestId("branch-merge-record");
+    expect(within(line).getByTestId("merge-result")).toHaveTextContent("Merged 1 branch into main.");
+    api.posts["POST /build/night/land/land_1/undo"] = UNDONE;
+    fireEvent.click(await within(line).findByRole("button", { name: "Undo: put main back at abc1234" }));
+    fireEvent.click(within(line).getByRole("button", { name: "Undo this merge?" }));
+    expect(await within(line).findByTestId("merge-undone")).toHaveTextContent("Undone: main is back at abc1234");
+    expect(posted("/build/night/land/land_1/undo")[0].body).toEqual({ how: "put_back" });
+    // A removed copy reads no git (its folder is gone).
+    expect(api.calls.filter((c) => c.path.startsWith("/build/app/sessions/app_1/git"))).toEqual([]);
+  });
+
+  it("review 7: while the merge card is open, its merge's result and Undo are drawn once, by the card", async () => {
+    const card = await mergeThroughCard();
+    expect(await within(card).findByRole("button", { name: "Undo: put main back at abc1234" })).toBeInTheDocument();
+    // The record line has read the same merge (closing the card shows it at
+    // once, with no read in between), yet while the card is open it is the
+    // card's alone: one result, one Undo. (The daemon's answers here resolve
+    // at once: one turn of the event loop lets every read land.)
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    });
+    expect(screen.getAllByTestId("merge-result")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Undo: put main back at abc1234" })).toHaveLength(1);
+    const reads = api.calls.filter((c) => c.path === RECORDS).length;
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    expect(within(screen.getByTestId("branch-merge-record")).getByTestId("merge-result")).toHaveTextContent(
+      "Merged 1 branch into main.",
+    );
+    expect(api.calls.filter((c) => c.path === RECORDS)).toHaveLength(reads);
+  });
+
+  it("review 7: Keep these changes after an undone merge stays merged when the undone record is read again", async () => {
+    const card = await mergeThroughCard();
+    api.posts["POST /build/night/land/land_1/undo"] = UNDONE;
+    api.gets[RECORDS] = { merges: [UNDONE] };
+    api.gets["/build/night/land/land_1"] = UNDONE;
+    fireEvent.click(await within(card).findByRole("button", { name: "Undo: put main back at abc1234" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Undo this merge?" }));
+    await within(card).findByTestId("merge-undone");
+    await waitFor(() => expect(screen.queryByTestId("branch-merged")).toBeNull());
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    // Keep these changes merges through /git/merge: no record of its own.
+    api.posts["POST /build/sessions/s1/git/commit"] = { committed: true, sha: "9f8e7d6c5b4a", subject: "Add the cart" };
+    api.posts["POST /build/sessions/s1/git/merge"] = { merged: true, into: "main", where: REPO, commit: "aa11" };
+    fireEvent.click(await screen.findByTestId("branch-keep"));
+    expect(await screen.findByTestId("branch-merged")).toHaveTextContent("The work is in main.");
+    // The branch is read again: the newest record is still the undone one.
+    const reads = api.calls.filter((c) => c.path === RECORDS).length;
+    fireEvent.click(screen.getByRole("button", { name: "Read the branch again" }));
+    await waitFor(() => expect(api.calls.filter((c) => c.path === RECORDS)).toHaveLength(reads + 1));
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    });
+    expect(within(screen.getByTestId("branch-merge-record")).getByTestId("merge-undone")).toBeInTheDocument();
+    // Keep's merge stands: the view still says so, with its offer.
+    expect(screen.getByTestId("branch-merged")).toHaveTextContent("The work is in main.");
+    expect(screen.getByRole("button", { name: "Remove its copy of the folder" })).toBeInTheDocument();
+    expect(screen.getByTestId("branch-note")).toHaveTextContent(`Kept: the changes are in main in ${REPO}.`);
   });
 
   it("review: Discard's second press says nothing more when everything is committed", async () => {

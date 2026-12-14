@@ -363,7 +363,9 @@ function ChangesPane({
   // 22-b: a session on its own branch also has the BRANCH: its commits, its
   // pull request, Push, Merge and Discard (the view Chat › Code has).
   const [branchView, setBranchView] = useState(false);
-  const hasBranch = !!git && !git.removed;
+  // Review 7 of 25-c: offered once its copy of the folder was removed too, as
+  // Chat › Code does: that view says so and keeps its merge's result and Undo.
+  const hasBranch = !!git;
   const { data, error, again } = usePaneRead<CodeChanges>(
     sessionId, "changes", decodeCodeChanges, refresh, running, changesQuery(scope),
   );
