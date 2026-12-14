@@ -478,7 +478,13 @@ def run_check(task: ReplayTask, top: Path, *, stopped: "Callable[[], bool] | Non
     found = main_env.find(task.folder, str(folder), task.top, str(top))
     if found is not None and found.untrusted:
         return None, found.untrusted
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PYTHONHOME", "VIRTUAL_ENV"))}
+    # The model's own code runs here, with nobody there: a Build session's
+    # environment (``sandbox/native.build_env``: every secret by its name and
+    # its value removed, this app's own folders out of PATH), never the
+    # daemon's own.
+    from ..sandbox.native import build_env
+
+    env = {k: v for k, v in build_env().items() if not k.upper().startswith(("PYTHONHOME", "VIRTUAL_ENV"))}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if found is not None:
         env = found.apply(env)

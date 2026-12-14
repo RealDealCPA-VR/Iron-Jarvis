@@ -146,6 +146,18 @@ row's `rehearse` set). No sideways pan; the card, the line and every press
 inside the window. `IJ_REHEARSE_FIT_OUT=<folder>` writes the measurements
 and a screenshot per case.
 
+`e2e/coding-record-nightly-fit.spec.ts` (next leaps 28-c) opens This
+folder's record from Chat › Code's model menu at 1280 × 800 and 390 × 844,
+with the folder's real work and six nightly test rows seeded into the fresh
+database through the daemon's own code (`scoreboard.note`, `replay.claim`,
+`replay.finish`; only `/models` is stubbed): the model's "Nightly test:
+passed 4 of 6" line and the switch "Test models on this folder's past changes
+at night" inside the panel and the window, then the switch pressed (the real
+`POST /build/scoreboard/nightly`), Undo inside the panel, and Undo pressed
+(the real `POST /undo/{id}`), the daemon's own answer read after each. No
+sideways pan; no model is asked anything and no nightly test runs.
+`IJ_NIGHTLY_SHOTS=<folder>` writes a screenshot per case.
+
 `e2e/model-menu-fit.spec.ts` (the model menu fits the window, 2026-10-24) opens
 the composer's model menu with a `/models` answer as tall as the user's (15
 providers, stubbed in the browser) from a new chat, a chat with messages and

@@ -287,6 +287,25 @@ def test_a_task_is_used_only_when_its_check_passes_on_the_kept_change(tmp_path, 
     assert R.validate(broken, tmp_path / "v2").startswith("the check does not pass on the kept change")
 
 
+def test_the_check_runs_the_models_code_without_the_daemons_secrets(tmp_path, engine, monkeypatch):
+    """The check runs code a model wrote, with nobody there: a secret in the
+    daemon's environment never reaches it (a Build session's environment,
+    ``sandbox/native.build_env``), while the user's own settings do."""
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    monkeypatch.setenv("IJ_REPLAY_PROBE_TOKEN", "made-up-not-a-credential")
+    monkeypatch.setenv("IJ_REPLAY_PROBE_SETTING", "kept")
+    seen = tmp_path / "seen.txt"
+    probe = (f'"{sys.executable}" -c "import os, pathlib; pathlib.Path(r\'{seen}\').write_text('
+             "os.environ.get('IJ_REPLAY_PROBE_TOKEN', '-') + ' ' + os.environ.get('IJ_REPLAY_PROBE_SETTING', '-'))\"")
+    copy = tmp_path / "copy"
+    assert R.export(task, task.commit, copy) == ""
+    ok, said = R.run_check(R.ReplayTask(**{**task.__dict__, "command": probe}), copy)
+    assert ok is True, said
+    assert seen.read_text() == "- kept"
+
+
 def test_a_task_whose_tests_already_pass_before_the_change_is_never_used(tmp_path, engine):
     repo = tmp_path / "shop"
     repo.mkdir()
