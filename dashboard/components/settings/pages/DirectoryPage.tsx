@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -1467,6 +1467,13 @@ export default function MarketplacePage() {
     if (!words) return;
     setPublicAsk((prev) => ({ words, n: (prev?.n ?? 0) + 1 }));
   }
+  /** Enter in the search box sends the words to the public list (the line
+   *  under the box says so first); any other key sends nothing. */
+  function onSearchKey(e: ReactKeyboardEvent<HTMLInputElement>) {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing || offline) return;
+    e.preventDefault();
+    searchPublic();
+  }
   const [activeCat, setActiveCat] = useState<string>("All");
   // v1.316.0: "show only what I have connected" — a toggle on the summary
   // line's count, beside (not instead of) the category chips and search.
@@ -1663,13 +1670,7 @@ export default function MarketplacePage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                // 45-b: Enter sends the words to the public list (the line
-                // under the box says so first); a key typed sends nothing.
-                if (e.key !== "Enter" || e.nativeEvent.isComposing || offline) return;
-                e.preventDefault();
-                searchPublic();
-              }}
+              onKeyDown={onSearchKey}
               placeholder="Search connections…"
               aria-label="Search connections"
               className="field pl-9"
