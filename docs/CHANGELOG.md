@@ -8,7 +8,7 @@
 
 ## v1.740.0
 
-**A fix to Iron Jarvis shows its test is real, and later whether it helped.** When **Fix it tonight** has made a fix ready, Iron Jarvis now checks the fix's own test before you decide what to do with it. **Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
+**A fix to Iron Jarvis shows its test is real, and later whether it helped.** When **Fix it tonight** has made a fix ready, Iron Jarvis now checks the fix's own test at night, while the PC is idle. **Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
 
 ## v1.739.0
 

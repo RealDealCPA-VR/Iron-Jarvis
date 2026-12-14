@@ -132,10 +132,13 @@ job waiting for an answer — one quiet line appears above the chat box, with
 ## A fix to Iron Jarvis shows its test is real, and later whether it helped (v1.740.0)
 
 When **Fix it tonight** has made a fix ready, Iron Jarvis now checks the
-fix's own test before you decide what to do with it. It runs the test files
-the fix added or changed twice, in its own copy of the folder: first with the
-fix (they must pass), then on the code from before the fix. The fix on
-Improvements, and in chat, then adds one sentence:
+fix's own test at night, while the PC is idle. It runs the test
+files the fix added or changed twice, in its own copy of the folder: first
+with the fix (they must pass), then on the code from before the fix. Until
+then the fix on Improvements, and in chat, says "Its test is not checked
+yet: Iron Jarvis runs it on the code before the fix at night, while the PC
+is idle." A fix you keep or throw away before then is not checked. Once it
+is checked, the fix adds one sentence instead:
 
 - "The test it added or changed fails on the code before the fix." The test
   catches the problem the fix is for. (A fix often puts its test in a test
@@ -145,25 +148,38 @@ Improvements, and in chat, then adds one sentence:
 - "Whether the test it added or changed fails without the fix could not be
   shown: …" with the reason: the fix added or changed no test file, its test is not a Python
   test, its test did not pass even with the fix, the check ran past 10
-  minutes, your source folder has no Python environment of its own, or the
-  fix's night task ran in the sealed room.
+  minutes, your source folder has no Python environment of its own, the
+  fix's night task ran in the sealed room, or the test changed how its copy
+  links to your folder.
 
 How the check runs:
 
 - **One check at a time, at night, while the PC is idle.** A check starts
   only inside the night window, and runs only while nothing else is working,
   no chat was used in the last 30 minutes and no night task is running; until
-  then it waits for a later pass. It runs at low priority (its git steps
-  too), as one test process with no extra workers, for at most 10 minutes in
-  all.
+  then it waits for a later pass. The fix's own night task counts as a chat,
+  so a check usually runs about half an hour after that task ends. While a
+  fix waits for its check inside the night window, Iron Jarvis keeps the PC
+  awake, as it does for a night task (**Keep this PC awake while work runs**
+  in Settings › System turns that off), so the check is done by morning. It
+  runs at low priority (its git steps too), as one test process with no
+  extra workers, for at most 10 minutes in all.
 - **Your source folder's own Python environment** runs it, pointed at the
   check's copy. With none, it says so instead of guessing.
-- **Your own copy of the folder is not touched.** The check's copy is made
-  beside the repository, no hook of the repository runs in it, and it is
-  removed when the check ends (one that could not be removed, for example a
-  file another program held, is removed by the next check once it is an hour
-  old). If the fix's test changes how that copy links to your folder, the
-  check stops there and says so.
+- **Iron Jarvis's own steps leave your copy of the folder alone.** Its git
+  works only in the check's own copy, made beside the repository, and no
+  hook of the repository runs there. The copy is removed when the check ends
+  (one that could not be removed, for example a file another program held,
+  is removed by the next check once it is an hour old). If the fix's test
+  changes how that copy links to your folder, the check stops there, says
+  so, and still removes the copy, cutting that link first.
+- **The fix's test itself runs as a program on this PC**, as it did in its
+  night task, so it could change files outside the copy. Iron Jarvis reads
+  your source folder just before the test runs and again after the check
+  (its commit, branches, files, git hooks and settings, and the packages in
+  its .venv). If anything there changed, the fix adds "Your source folder
+  itself changed while its test was checked: look at what changed there."; if
+  the folder could not be read, it says that instead.
 - **A fix made in the sealed room is not checked on this PC.** Its night
   task ran its commands with no network and no home folder; the check would
   run its test here, so it says so instead. The same holds when Iron Jarvis
@@ -195,7 +211,10 @@ where it lives** opens the coding session that made it.
 - **Under five uses** since that version started, it says "Not enough uses
   yet"; under five in the days before, "Not enough earlier uses to compare".
   Neither shows a comparison.
-- A source folder with no release tags never counts a fix: it keeps waiting.
+- Iron Jarvis reads the release tags already in your source folder and
+  never fetches them. A source folder without the tag of the version you
+  installed (for example one whose tags were never fetched) keeps the fix
+  waiting.
 - Like every result, it is shown for two months after you keep the fix; a fix
   that reaches your app later than that is not counted.
 

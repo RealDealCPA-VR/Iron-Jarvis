@@ -13,15 +13,21 @@ Pinned here:
 * The test child goes through ``core/procs.spawn`` in the background lane,
   is bounded at 10 minutes on an injected clock (never a sleep), and its
   tree is killed and released at the bound and on Emergency stop (then
-  nothing is recorded). The copy is removed; the owner's copy of the folder
-  is untouched.
+  nothing is recorded). The copy is removed, also when the test changed its
+  ``.git`` link (the link cut first); Iron Jarvis's own steps leave the
+  owner's copy of the folder untouched, and a change the TEST made there (or
+  a folder that could not be read) is said.
+* A ready fix not checked yet says so and when it will be; while one waits
+  in the night window the PC is held awake for it (``/system/activity``).
 * The proof is written under the fixes' lock, only on the same fix, still
   ready, on the same commit (a fix kept or thrown away meanwhile gets none).
 * The night pass starts ONE proof in the background, and the words reach
   the Improvements page.
 * A kept fix is counted from the first start of a version whose source holds
-  its commit (``fix_proof.after_window``, the versions noted at start-up);
-  a version without the commit is never counted as after.
+  its commit (``fix_proof.after_window``, the versions noted at start-up,
+  from the tags already in the folder: never a fetch); a version without
+  the commit is never counted as after; each source (a tool, a problem in
+  coding sessions, a note) counts only its own problem.
 
 Every repository here is a tiny one made in the test's own folder; no test
 starts a coding tool, a model or a long-running child.
