@@ -140,6 +140,14 @@ chat."), never whose. The same holds for "what changed today?", for one run
 ("what did the 2 pm run change?") and in a task an agent runs in that
 folder.
 
+- **An ordinary chat keeps the wall too.** In a chat that belongs to no
+  client (no folder, or a folder that is no client's), a client's work is
+  told only when your own message names that client: "What did you do
+  today?" there leaves out every client's work and counts it ("7 entries
+  for clients were left out of this chat; the user's own message did not
+  name those clients."), and "What did you do today for Larkspur?" tells
+  Larkspur's work and still leaves out the others'. Work that is nobody's
+  is told as before. Until now such a chat was told every client's work.
 - **One run by its time** is the run nearest that time that this chat may
   be told: another client's run that started nearer is counted, never
   named. When no run started near the time, the runs the answer names are
@@ -192,9 +200,9 @@ day, or add "the one from 11 Dec" after the ask, and that work's last time
 is told; without the day, or when both were last worked on the same day,
 the reply still asks you which you mean.
 
-For you, nothing changes unless you ask about your day in a client's chat,
-an answer reads like an order, or two of your works share a shortened
-name.
+For you, nothing changes unless you have clients and ask about your day
+(in any chat, a client's or not), an answer reads like an order, or two of
+your works share a shortened name.
 
 ---
 

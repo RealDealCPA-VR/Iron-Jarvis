@@ -563,6 +563,52 @@ async def test_on_the_phone_only_clients_the_owners_message_named_and_no_title_n
     assert "“notes for larkspur hedge”" in off_out, off_out
 
 
+NO_CLIENT_LEFT = "for clients {was} left out of this chat; the user's own message did not name those clients."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["no folder", "a folder of nobody's"])
+async def test_a_chat_of_no_client_is_told_a_clients_work_only_when_the_owners_message_names_it(tmp_path, where):
+    """H-34 review 4: a chat that belongs to no client (no folder, or a
+    folder of nobody's) is the ordinary chat. Its wall (rule 4) tells a
+    confirmed client's work only when the OWNER's own message names that
+    client: "What did you do today?" leaves out every client's work, both
+    Larkspur's and Mossgiel's, and counts it naming nobody; "...for
+    Mossgiel?" (off the phone) brings Mossgiel's back and still leaves out
+    Larkspur's."""
+    s = await _seed(tmp_path)
+    folder = "" if where == "no folder" else str(s.plain)
+    ctx = _ctx(s.p, tmp_path if where == "no folder" else s.plain)
+    tool = s.p.registry.get("changes_list")
+
+    async def told(words: str) -> tuple[str, dict]:
+        turn = wall.turn_wall(s.p.engine, folder, words)
+        assert turn.ok and turn.owner is None and not turn.outside, turn
+        with wall.turn_scope(turn):
+            res = await tool.execute({"story": True}, ctx)
+        assert res.ok, res.error
+        return res.output, res.data or {}
+
+    out, data = await told(ASK)
+    said = out + json.dumps(data)
+    for name in ALL_MOSSGIEL + ("Hedge plan",):
+        assert name not in said, (where, name, out)
+    assert "Mossgiel" not in said and "Larkspur" not in said, out
+    assert "“Shop list”" in out, out
+    assert data.get("left_out") == len(KINDS) + 1, (where, data)
+    assert f"{len(KINDS) + 1} entries " + NO_CLIENT_LEFT.format(was="were") in out, out
+    # The owner's own message names Mossgiel: Mossgiel's work is told again.
+    out, data = await told("What did you do today for Mossgiel?")
+    said = out + json.dumps(data)
+    for name in ("Kiln glaze trials", "Clay supplier notes", "Sort the kiln photos", "Weekly firing check",
+                 "Glaze order round"):
+        assert f"“{name}”" in out, (where, name, out)
+    assert "shelf-list.txt" in out, (where, out)
+    assert "Hedge plan" not in said and "“Shop list”" in out, out
+    assert data.get("left_out") == 1, (where, data)
+    assert "1 entry " + NO_CLIENT_LEFT.format(was="was") in out, out
+
+
 @pytest.mark.asyncio
 async def test_on_the_phone_a_client_still_waiting_for_a_yes_is_not_told_either(tmp_path):
     """A chat in the home of a client the app noticed but the owner has not
@@ -746,6 +792,28 @@ async def test_a_real_chat_turn_in_the_clients_folder_is_walled_on_both_lanes(tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["post", "stream"])
+async def test_a_real_chat_turn_of_no_folder_is_told_only_the_clients_the_owners_message_names(
+        tmp_path, monkeypatch, lane):
+    """H-34 review 4, through both lanes: a chat with no folder asked
+    "What did you do today for Mossgiel?" is told Mossgiel's work (the
+    lane reads the name from the OWNER's message) and not Larkspur's,
+    which is counted naming nobody."""
+    import iron_jarvis.daemon.chat_turn as CT
+
+    monkeypatch.setattr(CT, "GROUNDING_SOFT_S", 60.0)
+    s = await _seed(tmp_path)
+    seen = _scripted(s.p, monkeypatch, [ToolCall("c1", "changes_list", {"story": True})])
+    body = {"messages": [{"role": "user", "content": "What did you do today for Mossgiel?"}], "auto_tools": True}
+    r = TestClient(s.app).post("/chat" if lane == "post" else "/chat/stream", json=body)
+    assert r.status_code == 200, r.text
+    told = _tool_text(seen)
+    assert "“Kiln glaze trials”" in told and "“Sort the kiln photos”" in told, (lane, told[:1500])
+    assert "“Shop list”" in told and "Hedge plan" not in told, (lane, told[:1500])
+    assert "1 entry " + NO_CLIENT_LEFT.format(was="was") in told, (lane, told[:1500])
+
+
+@pytest.mark.asyncio
 async def test_an_agent_run_in_the_clients_folder_is_walled_by_its_own_runtime(tmp_path):
     from iron_jarvis.agents.orchestrator import Orchestrator
     from iron_jarvis.agents.runtime import AgentRuntime
@@ -797,6 +865,11 @@ def test_the_handbook_says_the_day_keeps_the_wall():
     book = " ".join((root / "docs" / "HANDBOOK.md").read_text(encoding="utf-8").split())
     assert "keeps the wall between your clients" in book
     assert "never whose" in book and "Your own page keeps every name." in book
+    # H-34 review 4: the ordinary chat (no client's) is said too, and the
+    # closing sentence never says nothing changes for it.
+    assert "**An ordinary chat keeps the wall too.** In a chat that belongs to no client" in book
+    assert "a client's work is told only when your own message names that client" in book
+    assert "nothing changes unless you ask about your day in a client's chat" not in book
     # H-34 part B: the bullet H-31 narrowed says again that a late answer is checked.
     assert "held back when they read like an order, whenever they arrive" in book
     assert "Two answers are not checked or held back" not in book
