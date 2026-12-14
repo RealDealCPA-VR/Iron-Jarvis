@@ -13,16 +13,19 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * answered in the browser with one `done` frame, and its request body is
  * read. The clicks are the browser's own (trusted) clicks:
  *
- *  1. Point, then a click on the KNOB of the Monday row's Pause switch (an
- *     aria-hidden part, where the browser's own click lands on the knob
- *     itself): the page sends nothing (no write to /schedules), the chip
- *     names the row; then Point again and a click on the ICON of the row's
+ *  1. Point, then a DOUBLE click on the KNOB of the Monday row's Pause
+ *     switch (an aria-hidden part, where the browser's own click lands on
+ *     the knob itself; the second click comes after the first has picked):
+ *     the page sends nothing (no write to /schedules), the switch is not
+ *     switched, the chip names the row; then Point again and a click on the ICON of the row's
  *     Rehearse (lucide draws it aria-hidden): no rehearsal starts (nothing
  *     sent to /rehearsals), the chip names the row again;
  *  2. on a phone the sheet steps aside while it waits, and its bar sits at
  *     the foot of the window; md and up the line sits in the panel;
  *  3. the message sent carries `pointed` (the row, `dashboard: true`) and
- *     the sent message's line names it.
+ *     the sent message's line names it;
+ *  4. (md and up) a frame put in the page (an app's preview) takes a click,
+ *     takes none while pointing, and takes clicks again once the pick ends.
  *
  * At each size the page never pans sideways and every measured part is
  * inside the window with no word overflowing it. `IJ_POINT_OUT=<folder>`
@@ -194,16 +197,21 @@ for (const size of SIZES) {
       inside(f, `${size.name} pointing`, 3);
     }
 
-    // A real click on the KNOB of the row's own Pause switch (aria-hidden):
-    // the page writes nothing.
-    const knob = monday.getByRole("switch").locator("[aria-hidden='true']").first();
+    // A real DOUBLE click on the KNOB of the row's own Pause switch
+    // (aria-hidden): the first click picks, and the second (counted 2, then
+    // `dblclick`) comes after the pick has ended. The page writes nothing and
+    // the switch is not switched.
+    const pause = monday.getByRole("switch");
+    const knob = pause.locator("[aria-hidden='true']").first();
     await expect(knob).toBeVisible();
-    await knob.click();
+    const checked = await pause.getAttribute("aria-checked");
+    await knob.dblclick();
     const chip = page.getByTestId("chat-beside-pointed");
     await expect(chip).toBeVisible();
     await expect(chip).toHaveText("Pointing at “Monday backup of the shared project folder”");
     await expect(panel).toBeVisible();
-    expect(writes, "the click on the knob reached the page").toEqual([]);
+    await expect(pause).toHaveAttribute("aria-checked", checked ?? "");
+    expect(writes, "the double click on the knob reached the page").toEqual([]);
 
     // Point again, and a real click on the ICON of the row's Rehearse: no
     // rehearsal starts, and the chip names the row.
@@ -233,6 +241,56 @@ for (const size of SIZES) {
     const f3 = await fit(page, "[data-testid='chat-beside'], [data-testid='chat-beside-pointed-at']");
     await record(page, `${size.name}-3-sent`, f3);
     inside(f3, `${size.name} sent`, 2);
+
+    // 4. A frame inside the page (an app's preview) takes no click while
+    // pointing; once the pick is over it takes them again. Md and up, where
+    // the panel sits beside the page and never covers the frame.
+    if (size.width >= 768) {
+      await page.evaluate(() => {
+        const host = document.createElement("div");
+        host.style.padding = "8px";
+        const frame = document.createElement("iframe");
+        frame.setAttribute("data-testid", "e2e-frame");
+        frame.style.cssText = "width:240px;height:120px;border:1px solid";
+        frame.srcdoc = "<p>In the frame</p>";
+        host.appendChild(frame);
+        document.getElementById("main-content")?.prepend(host);
+      });
+      const frame = page.getByTestId("e2e-frame");
+      const inFrame = page.frameLocator("[data-testid='e2e-frame']").locator("p");
+      await expect(inFrame).toBeVisible();
+      // The frame counts every click that lands anywhere inside it.
+      await inFrame.evaluate(() =>
+        window.addEventListener(
+          "click",
+          () => {
+            const w = window as unknown as { __clicks?: number };
+            w.__clicks = (w.__clicks ?? 0) + 1;
+          },
+          true,
+        ),
+      );
+      const clicksInFrame = () => inFrame.evaluate(() => (window as unknown as { __clicks?: number }).__clicks ?? 0);
+      await frame.scrollIntoViewIfNeeded();
+      const fb = (await frame.boundingBox())!;
+      // The premise: with no pick (and the last pick's gesture over), a click
+      // there acts inside the frame.
+      await expect(page.locator("html")).not.toHaveAttribute("data-ij-point-settling");
+      await page.mouse.click(fb.x + fb.width / 2, fb.y + fb.height / 2);
+      await expect.poll(clicksInFrame).toBe(1);
+      await page.getByTestId("chat-beside-point").click();
+      await page.mouse.click(fb.x + fb.width / 2, fb.y + fb.height / 2);
+      // What the click did instead: it pointed at the frame's place, or it was
+      // kept and the pick goes on. Either way, nothing inside the frame ran.
+      await expect(page.getByTestId("chat-beside-pointing").or(chip)).toBeVisible();
+      expect(await clicksInFrame(), "a click on the frame while pointing acted inside it").toBe(1);
+      if (await chip.isVisible()) await page.getByTestId("chat-beside-pointed-remove").click();
+      else await page.keyboard.press("Escape");
+      await expect(page.locator("html")).not.toHaveAttribute("data-ij-pointing");
+      await expect(page.locator("html")).not.toHaveAttribute("data-ij-point-settling");
+      await page.mouse.click(fb.x + fb.width / 2, fb.y + fb.height / 2);
+      await expect.poll(clicksInFrame).toBe(2);
+    }
     expect(writes).toEqual([]);
     expect(errors, "page errors").toEqual([]);
   });
