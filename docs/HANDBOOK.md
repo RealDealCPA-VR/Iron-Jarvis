@@ -261,6 +261,66 @@ was said.
 
 ---
 
+## Test the models on this folder's own past changes, at night (v1.740.0)
+
+**This folder's record** (the quiet press at the foot of a coding session's
+model menu) now has a switch at its foot: **Test models on this folder's past
+changes at night**. It is off until you turn it on, one folder at a time. You
+can also turn it on in Settings (Agents & automation, Night shift) or by
+asking in chat, for example *test models on this folder's past changes at
+night*; each change has an Undo.
+
+**What happens at night.** While your PC has nothing else to do in the night
+window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
+you committed, merged or opened a pull request for, whose own check passed)
+and gives it again to the models in this folder's record:
+
+- the request is your own first message of that coding session;
+- the model starts from a copy of the folder as it was just before that
+  change: its files only, with no history, nothing you did later and none of
+  the tests that change added;
+- when the model is done, the folder's own check (the command its reply ran)
+  runs on a copy of its work with those tests laid on top. Passing is a pass.
+
+A change is used only when its check passes on the change you kept and does
+not pass on the folder before it, so a fail is the model's, never a missing
+setup. The check uses the folder's own `.venv` or `node_modules`; nothing is
+installed.
+
+**The next morning** the record shows a second line under each model it
+tested, for example **Nightly test: passed 4 of 6**, with *(too few to judge)*
+under five. It is kept apart from your real work: it never changes the
+**In this folder** line, the kinds of work, the time or the cost, and it
+chooses nothing. In chat, *what does this folder's record say?* answers with
+the same line.
+
+**What it may use.**
+
+- Only a model on this PC, on your own network or on a plan with room; never
+  one that bills per use, and only while each account is under 70% of its
+  limits (read before each test and every minute during one). Work you kept
+  Local only is tested only on a model that stays on your network.
+- At most 4 tests a night, every folder together, one model at a time; never
+  under Emergency stop (it stops a test at once), never outside the night
+  window, never while something else is working or a chat was used in the
+  last half hour.
+- The model may only read and change files in its copy: it runs no command,
+  reaches no web page, extension or helper, and every question it would ask is
+  answered no. Everything it is sent is read first: a request that carries a
+  line of the graded tests (from memory, for example) is not sent, and that
+  test does not count.
+- Each change is tested once per model and per version of Iron Jarvis, and
+  each night takes changes not tested before. A model's line counts only the
+  newest version's tests.
+
+**What it does not do yet.** The tests do not run in a sealed room (the copy
+has no git history for the room to use), and each test's record says so. Only
+the models of Chat › Code are tested: Build › Code's coding tools (Claude
+Code, Codex and the rest) are not started at night. Only Chat › Code changes
+are used as tests.
+
+---
+
 ## Tonight's plan, across your accounts and your own models (v1.750.0)
 
 Before the night starts, **Tonight** (the moon beside **New session** in

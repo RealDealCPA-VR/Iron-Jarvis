@@ -20,6 +20,7 @@ import asyncio
 import json
 import threading
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -249,3 +250,91 @@ def test_the_nightly_test_runs_inside_the_night_reviews_loop_after_its_look(monk
         asyncio.run(bounded())
     assert order == ["review", "nightly", "review", "nightly"]
     assert ticks == [True, True]
+
+
+def test_chat_finds_the_switch_by_its_words(tmp_path):
+    """"Test models on this folder's past changes at night" is found by chat's
+    settings search, and the row changes through config_change (asks)."""
+    from iron_jarvis.settings import schema
+    from iron_jarvis.settings.tools import ConfigListTool
+    from iron_jarvis.tools.base import ToolContext
+
+    tool = ConfigListTool(SimpleNamespace(config_writer=None))
+    ctx = ToolContext(session_id="s", agent_run_id="r", workspace=tmp_path, config=None, event_bus=None,
+                      engine=None)
+    got = asyncio.run(tool.execute({"query": "nightly test"}, ctx))
+    first = got.data["settings"][0]
+    assert got.ok and first["key"] == "nightly_test_folders", got.data
+    assert first["tool"] == "config_change" and first["label"] == R.SWITCH_LABEL
+    assert schema.get("nightly_test_folders").tier == "ask"
+
+
+def test_at_most_four_tests_a_night_one_at_a_time(tmp_path, engine, monkeypatch):
+    from iron_jarvis.improve import night_review as NR
+
+    assert R.RUNS_A_NIGHT == 4
+    folder = str(tmp_path / "shop")
+    for i in range(4):
+        assert R.claim(engine, _task(folder, f"s:{i}"), "ollama", "qwen3", version="1", night="n")[0]
+    assert R.claim(engine, _task(folder, "s:9"), "ollama", "qwen3", version="1", night="n")[1] == (
+        "tonight's 4 tests are done")
+    # One at a time: a look while a test runs does nothing.
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    monkeypatch.setattr(R, "_RUNNING", True)
+    got = asyncio.run(R.night_pass(_d(engine, tmp_path, [folder]), now=NIGHT))
+    assert got == {"skipped": R.SKIP_RUNNING}
+
+
+def test_the_account_is_read_again_during_a_test(monkeypatch):
+    from iron_jarvis.improve import budget
+
+    config = Config(home=Path("."), project_root=Path("."))
+    monkeypatch.setattr(R, "ACCOUNT_LOOK_S", 0.01)
+    monkeypatch.setattr(budget, "_account_refusal", lambda platform, provider, account: "your account was at 80%")
+    stop = R._account_watch(SimpleNamespace(config=config), "anthropic", "claude-x", False, "n")  # noqa: SLF001
+
+    async def go():
+        assert stop() == ""
+        await asyncio.wait_for(stop.watch(), 5)
+        return stop()
+
+    assert asyncio.run(go()) == R.WHY_ACCOUNT
+
+
+def test_every_card_a_test_raises_is_answered_no(tmp_path, monkeypatch):
+    """Nobody is there at night: the run's own answer to a card is no."""
+    from iron_jarvis.core import approvals as A
+    from iron_jarvis.daemon import chat_stream
+
+    answered = []
+    monkeypatch.setattr(A, "resolve_as", lambda reg, aid, decision, actor: answered.append((aid, decision)))
+
+    async def fake_turn(platform, personas, body, **kw):
+        async def frames():
+            yield 'event: approval\ndata: {"id": "ap1", "tool": "write_file"}\n\n'
+            yield 'event: done\ndata: {"usage": {"input_tokens": 1}}\n\n'
+        return frames()
+
+    monkeypatch.setattr(chat_stream, "stream_chat_turn", fake_turn)
+    from iron_jarvis.platform import build_platform
+
+    platform = build_platform(str(tmp_path / "root"))
+    folder = tmp_path / "work"
+    folder.mkdir()
+    got = asyncio.run(R.run_model(SimpleNamespace(platform=platform), _task(str(folder)), "ollama", "qwen3",
+                                  folder, folder, stop=lambda: ""))
+    assert answered == [("ap1", "deny")] and got["done"] is not None
+
+
+def test_only_chat_code_models_are_tested(engine):
+    folder = "C:/code/shop"
+    SB.note(engine, session_id="a", ref="a:t", folder=folder, surface=SB.SURFACE_TOOL, tool="claude-code",
+            model="opus", verdict=SB.KEPT, how=SB.HOW_COMMITTED)
+    for i in range(2):
+        SB.note(engine, session_id=f"j{i}", ref=f"j{i}:t", folder=folder, surface=SB.SURFACE_CODE,
+                tool=SB.TOOL_JARVIS, provider="ollama", model="qwen3")
+    SB.note(engine, session_id="m", ref="m:t", folder=folder, surface=SB.SURFACE_CODE, tool=SB.TOOL_JARVIS,
+            provider="auto", model="x")
+    SB.note(engine, session_id="z", ref="z:t", folder=folder, surface=SB.SURFACE_CODE, tool=SB.TOOL_JARVIS,
+            provider="mock", model="demo")
+    assert R.models_of(engine, SB.folder_key(folder)) == [("ollama", "qwen3")]
