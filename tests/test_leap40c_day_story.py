@@ -26,7 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from iron_jarvis.core.db import session_scope
-from iron_jarvis.core.models import AgentRun, ChatThreadRecord, EventRecord, Session, SessionStatus
+from iron_jarvis.core.models import AgentRun, ChatThreadRecord, EventRecord, Session, SessionStatus, ToolInvocation
 from iron_jarvis.daemon import chat_turn as CT
 from iron_jarvis.daemon import doors
 from iron_jarvis.daemon.app import create_app
@@ -109,6 +109,11 @@ async def _seed(tmp_path):
     up = tmp_path / "uploads"
     w4 = await _write(p, up, "chat", "notes.txt", "a note\n")
     _stamp(p, [w4], at(9, 5))
+    with session_scope(p.engine) as db:  # 40-b stamps the reply's chat on its call
+        inv = db.get(ToolInvocation, w4)
+        inv.thread_id = "chat_sp"
+        db.add(inv)
+        db.commit()
     # 10:00 the run "Tidy the quarterly reports": a change, a message sent.
     run = _started(p, "Tidy the quarterly reports", at(10, 0), ws=ws)
     w1 = await _write(p, ws, run, "report.txt", "second draft\n")
@@ -127,8 +132,10 @@ async def _seed(tmp_path):
     overnight = _started(p, "Overnight import", at(0, 0) - timedelta(hours=1), ws=ws)
     _ended(p, overnight, at(0, 30), status=SessionStatus.FAILED, outcome=None)
     going = _started(p, "Long tidy", at(16, 0), ws=ws)
-    # yesterday's run is not today's
+    # yesterday's run is not today's, nor one that starts at the stroke of
+    # midnight tonight (the timeline's own "until" holds that second)
     _started(p, "Yesterday's sort", at(12, 0) - timedelta(days=1), ws=ws)
+    _started(p, "Midnight sort", RD.day_bounds(day)[1], ws=ws)
     return SimpleNamespace(app=app, p=p, day=day, run=run, nightly=nightly, helper=helper, going=going,
                            overnight=overnight, ids=dict(w1=w1, w3=w3, w4=w4, sent=sent))
 
@@ -182,10 +189,12 @@ async def test_a_seeded_day_reads_back_as_one_ordered_list_with_its_changes_in_p
     in_groups = {r["id"] for g in body["groups"] for r in g["rows"]}
     assert {s.ids["w1"], s.ids["w3"], s.ids["w4"]} <= in_groups
     assert by[s.ids["w1"]]["state"] == "can" and by[s.ids["w1"]]["href"] == f"/sessions/{s.run}"
+    assert by[s.ids["w4"]]["href"] == "/chat?thread=chat_sp"  # the reply's own chat
     assert by[s.ids["sent"]]["why"] == RD.SENT_WHY
     # nobody's name is the helper's, nor yesterday's run
     text = json.dumps(story)
     assert s.helper not in text and "check the totals" not in text and "Yesterday" not in text
+    assert "Midnight sort" not in text
     assert body["story_more"] is False
 
 
