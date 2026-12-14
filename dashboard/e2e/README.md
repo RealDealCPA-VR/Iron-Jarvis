@@ -353,3 +353,15 @@ is never pressed (it would list this PC's windows). No sideways pan, every
 part of the row and of the program's line inside the window, no page or
 console error but `next dev`'s hydration note for the Settings header.
 `IJ_DT_FIT_OUT=<folder>` writes the measurements and a screenshot per case.
+
+`e2e/emergency-stop-others-fit.spec.ts` (H-33) opens, at 390 × 844 and
+1280 × 800, Emergency stop's line for each of your other computers that holds
+coding work this computer sent: under the banner on the Autonomy page, and in
+the strip across every other page (Settings). The scratch daemon's own GET
+/autonomy is passed through with Emergency stop on and four lines in the
+daemon's own words (stopped; partly stopped, partly not asked and not
+answered, from a computer with a long name; could not be reached; still
+asking). Nothing is turned on in the scratch daemon and no other computer is
+asked. No sideways pan, every line and the strip's Turn off inside the
+window. `IJ_H33_FIT_OUT=<folder>` writes the measurements and a screenshot
+per case.

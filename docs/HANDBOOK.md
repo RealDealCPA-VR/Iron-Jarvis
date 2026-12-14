@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Emergency stop reaches coding work you sent to another computer, and Turn off stays off (v1.739.1)
+## Emergency stop reaches coding work you sent to another computer, and Turn off stays off (v1.740.1)
 
 **Emergency stop** now also asks each of your other computers that holds
 coding work this computer sent it to stop that work, the same stop your phone
@@ -207,9 +207,10 @@ whose first cell is hidden from Jarvis is no longer named by that cell.
 
 **A sorting rule never moves a file into a client's folder it does not name.**
 When a sorting rule runs by itself, every move it plans is checked, including
-folders the model proposes: a file headed into a client's folder whose own
-name and opening text do not name that client stays where it is, with the
-reason on its row. A file that names that client still goes there.
+folders the model proposes: a file headed into a client's folder from
+outside it, whose own name and opening text do not name that client, stays
+where it is, with the reason on its row. A file that names that client
+still goes there, and so does a file sorted within that client's own folder.
 
 ---
 
@@ -306,7 +307,7 @@ Monday at 9."
   may be showing another file of the same name or work someone has not
   saved, and say to leave its text as it is and open the file the task works
   on; they never say to empty the box. A box whose text Windows fails to read
-  stops the run the same way, with nothing typed (since v1.739.1; before, it
+  stops the run the same way, with nothing typed (since v1.740.1; before, it
   counted as empty and was typed over). A program that tells Windows a box is
   empty while it holds text is not caught: that box still reads as empty, and
   is typed over. A Save box's file name is the one exception:
@@ -332,7 +333,7 @@ Monday at 9."
   Permissions & ledger › Programs, a program with that yes shows **May run
   with nobody there** with **Turn off** (two presses); nothing there turns it
   on. Switching the program to **No** or **Read only**, or adding it to
-  **Never touched**, takes the yes back too. Since v1.739.1 each of these
+  **Never touched**, takes the yes back too. Since v1.740.1 each of these
   also takes back every schedule's yes for that program, so each schedule
   needs its own **Allow** again.
 - **It stops rather than guess.** Before each step it reads the program's
