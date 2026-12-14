@@ -13,7 +13,8 @@ where (whether into a Save dialog's file name box). A recorded task's own run
 
 SAVING (``desktop_save_task``, from the same chat on this PC): the steps noted
 since the last save, or the newest few, are written to
-``<home>/desktop_tasks/<name>/steps.json`` (:data:`STEPS_FILE`) with
+``<home>/desktop_tasks/<folder>/steps.json`` (:data:`STEPS_FILE`; the folder is
+:func:`folder_name`'s, one per name) with
 
 * the text each typing step types every time, said by the person for the
   saved task (``always_type``), checked as 07-b's "Always type" text is: not
