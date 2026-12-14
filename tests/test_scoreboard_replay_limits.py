@@ -86,21 +86,30 @@ def test_the_panels_switch_turns_it_on_and_undo_puts_it_back(tmp_path):
 
     app = create_app(str(tmp_path / "home"))
     folder = str(tmp_path / "shop")
+    undone: list[str] = []
 
     async def go():
         on = await asgi(app, "POST", "/build/scoreboard/nightly", {"folder": folder, "on": True})
         again = await asgi(app, "POST", "/build/scoreboard/nightly", {"folder": folder, "on": True})
         undo = await asgi(app, "POST", f"/undo/{on[1]['action_id']}", {})
+        undone.extend(app.state.platform.config.nightly_test_folders)
         bad = await asgi(app, "POST", "/build/scoreboard/nightly", {"folder": "shop", "on": True})
-        return on, again, undo, bad
+        for i in range(RF.MAX_FOLDERS):
+            await asgi(app, "POST", "/build/scoreboard/nightly", {"folder": str(tmp_path / f"f{i}"), "on": True})
+        full = await asgi(app, "POST", "/build/scoreboard/nightly", {"folder": str(tmp_path / "one-more"), "on": True})
+        return on, again, undo, bad, full
 
-    on, again, undo, bad = asyncio.run(go())
+    on, again, undo, bad, full = asyncio.run(go())
     assert on[0] == 200 and on[1]["on"] is True and on[1]["action_id"], on
     # Already on: nothing changed, nothing to undo.
     assert again[0] == 200 and again[1]["on"] is True and again[1]["action_id"] == "", again
     assert undo[0] == 200, undo
-    assert app.state.platform.config.nightly_test_folders == []
+    assert undone == []
     assert bad[0] == 400
+    # One folder past the most: refused in a plain sentence, nothing changed.
+    assert full[0] == 400, full
+    assert full[1]["detail"] == f"The nightly test can be on for at most {RF.MAX_FOLDERS} folders.", full
+    assert len(app.state.platform.config.nightly_test_folders) == RF.MAX_FOLDERS
 
 
 # --------------------------------------------------------------------------- #

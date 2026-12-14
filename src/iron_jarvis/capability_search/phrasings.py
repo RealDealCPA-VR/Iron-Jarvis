@@ -3004,6 +3004,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'isolate tasks that run while I sleep',
         'let night tasks run normally again',
     ),
+    'nightly_test_folders': (
+        'test the models on my old changes overnight',
+        'try each model on work I already kept',
+        'see which model would redo my fixes',
+        'check the models against my past work at night',
+        'let the AI models practice on my folder overnight',
+        'stop testing models on my folder at night',
+        'run a nightly test of the models here',
+        'how well each model redoes my old changes',
+    ),
     'night_review': (
         'look at what went wrong each night',
         'review my day overnight',

@@ -280,6 +280,7 @@ def register(app: FastAPI, d: Any) -> None:
         list is read and written under the writer's own lock, so a change
         made meanwhile (Settings, chat, another press) is never lost. A plain
         def (the writer's file write)."""
+        from ...core.failures import plain_failure
         from ...harness_bench import replay as R
         from ...harness_bench import replay_folders as RF
         from .settings import config_writer
@@ -292,8 +293,9 @@ def register(app: FastAPI, d: Any) -> None:
             try:
                 now = RF.with_folder(writer.current("nightly_test_folders"), where, bool(body.on))
                 change = writer.apply({"nightly_test_folders": now}, actor="user")
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except ValueError as exc:  # the writer's own sentence, or a plain line
+                raise HTTPException(status_code=400, detail=plain_failure(
+                    "The nightly test could not be switched for that folder.", exc)) from exc
             on = RF.is_on(d.platform.config, where)
         return {"on": on, "label": R.SWITCH_LABEL, "action_id": change.action_id or ""}
 

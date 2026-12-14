@@ -36,7 +36,7 @@ def clean(value: Any) -> list[str]:
     elif isinstance(value, (list, tuple)):
         items = list(value)
     else:
-        raise ValueError("a list of folders, one per line")
+        raise ValueError("Give the folders as a list, one per line.")
     out: list[str] = []
     seen: set[str] = set()
     for raw in items:
@@ -44,14 +44,14 @@ def clean(value: Any) -> list[str]:
         if not text:
             continue
         if not os.path.isabs(text):
-            raise ValueError(f"“{text[:200]}” is not a folder's full location")
+            raise ValueError(f"“{text[:200]}” is not a folder's full location.")
         k = key(text)
         if not k or k in seen:
             continue
         seen.add(k)
         out.append(text)
     if len(out) > MAX_FOLDERS:
-        raise ValueError(f"at most {MAX_FOLDERS} folders")
+        raise ValueError(f"The nightly test can be on for at most {MAX_FOLDERS} folders.")
     return out
 
 
