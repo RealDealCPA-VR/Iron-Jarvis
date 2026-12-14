@@ -2067,26 +2067,95 @@ def _guarded() -> list[str]:
     return host_git_args()
 
 
+def _proof_shaped(p: Path) -> bool:
+    """Named :data:`PROOF_PREFIX`… inside a ``<repo>.ij-worktrees`` folder,
+    and a real folder (never a link to somewhere else)."""
+    return (p.is_absolute() and p.name.startswith(PROOF_PREFIX) and p.parent.name.endswith(WORKTREES_SUFFIX)
+            and not p.is_symlink() and not os.path.isjunction(p))
+
+
 def is_proof_copy(path: Any) -> bool:
     """A proof's own copy: a LINKED worktree (its ``.git`` is a file) named
     :data:`PROOF_PREFIX`… inside a ``<repo>.ij-worktrees`` folder. Nothing
     else is ever removed as one."""
     p = Path(str(path or ""))
-    return (p.is_absolute() and p.name.startswith(PROOF_PREFIX)
-            and p.parent.name.endswith(WORKTREES_SUFFIX) and (p / ".git").is_file())
+    return _proof_shaped(p) and (p / ".git").is_file()
+
+
+def _same_place(path: Any) -> str:
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def listed_by_git(main: str, path: Any) -> bool:
+    """21-c review: git's OWN record of the repository, kept OUTSIDE the copy
+    (``git worktree list --porcelain`` in ``main``), names ``path`` as one of
+    its LINKED worktrees (never the main one). What a test run in a copy did
+    to the copy's own ``.git`` (pointed elsewhere, removed, a folder made in
+    its place) does not change that record. False when git cannot say.
+    BLOCKING."""
+    got = _g([*_guarded(), "worktree", "list", "--porcelain"], main, reads=True)
+    if not got.ok:
+        return False
+    listed = [ln[len("worktree "):] for ln in str(got.out or "").splitlines() if ln.startswith("worktree ")]
+    want = _same_place(path)
+    return any(_same_place(w) == want for w in listed[1:])
+
+
+def _writable_again(func: Any, path: Any, _exc: Any) -> None:
+    """``shutil.rmtree``'s ``onexc``: a read-only file is made writable and
+    removed again; anything else stays (the copy is then a leftover)."""
+    import stat
+
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _cut_link(p: Path) -> None:
+    """Remove the copy's ``.git`` LINK itself (a file, a symbolic link or a
+    junction: never what it names), so a copy that cannot be removed whole
+    no longer reaches any repository's records. A ``.git`` FOLDER (a
+    repository made inside the copy) goes with the copy."""
+    link = p / ".git"
+    if link.is_symlink():
+        os.unlink(link)
+    elif os.path.isjunction(link):
+        os.rmdir(link)  # the junction only, never the folder it names
+    elif link.is_file():
+        try:
+            os.unlink(link)
+        except PermissionError:
+            _writable_again(os.unlink, link, None)
 
 
 def drop_proof_copy(main: str, path: Any) -> bool:
-    """Remove a proof's own copy (:func:`is_proof_copy` only): ``git worktree
-    remove --force`` — a fresh checkout of a commit that Iron Jarvis made for
-    one check, nothing of the user's in it — then git forgets it
-    (:func:`_forget_worktree`). Hooks off. True when it is gone. BLOCKING;
-    never raises."""
+    """Remove a proof's own copy: ``git worktree remove --force`` for one
+    whose ``.git`` is still git's own link (:func:`is_proof_copy` and
+    ``sandbox/room.git_link_problem``) — a fresh checkout of a commit that
+    Iron Jarvis made for one check, nothing of the user's in it — then git
+    forgets it (:func:`_forget_worktree`). Hooks off.
+
+    21-c review: the fix's test runs IN the copy and may point its ``.git``
+    at the owner's own repository, remove it, or put a folder there. Git
+    then refuses to remove the copy, even with ``--force`` (it checks the
+    link first), so it stayed for good, its ``.git`` naming the owner's
+    branch and index. Now a copy still there that git's OWN record names
+    (:func:`listed_by_git`, outside the copy) has its link CUT first
+    (:func:`_cut_link`) and is then removed as a folder (links inside it
+    are removed, never followed), and git forgets it. A folder git's record
+    does not name is never removed. True when it is gone. BLOCKING; never
+    raises."""
     p = Path(str(path or ""))
     try:
-        if is_proof_copy(p) and main and Path(main).is_dir():
+        if not (main and Path(main).is_dir() and _proof_shaped(p)):
+            return not p.exists()
+        from ..sandbox.room import git_link_problem
+
+        if is_proof_copy(p) and not git_link_problem(p):
             _g([*_guarded(), "worktree", "remove", "--force", str(p)], main, timeout=START_S)
-            _forget_worktree(main, p)
+        if p.exists() and listed_by_git(main, p):
+            _cut_link(p)
+            shutil.rmtree(p, onexc=_writable_again)
+        _forget_worktree(main, p)
         return not p.exists()
     except Exception:  # noqa: BLE001 — a leftover is removed by the next proof (sweep_proof_copies)
         log.warning("a proof's copy of the folder could not be removed", exc_info=True)
@@ -2102,10 +2171,11 @@ SWEEP_MAX = 10
 
 def sweep_proof_copies(main: str, *, older_than_s: float = PROOF_LEFTOVER_S,
                        now: "float | None" = None) -> int:
-    """21-c review: remove the proof copies (:func:`is_proof_copy` only)
-    beside ``main`` whose folder last changed more than ``older_than_s``
-    ago. A copy whose removal failed after its proof (a file another program
-    held) is otherwise never removed: a fix whose proof was recorded is never
+    """21-c review: remove the proof copies beside ``main`` whose folder last
+    changed more than ``older_than_s`` ago (:func:`drop_proof_copy`: only
+    one git's own record names, whatever its ``.git`` now holds). A copy
+    whose removal failed after its proof (a file another program held) is
+    otherwise never removed: a fix whose proof was recorded is never
     proved again. A younger copy may be a check still running: left alone.
     ``now``: the wall clock the folders' times are read on (injected by a
     test). At most :data:`SWEEP_MAX`. How many are gone. BLOCKING; never
@@ -2119,7 +2189,7 @@ def sweep_proof_copies(main: str, *, older_than_s: float = PROOF_LEFTOVER_S,
         for child in sorted(Path(wt_dir).iterdir()):
             if gone >= SWEEP_MAX:
                 break
-            if not child.name.startswith(PROOF_PREFIX) or not is_proof_copy(child):
+            if not _proof_shaped(child):
                 continue
             try:
                 age = moment - child.stat().st_mtime

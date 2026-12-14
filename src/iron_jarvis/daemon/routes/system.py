@@ -326,11 +326,17 @@ def activity_snapshot(d, *, own_session: str = "", own_reply: bool = False) -> d
 
 
 def _night_shift_awake(d) -> bool:
-    """``harness/night.awake_needed`` for this daemon. Never raises."""
+    """``harness/night.awake_needed`` for this daemon, or (next leaps 21-c
+    review) a fix to Iron Jarvis waiting for its check in the night window
+    (``improve/self_fix.proof_waiting``). Never raises."""
     try:
         from ...harness.night import awake_needed
 
-        return bool(awake_needed(d.platform.engine, d.platform.config))
+        if awake_needed(d.platform.engine, d.platform.config):
+            return True
+        from ...improve.self_fix import proof_waiting
+
+        return bool(proof_waiting(d.platform.engine, d.platform.config))
     except Exception:  # noqa: BLE001
         return False
 

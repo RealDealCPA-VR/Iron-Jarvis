@@ -854,20 +854,37 @@ def failed_words(facts: dict[str, Any]) -> str:
 PROOF_RED = "The test it added or changed fails on the code before the fix."
 PROOF_GREEN = "The test it added or changed does not fail without the fix, so it may not test the problem."
 PROOF_UNKNOWN = "Whether the test it added or changed fails without the fix could not be shown: {why}."
+#: 21-c review: a ready fix whose test has not been checked yet (the check
+#: runs only at night on an idle PC, ``routes/night.start_proof``).
+PROOF_WAITING = "Its test is not checked yet: Iron Jarvis runs it on the code before the fix at night, while the PC is idle."
+#: 21-c review: the source folder changed while the fix's test ran (the
+#: night's own guard, ``fix_proof.Proof.moved``), or could not be read.
+PROOF_MOVED = "Your source folder itself changed while its test was checked: look at what changed there."
+PROOF_UNREAD = (
+    "Iron Jarvis could not read your source folder after its test was checked, so it could not tell whether "
+    "the test changed it."
+)
 
 
 def proof_words(facts: dict[str, Any]) -> str:
-    """21-c: the proof's ONE sentence ("" while it has not run). Pure."""
-    proof = (facts or {}).get("proof")
+    """21-c: the proof's sentence, and (review) whether the source folder
+    changed while its test ran; :data:`PROOF_WAITING` while it has not run
+    (a ready fix always has a commit; "" without one). Pure."""
+    facts = facts or {}
+    proof = facts.get("proof")
     if not isinstance(proof, dict):
-        return ""
+        return PROOF_WAITING if str(facts.get("commit") or "") else ""
     red = proof.get("red_before")
     if red is True:
-        return PROOF_RED
-    if red is False:
-        return PROOF_GREEN
-    why = str(proof.get("why") or "").strip().rstrip(".")
-    return PROOF_UNKNOWN.format(why=why or "the check itself failed")
+        head = PROOF_RED
+    elif red is False:
+        head = PROOF_GREEN
+    else:
+        why = str(proof.get("why") or "").strip().rstrip(".")
+        head = PROOF_UNKNOWN.format(why=why or "the check itself failed")
+    moved = proof.get("moved", [])
+    tail = PROOF_MOVED if moved else (PROOF_UNREAD if moved is None else "")
+    return " ".join(w for w in (head, tail) if w)
 
 
 def state_words(status: str, facts: dict[str, Any]) -> str:
@@ -1399,6 +1416,30 @@ def to_prove(engine: Any) -> "SelfFixRecord | None":
     return next((r for r in rows if "proof" not in _facts(r)), None)
 
 
+def proof_waiting(engine: Any, config: Any, now: "datetime | None" = None) -> bool:
+    """21-c review: keep the PC awake for a check (``/system/activity``'s
+    ``night_shift``, read by the desktop's sleep blocker)? Only while the
+    night window is open (the night shift's clock), Self-development is on,
+    Emergency stop is off, and a ready fix waits for its check
+    (:func:`to_prove`). The night task that made the fix lets the PC sleep
+    when it ends, and the check waits for 30 quiet minutes after it: without
+    this the PC slept and the check waited for a night it was awake. The
+    records are read only inside the window (the desktop asks every 15
+    seconds, all day). BLOCKING; never raises (False)."""
+    try:
+        if getattr(config, "self_dev_enabled", False) is not True:
+            return False
+        from ..agents.orchestrator import emergency_stop_on
+        from ..harness import night as N
+
+        if emergency_stop_on(config) or not N.window_open(config, now or N.now_local()):
+            return False
+        return to_prove(engine) is not None
+    except Exception:  # noqa: BLE001 — unreadable: nothing to keep awake for
+        log.debug("self fix: whether a check waits could not be read", exc_info=True)
+        return False
+
+
 def _write_proof(engine: Any, fix_id: str, sha: str, proof: dict[str, Any]) -> bool:
     """Compare-and-set under :data:`_LOCK`: the proof is written only on the
     SAME fix, still ready, on the same commit, with no proof yet (a fix kept
@@ -1457,7 +1498,10 @@ def prove(engine: Any, config: Any, *, python: str = "", clock: "Callable[[], fl
                                   clock=clock or time.monotonic, stop=halted)
         if got.stopped:
             return None
-        proof = {"red_before": got.red_before, "why": got.why, "at": utcnow().isoformat()}
+        proof = {"red_before": got.red_before, "why": got.why, "at": utcnow().isoformat(),
+                 # 21-c review: what changed in the source folder while its
+                 # test ran ([] nothing or no test ran; None: not readable).
+                 "moved": None if got.moved is None else list(got.moved)}
         return str(row.id) if _write_proof(engine, str(row.id), sha, proof) else None
     except Exception:  # noqa: BLE001 — never stops the night; tried again at the next pass
         log.warning("self fix: the proof could not be run", exc_info=True)
@@ -1660,4 +1704,5 @@ __all__ = [
     "too_soon_words", "versions_words", "view", "waiting", "wrap",
     # 21-c
     "PROOF_GREEN", "PROOF_RED", "PROOF_UNKNOWN", "proof_words", "prove", "sealed_of", "to_prove", "where_of",
+    "PROOF_MOVED", "PROOF_UNREAD", "PROOF_WAITING", "proof_waiting",
 ]

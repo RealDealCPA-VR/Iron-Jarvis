@@ -534,14 +534,16 @@ async def test_a_scripted_night_makes_a_ready_fix_read_from_the_record(tmp_path)
     assert Path(facts["folder"]).resolve() == source.resolve() and len(facts["base_commit"]) >= 40, facts
     # 21-c: the pass that settled it started its proof's task, but the fix's
     # own coding session was used just now, so the PC is not idle yet
-    # (``night_review.busy_reason``): nothing is checked, and the item says
-    # nothing of it (the idle gate is pinned in ``test_next_leaps_21c_proof``).
+    # (``night_review.busy_reason``): nothing is checked, and (21-c review,
+    # moved on purpose) the item says its test is not checked yet and when
+    # it will be (the idle gate is pinned in ``test_next_leaps_21c_proof``).
     await night_routes.proof_settled(app.state.d)
     assert "proof" not in json.loads(_row(engine, fix_id).facts_json)
     item = await _item(app, fix_id)
     assert FP.NO_PYTHON not in item["why"]
     # Review (the plan's Risk): the branch's age and both versions stay on it.
     assert item["why"] == ("A fix is ready on its own branch: 2 files changed, 1 new test, tests passed. "
+                           + SF.PROOF_WAITING + " "
                            "Its branch was made on the night of 26 Oct. "
                            + SF.versions_words({"version": "1.600.0"}) + " " + SF.REACHES_YOUR_APP)
     assert "Your source folder holds version 1.600.0; this app is " in item["why"]

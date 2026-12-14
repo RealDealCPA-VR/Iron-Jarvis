@@ -40,8 +40,15 @@ TWO PROOFS, each from Iron Jarvis's own records, never from a model's words:
    after side ends where one starts. No tag, no source folder: not counted
    (fail closed; the result waits).
 
-Nothing here merges, pushes, releases or changes the owner's own copy of
-the folder. BLOCKING throughout: callers run it off the event loop.
+Nothing here merges, pushes or releases, and Iron Jarvis's own steps never
+change the owner's own copy of the folder (its git runs only in the check's
+copy, hooks off). The fix's TEST is a program a model wrote: it runs as the
+owner, as it did in its night task, and could write anywhere they can. So
+(21-c review) the source folder is read just before the first run and again
+after the check (``harness/night_guard``, the night's own guard: its commit,
+branches, files, git hooks and settings, and ``.venv`` packages) and a change
+is said (``Proof.moved``). BLOCKING throughout: callers run it off the event
+loop.
 """
 
 from __future__ import annotations
@@ -51,7 +58,7 @@ import os
 import re
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
@@ -115,11 +122,15 @@ def _is_sha(value: Any) -> bool:
 class Proof:
     """``red_before``: True (fails on the code before the fix), False (passes
     there too) or None (not shown: ``why``). ``stopped``: Emergency stop or
-    a shutdown cut it off; nothing is recorded."""
+    a shutdown cut it off; nothing is recorded. ``moved`` (21-c review):
+    what changed in the owner's source folder while the fix's test ran
+    (``harness/night_guard``'s words; ``()`` nothing, or no test ran; None
+    when the folder could not be read before or after)."""
 
     red_before: "bool | None"
     why: str = ""
     stopped: bool = False
+    moved: "tuple[str, ...] | None" = ()
 
 
 def _is_test_side(path: str) -> bool:
@@ -287,53 +298,78 @@ def _prove_commit(main: str, base: str, sha: str, *, name: str, python: str,
     except Exception:  # noqa: BLE001
         log.warning("fix proof: the check's copy could not be made", exc_info=True)
         return Proof(None, NO_COPY)
+    watch: dict[str, Any] = {}
     try:
-        if python:
-            exe, env = python, proof_env(None)
-        else:
-            exe, found, why = proof_python(main, str(copy))
-            if not exe:
-                return Proof(None, why)
-            env = proof_env(found)
-        argv = proof_argv(exe, str(copy), py_files)
-        with_fix, _code = run_tests(argv, str(copy), env, deadline=deadline, clock=clock, stop=stop)
-        if with_fix == STOPPED:
-            return Proof(None, stopped=True)
-        if with_fix == TIMED_OUT:
-            return Proof(None, TOO_LONG)
-        if with_fix != PASSED:
-            return Proof(None, NOT_GREEN)
-        # The test ran in the copy: its ``.git`` link must still be git's own
-        # (a link pointed at the owner's folder would move ITS branch).
-        from ..sandbox.room import git_link_problem
-
-        if git_link_problem(copy):
-            return Proof(None, LINK_CHANGED)
-        guard = B._guarded()
-        back = B._g([*guard, "checkout", "--force", "--detach", str(base)], copy, timeout=B.START_S)
-        if not back.ok:
-            return Proof(None, NO_COPY)
-        # The paths come from a commit a model wrote: read LITERALLY, never
-        # as a pattern or a magic word that could reach code outside them.
-        brought = B._g([*guard, "--literal-pathspecs", "checkout", str(sha), "--pathspec-from-file=-",
-                        "--pathspec-file-nul"], copy, timeout=B.START_S, input="\0".join(side).encode("utf-8"))
-        if not brought.ok:
-            return Proof(None, NO_COPY)
-        before, _code = run_tests(argv, str(copy), env, deadline=deadline, clock=clock, stop=stop)
-        if before == STOPPED:
-            return Proof(None, stopped=True)
-        if before == TIMED_OUT:
-            return Proof(None, TOO_LONG)
-        if before == FAILED:
-            return Proof(True)
-        if before == PASSED:
-            return Proof(False)
-        return Proof(None, NOT_RUN_BEFORE)
+        got = _run_both(main, base, sha, copy, side, py_files, python=python, clock=clock, stop=stop,
+                        deadline=deadline, watch=watch)
     except Exception:  # noqa: BLE001 — a step that raises is a failed check, said so
         log.warning("fix proof: the check failed", exc_info=True)
-        return Proof(None, FAULT)
+        got = Proof(None, FAULT)
     finally:
         B.drop_proof_copy(main, copy)
+    if "before" in watch and not got.stopped:
+        # 21-c review: the fix's test ran as a program on this PC, as it did
+        # in its night task, and could write anywhere you can: the source
+        # folder is read again (the night's own guard), and a change is said.
+        from ..harness import night_guard as G
+
+        moved = G.changes(watch["before"], G.snapshot(main, watch["venv"]))
+        got = replace(got, moved=None if moved is None else tuple(moved))
+    return got
+
+
+def _run_both(main: str, base: str, sha: str, copy: Path, side: list[str], py_files: list[str], *,
+              python: str, clock: Callable[[], float], stop: Callable[[], bool], deadline: float,
+              watch: dict[str, Any]) -> Proof:
+    """The two runs in the check's ``copy`` (the module docstring, part 1).
+    ``watch`` gets the source folder's state (``harness/night_guard.
+    snapshot``) just before the first test runs. RAISES (the caller says
+    so)."""
+    from ..harness import branches as B
+    from ..harness import night_guard as G
+
+    if python:
+        exe, env, venv = python, proof_env(None), ""
+    else:
+        exe, found, why = proof_python(main, str(copy))
+        if not exe:
+            return Proof(None, why)
+        env, venv = proof_env(found), str(getattr(found, "venv", "") or "")
+    argv = proof_argv(exe, str(copy), py_files)
+    watch.update(before=G.snapshot(main, venv), venv=venv)
+    with_fix, _code = run_tests(argv, str(copy), env, deadline=deadline, clock=clock, stop=stop)
+    if with_fix == STOPPED:
+        return Proof(None, stopped=True)
+    if with_fix == TIMED_OUT:
+        return Proof(None, TOO_LONG)
+    if with_fix != PASSED:
+        return Proof(None, NOT_GREEN)
+    # The test ran in the copy: its ``.git`` link must still be git's own
+    # (a link pointed at the owner's folder would move ITS branch).
+    from ..sandbox.room import git_link_problem
+
+    if git_link_problem(copy):
+        return Proof(None, LINK_CHANGED)
+    guard = B._guarded()
+    back = B._g([*guard, "checkout", "--force", "--detach", str(base)], copy, timeout=B.START_S)
+    if not back.ok:
+        return Proof(None, NO_COPY)
+    # The paths come from a commit a model wrote: read LITERALLY, never
+    # as a pattern or a magic word that could reach code outside them.
+    brought = B._g([*guard, "--literal-pathspecs", "checkout", str(sha), "--pathspec-from-file=-",
+                    "--pathspec-file-nul"], copy, timeout=B.START_S, input="\0".join(side).encode("utf-8"))
+    if not brought.ok:
+        return Proof(None, NO_COPY)
+    before, _code = run_tests(argv, str(copy), env, deadline=deadline, clock=clock, stop=stop)
+    if before == STOPPED:
+        return Proof(None, stopped=True)
+    if before == TIMED_OUT:
+        return Proof(None, TOO_LONG)
+    if before == FAILED:
+        return Proof(True)
+    if before == PASSED:
+        return Proof(False)
+    return Proof(None, NOT_RUN_BEFORE)
 
 
 # --------------------------------------------------------------------------- #

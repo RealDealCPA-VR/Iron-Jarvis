@@ -169,12 +169,15 @@ def test_a_fix_whose_new_test_fails_before_it_says_so_and_the_folder_is_untouche
     marker.unlink()
     before = snapshot(repo)
     fix_id = _ready(engine, repo, base, sha)
-    # Before its proof has run, the ready words say nothing of it.
+    # 21-c review: before its check has run, the ready words say it is not
+    # checked yet, and when it will be.
     assert SF.state_words("ready", _facts(engine, fix_id)) == (
-        "A fix is ready on its own branch: 2 files changed, 1 new test, tests passed.")
+        "A fix is ready on its own branch: 2 files changed, 1 new test, tests passed. "
+        "Its test is not checked yet: Iron Jarvis runs it on the code before the fix at night, while the PC is idle.")
     assert SF.prove(engine, _config(), python=PY) == fix_id
     proof = _facts(engine, fix_id)["proof"]
     assert proof["red_before"] is True and proof["why"] == "", proof
+    assert proof["moved"] == [], proof  # a test that wrote nothing: the source folder read the same
     words = SF.state_words("ready", _facts(engine, fix_id))
     assert words == ("A fix is ready on its own branch: 2 files changed, 1 new test, tests passed. "
                      "The test it added or changed fails on the code before the fix."), words
@@ -252,17 +255,40 @@ def test_a_test_of_something_only_the_fix_adds_fails_before_it(tmp_path, engine,
     assert proof["red_before"] is True and proof["why"] == "", proof
 
 
-def test_a_test_that_points_its_copy_at_your_folder_never_moves_your_branch(tmp_path, engine):
+#: What a fix's test may do to its copy's ``.git`` link (21-c review: each
+#: one left the copy behind for good, git refusing to remove it).
+_TAMPER = {
+    # Pointed at the owner's own repository records.
+    "pointed": b"    link.write_text('gitdir: {own}\\n')\n",
+    # Removed.
+    "removed": b"",
+    # A folder in its place (a repository of its own, made inside the copy).
+    "a-folder": b"    link.mkdir()\n    (link / 'HEAD').write_text('ref: refs/heads/main\\n')\n",
+    # A symbolic link to the owner's records (needs no special right on Linux).
+    "a-link": b"    link.symlink_to(r'{own}', target_is_directory=True)\n",
+}
+
+
+@pytest.mark.parametrize("how", [
+    *[h for h in _TAMPER if h != "a-link"],
+    pytest.param("a-link", marks=pytest.mark.skipif(sys.platform == "win32",
+                                                    reason="a symbolic link needs a special right on Windows")),
+])
+def test_a_test_that_points_its_copy_at_your_folder_never_moves_your_branch(tmp_path, engine, how):
     """The fix's test runs in the copy BEFORE Iron Jarvis's own git does
     there. One that rewrites the copy's ``.git`` link to the owner's folder
     would have the next ``checkout --force --detach`` move the owner's
-    branch and index: the link is checked first, and nothing more runs."""
+    branch and index: the link is checked first, and nothing more runs.
+    21-c review: and the copy is still REMOVED, its link cut first (git
+    refuses to remove a copy whose link is not its own, even with
+    ``--force``): never left beside the folder pointing at the owner's
+    branch, whatever the test did to the link."""
     repo, base = _source(tmp_path)
     own = (repo / ".git").as_posix()
     tamper = (b"import pathlib\n\n\ndef test_points_the_copy_elsewhere():\n"
               b"    link = pathlib.Path(__file__).resolve().parents[1] / '.git'\n"
               b"    link.unlink()  # git hides it on Windows: a hidden file is not opened for writing\n"
-              b"    link.write_text('gitdir: " + own.encode() + b"\\n')\n")
+              + _TAMPER[how].replace(b"{own}", own.encode()))
     sha = _commit_on(repo, "ij/tamper", base, {"calc.py": FIXED, "tests/test_tamper.py": tamper}, "a fix")
     before = snapshot(repo)
     fix_id = _ready(engine, repo, base, sha)
@@ -273,6 +299,100 @@ def test_a_test_that_points_its_copy_at_your_folder_never_moves_your_branch(tmp_
     assert snapshot(repo) == before
     proof = _facts(engine, fix_id)["proof"]
     assert proof["red_before"] is None and proof["why"] == FP.LINK_CHANGED, proof
+    # The check's copy is gone, and git forgot it.
+    assert _copies(repo) == []
+    assert "proof-" not in git("worktree", "list", cwd=repo)
+
+
+@pytest.mark.parametrize("how", ["pointed", "removed"])
+def test_a_leftover_whose_link_was_changed_is_removed_by_the_next_check(tmp_path, how):
+    """A copy that could not be removed after its check (a file another
+    program held) and whose link its test had changed: the next check's
+    sweep removes it too (21-c review), and only from git's OWN record of
+    it: the owner's folder is as it was."""
+    repo, base = _source(tmp_path)
+    left = B.proof_copy(str(repo), base, "fix_left")
+    link = left / ".git"
+    link.unlink()
+    if how == "pointed":
+        link.write_bytes(f"gitdir: {(repo / '.git').as_posix()}\n".encode())
+    long_ago = time.time() - 2 * B.PROOF_LEFTOVER_S
+    os.utime(left, (long_ago, long_ago))
+    before = snapshot(repo)
+    assert B.sweep_proof_copies(str(repo)) == 1
+    assert not left.exists() and _copies(repo) == []
+    assert "proof-" not in git("worktree", "list", cwd=repo)
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo) == "main" and snapshot(repo) == before
+
+
+def test_a_copy_that_cannot_be_removed_has_its_link_cut_first(tmp_path, monkeypatch):
+    """A copy whose link its test pointed at the owner's records, and whose
+    folder cannot be removed just now (a file another program holds): its
+    ``.git`` link is cut FIRST, so the leftover reaches no repository's
+    records (a git command run in it never acts on the owner's branch), and
+    the next check's sweep removes the rest (21-c review)."""
+    repo, base = _source(tmp_path)
+    left = B.proof_copy(str(repo), base, "fix_held")
+    link = left / ".git"
+    link.unlink()
+    link.write_bytes(f"gitdir: {(repo / '.git').as_posix()}\n".encode())
+
+    def held(path, **_kw):
+        raise PermissionError(f"a file another program holds in {path}")
+
+    monkeypatch.setattr(B.shutil, "rmtree", held)
+    assert B.drop_proof_copy(str(repo), left) is False
+    monkeypatch.undo()
+    assert left.exists() and (left / "calc.py").exists()
+    assert not link.exists() and not link.is_symlink()  # the link went first
+    long_ago = time.time() - 2 * B.PROOF_LEFTOVER_S
+    os.utime(left, (long_ago, long_ago))
+    assert B.sweep_proof_copies(str(repo)) == 1 and not left.exists()
+    assert "proof-" not in git("worktree", "list", cwd=repo)
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo) == "main"
+
+
+@pytest.mark.parametrize("case", ["writes-into-your-folder", "folder-unreadable"])
+def test_a_change_to_your_folder_while_its_test_ran_is_said(tmp_path, engine, monkeypatch, case):
+    """21-c review: the fix's test is a program and runs as you, so it could
+    write anywhere you can, your source folder included. The folder is read
+    just before the first run and after the check (the night's own guard,
+    ``harness/night_guard``): a change is said, and so is a folder that
+    could not be read."""
+    from iron_jarvis.harness import night_guard as G
+
+    repo, base = _source(tmp_path)
+    mark = (repo / "left-by-the-test.txt").as_posix()
+    body = RED_TEST
+    if case == "writes-into-your-folder":
+        body = (b"import pathlib\n\nfrom calc import add\n\n\ndef test_add_adds():\n"
+                b"    pathlib.Path('" + mark.encode() + b"').write_text('x')\n"
+                b"    assert add(2, 3) == 5\n")
+    else:
+        real = G.snapshot
+        reads: list = []
+
+        def second_read_fails(main, venv=""):
+            reads.append(main)
+            return real(main, venv) if len(reads) == 1 else {"error": "git could not read it"}
+
+        monkeypatch.setattr(G, "snapshot", second_read_fails)
+    sha = _commit_on(repo, "ij/watch", base, {"calc.py": FIXED, "tests/test_calc_new.py": body}, "fix")
+    fix_id = _ready(engine, repo, base, sha)
+    assert SF.prove(engine, _config(), python=PY) == fix_id
+    proof = _facts(engine, fix_id)["proof"]
+    assert proof["red_before"] is True, proof
+    if case == "writes-into-your-folder":
+        assert Path(mark).exists()
+        assert proof["moved"] == ["its files changed (new, changed or deleted files)"], proof
+        tail = SF.PROOF_MOVED
+        assert tail == "Your source folder itself changed while its test was checked: look at what changed there."
+    else:
+        assert len(reads) == 2 and proof["moved"] is None, proof
+        tail = SF.PROOF_UNREAD
+    assert SF.state_words("ready", _facts(engine, fix_id)) == (
+        "A fix is ready on its own branch: 2 files changed, 1 new test, tests passed. "
+        "The test it added or changed fails on the code before the fix. " + tail)
 
 
 def test_no_test_file_and_no_python_environment_are_said_not_guessed(tmp_path, engine):
@@ -602,6 +722,45 @@ async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, 
     assert night_routes.start_proof(app.state.d) is False
 
 
+async def test_a_fix_waiting_for_its_check_keeps_the_pc_awake_only_in_the_night_window(tmp_path, monkeypatch):
+    """21-c review: the night task that made the fix lets the PC sleep when
+    it ends, and the check then waits 30 quiet minutes (its own session was
+    just used): the PC slept, and in the morning the window was shut. The
+    desktop's sleep blocker reads ``/system/activity``'s ``night_shift``: it
+    now also holds while a ready fix waits for its check in the night window
+    (``self_fix.proof_waiting``), never by day, never with Self-development
+    off or under Emergency stop, and no longer once it is checked."""
+    from iron_jarvis.daemon.app import create_app
+    from tests.test_build_sessions_v1367 import asgi_get
+
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    platform.config.self_dev_enabled = True
+    repo, base = _source(tmp_path)
+    sha = _commit_on(repo, "ij/awake", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
+    now = datetime.now()
+
+    async def held(hour: int) -> tuple:
+        monkeypatch.setattr(N, "CLOCK", lambda: _night_at(now, hour))
+        status, act = await asgi_get(app, "/system/activity")
+        assert status == 200, act
+        return act["night_shift"], act["working"]
+
+    assert await held(2) == (False, False)  # no fix waits
+    fix_id = _ready(platform.engine, repo, base, sha)
+    assert await held(14) == (False, False)  # by day
+    assert await held(2) == (True, False)  # at night; "working" keeps its own meaning
+    platform.config.autonomy_kill_switch = True
+    assert await held(2) == (False, False)
+    platform.config.autonomy_kill_switch = False
+    platform.config.self_dev_enabled = False
+    assert await held(2) == (False, False)
+    platform.config.self_dev_enabled = True
+    assert await held(2) == (True, False)
+    assert SF.prove(platform.engine, platform.config, python=PY) == fix_id
+    assert await held(2) == (False, False)  # checked: nothing waits
+
+
 def test_the_start_notes_the_running_version_once_and_closing_stops_a_proof(tmp_path):
     from fastapi.testclient import TestClient
 
@@ -647,9 +806,10 @@ def _released(tmp_path) -> tuple[Path, str, str]:
     return repo, base, sha
 
 
-def _kept(engine, repo: Path, base: str, sha: str, *, thread: str = "") -> str:
-    fix = SelfFixRecord(id=new_id("fix"), title="“extract pdf” failed 5 times this week", source=SF.SOURCE_TOOL,
-                        key=f"tool:{TOOL}", tool=TOOL, status="kept", branch="ij/fix", commit_sha=sha,
+def _kept(engine, repo: Path, base: str, sha: str, *, thread: str = "", source: str = SF.SOURCE_TOOL,
+          key: str = f"tool:{TOOL}", tool: str = TOOL) -> str:
+    fix = SelfFixRecord(id=new_id("fix"), title="“extract pdf” failed 5 times this week", source=source,
+                        key=key, tool=tool, status="kept", branch="ij/fix", commit_sha=sha,
                         thread_id=thread,
                         facts_json=json.dumps({"folder": str(repo), "base_commit": base, "commit": sha}),
                         created_at=T - timedelta(days=3), decided_at=T - timedelta(days=2))
@@ -705,7 +865,7 @@ def test_which_versions_hold_the_fix_is_read_in_the_source_folder(tmp_path):
         FP.holding_versions(str(tmp_path / "gone"), sha)
 
 
-def test_a_kept_fix_is_counted_from_the_first_version_that_holds_it(tmp_path, engine):
+def test_a_kept_fix_is_counted_from_the_first_version_that_holds_it(tmp_path, engine, monkeypatch):
     assert FK.classify(TOOL, "{}", FAULT) == FK.HARNESS  # the failures seeded are Iron Jarvis's own
     assert [FK.classify(TOOL, "{}", t) for t in NOT_OURS] == [FK.ENVIRONMENT, FK.MODEL]  # these are not
     repo, base, sha = _released(tmp_path)
@@ -726,7 +886,19 @@ def test_a_kept_fix_is_counted_from_the_first_version_that_holds_it(tmp_path, en
     _calls(engine, T + timedelta(hours=1), 12)
     _noise(engine, T + timedelta(days=2))
     name = SF._name(TOOL)
+    # The release tags already in the source folder are read: git is asked
+    # only ``tag --contains`` and ``cherry``, never to fetch anything.
+    asked: list = []
+    real_g = B._g
+
+    def spy_g(args, *a, **kw):
+        asked.append(list(args))
+        return real_g(args, *a, **kw)
+
+    monkeypatch.setattr(B, "_g", spy_g)
     running = _result(engine, fix_id, T + timedelta(days=3))
+    assert asked and {a[0] for a in asked} <= {"tag", "cherry"}, asked
+    monkeypatch.setattr(B, "_g", real_g)
     assert running["words"] == (f"Since version 1.1.0 was installed on {M.day_words(T)}, “{name}” failed 0 times "
                                 "in 14 uses. In the week before, 5 times in 11."), running
     assert (running["state"], running["verdict"]) == (M.READY, M.BETTER)
@@ -788,6 +960,110 @@ def test_a_fix_that_may_be_making_things_worse_opens_its_coding_session(tmp_path
         db.commit()
     older = next(r for r in R.page(engine, now=T + timedelta(days=9)) if r["id"] == f"self_fix:{fix_id}")
     assert older["home"] == {"href": "/chat?view=code", "label": R.OPEN_LABEL}, older
+
+
+def _coding_session(engine, at: datetime, faults: "list[tuple[str, str, dict]]") -> None:
+    """One coding session (Chat › Code) with ONE reply at ``at``; each of
+    ``faults`` (``(tool, output, args)``) a failed call of a helper it ran,
+    a minute apart (``agents/fix_request.gather`` reads them)."""
+    from iron_jarvis.core.models import AgentRun, Session
+    from iron_jarvis.harness import helpers as HELP
+
+    thread = new_id("chat")
+    stamp = lambda t: t.replace(tzinfo=timezone.utc).isoformat()  # noqa: E731
+    with session_scope(engine) as db:
+        db.add(ChatThreadRecord(id=thread, title="Fix the cart total", surface="build", messages_json=json.dumps([
+            {"role": "user", "content": "Fix it", "at": stamp(at)},
+            {"role": "assistant", "content": "Done.", "at": stamp(at + timedelta(minutes=30)),
+             "route": {"provider": "claude-cli", "model": "claude-opus-5-5"}},
+        ]), setup_json=json.dumps({"provider": "claude-cli"}), created_at=at, updated_at=at + timedelta(minutes=30)))
+        if faults:
+            helper = new_id("session")
+            db.add(Session(id=helper, origin=HELP.HELPER_ORIGIN, agent_name="custom:worker", provider="custom",
+                           model="m", trust="full", options_json=json.dumps({HELP.BUILD_SESSION_OPTION: thread}),
+                           created_at=at + timedelta(minutes=1)))
+            db.add(AgentRun(id=new_id("run"), session_id="chat", thread_id=thread, provider="claude-cli",
+                            model="claude-opus-5-5", created_at=at, finished_at=at + timedelta(minutes=30)))
+            for i, (tool, output, args) in enumerate(faults):
+                db.add(ToolInvocation(session_id=helper, agent_run_id=helper, tool=tool, ok=False,
+                                      args_json=json.dumps(args), output=output,
+                                      created_at=at + timedelta(minutes=2 + i)))
+        db.commit()
+
+
+#: A command the shell could not find, in a helper of a coding session.
+NOT_FOUND = ("shell", "exit 255\n[output]\n'head' is not recognized as an internal or external command,",
+             {"command": "git log | head -5"})
+
+
+def test_a_fix_for_a_problem_in_coding_sessions_counts_only_that_problem(tmp_path, engine):
+    """The database side of a coding-session problem's count (21-c review):
+    the coding sessions on each side and how often THAT problem (its key)
+    came up there; another problem in the same days is not counted."""
+    from iron_jarvis.agents import fix_request as FR
+
+    repo, base, sha = _released(tmp_path)
+    # The week before version 1.1.0 (T): 6 coding sessions, the problem 4
+    # times in two of them.
+    for i in range(6):
+        _coding_session(engine, T - timedelta(days=6, hours=-12 * i), [NOT_FOUND] * {0: 3, 1: 1}.get(i, 0))
+    # Since: 6 coding sessions, the problem never; ANOTHER problem (a fault
+    # in Iron Jarvis's own code, in another tool) twice.
+    other = (TOOL, FAULT, {"path": "a.pdf"})
+    for i in range(6):
+        _coding_session(engine, T + timedelta(hours=2 + 6 * i), [other, other] if i == 0 else [])
+    (problem,) = [p for p in FR.gather(engine, days=7, now=T.replace(tzinfo=timezone.utc)).problems
+                  if p.kind == "command_not_found"]
+    key = SF._problem_key(problem)
+    after = FR.gather(engine, days=7, now=(T + timedelta(days=7)).replace(tzinfo=timezone.utc)).problems
+    assert [p.count for p in after if SF._problem_key(p) != key] == [2], after  # the other one is there
+    fix_id = _kept(engine, repo, base, sha, source=SF.SOURCE_FIX_REQUEST, key=key, tool="")
+    FP.note_version(engine, "1.1.0", at=T)
+    got = _result(engine, fix_id, T + timedelta(days=3))
+    assert got["words"] == (f"Since version 1.1.0 was installed on {M.day_words(T)}, this problem came up 0 times "
+                            "in 6 coding sessions. In the week before, 4 times in 6."), got
+    assert (got["before"]["n"], got["after"]["n"], got["verdict"]) == (6, 6, ""), got
+
+
+def test_a_fix_built_for_a_note_counts_only_its_own_asks(tmp_path, engine):
+    """The database side of a note's count (21-c review): the chat tasks on
+    each side and the asks of THAT group with no way to do them; another
+    group's asks in the same days are not counted."""
+    from iron_jarvis.capability_search.miss_models import CapabilityMiss, MissGroup
+
+    repo, base, sha = _released(tmp_path)
+    own = MissGroup(title="send a fax", key="fax send", count=4, first_at=T - timedelta(days=6),
+                    last_at=T - timedelta(days=3))
+    other = MissGroup(title="print a label", key="label print", count=2, first_at=T + timedelta(days=1),
+                      last_at=T + timedelta(days=2))
+    stamp = lambda t: t.replace(tzinfo=timezone.utc).isoformat()  # noqa: E731
+    with session_scope(engine) as db:
+        db.add(own)
+        db.add(other)
+        db.commit()
+        own_id, other_id = own.id, other.id
+        for i in range(4):
+            db.add(CapabilityMiss(words="send this as a fax", query="send fax", group_id=own_id,
+                                  created_at=T - timedelta(days=6 - i)))
+        for i in range(2):
+            db.add(CapabilityMiss(words="print a label", query="print label", group_id=other_id,
+                                  created_at=T + timedelta(days=1 + i)))
+        for start in (T - timedelta(days=6), T + timedelta(hours=1)):
+            for i in range(6):
+                at = start + timedelta(hours=6 * i)
+                db.add(ChatThreadRecord(title="t", created_at=at, updated_at=at + timedelta(minutes=3),
+                                        messages_json=json.dumps([
+                                            {"role": "user", "content": f"write the summary of report {i}",
+                                             "at": stamp(at)},
+                                            {"role": "assistant", "content": "Here it is.",
+                                             "at": stamp(at + timedelta(seconds=20))}])))
+        db.commit()
+    fix_id = _kept(engine, repo, base, sha, source=SF.SOURCE_MISSING, key=SF.KEY_MISSING + own_id, tool="")
+    FP.note_version(engine, "1.1.0", at=T)
+    got = _result(engine, fix_id, T + timedelta(days=3))
+    assert got["words"] == (f"Since version 1.1.0 was installed on {M.day_words(T)}, you asked for this 0 times "
+                            "with no way to do it in 6 chat tasks. In the week before, 4 times in 6."), got
+    assert (got["before"]["n"], got["after"]["n"], got["verdict"]) == (6, 6, ""), got
 
 
 def test_too_little_use_on_a_side_gives_no_comparison():
