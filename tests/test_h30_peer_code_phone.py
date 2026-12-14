@@ -199,12 +199,16 @@ async def test_emergency_stop_turned_on_before_a_folder_is_picked_asks_the_other
                                              folders=[str(tmp_path / "shop"), str(old)])
     res = await _say(poll, fake, 1, "/code shop on desk: fix it")
     assert "More than one folder on desk is called shop. Which one?" in fake.texts[-1], fake.texts[-1]
-    asked = len(net.calls)
+    # Review 2 of H-30: only the code door's requests are counted (its
+    # folders, the card's check, Start): the laptop's own background sync
+    # (the desk's hardware, asked again when its switches change) may land
+    # in this window on a loaded machine and is not this door's.
+    asked = len(_asked_desk(net))
     a.state.platform.config.autonomy_kill_switch = True
     res = await _say(poll, fake, 2, "2")
     assert res["status"] == "code_refused", (res, fake.texts)
     assert fake.texts[-1] == f"Iron Jarvis: {EMERGENCY_STOP_REFUSAL}", fake.texts[-1]
-    assert net.calls[asked:] == [], "the desk was asked while Emergency stop was on here"
+    assert _asked_desk(net)[asked:] == [], "the desk was asked while Emergency stop was on here"
     assert _open_cards(a) == [] and _desk_tasks(b) == []
 
 
@@ -386,12 +390,12 @@ async def test_stop_of_work_that_ended_asks_nobody_and_says_so(tmp_path, monkeyp
     assert (await _say(poll, fake, 3, "/code"))["status"] == "code_list"
     assert "1. Done on desk, in shop: PEER-TASK add hello.py. Last heard from desk 3 minutes ago, when it ended." \
         in fake.texts[-1], fake.texts[-1]
-    before = len(net.calls)
+    before = len(_asked_desk(net))  # the code door's requests only (review 2 of H-30)
     res = await _say(poll, fake, 4, "stop 1")
     assert res["status"] == "code_stop_refused", (res, fake.texts)
     assert fake.texts[-1] == ("Iron Jarvis: The coding work in shop on desk has already ended (done), so there "
                               "is nothing to stop."), fake.texts[-1]
-    assert net.calls[before:] == [], "the desk was asked about work that had ended"
+    assert _asked_desk(net)[before:] == [], "the desk was asked about work that had ended"
     # The next day it is no longer listed.
     from datetime import timedelta
 
@@ -541,6 +545,22 @@ async def test_the_desks_wait_words_reach_the_phone_masked_and_their_paths_cut_w
     assert _chat(poll)[-1]["content"] == _theirs(said[len("Iron Jarvis: "):]), _chat(poll)[-1]
 
 
+async def test_the_desks_wait_words_cut_a_folder_name_with_a_comma_or_an_apostrophe_whole(tmp_path, monkeypatch, lan):
+    """Review 2 of H-30: through Start, the desk's wait words naming
+    "Smith, John" and "Bob's Files" reach the phone as the last two parts."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    wait = ("It waits behind C:\\Users\\VR\\Clients\\Smith, John\\2026\\summary.pdf and "
+            "C:\\Users\\VR\\Bob's Files\\2026\\notes.txt first.")
+    _desk_answers_start(monkeypatch, {"ok": True, "id": "t1", "started": "queued", "wait": wait})
+    assert (await _say(poll, fake, 1, "/code shop on desk: PEER-TASK add hello.py"))["status"] == "code_card"
+    res = await _say(poll, fake, 2, "1")
+    assert res["status"] == "code_queued", (res, fake.texts)
+    said = fake.texts[-1]
+    for leak in ("Smith", "John", "Bob", "Clients", "Users", "VR"):
+        assert leak not in said, (leak, said)
+    assert "behind 2026/summary.pdf and 2026/notes.txt first." in said, said
+
+
 async def test_the_desks_window_words_reach_the_phone_masked_and_their_paths_cut_whole(tmp_path, monkeypatch, lan):
     a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
     secret = f"{'pass' + 'word'}={_HIDDEN}"
@@ -632,7 +652,14 @@ def test_off_the_wire_cuts_a_path_with_spaces_whole():
     # A sentence after a path is not taken for its next part.
     assert PCD.off_the_wire("saved C:\\work\\site\\a.txt and stopped") == "saved site/a.txt and stopped"
     assert PCD.off_the_wire("see C:\\work\\site, then the branch ij/fix") == "see work/site, then the branch ij/fix"
-    assert PCD.off_the_wire("see C:/work/site, then ij/fix") == "see work/site, then ij/fix"
+    assert PCD.off_the_wire("Done in C:\\Users\\VR\\shop. Changed src\\app.py and tests\\t.py.") == \
+        "Done in VR/shop. Changed src\\app.py and tests\\t.py."
+    # Review 2 of H-30: a comma or semicolon is no sentence's end when the
+    # words after it reach the path's own separator, so a path that goes on
+    # past one is cut as one path, more cut, never less (as "C:/work/site
+    # then ij/fix" leaves as "site then ij/fix"; before, "work/site, then
+    # ij/fix").
+    assert PCD.off_the_wire("see C:/work/site, then ij/fix") == "see site, then ij/fix"
     # A word with a colon starts another path; it is not a part of this one.
     assert PCD.off_the_wire("at /srv/a/shop and C:/Work/Some Folder/shop/app.py.") == "at a/shop and shop/app.py."
     # Review 1 of H-30: a folder whose name has four words or more is cut
@@ -652,3 +679,49 @@ def test_off_the_wire_cuts_a_path_with_spaces_whole():
     assert PCD.off_the_wire(f"In C:\\Users\\Jo\\{nine}\\shop.") == f"In Jo/{nine}\\shop."
     words = " ".join(["w"] * 20000)
     assert PCD.off_the_wire(f"C:\\a {words}\\b") == f"a {words}\\b"
+
+
+def test_off_the_wire_cuts_a_folder_name_with_a_comma_or_an_apostrophe_whole():
+    """Review 2 of H-30: a comma or a semicolon in a folder's name ("Smith,
+    John", "Q1; Q2 reports") and an apostrophe inside a word ("Bob's Files")
+    ended the path there, so the rest of it reached the phone ("Clients/
+    Smith, John\\2026\\summary.pdf")."""
+    cut = PCD.off_the_wire
+    assert cut("Saved to C:\\Users\\VR\\Clients\\Smith, John\\2026\\summary.pdf now") == \
+        "Saved to 2026/summary.pdf now"
+    assert cut("/home/alex/Clients/Smith, John/2026/summary.pdf") == "2026/summary.pdf"
+    assert cut("Read C:\\Users\\VR\\Bob's Files\\2026\\notes.txt first") == "Read 2026/notes.txt first"
+    assert cut("C:\\Users\\VR\\Q1; Q2 reports\\site\\app.py") == "site/app.py"
+    assert cut("in /home/alex/Bob's Files/shop.") == "in Bob's Files/shop."
+    assert cut("at C:\\Users\\VR\\O'Brien, Kate\\shop now") == "at O'Brien, Kate/shop now"
+    assert cut("Saved C:\\Users\\VR\\Old Bob's Files\\2026\\x.txt now") == "Saved 2026/x.txt now"
+    # The reviewer's control: brackets and "&" in a name were cut whole
+    # already.
+    assert cut("Saved C:\\a\\Smith (2026) & Co\\2026\\x.txt") == "Saved 2026/x.txt"
+    # A file's name ends its path: a list of files after one is not taken
+    # for its parts (only the first, absolute one is cut).
+    assert cut("Edited C:\\Users\\VR\\shop\\src\\a.py, src\\b.py, src\\c.py") == \
+        "Edited src/a.py, src\\b.py, src\\c.py"
+    assert cut("Edited /home/alex/shop/src/a.py, src/b.py and src/c.py") == \
+        "Edited src/a.py, src/b.py and src/c.py"
+    # A quote around a path is not part of it.
+    assert cut("'C:\\Users\\VR\\shop' moved") == "'VR/shop' moved"
+    assert cut("moved 'C:\\Users\\VR\\Bob's Files\\shop'.") == "moved 'Bob's Files/shop'."
+
+
+def test_off_the_wire_cuts_the_rest_of_a_known_folders_path_with_it():
+    """Review 2 of H-30: the folder's own path and this computer's home are
+    cut exactly; a path that goes on inside them was cut at the folder and
+    the rest of it (a client's folder below a switched-on Documents)
+    reached the phone. A known folder that ends where it is named keeps
+    the sentence after it."""
+    docs = "C:\\Users\\VR\\Documents"
+    assert PCD.off_the_wire(f"Saved {docs}\\Clients\\Smith, John\\2026\\x.pdf now", docs) == "Saved 2026/x.pdf now"
+    assert PCD.off_the_wire(f"Saved {docs.replace(chr(92), '/')}/Clients/Bob's Files/x.pdf.", docs) == \
+        "Saved Bob's Files/x.pdf."
+    home = "C:\\Users\\Some One\\.ironjarvis"
+    assert PCD.off_the_wire(f"see {home}\\worktrees\\shop-1\\app.py", "C:\\x\\shop", home) == "see shop-1/app.py"
+    shop = "C:\\Users\\VR\\My Shop"
+    assert PCD.off_the_wire(f"Done in {shop} and changed src\\app.py and tests\\t.py", shop) == \
+        "Done in VR/My Shop and changed src\\app.py and tests\\t.py"
+    assert PCD.off_the_wire(f"Done in {shop}, then src\\app.py", shop) == "Done in VR/My Shop, then src\\app.py"

@@ -57,12 +57,20 @@ ENDED = "ended"
 #: A night task's state, as the answer's ``outcome`` says it.
 _OUTCOME = {"done": "done", "needs_you": "needs_you", "failed": "failed", "stopped": "stopped"}
 
+#: One character of a path: anything but a space, a quote or a character
+#: no file name may hold; an apostrophe only INSIDE a word ("Bob's Files",
+#: "O'Brien": review 2 of H-30; before, the path ended there and the rest
+#: of it reached the phone), never one that opens or closes a quote.
+_PATH_CH = r"(?:[^\s\"'`<>|*?]|(?<=\w)'(?=\w))"
 #: An absolute path inside words that leave one computer for the other: a
 #: drive path, a share, or a POSIX path of two parts or more (never a web
 #: address, a branch name or "2/3"). :func:`off_the_wire`.
 _ABS_PATH = re.compile(
-    r"(?<![\w.~/\\-])(?:[A-Za-z]:[\\/]|\\\\[^\s\\/]+[\\/]|/(?=[^\s/]+/))[^\s\"'`<>|*?]*"
+    r"(?<![\w.~/\\-])(?:[A-Za-z]:[\\/]|\\\\[^\s\\/]+[\\/]|/(?=[^\s/]+/))" + _PATH_CH + "*"
 )
+#: Review 2 of H-30: the rest of a path after a known folder's own path
+#: (:func:`off_the_wire`'s ``paths``): its separator, then more of it.
+_PATH_TAIL = re.compile(r"[\\/]" + _PATH_CH + "*")
 #: What may follow a path's last part when it is matched exactly.
 _PATH_END = r"(?![^\\/\s\"'`<>|*?.,;:)\]])"
 #: H-30: a path goes on across spaces: more words, then the path's own
@@ -74,11 +82,21 @@ _PATH_END = r"(?![^\\/\s\"'`<>|*?.,;:)\]])"
 #: each try reads at most this many words past the end.
 PART_WORDS = 8
 _MORE = {
-    sep: re.compile(r"(?: [^\s\\/\"'`<>|*?:]+){1,%d}" % (PART_WORDS - 1) + re.escape(sep) + r"[^\s\"'`<>|*?]*")
+    sep: re.compile(r"(?: (?:[^\s\\/\"'`<>|*?:]|(?<=\w)'(?=\w))+){1,%d}" % (PART_WORDS - 1)
+                    + re.escape(sep) + _PATH_CH + "*")
     for sep in ("\\", "/")
 }
-#: A path that ends on one of these ends its sentence there.
+#: A path that ends on one of these ends its sentence there ...
 _SENTENCE_END = ".,;:!?)]"
+#: ... except these (review 2 of H-30): a comma or a semicolon in a
+#: folder's name ("Smith, John", "Q1; Q2 reports") is carried on when the
+#: next words reach the path's own separator (before, the rest of the path
+#: reached the phone), unless the part before it is a file's name, which
+#: ends its path (:data:`_FILE_PART`: a list of files after one is kept).
+_GOES_ON_PAST = ",;"
+#: A part that is a file's name: a dot, then up to eight letters or digits,
+#: at least one of them a letter ("a.py", "x.7z"; never "v1.2").
+_FILE_PART = re.compile(r"\.(?=[0-9A-Za-z]*[A-Za-z])[0-9A-Za-z]{1,8}$")
 #: What comes before the user's exact words on a card (``phone_code.card_words``).
 CARD_WORDS_LEAD = "\nWhat it will do: "
 
@@ -174,16 +192,22 @@ def stop_problem(platform: Any) -> str:
 
 def off_the_wire(text: Any, *paths: Any) -> str:
     """``text`` with every absolute path in it cut to its last two parts
-    (``phone_code.where_words``): first each of ``paths`` exactly (a folder
-    whose path has spaces, either slash, any case), then any other absolute
-    path. Every sentence the code door or an ending sends to the other
-    computer, and every refusal or ending this computer tells its phone,
-    goes through it; never a card (it quotes the user's exact words). Pure."""
+    (``phone_code.where_words``): each of ``paths`` exactly (a folder whose
+    path has spaces, either slash, any case), and any other absolute path.
+    Every sentence the code door or an ending sends to the other computer,
+    and every refusal or ending this computer tells its phone, goes through
+    it; never a card (it quotes the user's exact words). Pure; linear.
+
+    Review 2 of H-30: a known path followed by its separator goes on (a
+    file or a folder inside it) and is cut whole with the rest of its path,
+    which reached the phone before ("VR/Documents\\Clients\\Smith, John\\…");
+    one that ends where it is named keeps the sentence after it as it is."""
     from .phone_code import where_words
 
     out = str(text or "")
     if not out:
         return out
+    known: list[tuple[re.Pattern[str], str]] = []
     for raw in paths:
         path = str(raw or "").strip().rstrip("\\/")
         parts = [p for p in re.split(r"[\\/]+", path) if p]
@@ -191,37 +215,67 @@ def off_the_wire(text: Any, *paths: Any) -> str:
             continue
         lead = r"[\\/]+" if path[:1] in "\\/" else ""
         exact = re.compile(lead + r"[\\/]+".join(re.escape(p) for p in parts) + _PATH_END, re.IGNORECASE)
-        short = where_words(path)
-        out = exact.sub(lambda _m, s=short: s, out)
-    return _cut_paths(out)
+        known.append((exact, where_words(path)))
+    return _cut_paths(out, known)
 
 
-def _cut_paths(text: str) -> str:
-    """Every other absolute path in ``text`` cut to its last two parts, a
-    path with spaces in it whole (H-30): after a path's first stretch, the
-    words up to its own separator are its next part. A path that ends a
-    sentence (".", ",", …) is not carried on into the next words. Pure;
-    linear."""
+def _cut_paths(text: str, known: "list[tuple[re.Pattern[str], str]] | None" = None) -> str:
+    """Every absolute path in ``text`` cut to its last two parts, a path
+    with spaces in it whole (H-30): after a path's first stretch, the words
+    up to its own separator are its next part. A path that ends a sentence
+    (".", ":", …) is not carried on into the next words; a comma or a
+    semicolon is, when those words reach its separator and the part before
+    is no file's name (review 2 of H-30, :data:`_GOES_ON_PAST`). ``known``:
+    ``(exact pattern, its cut)`` of each known path, read first where one
+    starts. Pure; linear (each pattern's next match is searched for again
+    only once the cut has passed it)."""
     from .phone_code import where_words
 
+    pats = [p for p, _short in (known or [])] + [_ABS_PATH]
+    found = [p.search(text) for p in pats]
     out: list[str] = []
     at = 0
     while True:
-        m = _ABS_PATH.search(text, at)
-        if m is None:
+        for i, p in enumerate(pats):
+            m = found[i]
+            if m is not None and m.start() < at:
+                found[i] = p.search(text, at)
+        hits = [(m.start(), i < len(pats) - 1, -(m.end() - m.start()), i) for i, m in enumerate(found)
+                if m is not None]
+        if not hits:
             break
-        end = m.end()
-        sep = "\\" if "\\" in m.group(0) else "/"
-        while text[end - 1:end] not in _SENTENCE_END:
+        # The earliest; where a known path starts, it (the longest of them).
+        start, is_known, _len, i = min(hits, key=lambda h: (h[0], not h[1], h[2]))
+        end = found[i].end()  # type: ignore[union-attr]
+        if is_known:
+            tail = _PATH_TAIL.match(text, end)
+            if tail is None:
+                out.append(text[at:start])
+                out.append(known[i][1])  # type: ignore[index]
+                at = end
+                continue
+            end = tail.end()
+        sep = "\\" if "\\" in text[start:end] else "/"
+        while True:
+            last = text[end - 1:end]
+            if last in _SENTENCE_END and (last not in _GOES_ON_PAST or _is_file(text, start, end - 1)):
+                break
             more = _MORE[sep].match(text, end)
             if more is None or more.end() == end:
                 break
             end = more.end()
-        out.append(text[at:m.start()])
-        out.append(where_words(text[m.start():end]))
+        out.append(text[at:start])
+        out.append(where_words(text[start:end]))
         at = end
     out.append(text[at:])
     return "".join(out)
+
+
+def _is_file(text: str, start: int, end: int) -> bool:
+    """Review 2 of H-30: is the last part of the path ``text[start:end]`` a
+    file's name (:data:`_FILE_PART`)? Reads that part only. Pure."""
+    sep = max(text.rfind("\\", start, end), text.rfind("/", start, end))
+    return _FILE_PART.search(text, max(sep + 1, start), end) is not None
 
 
 # --------------------------------------------------------------------------- #

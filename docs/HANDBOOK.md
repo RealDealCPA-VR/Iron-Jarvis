@@ -481,8 +481,12 @@ the laptop's phone chat the message is kept as the desk's, so Jarvis reads it
 as the desk's words, not its own. The desk's card, its refusals and what it
 says about waiting are kept the same way. Everything the desk says is masked
 before your phone, and a folder is named only by the last two parts of its
-path, even one with spaces in its name (up to eight words in one folder's name;
-a longer one is cut where its first word ends).
+path, even one with spaces, a comma or an apostrophe in its name ("Smith,
+John", "Bob's Files"), and so is a file or folder inside the folder you
+switched on. Two limits: a folder name of more than eight words is cut where
+its first word ends, and one with a full stop, a closing bracket, a colon,
+"!" or "?" before a space ("J. Smith") is cut there, so the rest of such a
+path reaches your phone.
 
 **Local only.** A Local only chat asks a computer only when its address is on
 your own network. Otherwise it asks nothing, and says so.
@@ -1685,8 +1689,8 @@ counts its work **By month and by year**. You do nothing different.
   so far …"), or a chat's name is only words of asking ("Could you do a
   comparison for me, please?"), it names no work, however long: the reply
   asks you which work you mean, as for a chat named only by the ask, and
-  never guesses. So does a chat named by a greeting or a few friendly words
-  ("Hi", "Good morning", "Quick question"), and a first message that is
+  never guesses. So does a chat named only by words of greeting or small
+  talk that Iron Jarvis knows ("Hi", "Good morning", "Quick question"), and a first message that is
   only the ask after such words ("Thanks for yesterday, that was really
   helpful. Now compare this with last time."), judged on the whole
   message, not its shortened name; such a name is never among the recent
@@ -1698,7 +1702,11 @@ counts its work **By month and by year**. You do nothing different.
   A chat whose name is one or two words that find no earlier work at all
   ("Testing", "Hola", "Happy holidays") is asked which work too, never told
   that nothing is on record; when you then name the work, the reply says
-  truly whether an earlier time of it is on record. When it cannot tell
+  truly whether an earlier time of it is on record. A name of three words
+  or more that are not all such words ("Hope your trip was smooth") is read
+  as the name of the work, so when nothing of that name is on record the
+  reply says so, even if the chat went on to other work; name the work you
+  mean ("compare the May newsletter with last time"). When it cannot tell
   which work you mean, the reply asks you.
 - **Local only stays Local only.** Work kept Local only is told only to a
   Local only chat; otherwise the reply says that earlier time is on record
