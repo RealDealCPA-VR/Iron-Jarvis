@@ -618,6 +618,60 @@ def test_a_kept_notes_title_that_names_no_one_is_shown(desk):
     assert card["title"] == "Asked 3 times: send a fax", card
 
 
+def _build_card_words(app, gid: str) -> str:
+    """The words of the card chat shows before Build it tonight on the kept
+    note *gid* (in the stream lane its frame, in an agent run the approval
+    and the phone's one-line preview)."""
+    import asyncio
+
+    from iron_jarvis.inbox import tools as IT
+
+    check = asyncio.run(IT.SuggestionAnswerTool(app.state.platform).spend_check(
+        {"id": f"missing_note:{gid}", "answer": "accept"}, None))
+    assert check is not None and check.ask is True, "anti-vacuity: Build it tonight cards on this note"
+    return check.words
+
+
+def test_the_build_card_leaves_out_a_kept_notes_title_naming_a_client(desk, tmp_path):
+    """Review 9: the Handbook says a title that may name someone is not
+    shown, but the Build it tonight card in chat named the kept note by its
+    raw title ("fax the lopez return"). It is walled there as on the card
+    and in suggestion_list."""
+    from tests.test_next_leaps_20c_note import _client
+
+    app, _c = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    _client(engine, "Maria Lopez")
+    q = "fax the lopez return / send a fax / fax machine"
+    gid = _noted(engine, FAX_ASKS[:2], (q, q))
+    words = _build_card_words(app, gid)
+    assert "lopez" not in words.casefold(), words
+    assert " on a note for the next version: " in words, words
+
+
+def test_the_build_card_names_a_kept_note_whose_title_names_no_one(desk, tmp_path):
+    """The guard: an ordinary title is still named on the card."""
+    app, _c = desk
+    _ready(app, tmp_path)
+    gid = _noted(app.state.platform.engine)
+    assert " on “send a fax”: " in _build_card_words(app, gid)
+
+
+def test_the_build_card_leaves_the_title_out_when_the_client_list_cannot_be_read(desk, tmp_path, monkeypatch):
+    """Fail closed: unsure whether the title names someone, it is not shown."""
+    app, _c = desk
+    _ready(app, tmp_path)
+    gid = _noted(app.state.platform.engine)
+
+    def unreadable(engine):
+        raise RuntimeError("the client list is not there")
+
+    monkeypatch.setattr(M, "_client_tables", unreadable)
+    words = _build_card_words(app, gid)
+    assert "send a fax" not in words and " on a note for the next version: " in words, words
+
+
 @pytest.mark.parametrize("control", ["\u202e", "\u202d", "\u2066", "\u2067", "\u2068", "\u200f", "\u061c"])
 def test_a_way_holding_a_direction_control_is_left_out(desk, control):
     """The validator's probe (e): a client's name written reversed behind a

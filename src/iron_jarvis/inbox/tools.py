@@ -954,7 +954,19 @@ class SuggestionAnswerTool(Tool):
             config = getattr(self.platform, "config", None)
             if view is None or not str(getattr(config, "self_dev_root", "") or "").strip():
                 return None
-            return view if SF.note_builds_again(SF.note_fixes(self.platform.engine, [gid]).get(gid)) else None
+            if not SF.note_builds_again(SF.note_fixes(self.platform.engine, [gid]).get(gid)):
+                return None
+            # H-31 (review 9): the title is walled as on the Improvements
+            # card and in suggestion_list (``collect._noted``): one that may
+            # name someone, or that cannot be checked, is left out (the
+            # card's words reach an agent run's approval and the phone's
+            # one-line preview).
+            try:
+                walled = M.walled_title(view.get("title"), M._client_tables(self.platform.engine))
+            except Exception:  # noqa: BLE001 — unsure: the title stays out (fail closed)
+                log.warning("suggestion_answer: the client list could not be read for the note's card", exc_info=True)
+                walled = True
+            return {**view, "title": ""} if walled else view
 
         try:
             view = await asyncio.to_thread(read)

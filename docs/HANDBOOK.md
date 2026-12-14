@@ -962,7 +962,10 @@ times: send a fax". It waits for nothing, so it is in no count.
   a client on your list (or holds a name, a path inside a client's folder,
   or a sign that turns the direction text is drawn in) is listed on the card
   and in chat as "a request that may name someone (its words are left out,
-  as in the note)". A way holding such a sign is left out of the note.
+  as in the note)", and the card that asks before Build it tonight calls it
+  "a note for the next version". While your client list cannot be read,
+  every note's title is left out the same way. A way holding such a sign is
+  left out of the note.
 - **From chat.** Ask "show me the notes for the next version": they are
   listed last, and "copy the fax one for the makers" gives that note's text.
   "Build it tonight" asks on a card first.
