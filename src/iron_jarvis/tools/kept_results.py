@@ -1238,6 +1238,9 @@ class KeptResultReadTool(Tool):
     risk_class = RiskClass.READ
     # A part of a result is that result: fenced and scanned like the whole.
     returns_untrusted_content = True
+    #: H-31 (review 10): a part of a result the ORIGINAL call said was the
+    #: session's own source is too (``OWN_SOURCE_KEY``); declared in code.
+    marks_own_source = True
 
     def __init__(self, platform: Any = None) -> None:
         self.platform = platform

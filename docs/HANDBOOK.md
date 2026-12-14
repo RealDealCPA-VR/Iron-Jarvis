@@ -447,7 +447,18 @@ line.
   deck") are held back, and the chat goes on carefully, as it does for any
   file that tries to give orders. Only those words are held back: what was
   changed, where the copy was saved and the words you asked for still reach
-  Jarvis, so it can tell you the change was made and where the copy is.
+  Jarvis, so it can tell you the change was made and where the copy is. For
+  a workbook that is how many changes were made and where the workbook is
+  saved; for a sorted scan, how many documents were written, from which
+  scan, and the folder they are in (their names, taken from the pages, are
+  the words held back).
+- **Only Jarvis's own tools can say which words are theirs.** What an
+  extension, the browser add-on, another computer or another coding tool
+  answers is always read as words from outside, checked, and held back when
+  it tries to give orders, whatever the answer says about itself. Only the
+  tools above that change a file can set their own words apart, and only
+  Jarvis's own tools that read files and run commands can let a coding
+  session's own project through as its own.
 - **The words you ask for are yours.** The words you ask Jarvis to write
   into a deck, a document or a form, or to find there, are never read as
   the file's: a change that writes "Never share your password with anyone"

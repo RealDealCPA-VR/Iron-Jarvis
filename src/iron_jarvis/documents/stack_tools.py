@@ -31,7 +31,9 @@ from ..tools.base import (
     ToolContext,
     ToolResult,
     marks_its_failures,
+    own_words,
     safe_path,
+    said_apart,
 )
 from ..tools.undo import read_envelope, revert_workspace_file, sha256_target
 from . import stack as S
@@ -420,6 +422,12 @@ class StackApplyTool(Tool):
     #: the plan took from the scan's own pages (``stack_plan``'s, marked the
     #: same way), so it is fenced and scanned as data too.
     returns_untrusted_content = True
+    #: H-31 (review 10): how many documents it wrote, from which scan and in
+    #: which folder are its own words (``tools.base.own_words``), said apart
+    #: from the names the plan took from the scan's pages: so a page named
+    #: like an order never hides that the documents were written, or where.
+    #: Declared here, in code, so the registry keeps that mark.
+    marks_own_words = True
     description = (
         "Write a sorting plan made by stack_plan: each document becomes its own PDF in "
         "its folder inside the chat's folder. The scan is never changed. Only after the "
@@ -610,20 +618,26 @@ class StackApplyTool(Tool):
                 "so they were removed again. Nothing was kept, and the scan is unchanged."
             ))
         total = int(plan.get("page_count") or 0)
-        lines = [
+        # H-31 (review 10): what was written, from which scan and in which
+        # folder are this call's own words; each document's file, named by
+        # what the plan read on the scan's pages (or the user's edits of
+        # it), follows apart, so only those are fenced and scanned.
+        own = (
             f"Wrote {len(written.files)} document(s) from {plan.get('source_name')} ({total} page(s); each "
             "file re-opened and its pages counted, and they add up to the scan's; the scan is unchanged at "
-            f"{plan.get('source')}):"
-        ] + [f"- {f['path']} ({S.span_words(f['source_pages'])} of the scan, {f['pages']} page(s))"
-             for f in written.files]
-        return ToolResult(
+            f"{plan.get('source')}).\nSaved in: {ws}"
+        )
+        lines = ["Each document's file, named from the scan's pages:"] + [
+            f"- {f['path']} ({S.span_words(f['source_pages'])} of the scan, {f['pages']} page(s))"
+            for f in written.files]
+        return own_words(ToolResult(
             ok=True,
-            output="\n".join(lines),
+            output=said_apart(own, "\n".join(lines)),
             data={"stack_applied": {"plan_id": plan_id, "source": plan.get("source"),
                                     "files": [{k: f[k] for k in ("path", "pages", "name", "folder")}
                                               for f in written.files]}},
             created_paths=[f["path"] for f in written.files],
-        )
+        ), own)
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
         """Remove every file the plan wrote (each only while it still has the

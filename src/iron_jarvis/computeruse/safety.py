@@ -172,7 +172,7 @@ def _withheld(inj: dict[str, Any]) -> str:
     return f"[content withheld — suspected {inj['category']}: {inj['reason']}]"
 
 
-def fence_outside_words(content: Any, result: Any = None) -> "tuple[str, dict[str, Any]]":
+def fence_outside_words(content: Any, result: Any = None, tool: Any = None) -> "tuple[str, dict[str, Any]]":
     """``(text, verdict)``: what a ``returns_untrusted_content`` tool's answer
     *content* hands the model, fenced as data, and :func:`detect_injection`'s
     verdict on the words that were scanned. A flagged part is withheld.
@@ -184,14 +184,17 @@ def fence_outside_words(content: Any, result: Any = None) -> "tuple[str, dict[st
     fence (any fence marker in them defanged) and are never withheld. So the
     user's own words never lower the turn, and a change that was made is
     said, with where, even when what was read from the file is withheld.
-    Anything else (no mark, words that do not begin with the marked ones, no
-    result) is scanned and fenced whole, as before (fail closed). The ONE
-    helper both chat lanes (``chat_turn._fence_tool_output``) and the agent
-    runtime call."""
+    Review 10: the mark is read only from ``ToolResult.own_words`` (never
+    ``data``, which a remote extension fills) and only when *tool*, the tool
+    that answered, declares ``marks_own_words`` in its class's code.
+    Anything else (no mark, no declaring tool, words that do not begin with
+    the marked ones, no result) is scanned and fenced whole, as before (fail
+    closed). The ONE helper both chat lanes (``chat_turn._fence_tool_output``)
+    and the agent runtime call."""
     from ..tools.base import own_split
 
     text = "" if content is None else str(content)
-    split = own_split(result, text)
+    split = own_split(result, text, tool)
     if split is None:
         inj = detect_injection(text)
         return wrap_untrusted(_withheld(inj) if inj["flagged"] else text), inj

@@ -5241,14 +5241,20 @@ async def _fence_tool_output(
     file are fenced and scanned when it marked the rest as its own and the
     call's own (``computeruse.safety.fence_outside_words``, the helper the
     agent runtime calls too): the words a change was asked to write never
-    lower the turn, and the change and its path are never withheld."""
+    lower the turn, and the change and its path are never withheld.
+    H-31 (review 10): both marks are honoured only from a tool whose class
+    declares them in code (``tools.base.declares_own_source`` /
+    ``declares_own_words``; the registry takes them off every other result
+    too): a remote extension's answer cannot pass its words as ours."""
+    from ..tools.base import declares_own_source
     from ..tools.builtins import is_own_source
 
-    if not getattr(tool, "returns_untrusted_content", False) or is_own_source(result):
+    if not getattr(tool, "returns_untrusted_content", False) or (
+            is_own_source(result) and declares_own_source(tool)):
         return content
     from ..computeruse.safety import fence_outside_words
 
-    fenced, inj = fence_outside_words(content, result)
+    fenced, inj = fence_outside_words(content, result, tool)
     if inj["flagged"]:
         await _taint_chat_turn(d, state, overrides, name, inj)
     return fenced

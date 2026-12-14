@@ -273,6 +273,18 @@ class ToolResult:
     #: exactly what it always got. None when nothing was cut. The ledger
     #: keeps ``output``, never this.
     whole: str | None = None
+    #: H-31 (review 10): the FIRST words of this result that are the tool's
+    #: own and the call's own (what was done, the copy's absolute path, the
+    #: words the call was asked to write or find), set by :func:`own_words`.
+    #: Only the words after them were read from the file, and only those are
+    #: fenced and scanned (``computeruse.safety.fence_outside_words``). Kept
+    #: ONLY from a tool whose class declares :attr:`Tool.marks_own_words` in
+    #: code: the registry clears it on every other tool's result
+    #: (:func:`keep_declared_marks`) and the fence reads it only with a
+    #: declaring tool. Never in ``data``: a bridge (an extension, the browser
+    #: add-on, another computer, another coding tool) fills ``data`` from
+    #: outside. Never persisted.
+    own_words: str | None = None
 
 
 #: H-31: the key a FAILED result carries when its words may quote the file
@@ -335,16 +347,64 @@ def failure_quotes_content(result: Any) -> bool:
             and data.get(QUOTES_CONTENT_KEY) is True)
 
 
-#: H-31 (review 9): the key a result of a ``returns_untrusted_content`` tool
-#: carries when its FIRST words are the tool's own and the call's own (what
+#: H-31 (review 9, review 10): a result of a ``returns_untrusted_content``
+#: tool may mark its FIRST words as the tool's own and the call's own (what
 #: was done, the copy's absolute path, the words the call was asked to write
-#: or find) and only the words after them, if any, were read from the file.
-#: Both chat lanes and the agent runtime then fence and scan only those
-#: (``computeruse.safety.fence_outside_words``): the user's own words never
-#: lower the turn, and a change that was made is never withheld with its
-#: path. The registry drops the mark from a call a script's kept value
-#: filled (``_from_script``): those words are a script's, not the model's.
+#: or find; ``ToolResult.own_words``) when only the words after them, if any,
+#: were read from the file. Both chat lanes and the agent runtime then fence
+#: and scan only those (``computeruse.safety.fence_outside_words``): the
+#: user's own words never lower the turn, and a change that was made is never
+#: withheld with its path. Review 10: the mark was a key of ``data``, which a
+#: remote extension's answer IS (``MCPRemoteTool``), so a server could pass
+#: its own words as Iron Jarvis's. It is a field no bridge sets now, kept
+#: only from a tool whose class declares :attr:`Tool.marks_own_words`; this
+#: key is never read, and the registry takes it off every result's ``data``.
+#: The registry drops the mark from a call a script's kept value filled
+#: (``_from_script``) too: those words are a script's, not the model's.
 OWN_WORDS_KEY = "own_words"
+
+#: v1.502.0 (D5): the key a result carries when it is a coding session's OWN
+#: repository text (``tools.builtins.is_own_source``): every fence lets it
+#: through. Review 10: kept only from a tool whose class declares
+#: :attr:`Tool.marks_own_source` (``read_file``, ``grep``, ``shell``,
+#: ``kept_result_read``); the registry takes it off every other result, so a
+#: remote extension cannot skip the fence by sending it.
+OWN_SOURCE_KEY = "own_source"
+
+
+def declares_own_words(tool: Any) -> bool:
+    """Does *tool*'s CLASS declare, in code, that its results may mark their
+    first words as its own (:attr:`Tool.marks_own_words`)? An attribute set
+    on the instance does not count. Never raises."""
+    return tool is not None and getattr(type(tool), "marks_own_words", False) is True
+
+
+def declares_own_source(tool: Any) -> bool:
+    """Does *tool*'s CLASS declare, in code, that its results may be a
+    session's own source (:attr:`Tool.marks_own_source`)? Never raises."""
+    return tool is not None and getattr(type(tool), "marks_own_source", False) is True
+
+
+def keep_declared_marks(tool: Any, result: ToolResult, *, filled_by_script: bool = False) -> ToolResult:
+    """*result* as the registry hands it on (H-31, review 10, THE ONE GATE):
+    the own-words mark (``ToolResult.own_words``) only from a tool that
+    declares it and a call no script's kept value filled; ``data``'s
+    :data:`OWN_SOURCE_KEY` only from a tool that declares it; ``data``'s
+    :data:`OWN_WORDS_KEY` never. Every other tool (every extension, the
+    browser add-on, another computer, another coding tool, a plugin, a
+    skill) has them taken off, whatever filled its answer. A new result;
+    never mutated."""
+    from dataclasses import replace
+
+    changes: dict[str, Any] = {}
+    if result.own_words is not None and (filled_by_script or not declares_own_words(tool)):
+        changes["own_words"] = None
+    data = result.data
+    if isinstance(data, dict):
+        drop = {OWN_WORDS_KEY} | (set() if declares_own_source(tool) else {OWN_SOURCE_KEY})
+        if drop & data.keys():
+            changes["data"] = {k: v for k, v in data.items() if k not in drop}
+    return replace(result, **changes) if changes else result
 
 
 def said_apart(own: str, read: str = "") -> str:
@@ -355,18 +415,22 @@ def said_apart(own: str, read: str = "") -> str:
 
 def own_words(result: ToolResult, own: str) -> ToolResult:
     """*result* with its first words, *own*, marked as the tool's and the
-    call's own (:data:`OWN_WORDS_KEY`). A new result; never mutated."""
+    call's own (``ToolResult.own_words``). A new result; never mutated. Kept
+    only from a tool that declares :attr:`Tool.marks_own_words`."""
     from dataclasses import replace
 
-    return replace(result, data={**(result.data or {}), OWN_WORDS_KEY: str(own)})
+    return replace(result, own_words=str(own))
 
 
-def own_split(result: Any, content: Any) -> "tuple[str, str] | None":
-    """``(own, read)`` when *result* marked its first words as its own and
-    *content* begins with exactly those words (*read*: the rest); None
-    otherwise, and the caller scans the whole (fail closed). Never raises."""
-    data = getattr(result, "data", None)
-    own = data.get(OWN_WORDS_KEY) if isinstance(data, dict) else None
+def own_split(result: Any, content: Any, tool: Any = None) -> "tuple[str, str] | None":
+    """``(own, read)`` when *tool* declares :attr:`Tool.marks_own_words`,
+    *result* marked its first words as its own (``ToolResult.own_words``,
+    never ``data``) and *content* begins with exactly those words (*read*:
+    the rest); None otherwise, and the caller scans the whole (fail closed).
+    Never raises."""
+    if not declares_own_words(tool):
+        return None
+    own = getattr(result, "own_words", None)
     if not isinstance(own, str) or not own or not isinstance(content, str) or not content.startswith(own):
         return None
     return own, content[len(own):]
@@ -383,8 +447,8 @@ def apart(exc_type: type, own: str, read: str = "") -> BaseException:
 
 def refused(exc: BaseException) -> ToolResult:
     """A failed result in *exc*'s words; the words :func:`apart` kept as the
-    call's own are marked (:data:`OWN_WORDS_KEY`), any other refusal is not
-    (it is scanned whole where it is fenced)."""
+    call's own are marked (:func:`own_words`), any other refusal is not (it
+    is scanned whole where it is fenced)."""
     text = str(exc)
     result = ToolResult(ok=False, error=text)
     own = getattr(exc, "own_words", None)
@@ -454,6 +518,20 @@ class Tool(ABC):
     #: model sees it, so imperatives inside it can't be followed as instructions.
     #: (web_search/browse already self-fence, so they leave this False.)
     returns_untrusted_content: bool = False
+    #: H-31 (review 10): this tool's results may mark their first words as
+    #: its own and the call's own (``ToolResult.own_words``), so only the
+    #: words after them are fenced and scanned. Declared in code, on the
+    #: class, by the tools that write a file and say apart what they read
+    #: from it (``pptx_edit``, ``docx_edit``, ``pdf_form_fill``,
+    #: ``excel_edit``, ``stack_apply``) and NO other: the registry clears the
+    #: mark on every other tool's result (``keep_declared_marks``), and the
+    #: fence never reads it without this. A bridge never sets it.
+    marks_own_words: bool = False
+    #: Review 10: this tool's results may say they are a coding session's own
+    #: repository text (``data["own_source"]``, ``builtins.is_own_source``),
+    #: which every fence lets through. Declared by ``read_file``, ``grep``,
+    #: ``shell`` and ``kept_result_read`` only; taken off every other result.
+    marks_own_source: bool = False
     #: TX-01 undo contract. Fail-safe default = IRREVERSIBLE (see enum). A tool
     #: that sets this to REVERSIBLE MUST also implement ``capture_undo`` (return a
     #: non-None inverse descriptor) and ``revert`` — the registry snapshots the

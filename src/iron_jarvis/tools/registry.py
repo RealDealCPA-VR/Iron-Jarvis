@@ -30,12 +30,12 @@ from ..core.fs_policy import fs_read_ok
 from ..core.jsonish import json_type_ok
 from ..core.models import PermissionMode, ToolIntent, ToolInvocation, UndoJournal
 from .base import (
-    OWN_WORDS_KEY,
     Reversibility,
     RiskClass,
     Tool,
     ToolContext,
     ToolResult,
+    keep_declared_marks,
     replay_safe,
     safe_path,
 )
@@ -1315,8 +1315,8 @@ class ToolRegistry:
         run_args = args
         fill_error = ""
         # H-31 (review 9): words a script's kept value put in the call are
-        # not the model's own; its answer's mark (``OWN_WORDS_KEY``) is
-        # dropped below, so they are scanned with the rest where fenced.
+        # not the model's own; its answer's own-words mark is dropped below
+        # (``keep_declared_marks``), so they are scanned with the rest.
         filled_by_script = isinstance(args, dict) and "_from_script" in args
         if isinstance(args, dict) and "_from_script" in args:
             from .script_values import fill_from_script
@@ -1907,11 +1907,14 @@ class ToolRegistry:
             if diagnostic != (result.error or ""):
                 result = dataclasses.replace(result, error=diagnostic)
 
-        # H-31 (review 9): a call a script's kept value filled has no words
-        # of the model's own: the mark goes, and its whole answer is scanned.
-        if filled_by_script and isinstance(result.data, dict) and OWN_WORDS_KEY in result.data:
-            result = dataclasses.replace(
-                result, data={k: v for k, v in result.data.items() if k != OWN_WORDS_KEY})
+        # H-31 (review 9, review 10): THE ONE GATE for the marks a fence
+        # trusts. The own-words mark is kept only from a tool whose class
+        # declares it, on a call no script's kept value filled (those words
+        # are a script's, not the model's); ``data``'s own-source mark only
+        # from a tool that declares it; ``data``'s own-words key never. A
+        # remote extension's answer IS its ``data`` (``MCPRemoteTool``), and
+        # so is every other bridge's: none can pass its words as ours.
+        result = keep_declared_marks(tool, result, filled_by_script=filled_by_script)
 
         # For a raw/binary write the capture could not predict the post-image, so
         # re-hash the file NOW (after a successful write) to arm the anti-clobber

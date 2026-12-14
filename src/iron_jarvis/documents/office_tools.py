@@ -191,6 +191,10 @@ class DocxEditTool(Tool):
     #: in both chat lanes and in agent runs; every failure it gives is marked
     #: (``quoting_content``) so the chat lanes fence that too.
     returns_untrusted_content = True
+    #: H-31 (review 10): its answers say apart its own words and the call's
+    #: (``tools.base.own_words``) from what it read from the file; declared
+    #: here, in code, so the registry keeps that mark and the fence reads it.
+    marks_own_words = True
     description = (
         "Edit an EXISTING Word document while keeping how it looks — its "
         "letterhead, fonts, styles, headers, footers and numbering all stay as "
@@ -541,6 +545,10 @@ class PptxEditTool(Tool):
     #: failure it gives is marked (``quoting_content``) so the chat lanes
     #: fence that too.
     returns_untrusted_content = True
+    #: H-31 (review 10): its answers say apart its own words and the call's
+    #: (``tools.base.own_words``) from what it read from the file; declared
+    #: here, in code, so the registry keeps that mark and the fence reads it.
+    marks_own_words = True
     description = (
         "Edit a SAVED PowerPoint deck (.pptx) while keeping how it looks: its theme, "
         "layouts, master and pictures are kept byte for byte (write_document would "
@@ -880,6 +888,10 @@ class PdfFormFillTool(Tool):
     #: lanes and in agent runs; every failure it gives is marked
     #: (``quoting_content``) so the chat lanes fence that too.
     returns_untrusted_content = True
+    #: H-31 (review 10): its answers say apart its own words and the call's
+    #: (``tools.base.own_words``) from what it read from the file; declared
+    #: here, in code, so the registry keeps that mark and the fence reads it.
+    marks_own_words = True
     description = (
         "Fill a PDF form's fields into a COPY (the original is never changed): "
         "pass `values` as {field name: value}; checkboxes take yes/no or a "

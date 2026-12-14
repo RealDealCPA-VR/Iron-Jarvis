@@ -272,6 +272,10 @@ class SandboxedShellTool(Tool):
     #: ``run_code`` already are. (A coding session's own files read through
     #: ``read_file``/``grep`` are excepted per result; a command never is.)
     returns_untrusted_content = True
+    #: H-31 (review 10): it says when its output is a coding session's own
+    #: build and test text (``OWN_SOURCE_KEY``, v1.502.0 D5); declared here,
+    #: in code, so the registry keeps it.
+    marks_own_source = True
     input_schema = {
         "type": "object",
         "properties": {

@@ -718,8 +718,10 @@ def multi_read_spec(spec: dict[str, Any]) -> dict[str, Any]:
 # internal and every command's output are always outside text.
 # --------------------------------------------------------------------------- #
 
-#: The ``ToolResult.data`` key that marks a result as the session's own source.
-OWN_SOURCE_KEY = "own_source"
+#: The ``ToolResult.data`` key that marks a result as the session's own source
+#: (defined in ``tools.base``; H-31, review 10: kept only from a tool whose
+#: class declares ``marks_own_source``, so a remote answer cannot send it).
+from .base import OWN_SOURCE_KEY  # noqa: E402
 
 
 def is_own_source(result: Any) -> bool:
@@ -770,6 +772,9 @@ class ReadFileTool(Tool):
     #: v1.502.0 (D5): a file's text is outside text — a coding session's own
     #: repository file excepted, per result (:func:`is_own_source`).
     returns_untrusted_content = True
+    #: H-31 (review 10): it says when a result is the session's own source
+    #: (``OWN_SOURCE_KEY``); declared here, in code, so the registry keeps it.
+    marks_own_source = True
     input_schema = {
         "type": "object",
         "properties": {
@@ -1955,6 +1960,9 @@ class GrepTool(Tool):
     #: v1.502.0 (D5): matching lines are the files' own words — outside text,
     #: a search of a coding session's own repository excepted.
     returns_untrusted_content = True
+    #: H-31 (review 10): it says when a result is the session's own source
+    #: (``OWN_SOURCE_KEY``); declared here, in code, so the registry keeps it.
+    marks_own_source = True
     input_schema = {
         "type": "object",
         "properties": {

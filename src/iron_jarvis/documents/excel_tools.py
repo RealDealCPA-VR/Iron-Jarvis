@@ -32,7 +32,9 @@ from ..tools.base import (
     ToolResult,
     atomic_target,
     marks_its_failures,
+    own_words,
     safe_path,
+    said_apart,
 )
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
 
@@ -445,6 +447,12 @@ class ExcelEditTool(Tool):
     #: and in agent runs; every failure it gives is marked
     #: (``quoting_content``) so the chat lanes fence that too.
     returns_untrusted_content = True
+    #: H-31 (review 10): what it changed and where the workbook is are its own
+    #: words (``tools.base.own_words``), said apart from what it read from the
+    #: workbook (its sheets' names, a cell a formula it wrote reads): so a
+    #: flagged cell never hides that the change was made, or where. Declared
+    #: here, in code, so the registry keeps that mark and the fence reads it.
+    marks_own_words = True
     description = (
         "Edit an EXISTING Excel workbook IN PLACE inside the workspace: set "
         "cell values and formulas ({cell:'B2', value:…} or {cell:'C3', "
@@ -580,11 +588,13 @@ class ExcelEditTool(Tool):
         # workspace-relative name IS a bare filename when the workbook sits in
         # the workspace root, and the model relays it to the user verbatim.
         _abs = str(target.resolve())
-        lines = [
-            f"applied {result['applied']} edit(s) to {rel} "
-            f"(sheets: {', '.join(result['sheets'])})",
-            f"Saved to: {_abs}",
-        ]
+        # H-31 (review 10): what was changed and where are this call's own
+        # words; everything after them was read from the workbook (its
+        # sheets' names, the text of a cell a formula reads), said apart, so
+        # only those are fenced and scanned and a flagged cell never hides
+        # the change or its path.
+        own = f"applied {result['applied']} edit(s) to {rel}\nSaved to: {_abs}"
+        lines = [f"The workbook's sheets: {', '.join(result['sheets'])}"]
         for r in (result.get("results") or [])[:40]:
             shown = (_shown(r["value"]) if "value" in r
                      else f"NOT WORKED OUT ({r['error']})")
@@ -593,11 +603,11 @@ class ExcelEditTool(Tool):
             lines.append("added: " + "; ".join(result["features"]))
         if result.get("note"):
             lines.append(result["note"])
-        return ToolResult(
+        return own_words(ToolResult(
             ok=True,
-            output="\n".join(lines),
+            output=said_apart(own, "\n".join(lines)),
             data={"path": rel, "abs_path": _abs, **result},
-        )
+        ), own)
 
 
 # --------------------------------------------------------------------------- #

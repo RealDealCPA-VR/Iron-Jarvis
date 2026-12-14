@@ -84,7 +84,6 @@ from iron_jarvis.computeruse.safety import (
     _FENCE_BOTTOM,
     _FENCE_TOP,
     detect_injection,
-    wrap_untrusted,
 )
 from iron_jarvis.core.config import default_permissions
 from iron_jarvis.tools.base import Reversibility, RiskClass, ToolContext
@@ -674,13 +673,12 @@ def _through_the_lane(tool: Any, result: Any) -> str:
     """
     content = result.output
     if getattr(tool, "returns_untrusted_content", False):
-        found = detect_injection(str(content))
-        content = wrap_untrusted(
-            f"[content withheld — suspected {found['category']}: "
-            f"{found['reason']}]"
-            if found["flagged"]
-            else str(content)
-        )
+        # H-31 (review 9): the lanes no longer hold the block inline; both
+        # chat lanes and the agent runtime call ONE helper, called here too
+        # (the source pin below checks they still do).
+        from iron_jarvis.computeruse.safety import fence_outside_words
+
+        content, _found = fence_outside_words(str(content), result, tool)
     return str(content)[:12000]
 
 
@@ -704,8 +702,16 @@ def test_the_lane_fence_this_file_mirrors_still_looks_like_this():
             assert "await _fence_tool_output(" in src, parts
             continue
         assert 'returns_untrusted_content", False)' in src, parts
-        assert "[content withheld — suspected " in src, parts
-        assert "wrap_untrusted" in src, parts
+        # H-31 (review 9): the withheld stub and the fence moved into the ONE
+        # helper both chat lanes and the agent runtime call.
+        assert "fence_outside_words(content, result, tool)" in src, parts
+    import inspect
+
+    from iron_jarvis.computeruse import safety
+
+    helper = inspect.getsource(safety.fence_outside_words) + inspect.getsource(safety._withheld)
+    assert "[content withheld — suspected " in helper
+    assert "wrap_untrusted(" in helper
 
 
 def _hostile_page(text: str = "", element_name: str = "") -> ScriptedBrowser:

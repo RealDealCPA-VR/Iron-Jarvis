@@ -50,7 +50,7 @@ from ..core.trust import (
 from ..envelope.profile import CapabilityProfile
 from ..providers.adapters.base import LLMMessage
 from ..sandbox.native import host_os_line
-from ..tools.base import SpendCheck, ToolContext, spend_checks_for, spend_words_for
+from ..tools.base import SpendCheck, ToolContext, declares_own_source, spend_checks_for, spend_words_for
 from ..tools import kept_results as _kept_results
 from ..tools.builtins import is_own_source
 from ..tools.permissions import SAFE_HEADLESS_TOOLS, asks_each_use, runs_unasked
@@ -7129,7 +7129,10 @@ class AgentRuntime:
                     tool = self.p.registry.get(tc.name)
                     # v1.502.0 (D5): a coding session's OWN repository file
                     # (``tools/builtins.is_own_source``) is not outside text.
-                    if getattr(tool, "returns_untrusted_content", False) and not is_own_source(result):
+                    # H-31 (review 10): only from a tool whose class says so in
+                    # code (the registry takes the mark off every other result).
+                    if getattr(tool, "returns_untrusted_content", False) and not (
+                            is_own_source(result) and declares_own_source(tool)):
                         # H-31 (review 9): the ONE helper the chat lanes call
                         # too — only the words read from the file are scanned
                         # and fenced when the tool marked the rest as its own
@@ -7137,7 +7140,7 @@ class AgentRuntime:
                         # it was asked to write); else the whole, as before.
                         from ..computeruse.safety import fence_outside_words
 
-                        content, inj = fence_outside_words(content, result)
+                        content, inj = fence_outside_words(content, result, tool)
                         if inj["flagged"]:
                             # TAINT (v1.298.0): the run READ something that
                             # tried to instruct it; from here on it is low —
