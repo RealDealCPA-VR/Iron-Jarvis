@@ -59,6 +59,7 @@ import { SETUP_GUIDES, docsLinkLabel, runtimeDownload, runtimeLinkInError } from
 import { fillInFirst } from "@/lib/whyDisabled";
 import { directoryConnectParam } from "@/lib/connectedElsewhere";
 import { DisabledNote } from "@/components/DisabledNote";
+import { PublicResults, PublicSearchLine } from "@/components/tools/PublicList";
 
 /* -------------------------------------------------------------------------- */
 /*  Types (local — lib/types.ts is intentionally untouched)                    */
@@ -1456,6 +1457,16 @@ export default function MarketplacePage() {
   }, []);
 
   const [search, setSearch] = useState("");
+  // Next leaps 45-b: the words last SENT to the public list of extensions
+  // (`n` counts the presses, so the same words pressed again ask again).
+  // Set only by Enter in the search box or the line under it: typing filters
+  // the cards here and sends nothing.
+  const [publicAsk, setPublicAsk] = useState<{ words: string; n: number } | null>(null);
+  function searchPublic() {
+    const words = search.trim();
+    if (!words) return;
+    setPublicAsk((prev) => ({ words, n: (prev?.n ?? 0) + 1 }));
+  }
   const [activeCat, setActiveCat] = useState<string>("All");
   // v1.316.0: "show only what I have connected" — a toggle on the summary
   // line's count, beside (not instead of) the category chips and search.
@@ -1652,11 +1663,19 @@ export default function MarketplacePage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                // 45-b: Enter sends the words to the public list (the line
+                // under the box says so first); a key typed sends nothing.
+                if (e.key !== "Enter" || e.nativeEvent.isComposing || offline) return;
+                e.preventDefault();
+                searchPublic();
+              }}
               placeholder="Search connections…"
               aria-label="Search connections"
               className="field pl-9"
             />
           </div>
+          {q && !offline && <PublicSearchLine onSearch={searchPublic} />}
           {chips.length > 1 && (
             <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by category">
               {chips.map((cat) => {
@@ -1681,6 +1700,18 @@ export default function MarketplacePage() {
           )}
         </div>
       </Reveal>
+
+      {/* Next leaps 45-b: the public list's results, for the words last sent. */}
+      {publicAsk && !offline && (
+        <Reveal>
+          <PublicResults
+            words={publicAsk.words}
+            ask={publicAsk.n}
+            onClose={() => setPublicAsk(null)}
+            onAdded={reload}
+          />
+        </Reveal>
+      )}
 
       {/* Body */}
       {loading && !data ? (

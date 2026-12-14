@@ -458,6 +458,7 @@ def _fetch(
     headers: dict[str, str] | None = None,
     deadline: float | None = None,
     challenge_out: list[str] | None = None,
+    purpose: str = "sign-in",
 ) -> tuple[int, dict[str, Any]]:
     """``(status, the JSON object answered)`` for one request, bounded in time
     and size. A read follows at most :data:`REDIRECTS_MAX` redirects, each to
@@ -476,7 +477,10 @@ def _fetch(
     The answer's pieces are checked against that time as they arrive, and a
     timer closes the connection at that time, which also ends a wait for the
     answer's first line (on Windows at once; elsewhere at the next byte, or
-    after one read wait at most)."""
+    after one read wait at most).
+
+    *purpose* names the fetch in the log only ("sign-in"; 45-b's search of
+    the public list of extensions passes "public list")."""
     import httpx  # lazy, as the transport does
 
     current = _check_url(url, allow_http=allow_http)
@@ -496,7 +500,7 @@ def _fetch(
                 trust_env=not loopback,
             )
         except Exception as exc:  # noqa: BLE001 — e.g. a proxy setting it cannot read
-            log.info("a sign-in fetch to %s could not start (%s)", _host_of(current), type(exc).__name__)
+            log.info("a %s fetch to %s could not start (%s)", purpose, _host_of(current), type(exc).__name__)
             raise SignInError(
                 UNREACHABLE.format(host=_host_of(current), why="the connection failed"), status=502
             ) from None
@@ -559,7 +563,7 @@ def _fetch(
             # Anything else the library or the socket layer raised (an address
             # it cannot build, a name it cannot look up, its own bug) is said
             # in the same plain words: its name goes to the log, never its text.
-            log.info("a sign-in fetch to %s failed (%s)", _host_of(current), type(exc).__name__)
+            log.info("a %s fetch to %s failed (%s)", purpose, _host_of(current), type(exc).__name__)
             if isinstance(exc, (httpx.InvalidURL, UnicodeError)):
                 raise SignInError(UNREADABLE_ADDRESS, status=502) from None
             raise SignInError(

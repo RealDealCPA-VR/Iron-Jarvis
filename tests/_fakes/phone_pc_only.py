@@ -194,6 +194,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('DELETE', '/mcp/servers/{name}'): 'apps',
     ('PATCH', '/mcp/servers/{name}'): 'apps',
     ('PUT', '/mcp/servers/{name}/policy'): 'apps',
+    # 45-b: a search sends the typed words to the public list of extensions
+    ('GET', '/mcp/public-search'): 'apps',
     ('GET', '/mcp/servers/{name}/sign-in'): 'apps',
     ('POST', '/mcp/servers/{name}/sign-in'): 'apps',
     ('POST', '/mcp/servers/{name}/tools/{tool}/trust'): 'apps',

@@ -176,7 +176,8 @@ PAGES: tuple[Page, ...] = (
          "accounts.",
          routes=("connections", "integrations")),
     Page("page_directory", "Directory", "/settings?section=connections-apps",
-         "Connect Notion, GitHub, Slack, Gmail, Microsoft 365 and other apps.",
+         "Connect Notion, GitHub, Slack, Gmail, Microsoft 365 and other apps, or search the public list of "
+         "extensions for one that is not there.",
          routes=("marketplace",), in_settings=True),
     Page("page_model_servers", "Model servers", "/fleet",
          "Every model server you can reach, and what each one has loaded.",

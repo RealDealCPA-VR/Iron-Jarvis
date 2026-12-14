@@ -35,7 +35,7 @@
  * is (the daemon re-parses it; the browser never holds a parsed value).
  */
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, ClipboardPaste, FolderInput, Globe, Plus, TriangleAlert, X } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
@@ -569,8 +569,12 @@ function useSelection(initial: ImportRow[] = []) {
 
 /* ------------------------------------------------------------ paste door */
 
-function PasteDoor({ onAdded, rowsHere }: { onAdded: () => void; rowsHere: boolean }) {
-  const [text, setText] = useState("");
+/** The paste door's two steps, read once: POST /mcp/import/preview reads a
+ *  text into rows, "Add selected" posts POST /mcp/import/apply with the SAME
+ *  text, the names and the typed values. Next leaps 45-b: a result of the
+ *  public list of extensions is added through these very steps
+ *  (`PresetAdd`), so it is the same door as a paste. */
+function usePasteFlow(onAdded: () => void) {
   const [previewed, setPreviewed] = useState<string>("");
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState<"preview" | "apply" | null>(null);
@@ -624,6 +628,77 @@ function PasteDoor({ onAdded, rowsHere }: { onAdded: () => void; rowsHere: boole
   const rows: ImportRow[] = preview?.servers ?? [];
   const fresh = rows.filter((r) => !r.exists);
   const chosen = fresh.filter((r) => sel.selected.has(r.name)).length;
+  return { previewed, preview, busy, error, result, toolNames, sel, runPreview, apply, rows, fresh, chosen };
+}
+
+type PasteFlow = ReturnType<typeof usePasteFlow>;
+
+/** What the paste door shows after its text was read: the error, the rows,
+ *  "Add selected" and what the add answered. */
+function FlowResults({
+  flow,
+  app,
+  rowsHere,
+  onAdded,
+}: {
+  flow: PasteFlow;
+  app: string;
+  rowsHere: boolean;
+  onAdded: () => void;
+}) {
+  const { busy, error, result, toolNames, sel, rows, fresh, chosen } = flow;
+  return (
+    <>
+      {error && (
+        <div className="mt-2">
+          <ErrorNote>{error}</ErrorNote>
+        </div>
+      )}
+      <PreviewList
+        rows={rows}
+        selected={sel.selected}
+        onToggle={sel.toggle}
+        overrides={sel.overrides}
+        onOverride={sel.setOverride}
+        app={app}
+        detailsOpen
+        loaded={addedTools(result, toolNames)}
+      />
+      {rows.length > 0 && fresh.length === 0 && (
+        <p className="mt-2 text-[12px] text-zinc-500" data-testid="add-pack-nothing-new">
+          {NOTHING_NEW_WORDS}
+        </p>
+      )}
+      {fresh.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            data-testid="add-pack-apply"
+            onClick={() => void flow.apply()}
+            disabled={chosen === 0 || busy !== null}
+            className="btn-accent"
+          >
+            {busy === "apply" ? (
+              <LoaderInline label="Adding" />
+            ) : (
+              <>
+                <Plus size={14} /> Add selected ({chosen})
+              </>
+            )}
+          </button>
+        </div>
+      )}
+      {result && (
+        <ApplyOutcome result={result} rowsHere={rowsHere} toolNames={toolNames} onSignedIn={onAdded} />
+      )}
+    </>
+  );
+}
+
+function PasteDoor({ onAdded, rowsHere }: { onAdded: () => void; rowsHere: boolean }) {
+  const [text, setText] = useState("");
+  const flow = usePasteFlow(onAdded);
+  const { busy, preview, rows, runPreview } = flow;
 
   return (
     <div data-testid="add-pack-paste-door">
@@ -667,48 +742,37 @@ function PasteDoor({ onAdded, rowsHere }: { onAdded: () => void; rowsHere: boole
           </span>
         )}
       </div>
-      {error && (
-        <div className="mt-2">
-          <ErrorNote>{error}</ErrorNote>
-        </div>
-      )}
-      <PreviewList
-        rows={rows}
-        selected={sel.selected}
-        onToggle={sel.toggle}
-        overrides={sel.overrides}
-        onOverride={sel.setOverride}
-        app={PASTE_APP}
-        detailsOpen
-        loaded={addedTools(result, toolNames)}
-      />
-      {rows.length > 0 && fresh.length === 0 && (
-        <p className="mt-2 text-[12px] text-zinc-500" data-testid="add-pack-nothing-new">
-          {NOTHING_NEW_WORDS}
+      <FlowResults flow={flow} app={PASTE_APP} rowsHere={rowsHere} onAdded={onAdded} />
+    </div>
+  );
+}
+
+/**
+ * Next leaps 45-b: a result of the public list of extensions, added through
+ * the paste door itself. The daemon built `text` (a README-shaped block that
+ * reads as exactly that one extension); it is read by POST /mcp/import/preview
+ * once, at once, and added only when the user presses "Add selected" there,
+ * with any key typed in its row (kept in the vault). A hosted extension that
+ * wants a sign-in then shows "Sign in with <company>" (45-a).
+ */
+export function PresetAdd({ text, app, onAdded }: { text: string; app: string; onAdded: () => void }) {
+  const flow = usePasteFlow(onAdded);
+  const asked = useRef("");
+  const { runPreview } = flow;
+  useEffect(() => {
+    // Once per text (a second effect run in development reads nothing new).
+    if (!text.trim() || asked.current === text) return;
+    asked.current = text;
+    void runPreview(text);
+  }, [text, runPreview]);
+  return (
+    <div data-testid="preset-add">
+      {flow.busy === "preview" && (
+        <p className="mt-2 text-[12px] text-zinc-500">
+          <LoaderInline label="Reading" />
         </p>
       )}
-      {fresh.length > 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            data-testid="add-pack-apply"
-            onClick={() => void apply()}
-            disabled={chosen === 0 || busy !== null}
-            className="btn-accent"
-          >
-            {busy === "apply" ? (
-              <LoaderInline label="Adding" />
-            ) : (
-              <>
-                <Plus size={14} /> Add selected ({chosen})
-              </>
-            )}
-          </button>
-        </div>
-      )}
-      {result && (
-        <ApplyOutcome result={result} rowsHere={rowsHere} toolNames={toolNames} onSignedIn={onAdded} />
-      )}
+      <FlowResults flow={flow} app={app} rowsHere={false} onAdded={onAdded} />
     </div>
   );
 }

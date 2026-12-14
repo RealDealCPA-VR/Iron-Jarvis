@@ -111,6 +111,11 @@ REFUSED: tuple[Refusal, ...] = (
        "Apps are added, changed and removed on your PC. Open this on your PC: Apps.", "/connections"),
     _r("apps", {"GET"}, r"^/mcp/servers/\{name\}/sign-in$",
        "Signing in to an app happens on your PC. Open this on your PC: Apps.", "/connections"),
+    # 45-b: a search sends the typed words to the public list of extensions,
+    # from the Directory on the PC (where its results are added).
+    _r("apps", {"GET"}, r"^/mcp/public-search$",
+       "The public list of extensions is searched on your PC. Open this on your PC: Directory.",
+       "/settings?section=connections-apps"),
     _r("apps", ANY, r"^/mcp$",
        "Other apps reach Iron Jarvis on your PC only.", "/connections"),
     _r("apps", WRITES, r"^/connectors/\{connector_id\}(/connect)?$",

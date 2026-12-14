@@ -5099,6 +5099,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import mcp_sign_in as _mcp_sign_in_routes
 
     _mcp_sign_in_routes.register(app, d)
+    # Next leaps 45-b: search the public list of extensions (the Directory).
+    from .routes import public_list as _public_list_routes
+
+    _public_list_routes.register(app, d)
     _routes.reflex.register(app, d)
     # Leap 06-a: rehearse a rule or a schedule, and read its report.
     _routes.rehearsals.register(app, d)

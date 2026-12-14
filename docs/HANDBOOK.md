@@ -129,6 +129,44 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Search the public list of extensions (v1.741.0)
+
+When the extension you want is not in the **Directory**, you can look for it
+in the official public list of extensions, from the Directory's own search.
+
+**Search it.** Open the **Directory** in Settings and type a name in its search box,
+for example `notes`. The cards below are filtered as you type, and nothing
+leaves this PC. Under the box a line says **Not here? Search all public
+extensions**, with what it sends. Press it, or press **Enter** in the box:
+only the words you typed are sent, to the public list at
+`registry.modelcontextprotocol.io`. Nothing about you, your files or your
+other extensions goes with them.
+
+**What a result says.** Each result under **From the public list of
+extensions** shows its name, what it does, and either **Hosted at** its web
+address (it runs at the company that made it) or **Runs on this PC** (with the
+program it starts). It also says whether it needs a key (**Needs a key:**), a
+value you fill in (**Asks for:**), or a sign-in on the company's own page. A
+description that reads like instructions to an assistant is not shown; the
+result says **Its description was left out**. Results Iron Jarvis could not
+start as the list describes them are not shown, and the list says how many
+were left out. **More results** asks for the next page.
+
+**Add one.** Press **Add** on a result. The same rows as when you paste an
+extension open under it: check what it starts, type any key or value it asks
+for (a key goes into the encrypted vault on this PC), and press **Add
+selected**. A hosted extension that wants a sign-in then shows **Sign in
+with** and the company's name, exactly as when you add one by its address.
+A result you already added says so instead of adding it twice.
+
+**Good to know.** The same words searched again within 10 minutes are answered
+from this PC, without asking the list again. What a result says is the list's
+text: Iron Jarvis shows it on this page only, and never hands it to a model.
+An extension you add runs with the same approvals as any other: anything that
+changes something still asks first.
+
+---
+
 ## On Linux, the sealed room is ready with nothing to download (v1.746.0)
 
 On a Linux PC with no Docker or Podman, night tasks and any coding session you
