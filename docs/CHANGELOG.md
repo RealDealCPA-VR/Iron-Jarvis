@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.740.0
+
+**Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
+
 ## v1.739.0
 
 **A task Jarvis did in a program's window can run on a schedule while you are away.** When Jarvis has done something in a program's window in a chat while you watched (pressed a button, typed in a box, chose an item, pressed a key), you can keep it as a **recorded task** and put it on a schedule.
@@ -77,7 +81,3 @@
 ## v1.721.0
 
 **Search by meaning finds past chats and past work too.** With **search by meaning** on, Iron Jarvis now finds an old conversation, an agent run or a piece of work by what it was about, not only by its words.
-
-## v1.720.0
-
-**The council works in a folder that is not a repository.** The council (*The council: one task, several coding tools* below) used to need a folder that is a repository.

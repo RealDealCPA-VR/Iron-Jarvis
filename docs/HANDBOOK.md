@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.739.0 (2026-11-19).*
+holds itself to. Current as of v1.740.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Your day, as it happened (v1.739.0)
+## Your day, as it happened (v1.740.0)
 
 **Your day** on the Activity page now has two ways to show a day. **By
 place** is the view you know: every change, grouped by where it came from.
