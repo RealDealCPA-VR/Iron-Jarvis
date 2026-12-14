@@ -146,9 +146,12 @@ def _frames(chunk: Any) -> list[tuple[str, dict]]:
     return out
 
 
-def _stream_turn(platform, text: str) -> tuple[dict, _Model]:
+def _stream_turn(platform, text: str, run=asyncio.run) -> tuple[dict, _Model]:
     """One real /chat/stream turn (the lane's own function), the chat page's
-    body (Auto on). Returns the done frame and the model double."""
+    body (Auto on). Returns the done frame and the model double. ``run``
+    (H-33): a pass of hundreds of turns hands its one loop's runner
+    (``tests/test_integrate_wave11_v13610._one_loop``); one loop per turn
+    opened a socket pair each and ran Windows out of them (WinError 10055)."""
     model = _Model()
     platform.router.stream = model.stream
     body = ChatBody(messages=[{"role": "user", "content": text}], tools=[],
@@ -161,18 +164,19 @@ def _stream_turn(platform, text: str) -> tuple[dict, _Model]:
             seen += _frames(chunk)
         return seen
 
-    frames = asyncio.run(asyncio.wait_for(go(), 60))
+    frames = run(asyncio.wait_for(go(), 60))
     return [d for ev, d in frames if ev == "done"][-1], model
 
 
-def _post_turn(platform, text: str) -> tuple[dict, _Model]:
-    """One real POST /chat turn (``run_chat_turn``)."""
+def _post_turn(platform, text: str, run=asyncio.run) -> tuple[dict, _Model]:
+    """One real POST /chat turn (``run_chat_turn``); ``run`` as for
+    :func:`_stream_turn`."""
     model = _Model()
     saved = platform.router
     platform.router = model
     try:
         body = ChatBody(messages=[{"role": "user", "content": text}], auto_tools=True)
-        res = asyncio.run(run_chat_turn(platform, {}, body))
+        res = run(run_chat_turn(platform, {}, body))
     finally:
         platform.router = saved
     return res, model

@@ -556,11 +556,36 @@ def test_the_boot_reconcile_is_hooked_off_the_loop():
     assert "asyncio.to_thread(_hosted_reconcile, platform.config.home" in src
 
 
-async def test_the_interrupt_route_answers_quickly_even_when_the_harness_does_not(app, work, monkeypatch):
+#: Bounds a route that would wait on the harness itself (only a broken one
+#: reaches it): the harness below never answers.
+_INTERRUPT_HANG_S = 30.0
+
+
+async def _interrupt_a_harness_that_never_answers(app, work, monkeypatch, *, slow_note_s: float = 0.0):
+    """H-33: the route's answer is timed from the moment the tool is TOLD, on
+    the loop's clock. What runs before that (the row read, the Stop kept on a
+    worker thread) is the machine's speed, not the route's wait: Release
+    49119882446 measured 3.5 s for the whole call on a loaded runner and the
+    old bound (3 s from before the call) went red with nothing wrong.
+    ``slow_note_s`` is that runner, made exact: the Stop's note held in its
+    thread."""
+    from iron_jarvis.hosted import carry_on as CO
+
     row = store.create(app.state.platform.engine, harness="codex", folder=str(work))
     svc = S.service_for(app.state.platform)
     monkeypatch.setattr(S, "INTERRUPT_WAIT_S", 0.3)
+    if slow_note_s:
+        real_note = CO.note_stopped
+
+        def slow_note(*a, **k):
+            time.sleep(slow_note_s)  # the loaded runner's disk, in the route's worker thread
+            return real_note(*a, **k)
+
+        monkeypatch.setattr(CO, "note_stopped", slow_note)
     live = svc._live(row)
+    loop = asyncio.get_running_loop()
+    told: list[float] = []
+    never = asyncio.Event()
 
     class _Proc:
         alive = True
@@ -568,17 +593,34 @@ async def test_the_interrupt_route_answers_quickly_even_when_the_harness_does_no
 
     class _Driver:
         async def interrupt(self):
-            await asyncio.sleep(30)
+            told.append(loop.time())
+            await never.wait()  # the harness never answers the interrupt
 
     live.proc, live.driver = _Proc(), _Driver()
     live.turn = S.HostedTurn("t", row.id)
-    t0 = time.monotonic()
-    got = await svc.interrupt(row.id)
-    # v1.512.0 (moved on purpose, H1): the tool was told and has not stopped
-    # yet — the answer says so (``stop_pending``, words the page can show).
-    assert got["ok"] is True and got["running"] is True and got["stop_pending"] is True
-    assert time.monotonic() - t0 < 3
-    live.proc, live.driver = None, None
+    try:
+        got = await asyncio.wait_for(svc.interrupt(row.id), _INTERRUPT_HANG_S)
+        answered = loop.time()
+        # v1.512.0 (moved on purpose, H1): the tool was told and has not stopped
+        # yet — the answer says so (``stop_pending``, words the page can show).
+        assert got["ok"] is True and got["running"] is True and got["stop_pending"] is True
+        assert told, "the tool was never told to stop"
+        # The route waited its own INTERRUPT_WAIT_S (0.3 s) for the tool, never
+        # the tool itself, which has still not answered.
+        assert answered - told[0] < 3, answered - told[0]
+    finally:
+        never.set()
+        live.proc, live.driver = None, None
+
+
+async def test_the_interrupt_route_answers_quickly_even_when_the_harness_does_not(app, work, monkeypatch):
+    await _interrupt_a_harness_that_never_answers(app, work, monkeypatch)
+
+
+async def test_the_interrupt_route_answers_quickly_on_a_slow_runner_too(app, work, monkeypatch):
+    """The CI failure, made exact: the Stop's note takes 4 s in its thread (the
+    old test, timed from before the call, fails here every time)."""
+    await _interrupt_a_harness_that_never_answers(app, work, monkeypatch, slow_note_s=4.0)
 
 
 async def test_binary_lookup_runs_off_the_loop(app, work, tmp_path, monkeypatch):

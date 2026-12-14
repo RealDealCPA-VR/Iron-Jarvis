@@ -31,6 +31,8 @@ const api = vi.hoisted(() => {
     gets: [] as string[],
     responses: {} as Record<string, unknown>,
     postResponses: {} as Record<string, unknown>,
+    // H-33: the daemon's answer to the next post comes when the test says.
+    held: null as null | { promise: Promise<unknown>; release: () => void },
     FakeApiError,
   };
 });
@@ -48,6 +50,9 @@ vi.mock("@/lib/api", () => ({
   },
   post: (path: string, body?: unknown) => {
     api.posts.push({ path, body });
+    const held = api.held;
+    api.held = null;
+    if (held) return held.promise.then(() => api.postResponses[path] ?? { ok: true });
     return Promise.resolve(api.postResponses[path] ?? { ok: true });
   },
   patch: () => Promise.resolve({}),
@@ -85,7 +90,19 @@ import ReflexPage from "@/app/reflex/page";
 import SentinelsPage from "@/app/sentinels/page";
 import { BELL_ACTIVITY_TYPES, toActivity } from "@/components/NotificationBell";
 
+/** H-33: hold the daemon's answer to the next post until ``release``. */
+function holdNextAnswer(): { release: () => void } {
+  let release: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  api.held = { promise, release };
+  return { release };
+}
+
 afterEach(() => {
+  api.held?.release();
+  api.held = null;
   cleanup();
   api.posts = [];
   api.gets = [];
@@ -192,9 +209,22 @@ describe("the rule's row on Rules", () => {
     const card = await screen.findByTestId("reflex-paused-reflex_1");
     expect(card.textContent).toContain("Paused: it started 12 times in an hour.");
     expect(card.textContent).toContain("New files wait and go once you resume it.");
-    fireEvent.click(within(card).getByRole("button", { name: RESUME }));
+    // Read fresh each time: the card is drawn again when the list reloads.
+    const press = (name: string) =>
+      within(screen.getByTestId("reflex-paused-reflex_1")).getByRole("button", { name }) as HTMLButtonElement;
+    // H-33: the daemon's answer to Resume comes when the test says. While it
+    // is on its way the card takes no second press: the old test pressed
+    // Keep it paused right after the post was SENT, and on a busy runner
+    // (Release 48990338386, passed on its retry) the button was still
+    // disabled, so the press did nothing.
+    const answer = holdNextAnswer();
+    fireEvent.click(press(RESUME));
     await waitFor(() => expect(api.posts.map((p) => p.path)).toEqual(["/reflex/rules/reflex_1/resume"]));
-    fireEvent.click(within(card).getByRole("button", { name: KEEP_PAUSED }));
+    expect(press(KEEP_PAUSED).disabled).toBe(true);
+    answer.release();
+    // Wait for the thing the next press needs: the button pressable again.
+    await waitFor(() => expect(press(KEEP_PAUSED).disabled).toBe(false));
+    fireEvent.click(press(KEEP_PAUSED));
     await waitFor(() =>
       expect(api.posts.map((p) => p.path)).toEqual(["/reflex/rules/reflex_1/resume", "/reflex/rules/reflex_1/keep-paused"]),
     );

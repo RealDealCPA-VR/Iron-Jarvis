@@ -36,8 +36,11 @@ the run page and the menu — is ``wave11-seams-v13610.test.tsx`` (c).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
+import socket
 from pathlib import Path
 
 import pytest
@@ -225,30 +228,81 @@ def _calendar_words_only(text: str, want: list[str]) -> bool:
     )
 
 
+async def _settle() -> None:
+    """What ``asyncio.run`` does when its loop ends, done after each turn on
+    the shared loop: whatever the turn left running is cancelled, so no turn
+    sees another's leftovers."""
+    me = asyncio.current_task()
+    left = [t for t in asyncio.all_tasks() if t is not me and not t.done()]
+    for t in left:
+        t.cancel()
+    if left:
+        await asyncio.gather(*left, return_exceptions=True)
+
+
+@contextlib.contextmanager
+def _one_loop():
+    """H-33: a pass of hundreds of turns runs them on ONE event loop, and
+    counts the loops it opened. Each ``asyncio.run`` opens a new loop, and on
+    Windows each loop's wake-up pipe is a pair of loopback sockets; ~900 turns
+    did that ~900 times in a few seconds, and Release 48999674887 ran out:
+    ``OSError: [WinError 10055] ... lacked sufficient buffer space`` at
+    ``lsock.bind`` inside ``socket.socketpair``, building a loop. Yields
+    ``(run, opened)``: ``run(coro)`` runs one turn then :func:`_settle`;
+    ``opened()`` is how many socket pairs (loops) were made meanwhile."""
+    made = [0]
+    real = socket.socketpair
+
+    def counting(*a, **k):
+        made[0] += 1
+        return real(*a, **k)
+
+    socket.socketpair = counting
+    try:
+        with asyncio.Runner() as runner:
+            def run(coro):
+                try:
+                    return runner.run(coro)
+                finally:
+                    runner.run(_settle())
+
+            yield run, (lambda: made[0])
+    finally:
+        socket.socketpair = real
+
+
 def test_every_door_row_reads_the_same_through_both_chat_lanes(app):
-    """Every DOOR row, both lanes, one pass (~900 turns, ~15 s here)."""
+    """Every DOOR row, both lanes, one pass (~900 turns, ~15 s here), on one
+    event loop (:func:`_one_loop`)."""
     platform = app.state.platform
     names = {c.id: c.name for c in CATALOG}
     differ, wrong_door, wrong_apps = [], [], []
-    for text, want in DOOR:
-        done, _ = _stream_turn(platform, text)
-        res, _ = _post_turn(platform, text)
-        stream, post = _door_labels(done), _door_labels(res)
-        if stream != post:
-            differ.append((text, stream, post))
-            continue
-        expect = bool(want) and not _calendar_words_only(text, want)
-        if bool(stream) != expect:
-            wrong_door.append((text, want, stream))
-            continue
-        if stream:
-            [label] = stream
-            missing = [cid for cid in want if names[cid] not in label]
-            if missing:
-                wrong_apps.append((text, want, label))
+    with _one_loop() as (run, opened):
+        for text, want in DOOR:
+            done, _ = _stream_turn(platform, text, run)
+            res, _ = _post_turn(platform, text, run)
+            _check_door_row(text, want, done, res, names, differ, wrong_door, wrong_apps)
+        loops = opened()
+    assert loops <= 1, f"{loops} event loops for {2 * len(DOOR)} turns: one per turn runs Windows out of sockets"
     assert not (differ or wrong_door or wrong_apps), (
         f"lanes differ: {differ}\n door is not the table's: {wrong_door}\n wrong apps: {wrong_apps}"
     )
+
+
+def _check_door_row(text, want, done, res, names, differ, wrong_door, wrong_apps) -> None:
+    stream, post = _door_labels(done), _door_labels(res)
+    if stream != post:
+        differ.append((text, stream, post))
+        return
+    expect = bool(want) and not _calendar_words_only(text, want)
+    if bool(stream) != expect:
+        wrong_door.append((text, want, stream))
+        return
+    if stream:
+        [label] = stream
+        missing = [cid for cid in want if names[cid] not in label]
+        if missing:
+            wrong_apps.append((text, want, label))
 
 
 def test_every_guide_row_arms_the_guide_the_same_way_on_both_chat_lanes(app):
@@ -257,13 +311,16 @@ def test_every_guide_row_arms_the_guide_the_same_way_on_both_chat_lanes(app):
     ``app_status``, the third lookup, off the list)."""
     platform = app.state.platform
     wrong = []
-    for text, want in GUIDE_ROWS:
-        _done, sm = _stream_turn(platform, text)
-        _res, pm = _post_turn(platform, text)
-        stream = "guide_search" in set(sm.tools[0] if sm.tools else [])
-        post = "guide_search" in set(pm.tools[0] if pm.tools else [])
-        if stream != want or post != want:
-            wrong.append((text, want, stream, post))
+    with _one_loop() as (run, opened):
+        for text, want in GUIDE_ROWS:
+            _done, sm = _stream_turn(platform, text, run)
+            _res, pm = _post_turn(platform, text, run)
+            stream = "guide_search" in set(sm.tools[0] if sm.tools else [])
+            post = "guide_search" in set(pm.tools[0] if pm.tools else [])
+            if stream != want or post != want:
+                wrong.append((text, want, stream, post))
+        loops = opened()
+    assert loops <= 1, f"{loops} event loops for {2 * len(GUIDE_ROWS)} turns"
     assert wrong == [], wrong
 
 

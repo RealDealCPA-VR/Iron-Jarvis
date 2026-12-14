@@ -5,7 +5,8 @@ hand. A browser decides that header itself, from the page's own referrer
 policy: under ``no-referrer`` a form post carries ``Origin: null`` and the
 door (rightly) refuses it, so no phone could ever pair. Here the real Edge,
 through Playwright, opens the door's own ``/pair`` page at 375 px, types the
-code into the real form and presses Pair, and then:
+code into the real form and sends it with Enter (the browser submits the form
+as a press of Pair would: H-33, see the test), and then:
 
   B1 the page does not pan sideways at 375 px;
   B2 the form post pairs: the browser lands on ``/chat`` holding the cookie
@@ -110,9 +111,17 @@ class _Dashboard:
         self.srv.server_close()
 
 
+#: H-33: a Pair button that never holds still, for the case below.
+NEVER_STILL = (
+    "button{animation:ij-never-still .3s linear infinite alternate}"
+    "@keyframes ij-never-still{from{transform:translateX(0)}to{transform:translateX(12px)}}"
+)
+
+
 @REAL
 @pytest.mark.timeout(180)
-async def test_real_edge_pairs_through_the_real_form_at_375px(tmp_path, monkeypatch):
+@pytest.mark.parametrize("button", ["still", "never_still"])
+async def test_real_edge_pairs_through_the_real_form_at_375px(tmp_path, monkeypatch, button):
     from playwright.async_api import async_playwright
 
     dash = _Dashboard()
@@ -144,8 +153,19 @@ async def test_real_edge_pairs_through_the_real_form_at_375px(tmp_path, monkeypa
             code, _ = door.codes.make()
             await page.fill("#code", code)
             await page.fill("#name", "Pocket")
+            if button == "never_still":
+                await page.add_style_tag(content=NEVER_STILL)
             async with page.expect_navigation():
-                await page.click("button[type=submit]")
+                # H-33: Enter in the form, never a click on Pair. Playwright
+                # clicks only once the button is "visible, enabled and
+                # stable", and stable is two animation frames alike: in
+                # Release 49129827829 (attempt 1, 12% busy) Edge drew no
+                # frame for 30 s and the click timed out on that wait, though
+                # both fields had just been filled. Enter submits the same
+                # real form (the browser still sends its own Origin) and
+                # waits for no frame; the "never_still" case keeps the button
+                # moving, where a click waits forever.
+                await page.press("#name", "Enter")
             assert page.url == f"{base}/chat", (page.url, await page.content())
             cookies = {c["name"]: c for c in await context.cookies()}
             jar = cookies.get(D.COOKIE)
