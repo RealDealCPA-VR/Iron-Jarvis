@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Sorting learns where things go, and a folder can sort itself (v1.736.0)
+## Sorting learns where things go, and a folder can sort itself (v1.737.0)
 
 The second time you sort, things go where you put them the first time. When
 you sort a scanned pile or a messy folder and press **Confirm**, Iron Jarvis
