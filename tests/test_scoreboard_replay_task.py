@@ -125,6 +125,21 @@ def engine(tmp_path):
     return eng
 
 
+@pytest.fixture(autouse=True)
+def fresh_reads():
+    """What the nightly test keeps for the process (each piece's task, a
+    first reply's commit, each change's check) starts empty in every test of
+    the three nightly test files, whatever ran before it in the same worker
+    (review round 6: another test's final "no task" for ``s0:t1`` kept the
+    cap test from ever reaching its cap)."""
+    kept = (R._TASKS, R._COMMITS, R._VALID)  # noqa: SLF001
+    for k in kept:
+        k.clear()
+    yield
+    for k in kept:
+        k.clear()
+
+
 def kept_piece(engine, repo: Path, *, sid: str = "s1", turn: str = "t1", request: str = REQUEST,
                files: tuple[str, ...] = ("calc.py", "tests/test_mul.py"), ended: str = "2026-12-01T10:30:00",
                command: str = COMMAND, provider: str = "ollama", model: str = "qwen3",
@@ -855,10 +870,10 @@ def two_reply_session(engine, repo: Path, replies: list, *, sid: str = "s1") -> 
             db.commit()
 
 
-def _made(engine, repo) -> list:
+def _made(engine, repo, home=None) -> list:
     R._TASKS.clear()  # noqa: SLF001
     R._COMMITS.clear()  # noqa: SLF001
-    got = [R.task_of(p) for p in reversed(R.pieces(engine, SB.folder_key(str(repo))))]
+    got = [R.task_of(p) for p in reversed(R.pieces(engine, SB.folder_key(str(repo)), home=home))]
     return R.one_per_change([t for t in got if t])
 
 
@@ -1343,3 +1358,169 @@ def test_a_change_whose_every_file_was_committed_after_the_oldest_work_read_is_s
     monkeypatch.setattr(R, "OTHERS_READ", 2)
     made = _made(engine, repo)
     assert [(t.ref, t.commit) for t in made] == [("s1:t1", one)]
+
+
+# --------------------------------------------------------------------------- #
+# review round 6: the other work's files are read where the record keeps them
+# (a coding tool's own steps in its session's log, a kept attempt's card);
+# work whose files cannot be read is out of a change when the record kept it
+# before the commit the change was made from, and may be in it otherwise
+# --------------------------------------------------------------------------- #
+def _other_row(engine, repo: Path, *, sid: str, ref: str, at: str, surface: str = SB.SURFACE_CODE,
+               unit: str = SB.UNIT_REPLY, verdict: str = "", how: str = "", decided: str = "") -> None:
+    """One piece of the folder's recorded work, written as its row alone
+    (``decided`` "" = no decision time on record)."""
+    with session_scope(engine) as db:
+        db.add(SB.CodingOutcome(
+            folder_key=SB.folder_key(str(repo)), folder=str(repo), session_id=sid, ref=ref, surface=surface,
+            unit=unit, tool=SB.TOOL_JARVIS if surface == SB.SURFACE_CODE else "claude-code", provider="ollama",
+            model="qwen3", verdict=verdict, how=how, created_at=datetime.fromisoformat(at),
+            decided_at=datetime.fromisoformat(decided) if decided else None))
+        db.commit()
+
+
+def _tool_session(engine, home: Path, repo: Path, sid: str, turns: dict, *, cut: tuple = ()) -> None:
+    """A Build › Code session working in ``repo`` whose own log holds each
+    turn's finished file steps (``turns``: turn -> the files it edited, the
+    first one named relative to the folder, the rest in full); a turn in
+    ``cut`` lost its start from the log's head."""
+    from iron_jarvis.hosted import store
+    from iron_jarvis.hosted.events import session_dir
+    from iron_jarvis.hosted.models import HostedSessionRecord
+
+    store.ensure_table(engine)
+    with session_scope(engine) as db:
+        db.add(HostedSessionRecord(id=sid, harness="claude-code", folder=str(repo)))
+        db.commit()
+    lines: list = []
+    for turn, files in turns.items():
+        if turn not in cut:
+            lines.append({"type": "user", "turn": turn, "text": "Tidy the app."})
+        lines += [{"type": "tool", "kind": "edit", "status": "done", "item": f"{turn}-{i}", "turn": turn,
+                   "path": f if i == 0 else str(repo / f)} for i, f in enumerate(files)]
+        lines.append({"type": "done", "turn": turn})
+    where = session_dir(home, sid)
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "events.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+
+
+def _tries_session(engine, repo: Path, sid: str, turn: str, named: dict) -> None:
+    """A Chat › Code session whose reply ``turn`` holds an attempts card:
+    ``named``: attempt id -> the files its card names."""
+    card = {"items": [{"id": aid, "label": f"model {aid}", "state": "done", "files": list(files)}
+                      for aid, files in named.items()]}
+    msgs = [{"role": "user", "content": "Try a tidy of the app on two models."},
+            {"role": "assistant", "turnId": turn, "content": "", "attempts": card}]
+    with session_scope(engine) as db:
+        db.add(ChatThreadRecord(id=sid, title=sid, surface=BUILD_SURFACE, messages_json=json.dumps(msgs),
+                                setup_json=json.dumps({"workspace_dir": str(repo), "provider": "ollama",
+                                                       "model": "qwen3"})))
+        db.commit()
+
+
+@pytest.mark.parametrize("edited, task", [(("app.py",), True), (("app.py", "calc.py"), False)])
+def test_a_coding_tools_reply_counts_the_files_its_own_steps_changed(tmp_path, engine, edited, task):
+    """A Build › Code reply before the change, not decided, whose files are
+    read from its session's own log: on app.py alone (a file the change did
+    not touch) it leaves the change a task; on calc.py too, with no commit
+    since, it is in the change: no task. Both answers are final."""
+    repo = _shop(tmp_path)
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    home = tmp_path / "home"
+    _tool_session(engine, home, repo, "b1", {"u1": edited})
+    _other_row(engine, repo, sid="b1", ref="b1:u1", at="2026-12-01T09:30:00", surface=SB.SURFACE_TOOL)
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    made = _made(engine, repo, home)
+    assert [(t.ref, t.commit) for t in made] == ([("s1:t1", one)] if task else [])
+    assert _final("s1:t1")
+
+
+def test_a_coding_tools_reply_whose_start_its_log_lost_may_have_changed_any_file(tmp_path, engine):
+    """The same reply on app.py alone, but its session's log no longer holds
+    its start (trimmed from the head): its steps may not all be there, so its
+    files are not known and the change may hold it: no task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    home = tmp_path / "home"
+    _tool_session(engine, home, repo, "b1", {"u1": ("app.py",)}, cut=("u1",))
+    _other_row(engine, repo, sid="b1", ref="b1:u1", at="2026-12-01T09:30:00", surface=SB.SURFACE_TOOL)
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    assert _made(engine, repo, home) == []
+
+
+@pytest.mark.parametrize("named, task", [(("app.py",), True), (("app.py", "calc.py"), False)])
+def test_a_kept_attempt_counts_the_files_its_card_names(tmp_path, engine, named, task):
+    """An attempt kept before the change (decided after it, so only its card
+    says what it touched): on app.py alone the change is still a task; on
+    calc.py too, with no commit since, the change may hold it: no task."""
+    repo = _shop(tmp_path)
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    _tries_session(engine, repo, "s7", "u1", {"a1": named})
+    _other_row(engine, repo, sid="s7", ref="s7:u1:a1", at="2026-12-01T09:30:00", unit=SB.UNIT_ATTEMPT,
+               verdict=SB.KEPT, how=SB.HOW_ATTEMPT_KEPT, decided="2026-12-02T09:00:00")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == ([("s1:t1", one)] if task else [])
+
+
+def test_a_kept_attempt_whose_card_may_have_cut_its_files_may_have_changed_any_file(tmp_path, engine):
+    """A card keeps at most ``attempts.MAX_FILES`` names: one that names that
+    many may have left some out, so the attempt's files are not known and the
+    change may hold it: no task."""
+    from iron_jarvis.harness import attempts as A
+
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    _tries_session(engine, repo, "s7", "u1", {"a1": tuple(f"docs/note{i}.md" for i in range(A.MAX_FILES))})
+    _other_row(engine, repo, sid="s7", ref="s7:u1:a1", at="2026-12-01T09:30:00", unit=SB.UNIT_ATTEMPT,
+               verdict=SB.KEPT, how=SB.HOW_ATTEMPT_KEPT, decided="2026-12-02T09:00:00")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    assert _made(engine, repo) == []
+
+
+#: Work whose files cannot be read, each kind as the record holds it: a
+#: Build › Code reply whose session is no longer on record (the review's TOOL
+#: probe), a kept attempt whose card is not on record (its ATTEMPT probe),
+#: and a Chat › Code reply that changed files through a command alone.
+NOT_READ = {
+    "coding_tool": {"sid": "b1", "ref": "b1:u1", "surface": SB.SURFACE_TOOL, "how": SB.HOW_COMMITTED},
+    "attempt": {"sid": "s7", "ref": "s7:u1:a1", "unit": SB.UNIT_ATTEMPT, "how": SB.HOW_ATTEMPT_KEPT},
+    "command": {"sid": "s0", "ref": "s0:t1", "how": SB.HOW_COMMITTED},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(NOT_READ))
+@pytest.mark.parametrize("decided, task", [
+    ("", True),  # kept, no decision time on record: decided when it was written
+    ("2026-11-24T12:20:00", True),  # kept before the change's parent was made
+    ("2026-11-24T12:31:00", False),  # kept only after the parent was made: may be in the change
+])
+def test_work_whose_files_cannot_be_read_is_out_of_a_change_only_when_kept_before_its_parent(
+        tmp_path, engine, kind, decided, task):
+    """The review's probes: work a week before the change (on app.py, but
+    nothing on record says so), then a commit of app.py alone, which the
+    change (calc.py and a NEW test) is made from. Kept before that commit was
+    made: it was kept there or before, so the change is a task. Kept only
+    after: it may be in the change (calc.py had no commit since): no task."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-11-20T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER,
+                                          "app.py": "x = 1\n"})
+    spec = dict(NOT_READ[kind])
+    if kind == "command":
+        two_reply_session(engine, repo, [("t1", "Tidy the app with a script.", (), "2026-11-24T12:00:00")],
+                          sid="s0")
+        with session_scope(engine) as db:
+            row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == "s0:t1")).one()
+            row.decided_at = datetime.fromisoformat(decided) if decided else None
+            db.add(row)
+            db.commit()
+    else:
+        _other_row(engine, repo, at="2026-11-24T12:00:00", verdict=SB.KEPT, decided=decided, **spec)
+    commit(repo, "2026-11-24T12:30:00Z", {"app.py": "x = 2\n"})
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    made = _made(engine, repo, tmp_path / "home")
+    assert [(t.ref, t.commit) for t in made] == ([("s1:t1", one)] if task else [])
+    assert _final("s1:t1")

@@ -222,6 +222,17 @@ CANNOT_NO_TASK = (
     "Nothing here can be tested at night yet: it needs a change you kept from Chat › Code whose check "
     "passed and whose commit added or changed tests."
 )
+#: Said instead of :data:`CANNOT_NO_TASK` where kept changes of that kind
+#: were set aside (:func:`look`): one may also hold other work, or the work
+#: done before them could not all be read yet.
+CANNOT_MIXED = (
+    "Nothing here can be tested at night yet: the changes you kept here that could otherwise be used may "
+    "also hold other work done here (another request's, or a coding tool's), so none is used."
+)
+CANNOT_UNREAD = (
+    "Nothing here can be tested at night yet: your kept changes here, with the work done here before them, "
+    "could not all be read, so none is used yet. It looks again later."
+)
 #: Under the switch (and in chat) when the newest night the nightly test
 #: looked here graded nothing.
 LAST_NIGHT = "No test ran here on the night of {night}: {why}."
@@ -246,6 +257,9 @@ WHY_FAILED_TO_RUN = "the model's run did not finish"
 #: A folder's reasons for a night with no test.
 WHY_NO_MODEL = "no model of this folder's record worked in Chat › Code"
 WHY_NO_TASK = "no change kept here in Chat › Code has a passed check and tests added after it"
+WHY_MIXED = ("the changes kept here that could otherwise be used may also hold other work done here "
+             "(another request's, or a coding tool's)")
+WHY_UNREAD = "the kept changes here, with the work done here before them, could not all be read yet"
 WHY_ALL_DRAWN = "every change kept here was already tested on these models in this version of Iron Jarvis"
 WHY_UNUSABLE = "the changes kept here could not be used ({why})"
 WHY_NOT_COUNTED = "a test ran but was not counted ({why})"
@@ -317,9 +331,16 @@ class Other:
     ended_at: datetime
     folder: str
     work_folder: str
-    #: The absolute paths its file tools made or changed; () = not known (a
-    #: command's changes, an attempt, a coding tool's turn).
+    #: The absolute paths its file tools made or changed (a Chat › Code
+    #: reply's own, a coding tool's own finished steps in its session's log,
+    #: the files a plain copy's attempt card names); () = not known (a
+    #: command's changes, a session or card no longer on record).
     files: tuple[str, ...] = ()
+    #: Repository-relative names (a kept attempt's card, on its branch).
+    names: tuple[str, ...] = ()
+    #: When the record decided it KEPT (naive UTC; a kept row with no
+    #: decision time on record: when it was written); None = not kept.
+    kept_at: "datetime | None" = None
 
 
 @dataclass(frozen=True)
@@ -419,67 +440,194 @@ def _naive_at(seconds: int) -> datetime:
     return datetime.fromtimestamp(int(seconds), tz=timezone.utc).replace(tzinfo=None)
 
 
+def _attempt_files(messages: "list[Any]") -> "dict[str, tuple[tuple[str, ...], bool]]":
+    """``{"<turn>:<attempt>": (the files its card names, they are named
+    from the picked folder (a plain copy's card) rather than the
+    repository)}`` of every attempt card on a session's reply lines. An
+    attempt whose card names none, or as many as a card keeps
+    (``attempts.MAX_FILES``: more may have been left out), is not here: its
+    files are not known. Pure; never raises."""
+    from ..harness import attempts as A
+
+    out: dict[str, tuple[tuple[str, ...], bool]] = {}
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") != "assistant" or not m.get("turnId"):
+            continue
+        try:
+            card = A.saved_card(m.get(A.LINE_KEY))
+        except Exception:  # noqa: BLE001 — a card not read: its attempts' files are not known
+            continue
+        if card is None:
+            continue
+        plain = card.get("plain") is True
+        for it in card.get("items") or []:
+            names = tuple(str(f) for f in it.get("files") or [] if isinstance(f, str) and f.strip())
+            if it.get("id") and names and len(names) < A.MAX_FILES:
+                out[f"{m['turnId']}:{it['id']}"] = (names, plain)
+    return out
+
+
+def _log_events(home: Any, sid: str) -> "list[dict[str, Any]] | None":
+    """A Build › Code session's own log (``hosted/events``, bounded by the
+    log's own size), only its events that name a turn; None when it could
+    not be read. BLOCKING (one file)."""
+    from ..hosted.events import session_dir
+
+    try:
+        with open(Path(session_dir(home, sid)) / "events.jsonl", "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    out: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if b'"turn"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            out.append(ev)
+    return out
+
+
+def _turn_files(events: "list[dict[str, Any]]", folder: str) -> "dict[str, tuple[str, ...]]":
+    """``{turn: the paths its tool's own finished file steps changed}``
+    (``panes.tool_paths``, as the coding record saw them to note the reply),
+    each in its step's own spelling made absolute from ``folder``. A turn
+    whose start (its ``user`` event, always a turn's first) the log no
+    longer holds lost steps from its head, and a turn with no such step
+    changed files some other way: neither is here (not known). Pure."""
+    from ..hosted import panes as PN
+
+    by_turn: dict[str, list[dict[str, Any]]] = {}
+    begun: set[str] = set()
+    for ev in events:
+        turn = str(ev.get("turn") or "")
+        if not turn:
+            continue
+        by_turn.setdefault(turn, []).append(ev)
+        if ev.get("type") == "user":
+            begun.add(turn)
+    out: dict[str, tuple[str, ...]] = {}
+    for turn, evs in by_turn.items():
+        if turn not in begun:
+            continue  # its start was cut from the log: its steps are not all there
+        mine: list[str] = []
+        for steps in PN.tool_paths(evs, folder).values():
+            raw = str((steps[0] if steps else {}).get("path") or "").strip()
+            if raw:
+                mine.append(raw if os.path.isabs(raw) else os.path.join(folder, raw))
+        if mine:
+            out[turn] = tuple(mine)
+    return out
+
+
+#: One row of the folder's other recorded work as :meth:`_OtherWork.upto`
+#: reads it: ``(ref, session, ended, unit, folder, surface, kept_at)``.
+_Row = "tuple[str, str, datetime, str, str, str, datetime | None]"
+#: One Chat › Code session's facts (:meth:`_OtherWork._facts_of`): which of
+#: the user's messages each turn answered, each turn's files, its working
+#: folder, its attempts' files (:func:`_attempt_files`).
+_Facts = "tuple[dict[str, int], dict[str, list[str]], str, dict[str, tuple[tuple[str, ...], bool]]]"
+
+
 class _OtherWork:
     """The folder's other recorded work for one look (one :func:`pieces`
     call): every ``source="work"`` row of the folder that was not thrown,
     any surface, unit, check or decision, read BY TIME up to the kept change
-    being judged (:meth:`upto`), each session's messages read once (only the
-    facts are kept, never the session). BLOCKING; never raises."""
+    being judged (:meth:`upto`), each session read once (only the facts are
+    kept, never the session): a Chat › Code session's messages and attempt
+    cards, a Build › Code session's own log (``home``: the daemon's home
+    folder; None = not read). BLOCKING; never raises."""
 
-    def __init__(self, engine: Any, key: str) -> None:
+    def __init__(self, engine: Any, key: str, home: Any = None) -> None:
         self.engine = engine
         self.key = key
-        #: ``{session: (which message each turn answered, each turn's
-        #: files, its working folder)}``; None = not read.
-        self._facts: dict[str, "tuple[dict[str, int], dict[str, list[str]], str] | None"] = {}
-        self._reads: dict[int, "tuple[list[tuple[str, str, datetime, str, str]], int | None] | None"] = {}
+        self.home = home
+        #: ``{Chat › Code session: its facts}``; None = not read.
+        self._facts: "dict[str, _Facts | None]" = {}
+        #: ``{Build › Code session: ({turn: its files}, its folder)}``; None
+        #: = not read.
+        self._tools: "dict[str, tuple[dict[str, tuple[str, ...]], str] | None]" = {}
+        self._reads: "dict[int, tuple[list[_Row], int | None] | None]" = {}
 
-    def _facts_of(self, sid: str, row: Any = None) -> "tuple[dict[str, int], dict[str, list[str]], str] | None":
-        """One session's facts; ``row``: the session already read."""
+    def _facts_of(self, sid: str, row: Any = None) -> "_Facts | None":
+        """One Chat › Code session's facts; ``row``: the session already
+        read."""
         if sid not in self._facts:
             from ..harness import sessions as S
 
             try:
                 if row is None and sid:
                     row = SB._chat_row(self.engine, sid)  # noqa: SLF001
-                self._facts[sid] = None if row is None else (
-                    _asked(S._messages(row)), SB._documents_by_turn(row),  # noqa: SLF001
-                    S.folder_of(row) or S.checkout_of(row))
+                if row is None:
+                    self._facts[sid] = None
+                else:
+                    messages = S._messages(row)  # noqa: SLF001
+                    self._facts[sid] = (_asked(messages), SB._documents_by_turn(row),  # noqa: SLF001
+                                        S.folder_of(row) or S.checkout_of(row), _attempt_files(messages))
             except Exception:  # noqa: BLE001 — not read: its files are not known
                 self._facts[sid] = None
         return self._facts[sid]
 
-    def upto(self, at: int) -> "tuple[list[tuple[str, str, datetime, str, str]], int | None] | None":
+    def _tool_facts(self, sid: str) -> "tuple[dict[str, tuple[str, ...]], str] | None":
+        """One Build › Code session's ``({turn: its files}, its folder)``
+        (:func:`_turn_files` over its own log). None when the session, its
+        folder or its log could not be read."""
+        if sid not in self._tools:
+            got: "tuple[dict[str, tuple[str, ...]], str] | None" = None
+            try:
+                if sid and self.home:
+                    from ..hosted import store
+
+                    row = store.get(self.engine, sid)
+                    folder = str(getattr(row, "folder", "") or "") if row is not None else ""
+                    events = _log_events(self.home, sid) if folder else None
+                    if events is not None:
+                        got = (_turn_files(events, folder), folder)
+            except Exception:  # noqa: BLE001 — not read: its files are not known
+                log.debug("the nightly test could not read Build › Code session %s", sid, exc_info=True)
+                got = None
+            self._tools[sid] = got
+        return self._tools[sid]
+
+    def upto(self, at: int) -> "tuple[list[_Row], int | None] | None":
         """``(rows, cut)``: the work recorded here that ended at or before
         ``at`` (whole seconds, as git dates the commit), newest first, at
-        most :data:`OTHERS_READ` rows ``(ref, session, ended, unit,
-        folder)``; ``cut`` = the time (whole seconds) of the oldest row read
-        when there is MORE (rows that ended then or earlier were not all
-        read), None when every one was read. Work recorded after the change
-        was made is never read: it cannot be in it. None when the record
-        could not be read."""
+        most :data:`OTHERS_READ` rows ``(ref, session, ended, unit, folder,
+        surface, kept_at)``; ``cut`` = the time (whole seconds) of the
+        oldest row read when there is MORE (rows that ended then or earlier
+        were not all read), None when every one was read. Work recorded after
+        the change was made is never read: it cannot be in it. None when the
+        record could not be read."""
         if at in self._reads:
             return self._reads[at]
         C = SB.CodingOutcome
         most = int(OTHERS_READ)
-        got: "tuple[list[tuple[str, str, datetime, str, str]], int | None] | None"
+        got: "tuple[list[_Row], int | None] | None"
         try:
             with session_scope(self.engine) as db:
                 raw = db.exec(
-                    select(C.ref, C.session_id, C.created_at, C.unit, C.folder)
+                    select(C.ref, C.session_id, C.created_at, C.unit, C.folder, C.surface, C.verdict,
+                           C.decided_at)
                     .where(C.folder_key == self.key, C.source == SB.SOURCE_WORK, C.verdict != SB.THROWN,
                            C.created_at < _naive_at(at + 1))
                     .order_by(col(C.created_at).desc(), col(C.ref).desc()).limit(most + 1)
                 ).all()
-            rows: list[tuple[str, str, datetime, str, str]] = []
+            rows: "list[_Row]" = []
             oldest = at
-            for ref, sid, when, unit, folder in raw[:most]:
+            for ref, sid, when, unit, folder, surface, verdict, decided in raw[:most]:
                 ended = _naive_utc(when)
                 if ended is None:
                     raise ValueError("a row of the record has no time")
                 oldest = _epoch(ended)
                 if ref:
-                    rows.append((str(ref), str(sid or ""), ended, str(unit or ""), str(folder or "")))
+                    # Kept: when the record decided so; a kept row with no
+                    # decision time on record was written decided.
+                    kept_at = (_naive_utc(decided) or ended) if verdict == SB.KEPT else None
+                    rows.append((str(ref), str(sid or ""), ended, str(unit or ""), str(folder or ""),
+                                 str(surface or ""), kept_at))
             # More than one read takes: rows that ended at ``oldest`` or
             # earlier were not all read.
             got = (rows, oldest if len(raw) > most else None)
@@ -489,32 +637,53 @@ class _OtherWork:
         self._reads[at] = got
         return got
 
-    def other(self, row: "tuple[str, str, datetime, str, str]") -> "tuple[Other, str, bool]":
+    def other(self, row: "_Row") -> "tuple[Other, str, bool]":
         """``(the work, its session, it answered its session's first
-        message)`` of one row :meth:`upto` read."""
-        ref, sid, ended, unit, folder = row
+        message)`` of one row :meth:`upto` read, with the files the record
+        keeps for it: a Chat › Code reply's own, a kept attempt's card's, a
+        Build › Code reply's own steps in its session's log."""
+        ref, sid, ended, unit, folder, surface, kept_at = row
         turn = _turn_of(ref, sid, unit)
-        facts = self._facts_of(sid) if turn else None
         files: tuple[str, ...] = ()
+        names: tuple[str, ...] = ()
         first = False
         work_folder = folder
+        if surface == SB.SURFACE_TOOL:
+            tool = self._tool_facts(sid) if turn else None
+            if tool is not None:
+                by_turn, own_folder = tool
+                files = by_turn.get(turn, ())
+                work_folder = own_folder or work_folder
+            return Other(ref=ref, ended_at=ended, folder=folder, work_folder=work_folder, files=files,
+                         kept_at=kept_at), sid, False
+        facts = self._facts_of(sid) if turn else None
         if facts is not None:
-            asked, docs, own_folder = facts
+            asked, docs, own_folder, tries = facts
             first = asked.get(turn, -1) == 0
+            work_folder = own_folder or work_folder
             if unit != SB.UNIT_ATTEMPT:
                 files = tuple(docs.get(turn) or ())
-            work_folder = own_folder or work_folder
-        return Other(ref=ref, ended_at=ended, folder=folder, work_folder=work_folder, files=files), sid, first
+            else:
+                got = tries.get(f"{turn}:{ref.rsplit(':', 1)[-1]}")
+                if got is not None:
+                    listed, plain = got
+                    if plain:
+                        files = tuple(os.path.join(work_folder, n) for n in listed)
+                    else:
+                        names = listed
+        return Other(ref=ref, ended_at=ended, folder=folder, work_folder=work_folder, files=files, names=names,
+                     kept_at=kept_at), sid, first
 
 
-def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
+def pieces(engine: Any, key: str, *, limit: int = PIECES_READ, home: Any = None) -> list[Piece]:
     """The folder's newest kept pieces a task can be made from: Chat › Code
     replies of the user's real work (never a backfilled row: its time is not
     the reply's end), kept, whose own check passed, whose session still
     names the files they changed, the check's command and a first message.
     Each carries whether it answered its session's first message and the
     reader of the folder's other recorded work (:attr:`Piece.reader`, one
-    for the pieces of one call). BLOCKING; never raises."""
+    for the pieces of one call; ``home``: where Build › Code sessions keep
+    their logs). BLOCKING; never raises."""
     from ..harness import council_hosts
     from ..harness import sessions as S
 
@@ -555,7 +724,7 @@ def pieces(engine: Any, key: str, *, limit: int = PIECES_READ) -> list[Piece]:
 
     # The folder's other recorded work is read once a piece's commit is
     # known, by time up to it (:func:`_holds_other_work`).
-    reader = _OtherWork(engine, key)
+    reader = _OtherWork(engine, key, home)
     out: list[Piece] = []
     for ref, sid, at, local_only in got:
         sid = str(sid or "")
@@ -633,14 +802,22 @@ def _held_in_tree(top: str, rev: str, candidates: set[str]) -> "set[str] | None"
     return {c for c in candidates if any(c in line for line in found)}
 
 
-#: ``{piece ref: (its task, read again after)}``: a task found, or a "none"
-#: whose reason cannot change (no test in the change, another change than
-#: the session's first, work another message asked for in the change), is
-#: kept for the process (a kept change's commit never moves); a "none" that
-#: can change (no commit after the reply YET, a git read that failed, the
-#: folder's earlier work not all read) is read again after
+#: Why a kept piece made no task (:func:`look`): it is not of the kind
+#: (:data:`CANNOT_NO_TASK`), or it was SET ASIDE: its change may also hold
+#: other work (:data:`CANNOT_MIXED`), or what it and the work before it
+#: needed could not all be read yet (:data:`CANNOT_UNREAD`).
+NOT_OF_THE_KIND = "none"
+SET_ASIDE_MIXED = "mixed"
+SET_ASIDE_UNREAD = "unread"
+
+#: ``{piece ref: (its task, read again after, why none)}``: a task found, or
+#: a "none" whose reason cannot change (no test in the change, another
+#: change than the session's first, work another message asked for in the
+#: change), is kept for the process (a kept change's commit never moves); a
+#: "none" that can change (no commit after the reply YET, a git read that
+#: failed, the folder's earlier work not all read) is read again after
 #: :data:`TASK_RECHECK_S`. At most :data:`TASKS_KEPT`.
-_TASKS: "dict[str, tuple[ReplayTask | None, float]]" = {}
+_TASKS: "dict[str, tuple[ReplayTask | None, float, str]]" = {}
 TASKS_KEPT = 500
 TASK_RECHECK_S = 3600.0
 #: ``{a piece of work's ref: (the commit that kept it or "", read again
@@ -655,18 +832,38 @@ def _known(ref: str) -> bool:
     return got is not None and time.monotonic() < got[1]
 
 
-def task_of(piece: Piece) -> "ReplayTask | None":
-    """The task one kept piece makes, read from the folder's git history;
-    None when it makes none. Kept as :data:`_TASKS` says. BLOCKING; never
-    raises."""
+def look(piece: Piece) -> "tuple[ReplayTask | None, str]":
+    """``(the task one kept piece makes, why none)``, read from the
+    folder's git history: the task, else None and :data:`NOT_OF_THE_KIND`,
+    :data:`SET_ASIDE_MIXED` or :data:`SET_ASIDE_UNREAD`. Kept as
+    :data:`_TASKS` says. BLOCKING; never raises."""
     got = _TASKS.get(piece.ref)
     if got is not None and time.monotonic() < got[1]:
-        return got[0]
-    task, final = _task_of(piece)
+        return got[0], got[2]
+    task, final, why = _task_of(piece)
+    why = "" if task is not None else why
     if len(_TASKS) >= TASKS_KEPT:
         _TASKS.clear()
-    _TASKS[piece.ref] = (task, _FOREVER if final else time.monotonic() + TASK_RECHECK_S)
-    return task
+    _TASKS[piece.ref] = (task, _FOREVER if final else time.monotonic() + TASK_RECHECK_S, why)
+    return task, why
+
+
+def task_of(piece: Piece) -> "ReplayTask | None":
+    """The task one kept piece makes (:func:`look`); None when it makes
+    none. BLOCKING; never raises."""
+    return look(piece)[0]
+
+
+def set_aside_why(whys: "list[str]", mixed: str, unread: str, none: str) -> str:
+    """Of the words for a folder whose kept pieces made no task, the one
+    that is true: ``mixed`` when one was set aside as it may also hold other
+    work, else ``unread`` when one was set aside as what it needed could not
+    all be read yet, else ``none``. Pure."""
+    if SET_ASIDE_MIXED in whys:
+        return mixed
+    if SET_ASIDE_UNREAD in whys:
+        return unread
+    return none
 
 
 def _epoch(when: datetime) -> int:
@@ -766,21 +963,35 @@ def _last_commits(top: str, parent: str, touched: "set[str]", since: int) -> "di
     return out
 
 
+def _made_at(top: str, rev: str) -> "int | None":
+    """When the commit ``rev`` was made (whole seconds); None when git could
+    not say. BLOCKING (one git read)."""
+    got = _git(["show", "-s", "--format=%ct", rev], top)
+    when = got.out.strip() if got.code == 0 else ""
+    return int(when) if when.isdigit() else None
+
+
 def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: str, at: int,
                       touched: "set[str]") -> "bool | None":
     """Does the kept change ``commit`` (made at ``at``, after ``parent``,
     touching ``touched``) hold work its session's first message never asked
     for: another piece of the folder's recorded work (:class:`_OtherWork`: a
-    reply to a later message or a steer, another session's, a coding tool's;
-    never this piece or another reply to its session's first message) that
-    ended at or before the change was made and may be in it?
+    reply to a later message or a steer, another session's, a coding tool's,
+    a kept attempt; never this piece or another reply to its session's first
+    message) that ended at or before the change was made and may be in it?
 
     FILE BY FILE: its work on a file the change touches is in the change
     when no commit up to the parent touched THAT file at or after the work
     ended (a commit that kept another of its files, the parent included,
-    says nothing about this one). Work whose files are not known (a
-    command's changes, a coding tool's turn, an attempt) may have changed
-    any file the change touches.
+    says nothing about this one). Its files are those the record keeps (a
+    Chat › Code reply's own, a coding tool's own finished steps in its
+    session's log, a kept attempt's card: :meth:`_OtherWork.other`). Work
+    whose files cannot be read (a command's changes, a session, log or card
+    no longer on record, a log that lost the turn's start, a card that may
+    have left names out) is out of the change when the record KEPT it before
+    the parent was made (a commit, merge, pull request or kept attempt the
+    user pressed for before the commit the change was made from); else it
+    may have changed any file the change touches.
 
     The work is read BY TIME, up to the change (:meth:`_OtherWork.upto`);
     when there is more than one read takes, what was not read ended at or
@@ -801,6 +1012,7 @@ def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: 
     last = _last_commits(top, parent, touched, min(ends))
     if last is None:
         return None
+    parent_at: "int | None" = None
     for row in rows:
         other, sid, first = reader.other(row)
         if other.ref == piece.ref or (sid == piece.session_id and first):
@@ -808,7 +1020,17 @@ def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: 
         end = _epoch(other.ended_at)
         if end > at:
             continue  # it ended after the change was made: not in it
-        files = set(_repo_paths(other.files, other.work_folder, offset)) & touched if other.files else touched
+        if other.files or other.names:
+            files = (set(_repo_paths(other.files, other.work_folder, offset)) | set(other.names)) & touched
+        else:
+            if other.kept_at is not None:
+                if parent_at is None:
+                    parent_at = _made_at(top, parent)
+                    if parent_at is None:
+                        return None
+                if _epoch(other.kept_at) < parent_at:
+                    continue  # kept before the commit the change was made from: not in it
+            files = touched  # its files cannot be read: it may have changed any of them
         if any(last[f] < end for f in files):
             return True  # a file of its work had no commit since it ended: in the change
     if cut is not None and any(last[f] < cut for f in touched):
@@ -816,9 +1038,9 @@ def _holds_other_work(piece: Piece, top: str, offset: str, commit: str, parent: 
     return False
 
 
-def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
-    """``(the task one kept piece makes, final)``, read from the folder's git
-    history; None when it makes none: a reply that did not answer its
+def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool, str]":
+    """``(the task one kept piece makes, final, why none)``, read from the
+    folder's git history; None when it makes none: a reply that did not answer its
     session's first message (a later message or a steer asked for it), not a
     repository, no commit of its files after the reply, a first commit, a
     change that is not the session's FIRST kept change (its request, the
@@ -827,22 +1049,25 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
     (:func:`_holds_other_work`: the latter is read again), no test the change added
     or changed or more than :data:`TESTS_MAX`, a request that carries a line
     of those tests. ``final`` False = that can change (read again later).
-    BLOCKING (bounded git reads); never raises."""
+    ``why``: :data:`SET_ASIDE_MIXED` or :data:`SET_ASIDE_UNREAD` for a change
+    set aside (:func:`_holds_other_work`), :data:`SET_ASIDE_UNREAD` too for a
+    read of the change that failed, else :data:`NOT_OF_THE_KIND`. BLOCKING
+    (bounded git reads); never raises."""
     try:
         if not piece.first_asked:
-            return None, True  # the request, the session's first message, did not ask for its work
+            return None, True, NOT_OF_THE_KIND  # the request, the session's first message, did not ask for it
         top, offset, commit, parent, final, at = _change_after(piece.folder, piece.work_folder, piece.files,
                                                                piece.ended_at)
         if not commit or not parent:
-            return None, final
+            return None, final, NOT_OF_THE_KIND
         if piece.first_ref:
             first, first_final = _first_change(piece)
             if first != commit:
-                return None, first_final
+                return None, first_final, NOT_OF_THE_KIND
         diff = _git(["diff-tree", "-r", "--no-commit-id", "--no-renames", "--name-status", "-z", parent, commit],
                     top)
         if diff.code != 0:
-            return None, False
+            return None, False, SET_ASIDE_UNREAD
         fields = diff.out.split("\0")
         touched: set[str] = set()
         tests: list[str] = []
@@ -857,18 +1082,18 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
                 if status == "A":
                     added.append(path)
         if not tests or len(tests) > TESTS_MAX:
-            return None, True
+            return None, True, NOT_OF_THE_KIND
         mixed = _holds_other_work(piece, top, offset, commit, parent, at, touched)
         if mixed is None:
-            return None, False
+            return None, False, SET_ASIDE_UNREAD
         if mixed:
-            return None, True  # another message's (or session's) work is in the change
+            return None, True, SET_ASIDE_MIXED  # another message's (or session's) work may be in it
         lines: set[str] = set()
         digests: set[str] = set()
         for path in tests:
             now = _git(["show", f"{commit}:{path}"], top, keep_bytes=True)
             if now.code != 0:
-                return None, False
+                return None, False, SET_ASIDE_UNREAD
             lines |= _lines(now.stdout)
             digests.add(_digest(now.stdout))
         # The held-out text is only what the folder did NOT hold before the
@@ -876,19 +1101,19 @@ def _task_of(piece: Piece) -> "tuple[ReplayTask | None, bool]":
         # import, a changed test's old lines) is in the run folder anyway.
         held = _held_in_tree(top, parent, lines)
         if held is None:
-            return None, False
+            return None, False, SET_ASIDE_UNREAD
         lines -= held
         if any(line in piece.request for line in lines):
-            return None, True  # the request itself carries the graded tests
+            return None, True, NOT_OF_THE_KIND  # the request itself carries the graded tests
         return ReplayTask(
             ref=piece.ref, folder=piece.folder, key=RF.key(piece.folder), top=top, offset=offset,
             commit=commit, parent=parent, tests=tuple(tests), added=tuple(added),
             request=piece.request, command=piece.command, local_only=piece.local_only,
             lines=frozenset(lines), digests=frozenset(digests), changed=frozenset(touched),
-        ), True
+        ), True, ""
     except Exception:  # noqa: BLE001
         log.warning("the nightly test could not read the change of %s", piece.ref, exc_info=True)
-        return None, False
+        return None, False, SET_ASIDE_UNREAD
 
 
 def one_per_change(tasks: "list[ReplayTask]") -> "list[ReplayTask]":
@@ -1952,12 +2177,13 @@ async def night_pass(d: Any, *, now: "datetime | None" = None, cap: int = RUNS_A
                 if not models:
                     notes[key] = (0, WHY_NO_MODEL)
                     continue
-                got = await asyncio.to_thread(pieces, engine, key)
+                got = await asyncio.to_thread(pieces, engine, key, home=home)
                 # One task per kept change (oldest piece first).
-                made = one_per_change(
-                    [t for t in [await asyncio.to_thread(task_of, p) for p in reversed(got)] if t])
+                looked = [await asyncio.to_thread(look, p) for p in reversed(got)]
+                made = one_per_change([t for t, _why in looked if t])
                 if not made:
-                    notes[key] = (0, WHY_NO_TASK)
+                    # A kept change set aside is said as set aside.
+                    notes[key] = (0, set_aside_why([w for _t, w in looked], WHY_MIXED, WHY_UNREAD, WHY_NO_TASK))
                     continue
                 for provider, model in models:
                     done = await asyncio.to_thread(drawn, engine, key, provider, model, version)
@@ -2171,15 +2397,20 @@ def offer(platform: Any, folder: Any) -> dict[str, Any]:
         return {"can": False, "models": [], "why": CANNOT_PAY}
     labels = [f"{p}/{m}" for p, m in free]
     deadline = time.monotonic() + OFFER_LOOK_S
+    whys: list[str] = []
     try:
-        for piece in pieces(engine, key):
+        for piece in pieces(engine, key, home=getattr(getattr(platform, "config", None), "home", None)):
             if not _known(piece.ref) and time.monotonic() > deadline:
                 return {"can": True, "models": labels, "why": ""}
-            if task_of(piece) is not None:
+            task, why = look(piece)
+            if task is not None:
                 return {"can": True, "models": labels, "why": ""}
+            whys.append(why)
     except Exception:  # noqa: BLE001 — not known: offered
         return {"can": True, "models": labels, "why": ""}
-    return {"can": False, "models": labels, "why": CANNOT_NO_TASK}
+    # A kept change set aside is said as set aside, never as no such change.
+    return {"can": False, "models": labels,
+            "why": set_aside_why(whys, CANNOT_MIXED, CANNOT_UNREAD, CANNOT_NO_TASK)}
 
 
 def switch(platform: Any, folder: Any) -> dict[str, Any]:

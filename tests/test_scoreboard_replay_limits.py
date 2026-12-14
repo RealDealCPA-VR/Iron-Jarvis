@@ -31,8 +31,9 @@ from iron_jarvis.core.db import session_scope
 from iron_jarvis.harness import scoreboard as SB
 from iron_jarvis.harness_bench import replay as R
 from iron_jarvis.harness_bench import replay_folders as RF
-from tests.test_scoreboard_replay_task import (  # noqa: F401 — the fixture
-    CALC, RUNNER, TEST_CALC, commit, engine, git, kept_piece, make_repo, only_task,
+from tests.test_scoreboard_replay_task import (  # noqa: F401 — the fixtures
+    CALC, CALC_MUL, REQUEST, RUNNER, TEST_CALC, TEST_MUL, commit, engine, fresh_reads, git, kept_piece, make_repo,
+    only_task, two_reply_session,
 )
 
 NIGHT = datetime(2026, 12, 10, 23, 30)
@@ -598,6 +599,66 @@ def test_the_switch_is_offered_only_where_a_model_can_be_tested(tmp_path, engine
     kept_piece(engine, ok, sid="k1")
     got = SP.panel(engine, str(ok), platform=platform)["nightly"]
     assert (got["offered"], got["why"], got["on"]) == (True, "", False)
+
+
+#: The review's probe_panel folder: before the kept change, work on app.py
+#: committed alone (the change's parent), then a Chat › Code reply asked to
+#: add mul whose kept change (calc.py and its test) passed its check.
+TEST_CALC2 = TEST_CALC + TEST_MUL.replace("from calc import mul\n\n\n", "\nfrom calc import mul\n\n\n")
+
+
+@pytest.mark.parametrize("case", ["kept", "mixed", "unread"])
+def test_a_folder_whose_kept_changes_were_set_aside_says_the_real_reason(tmp_path, engine, monkeypatch, case):
+    """``kept``: the review's probe, a Build › Code reply the day before kept
+    before the change's parent was made: the switch is offered. ``mixed``:
+    the same reply not decided, its files not on record, so the change may
+    hold it: the panel, chat's record answer and the night each say so, never
+    that no such change exists. ``unread``: more work before the change than
+    one read takes: each says that work could not all be read yet."""
+    from iron_jarvis.harness import scoreboard_panel as SP
+    from iron_jarvis.improve import budget
+    from iron_jarvis.improve import night_review as NR
+    from iron_jarvis.settings import records_scoreboard as RS
+
+    monkeypatch.setattr(budget, "_pays", lambda platform, p, m: False)
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-11-20T09:00:00Z", {"calc.py": CALC, "tests/test_calc.py": TEST_CALC, "run_tests.py": RUNNER,
+                                          "app.py": "x = 1\n"})
+    if case in ("kept", "mixed"):
+        with session_scope(engine) as db:
+            db.add(SB.CodingOutcome(
+                folder_key=SB.folder_key(str(repo)), folder=str(repo), session_id="b1", ref="b1:u1",
+                surface=SB.SURFACE_TOOL, unit=SB.UNIT_REPLY, tool="claude-code", provider="anthropic", model="claude",
+                verdict=SB.KEPT if case == "kept" else "", how=SB.HOW_COMMITTED if case == "kept" else "",
+                created_at=datetime(2026, 11, 30, 12, 0, 0)))
+            db.commit()
+    commit(repo, "2026-11-30T12:30:00Z", {"app.py": "x = 2\n"})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_calc.py": TEST_CALC2})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_calc.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    if case == "unread":
+        two_reply_session(engine, repo, [("t1", "Write a README.", ("README.md",), "2026-12-01T10:20:00"),
+                                         ("t2", "Make the README longer.", ("README.md",), "2026-12-01T10:40:00")],
+                          sid="s3")
+        monkeypatch.setattr(R, "OTHERS_READ", 2)
+    config = Config(home=tmp_path / "home", project_root=tmp_path)
+    config.nightly_test_folders = [str(repo)]
+    platform = SimpleNamespace(engine=engine, config=config, providers=None)
+    got = SP.panel(engine, str(repo), platform=platform)["nightly"]
+    if case == "kept":
+        assert (got["offered"], got["why"]) == (True, "")
+        return
+    cannot, why = (R.CANNOT_MIXED, R.WHY_MIXED) if case == "mixed" else (R.CANNOT_UNREAD, R.WHY_UNREAD)
+    assert (got["offered"], got["why"]) == (False, cannot)
+    told = RS.report(platform, None, str(repo), "", phone=False, withhold=False, settle=False)
+    assert cannot in [ln.strip() for ln in told.output.splitlines()], told.output
+    monkeypatch.setattr(NR, "busy_reason", lambda d, at, asked=None: "")
+    assert asyncio.run(R.night_pass(SimpleNamespace(platform=platform), now=NIGHT)) == {
+        "ran": 0, "passed": 0, "held": []}
+    assert SP.panel(engine, str(repo), platform=platform)["nightly"]["last"] == (
+        f"No test ran here on the night of {NIGHT_KEY}: {why}.")
     assert "given again to ollama/qwen3," in got["note"]
     assert f"At most {R.RUNS_A_NIGHT} tests a night, each at most {R.REQUESTS_A_TEST} requests" in got["note"]
     assert "not in a sealed room" in got["note"]
