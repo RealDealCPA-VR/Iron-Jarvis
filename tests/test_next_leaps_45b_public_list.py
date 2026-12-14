@@ -1228,6 +1228,8 @@ def test_a_hosted_result_whose_header_holds_a_name_read_as_a_key_keeps_the_heade
                     headers=[
                         {"name": "X-Workspace", "value": "team-{api_token}", "isRequired": True},
                         {"name": "X-Region", "isRequired": True},
+                        # A key by its place: the header's own name says so.
+                        {"name": "Authorization", "value": "Bearer {value}", "isRequired": True},
                     ],
                 ),
                 name="com.example/ws",
@@ -1236,10 +1238,10 @@ def test_a_hosted_result_whose_header_holds_a_name_read_as_a_key_keeps_the_heade
         "metadata": {},
     }
     (row,) = client.get("/mcp/public-search", params={"q": "ws"}).json()["results"]
-    assert (row["needs"], row["secret_needs"]) == (["api_token", "X-Region"], ["api_token"])
+    assert (row["needs"], row["secret_needs"]) == (["api_token", "X-Region", "value"], ["api_token", "value"])
     (seen,) = client.post("/mcp/import/preview", json={"text": row["add_text"]}).json()["servers"]
     assert seen["asks"] == row["needs"] and seen["secret_asks"] == row["secret_needs"]
-    typed = {"api_token": "typed-value-one", "X-Region": "eu-west"}
+    typed = {"api_token": "typed-value-one", "X-Region": "eu-west", "value": "typed-value-six"}
     res = client.post(
         "/mcp/import/apply",
         json={"text": row["add_text"], "names": [row["add_name"]], "overrides": {row["add_name"]: typed}},
@@ -1248,9 +1250,12 @@ def test_a_hosted_result_whose_header_holds_a_name_read_as_a_key_keeps_the_heade
     assert [a["name"] for a in res.json()["added"]] == [row["add_name"]], res.text
     saved = _saved(client, row["add_name"])
     assert saved["headers"] == {"X-Region": "eu-west"}
-    assert sorted(saved["header_secrets"]) == ["X-Workspace"]
-    assert client.app.state.platform.secrets.get(saved["header_secrets"]["X-Workspace"]) == "team-typed-value-one"
-    assert _plain_files_hold(tmp_path, ("typed-value-one",)) == []
+    secrets = client.app.state.platform.secrets
+    assert {h: secrets.get(n) for h, n in saved["header_secrets"].items()} == {
+        "X-Workspace": "team-typed-value-one",
+        "Authorization": "Bearer typed-value-six",
+    }
+    assert _plain_files_hold(tmp_path, ("typed-value-one", "typed-value-six")) == []
 
 
 def test_a_pasted_config_keeps_every_value_its_box_calls_a_key_in_the_vault(client, no_start, tmp_path):

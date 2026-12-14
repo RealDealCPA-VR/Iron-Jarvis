@@ -44,10 +44,13 @@ sign-in shows 45-a's "Sign in with <company>".
   ``needs`` are the names the add door asks for, read off the door's own
   reading of the add text (a value wholly one ``{x}`` is written with its
   setting's or header's own name, the name the door asks by);
-  ``secret_needs`` the ones the list marks secret, each written into the add
-  text as a password (VS Code's ``inputs``), so the door shows a password box
-  and keeps what is typed in the vault whatever the value is called (a result
-  whose secret the door would not mark is left out); ``optional_needs`` the
+  ``secret_needs`` the ones the door asks for as a key: every one the list
+  marks secret, written into the add text as a password (VS Code's
+  ``inputs``), so the door shows a password box and keeps what is typed in
+  the vault whatever the value is called (a result whose secret the door
+  would not mark is left out), and any other the door reads as a key
+  (``import_config.mark_placeholders``: a name such as ``api_token``, or one
+  a key's place asks for), kept in the vault the same way; ``optional_needs`` the
   ones the list marks optional that the door lets the user leave empty. An
   argument is never optional at the door, so an optional argument is passed
   only when its value is fixed and asks for nothing.
@@ -715,7 +718,8 @@ def finish(
     What a row says it asks for is read off the door's OWN reading of its
     text: ``needs`` are the names the door asks, in its order;
     ``secret_needs`` the ones it marks as a password (every one the list
-    marks secret, or the row is left out); ``optional_needs`` the ones the
+    marks secret, or the row is left out, and any other it reads as a key);
+    ``optional_needs`` the ones the
     list marks optional that the door lets the user leave empty (never an
     argument's: the door will not add without it)."""
     used = {_fold(t) for t in taken}
