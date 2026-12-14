@@ -1180,6 +1180,43 @@ def test_only_these_tools_declare_a_mark(platform):
     assert _declaring(platform, "marks_own_source") == ["grep", "kept_result_read", "read_file", "shell"]
 
 
+def _handbook_bullet(lead: str) -> str:
+    """The Handbook bullet that starts with *lead*, on one line."""
+    text = (Path(__file__).resolve().parents[1] / "docs" / "HANDBOOK.md").read_text(
+        encoding="utf-8").replace("\r\n", "\n")
+    start = text.index(f"- **{lead}**")
+    end = text.find("\n- **", start + 1)
+    return " ".join(text[start:end].split())
+
+
+def test_the_handbook_says_which_outside_answers_are_held_back():
+    """Review 11 (SHOULD): the bullet said that what an extension, the browser
+    add-on, another computer or another coding tool answers is held back when
+    it reads like an order. Two are not: a page the add-on reads is fenced by
+    the add-on itself and handed over WHOLE with a warning above it (Q03,
+    ``browser.tools.fence_page_text``), and the answer the person at another
+    computer types to ``ask_sender`` is fenced, never scanned. The bullet says
+    each as it is, and the code it rests on is pinned here."""
+    from iron_jarvis.agents.remote import DelegateRemoteTool
+    from iron_jarvis.agents.remote_ask import AskSenderTool
+    from iron_jarvis.browser.tools import BrowserReadPageTool, fence_page_text
+    from iron_jarvis.hosted.handoff import HandoffCheckTool
+
+    # What the lanes' fence scans and holds back when it reads like an order.
+    for cls in (type(_mcp_tool({})), HandoffCheckTool, DelegateRemoteTool):
+        assert cls.returns_untrusted_content is True, cls
+    # What it never sees: the add-on's page (kept whole, with a warning) and the typed answer.
+    assert BrowserReadPageTool.returns_untrusted_content is False
+    page, verdict = fence_page_text(ORDER)
+    assert verdict and verdict.get("warning") and ORDER in page and FENCE_TOP in page, page
+    assert AskSenderTool.returns_untrusted_content is False
+    sentences = _handbook_bullet("Only Jarvis's own tools can say which words are theirs.").split(". ")
+    held = [s for s in sentences if "held back" in s and "not held back" not in s]
+    assert held and not any("browser add-on" in s or "types" in s for s in held), held
+    assert any("browser add-on" in s and "warning" in s and "not held back" in s for s in sentences), sentences
+    assert any("another computer" in s and "not checked" in s for s in sentences), sentences
+
+
 #: A document's name, taken by a sorted scan from its pages, written like an
 #: order (the scan flags its first words; the rest is what must never reach
 #: the model).

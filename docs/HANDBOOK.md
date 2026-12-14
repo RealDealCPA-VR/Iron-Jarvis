@@ -454,11 +454,17 @@ line.
   the words held back).
 - **Only Jarvis's own tools can say which words are theirs.** What an
   extension, the browser add-on, another computer or another coding tool
-  answers is always read as words from outside, checked, and held back when
-  it tries to give orders, whatever the answer says about itself. Only the
-  tools above that change a file can set their own words apart, and only
-  Jarvis's own tools that read files and run commands can let a coding
-  session's own project through as its own.
+  answers is always read as words from outside, never as Jarvis's own,
+  whatever the answer says about itself. An extension's answer, and the
+  answer another computer or another coding tool gives to work Jarvis handed
+  it, are also checked, and held back when they read like an order. A page
+  the browser add-on reads is not held back: it is shown whole, as words
+  from outside, with a warning above it when it reads like an order. Nor is
+  the answer a person at another computer types when Jarvis asks them about
+  a task they sent: it is handed over as their words, not checked, and it
+  never approves anything. Only the tools above that change a file can set
+  their own words apart, and only Jarvis's own tools that read files and run
+  commands can let a coding session's own project through as its own.
 - **The words you ask for are yours.** The words you ask Jarvis to write
   into a deck, a document or a form, or to find there, are never read as
   the file's: a change that writes "Never share your password with anyone"
