@@ -460,18 +460,48 @@ function nameOf(el: Element, doc: Document, win: Window | null): string {
   return firstWords(el, win) || (el.getAttribute("title") || "").trim();
 }
 
+/** Only how a control or a row LOOKS, hidden from a screen reader: an icon
+ *  (lucide marks every icon it draws `aria-hidden`), a switch's knob. The
+ *  page capture skips it (`SKIP_SELECTOR`), but a press lands on it. */
+function isDecoration(el: Element): boolean {
+  try {
+    return el.matches("[aria-hidden='true']");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The part a press on `node` lands on, as the page means it: out of every
+ * `aria-hidden` part around it (an icon and its paths, a knob and its dot)
+ * to the element around the outermost one. A press on a row's trash icon is
+ * a press on its button, so it means that row like any press on the button.
+ * Null for no element.
+ */
+function pressedPart(node: Node | null): Element | null {
+  const start = node && node.nodeType === 3 ? node.parentElement : (node as Element | null);
+  if (!start || start.nodeType !== 1) return null;
+  let part: Element = start;
+  for (let a: Element | null = start; a; a = a.parentElement) {
+    if (isDecoration(a) && a.parentElement) part = a.parentElement;
+  }
+  return part;
+}
+
 /**
  * The element a click on `node` means on an Iron Jarvis page: the nearest
- * ROW or CARD around it (a click on a schedule's name means its row), else
- * the nearest control, else the nearest block. Null when it is outside the
- * page's content (`#main-content`), inside a part the page capture never
- * reads (this panel, a dialog, the sidebar, a box being typed in, a hidden
- * part, a terminal's screen), or the whole page itself. Never throws.
+ * ROW or CARD around it (a click on a schedule's name, or on the icon of a
+ * button in its row, means its row), else the nearest control, else the
+ * nearest block. Decided from `pressedPart` (out of any icon or knob first).
+ * Null when it is outside the page's content (`#main-content`), inside a
+ * part the page capture never reads (this panel, a dialog, the sidebar, a
+ * box being typed in, a hidden part, a terminal's screen), or the whole page
+ * itself. Never throws.
  */
 export function meantElement(node: Node | null, doc: Document = document): Element | null {
   try {
-    const start = node && node.nodeType === 3 ? node.parentElement : (node as Element | null);
-    if (!start || start.nodeType !== 1) return null;
+    const start = pressedPart(node);
+    if (!start) return null;
     const root = contentRoot(doc);
     if (!root || !within(root, start) || inSkippedPart(start)) return null;
     let thing = start.closest(THING_SELECTOR);
@@ -488,6 +518,38 @@ export function meantElement(node: Node | null, doc: Document = document): Eleme
     return null;
   } catch {
     return null;
+  }
+}
+
+/** The parts of the page's content a press or a key still reaches while
+ *  pointing: a dialog over the page, and a box being typed in. */
+const PASSING_SELECTOR = [
+  "[role='dialog']",
+  "[role='alertdialog']",
+  "[aria-modal='true']",
+  "dialog",
+  "[contenteditable='']",
+  "[contenteditable='true']",
+  "[contenteditable='plaintext-only']",
+].join(",");
+
+/**
+ * True when `node` is part of the page's content (`#main-content`, its own
+ * empty space included) and not in a dialog or a box being typed in. A pick
+ * keeps every press and key there from the page even when `meantElement`
+ * cannot take it (a nav inside the page, a terminal's screen, the empty
+ * space between cards): what the page would have done never happens. True
+ * when it cannot tell (it fails closed). Exported for tests.
+ */
+export function onPageContent(node: Node | null, doc: Document = document): boolean {
+  try {
+    const el = node && node.nodeType === 3 ? node.parentElement : (node as Element | null);
+    if (!el || el.nodeType !== 1) return false;
+    const root = contentRoot(doc);
+    if (!root || !root.contains(el)) return false;
+    return el.closest(PASSING_SELECTOR) === null;
+  } catch {
+    return true;
   }
 }
 

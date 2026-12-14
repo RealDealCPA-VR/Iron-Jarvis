@@ -14,15 +14,23 @@
  *    carries none, and the model's history holds the user's words only;
  *  - the sent message keeps one line naming what it was about, saved with
  *    the chat;
- *  - Esc cancels, a press the pick cannot take goes through and ends it, a
- *    minute ends it, the keyboard can point (Enter on a focused control),
- *    and going to another page drops what was pointed at;
+ *  - a press on a control's icon or a switch's knob (lucide marks every
+ *    icon `aria-hidden`; a knob is `aria-hidden`) goes to Iron Jarvis like a
+ *    press on the control, and picks its row; a press on the page that the
+ *    pick cannot take (a nav inside the page, its empty space) still never
+ *    reaches the page, and the pick goes on;
+ *  - Esc cancels, a press outside the page (or in a dialog or a box being
+ *    typed in) goes through and ends it, a minute ends it, the keyboard can
+ *    point (Enter or Space on a focused control, a check box, a list to
+ *    choose from; neither the key nor its release reaches the page; keys in
+ *    a text box pass), and going to another page drops what was pointed at;
  *  - on a phone the sheet steps aside while the user clicks; its bar has
  *    Cancel.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Trash2 } from "lucide-react";
 
 const routerState = vi.hoisted(() => ({ pathname: "/schedules" }));
 vi.mock("next/navigation", () => ({
@@ -96,7 +104,41 @@ import { meantElement, pointedFrom } from "@/lib/pageContext";
 
 const SECRETS = ["SECRET-TYPED-NOTE", "SECRET-TYPED-ADDRESS", "SECRET-CHOSEN", "SECRET-DRAFT", "SECRET-TEXTAREA"];
 
-const calls = { del: 0, nav: 0, card: 0 };
+const calls = { del: 0, nav: 0, card: 0, pause: 0, trash: 0, notify: 0, tab: 0, dialog: 0 };
+
+/** Every handler the page could act on, each counted under `key`: a press,
+ *  its release, its click, a double, middle or right click, a key, its
+ *  release. */
+function counted(key: keyof typeof calls) {
+  const n = () => {
+    calls[key] += 1;
+  };
+  return {
+    onClick: n,
+    onPointerDown: n,
+    onPointerUp: n,
+    onMouseDown: n,
+    onMouseUp: n,
+    onDoubleClick: n,
+    onAuxClick: n,
+    onContextMenu: n,
+    onKeyDown: n,
+    onKeyUp: n,
+  };
+}
+
+/** Every press event but the click, on `el`. */
+function pressEveryWayButClick(el: Element) {
+  fireEvent.pointerDown(el);
+  fireEvent.mouseDown(el);
+  fireEvent.pointerUp(el);
+  fireEvent.mouseUp(el);
+  fireEvent.doubleClick(el);
+  fireEvent(el, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+  fireEvent.contextMenu(el);
+}
+
+const outlineBox = () => document.querySelector("[data-testid='beside-point-box']") as HTMLElement | null;
 
 function Page() {
   return (
@@ -109,6 +151,12 @@ function Page() {
       <main>
         <div id="main-content">
           <h1>Schedules</h1>
+          {/* A nav inside the page: the pick cannot take it, the page acts on it. */}
+          <nav aria-label="Schedule views">
+            <button type="button" data-testid="page-tab" {...counted("tab")}>
+              Paused
+            </button>
+          </nav>
           <section className="card-surface" data-testid="card-schedules">
             <header>
               <h2>Schedules · 2</h2>
@@ -135,20 +183,34 @@ function Page() {
                       <option value="b">SECRET-CHOSEN</option>
                     </select>
                     <textarea aria-label="Why" defaultValue="SECRET-TEXTAREA" />
-                    <button
-                      type="button"
-                      data-testid="monday-delete"
-                      onClick={() => (calls.del += 1)}
-                      onPointerDown={() => (calls.del += 1)}
-                      onPointerUp={() => (calls.del += 1)}
-                      onMouseDown={() => (calls.del += 1)}
-                      onMouseUp={() => (calls.del += 1)}
-                      onDoubleClick={() => (calls.del += 1)}
-                      onAuxClick={() => (calls.del += 1)}
-                      onContextMenu={() => (calls.del += 1)}
-                    >
+                    <button type="button" data-testid="monday-delete" {...counted("del")}>
                       Delete
                     </button>
+                    {/* As the Schedules page draws its Pause switch: a knob
+                        marked aria-hidden, a dot inside it. */}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked
+                      aria-label="Run Monday backup on schedule"
+                      data-testid="monday-pause"
+                      {...counted("pause")}
+                    >
+                      <span aria-hidden="true" data-testid="monday-knob">
+                        <span data-testid="monday-knob-dot" />
+                      </span>
+                    </button>
+                    {/* An icon-only button: lucide draws the icon aria-hidden. */}
+                    <button type="button" aria-label="Remove Monday backup" data-testid="monday-trash" {...counted("trash")}>
+                      <Trash2 size={14} />
+                    </button>
+                    <input
+                      type="checkbox"
+                      aria-label="Tell me when it fails"
+                      data-testid="monday-notify"
+                      onChange={() => (calls.notify += 1)}
+                      {...counted("notify")}
+                    />
                   </td>
                 </tr>
                 <tr data-testid="row-friday">
@@ -171,7 +233,9 @@ function Page() {
             SECRET-DRAFT
           </div>
           <div role="dialog" data-testid="a-dialog">
-            <button type="button">In a dialog</button>
+            <button type="button" data-testid="dialog-ok" onClick={() => (calls.dialog += 1)}>
+              In a dialog
+            </button>
           </div>
         </div>
       </main>
@@ -208,9 +272,7 @@ beforeEach(() => {
   H.puts = [];
   H.threads = {};
   S.bodies = [];
-  calls.del = 0;
-  calls.nav = 0;
-  calls.card = 0;
+  for (const key of Object.keys(calls) as (keyof typeof calls)[]) calls[key] = 0;
   routerState.pathname = "/schedules";
   window.history.pushState({}, "", "/schedules");
 });
@@ -306,11 +368,70 @@ describe("Point, then a click on a row", () => {
       screen.getByTestId("draft"),
       screen.getByTestId("a-dialog").querySelector("button"),
       screen.getByTestId("nav-watchers"),
+      screen.getByTestId("page-tab"),
       document.getElementById("main-content"),
     ]) {
       expect(meantElement(el)).toBeNull();
       expect(pointedFrom(el)).toBeNull();
     }
+  });
+});
+
+describe("a press on a control's icon or a switch's knob", () => {
+  it("goes to Iron Jarvis like a press on the control: outlined, picked, and the control never acts", async () => {
+    openPanel();
+    const icon = screen.getByTestId("monday-trash").querySelector("svg") as SVGSVGElement;
+    const knob = screen.getByTestId("monday-knob");
+    // The premise, as the dashboard draws them: both are aria-hidden.
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
+    expect(knob.getAttribute("aria-hidden")).toBe("true");
+    const parts: Element[] = [knob, screen.getByTestId("monday-knob-dot"), icon, icon.querySelector("path") as Element];
+    for (const part of parts) {
+      expect(meantElement(part)).toBe(screen.getByTestId("row-monday"));
+      await pressPoint();
+      // The row is outlined while the pointer is over the icon.
+      fireEvent.mouseOver(part);
+      expect(outlineBox()?.style.display).toBe("block");
+      pressEveryWayButClick(part);
+      expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+      fireEvent.click(part);
+      expect({ pause: calls.pause, trash: calls.trash }).toEqual({ pause: 0, trash: 0 });
+      await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
+      fireEvent.click(screen.getByTestId("chat-beside-pointed-remove"));
+    }
+    // The pick is over: the switch has its clicks back.
+    fireEvent.click(knob);
+    expect(calls.pause).toBe(1);
+  });
+
+  it("a press on the page that it cannot take never reaches the page, and the pick goes on", async () => {
+    openPanel();
+    await pressPoint();
+    const tab = screen.getByTestId("page-tab");
+    // A nav inside the page, and the page's own empty space.
+    for (const el of [tab, document.getElementById("main-content") as HTMLElement]) {
+      pressEveryWayButClick(el);
+      fireEvent.click(el);
+    }
+    // Enter on the nav's focused button: neither the key nor its release reaches it.
+    tab.focus();
+    const down = createEvent.keyDown(tab, { key: "Enter" });
+    fireEvent(tab, down);
+    expect(down.defaultPrevented).toBe(true);
+    const up = createEvent.keyUp(tab, { key: "Enter" });
+    fireEvent(tab, up);
+    expect(up.defaultPrevented).toBe(true);
+    expect(calls.tab).toBe(0);
+    expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
+    // A dialog over the page is not the page: its press goes through and ends the pick.
+    const ok = screen.getByTestId("dialog-ok");
+    fireEvent.pointerDown(ok);
+    fireEvent.mouseDown(ok);
+    fireEvent.click(ok);
+    expect(calls.dialog).toBe(1);
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+    expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
   });
 });
 
@@ -404,12 +525,45 @@ describe("the ways a pick ends", () => {
     await pressPoint();
     const del = screen.getByTestId("monday-delete");
     del.focus();
-    fireEvent.keyDown(del, { key: "Enter" });
-    fireEvent.keyUp(del, { key: "Enter" });
+    // Neither the key nor its release reaches the page (a browser presses a
+    // focused button on Enter's keydown and on Space's keyup): both are
+    // cancelled, and the Delete's own key handlers never run.
+    const down = createEvent.keyDown(del, { key: "Enter" });
+    fireEvent(del, down);
+    expect(down.defaultPrevented).toBe(true);
+    const up = createEvent.keyUp(del, { key: "Enter" });
+    fireEvent(del, up);
+    expect(up.defaultPrevented).toBe(true);
     expect(calls.del).toBe(0);
     await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
     // The question is next: the box has the focus.
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("chat-beside-box")));
+  });
+
+  it("Space on a focused check box or list of a row points at the row; in a text box, keys pass", async () => {
+    openPanel();
+    await pressPoint();
+    // A text box is typed in: its Space is the user's, and the pick goes on.
+    const note = screen.getByLabelText("Note");
+    note.focus();
+    const typed = createEvent.keyDown(note, { key: " " });
+    fireEvent(note, typed);
+    expect(typed.defaultPrevented).toBe(false);
+    expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+    // A check box and a list to choose from are pressed, not typed in.
+    for (const el of [screen.getByTestId("monday-notify"), screen.getByLabelText("Repeat")]) {
+      if (!screen.queryByTestId("chat-beside-pointing")) await pressPoint();
+      el.focus();
+      const down = createEvent.keyDown(el, { key: " " });
+      fireEvent(el, down);
+      expect(down.defaultPrevented).toBe(true);
+      const up = createEvent.keyUp(el, { key: " " });
+      fireEvent(el, up);
+      expect(up.defaultPrevented).toBe(true);
+      expect(calls.notify).toBe(0);
+      await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
+      fireEvent.click(screen.getByTestId("chat-beside-pointed-remove"));
+    }
   });
 
   it("going to another page drops what was pointed at", async () => {

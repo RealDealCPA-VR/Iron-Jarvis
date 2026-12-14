@@ -7,18 +7,23 @@
  *
  * WHILE A PICK RUNS
  *  - a press on the page's content (`#main-content`) goes to Iron Jarvis,
- *    never to the page: every pointer and mouse event whose target the pick
- *    can take is swallowed in the CAPTURE phase on the window, before
- *    React's root sees it, so pointing at "Delete" deletes nothing and a
- *    tile is not dragged. The click picks `meantElement` (the row or card
- *    around it);
+ *    never to the page: every pointer and mouse event there is swallowed in
+ *    the CAPTURE phase on the window, before React's root sees it, so
+ *    pointing at "Delete" (or at its icon, or at a switch's knob) deletes
+ *    nothing and a tile is not dragged. The click picks `meantElement` (the
+ *    row or card around it). A press there that it cannot pick (a nav inside
+ *    the page, the empty space between cards) is swallowed too and the pick
+ *    goes on (`onPageContent`: it fails closed);
  *  - Enter or Space on a focused part of the page picks it the same way
- *    (the keyboard's way to point); in a box being typed in, keys pass;
+ *    (the keyboard's way to point), and neither the key nor its release
+ *    reaches the page; in a box being typed in (a text box, a text area, a
+ *    contenteditable) keys pass. A check box, a radio, a list to choose
+ *    from or a button is pressed, not typed in: it is pointed at;
  *  - the row under the pointer (or the focus) is outlined by one box that
  *    takes no pointer events and is never part of the page capture;
- *  - a press the pick cannot take (the sidebar, the title bar, a dialog, a
- *    box being typed in) goes through untouched and ENDS the pick; the
- *    panel's own parts (`own`) are never touched;
+ *  - a press outside the page's content (the sidebar, the title bar), or in
+ *    a dialog or a box being typed in, goes through untouched and ENDS the
+ *    pick; the panel's own parts (`own`) are never touched;
  *  - Esc, a minute with no pick, or `stop()` end it.
  *
  * The dashboard is Iron Jarvis's own page: no other party's script runs in
@@ -30,7 +35,7 @@
  * value.
  */
 
-import { meantElement, pointedFrom, type PointedThing } from "@/lib/pageContext";
+import { meantElement, onPageContent, pointedFrom, type PointedThing } from "@/lib/pageContext";
 
 /** A pick left waiting gives the page its clicks back after a minute (the
  *  add-on's picker waits as long). */
@@ -58,11 +63,33 @@ const PRESS_EVENTS = [
 /** The press that ends a pick when it lands where the pick cannot take it. */
 const LEAVING_EVENTS = new Set<string>(["pointerdown", "mousedown"]);
 
+/** The input types a user TYPES in (a missing or unknown type is "text"). A
+ *  check box, a radio, a button, a file or a colour box is pressed. */
+const TYPED_INPUTS = new Set([
+  "text",
+  "search",
+  "email",
+  "url",
+  "tel",
+  "password",
+  "number",
+  "date",
+  "datetime-local",
+  "month",
+  "week",
+  "time",
+]);
+
+/** A box being typed in: its keys are the user's typing, never a pick. */
 function isTyping(el: Element | null): boolean {
   if (!el) return false;
   const tag = el.tagName.toUpperCase();
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  return (el as HTMLElement).isContentEditable === true || el.closest("[contenteditable='true'],[contenteditable='']") !== null;
+  if (tag === "INPUT") return TYPED_INPUTS.has(((el as HTMLInputElement).type || "text").toLowerCase());
+  if (tag === "TEXTAREA") return true;
+  return (
+    (el as HTMLElement).isContentEditable === true ||
+    el.closest("[contenteditable='true'],[contenteditable=''],[contenteditable='plaintext-only']") !== null
+  );
 }
 
 type Box = { left: number; top: number; right: number; bottom: number };
@@ -177,13 +204,19 @@ export function startPointing(opts: {
   const onPress = (e: Event) => {
     if (ownTarget(e.target)) return;
     const meant = meantElement(e.target as Node | null, doc);
-    if (!meant) {
-      // Not something on the page: the press goes where it was going.
-      if (LEAVING_EVENTS.has(e.type)) end("left");
+    if (meant) {
+      swallow(e);
+      if (e.type === "click") pick(meant);
       return;
     }
-    swallow(e);
-    if (e.type === "click") pick(meant);
+    // On the page's content but nothing it can pick: the page still never
+    // gets the press, and the pick goes on.
+    if (onPageContent(e.target as Node | null, doc)) {
+      swallow(e);
+      return;
+    }
+    // Not the page: the press goes where it was going.
+    if (LEAVING_EVENTS.has(e.type)) end("left");
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -196,16 +229,15 @@ export function startPointing(opts: {
     const target = e.target as Element | null;
     if (ownTarget(target) || isTyping(target)) return;
     const meant = meantElement(target, doc);
-    if (!meant) return;
+    if (!meant && !onPageContent(target, doc)) return;
     swallow(e);
-    if (pick(meant)) {
-      // The key's release must not press the control it was on either.
-      const once = (up: KeyboardEvent) => {
-        win.removeEventListener("keyup", once, true);
-        if (up.key === e.key) swallow(up);
-      };
-      win.addEventListener("keyup", once, true);
-    }
+    // The key's release must not press the control it was on either.
+    const once = (up: KeyboardEvent) => {
+      win.removeEventListener("keyup", once, true);
+      if (up.key === e.key) swallow(up);
+    };
+    win.addEventListener("keyup", once, true);
+    if (meant) pick(meant);
   };
 
   const onOver = (e: Event) => {
