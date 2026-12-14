@@ -268,9 +268,10 @@ jobs:
         run: pnpm test --retry=1 --reporter=default --reporter=github-actions
       - name: Typecheck the dashboard
         working-directory: dashboard
-        # H-32: the type check's peak sits at Node's own ~2 GB heap cap on this
-        # runner: v1.736.0's attempt 1 died at 2,041 MB, attempt 2 passed (run
-        # 49185882016). 4 GB, as `next build` got in v1.714.1.
+        # H-32: the type check keeps about 2,040 MB live (measured), which is
+        # Node's own heap cap on this runner: v1.736.0's attempt 1 died at
+        # 2,041 MB and attempt 2 passed (run 49185882016). 4 GB, as `next
+        # build` got in v1.714.1.
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npx tsc --noEmit

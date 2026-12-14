@@ -3,10 +3,11 @@
 Linux release run 49185882016 (tag v1.736.0), attempt 1, went red in its
 ``dashboard`` job only: vitest passed (1083 files, 13256 tests), then
 ``npx tsc --noEmit`` died with "JavaScript heap out of memory" at 2041.7 MB
-after 69 s (exit 134). Attempt 2 of the same code passed. Node's own heap cap
-on GitHub's runner is about 2 GB and the type check's peak sits at that line,
-so whether it passes was a coin toss. v1.714.1 gave ``next build`` (whose type
-check is the same program) ``NODE_OPTIONS=--max-old-space-size=4096``; the
+after 69 s (exit 134). Attempt 2 of the same code passed. The check keeps about
+2,040 MB live (measured for H-32), which is Node 20's own heap cap on GitHub's
+Linux runner, so whether it passed was down to collection timing. v1.714.1 gave
+``next build`` (whose type check builds the same program)
+``NODE_OPTIONS=--max-old-space-size=4096``; the
 plain type check in ``tests.yml``, ``release.yml`` and ``linux-release.yml`` had
 nothing. Each now sets it on the step.
 

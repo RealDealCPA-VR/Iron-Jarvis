@@ -148,9 +148,11 @@ jobs:
       - name: Typecheck
         if: matrix.part == 1
         working-directory: dashboard
-        # H-32: the type check's peak sits at Node's own ~2 GB heap cap on
-        # GitHub's runners (Linux release 49185882016 died at 2,041 MB on its
-        # first try and passed on its second). 4 GB, as `next build` got on Linux.
+        # H-32: the type check keeps about 2,040 MB live (measured), which is
+        # Node 20's own heap cap on GitHub's Linux runner: Linux release
+        # 49185882016 died at 2,041 MB on its first try and passed on its
+        # second. The cap here on Windows is not measured. 4 GB, as `next
+        # build` got on Linux in v1.714.1.
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npx tsc --noEmit
