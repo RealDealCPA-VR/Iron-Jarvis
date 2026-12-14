@@ -144,6 +144,12 @@ def test_the_real_work_figures_are_byte_for_byte_the_same_with_nightly_rows(engi
     jarvis = next(r for r in rows if r["tool"] == SB.TOOL_JARVIS)
     assert jarvis["nightly"] == "Nightly test: passed 5 of 7"
     assert next(r for r in rows if r["tool"] == "codex")["nightly"] == ""
+    # Chat's coding_record says the same line, on its own line.
+    from iron_jarvis.settings import records_scoreboard as RS
+
+    told = RS.report(SimpleNamespace(engine=engine), None, folder, "", phone=False, withhold=False)
+    assert "Nightly test: passed 5 of 7" in [ln.strip().lstrip("- ").strip() for ln in told.output.splitlines()]
+    assert [r["nightly"] for r in told.data["rows"] if r["tool"] == SB.TOOL_JARVIS] == ["Nightly test: passed 5 of 7"]
 
 
 def test_one_run_per_task_tool_model_and_version(engine):
