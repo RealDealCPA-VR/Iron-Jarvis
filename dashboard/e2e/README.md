@@ -86,11 +86,13 @@ page's errors per case.
 `e2e/day-story-fit.spec.ts` (next leaps 40-c) opens Activity › Your day ›
 As it happened at 390 × 844 and 1280 × 900, with a day written into the
 fresh database (two chats, one Local only, a schedule's run, a run that
-needs you with a file change and a message sent, a report, a workflow's end,
-a run still going), read through the daemon's own `GET /changes/day?story=1`:
+needs you with a file change and two messages sent in a row, a reply's own
+message sent, a report, a workflow's end, a run still going), read through
+the daemon's own `GET /changes/day?story=1`:
 every entry in time order, the chat's entry linked to its chat, each change
 naming its chat or run beside its time, linked (a reply's change to its own
-chat), each entry's words, the change row and the By place / As it happened
+chat), each message sent at its own time naming its chat or run (the run's
+two in a row as one span), each entry's words, the change row and the By place / As it happened
 switch inside the window with no sideways pan, then By place shows 40-a's view and its address,
 with no page error or React warning. `IJ_DAY_STORY_OUT=<folder>` writes the
 measurements, a screenshot and the console per case.

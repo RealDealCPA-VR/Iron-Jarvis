@@ -11,12 +11,15 @@ import { expect, test, type Page } from "@playwright/test";
  * tables the daemon itself writes: two chats, one Local only, three replies,
  * a schedule's run, a run that needs you, one still going, their events, a
  * report, a workflow's end, a run's file change, a file change a reply in
- * "Supplier prices" made (40-b's stamp) and a message sent), then the page
+ * "Supplier prices" made (40-b's stamp), a message that reply sent, and two
+ * the run sent in a row), then the page
  * reads it through the daemon's OWN `GET /changes/day?story=1`, as the door
  * chat's "what did you do today?" opens it.
  *
  * At each size: every entry is there in time order, each change names its
- * chat or run beside its time, linked (40-c review), the page never pans
+ * chat or run beside its time, linked (40-c review), each message sent sits
+ * at its own time naming its chat or run (the run's two in a row as one
+ * span, "10:06 am to 10:15 am"), the page never pans
  * sideways (scrollWidth = clientWidth), and every entry, change row and the
  * By place / As it happened switch sits inside the window; By place then
  * shows 40-a's view and writes its address. `IJ_DAY_STORY_OUT=<folder>`
@@ -80,6 +83,12 @@ with session_scope(eng) as db:
                                               "mode": "raw", "data": None})))
     db.add(ToolInvocation(session_id=tidy.id, agent_run_id="r_fit", tool="notify", ok=True, output="sent",
                           reversibility="irreversible", created_at=at(10, 6)))
+    # 40-c review: the run sends again with nothing between (one entry, a span),
+    # and a reply in "Supplier prices" sends at 9:06 (its own time, its own chat)
+    db.add(ToolInvocation(session_id=tidy.id, agent_run_id="r_fit", tool="notify", ok=True, output="sent",
+                          reversibility="irreversible", created_at=at(10, 15)))
+    db.add(ToolInvocation(session_id="chat", agent_run_id="chat", thread_id="chat_fit_sp", tool="notify", ok=True,
+                          output="sent", reversibility="irreversible", created_at=at(9, 6)))
     # 40-c review: a reply in "Supplier prices" made a file; 40-b stamps its chat on the call
     said = ToolInvocation(session_id="chat", agent_run_id="chat", thread_id="chat_fit_sp", tool="write_file",
                           ok=True, output="wrote", reversibility="reversible", created_at=at(9, 5))
@@ -143,6 +152,7 @@ const IN_ORDER = [
   "A report came into “Supplier prices",
   "You asked in “Supplier prices",
   "spring-price-notes.txt",
+  "Can't be undone: it left this PC (a message sent)",
   "The run “Tidy the quarterly reports",
   "quarterly-summary-of-every-shop-we-buy-from.txt",
   "Can't be undone: it left this PC (a message sent)",
@@ -182,6 +192,16 @@ for (const size of SIZES) {
       const runChange = story.getByTestId("day-change").filter({ hasText: "quarterly-summary-of-every-shop" });
       await expect(runChange.getByTestId("day-change-place")).toHaveAttribute("href", /^\/sessions\//);
       await expect(runChange.getByTestId("day-change-place")).toContainText("Tidy the quarterly reports");
+      // 40-c review: what cannot be undone sits at its own time, linked to and
+      // naming its own chat or run; the run's two sends in a row are one span.
+      const sends = story.locator('[data-testid="day-story-entry"][data-kind="cannot"]');
+      await expect(sends).toHaveCount(2);
+      await expect(sends.nth(0)).toContainText("9:06 am");
+      await expect(sends.nth(0).getByTestId("day-story-place")).toContainText("Supplier prices");
+      await expect(sends.nth(0).locator("a")).toHaveAttribute("href", "/chat?thread=chat_fit_sp");
+      await expect(sends.nth(1)).toContainText("10:06 am to 10:15 am");
+      await expect(sends.nth(1).getByTestId("day-story-place")).toContainText("Tidy the quarterly reports");
+      await expect(sends.nth(1).locator("a")).toHaveAttribute("href", /^\/sessions\//);
       const parts = [
         '[data-testid="day-story"]',
         '[data-testid="day-story-entry"]',
@@ -192,6 +212,7 @@ for (const size of SIZES) {
         '[data-testid="day-change"] > *',
         '[data-testid="day-change"] button',
         '[data-testid="day-change-place"]',
+        '[data-testid="day-story-place"]',
         '[data-testid="day-order"]',
         '[data-testid="day-order"] button',
       ];
