@@ -406,6 +406,10 @@ class StackApplyTool(Tool):
     name = "stack_apply"
     reversibility = Reversibility.REVERSIBLE
     risk_class = RiskClass.PAGE_ACTION
+    #: H-31 (B1, review 6): its answer names each file it wrote by the names
+    #: the plan took from the scan's own pages (``stack_plan``'s, marked the
+    #: same way), so it is fenced and scanned as data too.
+    returns_untrusted_content = True
     description = (
         "Write a sorting plan made by stack_plan: each document becomes its own PDF in "
         "its folder inside the chat's folder. The scan is never changed. Only after the "

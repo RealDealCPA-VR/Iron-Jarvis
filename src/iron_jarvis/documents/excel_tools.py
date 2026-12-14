@@ -25,7 +25,15 @@ from pathlib import Path
 from typing import Any
 
 from ..core.fs_policy import fs_read_ok
-from ..tools.base import Reversibility, Tool, ToolContext, ToolResult, atomic_target, safe_path
+from ..tools.base import (
+    Reversibility,
+    Tool,
+    ToolContext,
+    ToolResult,
+    atomic_target,
+    quoting_content,
+    safe_path,
+)
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
 
 _MAX_CELLS = 4000  # structured-read cap: keeps a huge sheet from flooding context
@@ -429,6 +437,12 @@ class ExcelEditTool(Tool):
     #: Leap 06-b review: checked in a rehearsal (``Tool.rehearsal_preflight``).
     workspace_paths = ('path',)
     reversibility = Reversibility.REVERSIBLE  # TX-01: prior workbook bytes captured
+    #: H-31 (B1, review 6): its answers quote the workbook (every sheet's
+    #: name, and the text of a cell a formula it wrote reads; a refusal lists
+    #: the sheets), so they are fenced and scanned as data in both chat lanes
+    #: and in agent runs; every failure it gives is marked
+    #: (``quoting_content``) so the chat lanes fence that too.
+    returns_untrusted_content = True
     description = (
         "Edit an EXISTING Excel workbook IN PLACE inside the workspace: set "
         "cell values and formulas ({cell:'B2', value:…} or {cell:'C3', "
@@ -519,6 +533,11 @@ class ExcelEditTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """H-31 (review 6): every failure marked as words that may quote the
+        workbook (the chat lanes fence it)."""
+        return quoting_content(await self._execute(args, ctx))
+
+    async def _execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         try:
             target = safe_path(ctx.workspace, args["path"])
         except Exception as exc:  # noqa: BLE001
