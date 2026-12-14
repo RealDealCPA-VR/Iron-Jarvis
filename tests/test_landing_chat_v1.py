@@ -801,7 +801,10 @@ async def board_world(app, repo: Path, tmp_path: Path) -> dict:
     for s in (plain, private):
         card = card_of(cards, s["card"])
         assert card["lane"] == BD.READY and card["merge"] is True and card["tonight"] is True, card
-    assert card_of(cards, private["card"])["local_only"] is True
+    # The Board page (GET /board/coding) shows the Local only card whole.
+    shown = card_of(cards, private["card"])
+    assert shown["local_only"] is True and shown["title"] == "Add a" and shown["folder_name"] == "garden", shown
+    assert shown["branch"] == private["branch"], shown
     assert card_of(cards, plain["card"])["local_only"] is False
     assert card_of(cards, f"night:{task['id']}")["local_only"] is True
     return {"plain": plain, "private": private, "garden": garden, "task": task["id"],

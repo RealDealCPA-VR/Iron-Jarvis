@@ -144,10 +144,13 @@ moves your branch once at the end. If the session's branch moved since you
 looked, it says *Something changed since you looked* and merges nothing; the
 card then shows what is true now. The result line offers **Undo** the way
 Merge all does: it puts main back exactly as it was when nothing came after
-it and it was not pushed, else it adds commits that reverse the merge. The
-result line stays under **Branch** after the merge: while a merge made from
-chat or the board is running, once the session is merged, and after its copy
-of the folder was removed. It shows the Undo, or why Undo cannot run now.
+it and it was not pushed, else it adds commits that reverse the merge. When
+coding sessions' own branches are merged without a night's work, from here,
+from chat or from the board, the result line stays under **Branch**: while
+the merge is running, once the session is merged, and after its copy of the
+folder was removed. It shows the Undo, or why Undo cannot run now. A merge
+chat makes of a night's work together with a session is kept with that
+night: its result line and its Undo are on Coding sessions › Last night.
 After an Undo, the view stops saying the work is in main, and **Merge into
 main…** comes back when the branch can be merged again. A
 session that holds the attempt you kept from the council merges the same
@@ -172,7 +175,9 @@ says which Undo it gets, and only your yes runs it. While Emergency stop is
 on, chat shows no merge card and merges nothing. Work that is Local only
 keeps its name, branch and folder on this PC: unless the chat is Local only
 itself, chat's model hears it only as *A Local only task*, while the card on
-your screen shows it whole. That holds when a merge or an Undo of Local only
+your screen shows it whole. When chat reads the board (to find a session's
+card) or Tonight's list, they name it the same way, with only its id beside
+it, so chat can still merge it by its card. That holds when a merge or an Undo of Local only
 work cannot run, too (a session is still answering, your checkout has
 changes that are not committed, its folder cannot be read, or something
 fails): chat's model hears only that it could not, and where to look, which
