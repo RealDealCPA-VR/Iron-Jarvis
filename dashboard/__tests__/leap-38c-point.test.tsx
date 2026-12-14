@@ -134,7 +134,18 @@ function Page() {
                       <option value="b">SECRET-CHOSEN</option>
                     </select>
                     <textarea aria-label="Why" defaultValue="SECRET-TEXTAREA" />
-                    <button type="button" data-testid="monday-delete" onClick={() => (calls.del += 1)}>
+                    <button
+                      type="button"
+                      data-testid="monday-delete"
+                      onClick={() => (calls.del += 1)}
+                      onPointerDown={() => (calls.del += 1)}
+                      onPointerUp={() => (calls.del += 1)}
+                      onMouseDown={() => (calls.del += 1)}
+                      onMouseUp={() => (calls.del += 1)}
+                      onDoubleClick={() => (calls.del += 1)}
+                      onAuxClick={() => (calls.del += 1)}
+                      onContextMenu={() => (calls.del += 1)}
+                    >
                       Delete
                     </button>
                   </td>
@@ -214,10 +225,19 @@ describe("Point, then a click on a row", () => {
     openPanel();
     await pressPoint();
     expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(true);
-    // A click on the row's own Delete: the page never sees it, the row is picked.
-    fireEvent.pointerDown(screen.getByTestId("monday-delete"));
-    fireEvent.mouseDown(screen.getByTestId("monday-delete"));
-    fireEvent.click(screen.getByTestId("monday-delete"));
+    // Every press on the row's own Delete goes to Iron Jarvis: the page sees
+    // none of them (a double click, a middle click, a right click included),
+    // and the click picks the row.
+    const del = screen.getByTestId("monday-delete");
+    fireEvent.pointerDown(del);
+    fireEvent.mouseDown(del);
+    fireEvent.pointerUp(del);
+    fireEvent.mouseUp(del);
+    fireEvent.doubleClick(del);
+    fireEvent(del, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    fireEvent.contextMenu(del);
+    expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
+    fireEvent.click(del);
     expect(calls.del).toBe(0);
     await waitFor(() => expect(screen.getByTestId("chat-beside-pointed")).toHaveTextContent("Pointing at “Monday backup”"));
     expect(screen.queryByTestId("chat-beside-pointing")).toBeNull();
@@ -301,6 +321,11 @@ describe("the ways a pick ends", () => {
     expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();
     expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
     expect(document.querySelector("[data-testid='beside-point-box']")).toBeNull();
+    // The line's own Cancel ends it the same way.
+    await pressPoint();
+    fireEvent.click(screen.getByTestId("chat-beside-point-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("chat-beside-pointing")).toBeNull());
+    expect(document.documentElement.hasAttribute(POINTING_ATTR)).toBe(false);
   });
 
   it("a press it cannot take goes through and ends it", async () => {
@@ -322,6 +347,10 @@ describe("the ways a pick ends", () => {
   it("the panel's own presses are its own: Point again stops, and the box takes typing", async () => {
     openPanel();
     await pressPoint();
+    // A press into the panel's own box neither picks nor ends the pick.
+    fireEvent.pointerDown(screen.getByTestId("chat-beside-box"));
+    fireEvent.mouseDown(screen.getByTestId("chat-beside-box"));
+    fireEvent.click(screen.getByTestId("chat-beside-box"));
     fireEvent.change(screen.getByTestId("chat-beside-box"), { target: { value: "typed while pointing" } });
     expect((screen.getByTestId("chat-beside-box") as HTMLTextAreaElement).value).toBe("typed while pointing");
     expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();

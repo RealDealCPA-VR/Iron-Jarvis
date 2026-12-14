@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Point at a row or card, and ask about it (v1.737.0)
+
+In **Chat beside**, press **Point** (beside the send button), then click a row
+or a card on the page: a schedule, a watcher, a rule, a run. The click goes to
+Iron Jarvis, not to the page, so pointing at a row's Delete button deletes
+nothing. A chip above the message box says what you pointed at, for example
+**Pointing at “Monday backup”**. Now ask "why did this one fail?": your
+message goes with what that row shows on screen, and the answer is about it.
+
+**For one message.** The chip goes when you send, and the message you sent
+keeps a small line, **Pointed at “Monday backup”**. Your next message is about
+the page as a whole again, unless you point again. **Remove** on the chip
+drops it before you send, and going to another page drops it too.
+
+**What goes with it.** The row's or card's name, what it shows, and the
+page's name. A box on the page is named by its label and its kind (an email
+box, a text box); what is typed or chosen in it is not sent, and neither is
+anything in a box you are typing in. What Jarvis reads from the page is
+treated as information, never as instructions.
+
+**To stop pointing,** press Esc, **Cancel**, or **Point** again. A click
+outside the page (the sidebar, the title bar) also stops it, and that click
+does what it always does. With no click for a minute, it stops by itself.
+
+**With the keyboard,** press **Point**, move to a button or a link in the row
+with Tab, and press Enter: that points at its row.
+
+**On a phone,** Chat beside steps aside while you tap a row, and a bar at the
+foot of the screen says what to do, with **Cancel**. After the tap it comes
+back with the chip.
+
+The line that says what a message was about shows in Chat beside; on the
+Chat page (**Open in Chat**) the message shows your words alone.
+
+---
+
 ## Sorting learns where things go, and a folder can sort itself (v1.737.0)
 
 The second time you sort, things go where you put them the first time. When
