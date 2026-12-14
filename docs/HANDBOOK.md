@@ -150,21 +150,27 @@ Improvements, and in chat, then adds one sentence:
 
 How the check runs:
 
-- **One check at a time**, after the night shift's pass, at low priority, as
-  one test process with no extra workers, for at most 10 minutes in all.
+- **One check at a time, at night, while the PC is idle.** A check starts
+  only inside the night window, and runs only while nothing else is working,
+  no chat was used in the last 30 minutes and no night task is running; until
+  then it waits for a later pass. It runs at low priority (its git steps
+  too), as one test process with no extra workers, for at most 10 minutes in
+  all.
 - **Your source folder's own Python environment** runs it, pointed at the
   check's copy. With none, it says so instead of guessing.
 - **Your own copy of the folder is not touched.** The check's copy is made
   beside the repository, no hook of the repository runs in it, and it is
-  removed when the check ends. If the fix's test changes how that copy links
-  to your folder, the check stops there and says so.
+  removed when the check ends (one that could not be removed, for example a
+  file another program held, is removed by the next check once it is an hour
+  old). If the fix's test changes how that copy links to your folder, the
+  check stops there and says so.
 - **A fix made in the sealed room is not checked on this PC.** Its night
   task ran its commands with no network and no home folder; the check would
   run its test here, so it says so instead. The same holds when Iron Jarvis
   cannot read where the night task ran.
-- **Emergency stop ends it at once**, and so does closing Iron Jarvis: nothing
-  is recorded, and it is checked again later. It runs only while
-  Self-development is on.
+- **Emergency stop ends it at once**, and so do closing Iron Jarvis and
+  turning Self-development off: nothing is recorded, and it is checked again
+  later.
 
 **Did it help?** After you keep a fix, its row under **Results of changes you
 accepted** reads "Not measured yet: a fix to Iron Jarvis is counted once a
@@ -177,6 +183,12 @@ uses. In the week before, 5 times in 9." A fix for a tool that kept failing is
 also marked better, the same or worse, by the same rule as other results; a
 fix for a problem in coding sessions counts how often it came up there.
 
+It counts failures in Iron Jarvis's own code and things the tool could not
+do. A problem with the PC, a model's mistake and a call that was refused are
+not counted, so the number can be smaller than the one the fix's suggestion
+showed. If a fix may be making things worse, it can't be undone here: **Open
+where it lives** opens the coding session that made it.
+
 - **A version without the fix is never counted as after.** If one starts
   again within the week, the count ends there and says so ("until a version
   without the fix started").
@@ -184,6 +196,8 @@ fix for a problem in coding sessions counts how often it came up there.
   yet"; under five in the days before, "Not enough earlier uses to compare".
   Neither shows a comparison.
 - A source folder with no release tags never counts a fix: it keeps waiting.
+- Like every result, it is shown for two months after you keep the fix; a fix
+  that reaches your app later than that is not counted.
 
 ---
 
