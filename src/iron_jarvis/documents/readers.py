@@ -477,9 +477,13 @@ def _read_pdf(p: Path, *, page_range: str | None = None, layout: "dict | None" =
         except Exception:
             unlocked = 0
         if not unlocked:
+            # H-31 (review 8): never "provide the password". Every failure of
+            # a marked reader goes through the chat's injection scan, which
+            # reads that as a request for a secret: the chat lost trust and
+            # the model never learned why (test_h31_deck_words's guard).
             raise ValueError(
-                "PDF is password-protected — provide the password or an "
-                "unlocked copy to read it"
+                "PDF is password-protected, so it cannot be read; an "
+                "unlocked copy of it can be"
             )
     pages = reader.pages
     idxs = list(_page_indices(page_range, len(pages)))

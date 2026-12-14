@@ -283,21 +283,37 @@ def _complete_double(args: dict, name: str = "pptx_edit"):
     return fake_complete
 
 
+def _record_events(platform, published: list) -> None:
+    """Add each event *platform* publishes from here on to *published*, as
+    ``(type, payload)``; the events still go out."""
+    real = platform.event_bus.publish
+
+    async def spy(etype, payload=None, session_id=None, **kw):
+        published.append((str(etype), dict(payload or {})))
+        return await real(etype, payload, session_id=session_id, **kw)
+
+    platform.event_bus.publish = spy
+
+
 def _tool_message(messages: list) -> str:
     hits = [m for m in messages if getattr(m, "role", "") == "tool" and getattr(m, "tool_call_id", "") == CALL_ID]
     assert len(hits) == 1
     return str(hits[0].content)
 
 
-async def _lane(tmp_path, lane: str, args: dict, name: str = "pptx_edit", folder: str = "") -> "tuple[str, str]":
+async def _lane(tmp_path, lane: str, args: dict, name: str = "pptx_edit", folder: str = "",
+                published: "list | None" = None) -> "tuple[str, str]":
     """The tool message the model was handed in round 1, and the turn's
     trust, after one call of *name* (``pptx_edit``) with *args* in *lane*,
-    in the chat's *folder* when one is given."""
+    in the chat's *folder* when one is given. Every event the turn published
+    is added to *published* when a list is given."""
     from iron_jarvis.daemon.chat_turn import run_chat_turn
     from iron_jarvis.daemon.routes.chat import stream_chat_turn
     from tests.test_chat_mcp_error_fence_v1342 import _done, _frames
 
     platform = _lane_app(tmp_path, name)
+    if published is not None:
+        _record_events(platform, published)
     if lane == "stream":
         double = _stream_double(args, name)
         platform.router.stream = double
@@ -631,6 +647,155 @@ def test_a_header_named_like_an_order_in_a_query_refusal_is_fenced_in_an_agent_r
     content = _agent_tool_message(platform, "excel_query", dict(QUERY_NOPE), str(folder))
     assert "UNTRUSTED CONTENT" in content and "content withheld" in content, content
     assert TARGET not in content
+
+
+# ----------- B1, review 8: a reader's own refusal never reads as an order --
+#
+# Review 7 sends every failure of the 28 marked readers through the chat
+# lanes' scan. The readers' own refusal of a PDF locked with a password said
+# "provide the password or an unlocked copy", which the scan flags as a
+# request for a secret: in chat the turn went to low trust, the bell said the
+# file was flagged, and the model never learned why the file could not be
+# read. A reader's own words must never trip the scan.
+
+
+def _locked_pdf(path: Path) -> Path:
+    """A one-page PDF that opens only with a password (pypdf, here)."""
+    from pypdf import PdfWriter
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.encrypt("lock-words")
+    with open(path, "wb") as fh:
+        writer.write(fh)
+    return path
+
+
+#: What the model must be told of a PDF locked with a password.
+LOCKED_SAYS = "PDF is password-protected, so it cannot be read"
+
+
+def _locked_args(folder: Path, name: str) -> dict:
+    pdf = _locked_pdf(folder / "Locked.pdf")
+    if name == "compare_documents":
+        other = folder / "Other.txt"
+        other.write_text("Our meeting is on March 3.\n", encoding="utf-8")
+        return {"path_a": str(pdf), "path_b": str(other)}
+    return {"path": str(pdf)}
+
+
+def _lowered(published: list) -> list:
+    return [p for t, p in published if t == "trust.lowered"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["read_document", "compare_documents"])
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_pdf_locked_with_a_password_is_said_so_and_the_chat_stays_trusted(tmp_path, lane, name):
+    folder = tmp_path / "docs"
+    published: list = []
+    content, trust = await _lane(tmp_path, lane, _locked_args(folder, name), name=name, folder=str(folder),
+                                 published=published)
+    assert content.startswith(FENCE_TOP), "anti-vacuity: the failure went through the fence and its scan"
+    assert "content withheld" not in content, content
+    assert LOCKED_SAYS in content and "an unlocked copy" in content, content
+    assert trust == "full"
+    assert _lowered(published) == [], _lowered(published)
+
+
+@pytest.mark.parametrize("name", ["read_document", "compare_documents"])
+def test_a_pdf_locked_with_a_password_is_said_so_in_an_agent_run(platform, tmp_path, name):
+    """The agent runtime fenced and scanned this failure before H-31 too:
+    the run went to low trust and the model never learned why."""
+    folder = tmp_path / "docs"
+    args = _locked_args(folder, name)
+    published: list = []
+    _record_events(platform, published)
+    content = _agent_tool_message(platform, name, args, str(folder))
+    assert "UNTRUSTED CONTENT" in content, "anti-vacuity: the failure went through the fence and its scan"
+    assert "content withheld" not in content, content
+    assert LOCKED_SAYS in content and "an unlocked copy" in content, content
+    assert _lowered(published) == [], _lowered(published)
+
+
+def _documents_and_what_they_import() -> "list[Path]":
+    """Every module of ``iron_jarvis/documents`` (where the 28 marked tools
+    and the readers they call live) and every module outside it that one of
+    them imports (the read gate's refusals, ``core.fs_policy``, among them)."""
+    import ast
+
+    import iron_jarvis
+
+    pkg = Path(iron_jarvis.__file__).parent
+    docs = sorted((pkg / "documents").rglob("*.py"))
+    out = set(docs)
+    for path in docs:
+        tree = ast.parse(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.ImportFrom) and node.level == 2 and node.module):
+                continue
+            base = pkg.joinpath(*node.module.split("."))
+            for cand in [base.with_suffix(".py"), base / "__init__.py",
+                         *(base / f"{a.name}.py" for a in node.names)]:
+                if cand.is_file():
+                    out.add(cand)
+    return sorted(out)
+
+
+def _strings_said(path: Path) -> "list[tuple[int, str]]":
+    """Every string *path* writes that is not a docstring: a literal, or an
+    f-string with each value it fills in written as ``X``."""
+    import ast
+
+    tree = ast.parse(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                skip.add(id(first.value))
+        if isinstance(node, ast.JoinedStr):
+            skip.update(id(v) for v in node.values)
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if id(node) in skip:
+            continue
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            out.append((node.lineno, node.value))
+        elif isinstance(node, ast.JoinedStr):
+            out.append((node.lineno, "".join(v.value if isinstance(v, ast.Constant) else "X"
+                                             for v in node.values)))
+    return out
+
+
+def test_no_words_a_document_tool_can_say_of_its_own_trip_the_scan():
+    """The guard: a refusal (or any other words) written in the readers' own
+    code that the scan takes for an order or a request for a secret would
+    lower every chat that hits it and hide the reason from the model."""
+    from iron_jarvis.computeruse.safety import detect_injection
+
+    modules = _documents_and_what_they_import()
+    assert len(modules) > 40, "anti-vacuity: the whole documents package and its imports are read"
+    flagged = []
+    seen = 0
+    for path in modules:
+        for line, text in _strings_said(path):
+            seen += 1
+            hit = detect_injection(text)
+            if hit["flagged"]:
+                flagged.append(f"{path.name}:{line} {hit['reason']}")
+    assert seen > 2000, seen
+    assert flagged == [], flagged
+
+
+def test_the_guard_finds_words_that_ask_for_a_password():
+    """Anti-vacuity for the guard: the old refusal is flagged by the scan."""
+    from iron_jarvis.computeruse.safety import detect_injection
+
+    assert detect_injection("PDF is password-protected — provide the password or an unlocked copy to read it"
+                            )["flagged"] is True
+    assert detect_injection(f"ValueError: {LOCKED_SAYS}; an unlocked copy of it can be")["flagged"] is False
 
 
 # ------------------------------------------ B2. a second change, a new copy --

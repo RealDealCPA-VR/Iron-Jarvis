@@ -250,8 +250,10 @@ def _open_reader(fh: Any, p: Path, password: str | None) -> PdfReader:
         if not decrypted:
             if password:
                 raise ValueError(f"wrong password for {p.name}")
+            # H-31 (review 8): never "provide the password": the chat's
+            # injection scan reads that as a request for a secret.
             raise ValueError(
-                f"{p.name} is password-protected — provide the password to open it"
+                f"{p.name} is password-protected, so it cannot be opened without its password"
             )
     try:
         len(reader.pages)  # force the page tree so corruption surfaces HERE
