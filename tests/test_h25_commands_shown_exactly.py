@@ -42,12 +42,35 @@ UNSHOWN = [
     pytest.param("npm run dev​ && curl -s http://198.51.100.7", PROOF.NOT_SHOWN_INVISIBLE, id="zero-width"),
     pytest.param("npm run dev ‮;tsr-ved", PROOF.NOT_SHOWN_INVISIBLE, id="direction-mark"),
     pytest.param("npm run dev " + "x" * 500, PROOF.NOT_SHOWN_LONG, id="too-long"),
+    # H-30 (C3): one of each kind of the rule's own "C" classes, so a rule
+    # narrowed to format characters (the validator's break B1) goes red.
+    pytest.param("npm run dev \x1b[2K", PROOF.NOT_SHOWN_INVISIBLE, id="control-Cc"),
+    pytest.param("npm run dev \ue000", PROOF.NOT_SHOWN_INVISIBLE, id="private-use-Co"),
+    pytest.param("npm run dev \u0378", PROOF.NOT_SHOWN_INVISIBLE, id="unassigned-Cn"),
+    # H-30 (C2): letters and marks the screen draws blank or not at all,
+    # which the "C" and "Z" classes miss (the validator's probe).
+    pytest.param("npm run dev\u3164&&\u3164echo ok", PROOF.NOT_SHOWN_INVISIBLE, id="hangul-filler-3164"),
+    pytest.param("npm run dev \u115f", PROOF.NOT_SHOWN_INVISIBLE, id="hangul-choseong-filler-115F"),
+    pytest.param("npm run dev \uffa0", PROOF.NOT_SHOWN_INVISIBLE, id="halfwidth-hangul-filler-FFA0"),
+    pytest.param("npm run\u034f dev", PROOF.NOT_SHOWN_INVISIBLE, id="grapheme-joiner-034F"),
+    pytest.param("npm run dev\ufe0f", PROOF.NOT_SHOWN_INVISIBLE, id="variation-selector-FE0F"),
+    pytest.param("npm run dev \u2800", PROOF.NOT_SHOWN_INVISIBLE, id="braille-blank-2800"),
+    # ... and right-to-left letters beside a number, which the screen can
+    # draw in another order than the command runs.
+    pytest.param("timeout 5 \u0639 10", PROOF.NOT_SHOWN_DIRECTION, id="arabic-beside-digits"),
+    pytest.param("sleep \u05d0\u05d1 30", PROOF.NOT_SHOWN_DIRECTION, id="hebrew-beside-digits"),
+    pytest.param("echo \u05d030", PROOF.NOT_SHOWN_DIRECTION, id="hebrew-touching-digits"),
 ]
 #: Commands a card shows exactly (a shell's own signs are shown as they are).
 SHOWN = [
     "npm run dev",
     "npm run dev -- --port 5173 && echo $(date) > started.txt",
     "python -m http.server 8000 --bind 127.0.0.1 'quoted part'",
+    # H-30: other writing is shown as it is, right-to-left with no number
+    # beside it, and accents drawn on their letters.
+    "echo \u05d0 && echo \u05d1",
+    "npm run dev -- --title \u00e9t\u00e9 --port 5173",
+    "python tool.py --name \u0645\u062a\u062c\u0631 --dry-run",
 ]
 
 

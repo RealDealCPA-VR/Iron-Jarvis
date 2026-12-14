@@ -970,14 +970,18 @@ Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
   refused in words, because its picture would show Iron Jarvis, not your
   work. The command is optional; when you name one, it gets a card of its own
   (Allow once or Deny) that shows it exactly, because Iron Jarvis runs it by
-  itself to take a night task's picture. That is why the page is named in chat and nowhere else.
+  itself to take a night task's picture. Under **Don't ask** there is no
+  card: the command is kept as you said it, with nothing shown first (so is
+  the command for the tests after each reply). That is why the page is named in chat and nowhere else.
   Undo puts back what the folder had (the page it named before, or none);
   "forget this folder's page" removes it. A folder with no page named gets no
   pictures in Build › Code, and nothing is said about it there.
 - **A command a card cannot show exactly is refused.** A command
   with a backtick (`), with text that looks like a password or a key, with a
-  character the screen does not show, or longer than 500 characters is never
-  shown on a card and never kept: chat says why in one sentence, and nothing
+  character the screen does not show (one drawn as a blank or as nothing at
+  all), with right-to-left letters beside a number (the screen can draw
+  them in another order than they run), or longer than 500 characters is never
+  shown on a card and never kept, whatever the posture: chat says why in one sentence, and nothing
   runs. Put the command in a script in the folder and name the script
   instead. The same is true of the command you name for the tests after each
   reply ("run the tests after each reply here with …"), and a command kept

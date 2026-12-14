@@ -117,3 +117,64 @@ async def test_the_start_box_route_names_neither_command(app, tmp_path):
     assert checks.status_code in (400, 422), checks.text
     engine = app.state.platform.engine
     assert FD.read_page(engine, str(folder)) is None and FD.read_checks(engine, str(folder)) is None
+
+
+# --------------------------------------------------------------------------- #
+# H-30 (C1): Don't ask, through each chat lane (the table's "through a lane:
+# no test"). Today's answer, the owner's call (``docs/rules/build.md``'s H-25
+# entry): the card is dropped and the command is kept with none. The Handbook
+# says so beside "a card of its own that shows it exactly".
+# --------------------------------------------------------------------------- #
+def _both_calls(folder: str) -> list[tuple[str, dict]]:
+    return [("build_defaults_set", {"folder": folder, "view": "page", "page_address": "http://localhost:5173/",
+                                    "page_start": "npm run dev"}),
+            ("build_checks_set", {"folder": folder, "run": True, "command": "npm test"})]
+
+
+@pytest.mark.asyncio
+async def test_from_chat_dont_ask_keeps_both_commands_with_no_card(tmp_path):
+    """The REAL stream lane, a scripted model: no card is shown and both
+    commands are kept as said."""
+    from iron_jarvis.harness import folder_defaults as FD
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_h25_commands_shown_exactly import _one_round
+    from tests.test_settings_chat_tools_v1321 import _body
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    app.state.platform.router.stream = _one_round(_both_calls(str(folder)))
+    asked: list[dict] = []
+
+    async def answer(data):
+        # Recorded and DENIED, so a card that should not be shown fails the
+        # test instead of leaving the turn waiting on it.
+        asked.append(dict(data))
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "deny"})
+        assert status == 200
+
+    await _drive_stream(app, _body(f"this folder's page is http://localhost:5173/, started with npm run dev, and run "
+                                   f"npm test after each reply ({folder})", "yolo"), answer)
+    engine = app.state.platform.engine
+    assert asked == []
+    assert FD.read_page(engine, str(folder)) == {"address": "http://localhost:5173/", "start": "npm run dev"}
+    assert (FD.read_checks(engine, str(folder)) or {}).get("command") == "npm test"
+
+
+@pytest.mark.asyncio
+async def test_from_the_post_lane_dont_ask_keeps_both_commands_with_no_card(tmp_path):
+    """The lane that cannot show a card (Telegram, Slack, e-mail): under
+    Don't ask it refuses nothing, so both commands are kept as said."""
+    from iron_jarvis.harness import folder_defaults as FD
+    from tests.test_h25_commands_shown_exactly import _post_round
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    router = await _post_round(app.state.platform, _both_calls(str(folder)),
+                               f"name this folder's page and its tests ({folder})", "yolo")
+    engine = app.state.platform.engine
+    for call_id in ("c0", "c1"):
+        assert "needs your OK" not in router.said_to_the_model(call_id), call_id
+    assert FD.read_page(engine, str(folder)) == {"address": "http://localhost:5173/", "start": "npm run dev"}
+    assert (FD.read_checks(engine, str(folder)) or {}).get("command") == "npm test"

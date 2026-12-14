@@ -610,9 +610,55 @@ NOT_SHOWN_SECRET = (
     "Part of that command looks like a password or a key, which a card never shows, " + _NOT_SHOWN_TAIL
 )
 NOT_SHOWN_INVISIBLE = "That command has a character the screen does not show, " + _NOT_SHOWN_TAIL
+#: H-30 (C2): right-to-left letters beside a number are drawn in another
+#: order than they run ("timeout 5 ع 10" can read as "timeout 5 10 ع").
+NOT_SHOWN_DIRECTION = (
+    "That command has right-to-left letters beside a number, which the screen can draw in another order than it "
+    "runs, " + _NOT_SHOWN_TAIL
+)
 NOT_SHOWN_LONG = f"That command is longer than {COMMAND_CHARS} characters, so a card cannot show it whole, " + \
     _NOT_SHOWN_TAIL
 NOT_SHOWN_OTHER = "That command cannot be shown on a card exactly as it would run, " + _NOT_SHOWN_TAIL
+
+#: H-30 (C2, the validators' probe of 2026-12-13): characters outside the
+#: "C" and "Z" classes that the screen draws blank or not at all: the
+#: Unicode "default ignorable" letters and marks (the Hangul fillers, the
+#: grapheme joiner, the Khmer inherent vowels, the Mongolian and the
+#: variation selectors, the tags) and the blank Braille pattern. Inclusive
+#: ranges of code points.
+_DRAWN_BLANK = (
+    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2800, 0x2800),
+    (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0000, 0xE0FFF),
+)
+#: The bidirectional classes of right-to-left letters, and of numbers.
+_RTL_CLASSES = frozenset({"R", "AL"})
+_NUMBER_CLASSES = frozenset({"EN", "AN"})
+_STRONG_CLASSES = frozenset({"L", "R", "AL"})
+
+
+def _drawn_blank(c: str) -> bool:
+    n = ord(c)
+    return any(lo <= n <= hi for lo, hi in _DRAWN_BLANK)
+
+
+def _number_beside_rtl(text: str) -> bool:
+    """H-30 (C2): is a number's nearest letter on either side, past spaces
+    and signs, a right-to-left one? The screen then draws the number in the
+    right-to-left run's order, not the order it runs. Linear: two passes."""
+    import unicodedata
+
+    kinds = [unicodedata.bidirectional(c) for c in text]
+    if not any(k in _RTL_CLASSES for k in kinds) or not any(k in _NUMBER_CLASSES for k in kinds):
+        return False
+    for order in (range(len(kinds)), range(len(kinds) - 1, -1, -1)):
+        last = ""
+        for i in order:
+            k = kinds[i]
+            if k in _STRONG_CLASSES:
+                last = k
+            elif k in _NUMBER_CLASSES and last in _RTL_CLASSES:
+                return True
+    return False
 
 
 def why_not_shown_exactly(command: str) -> str:
@@ -624,7 +670,10 @@ def why_not_shown_exactly(command: str) -> str:
     drawn as a quote, nothing masked as a secret, nothing cut) and no
     character is one the screen does not draw as itself (a control or format
     character, a zero-width space, a direction mark, a space other than the
-    plain space or a tab, which looks like one and runs as part of a word).
+    plain space or a tab, which looks like one and runs as part of a word;
+    H-30: a letter or mark drawn blank or not at all, :data:`_DRAWN_BLANK`)
+    and no number sits beside right-to-left letters, which the screen can
+    draw in another order (:data:`NOT_SHOWN_DIRECTION`).
     A command this refuses is never kept and never run; every writer and
     every reader of a kept one asks it. Pure."""
     import unicodedata
@@ -636,6 +685,10 @@ def why_not_shown_exactly(command: str) -> str:
         return NOT_SHOWN_BACKTICK
     if any(c not in " \t" and (unicodedata.category(c)[0] in ("C", "Z") or c.isspace()) for c in text):
         return NOT_SHOWN_INVISIBLE
+    if any(_drawn_blank(c) for c in text):
+        return NOT_SHOWN_INVISIBLE
+    if _number_beside_rtl(text):
+        return NOT_SHOWN_DIRECTION
     if mask(text) != text:
         return NOT_SHOWN_SECRET
     if len(text) > COMMAND_CHARS:
