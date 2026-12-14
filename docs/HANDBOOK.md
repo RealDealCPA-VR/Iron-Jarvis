@@ -304,7 +304,12 @@ Monday at 9."
   saved) also stops the run before it does anything in that window, with
   "Needs you" and the window to leave open; a program that puts no such
   mark on its title is still covered by the typing rule. **Check it** says
-  the same of the box the first step types in.
+  the same of the box the first step types in. Two limits: a box whose text
+  cannot be read (some programs do not show a box's text to Windows, or the
+  read fails) counts as empty, and is typed over. And when a run stops
+  because a box holds other text, the window may be showing another file of
+  the same name: the stop's words say to leave the box empty, but open the
+  file the task was saved in instead, and do not empty the other file.
 - **Allow it.** On **Schedules** its row says **Runs the recorded task
   “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
   also says each typing step with the text it will type every time, like
