@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import json as _json
 import re as _re
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -1373,21 +1374,44 @@ def file_rule_options(rule: Any, context: "dict[str, str] | None") -> dict[str, 
 #: nothing, hold no move, and its Keep it would give the move no kept OK.
 SORT_SAMPLE_LEAD = ("“{name}” sorts the files that arrive in its folder, so it rehearses on a real one, and none "
                     "has arrived since Iron Jarvis started.")
+#: Review 4: the same, when the files the sample names are all gone from
+#: where they arrived (the rule's own live run sorted them, or anyone moved
+#: them): a rehearsal on them would plan nothing just the same.
+SORT_SAMPLE_GONE_ONE = ("“{name}” sorts the files that arrive in its folder, so it rehearses on a real one, and the "
+                        "last one that arrived is no longer where it arrived: it may have been sorted already.")
+SORT_SAMPLE_GONE_MANY = ("“{name}” sorts the files that arrive in its folder, so it rehearses on a real one, and "
+                         "none of the last ones that arrived is still where it arrived: they may have been sorted "
+                         "already.")
 SORT_SAMPLE_NEXT = " The next file that arrives there runs as its rehearsal. Nothing was run."
 SORT_SAMPLE_AGAIN = " Rehearse it again once a file has arrived there. Nothing was run."
 
 
+def _still_a_file(path: str) -> bool:
+    """Is ``path`` still a file? An unreadable place is not. BLOCKING."""
+    try:
+        return Path(path).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def sort_sample_problem(rule: Any, sample: "dict[str, str] | None") -> str:
     """"" unless ``rule`` is a FILE rule whose own words sort what arrives
-    (:func:`file_rule_options`) and ``sample`` names no file; then the words
-    a rehearsal of it is refused in (``tools/rehearsal_runs.start``). Pure."""
+    (:func:`file_rule_options`) and ``sample`` names no file that is still
+    where it arrived (none named, or each one gone: review 4); then the
+    words a rehearsal of it is refused in (``tools/rehearsal_runs.start``,
+    the one door a person's Rehearse goes through, the page's and chat's).
+    BLOCKING (asks the disk whether each file is still there)."""
     options = file_rule_options(rule, sample)
-    if not options.get(RULE_SORTS_OPTION) or options.get(RULE_FILES_OPTION):
+    if not options.get(RULE_SORTS_OPTION):
+        return ""
+    files = list(options.get(RULE_FILES_OPTION) or [])
+    if any(_still_a_file(p) for p in files):
         return ""
     from ..tools import rehearse_first as _RF
 
+    lead = SORT_SAMPLE_LEAD if not files else SORT_SAMPLE_GONE_ONE if len(files) == 1 else SORT_SAMPLE_GONE_MANY
     tail = SORT_SAMPLE_NEXT if _RF.mode_of("rule", rule) == _RF.NEXT else SORT_SAMPLE_AGAIN
-    return SORT_SAMPLE_LEAD.format(name=str(getattr(rule, "name", "") or "This rule")) + tail
+    return lead.format(name=str(getattr(rule, "name", "") or "This rule")) + tail
 
 
 #: Leap 05-b: why a ``run_ended`` rule's work starts carefully.

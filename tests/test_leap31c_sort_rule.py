@@ -9,14 +9,15 @@ nobody there:
   plans it into the folder the last one went to and moves it there (the
   user's yes was the rule's kept OK); the rule's own move never starts it
   again, a file the user drops in its place does; a file any Undo puts back
-  (of its own sort, a sort made in a chat, a rename, a download moved, a
-  coding tool's patch: every kind of Undo is read or named as leaving no
+  (of its own sort, a sort made in a chat, a rename, a download moved, Iron
+  Jarvis's own patch: every kind of Undo is read or named as leaving no
   file) does not start it either, nor does a file Iron Jarvis moved or
   renamed inside the watched folder (a file moved in from outside does);
 * a start with ``per_file`` off names every one of its files whole, so each
   is among its run's arrivals;
-* a sorting rule's Rehearse pressed before any file arrived says so and
-  runs nothing;
+* a sorting rule's Rehearse pressed before any file arrived, or once every
+  file its sample names is gone from where it arrived, says so and runs
+  nothing;
 * only a rule's OWN run (read from the run's row) skips "the user has not
   seen the plan": a chat still is refused; a rule's run is refused a move
   with no plan, a plan it did not make, a move its plan does not hold, and
@@ -1063,9 +1064,45 @@ def test_a_sorting_rules_rehearse_before_any_file_arrived_says_so_and_runs_nothi
                        agent_name="builder", workspace_root=str(ws), start={"path": str(ws)}, mode="rehearse_next")
     res = client.post("/rehearsals", json={"kind": "rule", "id": nxt.id})
     assert res.status_code == 409 and res.json()["detail"].endswith(reflex_router.SORT_SAMPLE_NEXT), res.text
-    # A file it arrived on, or a rule that does not sort: no such refusal.
-    arrived = file_context([str(ws / "nw_feb.txt")], rule_id=sorter.id)
+    # A file it arrived on, still there, or a rule that does not sort: no such refusal.
+    arrived = file_context([str(_write(ws, "nw_feb.txt"))], rule_id=sorter.id)
     assert reflex_router.sort_sample_problem(sorter, arrived) == ""
     summary = SimpleNamespace(source="file", task_template="Summarize {path}", name="Summaries", mode="live")
     assert reflex_router.sort_sample_problem(summary, p.reflex_router.sample_for(sorter)) == ""
     assert reflex_router.sort_sample_problem(sorter, p.reflex_router.sample_for(sorter)) != ""
+
+
+def test_a_sorting_rules_rehearse_on_a_file_already_sorted_says_so_runs_nothing_and_keeps_its_oks(desk):
+    """Review 4: a rule's last signal is its rehearsal's sample, and its own
+    live run then moves that file away. A rehearsal on it planned nothing and
+    held no move, and its Keep it revoked the move's kept OK: every live run
+    then stopped to ask. Pressed while none of the sample's files is still
+    where it arrived, Rehearse says so and runs nothing; one still there is
+    enough to rehearse on."""
+    _app, p, client, ws, _planner = desk
+    sorter = p.reflex.add(name="Intake sorter", source="file", match="", action="session", task_template=SORT_TASK,
+                          agent_name="builder", workspace_root=str(ws), start={"path": str(ws)})
+    ok = p.grants.create("rule", sorter.id, "files_move", "", L.ok_label("files_move", "move"),
+                         created_by=L.GRANT_BY)
+    # Its last signal: a file its live run then sorted into a folder.
+    sorted_away = _write(ws, "nw_feb.txt")
+    p.reflex_router._remember([sorter], file_context([str(sorted_away)], rule_id=sorter.id))  # noqa: SLF001
+    (ws / "Money" / "Northwind").mkdir(parents=True)
+    sorted_away.rename(ws / "Money" / "Northwind" / "nw_feb.txt")
+
+    res = client.post("/rehearsals", json={"kind": "rule", "id": sorter.id})
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == (reflex_router.SORT_SAMPLE_GONE_ONE.format(name="Intake sorter")
+                                    + reflex_router.SORT_SAMPLE_AGAIN), res.text
+    assert client.get("/rehearsals?kind=rule").json()["rehearsals"] == [], "nothing was run"
+    assert p.grants.get(ok.id).revoked_at is None, "the move's kept OK stays"
+
+    # Several files, every one gone: said for several; one still there: rehearsed on.
+    gone = [str(ws / "hb_feb.txt"), str(ws / "cp_feb.txt")]
+    assert reflex_router.sort_sample_problem(sorter, file_context(gone, rule_id=sorter.id)) == (
+        reflex_router.SORT_SAMPLE_GONE_MANY.format(name="Intake sorter") + reflex_router.SORT_SAMPLE_AGAIN)
+    _write(ws, "cp_feb.txt")
+    assert reflex_router.sort_sample_problem(sorter, file_context(gone, rule_id=sorter.id)) == ""
+    # A folder where a file was is not a file to rehearse on.
+    (ws / "hb_feb.txt").mkdir()
+    assert reflex_router.sort_sample_problem(sorter, file_context(gone[:1], rule_id=sorter.id)) != ""

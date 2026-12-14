@@ -165,9 +165,11 @@ subfolder"); a file's name never does, and words about what is in a file,
 such as "organize the details of it into my spreadsheet", are not sorting.
 The rule rehearses first on the next file that arrives: its report says
 what it would do ("This would move 1 group of files.") and moves nothing.
-It rehearses on a real file, so pressing **Rehearse** before a file has
-arrived says so and runs nothing. Press **Keep it**, and from then on each
-new file is planned the same way and moved with nobody there:
+It rehearses on a real file that is still where it arrived, so pressing
+**Rehearse** before a file has arrived, or once the last one is no longer
+where it arrived (sorted already, say), says so and runs nothing. Press **Keep it**,
+and from then on each new file is planned the same way and moved with
+nobody there:
 
 - only the file that arrived is planned, and the rest of the folder stays
   as it is. So do the files you file in its folders, when the rule watches
@@ -184,8 +186,10 @@ new file is planned the same way and moved with nobody there:
 - its moves are kept like any sort's, with one Undo that puts every file
   back. A file an Undo puts back in the folder is not new, so the rule
   does not move it again: an Undo of the rule's own sort, of a sort you
-  made in a chat, of a rename, of a download you moved, or of a change a
-  coding tool made;
+  made in a chat, of a rename, of a download you moved, or of another
+  change Iron Jarvis made to your files. A revert in a coding session's
+  Changes pane keeps no Undo, so a file it puts back in the folder is new
+  and is sorted;
 - a file Iron Jarvis renames where it is, or brings up from a folder
   inside, in a chat or on a sort's card, keeps the place and the name you
   gave it. A file moved in from outside the folder, in a chat or by hand,
