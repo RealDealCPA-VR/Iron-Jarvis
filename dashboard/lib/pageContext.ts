@@ -537,9 +537,9 @@ const PASSING_SELECTOR = [
  * True when `node` is part of the page's content (`#main-content`, its own
  * empty space included) and not in a dialog or a box being typed in. A pick
  * keeps every press and key there from the page even when `meantElement`
- * cannot take it (a nav inside the page, a terminal's screen, the empty
- * space between cards): what the page would have done never happens. True
- * when it cannot tell (it fails closed). Exported for tests.
+ * cannot take it (a nav inside the page, a terminal's screen, the content's
+ * own padding): what the page would have done never happens. True when it
+ * cannot tell (it fails closed).
  */
 export function onPageContent(node: Node | null, doc: Document = document): boolean {
   try {

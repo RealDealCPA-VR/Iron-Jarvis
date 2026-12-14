@@ -28,7 +28,7 @@
  *    Cancel.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Trash2 } from "lucide-react";
 
@@ -151,12 +151,16 @@ function Page() {
       <main>
         <div id="main-content">
           <h1>Schedules</h1>
-          {/* A nav inside the page: the pick cannot take it, the page acts on it. */}
+          {/* A nav inside the page and a terminal's screen: the pick cannot
+              take them, the page acts on them. */}
           <nav aria-label="Schedule views">
             <button type="button" data-testid="page-tab" {...counted("tab")}>
               Paused
             </button>
           </nav>
+          <div className="xterm" data-testid="terminal-screen" tabIndex={0} {...counted("tab")}>
+            build ok
+          </div>
           <section className="card-surface" data-testid="card-schedules">
             <header>
               <h2>Schedules · 2</h2>
@@ -253,8 +257,14 @@ function openPanel() {
   );
 }
 
+// RideAlong loads the panel with next/dynamic: loaded once here, so no test's
+// one-second wait is spent on the first import (a busy machine took longer).
+beforeAll(async () => {
+  await import("@/components/ChatBesidePanel");
+}, 60_000);
+
 async function pressPoint() {
-  fireEvent.click(await screen.findByTestId("chat-beside-point"));
+  fireEvent.click(await screen.findByTestId("chat-beside-point", {}, { timeout: 5_000 }));
   await waitFor(() => expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument());
 }
 
@@ -369,6 +379,7 @@ describe("Point, then a click on a row", () => {
       screen.getByTestId("a-dialog").querySelector("button"),
       screen.getByTestId("nav-watchers"),
       screen.getByTestId("page-tab"),
+      screen.getByTestId("terminal-screen"),
       document.getElementById("main-content"),
     ]) {
       expect(meantElement(el)).toBeNull();
@@ -408,19 +419,25 @@ describe("a press on a control's icon or a switch's knob", () => {
     openPanel();
     await pressPoint();
     const tab = screen.getByTestId("page-tab");
-    // A nav inside the page, and the page's own empty space.
-    for (const el of [tab, document.getElementById("main-content") as HTMLElement]) {
+    const terminal = screen.getByTestId("terminal-screen");
+    // A nav inside the page, a terminal's screen, and the content's own padding.
+    for (const el of [tab, terminal, document.getElementById("main-content") as HTMLElement]) {
       pressEveryWayButClick(el);
       fireEvent.click(el);
     }
-    // Enter on the nav's focused button: neither the key nor its release reaches it.
-    tab.focus();
-    const down = createEvent.keyDown(tab, { key: "Enter" });
-    fireEvent(tab, down);
-    expect(down.defaultPrevented).toBe(true);
-    const up = createEvent.keyUp(tab, { key: "Enter" });
-    fireEvent(tab, up);
-    expect(up.defaultPrevented).toBe(true);
+    // Enter or Space on a focused one: neither the key nor its release reaches it.
+    for (const [el, key] of [
+      [tab, "Enter"],
+      [terminal, " "],
+    ] as const) {
+      el.focus();
+      const down = createEvent.keyDown(el, { key });
+      fireEvent(el, down);
+      expect(down.defaultPrevented).toBe(true);
+      const up = createEvent.keyUp(el, { key });
+      fireEvent(el, up);
+      expect(up.defaultPrevented).toBe(true);
+    }
     expect(calls.tab).toBe(0);
     expect(screen.getByTestId("chat-beside-pointing")).toBeInTheDocument();
     expect(screen.queryByTestId("chat-beside-pointed")).toBeNull();

@@ -13,8 +13,12 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * answered in the browser with one `done` frame, and its request body is
  * read. The clicks are the browser's own (trusted) clicks:
  *
- *  1. Point, then a click on the Monday row's Pause switch: the page sends
- *     nothing (no write to /schedules), the chip names the row;
+ *  1. Point, then a click on the KNOB of the Monday row's Pause switch (an
+ *     aria-hidden part, where the browser's own click lands on the knob
+ *     itself): the page sends nothing (no write to /schedules), the chip
+ *     names the row; then Point again and a click on the ICON of the row's
+ *     Rehearse (lucide draws it aria-hidden): no rehearsal starts (nothing
+ *     sent to /rehearsals), the chip names the row again;
  *  2. on a phone the sheet steps aside while it waits, and its bar sits at
  *     the foot of the window; md and up the line sits in the panel;
  *  3. the message sent carries `pointed` (the row, `dashboard: true`) and
@@ -126,12 +130,19 @@ for (const size of SIZES) {
     const bodies: Record<string, unknown>[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("request", (r) => {
-      if (r.method() !== "GET" && r.method() !== "OPTIONS" && /\/schedules/.test(r.url())) writes.push(`${r.method()} ${r.url()}`);
+      if (r.method() !== "GET" && r.method() !== "OPTIONS" && /\/(schedules|rehearsals)/.test(r.url())) writes.push(`${r.method()} ${r.url()}`);
     });
     await page.setViewportSize({ width: size.width, height: size.height });
     await page.addInitScript(() => window.localStorage.setItem("ij.beside.open", "1"));
     await page.route(new RegExp(`^${DAEMON}/schedules(\\?.*)?$`), (route) =>
       route.request().method() === "GET" ? json(route, SCHEDULES) : route.continue(),
+    );
+    // A rehearsal the page would start is answered here, never by the
+    // scratch daemon (the request is still counted above).
+    await page.route(new RegExp(`^${DAEMON}/rehearsals`), (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 409, contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" })
+        : route.continue(),
     );
     await page.route("**/chat/stream", (route) => {
       if (route.request().method() !== "POST") return route.continue();
@@ -183,13 +194,28 @@ for (const size of SIZES) {
       inside(f, `${size.name} pointing`, 3);
     }
 
-    // A real click on the row's own Pause switch: the page writes nothing.
-    await monday.getByRole("switch").or(monday.getByRole("button", { name: /Run .* on schedule/ })).first().click();
+    // A real click on the KNOB of the row's own Pause switch (aria-hidden):
+    // the page writes nothing.
+    const knob = monday.getByRole("switch").locator("[aria-hidden='true']").first();
+    await expect(knob).toBeVisible();
+    await knob.click();
     const chip = page.getByTestId("chat-beside-pointed");
     await expect(chip).toBeVisible();
     await expect(chip).toHaveText("Pointing at “Monday backup of the shared project folder”");
     await expect(panel).toBeVisible();
-    expect(writes, "the click reached the page").toEqual([]);
+    expect(writes, "the click on the knob reached the page").toEqual([]);
+
+    // Point again, and a real click on the ICON of the row's Rehearse: no
+    // rehearsal starts, and the chip names the row.
+    await page.getByTestId("chat-beside-pointed-remove").click();
+    await expect(chip).toBeHidden();
+    await page.getByTestId("chat-beside-point").click();
+    const icon = monday.locator("[data-testid^='schedule-rehearse-'] svg").first();
+    await expect(icon).toHaveAttribute("aria-hidden", "true");
+    await icon.click();
+    await expect(chip).toHaveText("Pointing at “Monday backup of the shared project folder”");
+    await expect(panel).toBeVisible();
+    expect(writes, "the click on the icon reached the page").toEqual([]);
     const f2 = await fit(page, "[data-testid='chat-beside'], [data-testid='chat-beside-pointed'], [data-testid='chat-beside-box'], [data-testid='chat-beside-point'], [data-testid='chat-beside-send']");
     await record(page, `${size.name}-2-chip`, f2);
     inside(f2, `${size.name} chip`, 4);

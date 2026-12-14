@@ -12,8 +12,8 @@
  *    pointing at "Delete" (or at its icon, or at a switch's knob) deletes
  *    nothing and a tile is not dragged. The click picks `meantElement` (the
  *    row or card around it). A press there that it cannot pick (a nav inside
- *    the page, the empty space between cards) is swallowed too and the pick
- *    goes on (`onPageContent`: it fails closed);
+ *    the page, a terminal's screen, the content's own padding) is swallowed
+ *    too and the pick goes on (`onPageContent`: it fails closed);
  *  - Enter or Space on a focused part of the page picks it the same way
  *    (the keyboard's way to point), and neither the key nor its release
  *    reaches the page; in a box being typed in (a text box, a text area, a
