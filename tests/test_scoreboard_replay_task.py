@@ -252,17 +252,22 @@ def test_a_reply_never_committed_after_it_ended_makes_no_task(tmp_path, engine):
 
 
 def test_only_kept_work_with_a_passed_check_makes_a_task(tmp_path, engine):
+    """Each other piece has a full session (request, files, command), so
+    only its row's verdict, check or source keeps it out."""
     repo, _shas = make_repo(tmp_path)
     key = SB.folder_key(str(repo))
     kept_piece(engine, repo)
     for i, (verdict, checked, source) in enumerate([
         (SB.THROWN, SB.CHECK_PASSED, SB.SOURCE_WORK), ("", SB.CHECK_PASSED, SB.SOURCE_WORK),
-        (SB.KEPT, SB.CHECK_FAILED, SB.SOURCE_WORK), (SB.KEPT, SB.CHECK_PASSED, SB.SOURCE_BACKFILL),
-        (SB.KEPT, SB.CHECK_PASSED, SB.SOURCE_REPLAY),
+        (SB.KEPT, SB.CHECK_FAILED, SB.SOURCE_WORK), (SB.KEPT, "", SB.SOURCE_WORK),
+        (SB.KEPT, SB.CHECK_PASSED, SB.SOURCE_BACKFILL), (SB.KEPT, SB.CHECK_PASSED, SB.SOURCE_REPLAY),
     ]):
-        SB.note(engine, session_id="s1", ref=f"s1:x{i}", folder=str(repo), surface=SB.SURFACE_CODE,
-                tool=SB.TOOL_JARVIS, provider="ollama", model="qwen3", checked=checked, verdict=verdict,
-                how=SB.HOW_COMMITTED if verdict == SB.KEPT else "", source=source)
+        ref = kept_piece(engine, repo, sid=f"o{i}")
+        with session_scope(engine) as db:
+            row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == ref)).one()
+            row.verdict, row.checked, row.source = verdict, checked, source
+            db.add(row)
+            db.commit()
     assert [p.ref for p in R.pieces(engine, key)] == ["s1:t1"]
 
 

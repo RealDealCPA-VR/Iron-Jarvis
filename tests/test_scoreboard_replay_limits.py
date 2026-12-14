@@ -215,3 +215,37 @@ def test_a_run_left_running_by_a_stop_is_not_run_and_never_counted(tmp_path, eng
     assert row.ref == ref and row.how == R.HOW_NOT_RUN and row.checked == ""
     assert json.loads(row.usage_json)["why"] == R.WHY_RESTARTED
     assert R.nightly(engine, SB.folder_key(folder)) == {}
+
+
+def test_the_nightly_test_runs_inside_the_night_reviews_loop_after_its_look(monkeypatch):
+    """No loop of its own: each look of the night review's loop runs the
+    review first, then the nightly test; the nightly test's failure is
+    never the review's health row."""
+    from iron_jarvis.improve import night_review as NR
+
+    order = []
+
+    async def review_pass(d, **kw):
+        order.append("review")
+        return {"skipped": "x"}
+
+    async def nightly(d, **kw):
+        order.append("nightly")
+        if len(order) >= 4:
+            raise asyncio.CancelledError
+        raise RuntimeError("a nightly failure")
+
+    monkeypatch.setattr(NR, "review_pass", review_pass)
+    monkeypatch.setattr(R, "night_pass", nightly)
+    ticks = []
+
+    async def bounded():
+        # Bounded: a loop that never runs the nightly test ends here as a
+        # timeout, never as the nightly test's own stop.
+        await asyncio.wait_for(
+            NR.review_loop(SimpleNamespace(), lambda ok, exc: ticks.append(ok), first=0, interval=0.01), 10)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(bounded())
+    assert order == ["review", "nightly", "review", "nightly"]
+    assert ticks == [True, True]

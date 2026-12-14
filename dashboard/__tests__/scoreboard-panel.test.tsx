@@ -176,7 +176,10 @@ describe("the panel's answer, decoded", () => {
     expect(got.rows).toHaveLength(2);
     expect(got.rows[0].kinds).toEqual(["Small fix: kept 6 of 6", "Feature: kept 3 of 4 (too few to judge)"]);
     expect(got.team).toEqual([]);
-    expect(decodeRecordPanel(null)).toEqual({ folder: "", rows: [], sentence: "", team: [], teamNote: "", note: "" });
+    // 28-c (moved on purpose): the answer also carries the nightly test's switch, none here.
+    expect(decodeRecordPanel(null)).toEqual({
+      folder: "", rows: [], sentence: "", team: [], teamNote: "", note: "", nightly: null,
+    });
   });
 });
 
