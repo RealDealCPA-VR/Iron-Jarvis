@@ -274,7 +274,12 @@ The switch is offered only where something can be tested: a model that worked
 here in Chat › Code and does not bill per use, and a change you kept that makes
 a test. Otherwise one quiet line says why instead, for example *Nothing here
 can be tested at night: every model that worked here in Chat › Code bills per
-use, and the nightly test never spends money.*
+use, and the nightly test never spends money.* Where you kept changes but
+each was set aside for a reason below, the line says that reason, for example
+*Nothing here can be tested at night yet: the changes you kept here that could
+otherwise be used may also hold other work done here (another request's, or a
+coding tool's), so none is used.*, never that there is no such change; chat
+and a night with no test say the same.
 
 **What happens at night.** While your PC has nothing else to do in the night
 window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
@@ -284,11 +289,17 @@ and gives it again to the models in this folder's record:
 - the request is your own first message of that coding session, so a change
   is used only when it answered that message: a reply to a later message, or
   one you steered while it ran, is not used, and neither is a change that may
-  hold other work Iron Jarvis saw in this folder: work you asked for later in
-  the session or in another session, or work whose files it does not know (a
-  coding tool's, or a change made by a command), on a file of the change that
-  had no commit since that work, even when you committed that work in two
-  parts. So a model is not graded on that work. A change with more work
+  hold other work Iron Jarvis saw in this folder (work you asked for later in
+  the session or in another session, a coding tool's work, an attempt you
+  kept) on a file of the change that had no commit since that work, even when
+  you committed that work in two parts. So a model is not graded on that
+  work. Iron Jarvis reads which files that work changed from its own record:
+  a reply's own file steps, a coding tool's own steps in its session, the
+  files an attempt's card names. Where it cannot read them (a
+  change made by a command, or a session or card no longer there), that work
+  is left out only if you kept it (committed, merged, opened a pull request
+  for, or kept the attempt) before the commit the change was made from;
+  otherwise it may be in any file of the change. A change with more work
   before it than Iron Jarvis reads at once (200 pieces) is used only when
   every file it touches had a commit since the oldest of them. Two replies to
   that first message that you committed once are one test, not two;

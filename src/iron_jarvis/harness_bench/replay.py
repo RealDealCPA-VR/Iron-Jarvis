@@ -22,8 +22,11 @@ it changed):
   other work the coding record kept as it happened (a reply to a later
   message, another session's reply, a coding tool's turn:
   :func:`_holds_other_work`, file by file: a file of that work no commit
-  touched since it ended; a coding tool's or a command's work may have
-  touched any file) makes no task, and neither does one whose earlier work
+  touched since it ended, its files read where the record keeps them (a
+  coding tool's steps in its session's log, a kept attempt's card); work
+  whose files cannot be read may have touched any file, unless the record
+  kept it before the change's parent was made) makes no task, and neither
+  does one whose earlier work
   was not all read (read by time up to the change, at most
   :data:`OTHERS_READ` rows: what was not read is never taken as not there);
   work the record never saw (edits made by hand, what a reply changed by a
