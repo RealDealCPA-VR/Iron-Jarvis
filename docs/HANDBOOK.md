@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A fix to Iron Jarvis shows its test is real, and later whether it helped (v1.740.0)
+## A fix to Iron Jarvis shows its test is real, and later whether it helped (v1.741.0)
 
 When **Fix it tonight** has made a fix ready, Iron Jarvis now checks the
 fix's own test at night, while the PC is idle. It runs the test
