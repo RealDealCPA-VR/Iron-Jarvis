@@ -525,6 +525,235 @@ async def test_a_refusal_or_a_fault_of_local_only_work_names_none_of_it(app, rep
     assert git("rev-parse", "main", cwd=repo) == merged
 
 
+async def test_a_local_only_folder_that_cannot_be_read_is_named_only_as_one(app, repo, monkeypatch):
+    """Review 5 of 25-c, closing the kind: a folder whose landing could not
+    be read has no step, no row left out and no merge to carry the Local
+    only mark, so the LANDING carries its work's mark itself
+    (``landing._landings``, both of its fallbacks). Each door: the repository
+    moved away (``GitRefused``, whose words name its path) and any other
+    fault of the read (the landing's folder is its path). In a turn that may
+    leave this network, the reader's answer and ``night_land``'s answer with
+    no card (no card is shown) name neither; a Local only turn hears both."""
+    from iron_jarvis.providers.egress import local_only_scope
+
+    w = await local_only_world(app, repo)
+    p = app.state.platform
+    reader, tool = p.registry.get(RM.PREVIEW), p.registry.get(RM.MERGE)
+    ctx = _ctx(app, "chat_private_unread")
+    look = RM.where(NIGHT)
+
+    async def said() -> list[str]:
+        res = await reader.execute(w["call"], ctx)
+        assert res.ok, res.error
+        check = await tool.spend_check(w["call"], ctx)
+        assert check is not None and check.ask is False, "a folder that cannot be read shows no card"
+        done = await tool.execute(w["call"], ctx)
+        assert not done.ok, done
+        return [res.output, done.error]
+
+    # 1. The repository moved away: git's refusal names its path.
+    away = repo.parent / "moved-away"
+    repo.rename(away)
+    try:
+        for text in await said():
+            _says_no_local_only_name(text, w, repo)
+            assert f"Into {RM.LOCAL_ONLY_FOLDER}:" in text, text
+            assert f"It cannot merge now: see why {look}." in text, text
+            assert RM.LOCAL_ONLY_SEE.format(where=look) in text, text
+        with local_only_scope(True):
+            heard = (await reader.execute(w["call"], ctx)).output
+        assert f"The repository at {repo} is not there" in heard, heard
+    finally:
+        away.rename(repo)
+
+    # 2. Any other fault of the read: the landing's folder is its path.
+    def unreadable(*_a, **_k):
+        raise OSError("the folder could not be read")
+
+    monkeypatch.setattr(L, "_preview_group", unreadable)
+    for text in await said():
+        _says_no_local_only_name(text, w, repo)
+        assert f"Into {RM.LOCAL_ONLY_FOLDER}:" in text, text
+        assert f"It cannot merge now: see why {look}." in text, text
+    with local_only_scope(True):
+        heard = (await reader.execute(w["call"], ctx)).output
+    assert f"Into {repo}:" in heard and "(OSError)" in heard, heard
+
+
+def _restep(app, change) -> None:
+    """Rewrite every merge record's steps through ``change(step)`` (None
+    drops the step)."""
+    import json
+
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+
+    with session_scope(app.state.platform.engine) as db:
+        for rec in db.exec(select(L.LandRecord)).all():
+            steps = [change(dict(s)) for s in json.loads(rec.steps_json or "[]")]
+            rec.steps_json = json.dumps([s for s in steps if s is not None])
+            db.add(rec)
+        db.commit()
+
+
+async def test_an_undo_of_a_merge_whose_steps_say_nothing_reads_its_work(app, repo):
+    """Review 5 of 25-c: a merge record whose steps do not say Local only
+    (one made before this release: 25-a's Merge all and 24-b's board wrote
+    no mark; a door that never looked: a False mark) is read by what its
+    work says (``records_merge._read_record``): its night task queued inside
+    Local only work, its Chat › Code session's setup Local only or not
+    readable (H-17), or its task and session both gone (fail closed). Each,
+    alone, keeps the Undo card's words and its refusal home in a turn that
+    may leave this network. Work that is NOT Local only is still named: a
+    Build › Code session's step, and the same steps once neither is."""
+    import json
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import night as N
+
+    w = await local_only_world(app, repo)
+    p = app.state.platform
+    tool, undo = p.registry.get(RM.MERGE), p.registry.get(RM.UNDO)
+    ctx = _ctx(app, "chat_private_old")
+    check = await tool.spend_check(w["call"], ctx)
+    assert check is not None and check.ask is True
+    done = await tool.execute(w["call"], ctx)
+    assert done.ok, done.error
+    night_sid, code_sid = w["night"]["sid"], w["code"]["sid"]
+
+    async def words() -> str:
+        ucheck = await undo.spend_check({}, ctx)
+        assert ucheck is not None and ucheck.ask is True, ucheck
+        return ucheck.words
+
+    async def kept_home(why: str) -> None:
+        said = await words()
+        _says_no_local_only_name(said, w, repo)
+        assert RM.LOCAL_ONLY_FOLDER in said, (why, said)
+
+    def no_mark(s):
+        s.pop("local_only", None)
+        return s
+
+    # No mark at all (a record made before this release), then a False one.
+    _restep(app, no_mark)
+    await kept_home("no mark")
+    # Its refusal too: a checkout of main with changes names its folder.
+    (repo / "n.py").write_bytes(b"N = 2\n")
+    try:
+        await undo.spend_check({}, ctx)
+        res = await undo.execute({}, ctx)
+        assert not res.ok and res.error == RM.LOCAL_ONLY_NOT_UNDONE.format(where=RM.where(NIGHT)), res
+    finally:
+        git("checkout", "--", "n.py", cwd=repo)
+    _restep(app, lambda s: {**s, "local_only": False})
+    await kept_home("a False mark")
+    original = {}
+    with session_scope(p.engine) as db:
+        for rec in db.exec(__import__("sqlmodel").select(L.LandRecord)).all():
+            original[rec.id] = rec.steps_json
+
+    def only(thread: str):
+        return lambda s: s if s.get("thread_id") == thread else None
+
+    def put_back() -> None:
+        with session_scope(p.engine) as db:
+            for rid, steps in original.items():
+                rec = db.get(L.LandRecord, rid)
+                rec.steps_json = steps
+                db.add(rec)
+            db.commit()
+
+    # Each source alone: the night task's own mark (its session is not
+    # Local only), and the Chat › Code session's setup.
+    _restep(app, only(night_sid))
+    await kept_home("the night task's mark")
+    put_back()
+    _restep(app, only(code_sid))
+    await kept_home("the session's setup")
+    # A setup that cannot be read counts as Local only (H-17).
+    with session_scope(p.engine) as db:
+        r = db.get(ChatThreadRecord, code_sid)
+        saved_setup = r.setup_json
+        r.setup_json = "{not json"
+        db.add(r)
+        db.commit()
+        db.refresh(r)
+    with session_scope(p.engine) as db:
+        t = db.get(N.NightTaskRecord, w["task"])
+        t.local_only = False
+        db.add(t)
+        db.commit()
+    put_back()
+    await kept_home("an unreadable setup")
+    # Its task and its session both gone: unsure, kept home.
+    _restep(app, lambda s: {**s, "task_id": "gone_task", "thread_id": "gone_chat"})
+    await kept_home("both gone")
+    put_back()
+
+    # Not Local only: named. The same steps once neither is Local only, and
+    # a Build › Code session's step (no Local only switch).
+    with session_scope(p.engine) as db:
+        r = db.get(ChatThreadRecord, code_sid)
+        setup = json.loads(saved_setup or "{}")
+        setup["local_only"] = False
+        r.setup_json = json.dumps(setup)
+        db.add(r)
+        db.commit()
+    said = await words()
+    assert f"into main in {repo}" in said and RM.LOCAL_ONLY_FOLDER not in said, said
+    _restep(app, lambda s: {**s, "task_id": "tool:app_x", "thread_id": "app:app_x"})
+    said = await words()
+    assert f"into main in {repo}" in said and RM.LOCAL_ONLY_FOLDER not in said, said
+
+
+async def test_the_boards_merge_of_a_local_only_session_marks_its_step(app, repo):
+    """Review 5 of 25-c, the third door that writes a merge record: 24-b's
+    board (``POST /board/coding/merge``) marks a Local only Chat › Code
+    session's step, as chat's and the Branch view's do; chat's Undo of it
+    then names none of it in a turn that may leave this network."""
+    import json
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import board as BD
+    from tests.test_board_coding_drop_v1 import board, branch_work, card_of
+    from tests.test_board_coding_drop_v1 import finished as board_finished
+    from tests.test_build_sessions_v1367 import asgi
+
+    keep_command(app, repo)
+    s = await branch_work(app, repo, {"a.py": "A = 1\n", "test_a.py": PASSING.format(n="a")}, "Add a",
+                          check="passed")
+    engine = app.state.platform.engine
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, s["sid"])
+        setup = json.loads(r.setup_json or "{}")
+        setup["local_only"] = True
+        r.setup_json = json.dumps(setup)
+        db.add(r)
+        db.commit()
+    BD.forget_cache()
+    card = card_of(await board(app), s["card"])
+    assert card["lane"] == BD.READY and card["merge"] is True, card
+    status, look = await asgi(app, "GET", f"/board/coding/merge?card={s['card']}")
+    assert status == 200, look
+    [step] = look["landing"]["steps"]
+    assert step["local_only"] is True, step
+    status, started = await asgi(app, "POST", "/board/coding/merge",
+                                 {"card": s["card"], "preview_id": look["landing"]["id"]})
+    assert status == 202, started
+    rec = await board_finished(app, started["merge"]["id"])
+    assert rec["state"] == L.MERGED, rec
+    [kept] = [x for x in L.records_for_night(engine, L.BOARD_NIGHT)]
+    assert [st.get("local_only") for st in json.loads(kept.steps_json)] == [True]
+    ucheck = await app.state.platform.registry.get(RM.UNDO).spend_check({}, _ctx(app, "chat_private_board"))
+    assert ucheck is not None and ucheck.ask is True
+    assert str(repo) not in ucheck.words and "Add a" not in ucheck.words, ucheck.words
+    assert RM.LOCAL_ONLY_FOLDER in ucheck.words, ucheck.words
+
+
 async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):
     w = await world(app, repo)
     platform = app.state.platform

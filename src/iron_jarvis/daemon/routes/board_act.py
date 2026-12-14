@@ -353,7 +353,13 @@ def merge_view(d: Any, card: str) -> dict[str, Any]:
     records = L.records_for_night(engine, L.BOARD_NIGHT)
     active = NL._active_ids()  # noqa: SLF001
     records = [L.settle_stale(engine, r, active) for r in records]
-    item = {"task_id": f"{kind}:{cid}", "thread_id": key, "title": str(shown.get("title") or "")}
+    # Review 5 of 25-c: a Local only Chat › Code session's step says so on
+    # the merge's record, as chat's and the Branch view's do (an unreadable
+    # setup counts: H-17); a Build › Code session has no Local only switch.
+    from .merge_any import _local_only_setup
+
+    item = {"task_id": f"{kind}:{cid}", "thread_id": key, "title": str(shown.get("title") or ""),
+            "local_only": kind == "code" and _local_only_setup(row)}
     try:
         land = L.preview_branch(engine, L.BOARD_NIGHT, item, facts, records)
     except Exception as exc:  # noqa: BLE001 — said, never a crash

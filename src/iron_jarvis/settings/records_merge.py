@@ -224,10 +224,11 @@ def _withhold() -> bool:
 
 
 def _private(land: dict[str, Any]) -> bool:
-    """The landing holds Local only work (a step, one left out or one
-    already merged)."""
-    return any(isinstance(x, dict) and x.get("local_only")
-               for k in ("steps", "left", "merged") for x in land.get(k) or [])
+    """The landing holds Local only work: its own mark (``landing.
+    holds_local_only``: a folder that could not be read has nothing else to
+    say it; review 5), a step, one left out or one already merged."""
+    return bool(land.get("local_only")) or any(isinstance(x, dict) and x.get("local_only")
+                                               for k in ("steps", "left", "merged") for x in land.get(k) or [])
 
 
 def preview_words(out: dict[str, Any], *, hide: bool = False) -> str:
@@ -478,7 +479,61 @@ class NightLandTool(Tool):
 
 
 def _record_private(rec: dict[str, Any]) -> bool:
-    return any(isinstance(s, dict) and s.get("local_only") for s in rec.get("steps") or [])
+    """The merge record holds Local only work. A step with no mark at all
+    counts (unsure: kept home); :func:`_read_record` marks every step from
+    its work before this reads it."""
+    return any(isinstance(s, dict) and s.get("local_only") is not False for s in rec.get("steps") or [])
+
+
+def _step_local_only(engine: Any, step: dict[str, Any]) -> bool:
+    """Does this merge step hold Local only work (H-1)? Its own mark (25-c's
+    three doors write it), OR what its work says now, because a record made
+    before 25-c (25-a's Merge all, 24-b's board) has no mark and a False one
+    may be a door that never looked (review 5 of 25-c): its night task
+    queued inside Local only work, or its Chat › Code session's setup that
+    says Local only or cannot be read (H-17). A Build › Code session
+    (``app:``) has no Local only switch. A step whose task and session are
+    both gone, or that cannot be read, counts (fail closed). BLOCKING."""
+    if step.get("local_only") is True:
+        return True
+    task_id = str(step.get("task_id") or "")
+    thread_id = str(step.get("thread_id") or "")
+    try:
+        from ..core.db import session_scope
+        from ..core.models import ChatThreadRecord
+        from ..daemon.routes.night_land import HOSTED_PREFIX
+        from ..harness import night as N
+        from ..providers.egress import setup_local_only_or_unread
+
+        task = N.get_task(engine, task_id) if task_id else None
+        if task is not None and (task.get("local_only") is True
+                                 or (task.get("morning") or {}).get("local_only") is True):
+            return True
+        if thread_id.startswith(HOSTED_PREFIX):
+            return False
+        found, setup = False, None
+        if thread_id:
+            with session_scope(engine) as db:
+                row = db.get(ChatThreadRecord, thread_id)
+                found, setup = row is not None, getattr(row, "setup_json", None)
+        if found:
+            return setup_local_only_or_unread(setup)
+        return task is None
+    except Exception:  # noqa: BLE001 — unsure: kept home
+        log.debug("a merge step's Local only mark could not be read", exc_info=True)
+        return True
+
+
+def _read_record(engine: Any, record_id: str) -> "dict[str, Any] | None":
+    """A merge's record with its Undo plan (``night_land.record_view``), every
+    step marked ``local_only`` by :func:`_step_local_only`. BLOCKING."""
+    from ..daemon.routes import night_land as NL
+
+    rec = NL.record_view(engine, record_id)
+    if rec is not None:
+        rec["steps"] = [{**s, "local_only": _step_local_only(engine, s)}
+                        for s in rec.get("steps") or [] if isinstance(s, dict)]
+    return rec
 
 
 def result_line(rec: dict[str, Any], *, hide: bool = False) -> str:
@@ -523,7 +578,7 @@ async def _wait(platform: Any, record_ids: list[str]) -> list[dict[str, Any]]:
     engine = platform.engine
     out: list[dict[str, Any]] = []
     for rid in record_ids:
-        rec = await asyncio.to_thread(NL.record_view, engine, rid)
+        rec = await asyncio.to_thread(_read_record, engine, rid)
         if rec is not None:
             out.append(rec)
     return out
@@ -572,7 +627,7 @@ class NightLandUndoTool(Tool):
             rid = await asyncio.to_thread(_newest_merge, engine)
         if not rid:
             return None, NO_MERGE_YET
-        rec = await asyncio.to_thread(NL.record_view, engine, rid)
+        rec = await asyncio.to_thread(_read_record, engine, rid)
         if rec is None:
             return None, NL.NO_SUCH_MERGE
         undo = rec.get("undo") or {}

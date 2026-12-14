@@ -664,17 +664,28 @@ def _landings(engine: Any, night: str, entries: list[dict[str, Any]], stopped: d
             folder = str(group[0].get("folder") or "")
             land = {"id": "", "night": night, "folder": folder, "folder_key": key,
                     "folder_name": os.path.basename(os.path.normpath(folder)) or folder, "steps": [], "left": [],
-                    "merged": [], "ready": 0, "green": 0, "total": len(group), "blocked": str(exc)}
+                    "merged": [], "ready": 0, "green": 0, "total": len(group), "blocked": str(exc),
+                    "local_only": holds_local_only(group)}
         except Exception as exc:  # noqa: BLE001 — one folder never hides another
             log.warning("the merge preview of %s could not be read", key, exc_info=True)
             folder = str(group[0].get("folder") or "")
             land = {"id": "", "night": night, "folder": folder, "folder_key": key,
                     "folder_name": os.path.basename(os.path.normpath(folder)) or folder, "steps": [], "left": [],
                     "merged": [], "ready": 0, "green": 0, "total": len(group),
-                    "blocked": f"This folder could not be read ({type(exc).__name__})."}
+                    "blocked": f"This folder could not be read ({type(exc).__name__}).",
+                    "local_only": holds_local_only(group)}
         if land.get("total") or land.get("merged") or land.get("left"):
             out.append(land)
     return out
+
+
+def holds_local_only(group: list[dict[str, Any]]) -> bool:
+    """Does this folder's group of preview entries hold Local only work (H-1)?
+    Every landing carries it ITSELF (``local_only``; review 5 of 25-c): a
+    folder that could not be read has no step, no row left out and no merge
+    that would say it, and its words (git's refusal, the landing's folder)
+    name its path. Pure."""
+    return any(isinstance(e, dict) and bool(e.get("local_only")) for e in group)
 
 
 def _preview_group(engine: Any, night: str, key: str, group: list[dict[str, Any]],
@@ -713,6 +724,7 @@ def _preview_group(engine: Any, night: str, key: str, group: list[dict[str, Any]
         "night": night, "folder": folder, "folder_key": key,
         "folder_name": os.path.basename(os.path.normpath(folder)) or folder,
         "left": left, "merged": merged, "steps": [], "total": len(group) - done, "blocked": "",
+        "local_only": holds_local_only(group),
         "settles": {str(e.get("task_id") or ""): settle_view(settles[str(e.get("task_id") or "")])
                     for e in group if e.get("row") is not None and str(e.get("task_id") or "") in settles},
     }
@@ -825,7 +837,8 @@ def preview_branch(engine: Any, night: str, item: dict[str, Any], facts: "dict[s
     """THE ONE-BRANCH FORM of the preview (24-b, the board's drop on Merged):
     the same landing as :func:`preview` makes for a folder, for ONE session's
     branch (``item``: ``task_id`` = the board card's id, ``thread_id`` = the
-    session's git-lock key, ``title``), into the base it started from. What
+    session's git-lock key, ``title``, ``local_only``: the session runs Local
+    only, so its merge record's step says so), into the base it started from. What
     keeps it from being merged is said, with no step: the branch thrown away,
     already merged (or merged and reversed), started from a commit, the
     repository not there. 25-c: :func:`preview_for`'s own reader of one
@@ -834,7 +847,7 @@ def preview_branch(engine: Any, night: str, item: dict[str, Any], facts: "dict[s
     from .sessions import folder_key
 
     entry = session_entry(str(item.get("task_id") or ""), str(item.get("thread_id") or ""),
-                          str(item.get("title") or ""), facts)
+                          str(item.get("title") or ""), facts, local_only=bool(item.get("local_only")))
     folder = str(entry.get("folder") or "")
     return _preview_group(engine, night, folder_key(folder), [entry], stopped_tasks(records), {})
 
