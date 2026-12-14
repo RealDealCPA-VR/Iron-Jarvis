@@ -1810,19 +1810,26 @@ def _cannot_note(kind: str, cannot: list[dict[str, Any]], listed: dict[str, Any]
     """The line on what cannot be undone, true of this list: when it is
     narrowed to a kind (which leaves those out) it counts them; when part
     of the time is older than the history keeps (``listed["cleared"]``) it
-    never says there were none (40-a review)."""
+    never says there were none (40-a review). H-34 review: when the turn's
+    client wall kept some of them back (``listed["cannot_held"]``), never
+    "there were none" either, and the count is of what the turn may be told
+    (``cannot_count`` is walled); past the rows read (``cannot_more``) the
+    wall could not look, so it says "At least"."""
     cleared = bool(listed.get("cleared"))
+    held = bool(listed.get("cannot_held"))
     if kind == "any":
         if cannot:
             return CANNOT_NOTE
-        return "" if cleared else NONE_CANNOT_NOTE
+        return "" if cleared or held else NONE_CANNOT_NOTE
     n = int(listed.get("cannot_count") or 0)
     if n:
         more = bool(listed.get("cannot_more"))
+        walled = bool(listed.get("walled"))
+        many = (f"At least {n}" if walled else f"More than {n}") if more else str(n)
         return KIND_CANNOT_NOTE.format(
-            kind=kind, n=f"More than {n}" if more else str(n), s="" if n == 1 and not more else "s", span=span,
+            kind=kind, n=many, s="" if n == 1 and (walled or not more) else "s", span=span,
         )
-    if cleared:
+    if cleared or held:
         return f"This list holds {kind} changes only."
     return f"This list holds {kind} changes only. {NONE_CANNOT_NOTE}"
 
@@ -1950,12 +1957,19 @@ class ChangesListTool(Tool):
             walled = DW.DayWall.of(engine, turn, phone=phone)
             if walled.open:
                 return got, 0, ""
-            rows_all, cannot_all = list(got["rows"]), list(got["cannot"])
+            rows_all = list(got["rows"])
+            cannot_all = list(got.get("cannot_all") or got["cannot"])
             verdicts = walled.told(DW.change_places(engine, rows_all + cannot_all, got["sources"]))
             kept = [r for r, ok in zip(rows_all, verdicts[:len(rows_all)]) if ok]
             kept_cannot = [c for c, ok in zip(cannot_all, verdicts[len(rows_all):]) if ok]
-            n = (len(rows_all) - len(kept)) + (len(cannot_all) - len(kept_cannot))
-            got = {**got, "rows": kept, "cannot": kept_cannot, "total": max(0, int(got["total"]) - (len(rows_all) - len(kept)))}
+            held_cannot = len(cannot_all) - len(kept_cannot)
+            # H-34 review: narrowed to a kind, what cannot be undone is not
+            # listed, so only its count (of what this turn may be told) is said.
+            n = (len(rows_all) - len(kept)) + (held_cannot if kind == "any" else 0)
+            got = {**got, "rows": kept, "cannot": kept_cannot[:20], "cannot_all": kept_cannot,
+                   "cannot_count": sum(int(c.get("count") or 1) for c in kept_cannot),
+                   "cannot_held": held_cannot, "walled": True,
+                   "total": max(0, int(got["total"]) - (len(rows_all) - len(kept)))}
             return got, n, walled.left(n)
 
         listed, left_n, left_words = await asyncio.to_thread(_read)
@@ -2061,10 +2075,7 @@ class ChangesListTool(Tool):
             walled = DW.DayWall.of(engine, turn, phone=phone)
             if walled.open:
                 return got, 0, ""
-            story = list(got.get("story") or [])
-            verdicts = walled.told(DW.story_places(engine, story))
-            kept = [e for e, ok in zip(story, verdicts) if ok]
-            n = len(story) - len(kept)
+            kept, n = DW.walled_story(engine, walled, list(got.get("story") or []))
             return {**got, "story": kept}, n, walled.left(n)
 
         listed, left_n, left_words = await asyncio.to_thread(_read)

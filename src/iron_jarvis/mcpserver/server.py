@@ -1377,9 +1377,10 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
         else:
             allowed = set(permitted_tool_names(d, now))
     # H-34 part B: a connection whose coding tool read a helper's words that
-    # were held back is in LOW TRUST from then on, as a chat turn is after a
-    # flagged result: a kept-away tool is refused through ``invoke`` (so the
-    # refusal is recorded), in the low-trust words.
+    # were held back is marked LOW TRUST from then on: a kept-away tool
+    # (``deny_names(True)``) is refused through ``invoke`` (so the refusal
+    # is recorded), in the low-trust words. No tool this server serves is on
+    # that list today, so this refuses nothing yet (the rules entry says so).
     low_key = (str(grant.pane_id or ""), str(session_id or ""))
     low_refused = False
     if not deny_reason and low_key in _LOW_CONNECTIONS:
@@ -1417,8 +1418,12 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
         # H-34 part B (H-31's open item): what a helper wrote crosses this
         # server SCANNED, as the chat lanes and the agent runtime scan the
         # same tool's result (``fence_outside_words``): words that read like
-        # an order are held back, the connection goes to low trust (above)
-        # and ``trust.lowered`` is published, once per connection.
+        # an order are held back and ONE ``context.blocked`` is published
+        # per connection (review: the bell's row says what was blocked and
+        # opens the activity log; a coding tool's connection is no run and
+        # its trust is no turn's). The connection is marked low trust
+        # (above); that refuses only the kept-away tools (``deny_names``),
+        # and no tool this server serves is on that list today.
         from ..computeruse.safety import fence_outside_words
 
         fenced, inj = fence_outside_words(str(text), result, tool)
@@ -1428,12 +1433,11 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                 _LOW_CONNECTIONS[low_key] = str(inj.get("category") or "")
                 while len(_LOW_CONNECTIONS) > _LOW_MAX:
                     _LOW_CONNECTIONS.pop(next(iter(_LOW_CONNECTIONS)))
-                from ..agents.inbound_scan import publish_lowered
+                from ..agents.inbound_scan import publish_held_back
 
-                await publish_lowered(
-                    getattr(platform, "event_bus", None),
-                    session_id=str(getattr(ctx, "session_id", "") or f"mcp:{grant.pane_id}"),
-                    tool=name, inj=inj, pane_id=str(grant.pane_id or ""),
+                await publish_held_back(
+                    getattr(platform, "event_bus", None), source="what a helper wrote", inj=inj,
+                    tool=name, pane_id=str(grant.pane_id or ""),
                 )
     if result.ok and CAPABILITY_TOOLS[CAPABILITY_MEMORY].admits(name):
         # v1.414.0: what a MEMORY tool returns from stored text (memory, the

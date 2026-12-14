@@ -896,7 +896,10 @@ def listing(
         cleared_note(cut, days, began, until, day=day, listed_before=_older_listed(rows + cannot, cut))
         if began is not None else None
     )
-    return {"rows": rows, "total": total, "cannot": cannot[:20], "sources": sources,
+    # H-34 review: ``cannot_all`` (every folded row read, bounded by
+    # ``CANNOT_ROWS``) is what a turn's client wall reads, so the count and
+    # the note say only what that turn may be told.
+    return {"rows": rows, "total": total, "cannot": cannot[:20], "cannot_all": cannot, "sources": sources,
             "cannot_count": sum(int(c.get("count") or 1) for c in cannot), "cannot_more": bool(more),
             "more": bool(more or len(cannot) > 20 or total > len(rows)), "cleared": cleared}
 

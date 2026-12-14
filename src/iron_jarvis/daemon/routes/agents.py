@@ -4029,13 +4029,15 @@ def register(app: FastAPI, d) -> None:
         if chat_thread_id and (homed or daemon_owned):
             event_payload["chat_thread_id"] = chat_thread_id
         if _scanned.get("flagged"):
-            # H-34 part B: filed under "chat" as both chat lanes file theirs,
-            # naming the chat the line came home to (the bell's row opens it).
-            from ...agents.inbound_scan import publish_lowered as _publish_lowered
+            # H-34 part B (review): ONE context.blocked in the shape the bell
+            # already shows, naming the chat the line came home to so its row
+            # opens that chat (no chat home: the activity log). Never
+            # trust.lowered: no turn's trust dropped.
+            from ...agents.inbound_scan import publish_held_back as _publish_held_back
 
-            await _publish_lowered(
-                d.platform.event_bus, session_id="chat", tool=f"the answer from {name}", inj=_scanned,
-                chat_thread_id=event_payload.get("chat_thread_id", ""), thread_id=room.id, agent=name,
+            await _publish_held_back(
+                d.platform.event_bus, source=f"{name}'s answer", inj=_scanned,
+                chat_thread_id=event_payload.get("chat_thread_id", ""), agent=name,
             )
         try:
             await d.platform.event_bus.publish(EventType.REMOTE_MESSAGE, event_payload)

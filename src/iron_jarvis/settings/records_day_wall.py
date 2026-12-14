@@ -24,7 +24,9 @@ rows do (``workmap.lookup.Reader.told``):
 * ANOTHER APP's task (``turn.outside``) is told nothing that has an owner
   (``may_tell`` rule 2b); a wall that cannot be read keeps to exactly the
   turn's folder (rule 1, fail closed); an attribution that cannot be read
-  refuses the entry (fail closed);
+  refuses the entry (fail closed); a workflow whose own record is gone (its
+  steps unknown) is attributed by the chat its event names and told, if at
+  all, WITHOUT its name (``Place.unnamed``: "A workflow ran");
 * what the wall refuses is LEFT OUT and COUNTED in one sentence that names
   nobody (:func:`left_out_words`, 13-a's ``left_out_words`` said of entries).
 
@@ -67,6 +69,10 @@ class Place:
     files: tuple[str, ...] = ()
     #: Its rows could not be read: never told (fail closed).
     unknown: bool = False
+    #: H-34 review: told, if at all, only WITHOUT its name (a workflow whose
+    #: own record is gone: its steps cannot be read, so its name never
+    #: decides; :func:`unnamed_entry`).
+    unnamed: bool = False
 
 
 def source_place(session_id: Any, thread_id: Any = "") -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -422,8 +428,13 @@ def story_places(engine: Any, story: list[dict[str, Any]]) -> list[Place]:
             rec = records.get(ref) if records is not None else None
             if records is None:
                 out.append(_UNKNOWN)
-            elif rec is None:  # its record is gone: its name alone decides
-                out.append(Place(text=text))
+            elif rec is None:
+                # H-34 review: its record is gone (start-up keeps the newest
+                # runs; the events stay longer), so its steps cannot be read
+                # and its name never decides: by the chat its event names,
+                # and told, if at all, without its name.
+                chat = str(e.get("from_chat") or "")
+                out.append(Place(chats=(chat,) if chat else (), unnamed=True))
             else:
                 steps, chat, root = rec
                 out.append(Place(chats=(chat,) if chat else (), runs=steps, folders=(root,) if root else (),
@@ -431,6 +442,25 @@ def story_places(engine: Any, story: list[dict[str, Any]]) -> list[Place]:
         else:  # a schedule fired: no name, no place
             out.append(Place(text=text))
     return out
+
+
+def walled_story(engine: Any, walled: "DayWall", story: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """``(the entries this turn is told, how many were left out)``: each
+    entry of *story* through *walled* (:func:`story_places`); an entry whose
+    place is ``unnamed`` is told without its name (:func:`unnamed_entry`).
+    BLOCKING; never raises."""
+    places = story_places(engine, story)
+    verdicts = walled.told(places)
+    kept = [unnamed_entry(e) if p.unnamed else e for e, p, ok in zip(story, places, verdicts) if ok]
+    return kept, len(story) - len(kept)
+
+
+def unnamed_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """*entry* told with no name (H-34 review): a workflow as "A workflow
+    ran", whatever this turn may recall. Pure."""
+    from .records_story import WORKFLOW_UNNAMED
+
+    return {**entry, "words": WORKFLOW_UNNAMED, "words_safe": WORKFLOW_UNNAMED, "local_work": False}
 
 
 def change_places(engine: Any, rows: list[dict[str, Any]], sources: dict[str, Any]) -> list[Place]:
@@ -473,4 +503,5 @@ def change_places(engine: Any, rows: list[dict[str, Any]], sources: dict[str, An
 
 __all__ = [
     "DayWall", "Place", "change_places", "journal_paths", "left_out_words", "source_place", "story_places",
+    "unnamed_entry", "walled_story",
 ]

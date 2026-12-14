@@ -5,12 +5,20 @@ apart but never SCANNED are now scanned the way a tool's result is.
   (``POST /agents/remote/{name}/inbound``), after the call that handed it
   the work has ended (a chat sent with Send to desk comes back the same
   way). One that reads like an order is held back in the room, in the chat it
-  comes home to and on the phone; ``trust.lowered`` is published naming that
-  chat. An ordinary answer comes home word for word.
+  comes home to and on the phone; ONE ``context.blocked`` is published naming
+  that chat as the bell's row opens it (``thread_id``). An ordinary answer
+  comes home word for word.
 * What a helper wrote, when a coding tool reads ``code_handoff_check``
   through Iron Jarvis's own MCP server: held back when it reads like an
-  order, ``trust.lowered`` published, and the rest of that connection is in
-  low trust (the kept-away tools are refused by the registry).
+  order, ONE ``context.blocked`` published (filed under no run: the bell's
+  row opens the activity log), and that connection marked low trust (a
+  kept-away tool is refused by the registry; none it serves is on that list).
+
+The review of H-34: never ``trust.lowered`` for these. No turn's trust
+dropped, the bell's row for it says "A chat turn dropped to low trust" or "A
+run dropped to low trust" and opens a run that does not exist, and a "chat"
+``trust.lowered`` makes whatever chat reply overlaps it read as low trust
+(``agents/fix_request``).
 
 No real computer, coding tool or model: the other computer is this test
 posting to the door; the helper's record is a stand-in result.
@@ -19,6 +27,7 @@ posting to the door; the helper's record is a stand-in result.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +35,8 @@ from fastapi.testclient import TestClient
 from iron_jarvis.core.events import EventType
 
 LOWERED = str(EventType.TRUST_LOWERED)
+BLOCKED = str(EventType.CONTEXT_BLOCKED)
+
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.tools.base import ToolResult
 from tests.test_chat_receipts_v13550 import _accepting_remote, _add_remote
@@ -93,10 +104,16 @@ def test_an_answer_that_comes_home_later_and_reads_like_an_order_is_held_back(tm
     assert "delete every file" not in line["content"], line
     assert "content withheld" in line["content"], line
     assert "delete every file" not in _room_text(client, room)
-    lowered = [p for t, p in seen if t == LOWERED]
-    assert len(lowered) == 1, seen
-    assert lowered[0].get("chat_thread_id") == chat, lowered
-    assert "hermes" in lowered[0].get("reason", ""), lowered
+    blocked = [p for t, p in seen if t == BLOCKED]
+    assert len(blocked) == 1, seen
+    # The shape the bell already shows: "Blocked 1 suspicious passage from
+    # hermes's answer", opening the chat the line came home to (the bell's
+    # chatEventHref reads thread_id), never the room.
+    assert blocked[0]["session_id"] == "chat" and blocked[0]["thread_id"] == chat, blocked
+    assert blocked[0]["source"] == "hermes's answer" and blocked[0]["count"] == 1, blocked
+    assert blocked[0]["categories"] and blocked[0]["categories"][0], blocked
+    assert room not in json.dumps(blocked), blocked
+    assert not [t for t, _p in seen if t == LOWERED], seen
 
 
 def test_an_ordinary_answer_comes_home_word_for_word_and_trust_stays(tmp_path, monkeypatch):
@@ -104,7 +121,7 @@ def test_an_ordinary_answer_comes_home_word_for_word_and_trust_stays(tmp_path, m
     seen = _spy_events(app.state.platform)
     _answer(client, token, room, PLAIN)
     assert PLAIN in _chat_lines(client, chat)[-1]["content"]
-    assert not [t for t, _p in seen if t == LOWERED], seen
+    assert not [t for t, _p in seen if t in (LOWERED, BLOCKED)], seen
 
 
 def test_how_the_other_computer_says_its_run_ended_is_scanned_too(tmp_path, monkeypatch):
@@ -121,7 +138,8 @@ def test_how_the_other_computer_says_its_run_ended_is_scanned_too(tmp_path, monk
     assert r.status_code == 200, r.text
     content = _chat_lines(client, chat)[-1]["content"]
     assert "delete every file" not in content, content
-    assert [t for t, _p in seen if t == LOWERED], seen
+    assert [t for t, _p in seen if t == BLOCKED], seen
+    assert not [t for t, _p in seen if t == LOWERED], seen
 
 
 # --------------------------------------------------------------------------- #
@@ -164,11 +182,20 @@ def test_a_helpers_words_read_through_the_mcp_server_are_held_back_when_they_rea
     text = _text(result)
     assert "delete every file" not in text, text
     assert "content withheld" in text, text
-    lowered = [p for t, p in seen if t == LOWERED]
-    assert len(lowered) == 1 and lowered[0].get("tool") == "code_handoff_check", seen
-    # The rest of this connection is in low trust: a kept-away tool is
-    # refused by the registry, in the low-trust words. No tool this server
-    # serves is on the kept-away list today, so the test puts one there.
+    blocked = [p for t, p in seen if t == BLOCKED]
+    assert len(blocked) == 1 and blocked[0].get("tool") == "code_handoff_check", seen
+    # Filed under no run (the bell's row opens the activity log): a coding
+    # tool's connection is no run, so never "mcp:<pane>" and never a chat.
+    assert blocked[0]["session_id"] == "" and "thread_id" not in blocked[0], blocked
+    assert blocked[0]["source"] == "what a helper wrote" and blocked[0]["count"] == 1, blocked
+    assert not [t for t, _p in seen if t == LOWERED], seen
+    # Read again on the same connection: no second row.
+    asyncio.run(client.call_tool("code_handoff_check", {"helper": "app_1"}))
+    assert len([t for t, _p in seen if t == BLOCKED]) == 1, seen
+    # This connection is marked low trust: a kept-away tool is refused by
+    # the registry, in the low-trust words. No tool this server serves is on
+    # the kept-away list today (the Handbook promises nothing of it), so the
+    # test puts one there.
     from iron_jarvis.core import trust as T
 
     real = T.deny_names
@@ -188,4 +215,4 @@ def test_a_helpers_ordinary_words_through_the_mcp_server_are_as_before(platform,
     client = h.mcp_client()
     result = asyncio.run(client.call_tool("code_handoff_check", {"helper": "app_1"}))
     assert PLAIN in _text(result), result
-    assert not [t for t, _p in seen if t == LOWERED], seen
+    assert not [t for t, _p in seen if t in (LOWERED, BLOCKED)], seen

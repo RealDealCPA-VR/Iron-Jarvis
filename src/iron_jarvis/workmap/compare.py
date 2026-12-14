@@ -171,6 +171,22 @@ COMPARE_ASK_WHICH = (
 COMPARE_CHOICES = (
     'Recent work in this folder: {names}. The owner can answer in one line, such as "compare {name} with {when}".'
 )
+#: H-34 part D (H-30's open item): when two works on the line have the same
+#: name (two long names cut to the same words), each carries the day it was
+#: last worked on, "(11 Dec)" (:func:`_told_apart`), and the line ends with
+#: this. A name and its day, copied into the answer, is still read as an ask
+#: (at most 48 + 9 characters) and finds THAT work (:func:`_copied_cut`).
+COMPARE_CHOICES_DATED = (
+    " Two of these have the same name, told apart by the day each was last worked on; the owner can name "
+    'one with its day, such as "compare {dated} with {when}".'
+)
+#: The month as a day on the line is written (English, whatever the PC's
+#: own language, so the answer copied from it is read back the same).
+_MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+#: A day the line gave a name, at the end of the words inside an ask.
+_DAY_TAIL_RX = re.compile(r"\s*\((\d{1,2}) (" + "|".join(_MONTH_ABBR) + r")\)$", re.IGNORECASE)
+#: ... or anywhere in the owner's message ("..., the one from 11 Dec").
+_DAY_ANY_RX = re.compile(r"\b(\d{1,2})\s+(" + "|".join(_MONTH_ABBR) + r")[a-z]*\b", re.IGNORECASE)
 #: Names offered under :data:`COMPARE_ASK_WHICH`, at most ...
 CHOICES_NAMED = 5
 #: ... each cut to this many characters (an answer that repeats one is still
@@ -786,6 +802,13 @@ def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, A
     from . import block as _block
 
     plain = " ".join(ask_words(words).split())
+    # H-34 part D: a name the line told apart by its day ("… (11 Dec)"):
+    # the day chooses between the works the name is cut from.
+    day = ""
+    tail = _DAY_TAIL_RX.search(plain)
+    if tail is not None:
+        plain = plain[:tail.start()].rstrip()
+        day = _day_key(tail.group(1), tail.group(2))
     # A cut name is CHOICE_CHARS - 1 characters and its mark, less one space
     # when the cut fell after one; without its mark, one shorter.
     if not (CHOICE_CHARS - 2 <= len(plain) <= CHOICE_CHARS):
@@ -794,6 +817,7 @@ def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, A
     own = _home_key(folder)
     recent, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     works: dict[frozenset[str], set[str]] = {}
+    pieces: dict[frozenset[str], list[dict[str, Any]]] = {}
     cut_seen = False
     for r in [*rows, *(x for x in recent if _home_key(x.get("folder")) == own)]:
         if job is not None and job.get("id") is not None and r.get("id") == job.get("id"):
@@ -810,12 +834,44 @@ def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, A
             continue
         have = name_words(title)[0]
         if have:
-            works.setdefault(frozenset(job_words(title)), have)
+            key = frozenset(job_words(title))
+            works.setdefault(key, have)
+            pieces.setdefault(key, []).append(r)
     if not cut_seen or not works:
         return set(), False
     if len(works) > 1:
+        # H-34 part D: two works cut to the same words; the day the line
+        # gave one of them (or a day the owner's words name) chooses, when
+        # it is the day of exactly one of them.
+        if not day:
+            found = _DAY_ANY_RX.search(" ".join(str(words or "")[:4000].split()))
+            day = _day_key(found.group(1), found.group(2)) if found is not None else ""
+        if day:
+            hits = [k for k, rs in pieces.items() if day in _days_of(reader, rs)]
+            if len(hits) == 1:
+                return works[hits[0]], False
         return set(), True
     return next(iter(works.values())), False
+
+
+def _day_key(day: str, month: str) -> str:
+    """"11 Dec" in the line's own spelling, from a day and a month's first
+    three letters in any case. Pure."""
+    m = month[:3].casefold()
+    for abbr in _MONTH_ABBR:
+        if abbr.casefold() == m:
+            return f"{int(day)} {abbr}"
+    return ""
+
+
+def _days_of(reader: Any, rows: "list[dict[str, Any]]") -> set[str]:
+    """The days (:func:`_day_of`) the pieces ``rows`` were last worked on, as
+    the record has them and as their sources say now (the line of choices
+    reads the latter). RAISES when the sources cannot be read."""
+    live = reader.live(rows)
+    out = {_day_of(_at(r)) for r in rows}
+    out |= {_day_of(_at(got)) for got in live.values() if got is not None}
+    return out - {""}
 
 
 #: H-21: why :func:`find` found no piece to tell for the time asked for.
@@ -1268,8 +1324,9 @@ def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> lis
     work (:func:`job_words`: "March newsletter" and "April newsletter" are
     one), at most :data:`CHOICES_NAMED`, each cut to :data:`CHOICE_CHARS`,
     its ".", "?" and "!" made so it works as the answer (:func:`choice_name`,
-    review 10), masked and scanned. No date. RAISES when the sources cannot
-    be read."""
+    review 10), masked and scanned. No date, unless two names on the line are
+    the same (H-34 part D): then each of those carries its day
+    (:func:`_told_apart`). RAISES when the sources cannot be read."""
     from . import block as _block
 
     cands = [r for r in rows if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]
@@ -1277,7 +1334,7 @@ def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> lis
     if not cands:
         return []
     live = reader.live(cands)
-    out: list[str] = []
+    out: list[tuple[str, "dict[str, Any]"]] = []
     seen: set[frozenset[str]] = set()
     for r in cands:
         got = live.get(r["id"])
@@ -1290,9 +1347,37 @@ def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> lis
         if not name or key in seen:
             continue
         seen.add(key)
-        out.append(name)
+        out.append((name, got))
         if len(out) >= CHOICES_NAMED:
             break
+    return _told_apart(out)
+
+
+def _day_of(value: "datetime | None") -> str:
+    """The day (this PC's own) a naive UTC stamp falls on, as the line of
+    choices writes it: "11 Dec" ("" for none). Pure."""
+    if value is None:
+        return ""
+    try:
+        local = value.replace(tzinfo=timezone.utc).astimezone()
+    except (OverflowError, OSError, ValueError):  # a stamp this PC's clock cannot place
+        return ""
+    return f"{local.day} {_MONTH_ABBR[local.month - 1]}"
+
+
+def _told_apart(picked: "list[tuple[str, dict[str, Any]]]") -> list[str]:
+    """H-34 part D (H-30's open item, the validator's H10): the names on the
+    line, each name that ANOTHER name on the line repeats (two long names
+    cut to the same words: "Plan the spring seed swap with the allotment
+    so…") with the day its work was last worked on, as it is now
+    (``_at``): "… (11 Dec)". Every other name as it was. Pure."""
+    counts: dict[str, int] = {}
+    for name, _got in picked:
+        counts[_fold(name)] = counts.get(_fold(name), 0) + 1
+    out: list[str] = []
+    for name, got in picked:
+        day = _day_of(_at(got)) if counts[_fold(name)] > 1 else ""
+        out.append(f"{name} ({day})" if day else name)
     return out
 
 
@@ -1307,6 +1392,10 @@ def _ask_which(names: "list[str]", need: str, *, room: int) -> "tuple[list[str],
     when = "a year ago" if need == A_YEAR_AGO else "last time"
     for n in range(len(names), 0, -1):
         line = COMPARE_CHOICES.format(names="; ".join(names[:n]), name=names[0], when=when)
+        # H-34 part D: a name told apart by its day says how to answer with it.
+        dated = next((x for x in names[:n] if _DAY_TAIL_RX.search(x)), "")
+        if dated:
+            line += COMPARE_CHOICES_DATED.format(dated=dated, when=when)
         if head + len(line) + 1 <= room:
             return [COMPARE_ASK_WHICH, line], head + len(line) + 1
     return [COMPARE_ASK_WHICH], head

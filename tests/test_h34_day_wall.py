@@ -240,6 +240,30 @@ async def test_the_day_by_place_leaves_out_the_other_clients_run_and_changes(tmp
 
 
 @pytest.mark.asyncio
+async def test_what_cannot_be_undone_is_never_said_to_be_none_when_the_wall_kept_some_back(tmp_path):
+    """The review's probe: Mossgiel's run sent a message. Listed by place in
+    Larkspur's chat, the list never says there was nothing that cannot be
+    undone (the wall kept that message back, and the count says so); by one
+    kind, only what this chat may be told is counted, never Mossgiel's."""
+    from iron_jarvis.settings import records_history as RH
+
+    s = await _changes_day(tmp_path)
+    out, data = await _told(s, {"date": "today"})
+    assert RH.NONE_CANNOT_NOTE not in out, out
+    assert "3 entries from other clients' work were left out of this client's chat." in out, out
+    out, data = await _told(s, {"date": "today", "kind": "file"})
+    assert "can't be undone" not in out and RH.NONE_CANNOT_NOTE not in out, out
+    assert "This list holds file changes only." in out, out
+    # Larkspur's own run sends a message too: counted alone, never with Mossgiel's.
+    _sent(s.p, s.ids["trim"], "notify", s.at(15, 6))
+    out, data = await _told(s, {"date": "today", "kind": "file"})
+    assert "This list holds file changes only. 1 action " in out and "can't be undone" in out, out
+    assert "2 actions" not in out, out
+    out, data = await _told(s, {"date": "today"})
+    assert RH.CANNOT_NOTE in out and RH.NONE_CANNOT_NOTE not in out, out
+
+
+@pytest.mark.asyncio
 async def test_one_run_of_the_other_client_is_left_out_by_id_and_by_its_time(tmp_path):
     s = await _changes_day(tmp_path)
     for ref in (s.ids["mend"], "the 2 pm run"):
@@ -377,6 +401,45 @@ async def test_a_change_from_a_plain_chat_into_the_other_clients_folder_is_left_
     assert "glaze-recipes" not in told and w not in told, out
     assert data.get("left_out") == 1, data
     assert "1 entry from other clients' work was left out of this client's chat." in out, out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked_from", ["no chat", "the other client's chat"])
+async def test_a_workflow_whose_record_is_gone_is_never_told_by_its_name(tmp_path, monkeypatch, asked_from):
+    """The review's probe: start-up keeps only the newest workflow runs, the
+    events stay longer, so a day can hold a workflow whose record is gone.
+    Its name alone never decides (it names no client): to a turn that may
+    recall Local only work, in Larkspur's chat, it is told only as "A
+    workflow ran"; one its event says was started from Mossgiel's chat is
+    left out and counted."""
+    from iron_jarvis.providers import egress
+
+    monkeypatch.setattr(egress, "may_recall_local_only_chats", lambda *a, **k: True)
+    s = await _seed(tmp_path, kinds=("workflow",))
+    with session_scope(s.p.engine) as db:
+        db.delete(db.get(WorkflowRunRecord, "wfr_moss"))
+        db.commit()
+    if asked_from != "no chat":
+        _chat_in(s.p, "chat_moss_wf", "Glaze orders", s.moss)
+        from iron_jarvis.core.models import EventRecord
+
+        with session_scope(s.p.engine) as db:
+            for ev in db.exec(select(EventRecord).where(EventRecord.type == "workflow.completed")):
+                payload = json.loads(ev.payload_json or "{}")
+                payload["chat_thread_id"] = "chat_moss_wf"
+                ev.payload_json = json.dumps(payload)
+                db.add(ev)
+            db.commit()
+    out, data = await _told(s)
+    told = out + json.dumps(data)
+    assert "Glaze order round" not in told, out
+    if asked_from == "no chat":
+        assert "A workflow ran" in out and data.get("left_out") == 0, (out, data)
+    else:
+        assert "A workflow ran" not in out and data.get("left_out") == 1, (out, data)
+    # the person's own page keeps the name
+    page = TestClient(s.app).get("/changes/day", params={"date": "today", "story": "1"}).json()
+    assert "Glaze order round" in json.dumps(page["story"])
 
 
 @pytest.mark.asyncio

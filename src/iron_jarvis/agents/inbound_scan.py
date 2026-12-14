@@ -14,9 +14,10 @@ fenced) but never SCANNED:
   through Iron Jarvis's own MCP server (``mcpserver/server._call_tool``).
 
 Both are now scanned as a tool's result is: words that read like an order
-are HELD BACK (the fence's own withheld words, :func:`withheld`), trust is
-lowered where there is a trust to lower, and ``trust.lowered`` is published.
-Pure but for :func:`publish_lowered`; never raises.
+are HELD BACK (the fence's own withheld words, :func:`withheld`) and ONE
+``context.blocked`` is published (:func:`publish_held_back`; H-34 review:
+not ``trust.lowered``, since no turn's trust drops). Pure but for
+:func:`publish_held_back`; never raises.
 """
 
 from __future__ import annotations
@@ -61,27 +62,35 @@ def scan_answer(message: Any, ending: Any = None) -> tuple[str, Any, dict[str, A
     return withheld(inj), ending, inj
 
 
-async def publish_lowered(bus: Any, *, session_id: str, tool: str, inj: dict[str, Any],
-                          **extra: Any) -> None:
-    """Publish ``trust.lowered`` once for outside words that were held back:
-    ``session_id`` the record it is filed under ("chat" for a chat, as both
-    chat lanes file theirs), ``tool`` where the words came from, and the
-    one-sentence reason (``core.trust.taint_reason``). Never raises."""
+async def publish_held_back(bus: Any, *, source: str, inj: dict[str, Any], chat_thread_id: str = "",
+                            **extra: Any) -> None:
+    """Publish ONE ``context.blocked`` for outside words that were held back,
+    in the shape the bell already shows ("Blocked 1 suspicious passage from
+    <source>", what it looked like, and "It was kept out of what the AI
+    read."). H-34 review: never ``trust.lowered`` — no turn's trust dropped
+    (the words came home after the call that sent the work, or crossed the
+    MCP server to a coding tool), and a "chat" ``trust.lowered`` is read as a
+    low-trust reply by whatever chat reply overlaps it (``agents/fix_request``).
+    ``chat_thread_id``: the chat the words came home to; the event then
+    names it (``thread_id``, as both chat lanes' ``turn_keys`` do) so the
+    bell's row opens that chat; with none it is filed under no record and
+    the row opens the activity log. Never raises."""
     if bus is None:
         return
     try:
         from ..core.events import EventType
-        from ..core.trust import taint_reason
 
-        category = str(inj.get("category") or "")
+        chat = str(chat_thread_id or "")
+        sid = "chat" if chat else None
         await bus.publish(
-            EventType.TRUST_LOWERED,
-            {"session_id": session_id, "tool": tool, "category": category,
-             "reason": taint_reason(tool, category), **{k: v for k, v in extra.items() if v}},
-            session_id=session_id,
+            EventType.CONTEXT_BLOCKED,
+            {"session_id": sid or "", "source": source, "count": 1,
+             "categories": [str(inj.get("category") or "")],
+             **({"thread_id": chat} if chat else {}), **{k: v for k, v in extra.items() if v}},
+            session_id=sid,
         )
     except Exception:  # noqa: BLE001 — an event never fails the answer
-        log.debug("trust.lowered could not be published", exc_info=True)
+        log.debug("context.blocked could not be published", exc_info=True)
 
 
-__all__ = ["publish_lowered", "scan_answer", "withheld"]
+__all__ = ["publish_held_back", "scan_answer", "withheld"]

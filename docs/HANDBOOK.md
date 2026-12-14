@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Your day keeps each client's work apart, and late answers from another computer are checked (v1.741.1)
+## Your day keeps each client's work apart, late answers from another computer are checked, and two works of one name are told apart (v1.741.1)
 
 **"What did you do today?" keeps the wall between your clients.** Asked in a
 chat in one client's folder, the answer tells that client's work and work
@@ -146,6 +146,13 @@ folder.
   client's work at all.
 - **If Iron Jarvis cannot read your list of clients**, it tells only the work
   of the chat's own folder, and says why the rest was left out.
+- **A workflow run Iron Jarvis no longer keeps** (it keeps the newest 500;
+  the day's activity history is kept longer) is told only as "A workflow
+  ran", with no name, and left out when it was started from another
+  client's chat.
+- **What can't be undone is never said to be none** when some of it was
+  another client's and was left out; asked about one kind of change, the
+  count of what can't be undone is only this client's and nobody's.
 - **Your own page keeps every name.** Activity › Your day still shows the
   whole day, every client's work included.
 
@@ -155,11 +162,22 @@ answers a chat you sent there with **Send to desk**, its words are checked
 before they reach the chat or your phone. Words that read like an
 order to Iron Jarvis are held back, and the line says so. The same goes for
 what a helper wrote when a coding tool that has Iron Jarvis's tools checks
-on work it handed that helper; that coding tool's connection then goes on
-carefully. Ordinary answers come back word for word.
+on work it handed that helper. Either way the bell shows **Blocked 1
+suspicious passage from …** and what it looked like; for an answer that
+came home to a chat, the row opens that chat. Ordinary answers come back
+word for word.
 
-For you, nothing changes unless you ask about your day in a client's chat
-or an answer reads like an order.
+**Two works with the same shortened name are told apart.** When you ask to
+compare with last time in a chat named only by that ask, the reply names
+the recent work in the folder. Two works whose long names shorten to the
+same words are now each listed with the day it was last worked on ("Plan
+the spring seed swap with the allotment so… (11 Dec)"). Copy one with its
+day, or add "the one from 11 Dec" after the ask, and that work's last time
+is told; without the day, the reply still asks you which you mean.
+
+For you, nothing changes unless you ask about your day in a client's chat,
+an answer reads like an order, or two of your works share a shortened
+name.
 
 ---
 
@@ -2267,7 +2285,10 @@ counts its work **By month and by year**. You do nothing different.
   before I send it to last year's subscribers.", "Compare the report with
   last time to check it against last year."), so the newsletter's or the
   report's last time is told. When two works'
-  names shorten to the same words, the reply asks you which you mean. An
+  names shorten to the same words, each is listed with the day it was
+  last worked on ("… (11 Dec)"): copied with its day, or with "the one
+  from 11 Dec" after the ask, it finds that work; without the day the
+  reply asks you which you mean. An
   ask in such a chat that names no work is asked again. Work
   kept Local only, set aside or another client's is never among the names.
   A chat with any other name (one you renamed "Garden budget", say) is read

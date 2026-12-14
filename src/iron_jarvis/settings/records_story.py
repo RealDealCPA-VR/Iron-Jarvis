@@ -369,11 +369,11 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
             # Outcomes come from the ledger: the run's own record as it
             # stands; the event's status only when that record is gone.
             status = rec[0] if rec is not None else str(p.get("status") or "")
-            entries.append(_entry(
+            entries.append({**_entry(
                 "workflow", e["_at"], ref=run_id or str(e.get("id") or ""), words=words,
                 words_safe=safe if withheld else words, local_work=withheld, href=WORKFLOWS_HREF,
                 ending=_workflow_ending(status),
-            ))
+            ), "from_chat": str(p.get("chat_thread_id") or "")})
         elif e.get("type") == "schedule.fired":
             entries.append(_entry("fired", e["_at"], ref=str(e.get("id") or ""), words=FIRED,
                                   href="/schedules"))
