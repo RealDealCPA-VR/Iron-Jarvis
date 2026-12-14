@@ -1356,6 +1356,33 @@ def where_of(engine: Any, row: Any) -> tuple[str, str]:
     return folder, (base if _SHA.fullmatch(base or "") else "")
 
 
+def sealed_of(engine: Any, thread: str) -> "bool | None":
+    """Did the fix's night task run in the sealed room (29-a)? Read from its
+    coding session's stored setup: a room spec, the switch, or the night's
+    hold — any of them, checked or not, is True. None when the session is
+    gone or its setup cannot be read (FAIL CLOSED: the proof is not run).
+    BLOCKING."""
+    if not thread:
+        return None
+    from ..core.models import ChatThreadRecord
+    from ..sandbox import room
+
+    with session_scope(engine) as db:
+        row = db.get(ChatThreadRecord, str(thread))
+        raw = None if row is None else str(row.setup_json or "")
+    if raw is None:
+        return None
+    if not raw.strip():
+        return False
+    try:
+        setup = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(setup, dict):
+        return None
+    return bool(setup.get(room.SETUP_KEY) or setup.get(room.SWITCH_KEY) or setup.get(room.HOLDS_KEY))
+
+
 def to_prove(engine: Any) -> "SelfFixRecord | None":
     """The oldest READY fix with a commit whose proof has not run (one at a
     time). BLOCKING."""
@@ -1392,6 +1419,8 @@ def prove(engine: Any, config: Any, *, python: str = "", clock: "Callable[[], fl
     """21-c: ONE proof — the oldest ready fix not yet checked has its new
     test run on the code before the fix (``improve/fix_proof``), and
     ``facts["proof"]`` says ``{red_before: true | false | null, why, at}``.
+    A fix whose night task ran in the sealed room, or whose session cannot be
+    read (:func:`sealed_of`), runs nothing on this PC: ``null`` with words.
     Only while Self-development is on and Emergency stop is not engaged
     (``stop`` is asked again while it runs; cut off, nothing is recorded and
     it is tried again later). Returns the fix it wrote, else None.
@@ -1411,7 +1440,12 @@ def prove(engine: Any, config: Any, *, python: str = "", clock: "Callable[[], fl
             return None
         sha = str(row.commit_sha or "")
         folder, base = where_of(engine, row)
-        if not folder or not Path(folder).is_dir():
+        sealed = sealed_of(engine, str(row.thread_id or ""))
+        if sealed is None:
+            got = FP.Proof(None, FP.ROOM_UNKNOWN)
+        elif sealed:
+            got = FP.Proof(None, FP.SEALED)
+        elif not folder or not Path(folder).is_dir():
             got = FP.Proof(None, FP.NO_COPY)
         elif not base:
             got = FP.Proof(None, FP.NO_BASE)
@@ -1622,5 +1656,5 @@ __all__ = [
     "settle", "source_folder", "start_problem", "state_words", "task_facts", "task_words", "told_words",
     "too_soon_words", "versions_words", "view", "waiting", "wrap",
     # 21-c
-    "PROOF_GREEN", "PROOF_RED", "PROOF_UNKNOWN", "proof_words", "prove", "to_prove", "where_of",
+    "PROOF_GREEN", "PROOF_RED", "PROOF_UNKNOWN", "proof_words", "prove", "sealed_of", "to_prove", "where_of",
 ]

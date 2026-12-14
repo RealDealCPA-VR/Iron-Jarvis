@@ -23,15 +23,19 @@ TWO PROOFS, each from Iron Jarvis's own records, never from a model's words:
    child at once and nothing is recorded (it is tried again later). The
    copy is removed in a ``finally``. Only the project's own Python
    environment (``harness/main_env``: the source folder's ``.venv``,
-   pointed at the copy's code) runs it; with none, it says so.
+   pointed at the copy's code) runs it; with none, it says so. A fix whose
+   night task ran in the sealed room (29-a), or whose coding session cannot
+   be read, is never run here (``self_fix.prove``: :data:`SEALED`,
+   :data:`ROOM_UNKNOWN`): the room's promise holds for its code.
 
 2. IT HELPED (:func:`after_window`, read by ``improve/results``): a kept fix
    is counted from the FIRST start, on this PC, of a version whose source
    holds its commit — the versions that ran are noted at start-up
    (:func:`note_version`, ``AppVersionRecord``), and whether a version holds
-   the commit is read in the source folder (``git merge-base --is-ancestor
-   <commit> v<version>``, else ``git cherry`` for a copy of the same change
-   made by a rebase). A version without it is NEVER counted as after: the
+   the commit is read in the source folder (ONE ``git tag --contains
+   <commit> --list v*``, else ``git cherry`` for a copy of the same change
+   made by a rebase or a pick, at most :data:`COPIES_MAX` versions asked).
+   A version without it is NEVER counted as after: the
    after side ends where one starts. No tag, no source folder: not counted
    (fail closed; the result waits).
 
@@ -83,6 +87,12 @@ NOT_GREEN = "its new test did not pass with the fix in its own copy of the folde
 TOO_LONG = "the check did not finish within 10 minutes, so it was stopped"
 NOT_RUN_BEFORE = "its new test could not be run on the code before the fix"
 FAULT = "the check itself failed"
+#: The fix's night task ran in the sealed room (29-a): its test is never run
+#: on this PC by itself, outside the room.
+SEALED = "its night task ran in the sealed room, and this check runs only on this PC"
+#: Whether the night task ran in the sealed room could not be read (its
+#: coding session is gone or unreadable): fail closed, nothing is run.
+ROOM_UNKNOWN = "whether its night task ran in the sealed room could not be read"
 
 #: pytest's own exit codes: 1 = tests failed, 2 = a test file could not be
 #: collected (the code before the fix lacks what the test imports).
@@ -418,7 +428,8 @@ def after_window(engine: Any, folder: str, sha: str, *, made_at: Any) -> "Window
 
 
 __all__ = [
-    "FAILED", "NOT_RUN", "PASSED", "POLL_S", "PROOF_S", "Proof", "STOPPED", "TIMED_OUT", "Window", "after_window",
+    "FAILED", "NOT_RUN", "PASSED", "POLL_S", "PROOF_S", "Proof", "ROOM_UNKNOWN", "SEALED", "STOPPED", "TIMED_OUT",
+    "Window", "after_window",
     "changed_test_side", "contains", "holding_versions", "holds_a_copy", "note_version", "proof_env", "proof_python", "prove_commit", "run_tests",
     "proof_argv", "version_runs",
 ]

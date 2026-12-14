@@ -144,7 +144,8 @@ Improvements, and in chat, then adds one sentence:
 - "Whether its new test fails without the fix could not be shown: …" with
   the reason: the fix added or changed no test file, its test is not a Python
   test, its test did not pass even with the fix, the check ran past 10
-  minutes, or your source folder has no Python environment of its own.
+  minutes, your source folder has no Python environment of its own, or the
+  fix's night task ran in the sealed room.
 
 How the check runs:
 
@@ -155,6 +156,10 @@ How the check runs:
 - **Your own copy of the folder is not touched.** The check's copy is made
   beside the repository, no hook of the repository runs in it, and it is
   removed when the check ends.
+- **A fix made in the sealed room is not checked on this PC.** Its night
+  task ran its commands with no network and no home folder; the check would
+  run its test here, so it says so instead. The same holds when Iron Jarvis
+  cannot read where the night task ran.
 - **Emergency stop ends it at once**, and so does closing Iron Jarvis: nothing
   is recorded, and it is checked again later. It runs only while
   Self-development is on.
@@ -173,8 +178,9 @@ fix for a problem in coding sessions counts how often it came up there.
 - **A version without the fix is never counted as after.** If one starts
   again within the week, the count ends there and says so ("until a version
   without the fix started").
-- **Under five uses on either side** it says "Not enough uses yet", with no
-  comparison.
+- **Under five uses** since that version started, it says "Not enough uses
+  yet"; under five in the days before, "Not enough earlier uses to compare".
+  Neither shows a comparison.
 - A source folder with no release tags never counts a fix: it keeps waiting.
 
 ---

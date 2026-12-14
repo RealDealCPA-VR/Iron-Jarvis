@@ -28,6 +28,7 @@ starts a coding tool, a model or a long-running child.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import subprocess
@@ -42,7 +43,7 @@ from sqlmodel import select
 from iron_jarvis.core import procs
 from iron_jarvis.core.db import init_db, make_engine, session_scope
 from iron_jarvis.core.ids import new_id
-from iron_jarvis.core.models import ToolInvocation
+from iron_jarvis.core.models import ChatThreadRecord, ToolInvocation
 from iron_jarvis.harness import branches as B
 from iron_jarvis.harness import failure_kind as FK
 from iron_jarvis.improve import fix_proof as FP
@@ -109,13 +110,19 @@ def _source(tmp_path: Path) -> tuple[Path, str]:
     return repo, git("rev-parse", "HEAD", cwd=repo)
 
 
-def _ready(engine, repo: Path, base: str, sha: str, *, title: str = "the PDF reader fails") -> str:
+def _ready(engine, repo: Path, base: str, sha: str, *, title: str = "the PDF reader fails",
+           setup: "str | None" = "") -> str:
+    """A ready fix and its night task's coding session (``setup`` its stored
+    setup; None = no session row, as when it was deleted)."""
+    thread = new_id("chat")
     fix = SelfFixRecord(id=new_id("fix"), title=title, source=SF.SOURCE_TOOL, key=f"tool:{TOOL}", tool=TOOL,
-                        status="ready", night_task_id="night_x", thread_id=new_id("chat"), branch="ij/fix",
+                        status="ready", night_task_id="night_x", thread_id=thread, branch="ij/fix",
                         commit_sha=sha,
                         facts_json=json.dumps({"files": 2, "new_tests": 1, "tests": "passed", "commit": sha,
                                                "folder": str(repo), "base_commit": base, "ready": True}))
     with session_scope(engine) as db:
+        if setup is not None:
+            db.add(ChatThreadRecord(id=thread, title="Fix", setup_json=setup))
         db.add(fix)
         db.commit()
         return fix.id
@@ -218,6 +225,35 @@ def test_no_test_file_and_no_python_environment_are_said_not_guessed(tmp_path, e
     red = _commit_on(repo, "ij/red2", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
     assert FP.prove_commit(str(repo), base, red, name="d") == FP.Proof(None, FP.NO_PYTHON)
     assert _copies(repo) == []
+
+
+@pytest.mark.parametrize("setup, why", [
+    (json.dumps({"sealed_room": {"image": "python:3.12-slim", "deps": [], "at": "x"}}), FP.SEALED),
+    (json.dumps({"sealed": True}), FP.SEALED),
+    (json.dumps({"sealed_holds": ["night"]}), FP.SEALED),
+    (json.dumps({"sealed_room": {"image": "not checked"}}), FP.SEALED),  # any spec, checked or not
+    (None, FP.ROOM_UNKNOWN),  # the session is gone
+    ("{not json", FP.ROOM_UNKNOWN),  # its setup cannot be read
+], ids=["room", "switch", "hold", "unchecked-spec", "gone", "unreadable"])
+def test_a_fix_whose_night_task_ran_sealed_is_never_run_on_this_pc(tmp_path, engine, monkeypatch, setup, why):
+    """29-a: a night task in the sealed room ran its commands there, with no
+    network and no home folder. Its test is never run here, outside the
+    room, by itself; a session that cannot be read is treated the same."""
+    repo, base = _source(tmp_path)
+    sha = _commit_on(repo, "ij/sealed", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
+    fix_id = _ready(engine, repo, base, sha, setup=setup)
+    clock = [0.0]
+    seen = _fake_procs(monkeypatch, clock, step=100.0)
+    # The fake clock: a guard that let it through would end at the bound
+    # at once (TOO_LONG), never wait ten real minutes.
+    assert SF.prove(engine, _config(), python=PY, clock=lambda: clock[0]) == fix_id
+    proof = _facts(engine, fix_id)["proof"]
+    assert proof["red_before"] is None and proof["why"] == why, proof
+    assert seen["spawned"] == [] and _copies(repo) == []  # no test child, no copy
+    assert SF.proof_words(_facts(engine, fix_id)) == f"Whether its new test fails without the fix could not be shown: {why}."
+    # No session named: not known either. (An unsealed one, every other
+    # test's default, runs it.)
+    assert SF.sealed_of(engine, "") is None
 
 
 def test_the_folders_own_python_environment_is_the_one_used(tmp_path):
@@ -397,7 +433,6 @@ async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, 
     await night_routes.night_pass(app.state.d)
     started = getattr(platform, night_routes._PROOF_ATTR, None)
     assert started is not None
-    assert night_routes.start_proof(app.state.d) is False or started.done()  # one at a time
     await night_routes.proof_settled(app.state.d)
     assert _facts(platform.engine, fix_id)["proof"]["red_before"] is True
     status, got = await asgi_get(app, "/improvements")
@@ -416,8 +451,17 @@ async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, 
     platform.config.self_dev_enabled = True
     platform.config.autonomy_kill_switch = True
     assert night_routes.start_proof(app.state.d) is False
-    # Shutting down stops it, and none starts after.
+    # One at a time: while a proof runs, the pass starts no other and keeps
+    # the running one.
     platform.config.autonomy_kill_switch = False
+    running = asyncio.get_running_loop().create_future()
+    setattr(platform, night_routes._PROOF_ATTR, running)
+    assert night_routes.start_proof(app.state.d) is False
+    assert getattr(platform, night_routes._PROOF_ATTR) is running
+    running.set_result(None)
+    assert night_routes.start_proof(app.state.d) is True  # it ended: the next pass may start one
+    await night_routes.proof_settled(app.state.d)
+    # Shutting down stops it, and none starts after.
     night_routes.stop_proof(platform)
     assert night_routes.start_proof(app.state.d) is False
 
