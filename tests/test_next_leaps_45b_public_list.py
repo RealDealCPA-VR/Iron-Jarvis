@@ -593,7 +593,7 @@ class _List(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if mode == "slow":
-            s.hold.wait(10)  # held until the test ends (or 10 s): only the search's own cutoff ends it sooner
+            s.hold.wait(5)  # held until the test ends (or 5 s): only the search's own cutoff ends it sooner
         status, raw = {
             "ok": (200, json.dumps(recorded()).encode()),
             "slow": (200, json.dumps(recorded()).encode()),
@@ -660,12 +660,14 @@ def test_a_search_that_cannot_be_answered_says_so_in_plain_words(fake_list, mode
 
 
 def test_a_slow_list_is_cut_off_by_the_clock(fake_list, monkeypatch):
-    """The list holds its answer for 10 s; only the search's own budget ends
-    it sooner. Nothing is timed here: a search that was not cut off would get
-    the answer and raise nothing."""
+    """The list holds its answer for 5 s; only the search's own budget ends
+    it sooner (the fetch's own per-request bound is set well past that, so it
+    is the search's budget that is seen). Nothing is timed here: a search that
+    was not cut off would get the answer and raise nothing."""
     main, _other = fake_list
     main.mode = "slow"
     monkeypatch.setattr(pl, "SEARCH_BUDGET_S", 0.5)
+    monkeypatch.setattr(sign_in, "FETCH_TIMEOUT_S", 30.0)
     with pytest.raises(pl.PublicListError) as err:
         pl.search("notes")
     assert (err.value.status, err.value.words) == (504, pl.TOOK_TOO_LONG)
