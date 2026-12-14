@@ -467,7 +467,10 @@ your phone shows no card and **Start** sends nothing: it says "Emergency stop
 is on …", and if Iron Jarvis cannot read whether it is on, it refuses too. With
 Emergency stop on, on the desk, the desk refuses the card and the **Start** in
 its own words ("desk said: Emergency stop is on …"), and work it already took
-does not start there until it is turned off.
+does not start there until it is turned off. Emergency stop on the laptop does
+not reach work the desk already took: that work keeps its place on the desk and
+can still start there. Stop it with `stop 2` from your phone (Emergency stop
+never holds a stop), or turn on Emergency stop on the desk.
 
 **How it ends.** When the work ends, your phone hears one message, read from
 the desk's records: "On desk: Done in shop …". If the laptop is asleep or
@@ -478,7 +481,8 @@ the laptop's phone chat the message is kept as the desk's, so Jarvis reads it
 as the desk's words, not its own. The desk's card, its refusals and what it
 says about waiting are kept the same way. Everything the desk says is masked
 before your phone, and a folder is named only by the last two parts of its
-path, even one with spaces in its name.
+path, even one with spaces in its name (up to eight words in one folder's name;
+a longer one is cut where its first word ends).
 
 **Local only.** A Local only chat asks a computer only when its address is on
 your own network. Otherwise it asks nothing, and says so.
@@ -1686,8 +1690,16 @@ counts its work **By month and by year**. You do nothing different.
   only the ask after such words ("Thanks for yesterday, that was really
   helpful. Now compare this with last time."), judged on the whole
   message, not its shortened name; such a name is never among the recent
-  work offered. When it cannot tell which work you mean, the reply asks
-  you.
+  work offered. A long first message whose ask names no work ("… compare
+  this with last time") is read whole, whatever words open it: the words
+  before the ask are its name, so only work of exactly those words is found
+  ("Hope you're doing fine today, my friend. Now compare this with last
+  time." finds none), and with none the reply asks you which work you mean.
+  A chat whose name is one or two words that find no earlier work at all
+  ("Testing", "Hola", "Happy holidays") is asked which work too, never told
+  that nothing is on record; when you then name the work, the reply says
+  truly whether an earlier time of it is on record. When it cannot tell
+  which work you mean, the reply asks you.
 - **Local only stays Local only.** Work kept Local only is told only to a
   Local only chat; otherwise the reply says that earlier time is on record
   but cannot be told in this chat, naming nothing of it and never saying

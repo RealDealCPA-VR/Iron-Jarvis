@@ -91,6 +91,48 @@ def test_a_chat_named_by_a_greeting_is_asked_which_work_never_guessed_never_noth
     assert all(k in ("COMPARE_ASK_WHICH", "COMPARE_WHICH") for k in kinds(unsaved)), (name, unsaved)
 
 
+#: Review 1 of H-30: short names that name no work and are NOT on the word
+#: list (the reviewer's four, then ours).
+SHORT_NAMES_OFF_THE_LIST = ["What's up", "Testing", "Happy holidays", "Hola",
+                            "Bonjour", "Testing 123", "Sup folks"]
+
+
+@pytest.mark.parametrize("name", SHORT_NAMES_OFF_THE_LIST)
+def test_a_short_name_off_the_word_list_that_finds_nothing_is_asked_which_never_nothing(scene, name):
+    """Review 1 of H-30: such a name was read as a work's name, found
+    nothing and said "no such time is on record" while the chat's work (the
+    May newsletter) has one. A name of one or two words that finds nothing
+    at all, under an ask that names no work, asks which work."""
+    assert not C.names_no_work(name) and len(C.name_words(name)[0]) <= 2, name
+    _work(scene)
+    own = _chat(scene, GARDEN, name, days_ago=0.01)
+    scene.wm.refresh(force=True)
+    msgs = [u(name), a("Hello! What shall we do?"), u("Write the May newsletter"), a(),
+            u("Compare this with last time.")]
+    for extra in ({"thread_id": own}, {}):
+        told = _both_lanes(scene, body(msgs, **extra))
+        assert all(k in ("COMPARE_ASK_WHICH", "COMPARE_WHICH") for k in kinds(told)), (name, extra, told)
+
+
+def test_a_short_name_is_asked_which_once_and_the_answer_naming_it_is_told_truly(scene):
+    """Ours: a short name of real work with no earlier time asks which work
+    once; the owner's answer naming that work is told nothing is on record
+    (it never asks again), and a short name that finds its own earlier time
+    is told it."""
+    _work(scene)
+    own = _chat(scene, GARDEN, "Pond pump", days_ago=0.01)
+    scene.wm.refresh(force=True)
+    msgs = [u("Pond pump"), a(), u("Compare this with last time.")]
+    assert kinds(_both_lanes(scene, body(msgs, thread_id=own))) == ["COMPARE_WHICH"] * 2
+    msgs += [a("Which work do you mean?"), u("compare the pond pump with last time")]
+    assert kinds(_both_lanes(scene, body(msgs, thread_id=own))) == ["COMPARE_NOTHING"] * 2
+    _recap(scene, _chat(scene, GARDEN, "Pond pump", days_ago=40), "Decided: PUMP40")
+    scene.wm.refresh(force=True)
+    told = _both_lanes(scene, body(msgs[:3], thread_id=own))
+    assert kinds(told) == ["LEAD"] * 2, told
+    assert all("Decided: PUMP40" in _part(t) for t in told.values()), told
+
+
 def test_the_owners_answer_in_a_greetings_chat_is_told_the_work_it_names(scene):
     _work(scene)
     own = _chat(scene, GARDEN, "Good morning", days_ago=0.01)
@@ -202,6 +244,73 @@ def test_the_uncut_first_message_decides_that_it_names_no_work(scene, first):
     saved = _both_lanes(scene, body([u(first), a(), u("Compare this with last time.")], thread_id=own))
     for told in (turn1, saved):
         assert kinds(told) == ["COMPARE_ASK_WHICH"] * 2, (first, told)
+
+
+#: Review 1 of H-30: friendly openings whose words are NOT on the word list
+#: (``NO_WORK_WORDS``), so only the uncut first message, read as a NAME, can
+#: tell that the ask names no work the record holds.
+OPENINGS_OFF_THE_LIST = [
+    # the reviewer's
+    "Hope you're doing fine today, my friend. Now compare this with last time.",
+    "Appreciate all your effort on this, truly. Please compare this with last time.",
+    # ours
+    "Your patience with me this week has been remarkable. Compare this with last time.",
+    "Lovely sunny walk with the dog this morning, anyway compare this with last time",
+    "Phew, what a week it has been for everybody here! Compare it to last time please",
+]
+
+
+def _bait(s):
+    """:func:`_work`, and the reviewer's work whose names share a word with
+    an opening above ("effort", "coffee")."""
+    _work(s)
+    _recap(s, _chat(s, GARDEN, "Effort tracker for volunteers", days_ago=45), "Decided: EFFORT45")
+    _recap(s, _chat(s, GARDEN, "Coffee rota", days_ago=38), "Decided: COFFEE38")
+
+
+@pytest.mark.parametrize("first", OPENINGS_OFF_THE_LIST)
+def test_a_friendly_opening_off_the_word_list_is_asked_which_work_in_every_state(scene, first):
+    """Review 1 of H-30 (blocking): the cut of such a first message was read
+    as a loose name and found nothing: "no such time is on record", in all
+    three states. Read whole, its words before the ask are held to an exact
+    name (review 2 of H-21), so nothing exact found asks which work."""
+    assert len(first) > C.TITLE_TO_BE_CHARS and not C.names_no_work(first), first  # off the list
+    _bait(scene)
+    scene.wm.refresh(force=True)
+    later = [u(first), a(), u("Compare this with last time.")]
+    states = {"turn 1": _both_lanes(scene, body([u(first)])),
+              "turn 2 before the save": _both_lanes(scene, body(later))}
+    own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+    scene.wm.refresh(force=True)
+    states["turn 2 saved"] = _both_lanes(scene, body(later, thread_id=own))
+    for state, told in states.items():
+        assert all(k in ("COMPARE_ASK_WHICH", "COMPARE_WHICH") for k in kinds(told)), (first, state, told)
+
+
+POND = "Draft the pond report for the committee and compare it with last time"
+
+
+@pytest.mark.parametrize("earlier", [C.title_to_be(POND), "Draft the pond report for the committee"])
+def test_a_long_first_message_naming_its_work_before_the_ask_is_told_its_own_last_time_in_every_state(
+        scene, earlier):
+    """Ours: read whole, the work before a long ask is held to an exact name.
+    Its earlier time is still found when the record holds that time by the
+    chat lane's cut of the same first message, whose last word the cut split
+    ("… and comp…": the record holds only the words it kept whole)."""
+    assert C.title_to_be(POND).endswith(" comp…"), C.title_to_be(POND)
+    _work(scene)
+    _recap(scene, _chat(scene, GARDEN, earlier, days_ago=40), "Decided: POND40")
+    scene.wm.refresh(force=True)
+    later = [u(POND), a(), u("Compare this with last time.")]
+    states = {"turn 1": _both_lanes(scene, body([u(POND)])),
+              "turn 2 before the save": _both_lanes(scene, body(later))}
+    own = _chat(scene, GARDEN, C.title_to_be(POND), days_ago=0.0001)
+    scene.wm.refresh(force=True)
+    states["turn 2 saved"] = _both_lanes(scene, body(later, thread_id=own))
+    for state, told in states.items():
+        assert kinds(told) == ["LEAD"] * 2, (earlier, state, told)
+        for t in told.values():
+            assert "Decided: POND40" in _part(t), (earlier, state, t)
 
 
 def test_words_before_an_ask_that_name_work_still_name_it():

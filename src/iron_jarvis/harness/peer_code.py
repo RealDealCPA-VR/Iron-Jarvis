@@ -65,12 +65,16 @@ _ABS_PATH = re.compile(
 )
 #: What may follow a path's last part when it is matched exactly.
 _PATH_END = r"(?![^\\/\s\"'`<>|*?.,;:)\]])"
-#: H-30: a path goes on across spaces: one to three words, then the path's
-#: own separator, then the rest of a part (``C:\\Users\\Some One\\shop``). A
+#: H-30: a path goes on across spaces: more words, then the path's own
+#: separator, then the rest of a part (``C:\\Users\\Some One\\shop``). A
 #: word with a colon is the start of another path (``and C:/…``), never a
-#: part. Linear: each try reads at most three words past the end.
+#: part. Review 1 of H-30: a part of up to this many words is carried whole
+#: ("My Client Files For 2026"; before, three, and a longer folder name was
+#: cut at its first word, so the user's folder reached the phone). Linear:
+#: each try reads at most this many words past the end.
+PART_WORDS = 8
 _MORE = {
-    sep: re.compile(r"(?: [^\s\\/\"'`<>|*?:]+){1,3}" + re.escape(sep) + r"[^\s\"'`<>|*?]*")
+    sep: re.compile(r"(?: [^\s\\/\"'`<>|*?:]+){1,%d}" % (PART_WORDS - 1) + re.escape(sep) + r"[^\s\"'`<>|*?]*")
     for sep in ("\\", "/")
 }
 #: A path that ends on one of these ends its sentence there.
@@ -537,6 +541,11 @@ async def after_pick(platform: Any, who: Any, prompt: Any, answer: str) -> Any:
     """The folder picked on the other computer: its card, read again there."""
     from . import phone_code as PC
 
+    # Review 1 of H-30: Emergency stop here holds the pick before the other
+    # computer is asked anything (its folders, the card's check).
+    stopped = stop_problem(platform)
+    if stopped:
+        return PC.Card(ok=False, words=stopped)
     ref = PC.read_ref(prompt)
     picks = [f for f in (ref.get("folders") or []) if isinstance(f, dict)]
     try:

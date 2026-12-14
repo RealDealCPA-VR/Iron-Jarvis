@@ -187,6 +187,27 @@ async def test_an_emergency_stop_that_cannot_be_read_at_start_sends_nothing(tmp_
     assert _asked_desk(net, check=False) == [] and _desk_tasks(b) == []
 
 
+async def test_emergency_stop_turned_on_before_a_folder_is_picked_asks_the_other_computer_nothing(
+        tmp_path, monkeypatch, lan):
+    """Review 1 of H-30: a folder picked from "which folder?" while
+    Emergency stop is on here is refused before the desk is asked anything
+    (its folders, its card's check)."""
+    from tests.test_build_git_v1375 import make_repo
+
+    old = make_repo(tmp_path / "old" / "shop")
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan,
+                                             folders=[str(tmp_path / "shop"), str(old)])
+    res = await _say(poll, fake, 1, "/code shop on desk: fix it")
+    assert "More than one folder on desk is called shop. Which one?" in fake.texts[-1], fake.texts[-1]
+    asked = len(net.calls)
+    a.state.platform.config.autonomy_kill_switch = True
+    res = await _say(poll, fake, 2, "2")
+    assert res["status"] == "code_refused", (res, fake.texts)
+    assert fake.texts[-1] == f"Iron Jarvis: {EMERGENCY_STOP_REFUSAL}", fake.texts[-1]
+    assert net.calls[asked:] == [], "the desk was asked while Emergency stop was on here"
+    assert _open_cards(a) == [] and _desk_tasks(b) == []
+
+
 # --------------------------------------------------------------------------- #
 # Emergency stop on the OTHER computer (the desk): refused there, by its name
 # --------------------------------------------------------------------------- #
@@ -293,6 +314,25 @@ async def test_stop_1_stops_the_waiting_work_on_the_desk_through_its_own_door(tm
     assert res["status"] == "code_stop_refused", (res, fake.texts)
     assert fake.texts[-1] == ("Iron Jarvis: The coding work in shop on desk had already ended there (stopped), "
                               "so nothing was stopped."), fake.texts[-1]
+
+
+async def test_work_sent_before_emergency_stop_here_keeps_its_place_there_and_stop_1_still_stops_it(
+        tmp_path, monkeypatch, lan):
+    """Review 1 of H-30 (the Handbook says so): Emergency stop turned on here
+    AFTER the desk took the work does not reach the desk; the work keeps
+    its place there, the phone still lists it, and `stop 1` still stops it
+    (stopping is never held by Emergency stop)."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    a.state.platform.config.autonomy_kill_switch = True
+    assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.QUEUED
+    res = await _say(poll, fake, 3, "/code")
+    assert res["status"] == "code_list", (res, fake.texts)
+    assert "1. Started on desk, in shop: PEER-TASK add hello.py." in fake.texts[-1], fake.texts[-1]
+    res = await _say(poll, fake, 4, "stop 1")
+    assert res["status"] == "code_stopped", (res, fake.texts)
+    assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.STOPPED
 
 
 async def test_stop_1_stops_the_running_work_on_the_desk_and_says_it_is_stopping(tmp_path, monkeypatch, lan):
@@ -595,10 +635,20 @@ def test_off_the_wire_cuts_a_path_with_spaces_whole():
     assert PCD.off_the_wire("see C:/work/site, then ij/fix") == "see work/site, then ij/fix"
     # A word with a colon starts another path; it is not a part of this one.
     assert PCD.off_the_wire("at /srv/a/shop and C:/Work/Some Folder/shop/app.py.") == "at a/shop and shop/app.py."
-    # Bounded: a long line of words with slashes is read in one pass.
-    import time
-
-    long = "C:\\a " + " ".join(["w"] * 20000) + "\\b"
-    t0 = time.perf_counter()
-    PCD.off_the_wire(long)
-    assert time.perf_counter() - t0 < 2.0
+    # Review 1 of H-30: a folder whose name has four words or more is cut
+    # whole too (it was cut at its first word: the user's folder and the
+    # rest of the path reached the phone).
+    assert PCD.off_the_wire("Saved to C:\\Users\\VR\\My Client Files For 2026\\acme\\ledger.xlsx today") == \
+        "Saved to acme/ledger.xlsx today"
+    assert PCD.off_the_wire("Saved to /home/alex/Very Private Client Folder Name/shop now") == \
+        "Saved to Very Private Client Folder Name/shop now"
+    assert PCD.off_the_wire("In C:\\Users\\Jo\\One Two Three Four Five Six Seven Eight\\shop.") == \
+        "In One Two Three Four Five Six Seven Eight/shop."
+    # Bounded at eight words a part (PART_WORDS): past it, the words are not
+    # taken for a part, so a long line of words is read in one pass, never
+    # carried on to a separator far away.
+    assert PCD.PART_WORDS == 8
+    nine = "One Two Three Four Five Six Seven Eight Nine"
+    assert PCD.off_the_wire(f"In C:\\Users\\Jo\\{nine}\\shop.") == f"In Jo/{nine}\\shop."
+    words = " ".join(["w"] * 20000)
+    assert PCD.off_the_wire(f"C:\\a {words}\\b") == f"a {words}\\b"

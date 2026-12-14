@@ -486,15 +486,34 @@ def _matches(wanted: "set[str]", exact: bool, title: object) -> "tuple[bool, boo
     word, or a name of an ask's words that holds no whole ask)?
     ``near``: it would match loosely and only exactness kept it out, so it
     MAY be the same work (H-21: nothing found is then not "nothing on
-    record")."""
+    record").
+
+    Review 1 of H-30: a name the chat lane CUT ("… and comp…") may end in a
+    piece of a word; held to an exact name, it is also read without its last
+    word (:func:`_kept_whole`), so a long first message whose work is read
+    whole (:func:`_whole_name`) still finds its earlier time saved under the
+    cut of the same words."""
     have, held = name_words(title)
     if not have or not wanted:
         return False, False
     loose = same_words(wanted, have)
     if exact or held:
-        hit = have == wanted
+        hit = have == wanted or _kept_whole(title) == wanted
         return hit, loose and not hit
     return loose, False
+
+
+_CUT_TAIL_RX = re.compile(r"\S*…$")
+
+
+def _kept_whole(title: object) -> "set[str] | None":
+    """Review 1 of H-30: the name words of a name the chat lane cut (it ends
+    in "…", :func:`title_to_be`) less its last word, which the cut may have
+    split ("comp…"); None for a name that was not cut. Pure."""
+    s = str(title or "").rstrip()
+    if not s.endswith("…"):
+        return None
+    return name_words(_CUT_TAIL_RX.sub("", s))[0] or None
 
 
 def same_words(a: "set[str]", b: "set[str]") -> bool:
@@ -842,6 +861,11 @@ def _find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, word
     # a name of an ask's words with no whole ask (cut short inside it): it
     # cannot say which of its words name the work.
     before = (named_before_ask(title) or unfinished_ask(title)) and not names_other_work(words, title)
+    # Review 1 of H-30 (B2): a name of one or two words ("Testing", "Hola",
+    # "Happy holidays") may be no work's name at all: under an ask that
+    # names no work, nothing found is UNSURE (which work), never "nothing
+    # on record". The owner's answer naming it is told the truth.
+    short = _short_name(title) and not _said_words(words)
     since = (_at(job or {}) or _when(now)
              or datetime.now(timezone.utc).replace(tzinfo=None))
     cutoff = since - timedelta(days=MIN_DAYS)
@@ -878,9 +902,22 @@ def _find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, word
         # withheld, is said so (never "nothing on record").
         if withheld and _pick([*cleared, *withheld], since, distinct=distinct)[need] is not None:
             why = WITHHELD
-        elif not why and (near or before) and not cleared and not withheld:
+        elif not why and (near or before or short) and not cleared and not withheld:
             why = UNSURE
     return first, why, set()
+
+
+#: Review 1 of H-30 (B2): a work's name of at most this many words may be a
+#: greeting or a word no list holds ("Testing", "Hola", "Happy holidays").
+SHORT_NAME_WORDS = 2
+
+
+def _short_name(title: object) -> bool:
+    """Review 1 of H-30: is ``title`` a name of at most
+    :data:`SHORT_NAME_WORDS` words (:func:`name_words`), not held to an
+    exact match? Pure."""
+    have, held = name_words(title)
+    return bool(have) and not held and len(have) <= SHORT_NAME_WORDS
 
 
 def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words: str = "",
@@ -1081,8 +1118,8 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
     if not str(ref or "").strip():
         # H-30 (B2): the name to be, whatever the first message (review 9 of
         # H-21 kept it only for a first message that is only an ask, else
-        # ""); whether it names work is judged on the UNCUT first message
-        # (:func:`_no_work_named`).
+        # ""); whether it names work, and which, is read on the UNCUT first
+        # message (:func:`_whole_name`).
         return to_be
     saved = _saved_name(reader, ref)
     if saved is None:
@@ -1138,46 +1175,70 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: 
     a name that names no work (a greeting, thanks or small talk: "Hi",
     "Good morning", "Quick question"; or a first message that is only an
     ask after such words, "Thanks for yesterday, that was really helpful.
-    Now compare this with last time.", judged UNCUT, :func:`_no_work_named`)
-    is asked which work, as a name that is only the ask is. A name that
-    cannot be read at all ("": a first message of no words, an attachment
-    alone) is never the newest other piece in the folder (04-d's rule, a
-    guess that told a greeting's chat another work's last time): the
-    owner's words choose the work, or the turn is asked which work
-    (:data:`UNSURE`)."""
+    Now compare this with last time.") is asked which work, as a name that
+    is only the ask is. Both are judged on the name read WHOLE
+    (:func:`_whole_name`: the uncut first message when the name is its
+    cut). A name that cannot be read at all ("": a first message of no
+    words, an attachment alone) is never the newest other piece in the
+    folder (04-d's rule, a guess that told a greeting's chat another work's
+    last time): the owner's words choose the work, or the turn is asked
+    which work (:data:`UNSURE`).
+
+    Review 1 of H-30: the whole first message is also the NAME the work is
+    found by when it is an ask that names no work (:func:`asked`, nothing
+    inside it says which work: "compare this / it with last time"), so the
+    words before its ask are held to an exact name (review 2 of H-21)
+    whatever opens it: a friendly opening off :data:`NO_WORK_WORDS` ("Hope
+    you're doing fine today, my friend. Now compare this with last time.")
+    finds nothing exact and is asked which work. Before, its cut was read as
+    a loose name and told "no such time is on record". An ask that names
+    work keeps its cut as its name, held exact (review 9 of H-21), and so
+    does a first message that is no ask, as the record names it; a piece
+    saved under the cut of the same words is still found
+    (:func:`_kept_whole`)."""
     own = _home_key(folder)
     rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     exact = [r for r in rows if _home_key(r.get("folder")) == own]
     mine = next((r for r in exact if exclude_ref and str(r.get("ref") or "") == exclude_ref), None)
     name = chat_name(reader, exclude_ref, first, only=only, row=mine)
+    whole = _whole_name(name, first)
 
     def this(title: str) -> dict[str, Any]:
         return dict(mine, title=title) if mine is not None else {"id": None, "ref": exclude_ref, "title": title}
 
-    if only_the_ask(name) or _no_work_named(name, first):
+    if only_the_ask(name) or (str(whole or "").strip() and names_no_work(whole)):
         if only or not _said_words(words):
             return None, exact
         return this(""), None
-    if name_words(name)[0]:
-        return this(name), None
+    # Review 1 of H-30: an ask that names no work ("... compare this with
+    # last time") is named by the words BEFORE it, read whole; an ask that
+    # names work keeps the cut as its name, held exact (review 9 of H-21).
+    title = whole if asked(whole) and not _said_words(whole) else name
+    if name_words(title)[0]:
+        return this(title), None
     # H-30 (B2): a name that cannot be read is never the newest other piece
     # (it was a guess: a greeting's chat was told another work's last time).
     # No work: the owner's words, if any, choose; else which work is asked.
     return None, None
 
 
-def _no_work_named(name: str, first: object) -> bool:
-    """H-30 (B1, B2): does the chat's name name no work? Judged on the UNCUT
-    first message when the name is that message as the chat lane cuts it
+def _whole_name(name: str, first: object) -> str:
+    """H-30 (B1): the chat's name read WHOLE: its first message, uncut (one
+    line, masked), when the name is that message as the chat lane cuts it
     (a friendly opening pushes the ask past the 48 characters: "Thanks for
-    yesterday, that was really helpful. N…"), else on the name. "" (a name
-    that cannot be read) is not judged here."""
+    yesterday, that was really helpful. N…"); else the name. Pure."""
     from .collect import TITLE_CHARS, _one_line
 
-    if not str(name or "").strip():
-        return False
-    cut = _one_line(title_to_be(first), TITLE_CHARS) if str(first or "").strip() else ""
-    return names_no_work(first if cut and name == cut else name)
+    if not str(name or "").strip() or not str(first or "").strip():
+        return name
+    if name != _one_line(title_to_be(first), TITLE_CHARS):
+        return name
+    return _one_line(first, _WHOLE_CHARS)
+
+
+#: How much of a first message :func:`_whole_name` reads (what every reader
+#: of the owner's words reads, :func:`asked`).
+_WHOLE_CHARS = 4000
 
 
 def _choices(reader: Any, rows: "list[dict[str, Any]]", exclude_ref: str) -> list[str]:
