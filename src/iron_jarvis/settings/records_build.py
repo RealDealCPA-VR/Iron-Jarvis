@@ -1348,18 +1348,19 @@ def _said_task(task: Any, hidden: "set[str] | frozenset[str]", cap: int = 80) ->
 def _card_local_only(platform: Any, kind: str, cid: str) -> bool:
     """Does board card ``kind:cid`` hold Local only work? Read from the
     records, not from a plan (a refusal comes before one): a Chat › Code
-    session's card (and its pull request's or attempt's) by its setup (Local
-    only or unreadable, H-17: ``merge_any._local_only_setup``); a night
+    session's card (and its pull request's or attempt's) by THE one
+    judgement (``board.session_holds_local_only``: its setup Local only or
+    unreadable, H-17, or a night task that ran in it holds it); a night
     task's card when the task holds it (``board.local_only_tasks``). A Build
     › Code or terminal card holds none. FAILS CLOSED. BLOCKING."""
     try:
         engine = _engine(platform)
         if kind in ("code", "pr", "attempt"):
-            from ..daemon.routes.merge_any import _local_only_setup
             from ..harness import sessions as S
+            from ..harness.board import session_holds_local_only
 
             row = S.get_row(engine, str(cid or "").split(":", 1)[0])
-            return row is not None and bool(_local_only_setup(row))
+            return row is not None and session_holds_local_only(engine, row)
         if kind == "night":
             from ..harness import night as N
             from ..harness.board import local_only_tasks
@@ -3913,14 +3914,24 @@ class PrCommentsListTool(Tool):
         return ToolResult(ok=True, output=output, data=data)
 
 
-def _local_only_session(row: Any) -> bool:
-    """The coding session runs Local only (``setup.local_only``); a setup
-    that cannot be read (not JSON, or JSON that is not an object) reads as
-    Local only (fail closed, H-18: ``egress.setup_local_only_or_unread``)."""
+def _local_only_session(row: Any, platform: Any = None) -> bool:
+    """The coding session holds Local only work: it runs Local only
+    (``setup.local_only``), or its setup cannot be read (not JSON, or JSON
+    that is not an object: fail closed, H-18,
+    ``egress.setup_local_only_or_unread``), or (with ``platform``, which
+    every tool passes: review 11 of 25-c) a night task that ran in it holds
+    Local only work (THE one judgement, ``board.session_holds_local_only``).
+    BLOCKING with ``platform``."""
     try:
         from ..providers.egress import setup_local_only_or_unread
 
-        return setup_local_only_or_unread(getattr(row, "setup_json", None))
+        if setup_local_only_or_unread(getattr(row, "setup_json", None)):
+            return True
+        if platform is None:
+            return False
+        from ..harness.board import session_holds_local_only
+
+        return session_holds_local_only(_engine(platform), row)
     except Exception:  # noqa: BLE001 — unsure: keep it home (fail closed)
         return True
 
@@ -3960,7 +3971,7 @@ def _pr_comments_said(platform: Any, ctx: Any, ref: Any) -> "tuple[str, dict[str
         return f"{head} No review comments are kept for it. {_pr_reading_words(rec)}", {
             "session": row.id, "pr_url": pr_url, "comments": []}
     tally = ", ".join(f"{n} {_PR_STATE_WORDS.get(s, s).split(':')[0]}" for s, n in counts.items())
-    if _local_only_session(row) and _withhold_local_only():
+    if _withhold_local_only() and _local_only_session(row, platform):
         # The work record's rule: a Local only session's work reaches only a
         # turn that itself stays on this network. Its title, pull request,
         # who wrote what and the code quoted stay home; the count does not.
@@ -4040,7 +4051,7 @@ class PrCommentsQuietTool(_BuildTool):
         _note(after=quiet)
         # The reader's rule (``_pr_comments_said``): a Local only session's
         # title reaches only a turn that itself stays on this network.
-        if _local_only_session(row) and _withhold_local_only():
+        if _withhold_local_only() and await asyncio.to_thread(_local_only_session, row, self.platform):
             which, target = "a Local only coding session", "New review comments on a Local only coding session"
         else:
             title = (row.title or "").strip()[:80] or "untitled"
@@ -4093,7 +4104,7 @@ def coding_session(platform: Any, ctx: Any, ref: Any) -> Any:
         if len(exact) == 1:
             return exact[0]
         raise SessionAmbiguous(MANY_CODING_SESSIONS.format(
-            want=want[:80], names="; ".join(_session_label(r) for r in found[:5])))
+            want=want[:80], names="; ".join(_session_label(r, platform) for r in found[:5])))
     return found[0] if found else None
 
 
@@ -4102,11 +4113,13 @@ class SessionAmbiguous(Exception):
     which, in words."""
 
 
-def _session_label(row: Any) -> str:
+def _session_label(row: Any, platform: Any = None) -> str:
     """A coding session as a card or a refusal names it: its title and its
-    folder — a Local only session as "a Local only coding session" when the
-    turn in flight may not hear about it (``_withhold_local_only``)."""
-    if _local_only_session(row) and _withhold_local_only():
+    folder — a session that holds Local only work (:func:`_local_only_session`,
+    with ``platform`` as every tool passes it) as "a Local only coding
+    session" when the turn in flight may not hear about it
+    (``_withhold_local_only``). BLOCKING with ``platform``."""
+    if _withhold_local_only() and _local_only_session(row, platform):
         return "a Local only coding session"
     title = (getattr(row, "title", "") or "").strip()[:80] or "untitled"
     try:
@@ -4174,7 +4187,8 @@ class CodingSessionSealedTool(_BuildTool):
             row = None  # the call refuses in words (execute); nothing to ask
         if row is None:
             return None
-        return SpendCheck(ask=True, words=SS.OFF_ASK_NAMED.format(session=_session_label(row)))
+        label = await asyncio.to_thread(_session_label, row, self.platform)
+        return SpendCheck(ask=True, words=SS.OFF_ASK_NAMED.format(session=label))
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         await self._begin()
@@ -4214,7 +4228,7 @@ class CodingSessionSealedTool(_BuildTool):
                           "session's menu), then turn it on.")
             return ToolResult(ok=False, error=words, data={"code": exc.code})
         _note(after=on)
-        if _local_only_session(row) and _withhold_local_only():
+        if _withhold_local_only() and await asyncio.to_thread(_local_only_session, row, self.platform):
             which = "a Local only coding session"
         else:
             which = f"\"{(row.title or '').strip()[:80] or 'untitled'}\""

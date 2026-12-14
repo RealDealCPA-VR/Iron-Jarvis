@@ -162,14 +162,16 @@ async def plan_from_card(d: Any, kind: str, cid: str, *, handoff: bool = True) -
         if getattr(row, "archived_at", None) is not None:
             raise N.NightRefused(ARCHIVED_WORK, 409)
         words = CARRY_ON.format(title=_title(row.title))
-        # Review 9 of 25-c (H-1): work queued from a Local only session's
-        # card (a setup that cannot be read counts: H-17) is Local only work:
-        # its task carries the mark, so its session runs Local only and its
-        # hand-off never reaches a model off this PC, and every reader names
-        # it only as one in a turn that may leave this PC.
-        from .merge_any import _local_only_setup
+        # Reviews 9 and 11 of 25-c (H-1): work queued from the card of a
+        # session that holds Local only work (THE one judgement,
+        # ``board.session_holds_local_only``: its setup Local only or
+        # unreadable, H-17, or a night task that ran in it holds it) is Local
+        # only work: its task carries the mark, so its session runs Local only
+        # and its hand-off never reaches a model off this PC, and every reader
+        # names it only as one in a turn that may leave this PC.
+        from ...harness.board import session_holds_local_only
 
-        base["local_only"] = _local_only_setup(row)
+        base["local_only"] = await asyncio.to_thread(session_holds_local_only, engine, row)
         setup = S._setup(row)  # noqa: SLF001 — the session's stored setup
         git = B.facts_of(setup)
         if git and not git.get("removed_at"):
@@ -366,13 +368,14 @@ def merge_view(d: Any, card: str) -> dict[str, Any]:
     records = L.records_for_night(engine, L.BOARD_NIGHT)
     active = NL._active_ids()  # noqa: SLF001
     records = [L.settle_stale(engine, r, active) for r in records]
-    # Review 5 of 25-c: a Local only Chat › Code session's step says so on
-    # the merge's record, as chat's and the Branch view's do (an unreadable
-    # setup counts: H-17); a Build › Code session has no Local only switch.
-    from .merge_any import _local_only_setup
+    # Reviews 5 and 11 of 25-c: the step of a Chat › Code session that holds
+    # Local only work (THE one judgement, ``board.session_holds_local_only``)
+    # says so on the merge's record, as chat's and the Branch view's do; a
+    # Build › Code session has no Local only switch.
+    from ...harness.board import session_holds_local_only
 
     item = {"task_id": f"{kind}:{cid}", "thread_id": key, "title": str(shown.get("title") or ""),
-            "local_only": kind == "code" and _local_only_setup(row)}
+            "local_only": kind == "code" and session_holds_local_only(engine, row)}
     try:
         land = L.preview_branch(engine, L.BOARD_NIGHT, item, facts, records)
     except Exception as exc:  # noqa: BLE001 — said, never a crash

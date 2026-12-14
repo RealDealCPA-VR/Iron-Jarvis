@@ -491,8 +491,9 @@ def _step_local_only(engine: Any, step: dict[str, Any]) -> bool:
     before 25-c (25-a's Merge all, 24-b's board) has no mark and a False one
     may be a door that never looked (review 5 of 25-c): its night task
     holding Local only work (``board.local_only_tasks``: its mark, its
-    morning's, or a session it names, review 9), or its Chat › Code session's setup that
-    says Local only or cannot be read (H-17). A Build › Code session
+    morning's, or a session it names, review 9), or its Chat › Code session
+    holding it (its setup says Local only or cannot be read, H-17, or a
+    night task that ran in it holds it: review 11). A Build › Code session
     (``app:``) has no Local only switch. A step whose task and session are
     both gone, or that cannot be read, counts (fail closed). BLOCKING."""
     if step.get("local_only") is True:
@@ -522,7 +523,12 @@ def _step_local_only(engine: Any, step: dict[str, Any]) -> bool:
                 row = db.get(ChatThreadRecord, thread_id)
                 found, setup = row is not None, getattr(row, "setup_json", None)
         if found:
-            return setup_local_only_or_unread(setup)
+            # Review 11 of 25-c: THE one judgement of a session
+            # (``board.local_only_sessions``): its setup, or a night task that
+            # ran in it holding Local only work.
+            from ..harness.board import local_only_sessions
+
+            return setup_local_only_or_unread(setup) or thread_id in local_only_sessions(engine, [thread_id])
         return task is None
     except Exception:  # noqa: BLE001 — unsure: kept home
         log.debug("a merge step's Local only mark could not be read", exc_info=True)

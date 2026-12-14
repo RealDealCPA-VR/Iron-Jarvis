@@ -628,54 +628,162 @@ def _named_sessions(task: dict[str, Any]) -> set[str]:
     return {t for t in named if t}
 
 
+#: How many links :func:`local_only_held` follows from what it was asked: a
+#: session to the night tasks that ran in it, a task to the sessions it names
+#: and to the task it was queued again from. It covers :data:`_AGAIN_DEPTH`
+#: tasks back and the sessions they name.
+_LINK_DEPTH = 2 * _AGAIN_DEPTH
+#: How many ids one ``IN (…)`` read holds (SQLite's own limit is far above).
+_IDS_PER_READ = 300
+
+
+def _ran_in(task: dict[str, Any]) -> set[str]:
+    """The Chat › Code sessions a night task ran in or carries on
+    (``thread_id``, ``continue_thread``): the work of those sessions is the
+    task's work. Pure."""
+    return {s for s in (str(task.get("thread_id") or ""), str(task.get("continue_thread") or "")) if s}
+
+
+def _again_of(task: dict[str, Any]) -> str:
+    """The night task this one was queued again from (``from_card``
+    "night:<id>"), or "". Pure."""
+    kind, _, rest = str(task.get("from_card") or "").partition(":")
+    return rest if kind == "night" and rest else ""
+
+
+def _held_closure(engine: Any, sessions: "set[str]", listed: "list[dict[str, Any]]") -> "tuple[set[str], set[str]]":
+    """:func:`local_only_held`'s reads and its fixed point. Raises when the
+    records cannot be read (the caller fails closed). BLOCKING."""
+    from ..core.models import ChatThreadRecord
+    from ..providers.egress import setup_local_only_or_unread
+    from . import night as N
+
+    known: dict[str, dict[str, Any]] = {}
+    for t in listed:
+        tid = str(t.get("id") or "")
+        if tid and tid not in known:
+            known[tid] = t
+    setups: dict[str, Any] = {}
+    read_s: set[str] = set()
+    asked_t: set[str] = set(known)
+    want_s = set(sessions) | {s for t in listed for s in _named_sessions(t)}
+    want_t = {_again_of(t) for t in listed} - {""}
+    R, T = N.NightTaskRecord, ChatThreadRecord
+    for _ in range(_LINK_DEPTH + 1):
+        want_s, want_t = want_s - read_s, want_t - asked_t
+        if not want_s and not want_t:
+            break
+        read_s |= want_s
+        asked_t |= want_t
+        found: list[Any] = []
+        with session_scope(engine) as db:
+            ids = sorted(want_s)
+            for i in range(0, len(ids), _IDS_PER_READ):
+                chunk = ids[i:i + _IDS_PER_READ]
+                for sid, raw in db.exec(select(T.id, T.setup_json).where(col(T.id).in_(chunk))).all():
+                    setups[str(sid)] = raw
+                found += db.exec(select(R).where(col(R.thread_id).in_(chunk) | col(R.continue_thread).in_(chunk))).all()
+            ids = sorted(want_t)
+            for i in range(0, len(ids), _IDS_PER_READ):
+                found += db.exec(select(R).where(col(R.id).in_(ids[i:i + _IDS_PER_READ]))).all()
+            fresh = [N.view(r) for r in found]
+        want_s, want_t = set(), set()
+        for t in fresh:
+            tid = str(t.get("id") or "")
+            if not tid or tid in known:
+                continue
+            known[tid] = t
+            asked_t.add(tid)
+            want_s |= _named_sessions(t)
+            if _again_of(t):
+                want_t.add(_again_of(t))
+    private_s = {s for s, raw in setups.items() if setup_local_only_or_unread(raw)}
+    private_t = {tid for tid, t in known.items() if _task_local_only(t)}
+    changed = True
+    while changed:
+        changed = False
+        for tid, t in known.items():
+            if tid not in private_t and (_named_sessions(t) & private_s or _again_of(t) in private_t):
+                private_t.add(tid)
+                changed = True
+        for tid in private_t:
+            grown = _ran_in(known[tid]) - private_s
+            if grown:
+                private_s |= grown
+                changed = True
+    held = {str(t.get("id") or "") for t in listed
+            if str(t.get("id") or "") in private_t or _task_local_only(t)
+            or _named_sessions(t) & private_s or _again_of(t) in private_t}
+    return private_s & set(sessions), held
+
+
+def local_only_held(engine: Any, sessions: "Iterable[Any]",
+                    tasks: "Iterable[Any]" = ()) -> "tuple[set[str], set[str]]":
+    """THE ONE judgement of which Chat › Code sessions and night tasks hold
+    Local only work (H-1; reviews 9 and 11 of 25-c), read straight from the
+    records, never from the board's newest rows: ``(the ids of ``sessions``
+    that hold it, the ids of the night tasks in ``tasks`` that hold it)``.
+
+    * A session holds it when its setup says Local only or cannot be read
+      (H-17), OR a night task that ran in it or carries it on
+      (:func:`_ran_in`: ``thread_id``, ``continue_thread``) holds it: a
+      session where a task queued from a Local only card ran, before that
+      task carried the mark or before its card's session was made Local only.
+    * A night task holds it by its own mark or its morning's
+      (:func:`_task_local_only`), by a session it names (:func:`_named_sessions`:
+      its own, the one it carries on, the one whose card it was queued from)
+      that holds it, or by the task it was queued again from.
+
+    Links are followed at most :data:`_LINK_DEPTH` from what was asked. A
+    session that is gone says nothing (a task's own mark decides, as
+    ``records_merge._step_local_only``). FAILS CLOSED: when the records
+    cannot be read, every session and every task asked counts. BLOCKING."""
+    asked = {str(s) for s in sessions if s}
+    listed = [t for t in tasks if isinstance(t, dict)]
+    if not asked and not listed:
+        return set(), set()
+    try:
+        return _held_closure(engine, asked, listed)
+    except Exception:  # noqa: BLE001 — unsure: everything asked kept home (fail closed)
+        log.warning("which coding work holds Local only work could not be read", exc_info=True)
+        return asked, {str(t.get("id") or "") for t in listed}
+
+
+def local_only_sessions(engine: Any, sessions: "Iterable[Any]") -> set[str]:
+    """The ids of the Chat › Code ``sessions`` that hold Local only work
+    (:func:`local_only_held`, THE one judgement). FAILS CLOSED. BLOCKING."""
+    return local_only_held(engine, sessions)[0]
+
+
+def session_holds_local_only(engine: Any, row: Any) -> bool:
+    """Does this ONE Chat › Code session (its row) hold Local only work? Its
+    own setup as read here (Local only or unreadable, H-17), or
+    :func:`local_only_sessions`. Every door that names a session's work to a
+    turn that may leave this PC asks this (review 11 of 25-c). FAILS CLOSED.
+    BLOCKING."""
+    try:
+        from ..providers.egress import setup_local_only_or_unread
+
+        if setup_local_only_or_unread(getattr(row, "setup_json", None)):
+            return True
+        sid = str(getattr(row, "id", "") or "")
+        return bool(sid) and sid in local_only_sessions(engine, [sid])
+    except Exception:  # noqa: BLE001 — unsure: keep it home
+        return True
+
+
 def local_only_tasks(engine: Any, tasks: "Iterable[Any]") -> set[str]:
     """The ids of the night tasks in ``tasks`` that hold Local only work
-    (H-1, review 9 of 25-c): queued inside it (:func:`_task_local_only`: its
-    own mark or its morning's), OR a Chat › Code session it names
-    (:func:`_named_sessions`) runs Local only or has a setup that cannot be
-    read (H-17), read straight from the records, never from the board's
-    newest rows; a task queued again from another (``from_card``
-    "night:<id>") holds what that one held (at most :data:`_AGAIN_DEPTH`
-    back). Work queued from a Local only session's card before its task
-    carried the mark is so kept home. A session that is gone says nothing
-    (the task's own mark decides, as ``records_merge._step_local_only``).
-    FAILS CLOSED: when the records cannot be read, every task counts.
-    BLOCKING."""
-    listed = [t for t in tasks if isinstance(t, dict)]
-    if not listed:
-        return set()
-    try:
-        from ..core.models import ChatThreadRecord
-        from ..providers.egress import setup_local_only_or_unread
-        from . import night as N
-
-        by_id = {str(t.get("id") or ""): t for t in listed}
-        chains: dict[str, list[dict[str, Any]]] = {}
-        for t in listed:
-            chain: list[dict[str, Any]] = []
-            cur: Any = t
-            seen: set[str] = set()
-            while isinstance(cur, dict) and len(chain) <= _AGAIN_DEPTH:
-                cid = str(cur.get("id") or "")
-                if cid in seen:
-                    break
-                seen.add(cid)
-                chain.append(cur)
-                kind, _, rest = str(cur.get("from_card") or "").partition(":")
-                cur = (by_id.get(rest) or N.get_task(engine, rest)) if kind == "night" and rest else None
-            chains[str(t.get("id") or "")] = chain
-        threads = sorted({s for chain in chains.values() for c in chain for s in _named_sessions(c)})
-        private: set[str] = set()
-        if threads:
-            T = ChatThreadRecord
-            with session_scope(engine) as db:
-                found = db.exec(select(T.id, T.setup_json).where(col(T.id).in_(threads))).all()
-            private = {str(i) for i, raw in found if setup_local_only_or_unread(raw)}
-        return {tid for tid, chain in chains.items()
-                if any(_task_local_only(c) or _named_sessions(c) & private for c in chain)}
-    except Exception:  # noqa: BLE001 — unsure: every task kept home (fail closed)
-        log.warning("which night tasks hold Local only work could not be read", exc_info=True)
-        return {str(t.get("id") or "") for t in listed}
+    (H-1, review 9 of 25-c; :func:`local_only_held`, THE one judgement):
+    queued inside it (:func:`_task_local_only`: its own mark or its
+    morning's), OR a Chat › Code session it names holds it (its setup Local
+    only or unreadable, H-17, or a night task that ran in it holds it), read
+    straight from the records; a task queued again from another holds what
+    that one held. Work queued from a Local only session's card before its
+    task carried the mark is so kept home. A session that is gone says
+    nothing (the task's own mark decides). FAILS CLOSED: when the records
+    cannot be read, every task counts. BLOCKING."""
+    return local_only_held(engine, (), tasks)[1]
 
 
 def local_only_rows(engine: Any, rows: "Iterable[Any]") -> list[dict[str, Any]]:
@@ -1012,23 +1120,19 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     chat_rows = [r for r in chat_rows if not is_hidden(r[4] or "")]
     if len(chat_rows) > MAX_PER_KIND:
         truncated, chat_rows = True, chat_rows[:MAX_PER_KIND]
-    # H-1 (25-c review): the Chat › Code sessions that run Local only, by
-    # their setup (one that cannot be read counts: ``sessions._setup`` reads
-    # it as Local only, H-18). Each card of their work carries ``local_only``.
-    private_threads = {
-        str(r[0]) for r in chat_rows
-        if _setup(type("Row", (), {"id": str(r[0]), "setup_json": r[4]})()).get("local_only") is True
-    }
     try:
         tasks = N.list_tasks(engine, now=moment)
     except Exception:  # noqa: BLE001 — no night table yet: nothing queued
         tasks = []
     if len(tasks) > MAX_PER_KIND:
         truncated, tasks = True, tasks[:MAX_PER_KIND]
-    # Review 9 of 25-c: the tasks that hold Local only work by their own mark
-    # OR a session they name (one queued from a Local only session's card
-    # before its task carried the mark), read past the newest rows above.
-    private_tasks = local_only_tasks(engine, tasks)
+    # H-1 (25-c reviews 9 and 11): THE one judgement (:func:`local_only_held`)
+    # of the Chat › Code sessions that hold Local only work (a setup Local
+    # only or unreadable, or a night task that ran in it holds it) and of the
+    # night tasks that do (their own mark, or a session they name), read
+    # past the newest rows above. Each card of that work carries
+    # ``local_only``.
+    private_threads, private_tasks = local_only_held(engine, [str(r[0]) for r in chat_rows], tasks)
     night_by_thread: dict[str, dict[str, Any]] = {}
     for t in tasks:
         # 24-b: a task queued from the board that carries on a session is that
@@ -1153,9 +1257,9 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             else CHECK_FAILED_WORDS if facts["check"] == "failed" else "",
             "why": why_of(facts, lane), "at": _iso(updated), "thread_id": tid,
             "night": bool(task),
-            # H-1: its setup says Local only (or cannot be read), or its night
-            # task holds Local only work (:func:`local_only_tasks`).
-            "local_only": tid in private_threads or (bool(task) and str(task.get("id") or "") in private_tasks),
+            # H-1: its setup says Local only (or cannot be read), or a night
+            # task that ran in it holds Local only work (:func:`local_only_held`).
+            "local_only": tid in private_threads,
         }
         if task:
             card["task_id"] = str(task.get("id") or "")

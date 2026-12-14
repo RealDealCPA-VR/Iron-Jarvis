@@ -1244,7 +1244,8 @@ def test_which_night_tasks_hold_local_only_work_reads_every_session_they_name(ap
     "code:<id>"), Local only or with a setup that cannot be read (H-17); a
     task queued again holds what the one it came from held, listed or not;
     a session that is gone, a Build › Code card and an ordinary session say
-    nothing; a read that fails counts every task."""
+    nothing; a read that fails counts every task. Review 11: a session holds
+    what a night task that ran in it holds (``local_only_sessions``)."""
     import json
 
     from iron_jarvis.core.db import session_scope
@@ -1275,6 +1276,31 @@ def test_which_night_tasks_hold_local_only_work_reads_every_session_they_name(ap
     old = N.add_task(engine, folder=str(Path(app.state.platform.config.home)), words="Water the ferns",
                      from_card="code:chat_lo")
     assert BD.local_only_tasks(engine, [{"id": "later", "from_card": f"night:{old['id']}"}]) == {"later"}
+    # Review 11 of 25-c, THE one judgement (``board.local_only_held``): a
+    # session holds what a night task that ran in it (``thread_id``) or
+    # carries it on (``continue_thread``) holds. So does a task queued from
+    # that session's card before it carried the mark, and a session where
+    # that one ran, one link further. An ordinary session where an ordinary
+    # task ran holds nothing.
+    with session_scope(engine) as db:
+        for sid in ("chat_ran", "chat_carried", "chat_next", "chat_calm"):
+            db.add(ChatThreadRecord(id=sid, title=sid, setup_json=json.dumps({})))
+        db.add(ChatThreadRecord(id="chat_origin", title="chat_origin", setup_json=json.dumps({"local_only": True})))
+        db.commit()
+    folder = str(Path(app.state.platform.config.home))
+    ran = N.add_task(engine, folder=folder, words="Plant the bulbs", from_card="code:chat_origin")
+    N.set_session(engine, ran["id"], thread_id="chat_ran")
+    N.add_task(engine, folder=folder, words="Carry on", continue_thread="chat_carried", local_only=True)
+    after = N.add_task(engine, folder=folder, words="Carry on with: Plant the bulbs", from_card="code:chat_ran")
+    N.set_session(engine, after["id"], thread_id="chat_next")
+    calm = N.add_task(engine, folder=folder, words="Rake the leaves", from_card="code:chat_plain")
+    N.set_session(engine, calm["id"], thread_id="chat_calm")
+    asked = ["chat_ran", "chat_carried", "chat_next", "chat_calm", "chat_plain", "chat_lo", "chat_bad", "chat_gone"]
+    assert BD.local_only_sessions(engine, asked) == {"chat_ran", "chat_carried", "chat_next", "chat_lo", "chat_bad"}
+    assert BD.local_only_tasks(engine, [{"id": "from_ran", "from_card": "code:chat_ran"},
+                                        {"id": "on_ran", "continue_thread": "chat_ran"},
+                                        {"id": "on_calm", "continue_thread": "chat_calm"}]) == {"from_ran", "on_ran"}
+    assert BD.local_only_held(engine, ["chat_next"], [{"id": "x", "thread_id": "chat_calm"}]) == ({"chat_next"}, set())
     # Fail closed: the records cannot be read.
     from iron_jarvis.harness import board as board_mod
 
@@ -1283,6 +1309,7 @@ def test_which_night_tasks_hold_local_only_work_reads_every_session_they_name(ap
 
     monkeypatch.setattr(board_mod, "session_scope", broken)
     assert BD.local_only_tasks(engine, [{"id": "plain", "thread_id": "chat_plain"}]) == {"plain"}
+    assert BD.local_only_sessions(engine, ["chat_plain"]) == {"chat_plain"}
 
 
 async def test_a_nights_work_from_a_local_only_card_is_kept_home_in_the_merge_and_on_the_phone(
@@ -1421,6 +1448,77 @@ async def test_a_session_that_ran_a_local_only_cards_night_task_is_named_only_as
     by_id = {c["id"]: c for c in res.data["cards"]}
     assert by_id[ran["card"]]["title"] == RM.LOCAL_ONLY_NAME and by_id[ran["card"]]["local_only"] is True
     assert by_id[plain["card"]]["title"] == "Add b", by_id
+
+    # Review 11 of 25-c: every door the board sends chat to, and every other
+    # tool that names a coding session, judges that session as the board
+    # does (THE one judgement, ``board.session_holds_local_only``), never by
+    # its setup alone.
+    from iron_jarvis.harness import sealed_session as SS
+    from iron_jarvis.harness import sessions as S
+    from tests.test_build_sessions_v1367 import asgi
+
+    p = app.state.platform
+    ctx = _ctx(app, "chat_ran_doors")
+    one = f"{RM.LOCAL_ONLY_NAME} (card {ran['card']})"
+    # The board's own merge card marks the step (``board_act.merge_view``).
+    status, look = await asgi(app, "GET", f"/board/coding/merge?card={ran['card']}")
+    assert status == 200, look
+    assert [s["local_only"] for s in look["landing"]["steps"]] == [True], look["landing"]
+    # A merge record's step with no mark is read the same way (the Undo).
+    assert RM._step_local_only(engine, {"thread_id": ran["sid"], "local_only": False}) is True  # noqa: SLF001
+    assert RM._step_local_only(engine, {"thread_id": plain["sid"], "local_only": False}) is False  # noqa: SLF001
+    # The merge's card words (the POST lane's NOT RUN); the card on the
+    # screen shows it whole.
+    both = {"cards": [ran["card"], plain["card"]]}
+    check = await p.registry.get(RM.MERGE).spend_check(both, ctx)
+    assert check is not None and check.ask is True, check
+    home(check.words)
+    assert RM.LOCAL_ONLY_NAME in check.words and "'Add b'" in check.words, check.words
+    shown = [s["title"] for land in check.card["landings"] for s in land["steps"]]
+    assert "Carry on with: Plant the bulbs" in shown and "Add b" in shown, shown
+    # A refusal of its work that names the folder's path: by the card only.
+    adder = p.registry.get("night_task_add")
+    real_problem = S.folder_problem
+    monkeypatch.setattr(S, "folder_problem", lambda folder: f"folder does not exist on this machine: {folder}")
+    refused = await adder.execute({"card": ran["card"]}, ctx)
+    monkeypatch.setattr(S, "folder_problem", real_problem)
+    assert not refused.ok, refused
+    assert refused.error == RB.LOCAL_ONLY_NOT_QUEUED.format(name=RM.LOCAL_ONLY_NAME, card=ran["card"]), refused
+    # Its sealed room: the card (``_session_label``), the "More than one"
+    # list (the origin and this session both hold the words) and the answer.
+    sealer = p.registry.get("coding_session_sealed")
+    sealed = await sealer.spend_check({"session": ran["sid"], "on": False}, ctx)
+    assert sealed is not None and sealed.words == SS.OFF_ASK_NAMED.format(session="a Local only coding session")
+    many = await sealer.execute({"session": "plant the", "on": False}, ctx)
+    assert not many.ok and many.error.count("a Local only coding session") == 2, many
+    home(many.error)
+    res = await sealer.execute({"session": ran["sid"], "on": False}, ctx)
+    assert res.ok and res.output.startswith("The sealed room is off for a Local only coding session"), res
+    home(res.output)
+    home(json.dumps(res.data))
+    # The preview and Tonight's writer, through BOTH chat lanes (a yes on
+    # the stream lane's card; the POST lane's NOT RUN carries the card's
+    # words).
+    calls = [(RM.PREVIEW, both), ("night_task_add", {"card": ran["card"]})]
+    BD.forget_cache()
+    (stream, post), asked, _frames = await heard_with_a_yes_in_both_lanes(app, monkeypatch, ADD_ASK, calls,
+                                                                          "chat_ran_add")
+    [queued] = [t for t in N.list_tasks(engine) if t.get("from_card") == ran["card"]]
+    assert queued["local_only"] is True and queued["continue_thread"] == ran["sid"], queued
+    card_words = f"Queue {one} for the night shift: {RB.LOCAL_ONLY_PLAN['continue']}"
+    for said in (stream, post):
+        home(said)
+        assert RM.LOCAL_ONLY_NAME in said and "'Add b'" in said, said
+    assert f"Queued {RM.LOCAL_ONLY_NAME} (id {queued['id']}) for the night shift" in stream, stream
+    assert "NOT RUN: " in post and card_words in post, post
+    [frame] = [a for a in asked if a.get("tool") == "night_task_add"]
+    assert card_words in frame["cost_note"], frame
+    home(frame["cost_note"])
+    # Tonight's list, through both lanes: the new task by its id only.
+    for said in await heard_in_both_lanes(app, monkeypatch, TONIGHT_ASK, [("night_task_list", {})],
+                                          "chat_ran_list"):
+        home(said)
+        assert f"{RM.LOCAL_ONLY_NAME} — queued (id {queued['id']})" in said, said
 
 
 # --------------------------------------------------------------------------- #

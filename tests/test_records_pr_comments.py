@@ -209,6 +209,49 @@ async def test_a_local_only_sessions_words_reach_only_a_turn_that_stays_on_this_
 
 
 @pytest.mark.asyncio
+async def test_a_session_where_a_local_only_cards_night_task_ran_is_kept_home_too(tmp_path):
+    """Review 11 of 25-c (THE one judgement, ``board.session_holds_local_only``):
+    a coding session that is not Local only itself, where a night task queued
+    from a Local only session's card ran (before that task carried the mark),
+    holds Local only work. In a turn that may leave this PC, the reader and
+    the switch name it as the Local only session above; the same session
+    with no such task is named by its title."""
+    import json
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import night as N
+    from iron_jarvis.providers import egress
+
+    app = create_app(str(tmp_path / "home"))
+    sid = _pr_session(app, tmp_path)
+    engine = app.state.platform.engine
+    rows, _ = PC.rows_from(sid, PR_URL, [{**line_comment(11, login="sam", body="Rename the private thing."),
+                                          "_kind": "line"}])
+    PC.store(engine, sid, PR_URL, rows)
+    reader = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "pr_comments_list")
+    quiet = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "pr_comments_quiet")
+    # Anti-vacuity: no such task, so it is named by its title.
+    res = await reader.execute({"session": "parser"}, SimpleNamespace(thread_id=""))
+    assert res.ok and "Fix the parser" in res.output and "Rename the private thing." in res.output, res.output
+    with session_scope(engine) as db:
+        db.add(ChatThreadRecord(id="chat_origin", title="Plant the bulbs", setup_json=json.dumps({"local_only": True})))
+        db.commit()
+    task = N.add_task(engine, folder=str(tmp_path), words="Carry on with: Plant the bulbs", from_card="code:chat_origin")
+    N.set_session(engine, task["id"], thread_id=sid)
+    res = await reader.execute({"session": "parser"}, SimpleNamespace(thread_id=""))
+    assert res.ok and "1 review comment (1 new)" in res.output and "Local only" in res.output, res.output
+    for word in ("Fix the parser", "sam", "Rename", "private", "app.py", FENCE_TOP):
+        assert word not in res.output, (word, res.output)
+    res = await quiet.execute({"quiet": True}, SimpleNamespace(thread_id=""))
+    assert res.ok and "a Local only coding session" in res.output, res.output
+    assert "Fix the parser" not in res.output and "Fix the parser" not in repr(res.data), res
+    with egress.local_only_scope(True):
+        heard = await reader.execute({"session": "parser"}, SimpleNamespace(thread_id=""))
+    assert heard.ok and "Fix the parser" in heard.output and "Rename the private thing." in heard.output
+
+
+@pytest.mark.asyncio
 async def test_stop_telling_me_asks_on_a_card_and_undo_puts_it_back(tmp_path):
     app = _app(tmp_path / "home", [("pr_comments_quiet", {"quiet": True})])
     sid = _pr_session(app, tmp_path)
