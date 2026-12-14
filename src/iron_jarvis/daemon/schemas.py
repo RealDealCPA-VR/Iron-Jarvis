@@ -569,6 +569,18 @@ class PointedElement(BaseModel):
     #: target reaches it and the risk door reads its name; when they do not,
     #: the css selector (checked unique by the picker) is the way to it.
     unique_name: bool = False
+    #: Next leaps 38-c: the user pointed at a row or card on the IRON JARVIS
+    #: page they have open, with Chat beside's Point (``url`` is then that
+    #: page's path). It is no web page's element: the lanes say so in their own
+    #: words and drop the add-on's targets (tab, selector, unique name). Only a
+    #: real ``true`` counts; the add-on's panel never passes it
+    #: (``browser.panel.POINTED_KEYS``).
+    dashboard: bool = False
+
+    @field_validator("dashboard", mode="before")
+    @classmethod
+    def _only_true(cls, v: Any) -> bool:
+        return v is True
 
     @field_validator(
         "url", "title", "role", "name", "tag", "input_type", "text", "css", mode="before"
@@ -771,7 +783,8 @@ class ChatBody(BaseModel):
     #: v1.400.9: the element the user pointed at in the browser sidebar
     #: ("Point at it"). BOTH lanes inject it for THIS turn only, at the
     #: attachments seam (the page context's helper), scanned and fenced as
-    #: untrusted data. Only the sidebar sends it today. No receipt field.
+    #: untrusted data. The browser sidebar sends it, and (next leaps 38-c)
+    #: Chat beside's Point, with ``dashboard: true``. No receipt field.
     pointed: PointedElement | None = None
     #: v1.468.0: what the user has in front of them in Excel, sent only while
     #: they switched "use Excel in this chat" on (names only). BOTH lanes arm
