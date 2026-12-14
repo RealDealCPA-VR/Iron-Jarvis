@@ -1324,3 +1324,22 @@ def test_work_whose_files_are_not_known_leaves_a_change_a_task_when_every_file_i
                       sid="s1")
     made = _made(engine, repo)
     assert [(t.ref, t.commit) for t in made] == [("s1:t1", one)]
+
+
+def test_a_change_whose_every_file_was_committed_after_the_oldest_work_read_is_still_a_task(
+        tmp_path, engine, monkeypatch):
+    """One read takes two pieces here, and older work (s0's calc.py) is not
+    read; but every file the change touches had a commit after the oldest
+    work read, so nothing not read can be in the change: still a task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T10:55:00Z", {"calc.py": CALC + "\n# tidied\n", "tests/test_mul.py": "# to come\n"})
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", "Tidy calc.py.", ("calc.py",), "2026-12-01T09:30:00")], sid="s0")
+    two_reply_session(engine, repo, [("t1", "Write a README.", ("README.md",), "2026-12-01T10:40:00"),
+                                     ("t2", "Make the README longer.", ("README.md",), "2026-12-01T10:50:00")],
+                      sid="s3")
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:58:00")],
+                      sid="s1")
+    monkeypatch.setattr(R, "OTHERS_READ", 2)
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == [("s1:t1", one)]

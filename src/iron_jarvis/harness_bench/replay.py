@@ -26,7 +26,8 @@ it changed):
   touched any file) makes no task, and neither does one whose earlier work
   was not all read (read by time up to the change, at most
   :data:`OTHERS_READ` rows: what was not read is never taken as not there);
-  work the record never saw (edits made by hand) is not told apart;
+  work the record never saw (edits made by hand, what a reply changed by a
+  command beside the files its own file tools named) is not told apart;
 * ONE TASK PER CHANGE: replies to the first message that one commit kept
   (the user committed once after several) are one task, the oldest piece's
   (:func:`one_per_change`), and a change drawn for a model and version is

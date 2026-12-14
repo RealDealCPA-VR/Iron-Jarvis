@@ -283,11 +283,15 @@ and gives it again to the models in this folder's record:
 
 - the request is your own first message of that coding session, so a change
   is used only when it answered that message: a reply to a later message, or
-  one you steered while it ran, is not used, and neither is a change you
-  committed together with work you asked for later in the session or in
-  another session, so a model is not graded on work its request did not ask
-  for. Two replies to that first message that you committed once are one
-  test, not two;
+  one you steered while it ran, is not used, and neither is a change that may
+  hold other work Iron Jarvis saw in this folder: work you asked for later in
+  the session or in another session, or work whose files it does not know (a
+  coding tool's, or a change made by a command), on a file of the change that
+  had no commit since that work, even when you committed that work in two
+  parts. So a model is not graded on that work. A change with more work
+  before it than Iron Jarvis reads at once (200 pieces) is used only when
+  every file it touches had a commit since the oldest of them. Two replies to
+  that first message that you committed once are one test, not two;
 - the model starts from a copy of the folder as it was just before that
   change: its files only, with no history, nothing you did later and none of
   the tests that change added;
@@ -359,8 +363,9 @@ look goes on to your next change.
 has no git history for the room to use), and each test's record says so. Only
 the models of Chat › Code are tested: Build › Code's coding tools (Claude
 Code, Codex and the rest) are not started at night. Only Chat › Code changes
-are used as tests. Edits you made by hand and committed together with a
-reply's work cannot be told apart from that reply's work.
+are used as tests. Two things committed together with a reply's work cannot
+be told apart from it: edits you made by hand, and the files another reply
+changed by running a command when it also changed other files itself.
 
 ---
 
