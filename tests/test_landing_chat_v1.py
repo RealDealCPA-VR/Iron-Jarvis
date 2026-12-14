@@ -1362,6 +1362,325 @@ async def test_a_nights_work_from_a_local_only_card_is_kept_home_in_the_merge_an
     home(M.phone_message(payload))
 
 
+async def test_a_session_that_ran_a_local_only_cards_night_task_is_named_only_as_one(
+        app, repo, tmp_path, monkeypatch):
+    """Review 10 of 25-c (the code card's half of ``board.cards``): a night
+    task queued from a Local only session's card before it carried the mark
+    RAN in a session of its own that is not Local only (its ``thread_id``),
+    so that session's card is the task's card. ``coding_board`` names it
+    only as one, through BOTH chat lanes and in its data, because its task
+    names the Local only session it came from (``board.local_only_tasks``),
+    not by the task's own mark."""
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import night as N
+    from tests.test_board_coding_drop_v1 import branch_work
+
+    engine = app.state.platform.engine
+    garden, barn = make_repo(tmp_path / "garden"), make_repo(tmp_path / "barn")
+    origin = await branch_work(app, garden, {"o.py": "O = 1\n"}, "Plant the bulbs", check="failed")
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, origin["sid"])
+        r.setup_json = json.dumps({**json.loads(r.setup_json or "{}"), "local_only": True})
+        db.add(r)
+        db.commit()
+    ran = await branch_work(app, repo, {"n.py": "N = 1\n"}, "Carry on with: Plant the bulbs", check="passed")
+    plain = await branch_work(app, barn, {"b.py": "B = 1\n"}, "Add b", check="passed")
+    ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
+    with session_scope(engine) as db:
+        rec = N.NightTaskRecord(folder=str(repo), words="Carry on with: Plant the bulbs", position=1, state="done",
+                                thread_id=ran["sid"], branch=ran["branch"], night=NIGHT, from_card=origin["card"],
+                                started_at=ended - timedelta(minutes=5), ended_at=ended)
+        db.add(rec)
+        db.commit()
+        tid = rec.id
+    task = N.get_task(engine, tid)
+    assert task["local_only"] is False and task["thread_id"] == ran["sid"], task
+    assert BD.local_only_tasks(engine, [task]) == {tid}
+    secrets = ("Plant the bulbs", origin["branch"], ran["branch"], str(garden), garden.name, str(repo), repo.name,
+               str(origin["wt"]), str(ran["wt"]))
+
+    def home(said: str) -> None:
+        for secret in secrets:
+            assert secret not in said, (secret, said)
+
+    BD.forget_cache()
+    for said in await heard_in_both_lanes(app, monkeypatch, BOARD_ASK, [(RM.BOARD, {})], "chat_board_ran"):
+        home(said)
+        assert f"A Local only task (card {ran['card']})" in said, said
+        assert f"A Local only task (card {origin['card']})" in said, said
+        # Anti-vacuity: the ordinary session is named by its title and folder.
+        assert '"Add b" (barn): Its tests passed' in said, said
+    BD.forget_cache()
+    res = await app.state.platform.registry.get(RM.BOARD).execute({}, _ctx(app, "chat_board_ran_data"))
+    assert res.ok, res.error
+    home(json.dumps(res.data))
+    by_id = {c["id"]: c for c in res.data["cards"]}
+    assert by_id[ran["card"]]["title"] == RM.LOCAL_ONLY_NAME and by_id[ran["card"]]["local_only"] is True
+    assert by_id[plain["card"]]["title"] == "Add b", by_id
+
+
+# --------------------------------------------------------------------------- #
+# review 10: Tonight's writers name Local only work only as one
+# --------------------------------------------------------------------------- #
+
+#: A merge that names a session AND asks to queue a card's work tonight: it
+#: arms the board's reader and Tonight's writers (``night_task_add`` with
+#: ``night_task_cancel``, ``night_task_move`` and ``night_task_list``).
+ADD_ASK = "merge my coding session's branch into main and queue the shed card for tonight"
+#: The same, to cancel or move one of tonight's tasks.
+WRITE_ASK = "merge my coding session's branch into main and cancel tonight's shed task"
+
+
+async def heard_with_a_yes_in_both_lanes(app, monkeypatch, ask: str, calls: list,
+                                         thread: str) -> "tuple[list[str], list[dict], list]":
+    """What the model was told by ``calls`` through the stream lane, every
+    approval card answered Allow once (its frames are kept), and through the
+    POST lane, the tools armed by name (an ask-tier tool there cannot ask:
+    a card's words come back as NOT RUN). ``([stream, post], approvals,
+    stream frames)``."""
+    seen = readers_model(app, monkeypatch, calls)
+    asked: list[dict] = []
+
+    async def on_frame(ev, data):
+        if ev == "approval":
+            asked.append(data)
+            status, said = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+            assert status == 200, said
+
+    body = {"messages": [{"role": "user", "content": ask}], "auto_tools": True, "approval_mode": "auto",
+            "turn_id": f"turn-{thread}", "mcp_cards": True}
+    frames = await _drive_stream(app, body, on_frame)
+    assert seen["rounds"] >= 2 and all(n in seen["tools"][0] for n, _ in calls), seen["tools"]
+    said = [_heard(seen["messages"][1])]
+    platform = app.state.platform
+    real_router = platform.router
+    model = _ReadersPostModel(calls)
+    try:
+        platform.router = model
+        await run_chat_turn(platform, {}, ChatBody(messages=[{"role": "user", "content": ask}],
+                                                   tools=[n for n, _ in calls], thread_id=f"{thread}_post"))
+    finally:
+        platform.router = real_router
+    assert len(model.rounds) >= 2, model.rounds
+    said.append(_heard(model.rounds[1]["messages"]))
+    return said, asked, frames
+
+
+async def test_putting_a_local_only_card_on_tonights_list_names_it_only_as_one(app, repo, tmp_path, monkeypatch):
+    """Review 10 of 25-c (the reviewer's probe, the writer the board's own
+    words send chat to): in a turn that may leave this PC, ``night_task_add``
+    with a Local only session's card names that work only as "A Local only
+    task" with the card's or the task's id, with no title, branch, folder
+    path or folder name: its card's words (the POST lane's NOT RUN, and the
+    approval card), its answer after the yes (the stream lane), and a
+    refusal whose reason names the folder. The change card on the screen
+    keeps the whole names; an ordinary card's words are as before; a Local
+    only chat does not queue a card at all."""
+    import json
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import night as N
+    from iron_jarvis.harness import sessions as S
+    from iron_jarvis.providers.egress import local_only_scope
+    from tests.test_board_coding_drop_v1 import branch_work
+
+    engine = app.state.platform.engine
+    garden = make_repo(tmp_path / "garden")
+    kept = await branch_work(app, garden, {"a.py": "A = 1\n"}, "Paint the shed", check="failed")
+    plain = await branch_work(app, repo, {"b.py": "B = 1\n"}, "Add b", check="failed")
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, kept["sid"])
+        r.setup_json = json.dumps({**json.loads(r.setup_json or "{}"), "local_only": True})
+        db.add(r)
+        db.commit()
+    secrets = ("Paint the shed", kept["branch"], str(garden), garden.name, str(kept["wt"]))
+
+    def home(said: str) -> None:
+        for secret in secrets:
+            assert secret not in said, (secret, said)
+
+    call = {"card": kept["card"]}
+    BD.forget_cache()
+    (stream, post), asked, frames = await heard_with_a_yes_in_both_lanes(
+        app, monkeypatch, ADD_ASK, [("night_task_add", call)], "chat_add_private")
+    [task] = [t for t in N.list_tasks(engine) if t.get("from_card") == kept["card"]]
+    assert task["local_only"] is True and task["continue_thread"] == kept["sid"], task
+    # The answer after the yes (the stream lane).
+    home(stream)
+    assert f"Queued {RM.LOCAL_ONLY_NAME} (id {task['id']}) for the night shift: it runs on its own" in stream, stream
+    assert RB.LOCAL_ONLY_TONIGHT in stream, stream
+    # The card's words: the approval card, and the POST lane's NOT RUN.
+    card_words = f"Queue {RM.LOCAL_ONLY_NAME} (card {kept['card']}) for the night shift: {RB.LOCAL_ONLY_PLAN['continue']}"
+    [frame] = asked
+    assert frame["tool"] == "night_task_add" and card_words in frame["cost_note"], frame
+    home(frame["cost_note"])
+    home(post)
+    assert post.startswith("NOT RUN: ") and card_words in post, post
+    # The change card on the screen names it whole.
+    done = next(d for ev, d in frames if ev == "done")
+    [change] = [c for c in done["config_cards"] if c.get("title") == "Night task queued"]
+    assert "Paint the shed" in change["new"], change
+    # A refusal whose reason names the folder's path is said by the card only.
+    tool = app.state.platform.registry.get("night_task_add")
+    ctx = _ctx(app, "chat_add_refused")
+    real_problem = S.folder_problem
+    monkeypatch.setattr(S, "folder_problem", lambda folder: f"folder does not exist on this machine: {folder}")
+    refused = await tool.execute(call, ctx)
+    assert not refused.ok, refused
+    home(refused.error)
+    assert refused.error == RB.LOCAL_ONLY_NOT_QUEUED.format(name=RM.LOCAL_ONLY_NAME, card=kept["card"])
+    # Anti-vacuity: an ordinary card's refusal and words name it whole.
+    said = await tool.execute({"card": plain["card"]}, ctx)
+    assert not said.ok and "folder does not exist on this machine: " in said.error, said
+    monkeypatch.setattr(S, "folder_problem", real_problem)
+    check = await tool.spend_check({"card": plain["card"]}, ctx)
+    assert check is not None and "“Carry on with: Add b”" in check.words and plain["branch"] in check.words
+    # A Local only chat does not queue a board card's work at all.
+    with local_only_scope(True):
+        local = await tool.execute(call, ctx)
+    assert not local.ok and local.error == RB.LOCAL_ONLY_NIGHT_CARD, local
+
+
+async def test_tonights_other_writers_name_local_only_work_only_as_one(app, repo, tmp_path, monkeypatch):
+    """Review 10 of 25-c, the rest of Tonight's writers: ``night_task_cancel``,
+    ``night_task_move`` and ``night_task_answer`` name a task that holds Local
+    only work (here queued from a Local only session's card BEFORE it carried
+    the mark: read by the session it names) only as "A Local only task (id
+    …)", in a turn that may leave this PC: the refusals' lists
+    (``resolve_night_task``'s "Tonight's list" and "More than one",
+    ``resolve_answer_task``'s "More than one"), an ended or running task, and
+    each answer. Through BOTH chat lanes for the lists. A Local only chat
+    hears the words; an ordinary task is named by them."""
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.harness import night as N
+    from iron_jarvis.providers.egress import local_only_scope
+
+    w = await from_card_world(app, repo, tmp_path)
+    engine = app.state.platform.engine
+    t = w["tasks"]
+    with session_scope(engine) as db:
+        for task in t.values():
+            rec = db.get(N.NightTaskRecord, task["id"])
+            rec.local_only = False
+            db.add(rec)
+        db.commit()
+    kept, direct, plain = t["kept"]["id"], t["direct"]["id"], t["plain"]["id"]
+
+    def home(said: str) -> None:
+        for secret in w["secrets"]:
+            assert secret not in said, (secret, said)
+
+    def one(tid: str) -> str:
+        return f"{RM.LOCAL_ONLY_NAME} (id {tid})"
+
+    # The refusals' lists, through both lanes.
+    calls = [("night_task_cancel", {"task": "water the ferns"}), ("night_task_move", {"task": "carry on with", "to": "top"})]
+    BD.forget_cache()
+    (stream, post), _asked, _frames = await heard_with_a_yes_in_both_lanes(app, monkeypatch, WRITE_ASK, calls,
+                                                                           "chat_write_private")
+    for said in (stream, post):
+        home(said)
+        listed = said[said.index("Tonight's list: "):]
+        assert one(kept) in listed and one(direct) in listed and "“Carry on with: Add b”" in listed, said
+        many = said[said.index("More than one night task matches “carry on with”: "):]
+        assert one(kept) in many and one(direct) in many and "“Carry on with: Add b”" in many, said
+        assert RB.LOCAL_ONLY_TONIGHT in said, said
+    assert [x["state"] for x in N.list_tasks(engine)] == [N.QUEUED] * 3
+    p = app.state.platform
+    ctx = _ctx(app, "chat_write_direct")
+    cancel, move, answer = (p.registry.get(n) for n in ("night_task_cancel", "night_task_move", "night_task_answer"))
+    # The answers, each with its id only; the change card on screen whole.
+    res = await cancel.execute({"task": kept}, ctx)
+    assert res.ok and res.output.startswith(f"Cancelled {one(kept)}: it will not start tonight."), res
+    home(res.output)
+    assert "Paint the shed" in res.data["record_change"]["label"], res.data
+    for ref in (kept, "paint the shed"):
+        res = await cancel.execute({"task": ref}, ctx)
+        assert not res.ok and res.error == f"{one(kept)} has already ended.", (ref, res)
+    res = await move.execute({"task": direct, "to": "top"}, ctx)
+    assert res.ok and res.output.startswith(f"{one(direct)} is already number 1 of 2"), res
+    home(res.output)
+    res = await move.execute({"task": direct, "to": "bottom"}, ctx)
+    assert res.ok and res.output.startswith(f"Moved {one(direct)} to number 2 of 2"), res
+    home(res.output)
+    assert "Plant the bulbs" in res.data["record_change"]["label"], res.data
+    held = {"words": "This task may run its account out.", "held": True, "account": "acct-a",
+            "account_name": "Account A", "resets_at": "2030-01-01T20:40:00Z"}
+    assert N.set_forecast(engine, direct, held) and N.set_forecast(engine, plain, held)
+    res = await answer.execute({"task": "carry on with", "answer": "start_anyway"}, ctx)
+    assert not res.ok and f"{one(direct)} (tonight)" in res.error and "“Carry on with: Add b” (tonight)" in res.error
+    home(res.error)
+    res = await answer.execute({"task": direct, "answer": "start_anyway"}, ctx)
+    assert res.ok and res.output.startswith(f"Start anyway for {one(direct)}."), res
+    home(res.output)
+    # A running Local only task, by its id.
+    with session_scope(engine) as db:
+        rec = db.get(N.NightTaskRecord, direct)
+        rec.state = N.RUNNING
+        db.add(rec)
+        db.commit()
+    res = await move.execute({"task": direct, "to": "top"}, ctx)
+    assert not res.ok and res.error == f"{one(direct)} is running now.", res
+    # A Local only chat hears the words.
+    with local_only_scope(True):
+        heard = await move.execute({"task": direct, "to": "top"}, ctx)
+        listed = await cancel.execute({"task": "water the ferns"}, ctx)
+    assert heard.error == "The night task “Carry on with: Plant the bulbs” is running now.", heard
+    assert "“Carry on with: Add b”" in listed.error and RM.LOCAL_ONLY_NAME not in listed.error, listed
+
+
+async def test_turning_off_a_local_only_sessions_sealed_room_names_it_only_as_one(app, repo, tmp_path):
+    """Review 10 of 25-c, the sweep: ``coding_session_sealed`` (armed with
+    the merge by "… and turn off the sealed room for it") names a Local only
+    session, in a turn that may leave this PC, only as "a Local only coding
+    session": its card's words, its answer and its "More than one" refusal.
+    A Local only chat hears its title."""
+    import json
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.harness import sealed_session as SS
+    from iron_jarvis.providers.egress import local_only_scope
+    from tests.test_board_coding_drop_v1 import branch_work
+
+    assert "coding_session_sealed" in REC.record_tools_for(
+        "merge my coding session's branch into main and turn off the sealed room for it")
+    engine = app.state.platform.engine
+    garden = make_repo(tmp_path / "garden")
+    kept = await branch_work(app, garden, {"a.py": "A = 1\n"}, "Paint the shed", check="passed")
+    await branch_work(app, repo, {"b.py": "B = 1\n"}, "Paint the fence", check="passed")
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, kept["sid"])
+        r.setup_json = json.dumps({**json.loads(r.setup_json or "{}"), "local_only": True})
+        db.add(r)
+        db.commit()
+    secrets = ("Paint the shed", kept["branch"], str(garden), garden.name, str(kept["wt"]))
+
+    def home(said: str) -> None:
+        for secret in secrets:
+            assert secret not in said, (secret, said)
+
+    tool = app.state.platform.registry.get("coding_session_sealed")
+    ctx = _ctx(app, "chat_sealed")
+    check = await tool.spend_check({"session": "shed", "on": False}, ctx)
+    assert check is not None and check.words == SS.OFF_ASK_NAMED.format(session="a Local only coding session")
+    many = await tool.execute({"session": "paint the", "on": False}, ctx)
+    assert not many.ok and "a Local only coding session" in many.error and '"Paint the fence"' in many.error, many
+    home(many.error)
+    res = await tool.execute({"session": "shed", "on": False}, ctx)
+    assert res.ok and res.output.startswith("The sealed room is off for a Local only coding session"), res
+    home(res.output)
+    home(json.dumps(res.data))
+    with local_only_scope(True):
+        heard = await tool.spend_check({"session": "shed", "on": False}, ctx)
+    assert heard is not None and '"Paint the shed"' in heard.words, heard
+
+
 async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):
     w = await world(app, repo)
     platform = app.state.platform

@@ -1294,6 +1294,98 @@ def _refusal_words(exc: Any) -> str:
     return s if s[-1] in ".!?" else s + "."
 
 
+# --------------------------------------------------------------------------- #
+# H-1, review 10 of 25-c: Tonight's writers name Local only work only as one
+# --------------------------------------------------------------------------- #
+
+#: What a turn that may not hear Local only work is told after a night task
+#: was named only as one (``night_task_list`` says the same line).
+LOCAL_ONLY_TONIGHT = "Names of Local only work stay on this PC: they are on Coding sessions › Tonight."
+#: A board card's work that is Local only, in ``night_task_add``'s card words
+#: (a turn that may not hear it): what tonight does, by its plan's kind, with
+#: no title, branch, folder or folder name.
+LOCAL_ONLY_PLAN = {
+    "continue": "It carries on in this session tonight, on its own branch.",
+    "new": ("A new night task in the session's folder, on a branch of its own from the folder's current branch, "
+            "with a summary of this session. Changes that are not committed are not in it."),
+    "again": "It goes on Tonight's list again, with its own words.",
+}
+#: ``night_task_add``'s refusal of a Local only card's work whose reason is
+#: not one of the board's fixed sentences (it may name the folder's path).
+LOCAL_ONLY_NOT_QUEUED = (
+    "Nothing was queued: {name} (card {card}) cannot go on Tonight's list now. Why names Local only work, so it "
+    "stays on this PC: put that card on Tonight's list on the Board (Agent runs › Board › Coding) to read it."
+)
+
+
+def _hidden_tasks(platform: Any, tasks: Any) -> set[str]:
+    """The ids among ``tasks`` (night tasks as their view gives them) that a
+    turn may not hear by their words or folder: in a turn that withholds
+    Local only work (:func:`_withhold_local_only`), the ones that hold it
+    (``board.local_only_tasks``: its own mark, its morning's, or a Chat ›
+    Code session it names; every task when the records cannot be read). In
+    any other turn, none. BLOCKING."""
+    listed = [t for t in tasks or [] if isinstance(t, dict)]
+    if not listed or not _withhold_local_only():
+        return set()
+    from ..harness.board import local_only_tasks
+
+    return local_only_tasks(_engine(platform), listed)
+
+
+def _said_task(task: Any, hidden: "set[str] | frozenset[str]", cap: int = 80) -> str:
+    """A night task as a writer's words name it: its words in quotes
+    (:func:`_tq`), or, one in ``hidden`` (:func:`_hidden_tasks`), "A Local
+    only task (id …)" with no words or folder. Pure."""
+    tid = str(task.get("id") or "") if isinstance(task, dict) else ""
+    if tid and tid in hidden:
+        from ..harness.night_morning import LOCAL_ONLY_TITLE
+
+        return f"{LOCAL_ONLY_TITLE} (id {tid})"
+    return _tq(task, cap)
+
+
+def _card_local_only(platform: Any, kind: str, cid: str) -> bool:
+    """Does board card ``kind:cid`` hold Local only work? Read from the
+    records, not from a plan (a refusal comes before one): a Chat › Code
+    session's card (and its pull request's or attempt's) by its setup (Local
+    only or unreadable, H-17: ``merge_any._local_only_setup``); a night
+    task's card when the task holds it (``board.local_only_tasks``). A Build
+    › Code or terminal card holds none. FAILS CLOSED. BLOCKING."""
+    try:
+        engine = _engine(platform)
+        if kind in ("code", "pr", "attempt"):
+            from ..daemon.routes.merge_any import _local_only_setup
+            from ..harness import sessions as S
+
+            row = S.get_row(engine, str(cid or "").split(":", 1)[0])
+            return row is not None and bool(_local_only_setup(row))
+        if kind == "night":
+            from ..harness import night as N
+            from ..harness.board import local_only_tasks
+
+            task = N.get_task(engine, str(cid or ""))
+            return task is not None and str(task.get("id") or "") in local_only_tasks(engine, [task])
+        return False
+    except Exception:  # noqa: BLE001 — unsure: kept home (fail closed)
+        log.warning("whether a board card holds Local only work could not be read", exc_info=True)
+        return True
+
+
+def _kept_card_refusal(words: str) -> bool:
+    """Is a refusal of a board card's work one of the fixed sentences that
+    name nothing of it (``board_act``'s and the night's own)? Any other (a
+    folder's problem names its path) is not said of Local only work."""
+    from ..daemon.routes import board_act as BA
+    from ..daemon.routes.night import FROM_ONE_MODEL
+    from ..harness import night as N
+
+    fixed = (BA.UNKNOWN_CARD, BA.NO_SUCH_WORK, BA.ARCHIVED_WORK, BA.NO_FOLDER_WORK, BA.PR_CARD, BA.ATTEMPT_CARD,
+             BA.TERMINAL_CARD, BA.SELF_FIX_AGAIN, BA.CONTINUE_SEALED, N.CARD_ON_LIST, N.CONTINUE_MODEL,
+             FROM_ONE_MODEL)
+    return words in {_refusal_words(f) for f in fixed}
+
+
 def _issue_number(raw: Any) -> int:
     """26-c: an issue's number from what the model passed (12, "12", "#12"),
     0 when it is not one."""
@@ -1387,6 +1479,14 @@ class NightTaskAddTool(_BuildTool):
     user_details = FOLDER_QUESTION
     user_details_lead = "To queue this for tonight, Iron Jarvis needs to know which folder the code is in."
 
+    def missing_details(self, args: dict[str, Any], ctx: Any = None) -> dict[str, dict[str, Any]]:
+        """A board card's work takes its folder from Iron Jarvis's own records
+        (``execute``), so it never asks which folder (review 10 of 25-c: the
+        question held a card's work in a chat in no project)."""
+        if isinstance(args, dict) and str(args.get("card") or "").strip():
+            return {}
+        return super().missing_details(args, ctx)
+
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """The card says WHEN it runs (unattended work), every time — once
         only, in every posture but "Don't ask"; an unattended run refuses."""
@@ -1437,8 +1537,19 @@ class NightTaskAddTool(_BuildTool):
                               "own inside the night window.", dont_ask_skips=True, attended_only=True)
         when = f"between {start} and {end}" if start and end else "inside the night window"
         now = " The window is open now, so it may start within a minute." if open_now else ""
-        words = (f"Queue {_q(args.get('words') or plan['words'])} for the night shift: {plan['sentence']} "
-                 f"It runs on its own {when}.{now}")
+        what, sentence = _q(args.get('words') or plan['words']), plan['sentence']
+        if plan.get("local_only") is True and _withhold_local_only():
+            # H-1, review 10 of 25-c: a Local only session's card, asked in a
+            # turn that may leave this PC: these words reach the model (the
+            # POST lane's NOT RUN), so the work is named only as one, by its
+            # card's id, with no title, branch, folder or folder name.
+            from ..daemon.routes.board_act import S_SEALED
+            from ..harness.night_morning import LOCAL_ONLY_TITLE
+
+            what = f"{LOCAL_ONLY_TITLE} (card {kind}:{cid})"
+            sentence = LOCAL_ONLY_PLAN.get(str(plan.get("kind") or ""), "It goes on Tonight's list.") + (
+                S_SEALED if str(plan.get("sentence") or "").endswith(S_SEALED) else "")
+        words = f"Queue {what} for the night shift: {sentence} It runs on its own {when}.{now}"
         return SpendCheck(ask=True, words=words, dont_ask_skips=True, attended_only=True)
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
@@ -1498,7 +1609,17 @@ class NightTaskAddTool(_BuildTool):
         try:
             task = await add_night_task(d, body, local_only=local_only_now())
         except N.NightRefused as exc:
-            return ToolResult(ok=False, error=_refusal_words(exc))
+            words = _refusal_words(exc)
+            # H-1, review 10 of 25-c: a refusal of a Local only card's work
+            # (a folder's problem names its path), in a turn that may not
+            # hear it, is said only by the card's id; the board's fixed
+            # sentences name nothing and stay.
+            if kind and not _kept_card_refusal(words) and _withhold_local_only() and await asyncio.to_thread(
+                    _card_local_only, self.platform, kind, cid):
+                from ..harness.night_morning import LOCAL_ONLY_TITLE
+
+                words = LOCAL_ONLY_NOT_QUEUED.format(name=LOCAL_ONLY_TITLE, card=f"{kind}:{cid}")
+            return ToolResult(ok=False, error=words)
         R.bind_created(task["id"])
         _note(after=task)
         # Idea 39 (39-a): queued from a chat, its morning facts are reported
@@ -1516,10 +1637,19 @@ class NightTaskAddTool(_BuildTool):
         when = f"between {start} and {end}" if start and end else "inside the night window"
         stop = " Emergency stop is on, so it will not start until it is turned off." if _emergency_on(self.platform) else ""
         soon = " The night window is open now, so it may start within a minute." if open_now else ""
+        # The card on screen names the task whole (this PC's own screen).
         new = f"{_tq(task)} in {task['folder']}, runs {when}"
         data: dict[str, Any] = {"task_id": task["id"]}
         if R._CHANGE_ID.get():  # noqa: SLF001 — a card only when an Undo was captured
             data["record_change"] = self._card("Night task queued", "Tonight's list", None, new, f"night.{task['id']}")
+        # H-1, review 10 of 25-c: a task that holds Local only work (one queued
+        # from a Local only session's card), in a turn that may not hear it,
+        # is named only as one, with its id: no words or folder.
+        hidden = await asyncio.to_thread(_hidden_tasks, self.platform, [task])
+        if hidden:
+            return ToolResult(ok=True, data=data, output=(
+                f"Queued {_said_task(task, hidden)} for the night shift: it runs on its own {when}, on a branch "
+                f"of its own.{soon}{stop} {LOCAL_ONLY_TONIGHT}"))
         return ToolResult(
             ok=True,
             output=(
@@ -1596,7 +1726,7 @@ class NightTaskListTool(Tool):
                 continue
             lines.append(f"- {named(t, _STATE_WORDS.get(str(t.get('state')), str(t.get('state'))))}")
         if withheld:
-            lines.append("Names of Local only work stay on this PC: they are on Coding sessions › Tonight.")
+            lines.append(LOCAL_ONLY_TONIGHT)
         return ToolResult(
             ok=True,
             output="\n".join(x for x in lines if x),
@@ -1661,30 +1791,44 @@ def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]") ->
     exact = N.get_task(engine, ref)
     if exact is not None:
         if exact.get("state") not in states:
-            return "", _ended_words(exact)
+            return "", _ended_words(exact, _hidden_tasks(platform, [exact]))
         return exact["id"], ""
     tasks = [t for t in N.list_tasks(engine)]
     words = ref.casefold().strip("“”\"'")
     hits = [t for t in tasks if t.get("state") in states and words in " ".join(str(t.get("words") or "").split()).casefold()]
     if len(hits) == 1:
         return hits[0]["id"], ""
+    # H-1, review 10 of 25-c: each list below names a task that holds Local
+    # only work, in a turn that may not hear it, only as one with its id.
     if len(hits) > 1:
-        names = ", ".join(_tq(t, 40) for t in hits[:6])
-        return "", f"More than one night task matches {_q(ref)}: {names}. Say which one."
+        names, tail = _task_names(platform, hits[:6])
+        return "", f"More than one night task matches {_q(ref)}: {names}. Say which one.{tail}"
     ended = [t for t in tasks if words in str(t.get("words") or "").casefold()]
     if ended:
-        return "", _ended_words(ended[0])
+        return "", _ended_words(ended[0], _hidden_tasks(platform, ended[:1]))
     open_tasks = [t for t in tasks if t.get("state") in states]
     if not open_tasks:
         return "", "Nothing is queued for the night shift."
-    names = ", ".join(_tq(t, 40) for t in open_tasks[:6])
-    return "", f"No night task matches {_q(ref)}. Tonight's list: {names}."
+    names, tail = _task_names(platform, open_tasks[:6])
+    return "", f"No night task matches {_q(ref)}. Tonight's list: {names}.{tail}"
 
 
-def _ended_words(task: dict[str, Any]) -> str:
+def _task_names(platform: Any, tasks: list[dict[str, Any]]) -> "tuple[str, str]":
+    """``(the tasks by name, joined; " " + LOCAL_ONLY_TONIGHT or "")`` for a
+    writer's list (:func:`_said_task`). BLOCKING."""
+    hidden = _hidden_tasks(platform, tasks)
+    names = ", ".join(_said_task(t, hidden, 40) for t in tasks)
+    return names, (f" {LOCAL_ONLY_TONIGHT}" if hidden else "")
+
+
+def _ended_words(task: dict[str, Any], hidden: "set[str] | frozenset[str]" = frozenset()) -> str:
     from ..harness import night as N
 
-    if task.get("state") == N.RUNNING:
+    running = task.get("state") == N.RUNNING
+    if str(task.get("id") or "") in hidden:
+        name = _said_task(task, hidden)
+        return f"{name} is running now." if running else f"{name} has already ended."
+    if running:
         return f"The night task {_tq(task)} is running now."
     return f"The night task {_tq(task)} has already ended."
 
@@ -1734,15 +1878,19 @@ class NightTaskCancelTool(_BuildTool):
             return ToolResult(ok=False, error=_refusal_words(exc))
         after = out.get("task") or {}
         _note(after=after)
+        # The card on screen names the task whole; the words a model reads
+        # name Local only work only as one (H-1, review 10 of 25-c).
         words = _tq(after)
+        hidden = await asyncio.to_thread(_hidden_tasks, self.platform, [after])
+        said = _said_task(after, hidden)
         was_running = bool(out.get("stopped_turn")) or N.CANCELLED_RUNNING in json.dumps(after.get("notes") or [])
         old = "running" if was_running else "queued for tonight"
         new = "stopped" if was_running else "cancelled (it will not start)"
         output = (
-            f"Stopped the running night task {words}; what it did so far stays on its branch."
+            f"Stopped the running night task {said}; what it did so far stays on its branch."
             if was_running
-            else f"Cancelled {words}: it will not start tonight."
-        )
+            else f"Cancelled {said}: it will not start tonight."
+        ) + (f" {LOCAL_ONLY_TONIGHT}" if hidden else "")
         return ToolResult(
             ok=True,
             output=output,
@@ -1798,17 +1946,25 @@ class NightTaskMoveTool(_BuildTool):
             return ToolResult(ok=False, error=_refusal_words(exc))
         _note(after=after)
         tasks = {t["id"]: t for t in await asyncio.to_thread(N.rows_in, _engine(self.platform), N.QUEUED)}
-        words = _tq(tasks.get(task_id) or {})
+        task = tasks.get(task_id) or {}
+        # The card on screen names the task whole; the words a model reads
+        # name Local only work only as one (H-1, review 10 of 25-c).
+        words = _tq(task)
+        hidden = await asyncio.to_thread(_hidden_tasks, self.platform, [task])
+        said = _said_task(task, hidden)
+        tail = f" {LOCAL_ONLY_TONIGHT}" if hidden else ""
         place = after.index(task_id) + 1 if task_id in after else 0
         if after == before:
-            return ToolResult(ok=True, output=f"{words} is already number {place} of {len(after)} on tonight's list.")
+            return ToolResult(ok=True,
+                              output=f"{said} is already number {place} of {len(after)} on tonight's list.{tail}")
         data = {
             "record_change": self._card(
                 "Tonight's order changed", f"Night task {words}",
                 f"number {before.index(task_id) + 1} of {len(before)}", f"number {place} of {len(after)}", "night.order",
             )
         }
-        return ToolResult(ok=True, output=f"Moved {words} to number {place} of {len(after)} on tonight's list.", data=data)
+        return ToolResult(ok=True, output=f"Moved {said} to number {place} of {len(after)} on tonight's list.{tail}",
+                          data=data)
 
 
 #: Next leaps 46-b: the answers, in the words the Tonight row's two presses use.
@@ -1862,9 +2018,14 @@ def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
     if len(night_hits) + len(agent_hits) == 1:
         return (NIGHT, night_hits[0]["id"], "") if night_hits else (AGENT, agent_hits[0].id, "")
     if night_hits or agent_hits:
-        names = [f"{_tq(t, 40)} (tonight)" for t in night_hits[:3]]
+        # H-1, review 10 of 25-c: a night task that holds Local only work,
+        # in a turn that may not hear it, only as one with its id.
+        hidden = _hidden_tasks(platform, night_hits[:3])
+        names = [f"{_said_task(t, hidden, 40)} (tonight)" for t in night_hits[:3]]
         names += [_agent_task_label(r) for r in agent_hits[:3]]
-        return "", "", f"More than one task that waits for its account matches {_q(ref)}: {', '.join(names)}. Say which one."
+        tail = f" {LOCAL_ONLY_TONIGHT}" if hidden else ""
+        return "", "", (f"More than one task that waits for its account matches {_q(ref)}: {', '.join(names)}. "
+                         f"Say which one.{tail}")
     tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,))
     if tid:
         return NIGHT, tid, ""
@@ -1958,9 +2119,13 @@ class NightTaskAnswerTool(_BuildTool):
             log.debug("night loop wake failed", exc_info=True)
         from ..providers.forecast import held_words
 
+        # The card on screen names the task whole; the words a model reads
+        # name Local only work only as one (H-1, review 10 of 25-c).
         words = _tq(task)
+        hidden = await asyncio.to_thread(_hidden_tasks, self.platform, [task])
         said = _ANSWER_WORDS[answer]
-        output = f"{said} for {words}. {held_words(kept)}".strip()
+        output = (f"{said} for {_said_task(task, hidden)}. {held_words(kept)}".strip()
+                  + (f" {LOCAL_ONLY_TONIGHT}" if hidden else ""))
         data = {"record_change": self._card(
             "Night task answered", f"Night task {words}", "waits for your answer", said, f"night.{task_id}.answer",
         )}
