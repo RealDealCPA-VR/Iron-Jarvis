@@ -133,6 +133,14 @@ NOBODY_THERE = (
     "page. Nothing was done."
 )
 NO_PICTURE = "No picture could be saved."
+#: The closing picture was not taken ON PURPOSE: the run was stopped, or the
+#: window may not be read now (the never list, the program's answer taken
+#: back), read again just before it (:func:`take_picture`).
+NO_PICTURE_TAKEN = "No picture was taken."
+#: Every step was done but the closing read (the checks) could not be made:
+#: its own words, never a stopped step's ("run the task again", "nothing was
+#: done" would both be false here).
+CHECKS_UNREAD = "Could not prove it finished: every step was done, but {why}, so its checks could not be read."
 
 
 class ReplayRefused(ValueError):
@@ -476,37 +484,76 @@ async def run_steps(
         rows = out.get("windows")
         return [dict(w) for w in rows] if isinstance(rows, list) else []
 
-    async def read(n: int, step: Mapping[str, Any]) -> tuple[dict[str, Any] | None, ReplayResult | None]:
+    async def read(
+        step: Mapping[str, Any], depth: int
+    ) -> tuple[dict[str, Any] | None, tuple[str, str, dict[str, Any]] | None]:
         """Find the step's window and read it through ``desktop_look``'s own
-        path. ``(seen, None)`` or ``(None, the stop)``."""
+        path, ``depth`` deep. ``(seen, None)``, or ``(None, (why, words,
+        data))`` with ``why`` one of ``none``, ``several``, ``unavailable``
+        and ``refused``: the caller says it in the words that are true where
+        it stands (a step not done, or the closing checks not read)."""
         nonlocal last_window
-        name = str((step.get("program") or {}).get("name") or "the program")
         window, why = pick_window(await windows(), step)
         if window is None:
-            if why == "several":
-                return None, stop(FAILED, n, (
-                    f"Step {n} did not match: more than one window of {name} is open and none has the title it "
-                    "had when it was saved, so the run stopped there. Nothing was done in it."
-                ))
-            return None, stop(NEEDS_YOU, n, (
-                f"Needs you: {name} has no window open, and step {n} ({step_words(step)}) works in it. Open it "
-                "and run the task again. Nothing was done in it."
-            ))
+            return None, (why, "", {})
         if look_tool is None:
-            return None, stop(FAILED, n, "Reading program windows is not available on this install.")
-        res = await look_tool.execute({"window": str(window.get("id") or "")}, ctx)
+            return None, ("unavailable", "", {})
+        res = await look_tool.execute({"window": str(window.get("id") or ""), "depth": depth}, ctx)
         if not res.ok:
-            data = res.data if isinstance(res.data, Mapping) else {}
-            words = _flat(res.error or res.output, 300)
-            if data.get("nobody_there") or data.get("door"):
-                text = words if words.startswith("Needs you") else f"Needs you: {words}"
-                return None, stop(NEEDS_YOU, n, text)
-            return None, stop(FAILED, n, f"Step {n} could not read {name}'s window: {words}")
+            data = dict(res.data) if isinstance(res.data, Mapping) else {}
+            return None, ("refused", _flat(res.error or res.output, 300), data)
         seen = acting._seen(str(getattr(ctx, "turn_id", "") or ""), "", str(window.get("id") or ""))
         if seen is None:
-            return None, stop(FAILED, n, f"Step {n} could not read {name}'s window.")
+            return None, ("refused", "", {})
         last_window = dict(window)
         return seen, None
+
+    def step_missed(n: int, step: Mapping[str, Any], miss: tuple[str, str, dict[str, Any]]) -> ReplayResult:
+        """Step ``n`` could not read its window: the run stops there."""
+        why, words, data = miss
+        name = str((step.get("program") or {}).get("name") or "the program")
+        if why == "several":
+            return stop(FAILED, n, (
+                f"Step {n} did not match: more than one window of {name} is open and none has the title it "
+                "had when it was saved, so the run stopped there. Nothing was done in it."
+            ))
+        if why == "none":
+            lead = f"Needs you: {name} has no window open, and step {n} ({step_words(step)}) works in it. "
+            if done == 0:
+                return stop(NEEDS_YOU, n, lead + "Open it and run the task again. Nothing was done.")
+            # Steps before it WERE done: a new run does them again.
+            return stop(NEEDS_YOU, n, lead + (
+                f"{done} of {total} steps were done before it; nothing more was done. Open it before the next "
+                "run, which starts again from step 1."
+            ))
+        if why == "unavailable":
+            return stop(FAILED, n, "Reading program windows is not available on this install.")
+        if data.get("nobody_there") or data.get("door"):
+            return stop(NEEDS_YOU, n, words if words.startswith("Needs you") else f"Needs you: {words}")
+        if not words:
+            return stop(FAILED, n, f"Step {n} could not read {name}'s window.")
+        return stop(FAILED, n, f"Step {n} could not read {name}'s window: {words}")
+
+    def checks_unread(why: str) -> ReplayResult:
+        """Every step was done; the closing read could not be made."""
+        return ReplayResult(NOT_PROVED, CHECKS_UNREAD.format(why=why), 0, done, total)
+
+    def checks_missed(step: Mapping[str, Any], miss: tuple[str, str, dict[str, Any]]) -> ReplayResult:
+        why, words, data = miss
+        name = str((step.get("program") or {}).get("name") or "the program")
+        if why == "none":
+            return checks_unread(f"{name} has no window open now")
+        if why == "several":
+            return checks_unread(f"more than one window of {name} is open now")
+        if why == "unavailable":
+            return checks_unread("reading program windows is not available on this install")
+        if data.get("nobody_there"):
+            return checks_unread(f"{name} may not run with nobody there now")
+        if data.get("never"):
+            return checks_unread(f"{name} is on the list of programs Jarvis never touches")
+        if data.get("door"):
+            return checks_unread(f"Jarvis may not read {name}'s windows now")
+        return checks_unread(f"{name}'s window could not be read")
 
     async def steps_then_checks() -> ReplayResult:
         nonlocal done, reading_checks
@@ -515,9 +562,11 @@ async def run_steps(
         for n, step in enumerate(steps, start=1):
             if halted():
                 return halt_words(n, f"step {n}")
-            seen, away = await read(n, step)
-            if away is not None:
-                return away
+            # As deep as the chat read to find this control (D: re-found,
+            # never guessed; a control below the default depth is still there).
+            seen, miss = await read(step, read_depth([step]))
+            if miss is not None:
+                return step_missed(n, step, miss)
             assert seen is not None
             said = step_words(step)
             hits = find_controls(seen["nodes"], step.get("control") or {})
@@ -567,13 +616,16 @@ async def run_steps(
             if data.get("nobody_there") or data.get("door"):
                 return stop(NEEDS_YOU, n, words if words.startswith("Needs you") else f"Needs you: {words}")
             return stop(FAILED, n, f"Step {n} ({said}) could not be done: {words}")
-        # The checks, on one more read of the last step's window.
+        # The checks, on one more read of the last step's window, as deep as
+        # any step in that program was read.
         if halted():
             return halt_words(total, "its checks")
         reading_checks = True
-        seen, away = await read(total, steps[-1])
-        if away is not None:
-            return stop(FAILED, 0, f"Every step was done, but its checks could not be read: {away.words}")
+        last = steps[-1]
+        same = [s for s in steps if (s.get("program") or {}).get("path") == (last.get("program") or {}).get("path")]
+        seen, miss = await read(last, read_depth(same))
+        if miss is not None:
+            return checks_missed(last, miss)
         assert seen is not None
         checks = run_checks(task.checks, title=str(seen["window"].get("title") or ""), nodes=seen["nodes"])
         failed = [c for c in checks if not c.get("passed")]
@@ -590,20 +642,69 @@ async def run_steps(
     except asyncio.CancelledError:
         raise
     except _StepError as exc:
-        n = 0 if reading_checks else max(1, min(done + 1, total))
-        lead = "Every step was done, but its checks could not be read" if reading_checks else f"Step {n} could not be done"
-        result = stop(FAILED, n, f"{lead}: {exc}")
+        if reading_checks:
+            result = checks_unread("the open windows could not be listed")
+        else:
+            n = max(1, min(done + 1, total))
+            result = stop(FAILED, n, f"Step {n} could not be done: {exc}")
     except Exception as exc:  # noqa: BLE001 — a step that raises is a failed step
         log.warning("a saved desktop task's step raised", exc_info=True)
-        n = 0 if reading_checks else max(1, min(done + 1, total))
-        lead = "Every step was done, but its checks could not be read" if reading_checks else f"Step {n} could not be done"
-        result = stop(FAILED, n, f"{lead} ({type(exc).__name__}).")
+        if reading_checks:
+            result = checks_unread(f"reading its window failed ({type(exc).__name__})")
+        else:
+            n = max(1, min(done + 1, total))
+            result = stop(FAILED, n, f"Step {n} could not be done ({type(exc).__name__}).")
     await take_picture(result, last_window, ctx, artifacts=artifacts, programs=programs)
     return result
 
 
+def read_depth(steps: Iterable[Mapping[str, Any]]) -> int:
+    """How deep a run reads a window for ``steps``: the look's default, or
+    deeper when the chat read deeper to find one of their controls (each
+    step keeps its control's depth, ``recording.note``). At most the look's
+    bound."""
+    from .recording import DEPTH_DEFAULT, DEPTH_MAX  # noqa: PLC0415
+
+    deepest = DEPTH_DEFAULT
+    for step in steps or ():
+        depth = (step.get("control") or {}).get("depth") if isinstance(step, Mapping) else None
+        if isinstance(depth, int) and not isinstance(depth, bool):
+            deepest = max(deepest, depth)
+    return min(DEPTH_MAX, deepest)
+
+
 class _StepError(Exception):
     """A child that could not list the windows: the step fails, in words."""
+
+
+async def _may_picture(window: dict[str, Any], ctx: Any, programs: Any) -> tuple[list[str], set[int]] | None:
+    """Whether the closing picture may be taken now, read just before it as
+    the look reads before each step: the run was not stopped (the Stop
+    button or key, Emergency stop, ``stop_all``), the never list does not
+    name the window, and the program's saved answer, read under its lock,
+    still lets this run read it (with nobody there: act AND "may run with
+    nobody there", :func:`nobody_there_refusal`). ``(never list, own
+    processes)`` for the child, or None: no picture."""
+    from .never import never_hit, own_pids  # noqa: PLC0415
+    from .tools import _lock_for, may_read, program_name  # noqa: PLC0415
+
+    live = _live_of(ctx)
+    if live is None or live.stopped() or programs is None:
+        return None
+    path = str(window.get("path") or "")
+    if not path:
+        return None
+    extra = await asyncio.to_thread(programs.never_names)
+    mine = await asyncio.to_thread(own_pids)
+    if never_hit(window, extra, mine) is not None:
+        return None
+    async with _lock_for(path):
+        row = await asyncio.to_thread(programs.get, path)
+        if not may_read(row, window) or nobody_there_refusal(ctx, row, program_name(window)) is not None:
+            return None
+    if live.stopped():
+        return None
+    return extra, mine
 
 
 async def take_picture(
@@ -611,14 +712,21 @@ async def take_picture(
 ) -> None:
     """A picture of the last window the run READ (never one it did not),
     through the reading child with the never list, saved in the artifact
-    store; its absolute path goes on ``result``. None saved: the words say so."""
+    store; its absolute path goes on ``result``. Only when the window may
+    still be read (:func:`_may_picture`): a run stopped, or a yes taken back
+    since the last step, takes none. None saved: the words say so."""
+    said = result.words.strip()
+    if said and said[-1] not in ".!?":
+        said += "."
     if window is not None and artifacts is not None:
         from ..browser.screenshot import save_capture  # noqa: PLC0415
-        from .never import own_pids  # noqa: PLC0415
 
         try:
-            extra = await asyncio.to_thread(programs.never_names) if programs is not None else []
-            mine = await asyncio.to_thread(own_pids)
+            allowed = await _may_picture(window, ctx, programs)
+            if allowed is None:
+                result.words = (said + " " + NO_PICTURE_TAKEN).strip()
+                return
+            extra, mine = allowed
             out = await client.ask({
                 "op": "picture", "window": window.get("id"), "pid": window.get("pid"), "path": window.get("path"),
                 "never": extra, "own_pids": sorted(mine),
@@ -636,9 +744,6 @@ async def take_picture(
             raise
         except Exception:  # noqa: BLE001 — the outcome stands
             log.info("a saved desktop task's picture could not be saved", exc_info=True)
-    said = result.words.strip()
-    if said and said[-1] not in ".!?":
-        said += "."
     result.words = (said + " " + NO_PICTURE).strip()
 
 
@@ -709,6 +814,14 @@ def consent_state(platform: Any, schedule: str) -> dict[str, Any]:
         "schedule": schedule,
         "task": task.name,
         "programs": rows,
+        # Every step as it will run, read from steps.json by code: a typing
+        # step with the text it types every time, so the person reads it on
+        # the row before Allow (it passed the redaction mask when saved and
+        # again when read, so it is not a secret).
+        "steps": [
+            {"n": n, "kind": str(step.get("kind") or ""), "words": step_words(step, with_text=True)}
+            for n, step in enumerate(task.steps, start=1)
+        ],
         "allowed": live and all(r["allowed"] for r in rows),
         "ok_live": live,
     }
@@ -849,7 +962,7 @@ async def precheck(platform: Any, name: str) -> dict[str, Any]:
             if why == "several":
                 return {"ok": False, "words": f"More than one window of {who} is open; close the others first."}
             return {"ok": False, "words": f"{who} has no window open. Open it, then check again."}
-        res = await look.execute({"window": str(window.get("id") or "")}, ctx)
+        res = await look.execute({"window": str(window.get("id") or ""), "depth": read_depth([first])}, ctx)
         if not res.ok:
             return {"ok": False, "words": _flat(res.error or res.output, 300)}
         from . import acting  # noqa: PLC0415

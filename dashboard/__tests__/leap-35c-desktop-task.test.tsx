@@ -10,6 +10,9 @@
  *  - Allow names every program first, and its second press sends exactly
  *    those programs to `POST /desktop/replays/{name}/allow`;
  *  - once allowed, no Allow press, the programs are named instead;
+ *  - until it is allowed, each typing step is said with the text it types
+ *    every time (from the daemon's own read of the saved task), so it is
+ *    read before Allow; once allowed, that line is gone;
  *  - Check it posts the pre-check for the row's task and shows its words;
  *  - a row that runs no desktop task shows nothing and asks nothing;
  *  - Settings shows "May run with nobody there" with Turn off (two presses),
@@ -131,6 +134,34 @@ describe("a recorded task in a program's window on a schedule's row", () => {
       path: "/desktop/replays/weekly-note/allow",
       body: { programs: [NOTEPAD, "c:\\programs\\sheets\\sheets.exe"] },
     });
+  });
+
+  it("says each typing step with its text before Allow, and not once allowed", async () => {
+    const steps = [
+      { n: 1, kind: "type", words: "type “Weekly note for the team” in the document “Text editor” in Notepad" },
+      { n: 2, kind: "press", words: "press the menu item “Word wrap” in Notepad" },
+    ];
+    api.responses[STATE] = {
+      programs: [{ path: NOTEPAD, name: "Notepad", may_act: true, allowed: false }],
+      steps,
+      allowed: false,
+    };
+    render(<DesktopTaskRow name="weekly-note" task="Weekly note" proof={null} />);
+    const typing = await screen.findByTestId("desktop-task-typing-weekly-note");
+    expect(typing.textContent).toBe(
+      "Step 1: type “Weekly note for the team” in the document “Text editor” in Notepad.",
+    );
+    expect(screen.getByTestId("desktop-task-allow-weekly-note")).toBeTruthy();
+    expect(api.posts).toEqual([]);
+    cleanup();
+    api.responses[STATE] = {
+      programs: [{ path: NOTEPAD, name: "Notepad", may_act: true, allowed: true }],
+      steps,
+      allowed: true,
+    };
+    render(<DesktopTaskRow name="weekly-note" task="Weekly note" proof={null} />);
+    await screen.findByTestId("desktop-task-allowed-weekly-note");
+    expect(screen.queryByTestId("desktop-task-typing-weekly-note")).toBeNull();
   });
 
   it("Check it posts the pre-check for the row's task and shows its words", async () => {

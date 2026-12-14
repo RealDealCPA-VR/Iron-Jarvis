@@ -397,7 +397,11 @@ def test_the_tool_itself_refuses_steps_that_are_not_the_ones_allowed(platform, d
 
 def test_two_saves_of_one_name_never_both_pass(platform, desk, tmp_path):
     """The name is checked and the file written under one lock: a second save
-    of the same name made while the first writes waits, then is refused."""
+    of the same name made while the first writes waits, then is refused.
+
+    No timed wait: the first save (between its check and its write) goes on
+    only once the second has either reached the lock (it then waits there)
+    or finished (it got past a missing lock)."""
     import threading
     from types import SimpleNamespace
 
@@ -406,6 +410,7 @@ def test_two_saves_of_one_name_never_both_pass(platform, desk, tmp_path):
     T.note_steps(first, ("press", "Word wrap", {}))
     T.note_steps(second, ("press", "Word wrap", {}))
     inner: dict[str, object] = {}
+    progressed = threading.Event()
 
     def save_second() -> None:
         try:
@@ -413,6 +418,22 @@ def test_two_saves_of_one_name_never_both_pass(platform, desk, tmp_path):
                                            name=T.TASK, checks=T.CHECKS)
         except REC.TaskRefused as exc:
             inner["refused"] = str(exc)
+        finally:
+            progressed.set()
+
+    class SeenLock:
+        """The real lock, saying when the second save reaches it."""
+
+        def __init__(self, real) -> None:
+            self.real = real
+
+        def __enter__(self):
+            if threading.current_thread() is inner.get("thread"):
+                progressed.set()
+            return self.real.__enter__()
+
+        def __exit__(self, *exc):
+            return self.real.__exit__(*exc)
 
     calls = {"n": 0}
 
@@ -421,20 +442,215 @@ def test_two_saves_of_one_name_never_both_pass(platform, desk, tmp_path):
             calls["n"] += 1
         if kwargs.get("indent") and calls["n"] == 1:
             # The first save is between its check and its write: the second
-            # one starts now, and gets half a second to get through.
+            # one starts now, and the first goes on once it is waiting at the
+            # lock or done.
             worker = threading.Thread(target=save_second, daemon=True)
             inner["thread"] = worker
             worker.start()
-            worker.join(0.5)
+            assert progressed.wait(30), "the second save neither reached the lock nor finished"
         return json.dumps(*args, **kwargs)
 
-    real = REC.json
+    real, real_lock = REC.json, REC._SAVE_LOCK
     REC.json = SimpleNamespace(dumps=dumps, loads=json.loads)
+    REC._SAVE_LOCK = SeenLock(real_lock)
     try:
         REC.save_task(platform.config.home, REC.chat_key(first), first, name=T.TASK, checks=T.CHECKS)
-        inner["thread"].join(10)
+        inner["thread"].join(30)
     finally:
-        REC.json = real
+        REC.json, REC._SAVE_LOCK = real, real_lock
+    assert not inner["thread"].is_alive()
     assert calls["n"] == 1, calls  # the second save never wrote
     assert "saved" not in inner, "two saves of one name both passed"
     assert "already have a recorded task called" in str(inner.get("refused"))
+
+
+# --------------------------------------------------------------------------- #
+# Review: the closing picture reads the program's answer again; a run reads
+# as deep as the chat did; the closing checks have words of their own.
+# --------------------------------------------------------------------------- #
+
+
+def _take_back(platform, how: str) -> None:
+    path = T.NOTEPAD["path"]
+    if how == "nobody_there_off":
+        platform.desktop_programs.unattended_off(path)
+    elif how in ("read", "off"):
+        platform.desktop_programs.switch(path, how)
+    elif how == "never":
+        platform.desktop_programs.never_add("notepad.exe")
+    elif how == "fixed_never":
+        # The FIXED list names it now (its row is still act and allowed).
+        from iron_jarvis.desktop import never as N
+
+        N._EXES["passwords"] = N._EXES["passwords"] | {"notepad.exe"}
+    elif how == "emergency":
+        platform.config.autonomy_kill_switch = True
+    elif how == "stop_all":
+        DR.stop_all(platform)
+    else:  # pragma: no cover
+        raise AssertionError(how)
+
+
+@pytest.mark.parametrize("how", ["nobody_there_off", "read", "off", "never", "fixed_never", "emergency", "stop_all"])
+def test_a_yes_taken_back_during_a_run_takes_no_closing_picture(platform, desk, tmp_path, how):
+    """The picture is the run's third read of the window: like the look and
+    the act it reads the program's answer again (under its lock) and the
+    stops first. A switch-off, the never list or a stop during step 1 means
+    no picture of Notepad is taken at the end."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    from iron_jarvis.desktop import never as N
+
+    passwords = N._EXES["passwords"]
+    desk.on_act = lambda request: _take_back(platform, how)
+    try:
+        status, words, row = T.fire(platform)
+    finally:
+        platform.config.autonomy_kill_switch = False
+        N._EXES["passwords"] = passwords
+    assert status in (BR.NEEDS_YOU, BR.CANCELLED, BR.FAILED), (status, words)
+    assert [r["action"] for r in desk.acts] == ["set_value"]
+    assert "picture" not in desk.ops(), desk.ops()
+    assert row["picture_path"] == "" and words.endswith(DR.NO_PICTURE_TAKEN), words
+
+
+def test_a_yes_taken_back_after_the_checks_read_takes_no_picture(platform, desk, tmp_path, monkeypatch):
+    """Taken back between the closing read and the picture: the run is Done
+    (its checks passed on that read), and no picture of Notepad is taken."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    real = DR.run_checks
+
+    def then_off(*args, **kwargs):
+        out = real(*args, **kwargs)
+        platform.desktop_programs.unattended_off(T.NOTEPAD["path"])
+        return out
+
+    monkeypatch.setattr(DR, "run_checks", then_off)
+    status, words, row = T.fire(platform)
+    assert status == BR.DONE, words
+    assert "picture" not in desk.ops() and row["picture_path"] == ""
+    assert words.endswith(DR.NO_PICTURE_TAKEN), words
+
+
+def test_with_every_yes_in_place_the_closing_picture_is_taken(platform, desk, tmp_path):
+    """The control for the two tests above."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    status, words, row = T.fire(platform)
+    assert status == BR.DONE, words
+    assert desk.ops().count("picture") == 1 and Path(row["picture_path"]).is_file()
+    assert DR.NO_PICTURE_TAKEN not in words and DR.NO_PICTURE not in words
+
+
+def test_a_control_deeper_than_the_default_is_found_again_at_its_depth(platform, desk, tmp_path):
+    """The chat read Notepad 20 deep to reach a button 14 levels down and
+    pressed it; the saved step keeps that depth, and every run (and Check
+    it) reads at least that deep, so the button is found again."""
+    desk.nodes.append({"depth": 14, "role": "button", "name": "Bold", "enabled": True, "id": "7.1.20",
+                       "aid": "bold"})
+    folder = tmp_path / "work"
+    folder.mkdir()
+    turn = open_chat_turn(Answers(), "turn-35c-deep")
+    try:
+        ctx = T.chat_ctx(platform, folder, turn, thread="thread-35c-deep")
+
+        async def chat() -> object:
+            assert (await _invoke(platform, ctx, "desktop_look", {"program": "Notepad", "depth": 20})).ok
+            pressed = await _invoke(platform, ctx, "desktop_press", {"program": "Notepad", "control": "7.1.20"})
+            assert pressed.ok, pressed.error
+            return await _invoke(platform, ctx, "desktop_save_task", {
+                "name": T.TASK, "checks": [{"kind": "title_contains", "value": "Notepad"}],
+            })
+
+        saved = asyncio.run(chat())
+    finally:
+        close_chat_turn(turn)
+    assert saved.ok, saved.error
+    doc = json.loads(Path(saved.data["path"]).read_text(encoding="utf-8"))
+    assert doc["steps"][0]["control"] == {"role": "button", "name": "Bold", "aid": "bold", "depth": 14}
+    ready = asyncio.run(DR.precheck(platform, T.TASK))
+    assert ready["ok"] is True, ready
+    T.add_schedule(platform)
+    T.allow(platform)
+    desk.asks.clear()
+    desk.acts.clear()
+    status, words, _row = T.fire(platform)
+    assert status == BR.DONE, words
+    assert [(r["action"], r["element"]["id"]) for r in desk.acts] == [("press", "7.1.20")]
+    looks = [r for r in desk.asks if r.get("op") == "look"]
+    assert looks and all(int(r.get("depth") or 0) == 14 for r in looks), looks
+
+
+def test_a_steps_depth_is_kept_only_as_a_whole_number_within_the_looks_bound(platform, desk, tmp_path):
+    from iron_jarvis import desktop_worker
+
+    assert (REC.DEPTH_DEFAULT, REC.DEPTH_MAX) == (desktop_worker.DEPTH_DEFAULT, desktop_worker.DEPTH_MAX)
+    assert DR.read_depth([]) == REC.DEPTH_DEFAULT
+    assert DR.read_depth([{"control": {"depth": 3}}]) == REC.DEPTH_DEFAULT
+    assert DR.read_depth([{"control": {"depth": 20}}, {"control": {"depth": 14}}]) == 20
+    T.save_default(platform, tmp_path)
+    task = REC.load_task(platform.config.home, T.TASK)
+    for bad in (31, -1, "14", True, 2.5):
+        doc = json.loads(task.path.read_text(encoding="utf-8"))
+        doc["steps"][0]["control"]["depth"] = bad
+        task.path.write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(REC.TaskRefused):
+            REC.load_task(platform.config.home, T.TASK)
+
+
+def _closed(desk, how: str):
+    def on_act(request):
+        if request.get("action") != "press":
+            return
+        if how == "closed":
+            desk.windows = []
+        elif how == "two":
+            desk.windows.append(dict(T.NOTEPAD, id=202, pid=5152))
+    return on_act
+
+
+@pytest.mark.parametrize("how,why", [
+    ("closed", "Notepad has no window open now"),
+    ("two", "more than one window of Notepad is open now"),
+    ("taken_back", "Notepad may not run with nobody there now"),
+])
+def test_when_the_closing_read_cannot_be_made_it_says_so_in_its_own_words(platform, desk, tmp_path, how, why):
+    """The last step closed Notepad (or opened a second window, or the yes
+    was taken back during it): every step WAS done, so the words never say
+    "run the task again" or "nothing was done", and it is not proved."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+    if how == "taken_back":
+        desk.on_act = lambda request: (request.get("action") == "press"
+                                       and platform.desktop_programs.unattended_off(T.NOTEPAD["path"]))
+    else:
+        desk.on_act = _closed(desk, how)
+    status, words, row = T.fire(platform)
+    assert status == BR.NOT_PROVED, (status, words)
+    assert words.startswith(DR.CHECKS_UNREAD.format(why=why)), words
+    assert row["steps_done"] == 2 and [r["action"] for r in desk.acts] == ["set_value", "press"]
+    for wrong in ("run the task again", "Nothing was done", "Needs you", "did not match"):
+        assert wrong not in words, words
+
+
+def test_a_window_gone_after_a_step_was_done_says_what_a_new_run_does(platform, desk, tmp_path):
+    """Mid-run, step 2's window is gone after step 1 typed: the words say step
+    1 was done and that a new run starts again from step 1, never just "run
+    the task again"."""
+    T.save_default(platform, tmp_path)
+    T.add_schedule(platform)
+    T.allow(platform)
+
+    def gone(request):
+        desk.windows = []
+
+    desk.on_act = gone
+    status, words, row = T.fire(platform)
+    assert status == BR.NEEDS_YOU and row["step"] == 2 and row["steps_done"] == 1
+    assert "1 of 2 steps were done before it" in words and "starts again from step 1" in words, words
+    assert "run the task again" not in words, words

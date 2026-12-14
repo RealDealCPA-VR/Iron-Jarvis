@@ -78,6 +78,12 @@ TITLE_CHARS = 300
 CONTROL_CHARS = 200
 ROLE_CHARS = 40
 AID_CHARS = 60
+#: How deep a look reads a window: its default and its bound, as the reading
+#: child has them (``desktop_worker.DEPTH_DEFAULT``/``DEPTH_MAX``; a test
+#: keeps them equal). A step keeps its control's depth so a run reads as deep
+#: as the chat did to find it (``desktop/replay.read_depth``).
+DEPTH_DEFAULT = 12
+DEPTH_MAX = 30
 #: How long a chat's noted steps are kept, and for how many chats.
 KEEP_S = 6 * 3600.0
 CHATS_MAX = 64
@@ -114,6 +120,14 @@ _SAVE_LOCK = threading.Lock()
 
 def _flat(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit].rstrip()
+
+
+def _depth_of(value: Any) -> int | None:
+    """A control's depth in the window as a look read it (0 is the window
+    itself), or None when it is not a whole number within the look's bound."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= DEPTH_MAX:
+        return value
+    return None
 
 
 def chat_key(ctx: Any) -> str:
@@ -160,6 +174,9 @@ def note(
                 "aid": _flat(node.get("aid"), AID_CHARS),
             },
         }
+        depth = _depth_of(node.get("depth"))
+        if depth is not None:
+            step["control"]["depth"] = depth
         if kind == "choose":
             step["option"] = _flat(option, CONTROL_CHARS)
         elif kind == "key":
@@ -298,6 +315,11 @@ def clean_steps(raw: Any) -> list[dict[str, Any]]:
             "title": _flat(item.get("title"), TITLE_CHARS),
             "control": {"role": role, "name": name, "aid": _flat(ctl.get("aid"), AID_CHARS)},
         }
+        if "depth" in ctl:
+            depth = _depth_of(ctl.get("depth"))
+            if depth is None:
+                raise TaskRefused(f"Step {n} is not a step Iron Jarvis knows.")
+            step["control"]["depth"] = depth
         if kind == "choose":
             option = _flat(item.get("option"), CONTROL_CHARS)
             if not option:
@@ -386,8 +408,10 @@ class Saved:
     steps: list[dict[str, Any]] = field(default_factory=list)
 
 
-def step_words(step: dict[str, Any]) -> str:
-    """One step as a person says it."""
+def step_words(step: dict[str, Any], *, with_text: bool = False) -> str:
+    """One step as a person says it. ``with_text``: a typing step says the
+    text it types every time (the schedule's row shows it before Allow,
+    ``desktop/replay.consent_state``); a run's words and the ledger never."""
     ctl = step.get("control") or {}
     what = f"the {ctl.get('role') or 'control'} “{ctl.get('name') or ''}”"
     where = (step.get("program") or {}).get("name") or "the program"
@@ -395,6 +419,8 @@ def step_words(step: dict[str, Any]) -> str:
     if kind == "press":
         return f"press {what} in {where}"
     if kind == "type":
+        if with_text:
+            return f"type “{step.get('text') or ''}” in {what} in {where}"
         return f"type in {what} in {where}"
     if kind == "choose":
         return f"choose “{step.get('option') or ''}” in {what} in {where}"

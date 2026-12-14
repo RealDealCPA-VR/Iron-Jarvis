@@ -166,6 +166,36 @@ def test_a_program_jarvis_may_not_act_in_cannot_be_allowed_and_nothing_is_left(p
     assert _row(platform)["unattended"] is False
 
 
+def test_a_program_the_fixed_never_list_names_cannot_be_allowed(platform, desk, tmp_path, monkeypatch):
+    """A program whose own answer is still Read and act but that the FIXED
+    never list now names (a class added by a later update): Allow is refused
+    in the never list's words by the check inside the one transaction
+    (``DesktopPrograms.mark_unattended``), and nothing is left behind."""
+    from iron_jarvis.desktop import never as N
+
+    _ready(platform, tmp_path, allow=False)
+    assert _row(platform)["access"] == "act"
+    monkeypatch.setitem(N._EXES, "passwords", N._EXES["passwords"] | {"notepad.exe"})
+    with pytest.raises(DR.ReplayRefused) as err:
+        T.allow(platform)
+    assert str(err.value) == (
+        "Notepad is on the list of programs Jarvis never touches, so it cannot run there. Nothing was changed."
+    )
+    assert _grants(platform) == []
+    assert _row(platform)["unattended"] is False and _row(platform)["access"] == "act"
+
+
+def test_the_rows_state_says_each_step_with_the_text_it_types(platform, desk, tmp_path):
+    """Before Allow the row reads every step from steps.json, a typing step
+    with the text it types every time (``GET /desktop/replays/{schedule}``)."""
+    _ready(platform, tmp_path, allow=False)
+    state = DR.consent_state(platform, T.SCHEDULE)
+    assert state["steps"] == [
+        {"n": 1, "kind": "type", "words": f"type “{T.ALWAYS}” in the document “Text editor” in Notepad"},
+        {"n": 2, "kind": "press", "words": "press the menu item “Word wrap” in Notepad"},
+    ]
+
+
 def test_settings_turns_nobody_there_off_never_on(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 

@@ -78,8 +78,11 @@ class FakeDesk:
             target = next((w for w in self.windows if w["id"] == request.get("window")), None)
             if target is None:
                 return {"ok": False, "code": "gone", "error": "That window is not open any more."}
+            # As deep as asked, as the reading child reads (its default 12).
+            limit = int(request.get("depth") or 12)
             return {"ok": True, "window": {k: target[k] for k in ("id", "title", "product", "rect")},
-                    "nodes": [dict(n) for n in self.nodes], "truncated": False, "hidden_values": 0}
+                    "nodes": [dict(n) for n in self.nodes if int(n.get("depth") or 0) <= limit],
+                    "truncated": False, "hidden_values": 0}
         if op == "picture":
             return {"ok": True, "png": PNG}
         return {"ok": False, "code": "bad_request", "error": "not understood"}

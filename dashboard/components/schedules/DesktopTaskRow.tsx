@@ -13,7 +13,9 @@
  *    each program first (`GET /desktop/replays/{name}`), and the second press
  *    sends exactly those programs (`POST /desktop/replays/{name}/allow`): each
  *    program "may run with nobody there" and the schedule gets a standing OK
- *    for this exact task. A changed task asks again.
+ *    for this exact task. A changed task asks again. Until it is allowed, the
+ *    row says each typing step with the text it types every time (read from
+ *    the saved task by the daemon), so that text is read before Allow.
  *  - Check it: the pre-check (`POST /desktop/precheck`) finds the first
  *    window and the control its first step needs, and changes nothing.
  */
@@ -27,6 +29,8 @@ import { replayProofOf } from "@/components/schedules/RecordedTaskRow";
 export interface DesktopConsent {
   task?: string;
   programs?: { path: string; name: string; may_act?: boolean; allowed: boolean }[];
+  /** Every step as it will run; a typing step's words carry its text. */
+  steps?: { n: number; kind: string; words: string }[];
   allowed?: boolean;
   ok_live?: boolean;
 }
@@ -104,11 +108,17 @@ export function DesktopTaskRow({
   }
 
   const programWords = programs.map((p) => p.name).join(", ");
+  const typing = consent && !consent.allowed ? (consent.steps ?? []).filter((s) => s.kind === "type") : [];
   return (
     <div data-testid={`desktop-task-${name}`} className="mt-1 space-y-1 text-[11px]">
       <span className="block break-words text-zinc-500">
         Runs the recorded task “{String(task)}”{programWords ? ` in ${programWords}` : " in a program's window"}.
       </span>
+      {typing.length > 0 ? (
+        <span className="block break-words text-zinc-400" data-testid={`desktop-task-typing-${name}`}>
+          {typing.map((s) => `Step ${s.n}: ${s.words}.`).join(" ")}
+        </span>
+      ) : null}
       {last?.words ? (
         <span className="flex flex-wrap items-center gap-2" data-testid={`desktop-task-proof-${name}`}>
           <span className={`min-w-0 break-words ${TONE[last.status ?? ""] ?? "text-zinc-300"}`}>{last.words}</span>
