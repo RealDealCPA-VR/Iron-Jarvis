@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -97,6 +98,12 @@ ROOM_UNKNOWN = "whether its night task ran in the sealed room could not be read"
 #: pytest's own exit codes: 1 = tests failed, 2 = a test file could not be
 #: collected (the code before the fix lacks what the test imports).
 _RED = (1, 2)
+#: A commit id as git writes it: nothing else reaches a git argument here.
+_SHA = re.compile(r"[0-9a-fA-F]{7,64}")
+
+
+def _is_sha(value: Any) -> bool:
+    return bool(_SHA.fullmatch(str(value or "")))
 
 
 @dataclass(frozen=True)
@@ -126,14 +133,15 @@ def changed_test_side(main: str, base: str, sha: str) -> "tuple[list[str], list[
     from ..harness import branches as B
     from .self_fix import _is_test_file
 
-    got = B._g(["diff", "--name-status", "--no-renames", str(base), str(sha)], main, reads=True)
+    got = B._g(["diff", "--name-status", "--no-renames", "-z", str(base), str(sha)], main, reads=True)
     if not got.ok:
         return None
     files: list[str] = []
     side: list[str] = []
-    for line in str(got.out or "").splitlines():
-        status, _, path = line.partition("\t")
-        path = path.strip()
+    # ``-z``: status and path alternate, NUL-separated, the path as it is
+    # (no quoting of an odd name, a newline in a name is not a new entry).
+    fields = str(got.out or "").split("\0")
+    for status, path in zip(fields[0::2], fields[1::2]):
         if status.strip().upper()[:1] not in ("A", "M", "T") or not path:
             continue
         if _is_test_side(path):
@@ -237,7 +245,7 @@ def prove_commit(main: str, base: str, sha: str, *, name: str, python: str = "",
     from ..harness import branches as B
 
     deadline = clock() + max(1.0, float(budget_s))
-    if not base or not sha:
+    if not _is_sha(base) or not _is_sha(sha):
         return Proof(None, NO_BASE)
     try:
         listed = changed_test_side(main, base, sha)
@@ -281,8 +289,10 @@ def prove_commit(main: str, base: str, sha: str, *, name: str, python: str = "",
         back = B._g([*guard, "checkout", "--force", "--detach", str(base)], copy, timeout=B.START_S)
         if not back.ok:
             return Proof(None, NO_COPY)
-        brought = B._g([*guard, "checkout", str(sha), "--pathspec-from-file=-", "--pathspec-file-nul"], copy,
-                       timeout=B.START_S, input="\0".join(side).encode("utf-8"))
+        # The paths come from a commit a model wrote: read LITERALLY, never
+        # as a pattern or a magic word that could reach code outside them.
+        brought = B._g([*guard, "--literal-pathspecs", "checkout", str(sha), "--pathspec-from-file=-",
+                        "--pathspec-file-nul"], copy, timeout=B.START_S, input="\0".join(side).encode("utf-8"))
         if not brought.ok:
             return Proof(None, NO_COPY)
         before, _code = run_tests(argv, str(copy), env, deadline=deadline, clock=clock, stop=stop)
@@ -349,6 +359,8 @@ def holding_versions(folder: str, sha: str) -> set[str]:
     gone or git did not answer in time."""
     if not Path(str(folder or "")).is_dir():
         raise LookupError("the source folder is not there")
+    if not _is_sha(sha):
+        return set()
     got = _ask(["tag", "--contains", str(sha), "--list", "v*"], folder)
     if not got.ok:
         return set()
@@ -359,6 +371,8 @@ def holds_a_copy(folder: str, sha: str, version: str) -> bool:
     """``v<version>`` holds a COPY of the change ``sha`` made (a rebase or a
     pick gives it another commit): ``git cherry v<version> <sha> <sha>^``
     marks it ``-``. RAISES as :func:`holding_versions`."""
+    if not _is_sha(sha):
+        return False
     got = _ask(["cherry", f"refs/tags/v{version}", str(sha), f"{sha}^"], folder)
     lines = [ln.strip() for ln in str(got.out or "").splitlines() if ln.strip()]
     return got.ok and len(lines) == 1 and lines[0].startswith("- ")
@@ -397,6 +411,8 @@ def after_window(engine: Any, folder: str, sha: str, *, made_at: Any) -> "Window
     started after the fix was made are looked at (one from before cannot
     hold a commit made later). RAISES when the source folder cannot be
     read."""
+    if not _is_sha(sha):
+        return None
     runs = version_runs(engine, since=made_at)
     if not runs:
         return None

@@ -221,6 +221,12 @@ def test_no_test_file_and_no_python_environment_are_said_not_guessed(tmp_path, e
     js = _commit_on(repo, "ij/js", base, {"calc.py": FIXED, "tests/calc.test.ts": b"it('adds', () => {});\n"}, "js")
     assert FP.prove_commit(str(repo), base, js, name="b", python=PY) == FP.Proof(None, FP.NOT_PYTHON)
     assert FP.prove_commit(str(repo), "", js, name="c", python=PY) == FP.Proof(None, FP.NO_BASE)
+    # Only a commit id reaches git: an option in its place is never passed on.
+    leak = tmp_path / "leak.txt"
+    assert FP.prove_commit(str(repo), f"--output={leak}", js, name="e", python=PY) == FP.Proof(None, FP.NO_BASE)
+    assert FP.prove_commit(str(repo), base, f"--output={leak}", name="f", python=PY) == FP.Proof(None, FP.NO_BASE)
+    assert not leak.exists()
+    assert FP.holding_versions(str(repo), f"--contains={base}") == set()
     # The folder's OWN environment only: this tiny folder has no .venv.
     red = _commit_on(repo, "ij/red2", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
     assert FP.prove_commit(str(repo), base, red, name="d") == FP.Proof(None, FP.NO_PYTHON)
