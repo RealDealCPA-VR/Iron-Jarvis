@@ -482,7 +482,7 @@ as the desk's words, not its own. The desk's card, its refusals and what it
 says about waiting are kept the same way. Everything the desk says is masked
 before your phone, and a folder is named only by the last two parts of its
 path, even one with spaces, a comma or an apostrophe in its name ("Smith,
-John", "Bob's Files"), and so is a file or folder inside the folder you
+John", "Bob's Files", "Jones' Files"), and so is a file or folder inside the folder you
 switched on. Two limits: a folder name of more than eight words is cut where
 its first word ends, and one with a full stop, a closing bracket, a colon,
 "!" or "?" before a space ("J. Smith") is cut there, so the rest of such a
@@ -987,8 +987,9 @@ Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
 - **A command a card cannot show exactly is refused.** A command
   with a backtick (`), with text that looks like a password or a key, with a
   character the screen does not show (one drawn as a blank or as nothing at
-  all), with right-to-left letters beside a number (the screen can draw
-  them in another order than they run), or longer than 500 characters is never
+  all), with a number beside right-to-left letters or digits, or a sign such
+  as `>` or a bracket between them (the screen can draw them in another
+  order than they run, and a sign as its mirror image), or longer than 500 characters is never
   shown on a card and never kept, whatever the posture: chat says why in one sentence, and nothing
   runs. Put the command in a script in the folder and name the script
   instead. The same is true of the command you name for the tests after each

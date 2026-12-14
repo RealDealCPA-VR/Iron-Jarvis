@@ -547,18 +547,20 @@ async def test_the_desks_wait_words_reach_the_phone_masked_and_their_paths_cut_w
 
 async def test_the_desks_wait_words_cut_a_folder_name_with_a_comma_or_an_apostrophe_whole(tmp_path, monkeypatch, lan):
     """Review 2 of H-30: through Start, the desk's wait words naming
-    "Smith, John" and "Bob's Files" reach the phone as the last two parts."""
+    "Smith, John" and "Bob's Files" reach the phone as the last two parts;
+    review 3: "Jones' Files" too (an apostrophe ending a word)."""
     a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
     wait = ("It waits behind C:\\Users\\VR\\Clients\\Smith, John\\2026\\summary.pdf and "
-            "C:\\Users\\VR\\Bob's Files\\2026\\notes.txt first.")
+            "C:\\Users\\VR\\Bob's Files\\2026\\notes.txt and "
+            "C:\\Users\\VR\\Clients\\Jones' Files\\Ann Jones\\2026\\plan.txt first.")
     _desk_answers_start(monkeypatch, {"ok": True, "id": "t1", "started": "queued", "wait": wait})
     assert (await _say(poll, fake, 1, "/code shop on desk: PEER-TASK add hello.py"))["status"] == "code_card"
     res = await _say(poll, fake, 2, "1")
     assert res["status"] == "code_queued", (res, fake.texts)
     said = fake.texts[-1]
-    for leak in ("Smith", "John", "Bob", "Clients", "Users", "VR"):
+    for leak in ("Smith", "John", "Bob", "Jones", "Ann", "Clients", "Users", "VR"):
         assert leak not in said, (leak, said)
-    assert "behind 2026/summary.pdf and 2026/notes.txt first." in said, said
+    assert "behind 2026/summary.pdf and 2026/notes.txt and 2026/plan.txt first." in said, said
 
 
 async def test_the_desks_window_words_reach_the_phone_masked_and_their_paths_cut_whole(tmp_path, monkeypatch, lan):
@@ -707,6 +709,22 @@ def test_off_the_wire_cuts_a_folder_name_with_a_comma_or_an_apostrophe_whole():
     # A quote around a path is not part of it.
     assert cut("'C:\\Users\\VR\\shop' moved") == "'VR/shop' moved"
     assert cut("moved 'C:\\Users\\VR\\Bob's Files\\shop'.") == "moved 'Bob's Files/shop'."
+    assert cut("'C:/Users/VR/shop' then 'D:/x/y'") == "'VR/shop' then 'x/y'"
+    # Review 3 of H-30: an apostrophe at the END of a word ("Jones' Files",
+    # a plural's) ended the path there too, so the client's folders after it
+    # reached the phone ("Clients/Jones' Files\\Smith Family\\2026\\x.pdf"):
+    # it is carried on as the comma is, when the words after it reach the
+    # path's own separator, or when the separator follows it at once.
+    assert cut("Queued in C:\\Users\\VR\\Clients\\Jones' Files\\Smith Family\\2026\\x.pdf") == "Queued in 2026/x.pdf"
+    assert cut("Queued in /home/alex/Clients/Jones' Files/Smith Family/2026/x.pdf") == "Queued in 2026/x.pdf"
+    assert cut("Queued in C:\\Users\\VR\\Clients\\Williams' Returns\\Ann Williams\\x.pdf now") == \
+        "Queued in Ann Williams/x.pdf now"
+    assert cut("Queued in /home/alex/Clients/Williams' Returns/Ann Williams/x.pdf now") == \
+        "Queued in Ann Williams/x.pdf now"
+    assert cut("C:\\Users\\VR\\Clients\\Bobs'\\x.pdf") == "Bobs'/x.pdf"
+    assert cut("Saved C:\\Users\\VR\\Smith Jones' Files\\x.pdf now") == "Saved Smith Jones' Files/x.pdf now"
+    assert cut("Saved C:\\Users\\VR\\Clients\\Parents' Docs\\Jones' Files\\x.pdf now") == \
+        "Saved Jones' Files/x.pdf now"
 
 
 def test_off_the_wire_cuts_the_rest_of_a_known_folders_path_with_it():
@@ -719,6 +737,8 @@ def test_off_the_wire_cuts_the_rest_of_a_known_folders_path_with_it():
     assert PCD.off_the_wire(f"Saved {docs}\\Clients\\Smith, John\\2026\\x.pdf now", docs) == "Saved 2026/x.pdf now"
     assert PCD.off_the_wire(f"Saved {docs.replace(chr(92), '/')}/Clients/Bob's Files/x.pdf.", docs) == \
         "Saved Bob's Files/x.pdf."
+    assert PCD.off_the_wire(f"Saved {docs}\\Clients\\Jones' Files\\Smith Family\\x.pdf now", docs) == \
+        "Saved Smith Family/x.pdf now"
     home = "C:\\Users\\Some One\\.ironjarvis"
     assert PCD.off_the_wire(f"see {home}\\worktrees\\shop-1\\app.py", "C:\\x\\shop", home) == "see shop-1/app.py"
     shop = "C:\\Users\\VR\\My Shop"

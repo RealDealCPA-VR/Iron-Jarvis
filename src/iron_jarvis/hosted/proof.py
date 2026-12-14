@@ -611,10 +611,12 @@ NOT_SHOWN_SECRET = (
 )
 NOT_SHOWN_INVISIBLE = "That command has a character the screen does not show, " + _NOT_SHOWN_TAIL
 #: H-30 (C2): right-to-left letters beside a number are drawn in another
-#: order than they run ("timeout 5 ع 10" can read as "timeout 5 10 ع").
+#: order than they run ("timeout 5 ع 10" can read as "timeout 5 10 ع");
+#: review 3: so is a sign between two right-to-left words or Arabic digits,
+#: mirrored too ("echo א > ב" is drawn "echo ב < א").
 NOT_SHOWN_DIRECTION = (
-    "That command has right-to-left letters beside a number, which the screen can draw in another order than it "
-    "runs, " + _NOT_SHOWN_TAIL
+    "That command has a number beside right-to-left letters or digits, or a sign between them, which the screen "
+    "can draw in another order than it runs, " + _NOT_SHOWN_TAIL
 )
 NOT_SHOWN_LONG = f"That command is longer than {COMMAND_CHARS} characters, so a card cannot show it whole, " + \
     _NOT_SHOWN_TAIL
@@ -634,6 +636,11 @@ _DRAWN_BLANK = (
 _RTL_CLASSES = frozenset({"R", "AL"})
 _NUMBER_CLASSES = frozenset({"EN", "AN"})
 _STRONG_CLASSES = frozenset({"L", "R", "AL"})
+#: Review 3 of H-30: what the screen lays out right to left between signs
+#: (UAX #9 N1: an Arabic number counts as a right-to-left letter there), and
+#: what leaves a stretch of spaces and signs in the line's own direction.
+_RTL_RUN_CLASSES = frozenset({"R", "AL", "AN"})
+_LTR_RUN_CLASSES = frozenset({"L", "EN"})
 
 
 def _drawn_blank(c: str) -> bool:
@@ -661,6 +668,39 @@ def _number_beside_rtl(text: str) -> bool:
     return False
 
 
+def _sign_between_rtl(text: str) -> bool:
+    """Review 3 of H-30: do two right-to-left letters or Arabic digits stand
+    with only spaces and signs between them, and either a sign among those
+    or an Arabic number on either side? The screen gives that stretch their
+    direction (UAX #9 N1: an Arabic number counts as a right-to-left letter
+    there), so it draws it in the other order and a bracket or an arrow as
+    its mirror image (L4): "echo א > ב" is drawn "echo ב < א", "echo ١ ٢"
+    "echo ٢ ١". Two right-to-left words with only a space between read in
+    their own order and pass; a left-to-right letter, or a European digit
+    after one (:func:`_number_beside_rtl` refuses the others), ends the
+    stretch. A mark takes the kind before it (W1). Linear: one pass."""
+    import unicodedata
+
+    kinds = [unicodedata.bidirectional(c) for c in text]
+    if not any(k in _RTL_RUN_CLASSES for k in kinds):
+        return False
+    last, gap, sign = "", False, False
+    for k in kinds:
+        if k == "NSM":
+            continue
+        if k in _RTL_RUN_CLASSES:
+            if last and gap and (sign or "AN" in (last, k)):
+                return True
+            last, gap, sign = k, False, False
+        elif k in _LTR_RUN_CLASSES:
+            last = ""
+        elif k in ("WS", "S"):
+            gap = True
+        else:
+            gap = sign = True
+    return False
+
+
 def why_not_shown_exactly(command: str) -> str:
     """THE ONE RULE (H-25) for a command the user names that Iron Jarvis runs
     later — the folder's page command, the check after each reply, a
@@ -672,7 +712,8 @@ def why_not_shown_exactly(command: str) -> str:
     character, a zero-width space, a direction mark, a space other than the
     plain space or a tab, which looks like one and runs as part of a word;
     H-30: a letter or mark drawn blank or not at all, :data:`_DRAWN_BLANK`)
-    and no number sits beside right-to-left letters, which the screen can
+    and no number sits beside right-to-left letters, nor a sign between two
+    right-to-left words or Arabic digits (review 3), which the screen can
     draw in another order (:data:`NOT_SHOWN_DIRECTION`).
     A command this refuses is never kept and never run; every writer and
     every reader of a kept one asks it. Pure."""
@@ -687,7 +728,7 @@ def why_not_shown_exactly(command: str) -> str:
         return NOT_SHOWN_INVISIBLE
     if any(_drawn_blank(c) for c in text):
         return NOT_SHOWN_INVISIBLE
-    if _number_beside_rtl(text):
+    if _number_beside_rtl(text) or _sign_between_rtl(text):
         return NOT_SHOWN_DIRECTION
     if mask(text) != text:
         return NOT_SHOWN_SECRET

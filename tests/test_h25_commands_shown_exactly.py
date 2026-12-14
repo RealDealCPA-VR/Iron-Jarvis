@@ -60,6 +60,11 @@ UNSHOWN = [
     pytest.param("timeout 5 \u0639 10", PROOF.NOT_SHOWN_DIRECTION, id="arabic-beside-digits"),
     pytest.param("sleep \u05d0\u05d1 30", PROOF.NOT_SHOWN_DIRECTION, id="hebrew-beside-digits"),
     pytest.param("echo \u05d030", PROOF.NOT_SHOWN_DIRECTION, id="hebrew-touching-digits"),
+    # Review 3 of H-30: a sign between two right-to-left words, or between
+    # two right-to-left digits, is drawn with them, in their order and
+    # mirrored ("echo \u05d0 > \u05d1" is drawn "echo \u05d1 < \u05d0").
+    pytest.param("echo \u05d0 > \u05d1", PROOF.NOT_SHOWN_DIRECTION, id="sign-between-hebrew-words"),
+    pytest.param("echo \u0661 > \u0662", PROOF.NOT_SHOWN_DIRECTION, id="sign-between-arabic-digits"),
 ]
 #: Commands a card shows exactly (a shell's own signs are shown as they are).
 SHOWN = [
@@ -71,6 +76,9 @@ SHOWN = [
     "echo \u05d0 && echo \u05d1",
     "npm run dev -- --title \u00e9t\u00e9 --port 5173",
     "python tool.py --name \u0645\u062a\u062c\u0631 --dry-run",
+    # Review 3 of H-30: two right-to-left words with only a space between
+    # them read in their own order.
+    "echo \u05d0 \u05d1",
 ]
 
 
@@ -93,6 +101,26 @@ def test_one_rule_says_why_a_command_cannot_be_shown_exactly(command, words):
 def test_one_rule_passes_a_command_the_card_shows_exactly(command):
     assert PROOF.why_not_shown_exactly(command) == ""
     assert PROOF.shown_command(command) == command
+
+
+def test_a_sign_between_right_to_left_words_or_digits_is_refused_a_space_or_a_left_to_right_word_is_not():
+    """Review 3 of H-30: the screen gives the spaces and signs between two
+    right-to-left letters (or Arabic digits) their direction, so it draws
+    the run in the other order and a bracket or an arrow mirrored (UAX #9,
+    N1 and L4). Only the number beside a letter was refused. Two Arabic
+    numbers with a space between are drawn the other way round too."""
+    he_a, he_b, ar_1, ar_2 = "א", "ב", "١", "٢"
+    for command in (f"cat {he_a} < {he_b}", f"echo {he_a} ( {he_b}", f"cp {he_a}/{he_b} x", f"echo {he_a}, {he_b}",
+                    f"echo {ar_1} > {ar_2}", f"echo {ar_1} > {he_a}", f"echo '{he_a}' '{he_b}'",
+                    f"timeout {ar_1} {ar_2}", f"echo ({he_a}) ({he_b})"):
+        assert PROOF.why_not_shown_exactly(command) == PROOF.NOT_SHOWN_DIRECTION, command
+    # A left-to-right word between them, only a space between two words, a
+    # sign at the edge of one right-to-left word, one Arabic number alone:
+    # drawn in the order it runs.
+    for command in (f"echo {he_a} && echo {he_b}", f"echo {he_a} {he_b}", f"echo '{he_a}'", f"echo {he_a} >x.txt",
+                    f"echo {ar_1} > 5", f"echo {ar_1}{ar_2}", f"echo ({he_a})", f"echo {he_a} | tr x {he_b}"):
+        assert PROOF.why_not_shown_exactly(command) == "", command
+    assert "a sign" in PROOF.NOT_SHOWN_DIRECTION
 
 
 # --------------------------------------------------------------------------- #

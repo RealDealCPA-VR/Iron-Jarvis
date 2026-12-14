@@ -60,8 +60,11 @@ _OUTCOME = {"done": "done", "needs_you": "needs_you", "failed": "failed", "stopp
 #: One character of a path: anything but a space, a quote or a character
 #: no file name may hold; an apostrophe only INSIDE a word ("Bob's Files",
 #: "O'Brien": review 2 of H-30; before, the path ended there and the rest
-#: of it reached the phone), never one that opens or closes a quote.
-_PATH_CH = r"(?:[^\s\"'`<>|*?]|(?<=\w)'(?=\w))"
+#: of it reached the phone) or after a word's last letter right before a
+#: separator ("Bobs'\\x.pdf": review 3), never one that opens or closes a
+#: quote. An apostrophe after a word's last letter before a SPACE ("Jones'
+#: Files") is carried on as a comma is (:data:`_MORE`).
+_PATH_CH = r"(?:[^\s\"'`<>|*?]|(?<=\w)'(?=[\w\\/]))"
 #: An absolute path inside words that leave one computer for the other: a
 #: drive path, a share, or a POSIX path of two parts or more (never a web
 #: address, a branch name or "2/3"). :func:`off_the_wire`.
@@ -79,10 +82,14 @@ _PATH_END = r"(?![^\\/\s\"'`<>|*?.,;:)\]])"
 #: part. Review 1 of H-30: a part of up to this many words is carried whole
 #: ("My Client Files For 2026"; before, three, and a longer folder name was
 #: cut at its first word, so the user's folder reached the phone). Linear:
-#: each try reads at most this many words past the end.
+#: each try reads at most this many words past the end. Review 3 of H-30: a
+#: word may end on an apostrophe ("Jones' Files", "Williams' Returns"), and
+#: the stretch may start on one right after the path's last letter; it is
+#: carried on only when the words after it reach the path's own separator,
+#: so a closing quote stays outside the path ("'C:\\a\\shop' moved").
 PART_WORDS = 8
 _MORE = {
-    sep: re.compile(r"(?: (?:[^\s\\/\"'`<>|*?:]|(?<=\w)'(?=\w))+){1,%d}" % (PART_WORDS - 1)
+    sep: re.compile(r"(?:(?<=\w)')?(?: (?:[^\s\\/\"'`<>|*?:]|(?<=\w)'(?=[\w \\/]))+){1,%d}" % (PART_WORDS - 1)
                     + re.escape(sep) + _PATH_CH + "*")
     for sep in ("\\", "/")
 }
