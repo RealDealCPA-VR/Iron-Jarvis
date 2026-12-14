@@ -324,3 +324,18 @@ In Edge's touch emulation a double tap also sends a double-click, so the
 phone case does not prove the two-tap detector (the vitest does).
 `IJ_34B_FIT_OUT=<folder>` writes the measurements, a screenshot per step and
 the console's errors.
+
+`e2e/desktop-task-fit.spec.ts` (next leaps 35-c) opens, at 390 × 844 and
+1440 × 900, the Schedules row of a schedule that runs the recorded task
+"Weekly note" in Notepad: what it runs, its typing step with the text it
+types every time, its last run's long "Needs you" words with **Picture**,
+**Allow** and **Check it**, then Allow's first press; after Allow's second
+press, the row once allowed; then Settings › Programs' "May run with nobody
+there" with **Turn off**, and its first press. The program's answers, the
+saved task and one earlier run are written through the daemon's own code by
+`e2e/desktop-task-seed.py` into the scratch home (a made-up program path,
+never a real program or window); the schedule through its own route. Check it
+is never pressed (it would list this PC's windows). No sideways pan, every
+part of the row and of the program's line inside the window, no page or
+console error but `next dev`'s hydration note for the Settings header.
+`IJ_DT_FIT_OUT=<folder>` writes the measurements and a screenshot per case.
