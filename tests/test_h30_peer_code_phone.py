@@ -320,17 +320,28 @@ async def test_stop_1_stops_the_waiting_work_on_the_desk_through_its_own_door(tm
                               "so nothing was stopped."), fake.texts[-1]
 
 
-async def test_work_sent_before_emergency_stop_here_keeps_its_place_there_and_stop_1_still_stops_it(
-        tmp_path, monkeypatch, lan):
-    """Review 1 of H-30 (the Handbook says so): Emergency stop turned on here
-    AFTER the desk took the work does not reach the desk; the work keeps
-    its place there, the phone still lists it, and `stop 1` still stops it
-    (stopping is never held by Emergency stop)."""
+async def test_stop_1_is_never_held_by_emergency_stop_here(tmp_path, monkeypatch, lan):
+    """Review 1 of H-30, as H-33 left it: `stop 1` from the phone is never
+    held by Emergency stop here. Since H-33 turning Emergency stop on here
+    asks the desk to stop the work it took (``tests/test_h33_emergency_stop_reaches.py``);
+    here the desk cannot be reached when it is turned on (the Autonomy
+    page's press), so the work still waits there, as the line says. Once
+    the desk is back, the phone still lists the work and `stop 1` stops it."""
+    from iron_jarvis.agents import task_door as td
+    from tests.test_next_leaps_41a_peer_switches import A_HOST, B_HOST, _client
+
     a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
     await _started(poll, fake)
     [task] = _desk_tasks(b)
-    a.state.platform.config.autonomy_kill_switch = True
+    net.down.add(B_HOST)
+    async with _client(A_HOST) as ca:
+        r = await ca.post("/autonomy/kill", json={"enabled": True})
+    assert r.status_code == 200, r.text
+    await td.drain_replies()
+    assert a.state.platform.config.autonomy_kill_switch is True
+    assert [line["state"] for line in PCD.stop_answers(a.state.platform.engine)] == ["unreached"]
     assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.QUEUED
+    net.down.discard(B_HOST)
     res = await _say(poll, fake, 3, "/code")
     assert res["status"] == "code_list", (res, fake.texts)
     assert "1. Started on desk, in shop: PEER-TASK add hello.py." in fake.texts[-1], fake.texts[-1]

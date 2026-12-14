@@ -1123,6 +1123,9 @@ STOP_AT_ONCE = 4
 #: A stop still "asking" this long after Emergency stop was turned on (this
 #: computer restarted while it asked) reads as no answer.
 STOP_ASKING_S = 120
+#: At most this many marked rows are read for the lines (a turn-on marks at
+#: most :data:`STOP_ROWS_MAX` and forgets every earlier mark first).
+STOP_MARKS_READ = 2000
 #: After one of these, that computer is not asked about its other rows: it
 #: could not be asked (each row gets the same answer).
 _STOP_SAME_FOR_ALL = ("unpaired", "no_token", "no_answer", "unreached", "older")
@@ -1137,10 +1140,17 @@ ESTOP_STOPPING = (
 ESTOP_NOTHING_LEFT = "{computer} answered that {what} had already ended there."
 #: The answer "none": that computer has no such coding work from this one.
 ESTOP_NOT_THERE = "{computer} answered that it does not have {what}."
-_ESTOP_HOW = (
-    " It may still be running there. To stop it, open Iron Jarvis on {computer}: Coding sessions › Tonight, "
-    "or turn on Emergency stop there."
+#: The answer "none" for a row whose Start was still on its way when it was
+#: asked (still "sending" here, review 1 of H-33): that computer may not have
+#: it YET, so it is never counted as not going on there.
+NOT_YET = "not_yet"
+ESTOP_NOT_YET = (
+    "{computer} answered that it does not have {what} yet. If it was still on its way, it may start there."
 )
+_ESTOP_STOP_THERE = (
+    " To stop it, open Iron Jarvis on {computer}: Coding sessions › Tonight, or turn on Emergency stop there."
+)
+_ESTOP_HOW = " It may still be running there." + _ESTOP_STOP_THERE
 ESTOP_NO_ANSWER = "{computer} did not answer, so Iron Jarvis cannot tell whether {what} stopped." + _ESTOP_HOW
 ESTOP_UNREACHED = (
     "{computer} could not be reached, so {what} was not stopped. It may still be running there, or start when "
@@ -1302,6 +1312,9 @@ async def ask_to_stop(platform: Any, sweep: str, rows: list[dict[str, Any]]) -> 
                         kind, why = same
                     else:
                         kind, words, _said = await _stop_answer(platform, row)
+                        if kind == "none" and str(row.get("state") or "") == SENDING:
+                            # Its Start may still be on its way there.
+                            kind = NOT_YET
                         why = _stop_why(kind, words)
                         if kind in _STOP_SAME_FOR_ALL:
                             same = (kind, why)
@@ -1330,8 +1343,9 @@ async def ask_to_stop(platform: Any, sweep: str, rows: list[dict[str, Any]]) -> 
 def _stop_why(kind: str, words: str) -> str:
     """The reason a stop did not stop it, for Emergency stop's line: the
     phone's own sentence for it (a refusal quotes that computer, masked and
-    cut). "" for an answer that stopped it."""
-    if kind in STOP_KINDS_CONFIRMED:
+    cut). "" for an answer that stopped it, and for :data:`NOT_YET` (its
+    own words say it)."""
+    if kind in STOP_KINDS_CONFIRMED or kind == NOT_YET:
         return ""
     return str(words or "").removeprefix("Nothing was stopped: ")
 
@@ -1384,8 +1398,10 @@ def stop_answers(engine: Any) -> list[dict[str, str]]:
     read from the rows' own records: ``{computer, state, words}``, ``state``
     "asking", "stopped" (every row an answer that it stopped, is stopping,
     had ended or was not there), "no_answer", "unreached" or "refused" (the
-    worst of the rest). Never "stopped" for a row no answer confirmed. []
-    when no stop was sent. BLOCKING; never raises ([])."""
+    worst of the rest), or "not_yet" (the rest answered "none" while its
+    Start was still on its way: it may start there). Never "stopped" for a
+    row no answer confirmed. [] when no stop was sent. BLOCKING; never
+    raises ([])."""
     from datetime import datetime
 
     try:
@@ -1395,10 +1411,13 @@ def stop_answers(engine: Any) -> list[dict[str, str]]:
         from ..peers.models import PeerCodeRecord
 
         with session_scope(engine) as db:
+            # Only the marked rows, however many older ones are kept (review
+            # 1 of H-33: the newest open rows are the ones just marked).
             rows = db.exec(
                 select(PeerCodeRecord.peer_name, PeerCodeRecord.report_json)
+                .where(PeerCodeRecord.report_json.like('%"estop"%'))  # type: ignore[attr-defined]
                 .order_by(PeerCodeRecord.created_at)  # type: ignore[arg-type]
-                .limit(2000)
+                .limit(STOP_MARKS_READ)
             ).all()
         marks: list[tuple[str, dict[str, Any]]] = []
         for name, raw in rows:
@@ -1433,20 +1452,24 @@ def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool) -> dict[
     ok = [k for k in kinds if k in STOP_KINDS_CONFIRMED]
     if len(ok) == total:
         return {"computer": computer, "state": "stopped", "words": _answered(computer, ok, total)}
-    left = total - len(ok)
     lead = ""
     if ok:
         lead = _answered(computer, ok, total) + " "
-    what = _what(left, total)
-    rest = [m for m in marks if str(m.get("kind") or "") not in STOP_KINDS_CONFIRMED]
-    rest_kinds = ["no_answer" if (stale and str(m.get("kind")) == "asking") else str(m.get("kind") or "")
-                  for m in rest]
+    later = kinds.count(NOT_YET)
+    if later:
+        lead += ESTOP_NOT_YET.format(computer=computer, what=_what(later, total)) + " "
+    rest = [(k, m) for k, m in zip(kinds, marks) if k not in STOP_KINDS_CONFIRMED and k != NOT_YET]
+    if not rest:
+        return {"computer": computer, "state": NOT_YET,
+                "words": lead.rstrip() + _ESTOP_STOP_THERE.format(computer=computer)}
+    what = _what(len(rest), total)
+    rest_kinds = [k for k, _m in rest]
     if "no_answer" in rest_kinds:
         state, words = "no_answer", ESTOP_NO_ANSWER.format(computer=computer, what=what)
     elif "unreached" in rest_kinds:
         state, words = "unreached", ESTOP_UNREACHED.format(computer=computer, what=what)
     else:
-        why = next((str(m.get("why") or "") for m in rest if str(m.get("why") or "")), "")
+        why = next((str(m.get("why") or "") for _k, m in rest if str(m.get("why") or "")), "")
         why = " ".join(why.split()).rstrip(".") or "it did not say why"
         state, words = "refused", ESTOP_REFUSED.format(computer=computer, what=what, why=why + ".")
     return {"computer": computer, "state": state, "words": lead + words}
@@ -1840,4 +1863,6 @@ __all__ = [
     "ESTOP_ASKING", "ESTOP_NO_ANSWER", "ESTOP_NOTHING_LEFT", "ESTOP_NOT_THERE", "ESTOP_REFUSED", "ESTOP_STOPPED",
     "ESTOP_STOPPING", "ESTOP_UNREACHED", "STOP_KINDS_CONFIRMED", "ask_to_stop", "begin_stop", "forget_stop_answers",
     "stop_answers", "stop_sent_work", "stop_sent_work_from",
+    # Review 1 of H-33
+    "ESTOP_NOT_YET", "NOT_YET", "STOP_MARKS_READ",
 ]

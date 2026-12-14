@@ -46,7 +46,8 @@ import { useEvents } from "@/lib/useEvents";
 /** H-33: one paired computer that holds coding work this computer sent, and
  *  what the stop Emergency stop sent it came to, in the daemon's own words
  *  (`GET /autonomy`'s `other_computers`: `state` "asking", "stopped",
- *  "no_answer", "unreached" or "refused"). Never said here in other words. */
+ *  "no_answer", "unreached", "refused" or "not_yet"). Never said here in
+ *  other words. */
 export interface OtherComputerStop {
   computer: string;
   state: string;

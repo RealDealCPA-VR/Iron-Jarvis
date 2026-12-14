@@ -365,6 +365,116 @@ async def test_an_answer_that_lands_after_the_switch_went_off_is_not_kept(tmp_pa
     assert await _lines() == []
 
 
+def _held_stops(monkeypatch) -> asyncio.Event:
+    """The desk's answer to every stop waits until the event is set."""
+    real = L.code
+    held = asyncio.Event()
+
+    async def code(address, token, body):
+        if "stop" in body:
+            await held.wait()
+        return await real(address, token, body)
+
+    monkeypatch.setattr(L, "code", code)
+    return held
+
+
+async def test_a_stop_still_asking_two_minutes_after_the_turn_on_reads_as_no_answer(tmp_path, monkeypatch, lan):
+    """Review 1 of H-33: the clock read in ``stop_answers`` (PCD.CLOCK, the
+    injected clock). This computer restarted while it asked, so the row's
+    mark still says "asking": a second before ``STOP_ASKING_S`` after the
+    turn-on the line still says it is asking; a second after, it says the
+    desk did not answer and the work may still be running there (never
+    "Asking…" for as long as Emergency stop stays on)."""
+    from datetime import datetime, timedelta
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    held = _held_stops(monkeypatch)
+    out = await _press(True, drain=False)
+    assert [line["state"] for line in out["other_computers"]] == ["asking"]
+    [row] = _rows(a)
+    sweep = datetime.fromisoformat(PCD._report(row)["estop"]["sweep"])
+    try:
+        monkeypatch.setattr(PCD, "CLOCK", lambda: sweep + timedelta(seconds=PCD.STOP_ASKING_S - 1))
+        assert await _lines() == [{"computer": "desk", "state": "asking",
+                                   "words": PCD.ESTOP_ASKING.format(computer="desk")}]
+        monkeypatch.setattr(PCD, "CLOCK", lambda: sweep + timedelta(seconds=PCD.STOP_ASKING_S + 1))
+        [line] = await _lines()
+        assert line == {"computer": "desk", "state": "no_answer", "words": PCD.ESTOP_NO_ANSWER.format(
+            computer="desk", what="the coding work this computer sent it")}, line
+        assert "may still be running there" in line["words"], line
+    finally:
+        held.set()
+        await td.drain_replies()
+
+
+async def test_the_lines_are_read_however_many_older_rows_this_computer_keeps(tmp_path, monkeypatch, lan):
+    """Review 1 of H-33: the marks are found among every row, not among the
+    oldest 2,000 (the newest open rows are the ones just marked)."""
+    from datetime import timedelta
+
+    from sqlalchemy import insert
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.peers.models import PeerCodeRecord
+
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    long_ago = utcnow() - timedelta(days=1)
+    with session_scope(a.state.platform.engine) as db:
+        db.connection().execute(insert(PeerCodeRecord.__table__), [{  # type: ignore[attr-defined]
+            "id": f"pc-old-{i}", "peer_name": "desk", "state": PCD.ENDED, "outcome": "done", "report_json": "{}",
+            "created_at": long_ago, "updated_at": long_ago,
+        } for i in range(2000)])
+        db.commit()
+    await _started(poll, fake)
+    await _press_emergency_stop()
+    assert len(_stops_sent(net)) == 1, net.calls
+    assert [line["state"] for line in await _lines()] == ["stopped"]
+
+
+async def test_work_still_on_its_way_when_asked_is_never_said_not_going_on(tmp_path, monkeypatch, lan):
+    """Review 1 of H-33's note: Emergency stop turned on while the Start is
+    still on its way to the desk. The desk does not have it yet and answers
+    so; the line says that, that it may still start there and how to stop it
+    there, never "stopped". And it does start there: the words were true."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    res = await _say(poll, fake, 1, "/code shop on desk: PEER-TASK add hello.py")
+    assert res["status"] == "code_card", (res, fake.texts)
+    real = L.code
+    on_its_way, go = asyncio.Event(), asyncio.Event()
+
+    async def code(address, token, body):
+        if "folder" in body and not body.get("check") and "stop" not in body:
+            on_its_way.set()
+            await go.wait()
+        return await real(address, token, body)
+
+    monkeypatch.setattr(L, "code", code)
+    start = asyncio.create_task(_say(poll, fake, 2, "1"))
+    try:
+        await asyncio.wait_for(on_its_way.wait(), 60)
+        assert [r.state for r in _rows(a)] == [PCD.SENDING]
+        await _press(True, drain=False)
+        # Only the stop's own task is waited for: the Start is still held.
+        await asyncio.gather(*[t for t in list(td._PENDING_TASKS)
+                               if getattr(t.get_coro(), "__name__", "") == "ask_to_stop"])
+        assert len(_stops_sent(net)) == 1, net.calls
+        [line] = await _lines()
+        assert line["state"] != "stopped", line
+        assert line["words"] == (
+            "desk answered that it does not have the coding work this computer sent it yet. If it was still on "
+            "its way, it may start there. To stop it, open Iron Jarvis on desk: Coding sessions › Tonight, or "
+            "turn on Emergency stop there."), line
+    finally:
+        go.set()
+        res = await asyncio.wait_for(start, 60)
+    assert res["status"] == "code_started", (res, fake.texts)
+    [task] = _desk_tasks(b)
+    assert _state(b, task["id"]) == N.QUEUED  # it did start there, as the line said it may
+
+
 def test_a_computer_that_has_no_such_work_is_said_so_never_that_it_ended():
     """"none" is that computer's answer that it has no such coding work from
     this computer; never worded as work that ended there."""
@@ -404,6 +514,19 @@ def test_a_line_never_says_stopped_for_a_row_no_answer_confirmed():
     for kind in ("no_answer", "unreached", "refused", "older", "unpaired", "no_token", "error", "ended_here"):
         got = PCD._stop_line("desk", [{"kind": kind, "why": "it said no"}], stale=False)
         assert got["state"] != "stopped" and "may still be running" in got["words"], (kind, got)
+    # "none" for a Start still on its way: never counted as not going on,
+    # and its own sentence beside the rest's (review 1 of H-33).
+    later = PCD._stop_line("desk", [{"kind": PCD.NOT_YET}], stale=False)
+    assert later["state"] == PCD.NOT_YET and "it may start there" in later["words"], later
+    assert "Coding sessions › Tonight" in later["words"], later
+    mix = PCD._stop_line("desk", [{"kind": "stopped"}, {"kind": PCD.NOT_YET}, {"kind": "no_answer"}], stale=False)
+    assert mix["state"] == "no_answer", mix
+    assert mix["words"] == (
+        "desk stopped 1 of the 3 coding tasks this computer sent it, so it will not start there. "
+        "desk answered that it does not have 1 of the 3 coding tasks this computer sent it yet. If it was still on "
+        "its way, it may start there. desk did not answer, so Iron Jarvis cannot tell whether 1 of the 3 coding "
+        "tasks this computer sent it stopped. It may still be running there. To stop it, open Iron Jarvis on desk: "
+        "Coding sessions › Tonight, or turn on Emergency stop there."), mix
 
 
 # --------------------------------------------------------------------------- #

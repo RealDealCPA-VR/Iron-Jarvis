@@ -156,7 +156,12 @@ never says a computer stopped when it did not answer.
   there are none.
 - When a computer answers that it does not have the work (for example, it
   never arrived there), the line says just that, never that the work ended
-  there.
+  there. If that work was still on its way to that computer when it was
+  asked, the line says it may still start there, and how to stop it there.
+- A computer that is still being asked two minutes after you turned
+  Emergency stop on (for example, this computer restarted while it asked)
+  is said not to have answered, with the same words about how to stop the
+  work there.
 - The setting's description in Settings says the same: what runs on this
   computer is stopped here; coding work on your other computers is asked to
   stop there.
@@ -760,10 +765,13 @@ your phone shows no card and **Start** sends nothing: it says "Emergency stop
 is on …", and if Iron Jarvis cannot read whether it is on, it refuses too. With
 Emergency stop on, on the desk, the desk refuses the card and the **Start** in
 its own words ("desk said: Emergency stop is on …"), and work it already took
-does not start there until it is turned off. Emergency stop on the laptop does
-not reach work the desk already took: that work keeps its place on the desk and
-can still start there. Stop it with `stop 2` from your phone (Emergency stop
-never holds a stop), or turn on Emergency stop on the desk.
+does not start there until it is turned off. Turning Emergency stop on, on the
+laptop, also asks the desk to stop the work it already took, and the Autonomy
+page and the strip across every page say what the desk answered (see
+*Emergency stop reaches coding work you sent to another computer*). If the
+desk did not answer, that work may still start or run there: `stop 2` from
+your phone still stops it when the desk can be reached (Emergency stop never
+holds a stop), and so does Emergency stop on the desk.
 
 **How it ends.** When the work ends, your phone hears one message, read from
 the desk's records: "On desk: Done in shop …". If the laptop is asleep or
