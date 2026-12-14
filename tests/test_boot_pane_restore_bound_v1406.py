@@ -41,15 +41,28 @@ class _Gate:
         self.entered = threading.Event()
 
 
-def _backend_factory(gate: _Gate):
+def _backend_factory(gate: _Gate, start_lag_s: float = 0.0):
     class _MaybeStuck(FakeBackend):
         def start(self, argv, cwd, env, cols, rows):  # noqa: D401 — test double
             if argv and argv[0] == STUCK:
                 gate.entered.set()
                 gate.release.wait(30)
+            elif start_lag_s:
+                time.sleep(start_lag_s)  # a loaded runner: a real wait, never a faster one
             return super().start(argv, cwd, env, cols, rows)
 
     return lambda: _MaybeStuck()
+
+
+#: How long the boot waits when every restore must END inside it. Only a RED
+#: run reaches it: the join returns the moment the restores end. The short
+#: 0.5 s is for a boot with a pane STUCK on purpose, which reads what it left
+#: over once its shell panes opened (:func:`_rehydrate_leaving_stuck`): on a
+#: loaded runner a shell can open a moment after such a boot (the same race
+#: failed tests.yml run 49273193593 once, in test_restore_give_up_v14181.py).
+_BOUND_S = 60.0
+#: A start on that loaded runner (a real wait, longer than the short one).
+_SLOW_START_S = 0.7
 
 
 def _entries(tmp_path: Path, shells: list[str]) -> list[dict]:
@@ -66,9 +79,19 @@ def _entries(tmp_path: Path, shells: list[str]) -> list[dict]:
     ]
 
 
-def _manager(tmp_path: Path, monkeypatch, gate: _Gate, shells: list[str]) -> tuple[TerminalManager, list[dict]]:
-    monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", _backend_factory(gate))
-    monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", 0.5)
+def _manager(
+    tmp_path: Path,
+    monkeypatch,
+    gate: _Gate,
+    shells: list[str],
+    *,
+    wait_s: float = 0.5,
+    start_lag_s: float = 0.0,
+) -> tuple[TerminalManager, list[dict]]:
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.session.default_backend", _backend_factory(gate, start_lag_s)
+    )
+    monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", wait_s)
     sp = tmp_path / "terminals.json"
     entries = _entries(tmp_path, shells)
     sp.write_text(json.dumps({"terminals": entries}), encoding="utf-8")
@@ -124,18 +147,41 @@ def _until(cond, timeout: float = 10.0) -> bool:
     return cond()
 
 
-def test_a_stuck_pane_does_not_hold_the_boot_and_opens_when_its_shell_starts(tmp_path, monkeypatch):
+def _rehydrate_leaving_stuck(m: TerminalManager, entries: list[dict], shells_at: list[int]) -> tuple[int, float]:
+    """``m.rehydrate()`` for a boot that leaves a STUCK pane over, then wait
+    until the shell panes at ``shells_at`` have opened and their restore
+    threads are done (a shell that opens after the boot registers, logs and
+    saves on its own thread). Returns what ``rehydrate`` returned and how long
+    IT took (the wait for the shells is not counted)."""
+    before = set(threading.enumerate())
+    t0 = time.monotonic()
+    restored = m.rehydrate()
+    took = time.monotonic() - t0
+    names = {f"pane-restore_{i}" for i in shells_at}
+
+    def _opened() -> bool:
+        if any(m.get(entries[i]["id"]) is None for i in shells_at):
+            return False
+        return not any(t.name in names and t not in before for t in threading.enumerate())
+
+    assert _until(_opened), "a shell pane never opened"
+    return restored, took
+
+
+@pytest.mark.parametrize("start_lag_s", [0.0, _SLOW_START_S], ids=["starts-at-once", "each-start-is-slow"])
+def test_a_stuck_pane_does_not_hold_the_boot_and_opens_when_its_shell_starts(
+    tmp_path, monkeypatch, start_lag_s
+):
     gate = _Gate()
-    m, entries = _manager(tmp_path, monkeypatch, gate, ["sh", STUCK])
+    m, entries = _manager(tmp_path, monkeypatch, gate, ["sh", STUCK], start_lag_s=start_lag_s)
     stuck_id, ok_id = entries[1]["id"], entries[0]["id"]
     try:
-        t0 = time.monotonic()
-        restored = m.rehydrate()
-        took = time.monotonic() - t0
+        restored, took = _rehydrate_leaving_stuck(m, entries, [0])
         assert gate.entered.is_set(), "the stuck spawn never ran"
         # The boot waited the bound, not for the stuck shell.
         assert took < 3.0, f"rehydrate waited {took:.1f} s for a shell that never started"
-        assert restored == 1
+        # The shell opened with the boot, or a moment after it on a loaded runner.
+        assert restored in (0, 1)
         assert m.get(ok_id) is not None
         assert m.get(stuck_id) is None
         assert m.restoring_ids() == [stuck_id]
@@ -216,8 +262,9 @@ def test_a_pane_that_starts_after_shutdown_began_is_closed_not_registered(tmp_pa
     assert _saved_ids(m.state_path) == [stuck_id]
 
 
+@pytest.mark.parametrize("start_lag_s", [0.0, _SLOW_START_S], ids=["starts-at-once", "each-start-is-slow"])
 def test_a_late_pane_that_opens_just_before_shutdown_cannot_wipe_the_shutdown_snapshot(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, start_lag_s
 ):
     """Review (v1.406.0 part 6): a late restore registers its pane and THEN
     persists. When the shutdown's ``kill_all`` runs between the two, the
@@ -226,9 +273,11 @@ def test_a_late_pane_that_opens_just_before_shutdown_cannot_wipe_the_shutdown_sn
     pane lost on the next boot. Once shutdown began, only its own (inline)
     snapshot may write."""
     gate = _Gate()
-    m, entries = _manager(tmp_path, monkeypatch, gate, ["sh", STUCK])
+    m, entries = _manager(tmp_path, monkeypatch, gate, ["sh", STUCK], start_lag_s=start_lag_s)
     ok_id, stuck_id = entries[0]["id"], entries[1]["id"]
-    m.rehydrate()
+    # The shell is done first (on a loaded runner it opens after the boot,
+    # and its own "opened after the boot" line must not be the one held).
+    _rehydrate_leaving_stuck(m, entries, [0])
     real_log = term_mgr.log
     in_between = threading.Event()
     go_on = threading.Event()
@@ -259,11 +308,15 @@ def test_a_late_pane_that_opens_just_before_shutdown_cannot_wipe_the_shutdown_sn
     assert _saved_ids(m.state_path) == [ok_id, stuck_id], "the late persist wiped the shutdown snapshot"
 
 
-def test_a_pane_that_starts_in_time_is_registered_with_the_boot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("start_lag_s", [0.0, _SLOW_START_S], ids=["starts-at-once", "each-start-is-slow"])
+def test_a_pane_that_starts_in_time_is_registered_with_the_boot(tmp_path, monkeypatch, start_lag_s):
     """Control: nothing stuck = every pane is registered before rehydrate
-    returns, exactly as before (one snapshot, snapshot order)."""
+    returns, exactly as before (one snapshot, snapshot order). The boot waits
+    for them (`_BOUND_S`), so a slow start is still in time."""
     gate = _Gate()
-    m, entries = _manager(tmp_path, monkeypatch, gate, ["sh", "sh"])
+    m, entries = _manager(
+        tmp_path, monkeypatch, gate, ["sh", "sh"], wait_s=_BOUND_S, start_lag_s=start_lag_s
+    )
     try:
         assert m.rehydrate() == 2
         assert m.restoring_ids() == []
@@ -301,9 +354,17 @@ def test_the_daemon_finishes_starting_while_a_pane_shell_is_stuck(tmp_path, monk
             assert started < hold_s - 2, (
                 f"startup took {started:.1f} s: the lifespan waited for the stuck pane shell"
             )
-            body = client.get("/terminals").json()
-            assert [t["id"] for t in body["terminals"]] == [entries[0]["id"]]
-            assert body.get("restoring") == [entries[1]["id"]]
+            # The shell opened with the boot, or a moment after it on a loaded
+            # runner (the boot waits a real 2 s); the stuck one is reopening.
+            def _shell_open() -> bool:
+                b = client.get("/terminals").json()
+                return [t["id"] for t in b["terminals"]] == [entries[0]["id"]] and b.get(
+                    "restoring"
+                ) == [entries[1]["id"]]
+
+            # (read before the gate opens by itself)
+            left = hold_s - 1 - (time.monotonic() - t0)
+            assert _until(_shell_open, max(0.0, left)), client.get("/terminals").json()
             gate.release.set()
 
             def _both() -> bool:

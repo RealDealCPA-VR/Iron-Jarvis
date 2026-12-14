@@ -49,7 +49,7 @@ class _Gate:
         self.entered = threading.Event()
 
 
-def _backend_factory(gate: _Gate):
+def _backend_factory(gate: _Gate, start_lag_s: float = 0.0):
     class _MaybeStuck(FakeBackend):
         def start(self, argv, cwd, env, cols, rows):  # noqa: D401 — test double
             if argv and argv[0] == STUCK:
@@ -57,6 +57,8 @@ def _backend_factory(gate: _Gate):
                 gate.release.wait(60)
             if argv and argv[0] == BUSY:
                 raise ShellStartStuck("PowerShell is still starting another terminal")
+            if start_lag_s:
+                time.sleep(start_lag_s)  # a loaded runner: a real wait, never a faster one
             return super().start(argv, cwd, env, cols, rows)
 
     return lambda: _MaybeStuck()
@@ -84,9 +86,32 @@ class _Clock:
         return self.t
 
 
-def _manager(tmp_path: Path, monkeypatch, gate: _Gate, shells: list[str], **kw):
-    monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", _backend_factory(gate))
-    monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", 0.3)
+#: How long the boot waits when every restore must END inside it (a shell,
+#: a refused start). Only a RED run reaches it: the join returns the moment the
+#: restores end. A real 0.3 s for those failed on a loaded runner (tests.yml run
+#: 49273193593, backend (11): ``rehydrate()`` read 0, not 2, and the test passed
+#: only on its retry). A boot with a pane STUCK on purpose keeps the short wait,
+#: and reads what it left over once its shell panes opened
+#: (:func:`_rehydrate_leaving_stuck`).
+_BOUND_S = 60.0
+#: A start on that loaded runner (a real wait, longer than the short one).
+_SLOW_START_S = 0.4
+
+
+def _manager(
+    tmp_path: Path,
+    monkeypatch,
+    gate: _Gate,
+    shells: list[str],
+    *,
+    wait_s: float = 0.3,
+    start_lag_s: float = 0.0,
+    **kw,
+):
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.session.default_backend", _backend_factory(gate, start_lag_s)
+    )
+    monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", wait_s)
     sp = tmp_path / "terminals.json"
     entries = _entries(tmp_path, shells)
     sp.write_text(json.dumps({"terminals": entries}), encoding="utf-8")
@@ -114,15 +139,37 @@ def _past_give_up(clock: _Clock) -> None:
     clock.t += term_mgr.RESTORE_GIVE_UP_S + 1
 
 
+def _rehydrate_leaving_stuck(m: TerminalManager, entries: list[dict], shells_at: list[int]) -> int:
+    """``m.rehydrate()`` for a boot that leaves a STUCK pane over, then wait
+    until the shell panes at ``shells_at`` have opened and their restore
+    threads are done. Such a boot waits a real 0.3 s, so on a loaded runner a
+    shell can open a moment after it, and registers (then saves) on its own
+    thread. Returns what ``rehydrate`` returned: 1 shell or 0."""
+    before = set(threading.enumerate())
+    restored = m.rehydrate()
+    names = {f"pane-restore_{i}" for i in shells_at}
+
+    def _opened() -> bool:
+        if any(m.get(entries[i]["id"]) is None for i in shells_at):
+            return False
+        return not any(t.name in names and t not in before for t in threading.enumerate())
+
+    assert _until(_opened), "a shell pane never opened"
+    return restored
+
+
 # --------------------------------------------------------------------------- #
 # The give-up                                                                  #
 # --------------------------------------------------------------------------- #
-def test_a_restore_that_never_starts_is_given_up_after_the_bound(tmp_path, monkeypatch):
+@pytest.mark.parametrize("start_lag_s", [0.0, _SLOW_START_S], ids=["starts-at-once", "each-start-is-slow"])
+def test_a_restore_that_never_starts_is_given_up_after_the_bound(tmp_path, monkeypatch, start_lag_s):
     gate = _Gate()
-    m, entries, clock = _manager(tmp_path, monkeypatch, gate, ["sh", STUCK, STUCK])
+    m, entries, clock = _manager(
+        tmp_path, monkeypatch, gate, ["sh", STUCK, STUCK], start_lag_s=start_lag_s
+    )
     ok_id, stuck_a, stuck_b = (e["id"] for e in entries)
     try:
-        assert m.rehydrate() == 1
+        assert _rehydrate_leaving_stuck(m, entries, [0]) in (0, 1)
         assert gate.entered.is_set()
         # Inside the bound: still reopening, no note.
         clock.t += term_mgr.RESTORE_GIVE_UP_S - 1
@@ -228,12 +275,15 @@ def test_a_new_terminal_opens_while_a_restore_is_stuck_and_the_cap_frees_at_the_
         m.kill_all()
 
 
+@pytest.mark.parametrize("start_lag_s", [0.0, _SLOW_START_S], ids=["starts-at-once", "each-start-is-slow"])
 def test_a_restore_refused_because_another_shell_is_stuck_is_kept_not_dropped(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, start_lag_s
 ):
     """Inside the boot's wait: the refused restore is given up at once."""
     gate = _Gate()
-    m, entries, clock = _manager(tmp_path, monkeypatch, gate, ["sh", BUSY])
+    m, entries, clock = _manager(
+        tmp_path, monkeypatch, gate, ["sh", BUSY], wait_s=_BOUND_S, start_lag_s=start_lag_s
+    )
     ok_id, busy_id = (e["id"] for e in entries)
     try:
         assert m.rehydrate() == 1
@@ -422,7 +472,8 @@ def test_conpty_api_called_from_many_threads_loads_once(monkeypatch):
     assert len(results) == 6 and all(r is results[0] for r in results)
 
 
-def test_the_boot_loads_conpty_before_any_restore_thread_starts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("start_lag_s", [0.0, _SLOW_START_S], ids=["starts-at-once", "each-start-is-slow"])
+def test_the_boot_loads_conpty_before_any_restore_thread_starts(tmp_path, monkeypatch, start_lag_s):
     gate = _Gate()
     calls: list[tuple[str, list[str]]] = []
     # A restore thread an EARLIER test left winding down in this process is
@@ -445,7 +496,10 @@ def test_the_boot_loads_conpty_before_any_restore_thread_starts(tmp_path, monkey
         return True
 
     monkeypatch.setattr(term_backend, "warm_conpty", _warm)
-    m, entries, clock = _manager(tmp_path, monkeypatch, gate, ["sh", "sh"])
+    # Both shells must open inside the boot: it waits for them (`_BOUND_S`).
+    m, entries, clock = _manager(
+        tmp_path, monkeypatch, gate, ["sh", "sh"], wait_s=_BOUND_S, start_lag_s=start_lag_s
+    )
     try:
         assert m.rehydrate() == 2
         assert len(calls) == 1, calls
