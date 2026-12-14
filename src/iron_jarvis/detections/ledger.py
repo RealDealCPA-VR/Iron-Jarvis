@@ -152,6 +152,9 @@ FILE_WRITE_TOOLS = frozenset(
         # H-1: matching two lists writes a file only with ``save_as``: a
         # file.write then (its row names the file), else what it was.
         "excel_reconcile",
+        # Next leaps 35-c: a recorded task's steps file, written under the
+        # app's folder (its row names it by the absolute path).
+        "desktop_save_task",
     }
 )
 #: H-1: file writers whose call writes a file only sometimes: recorded as a

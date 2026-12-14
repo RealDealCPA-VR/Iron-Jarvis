@@ -99,6 +99,8 @@ def test_a_task_done_in_chat_is_saved_and_runs_from_its_schedule_with_its_pictur
     rows = _rows(platform, "desktop_save_task")
     assert len(rows) == 1 and rows[0].ok
     assert T.ALWAYS not in (rows[0].args_json or "") and T.ALWAYS not in (rows[0].output or "")
+    # A change to a file: its row names the steps file by its absolute path.
+    assert rows[0].wrote == str(path)
 
     T.add_schedule(platform)
     T.allow(platform)
@@ -391,3 +393,48 @@ def test_the_tool_itself_refuses_steps_that_are_not_the_ones_allowed(platform, d
     assert not out.ok and "changed since it was allowed" in (out.error or "")
     assert (out.data or {}).get("status") == BR.NEEDS_YOU
     assert desk.asks == [] and desk.acts == []
+
+
+def test_two_saves_of_one_name_never_both_pass(platform, desk, tmp_path):
+    """The name is checked and the file written under one lock: a second save
+    of the same name made while the first writes waits, then is refused."""
+    import threading
+    from types import SimpleNamespace
+
+    first = T.chat_ctx(platform, tmp_path, "turn-35c-a", thread="thread-35c-a")
+    second = T.chat_ctx(platform, tmp_path, "turn-35c-b", thread="thread-35c-b")
+    T.note_steps(first, ("press", "Word wrap", {}))
+    T.note_steps(second, ("press", "Word wrap", {}))
+    inner: dict[str, object] = {}
+
+    def save_second() -> None:
+        try:
+            inner["saved"] = REC.save_task(platform.config.home, REC.chat_key(second), second,
+                                           name=T.TASK, checks=T.CHECKS)
+        except REC.TaskRefused as exc:
+            inner["refused"] = str(exc)
+
+    calls = {"n": 0}
+
+    def dumps(*args, **kwargs):
+        if kwargs.get("indent"):  # the steps file itself, not a copy of the steps
+            calls["n"] += 1
+        if kwargs.get("indent") and calls["n"] == 1:
+            # The first save is between its check and its write: the second
+            # one starts now, and gets half a second to get through.
+            worker = threading.Thread(target=save_second, daemon=True)
+            inner["thread"] = worker
+            worker.start()
+            worker.join(0.5)
+        return json.dumps(*args, **kwargs)
+
+    real = REC.json
+    REC.json = SimpleNamespace(dumps=dumps, loads=json.loads)
+    try:
+        REC.save_task(platform.config.home, REC.chat_key(first), first, name=T.TASK, checks=T.CHECKS)
+        inner["thread"].join(10)
+    finally:
+        REC.json = real
+    assert calls["n"] == 1, calls  # the second save never wrote
+    assert "saved" not in inner, "two saves of one name both passed"
+    assert "already have a recorded task called" in str(inner.get("refused"))

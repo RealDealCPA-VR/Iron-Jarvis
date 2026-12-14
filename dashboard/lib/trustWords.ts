@@ -241,7 +241,8 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
   },
   // Next leaps 35-a: other programs' windows on this PC — flagged content
   // must not look into them, nor change which programs Jarvis may read.
-  // 35-b: nor press, type, choose or press keys in them.
+  // 35-b: nor press, type, choose or press keys in them. 35-c: nor save
+  // what was done there as a recorded task that a schedule could run.
   {
     words: "other programs' windows",
     tools: [
@@ -252,6 +253,7 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       "desktop_type",
       "desktop_choose",
       "desktop_key",
+      "desktop_save_task",
     ],
   },
   {

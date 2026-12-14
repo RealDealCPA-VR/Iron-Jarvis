@@ -107,6 +107,9 @@ class TaskRefused(ValueError):
 # --------------------------------------------------------------------------- #
 _LOCK = threading.Lock()
 _NOTED: dict[str, dict[str, Any]] = {}
+#: A task's name is checked and its file written under this one lock: two
+#: saves of one name never both pass the check.
+_SAVE_LOCK = threading.Lock()
 
 
 def _flat(value: Any, limit: int) -> str:
@@ -470,14 +473,6 @@ def save_task(
                 raise TaskRefused(f"Step {n}: {why} Nothing was saved.")
     folder = Path(home) / TASKS_DIR / slugify(title)
     target = folder / STEPS_FILE
-    if target.exists():
-        try:
-            old = json.loads(target.read_text(encoding="utf-8"))
-            same = _flat((old or {}).get("name"), NAME_MAX).casefold() == title.casefold()
-        except (OSError, ValueError):
-            same = False
-        if not replace or not same:
-            raise TaskRefused(f"You already have a recorded task called “{title}”. Use another name. Nothing was saved.")
     doc = {
         "version": STEPS_VERSION,
         "name": title,
@@ -485,10 +480,21 @@ def save_task(
         "steps": cleaned,
         "checks": checks_ok,
     }
-    folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / (STEPS_FILE + ".tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(target)
+    with _SAVE_LOCK:
+        if target.exists():
+            try:
+                old = json.loads(target.read_text(encoding="utf-8"))
+                same = _flat((old or {}).get("name"), NAME_MAX).casefold() == title.casefold()
+            except (OSError, ValueError):
+                same = False
+            if not replace or not same:
+                raise TaskRefused(
+                    f"You already have a recorded task called “{title}”. Use another name. Nothing was saved."
+                )
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = folder / (STEPS_FILE + ".tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(target)
     _forget(chat)
     return Saved(name=title, path=target.resolve(), steps=cleaned)
 
@@ -564,6 +570,11 @@ class DesktopSaveTaskTool(Tool):
         if isinstance(texts, dict):
             out["always_type"] = {str(k): f"***{len(str(v or ''))} characters***" for k, v in texts.items()}
         return out
+
+    def wrote_path(self, args: dict[str, Any], result: ToolResult) -> str:
+        """H-1: the task's steps file, by its absolute path, for the record of
+        file changes (the call names the task, never a path)."""
+        return str((result.data or {}).get("path") or "")
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..browser.tools import _from_a_chat_page, _from_outside  # noqa: PLC0415
