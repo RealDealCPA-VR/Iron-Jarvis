@@ -230,6 +230,11 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
             lines += [f"  - {x}" for x in detail_lines(r)]
         if said:
             lines.append(said)
+        # 28-c: while the nightly test is on here, why nothing can be tested
+        # and why the newest night graded nothing (the panel's own lines).
+        from ..harness_bench.replay import status_lines
+
+        lines += status_lines(platform, key)
         out_rows += [{"folder": "" if phone else key, **{k: r[k] for k in (
             "tool", "provider", "model", "kept", "thrown", "undecided", "passed", "failed", "samples", "words",
             "time", "cost", "nightly")}, "kinds": [k["words"] for k in r.get("kinds") or []]}

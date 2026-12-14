@@ -29,6 +29,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -366,7 +367,7 @@ def test_one_run_is_graded_after_it_with_the_tests_laid_on_top(tmp_path, monkeyp
     assert ref and not why
     d = SimpleNamespace(platform=platform)
     try:
-        got = asyncio.run(R.run_task(d, task, "scripted", "s", ref, stop=lambda: ""))
+        got, _why = asyncio.run(R.run_task(d, task, "scripted", "s", ref, stop=lambda: ""))
     finally:
         procs.end_all()
     assert got is write_mul
@@ -414,11 +415,11 @@ def test_a_request_carrying_a_graded_line_is_never_sent(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_routes, "_profile_section", lambda p: real(p) + "\nNote: " + MUL_LINE)
     ref, _why = R.claim(engine, task, "scripted", "s", version="9.9.9", night="2026-12-10")
     try:
-        got = asyncio.run(R.run_task(SimpleNamespace(platform=platform), task, "scripted", "s", ref,
-                                     stop=lambda: ""))
+        got, why = asyncio.run(R.run_task(SimpleNamespace(platform=platform), task, "scripted", "s", ref,
+                                          stop=lambda: ""))
     finally:
         procs.end_all()
-    assert got is None and sent["n"] == 0
+    assert got is None and sent["n"] == 0 and why == R.WHY_LEAK
     with session_scope(engine) as db:
         row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == ref)).one()
     assert row.how == R.HOW_NOT_RUN and row.checked == ""
@@ -426,13 +427,15 @@ def test_a_request_carrying_a_graded_line_is_never_sent(tmp_path, monkeypatch):
 
 
 def test_the_guard_reads_only_a_runs_own_requests():
-    """Another caller's request in the same daemon passes untouched."""
+    """Another caller's request in the same daemon passes untouched (the very
+    object the router gave); a run's request is read first."""
     router = SimpleNamespace()
     seen = []
+    marker = object()
 
     def stream(**kw):
         seen.append(kw)
-        return "ok"
+        return marker
 
     router.stream = stream
 
@@ -441,15 +444,240 @@ def test_the_guard_reads_only_a_runs_own_requests():
 
     router.complete = complete
     platform = SimpleNamespace(router=router)
+
+    async def drain(gen):
+        return [f async for f in gen]
+
+    async def frames(**kw):
+        seen.append(kw)
+        yield {"type": "final"}
+
     with R.guarded_router(platform):
-        assert router.stream(system="x " + MUL_LINE, messages=[]) == "ok"  # no run here
+        assert router.stream(system="x " + MUL_LINE, messages=[]) is marker  # no run here
         token = R._GUARD.set(R._Guard(frozenset({MUL_LINE})))  # noqa: SLF001
         try:
             with pytest.raises(R.HeldOutLeak):
-                router.stream(system="", messages=[{"role": "user", "content": [{"text": MUL_LINE}]}])
+                asyncio.run(drain(router.stream(system="", messages=[{"role": "user", "content": [{"text": MUL_LINE}]}])))
             with pytest.raises(R.HeldOutLeak):
                 asyncio.run(router.complete(system=MUL_LINE, messages=[]))
         finally:
             R._GUARD.reset(token)  # noqa: SLF001
     assert router.stream is stream and router.complete is complete
     assert len(seen) == 1
+    # A clean request of a run reaches the real stream, frames and all.
+    router.stream = frames
+    with R.guarded_router(platform):
+        token = R._GUARD.set(R._Guard(frozenset({MUL_LINE})))  # noqa: SLF001
+        try:
+            assert asyncio.run(drain(router.stream(system="clean", messages=[]))) == [{"type": "final"}]
+        finally:
+            R._GUARD.reset(token)  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- #
+# review round: what the run makes itself is never a leak; its limits
+# --------------------------------------------------------------------------- #
+SHOP = "the_calculations_this_little_shop_keeps"
+SHARED = f"import calc as {SHOP}"
+MUL_DEF = "def test_mul_multiplies_two_whole_numbers_together():"
+TEST_ADD_SHARED = (f"{SHARED}\n\n\ndef test_add_puts_two_whole_numbers_together():\n"
+                   f"    assert {SHOP}.add(2, 3) == 5, \"two and three should make five exactly\"\n")
+TEST_MUL_SHARED = (f"{SHARED}\n\n\n{MUL_DEF}\n"
+                   f"    assert {SHOP}.mul(3, 4) == 12, \"three times four should be twelve exactly\"\n")
+#: The model's own test: the shared import and the graded test's own name.
+MINE = f"{SHARED}\n\n\n{MUL_DEF}\n    assert {SHOP}.mul(2, 2) == 4\n"
+
+
+def make_shared_repo(tmp_path: Path) -> Path:
+    """The kept change adds a test that shares its import line with a test
+    the folder already had."""
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, "2026-12-01T09:00:00Z", {"calc.py": CALC, "tests/test_add.py": TEST_ADD_SHARED,
+                                         "run_tests.py": RUNNER})
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL_SHARED})
+    return repo
+
+
+def _script(platform, monkeypatch, steps: list, seen: list, probe: tuple = ()) -> dict:
+    """The run's model, scripted: each step is the words of a reply or its
+    tool calls ``[(name, arguments), ...]``; past the last, "Done.". Each
+    request is kept with what the run's context may read."""
+    from iron_jarvis.core import fs_policy
+    from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+
+    calls = {"n": 0}
+
+    async def stream(*, provider=None, model=None, system, messages, tools, task_class=None, **kw):
+        i = calls["n"]
+        calls["n"] += 1
+        seen.append({"system": system, "messages": list(messages),
+                     "refusal": {p: fs_policy._read_refusal(p) for p in probe}})  # noqa: SLF001
+        step = steps[i] if i < len(steps) else "Done."
+        if isinstance(step, str):
+            resp = LLMResponse(text=step, usage={"input_tokens": 5, "output_tokens": 1})
+        else:
+            resp = LLMResponse(text="", usage={"input_tokens": 5, "output_tokens": 1}, tool_calls=[
+                ToolCall(id=f"c{i}x{j}", name=name, arguments=args) for j, (name, args) in enumerate(step)])
+        yield {"type": "final", "response": resp, "provider": "scripted", "model": "s"}
+
+    monkeypatch.setattr(platform.router, "stream", stream)
+    return calls
+
+
+def _run_one(tmp_path, monkeypatch, repo: Path, steps: list, *, probe: tuple = ()):
+    """One task of ``repo``'s kept change, run end to end through the real
+    coding lane with a scripted model. ``(passed, why, row, requests, calls,
+    task)``."""
+    from iron_jarvis.core import procs
+    from iron_jarvis.platform import build_platform
+
+    procs.end_all()
+    platform = build_platform(str(tmp_path / "root"))
+    engine = platform.engine
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    seen: list = []
+    calls = _script(platform, monkeypatch, steps, seen, probe)
+    ref, why = R.claim(engine, task, "scripted", "s", version="9.9.9", night="2026-12-10")
+    assert ref, why
+    try:
+        got, why = asyncio.run(R.run_task(SimpleNamespace(platform=platform), task, "scripted", "s", ref,
+                                          stop=lambda: ""))
+    finally:
+        procs.end_all()
+    with session_scope(engine) as db:
+        row = db.exec(select(SB.CodingOutcome).where(SB.CodingOutcome.ref == ref)).one()
+    return got, why, row, seen, calls, task
+
+
+def test_a_line_the_parent_already_holds_is_never_held_out(tmp_path, engine):
+    repo = make_shared_repo(tmp_path)
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    assert SHARED not in task.lines  # another file of the parent has it
+    assert MUL_DEF in task.lines
+
+
+def test_a_run_that_reads_a_parent_test_and_writes_its_own_is_counted(tmp_path, monkeypatch):
+    """The model reads a test the folder already had (it holds the line the
+    graded test shares), writes its own test with the graded test's own name,
+    and reads it back: nothing came from the graded tests, so it is graded."""
+    repo = make_shared_repo(tmp_path)
+    steps = [
+        [("read_file", {"path": "tests/test_add.py"})],
+        [("write_file", {"path": "calc.py", "content": CALC_MUL}),
+         ("write_file", {"path": "tests/test_mine.py", "content": MINE})],
+        [("read_file", {"path": "tests/test_mine.py"})],
+        "Done.",
+    ]
+    got, why, row, requests, calls, task = _run_one(tmp_path, monkeypatch, repo, steps)
+    texts = [R.request_text(r) for r in requests]
+    assert any(SHARED in t for t in texts) and any(MUL_DEF in t for t in texts)  # the guard saw both
+    assert MUL_DEF in task.lines
+    assert why != R.WHY_LEAK and got is True, why
+    assert row.how == R.HOW_GRADED and row.checked == SB.CHECK_PASSED
+
+
+def test_the_guard_excuses_only_a_line_the_run_made(tmp_path):
+    from iron_jarvis.providers.adapters.base import LLMMessage, ToolCall
+
+    work = tmp_path / "work"
+    work.mkdir()
+    old = work / "old_notes.txt"
+    old.write_text(MUL_LINE + "\n", encoding="utf-8")
+    os.utime(old, (1_000_000_000, 1_000_000_000))  # the folder's own file, from before the run
+    since = time.time() - 2.0
+    lines = frozenset({MUL_LINE})
+    # From outside the run (memory in the system prompt): a leak.
+    g = R._Guard(lines, folder=work, since=since)  # noqa: SLF001
+    with pytest.raises(R.HeldOutLeak):
+        g.look({"system": "Remember: " + MUL_LINE, "messages": []})
+    # In a tool result, held by no file the run changed (only an older one): a leak.
+    g = R._Guard(lines, folder=work, since=since)  # noqa: SLF001
+    with pytest.raises(R.HeldOutLeak):
+        g.look({"system": "", "messages": [LLMMessage(role="tool", content=MUL_LINE, tool_call_id="r1")]})
+    # The model's own tool call wrote it: its own.
+    g = R._Guard(lines, folder=None, since=since)  # noqa: SLF001
+    wrote = LLMMessage(role="assistant", content="", tool_calls=[
+        ToolCall(id="w", name="write_file", arguments={"path": "x.py", "content": MUL_LINE})])
+    g.look({"system": "", "messages": [wrote, LLMMessage(role="tool", content="ok " + MUL_LINE, tool_call_id="w")]})
+    assert (g.sent, g.leaked, g.made) == (1, "", {MUL_LINE})
+    # A file the run changed holds it now (its edits made it): its own.
+    (work / "made.py").write_text("x = 1\n" + MUL_LINE + "\n", encoding="utf-8")
+    g = R._Guard(lines, folder=work, since=since)  # noqa: SLF001
+    g.look({"system": "", "messages": [LLMMessage(role="tool", content=MUL_LINE, tool_call_id="r2")]})
+    assert (g.sent, g.leaked) == (1, "")
+
+
+def test_a_test_sends_at_most_its_requests():
+    g = R._Guard(frozenset(), cap=2)  # noqa: SLF001
+    g.look({})
+    g.look({})
+    with pytest.raises(R.RequestsSpent):
+        g.look({})
+    assert (g.sent, g.spent) == (2, True)
+
+
+def test_a_test_ends_at_its_requests_and_is_graded_on_what_it_made(tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "REQUESTS_A_TEST", 3)
+    repo, _shas = make_repo(tmp_path)
+    steps = [[("write_file", {"path": "calc.py", "content": CALC_MUL})]] + [
+        [("read_file", {"path": "calc.py", "offset": 1, "limit": n})] for n in range(1, 60)]
+    got, why, row, _requests, calls, _task = _run_one(tmp_path, monkeypatch, repo, steps)
+    assert calls["n"] == 3, calls
+    assert got is True and row.how == R.HOW_GRADED, why
+
+
+def test_the_run_reads_only_its_own_copy(tmp_path, monkeypatch):
+    """The model asks for the user's own graded test by its full location:
+    refused, nothing of it reaches the model, and the run is graded. Every
+    read in the run's context is confined to its copy."""
+    repo, _shas = make_repo(tmp_path)
+    real_test = str(repo / "tests" / "test_mul.py")
+    steps = [[("read_file", {"path": real_test})],
+             [("write_file", {"path": "calc.py", "content": CALC_MUL})], "Done."]
+    got, why, row, requests, _calls, _task = _run_one(tmp_path, monkeypatch, repo, steps, probe=(real_test,))
+    from iron_jarvis.core import fs_policy
+
+    assert requests and all(r["refusal"][real_test] == fs_policy.CONFINED_REFUSAL for r in requests)
+    assert not any(MUL_LINE in R.request_text(r) for r in requests)
+    assert got is True and row.how == R.HOW_GRADED, why
+
+
+def test_emergency_stop_ends_a_running_check_at_once(tmp_path, engine):
+    import psutil
+
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    copy = tmp_path / "copy"
+    assert R.export(task, task.commit, copy) == ""
+    pid_file = tmp_path / "pid.txt"
+    sleeper = (f'"{sys.executable}" -c "import os, pathlib, time; '
+               f"pathlib.Path(r'{pid_file}').write_text(str(os.getpid())); time.sleep(30)\"")
+
+    def stopped() -> bool:
+        return pid_file.exists()  # Emergency stop is turned on once the check runs
+
+    started = time.monotonic()
+    got = R.run_check(R.ReplayTask(**{**task.__dict__, "command": sleeper}), copy, stopped=stopped)
+    took = time.monotonic() - started
+    assert got == (None, R.WHY_STOPPED)
+    assert took < 15, took
+    pid = int(pid_file.read_text())
+    try:
+        psutil.Process(pid).wait(timeout=10)  # the check's whole tree was killed
+    except psutil.NoSuchProcess:
+        pass
+
+
+def test_a_stop_during_a_tasks_first_check_never_marks_it_unusable(tmp_path, engine):
+    repo, _shas = make_repo(tmp_path)
+    kept_piece(engine, repo)
+    task = only_task(engine, repo)
+    R._VALID.clear()  # noqa: SLF001
+    assert R.validate(task, tmp_path / "v1", stopped=lambda: True) == R.WHY_STOPPED
+    assert (task.ref, task.commit) not in R._VALID  # noqa: SLF001
+    assert R.validate(task, tmp_path / "v2", stopped=lambda: False) == ""

@@ -31,11 +31,14 @@ THE HELD-OUT RULES:
 
 1. the graded tests never enter the run folder (:func:`leaks`, before the
    run) or the model's context: every request the run's model is sent is
-   read first, and one that carries a line of the graded tests is never sent
-   (:class:`HeldOutLeak`; the run is then not counted). The run's reads are
-   confined to its folder (``fs_policy.confine_reads``), it may use only
-   :data:`REPLAY_TOOLS` (no command, no web, no extension, no helper, no
-   memory tool), and every card it raises is declined;
+   read first (off the loop), and one that carries a line of the graded
+   tests the run did not make itself is never sent (:class:`HeldOutLeak`;
+   the run is then not counted). The graded lines are only those no file of
+   the parent holds (a shared import is not held-out text), and a line the
+   model wrote (its own turns, or a file it changed) is its own. The run's
+   reads are confined to its folder (``fs_policy.confine_reads``), it may
+   use only :data:`REPLAY_TOOLS` (no command, no web, no extension, no
+   helper, no memory tool), and every card it raises is declined;
 2. its rows (``source="replay"``) are read by nothing but this module's view
    (:func:`nightly`); every other reader of the coding record leaves them
    out (``scoreboard._real``), pinned by ``tests/test_scoreboard_replay_heldout.py``;
@@ -50,12 +53,17 @@ plan with room; never one that bills per use; only while each account is
 under 70% of its limits (read before each run and every
 :data:`ACCOUNT_LOOK_S` during one); Local only work only on a model that
 stays on the network (``improve/budget.may_spend``, the night review's own
-rule). At most :data:`RUNS_A_NIGHT` runs a night, all folders together,
-counted under the coding record's lock in the claim's own transaction. Only
-in the night window, while Iron Jarvis is idle (``night_review.busy_reason``)
-and never under Emergency stop (read before every step and every second of a
-run). Runs are NOT in a sealed room (29's room needs a git copy of the
-folder; the run folder has no ``.git``): each row says so.
+rule, without the night review's own request tally). Its own cap: at most
+:data:`RUNS_A_NIGHT` runs a night, all folders together, counted under the
+coding record's lock in the claim's own transaction (and read again before
+every check), each run at most :data:`REQUESTS_A_TEST` requests (the guard
+refuses the next). Only in the night window, while Iron Jarvis is idle
+(``night_review.busy_reason``) and never under Emergency stop, all read
+before EVERY check and EVERY test; Emergency stop also ends a running check
+(its tree killed) and a running test at once. Runs are NOT in a sealed room
+(29's room needs a git copy of the folder; the run folder has no ``.git``):
+each row says so. Each folder's outcome of a night is kept
+(:data:`STATUS_FILE`), so the panel and chat say why a night tested nothing.
 
 Build › Code's coding tools (Claude Code, Codex and the rest) are not run at
 night: each would start the real tool unattended.
@@ -73,6 +81,8 @@ import os
 import secrets
 import shutil
 import tarfile
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -99,11 +109,28 @@ TESTS_MAX = 20
 #: A folder bigger than this is never copied for a test.
 EXPORT_BYTES_MAX = 300 * 1024 * 1024
 EXPORT_FILES_MAX = 20_000
-#: One run's bound, and its rounds.
+#: One run's bound. A test sends the model at most :data:`REQUESTS_A_TEST`
+#: requests (its rounds, and every other request made in its name): the
+#: guard refuses the next one. This cap is the nightly test's own, apart from
+#: the night review's request limit (``night_review_requests``).
 RUN_TIMEOUT_S = 900.0
-RUN_ROUNDS = 40
-#: One check's bound.
+REQUESTS_A_TEST = 40
+RUN_ROUNDS = REQUESTS_A_TEST
+#: One check's bound, and how often a running check reads Emergency stop.
 CHECK_TIMEOUT_S = 300.0
+STOP_LOOK_S = 0.5
+#: The most tasks one look checks before it is used (each check runs the
+#: folder's own check command twice): the next look checks the next one.
+VALIDATIONS_A_LOOK = 1
+#: How long the panel looks through a folder's kept pieces for one that
+#: makes a task (bounded git reads; kept per process). Past it the switch is
+#: offered: not known yet is never "nothing can be tested".
+OFFER_LOOK_S = 2.0
+#: The nightly test's own small file in the home folder: per folder, the
+#: newest night it looked, how many tests it graded there and, when none,
+#: why not.
+STATUS_FILE = "nightly-test.json"
+STATUS_KEEP = 200
 #: How often a running test reads its account's room again.
 ACCOUNT_LOOK_S = 60.0
 #: A graded test's line this long or longer is its own text.
@@ -134,11 +161,30 @@ APPROVAL_MODE = "accept_edits"
 #: The words (VOCABULARY.md).
 LINE = "Nightly test"
 SWITCH_LABEL = "Test models on this folder's past changes at night"
+#: The switch's note: the models it names are the ones that will be tested.
 SWITCH_NOTE = (
-    "Each night, while your PC is idle, a change you kept here is given again to the models above, "
-    "on this PC, your network or a plan with room, never pay per use."
+    "Each night while your PC is idle, a change you kept here is given again to {models}, from before "
+    "that change, and graded by this folder's own check. At most {tests} tests a night, each at most "
+    "{requests} requests to the model, only on this PC, your network or a plan with room, never pay per "
+    "use. The model's code runs on this PC, not in a sealed room."
 )
 NOT_SEALED = "not in a sealed room"
+#: Said instead of the switch where nothing can be tested at night.
+CANNOT_NO_MODEL = (
+    "Nothing here can be tested at night: the nightly test gives past changes to Chat › Code's models, "
+    "and none worked in this folder."
+)
+CANNOT_PAY = (
+    "Nothing here can be tested at night: every model that worked here in Chat › Code bills per use, "
+    "and the nightly test never spends money."
+)
+CANNOT_NO_TASK = (
+    "Nothing here can be tested at night yet: it needs a change you kept from Chat › Code whose check "
+    "passed and whose commit added or changed tests."
+)
+#: Under the switch (and in chat) when the newest night the nightly test
+#: looked here graded nothing.
+LAST_NIGHT = "No test ran here on the night of {night}: {why}."
 
 SKIP_OFF = "off"
 SKIP_STOPPED = "Emergency stop is on"
@@ -149,13 +195,25 @@ SKIP_REVIEW = "the night review is running"
 WHY_STOPPED = "Emergency stop was turned on"
 WHY_ACCOUNT = "the account came near its limit during the test"
 WHY_TIMEOUT = "the test ran past its time"
+WHY_SPENT = f"the test reached its {REQUESTS_A_TEST} requests"
 WHY_LEAK = "a line of the graded tests reached the model's request, so it was not sent"
 WHY_RESTARTED = "Iron Jarvis stopped during the test"
 WHY_FAILED_TO_RUN = "the model's run did not finish"
+#: A folder's reasons for a night with no test.
+WHY_NO_MODEL = "no model of this folder's record worked in Chat › Code"
+WHY_NO_TASK = "no change kept here in Chat › Code has a passed check and tests added after it"
+WHY_ALL_DRAWN = "every change kept here was already tested on these models in this version of Iron Jarvis"
+WHY_UNUSABLE = "the changes kept here could not be used ({why})"
+WHY_NOT_COUNTED = "a test ran but was not counted ({why})"
+WHY_CAP = "tonight's {cap} tests are done"
 
 
 class HeldOutLeak(RuntimeError):
     """A request to the run's model carried a graded test's text."""
+
+
+class RequestsSpent(RuntimeError):
+    """The test already sent :data:`REQUESTS_A_TEST` requests."""
 
 
 # --------------------------------------------------------------------------- #
@@ -307,6 +365,26 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
+def _held_in_tree(top: str, rev: str, candidates: set[str]) -> "set[str] | None":
+    """Of ``candidates``, the ones some file of ``rev``'s tree already holds,
+    as a line or inside one (``git grep -F``, text files). None when the tree
+    could not be read. BLOCKING (one bounded git call)."""
+    if not candidates:
+        return set()
+    fd, name = tempfile.mkstemp(prefix="ij-nightly-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(sorted(candidates)))
+        got = _git(["grep", "-h", "-I", "-F", "--no-color", "-f", name, rev, "--"], top, timeout=60.0)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+    if got.code not in (0, 1):  # 1 = no line matched
+        return None
+    found = got.out.splitlines()
+    return {c for c in candidates if any(c in line for line in found)}
+
+
 #: ``{piece ref: its task}`` read once per process (a kept change's commit
 #: never moves), at most :data:`TASKS_KEPT`.
 _TASKS: "dict[str, ReplayTask | None]" = {}
@@ -378,12 +456,15 @@ def _task_of(piece: Piece) -> "ReplayTask | None":
             now = _git(["show", f"{commit}:{path}"], top, keep_bytes=True)
             if now.code != 0:
                 return None
-            before: set[str] = set()
-            if path not in added:
-                was = _git(["show", f"{parent}:{path}"], top, keep_bytes=True)
-                before = _lines(was.stdout) if was.code == 0 else set()
-            lines |= _lines(now.stdout) - before
+            lines |= _lines(now.stdout)
             digests.add(_digest(now.stdout))
+        # The held-out text is only what the folder did NOT hold before the
+        # change: a line any file of the parent already has (a shared
+        # import, a changed test's old lines) is in the run folder anyway.
+        held = _held_in_tree(top, parent, lines)
+        if held is None:
+            return None
+        lines -= held
         if any(line in piece.request for line in lines):
             return None  # the request itself carries the graded tests
         return ReplayTask(
@@ -468,7 +549,9 @@ def run_check(task: ReplayTask, top: Path, *, stopped: "Callable[[], bool] | Non
     with the folder's own ``.venv`` / ``node_modules`` borrowed (nothing
     installed). ``(True, why)`` passed (exit 0), ``(False, why)`` did not
     (another exit, or past :data:`CHECK_TIMEOUT_S`), ``(None, why)`` not run.
-    BLOCKING (bounded)."""
+    ``stopped()`` (Emergency stop) is read every :data:`STOP_LOOK_S` while
+    the check runs: when it says so the check's whole tree is killed at once
+    and the answer is ``(None, WHY_STOPPED)``. BLOCKING (bounded)."""
     from ..core import procs
     from ..harness import main_env
 
@@ -488,11 +571,45 @@ def run_check(task: ReplayTask, top: Path, *, stopped: "Callable[[], bool] | Non
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if found is not None:
         env = found.apply(env)
+    lock = threading.Lock()
+    box: dict[str, Any] = {"proc": None, "killed": False}
+    over = threading.Event()
+
+    def _spawned(proc: Any) -> bool:
+        # The handle, published; a stop already on ends the check before it runs.
+        with lock:
+            box["proc"] = proc
+            if stopped is not None and stopped():
+                box["killed"] = True
+            return bool(box["killed"])
+
+    def _killed() -> bool:
+        with lock:
+            return bool(box["killed"])
+
+    def _watch() -> None:
+        while not over.wait(STOP_LOOK_S):
+            if stopped is not None and stopped():
+                with lock:
+                    box["killed"] = True
+                    proc = box["proc"]
+                if proc is not None:
+                    procs.kill_tree(proc)
+                return
+
+    watcher = threading.Thread(target=_watch, name="ij-nightly-check-stop", daemon=True)
+    if stopped is not None:
+        watcher.start()
     try:
-        res = procs.run(task.command, timeout=CHECK_TIMEOUT_S, cwd=str(folder), env=env, shell=True)
+        res = procs.run(task.command, timeout=CHECK_TIMEOUT_S, cwd=str(folder), env=env, shell=True,
+                        on_spawn=_spawned, cancelled=_killed)
     except OSError as exc:
         return None, f"the check could not start ({exc})"
-    if stopped is not None and stopped():
+    finally:
+        over.set()
+        if watcher.is_alive():
+            watcher.join(5.0)
+    if _killed() or getattr(res, "cancelled", False) or (stopped is not None and stopped()):
         return None, WHY_STOPPED
     if res.timed_out:
         return False, "the check ran past its time"
@@ -516,7 +633,10 @@ def validate(task: ReplayTask, root: Path, *, stopped: "Callable[[], bool] | Non
     why = export(task, task.commit, kept)
     if not why:
         ok, said = run_check(task, kept, stopped=stopped)
-        why = "" if ok else f"the check does not pass on the kept change ({said})"
+        if ok is None:
+            why = said  # not run (Emergency stop is never kept as the task's)
+        elif not ok:
+            why = f"the check does not pass on the kept change ({said})"
     if not why:
         before = root / "before"
         why = export(task, task.parent, before) or export(task, task.commit, before, paths=task.tests)
@@ -548,13 +668,19 @@ def _facts(raw: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def runs_tonight(engine: Any, night: str) -> int:
-    """The nightly test's runs claimed for ``night``. BLOCKING."""
+def _count(db: Any, night: str) -> int:
+    """The nightly test's runs claimed for ``night``, read in ``db``'s own
+    transaction."""
     C = SB.CodingOutcome
     since = utcnow() - timedelta(hours=40)
-    with session_scope(engine) as db:
-        got = db.exec(select(C.usage_json).where(C.source == SB.SOURCE_REPLAY, C.created_at >= since)).all()
+    got = db.exec(select(C.usage_json).where(C.source == SB.SOURCE_REPLAY, C.created_at >= since)).all()
     return sum(1 for raw in got if _facts(raw).get("night") == night)
+
+
+def runs_tonight(engine: Any, night: str) -> int:
+    """The nightly test's runs claimed for ``night``. BLOCKING."""
+    with session_scope(engine) as db:
+        return _count(db, night)
 
 
 def claim(engine: Any, task: ReplayTask, provider: str, model: str, *, version: str, night: str,
@@ -565,11 +691,9 @@ def claim(engine: Any, task: ReplayTask, provider: str, model: str, *, version: 
     coding record's lock. BLOCKING."""
     C = SB.CodingOutcome
     ref = replay_ref(version, task.ref, SB.TOOL_JARVIS, provider, model)
-    since = utcnow() - timedelta(hours=40)
     with SB._LOCK, session_scope(engine) as db:  # noqa: SLF001
-        got = db.exec(select(C.usage_json).where(C.source == SB.SOURCE_REPLAY, C.created_at >= since)).all()
-        if sum(1 for raw in got if _facts(raw).get("night") == night) >= int(cap):
-            return "", f"tonight's {int(cap)} tests are done"
+        if _count(db, night) >= int(cap):
+            return "", WHY_CAP.format(cap=int(cap))
         db.add(C(
             folder_key=task.key, folder=task.folder, session_id="", unit=SB.UNIT_REPLY, ref=ref,
             surface=SB.SURFACE_CODE, tool=SB.TOOL_JARVIS, provider=provider, model=model,
@@ -681,18 +805,49 @@ def nightly(engine: Any, key: str, *, withhold_local: bool = False) -> dict[tupl
 # --------------------------------------------------------------------------- #
 @dataclass
 class _Guard:
+    """One run's reader of every request its model is sent (held-out rule 1
+    and the request cap)."""
+
     lines: frozenset[str]
-    calls: int = 0
+    #: The run's copy of the folder, and when the run began (``time.time()``,
+    #: a little early): a file there changed since then is the run's own work.
+    folder: "Path | None" = None
+    since: float = 0.0
+    cap: int = REQUESTS_A_TEST
+    #: Requests let through.
+    sent: int = 0
     leaked: str = ""
+    spent: bool = False
+    #: Graded lines the run made itself: never a leak.
+    made: set[str] = field(default_factory=set)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def look(self, kwargs: dict[str, Any]) -> None:
-        self.calls += 1
-        if self.leaked:
-            raise HeldOutLeak(self.leaked)
-        text = request_text(kwargs)
-        if any(line in text for line in self.lines):
-            self.leaked = WHY_LEAK
-            raise HeldOutLeak(WHY_LEAK)
+        """Let the request through, or raise. A graded line in it is a leak
+        unless the run made that line itself: the model wrote it (it is in
+        the request's own assistant turns) or a file the run changed holds
+        it now (the folder began as the parent's files, which hold none of
+        the graded lines). BLOCKING (reads the run folder when a graded line
+        shows up): called off the loop."""
+        with self.lock:
+            if self.leaked:
+                raise HeldOutLeak(self.leaked)
+            if self.sent >= self.cap:
+                self.spent = True
+                raise RequestsSpent(WHY_SPENT)
+            text = request_text(kwargs)
+            found = [line for line in self.lines if line not in self.made and line in text]
+            if found:
+                own = own_text(kwargs)
+                self.made.update(line for line in found if line in own)
+                rest = [line for line in found if line not in self.made]
+                if rest and self.folder is not None:
+                    self.made.update(made_in(self.folder, rest, self.since))
+                    rest = [line for line in rest if line not in self.made]
+                if rest:
+                    self.leaked = WHY_LEAK
+                    raise HeldOutLeak(WHY_LEAK)
+            self.sent += 1
 
 
 _GUARD: "contextvars.ContextVar[_Guard | None]" = contextvars.ContextVar("ij_nightly_test_guard", default=None)
@@ -722,11 +877,63 @@ def request_text(kwargs: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def own_text(kwargs: dict[str, Any]) -> str:
+    """What the model itself wrote, as a request carries it: its assistant
+    turns (words, tool calls and their arguments). Pure."""
+    parts: list[str] = []
+    for m in kwargs.get("messages") or []:
+        role = m.get("role") if isinstance(m, dict) else getattr(m, "role", None)
+        if role == "assistant":
+            _flatten(m, parts)
+    return "\n".join(parts)
+
+
+def made_in(folder: Path, lines: "list[str] | set[str]", since: float) -> set[str]:
+    """Of ``lines``, those a file of ``folder`` changed since ``since`` holds
+    now. BLOCKING (bounded: at most :data:`EXPORT_FILES_MAX` files, none
+    over 2 MB)."""
+    want = set(lines)
+    got: set[str] = set()
+    seen = 0
+    for base, dirs, names in os.walk(folder):
+        dirs[:] = [n for n in dirs if n not in (".git", "node_modules", ".venv")]
+        for name in names:
+            seen += 1
+            if seen > EXPORT_FILES_MAX:
+                return got
+            path = Path(base) / name
+            try:
+                st = path.stat()
+                if st.st_mtime < since or st.st_size > 2_000_000:
+                    continue
+                text = path.read_bytes().decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            got |= {line for line in want - got if line in text}
+            if got == want:
+                return got
+    return got
+
+
+async def _guarded_stream(guard: _Guard, real: Callable[..., Any], args: tuple, kwargs: dict[str, Any]):
+    await asyncio.to_thread(guard.look, kwargs)
+    frames = real(*args, **kwargs)
+    try:
+        async for frame in frames:
+            yield frame
+    finally:
+        close = getattr(frames, "aclose", None)
+        if close is not None:
+            with contextlib.suppress(Exception):
+                await close()
+
+
 @contextlib.contextmanager
 def guarded_router(platform: Any):
     """While the block runs, every call of the platform's router made IN A
-    RUN'S CONTEXT (:data:`_GUARD` set) is read first and refused when it
-    carries a graded test's line; every other caller's call passes as
+    RUN'S CONTEXT (:data:`_GUARD` set) is read first (off the loop) and
+    refused when it carries a graded test's line the run did not make, or
+    past the test's requests; every other caller's call is exactly as
     before. Put back however the block ends."""
     router = platform.router
     had_stream = "stream" in vars(router)
@@ -736,14 +943,14 @@ def guarded_router(platform: Any):
 
     def stream(*args: Any, **kwargs: Any):
         guard = _GUARD.get()
-        if guard is not None:
-            guard.look(kwargs)
-        return real_stream(*args, **kwargs)
+        if guard is None:
+            return real_stream(*args, **kwargs)
+        return _guarded_stream(guard, real_stream, args, kwargs)
 
     async def complete(*args: Any, **kwargs: Any):
         guard = _GUARD.get()
         if guard is not None:
-            guard.look(kwargs)
+            await asyncio.to_thread(guard.look, kwargs)
         return await real_complete(*args, **kwargs)
 
     router.stream = stream
@@ -773,8 +980,9 @@ async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder:
     """ONE run: the request sent to ``provider`` / ``model`` (held for the
     turn: never another model) in ``folder``, on the coding lane with
     :data:`REPLAY_TOOLS` only, every card declined, reads confined to
-    ``top``, every request read by the guard. ``stop()`` says why to stop
-    now ("" = carry on). Returns ``{done, error, stopped, leaked, usage}``."""
+    ``top``, every request read by the guard, at most
+    :data:`REQUESTS_A_TEST` requests. ``stop()`` says why to stop now ("" =
+    carry on). Returns ``{done, error, stopped, leaked, usage, sent}``."""
     from types import SimpleNamespace
 
     from ..core import procs
@@ -790,7 +998,7 @@ async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder:
     from .runners import parse_sse
 
     platform = d.platform
-    out: dict[str, Any] = {"done": None, "error": "", "stopped": "", "leaked": "", "usage": {}}
+    out: dict[str, Any] = {"done": None, "error": "", "stopped": "", "leaked": "", "usage": {}, "sent": 0}
     if not await asyncio.to_thread(usable_workspace_root, str(folder)):
         out["error"] = "the run folder was refused"
         return out
@@ -806,10 +1014,13 @@ async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder:
     session = session_id_for(SESSION_PREFIX + secrets.token_hex(6))
     approvals = _approvals(SimpleNamespace(platform=platform))
     deadline = time.monotonic() + RUN_TIMEOUT_S
-    guard = _Guard(task.lines)
+    guard = _Guard(task.lines, folder=top, since=time.time() - 2.0, cap=REQUESTS_A_TEST)
 
     def should_stop() -> bool:
         if guard.leaked:
+            return True
+        if guard.spent or guard.sent >= guard.cap:
+            out["stopped"] = out["stopped"] or WHY_SPENT
             return True
         if time.monotonic() > deadline:
             out["stopped"] = out["stopped"] or WHY_TIMEOUT
@@ -841,10 +1052,12 @@ async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder:
                             out["done"] = data
                             used = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                             out["usage"] = used
-                    if should_stop() and out["stopped"] and out["stopped"] != WHY_TIMEOUT:
+                    if should_stop() and out["stopped"] and out["stopped"] not in (WHY_TIMEOUT, WHY_SPENT):
                         break
     except HeldOutLeak:
         pass
+    except RequestsSpent:
+        out["stopped"] = out["stopped"] or WHY_SPENT
     except TimeoutError:
         out["stopped"] = out["stopped"] or WHY_TIMEOUT
     except Exception as exc:  # noqa: BLE001 — a run's failure is its own outcome
@@ -855,17 +1068,22 @@ async def run_model(d: Any, task: ReplayTask, provider: str, model: str, folder:
         _GUARD.reset(g_token)
         await asyncio.to_thread(procs.end_session, session)
     out["leaked"] = guard.leaked
+    if guard.spent and not out["stopped"]:
+        out["stopped"] = WHY_SPENT
+    out["sent"] = guard.sent
     return out
 
 
 async def run_task(d: Any, task: ReplayTask, provider: str, model: str, ref: str, *,
-                   stop: Callable[[], str]) -> "bool | None":
-    """Run one claimed task on one model and write its outcome. True passed,
-    False failed, None not counted (and why on its row). Its folders are
-    removed afterwards."""
+                   stop: Callable[[], str]) -> "tuple[bool | None, str]":
+    """Run one claimed task on one model and write its outcome: ``(True,
+    why)`` passed, ``(False, why)`` failed, ``(None, why)`` not counted (the
+    same why on its row). Its folders are removed afterwards. A test that
+    ran past its time or reached its requests is graded on what it made."""
     from .bench import discard_agent_root, make_agent_root
 
     engine = d.platform.engine
+    config = getattr(d.platform, "config", None)
     agent = await asyncio.to_thread(make_agent_root)
     grader: "Path | None" = None
     passed: "bool | None" = None
@@ -884,7 +1102,7 @@ async def run_task(d: Any, task: ReplayTask, provider: str, model: str, ref: str
             usage = got.get("usage") or {}
             if got["leaked"]:
                 why = got["leaked"]
-            elif got["stopped"] and got["stopped"] != WHY_TIMEOUT:
+            elif got["stopped"] and got["stopped"] not in (WHY_TIMEOUT, WHY_SPENT):
                 why = got["stopped"]
             elif got["done"] is None and not got["stopped"]:
                 why = got["error"] or WHY_FAILED_TO_RUN
@@ -896,8 +1114,9 @@ async def run_task(d: Any, task: ReplayTask, provider: str, model: str, ref: str
             await asyncio.to_thread(shutil.copytree, top, copy, symlinks=True)
             why = await asyncio.to_thread(export, task, task.commit, copy, paths=task.tests)
             if not why:
+                # The grade asks no model: only Emergency stop stops it.
                 ok, said = await asyncio.to_thread(
-                    run_check, task, copy, stopped=lambda: bool(stop()))
+                    run_check, task, copy, stopped=lambda: _stopped(config))
                 passed, why = ok, said
     except Exception as exc:  # noqa: BLE001 — recorded as not run
         log.warning("the nightly test of %s failed to run", task.ref, exc_info=True)
@@ -907,7 +1126,7 @@ async def run_task(d: Any, task: ReplayTask, provider: str, model: str, ref: str
         if grader is not None:
             await asyncio.to_thread(discard_agent_root, grader)
     await asyncio.to_thread(finish, engine, ref, passed=passed, why=why, usage=usage)
-    return passed
+    return passed, why
 
 
 # --------------------------------------------------------------------------- #
@@ -960,98 +1179,357 @@ def _account_watch(platform: Any, provider: str, model: str, local_only: bool, n
     return stop
 
 
+class _LookOver(Exception):
+    """The look ends here, for this reason (said for this folder and the
+    ones not reached)."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+#: The leftover copies are swept once per process (its first look).
+_SWEPT = False
+
+
+def sweep_left() -> int:
+    """Copies of a folder left in the system's temporary folder by a test
+    that Iron Jarvis stopped during (an update, a restart, a shutdown): only
+    folders whose owner process is gone (``bench.sweep_agent_roots``; a
+    folder a live process owns is never touched). BLOCKING; never raises."""
+    try:
+        from .bench import sweep_agent_roots
+
+        gone = sweep_agent_roots()
+    except Exception:  # noqa: BLE001 — the next start sweeps again
+        log.warning("the nightly test's leftover folders could not be swept", exc_info=True)
+        return 0
+    if gone:
+        log.info("removed %d folder(s) a stopped test left behind", len(gone))
+    return len(gone)
+
+
+async def _hold(d: Any, now: "datetime | None") -> str:
+    """Why the nightly test may not take its next step now ("" = it may):
+    Emergency stop, the night window, the night review's own pass, or not
+    idle (``night_review.busy_reason``). Read before EVERY check and EVERY
+    test, never once per look."""
+    from ..harness import night as N
+    from ..improve import night_review as NR
+
+    config = d.platform.config
+    if _stopped(config):
+        return SKIP_STOPPED
+    at = now or N.now_local()
+    if not N.window_open(config, at):
+        return SKIP_WINDOW
+    if NR._IN_PASS:  # noqa: SLF001
+        return SKIP_REVIEW
+    return await asyncio.to_thread(NR.busy_reason, d, at)
+
+
+def _for_model(why: str, provider: str, model: str) -> str:
+    """A spending refusal said for the nightly test, naming the model."""
+    said = str(why or "").replace("the night review", "the nightly test")
+    return f"{said} ({provider}/{model})"
+
+
 async def night_pass(d: Any, *, now: "datetime | None" = None, cap: int = RUNS_A_NIGHT) -> dict[str, Any]:
     """ONE look of the nightly test (inside the night review's loop, after
     its look). ``{"skipped": why}`` when nothing ran, else ``{"ran": n,
-    "passed": n, "held": [why, ...]}``."""
-    global _RUNNING
+    "passed": n, "held": [why, ...]}``. Emergency stop, the window and idle
+    are read again before every check and every test; tonight's cap before
+    every check; at most :data:`VALIDATIONS_A_LOOK` new tasks are checked a
+    look. Each folder's outcome is kept (:func:`note_night`), so a night
+    with no test says why."""
+    global _RUNNING, _SWEPT
     from ..harness import night as N
+    from ..harness.night_morning import night_key
     from ..improve import budget
-    from ..improve import night_review as NR
 
     platform = d.platform
     config = platform.config
+    if not _SWEPT:
+        _SWEPT = True
+        await asyncio.to_thread(sweep_left)
     folders = RF.folders_of(config)
     if not folders:
         return {"skipped": SKIP_OFF}
-    if _stopped(config):
-        return {"skipped": SKIP_STOPPED}
     at = now or N.now_local()
-    if not N.window_open(config, at):
-        return {"skipped": SKIP_WINDOW}
+    start, end = N.window_of(config)
+    night = night_key(at, start, end)
+    home = getattr(config, "home", None)
+    keys = [RF.key(f) for f in folders]
     if _RUNNING:
         return {"skipped": SKIP_RUNNING}
-    if NR._IN_PASS:  # noqa: SLF001
-        return {"skipped": SKIP_REVIEW}
-    busy = await asyncio.to_thread(NR.busy_reason, d, at)
-    if busy:
-        return {"skipped": busy}
+    why = await _hold(d, now)
+    if why:
+        if N.window_open(config, at):  # a look outside the window says nothing about a night
+            await asyncio.to_thread(note_night, home, night, {k: (0, why) for k in keys})
+        return {"skipped": why}
     _RUNNING = True
     engine = platform.engine
     version = SB._version()  # noqa: SLF001
-    start, end = N.window_of(config)
-    from ..harness.night_morning import night_key
-
-    night = night_key(at, start, end)
-    ran = passed_n = 0
+    local_refusal = budget.WHY_LOCAL.split("{", 1)[0]
+    ran = passed_n = checked = 0
     held: list[str] = []
+    notes: dict[str, tuple[int, str]] = {}
+    i = 0
     try:
         await asyncio.to_thread(settle_orphans, engine)
-        for folder in folders:
-            key = RF.key(folder)
+        for i, folder in enumerate(folders):
+            key = keys[i]
+            graded = 0
+            why_here = ""
+            if not RF.is_on(config, folder):
+                continue
             models = await asyncio.to_thread(models_of, engine, key)
             if not models:
+                notes[key] = (0, WHY_NO_MODEL)
                 continue
-            made: "list[ReplayTask] | None" = None
-            for provider, model in models:
-                done = await asyncio.to_thread(drawn, engine, key, provider, model, version)
-                if made is None:
-                    got = await asyncio.to_thread(pieces, engine, key)
-                    made = [t for t in [await asyncio.to_thread(task_of, p) for p in reversed(got)] if t]
-                for task in made:
-                    if task.ref in done:
-                        continue
-                    # Every step reads the switches again (the run takes time).
-                    if _stopped(config):
-                        return {"ran": ran, "passed": passed_n, "held": [*held, WHY_STOPPED]}
-                    if not N.window_open(config, now or N.now_local()):
-                        return {"ran": ran, "passed": passed_n, "held": [*held, SKIP_WINDOW]}
-                    if not RF.is_on(config, folder):
-                        break
-                    why = await asyncio.to_thread(
-                        budget.may_spend, platform, provider=provider, model=model,
-                        local_only=task.local_only, night=night,
-                    )
-                    if why:
-                        held.append(why)
-                        break  # this model, tonight
-                    scratch = await asyncio.to_thread(_scratch)
-                    try:
-                        bad = await asyncio.to_thread(validate, task, scratch,
-                                                      stopped=lambda: _stopped(config))
-                    finally:
-                        await asyncio.to_thread(_discard, scratch)
-                    if bad:
-                        continue
-                    ref, why = await asyncio.to_thread(claim, engine, task, provider, model,
-                                                       version=version, night=night, cap=cap)
-                    if not ref:
-                        if why.startswith("tonight"):
-                            return {"ran": ran, "passed": passed_n, "held": [*held, why]}
-                        continue
-                    stop = _account_watch(platform, provider, model, task.local_only, night)
-                    watcher = asyncio.create_task(stop.watch())  # type: ignore[attr-defined]
-                    try:
-                        result = await run_task(d, task, provider, model, ref, stop=stop)
-                    finally:
-                        watcher.cancel()
-                        await asyncio.gather(watcher, return_exceptions=True)
-                    ran += 1
-                    passed_n += 1 if result else 0
-                    break  # one task per model per look: the others get theirs
+            got = await asyncio.to_thread(pieces, engine, key)
+            made = [t for t in [await asyncio.to_thread(task_of, p) for p in reversed(got)] if t]
+            if not made:
+                notes[key] = (0, WHY_NO_TASK)
+                continue
+            fresh = False
+            try:
+                for provider, model in models:
+                    done = await asyncio.to_thread(drawn, engine, key, provider, model, version)
+                    for task in made:
+                        if task.ref in done:
+                            continue
+                        fresh = True
+                        stop_why = await _hold(d, now)
+                        if stop_why:
+                            raise _LookOver(stop_why)
+                        if not RF.is_on(config, folder):
+                            raise _LookOver("")
+                        if await asyncio.to_thread(runs_tonight, engine, night) >= int(cap):
+                            raise _LookOver(WHY_CAP.format(cap=int(cap)))
+                        why = await asyncio.to_thread(
+                            budget.may_spend, platform, provider=provider, model=model,
+                            local_only=task.local_only, night=night, tally=False,
+                        )
+                        if why:
+                            held.append(why)
+                            why_here = why_here or _for_model(why, provider, model)
+                            if why.startswith(local_refusal):
+                                continue  # this Local only change, not the model's others
+                            break  # this model, tonight
+                        bad = _VALID.get((task.ref, task.commit))
+                        if bad is None:
+                            if checked >= VALIDATIONS_A_LOOK:
+                                break  # the next look checks the next one
+                            checked += 1
+                            scratch = await asyncio.to_thread(_scratch)
+                            try:
+                                bad = await asyncio.to_thread(validate, task, scratch,
+                                                              stopped=lambda: _stopped(config))
+                            finally:
+                                await asyncio.to_thread(_discard, scratch)
+                            if bad == WHY_STOPPED:
+                                raise _LookOver(SKIP_STOPPED)
+                            # The check took time: read everything again before the test.
+                            stop_why = await _hold(d, now)
+                            if stop_why:
+                                raise _LookOver(stop_why)
+                        if bad:
+                            why_here = why_here or WHY_UNUSABLE.format(why=bad)
+                            continue
+                        ref, why = await asyncio.to_thread(claim, engine, task, provider, model,
+                                                           version=version, night=night, cap=cap)
+                        if not ref:
+                            if why == WHY_CAP.format(cap=int(cap)):
+                                raise _LookOver(why)
+                            continue
+                        stop = _account_watch(platform, provider, model, task.local_only, night)
+                        watcher = asyncio.create_task(stop.watch())  # type: ignore[attr-defined]
+                        try:
+                            result, run_why = await run_task(d, task, provider, model, ref, stop=stop)
+                        finally:
+                            watcher.cancel()
+                            await asyncio.gather(watcher, return_exceptions=True)
+                        ran += 1
+                        if result is None:
+                            why_here = why_here or WHY_NOT_COUNTED.format(why=run_why)
+                        else:
+                            graded += 1
+                            passed_n += 1 if result else 0
+                        break  # one task per model per look: the others get theirs
+            except _LookOver:
+                notes[key] = (graded, why_here)
+                raise
+            notes[key] = (graded, why_here if (fresh or graded) else WHY_ALL_DRAWN)
+    except _LookOver as over:
+        if over.why:
+            held.append(over.why)
+            if over.why != SKIP_WINDOW:
+                for k in keys[i:]:
+                    n, said = notes.get(k, (0, ""))
+                    notes[k] = (n, over.why if not n else said)
     finally:
         _RUNNING = False
+        if notes:
+            await asyncio.to_thread(note_night, home, night, notes)
     return {"ran": ran, "passed": passed_n, "held": held}
+
+
+# --------------------------------------------------------------------------- #
+# what the panel and chat say about it
+# --------------------------------------------------------------------------- #
+_STATUS_LOCK = threading.Lock()
+
+
+def _status_read(path: Path) -> "dict[str, Any] | None":
+    """The file's folders; ``{}`` when there is none or it holds something
+    else; None when it could not be read (never answered by a new file)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    except ValueError:
+        return {}
+    folders = data.get("folders") if isinstance(data, dict) else None
+    return dict(folders) if isinstance(folders, dict) else {}
+
+
+def note_night(home: Any, night: str, notes: "dict[str, tuple[int, str]]") -> None:
+    """One look's outcome per folder key: ``(tests graded there, why none)``.
+    A new night starts each folder's count again; once a test was graded
+    there that night it says nothing more, else the newest reason stays. The
+    read and the write under one lock. BLOCKING; never raises."""
+    if not home or not night or not notes:
+        return
+    path = Path(str(home)) / STATUS_FILE
+    with _STATUS_LOCK:
+        try:
+            folders = _status_read(path)
+            if folders is None:
+                return
+            for key, (graded, why) in notes.items():
+                if not key:
+                    continue
+                entry = folders.get(key)
+                if not isinstance(entry, dict) or entry.get("night") != night:
+                    entry = {"night": night, "ran": 0, "why": ""}
+                ran = entry.get("ran")
+                entry["ran"] = (ran if isinstance(ran, int) and ran > 0 else 0) + max(0, int(graded))
+                if entry["ran"]:
+                    entry["why"] = ""
+                elif why:
+                    entry["why"] = str(why)[:400]
+                folders[key] = entry
+            if len(folders) > STATUS_KEEP:
+                newest = sorted(folders.items(), key=lambda kv: str(kv[1].get("night") or ""))[-STATUS_KEEP:]
+                folders = dict(newest)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps({"folders": folders}), encoding="utf-8")
+            tmp.replace(path)
+        except Exception:  # noqa: BLE001 — the test itself is unaffected
+            log.warning("the nightly test could not keep the night's outcome", exc_info=True)
+
+
+def last_line(config: Any, folder: Any) -> str:
+    """"No test ran here on the night of 2026-12-10: <why>." when the newest
+    night the nightly test looked at ``folder`` graded nothing; "" else.
+    BLOCKING (one small file); never raises."""
+    home = getattr(config, "home", None)
+    key = RF.key(folder)
+    if not home or not key:
+        return ""
+    try:
+        with _STATUS_LOCK:
+            folders = _status_read(Path(str(home)) / STATUS_FILE) or {}
+    except Exception:  # noqa: BLE001
+        return ""
+    entry = folders.get(key)
+    if not isinstance(entry, dict) or entry.get("ran") or not entry.get("why") or not entry.get("night"):
+        return ""
+    return LAST_NIGHT.format(night=str(entry["night"]), why=str(entry["why"]).rstrip("."))
+
+
+def _names(labels: list[str]) -> str:
+    shown = labels[:4]
+    if len(labels) > 4:
+        shown = [*shown, f"{len(labels) - 4} more"]
+    if len(shown) == 1:
+        return shown[0]
+    return ", ".join(shown[:-1]) + " and " + shown[-1]
+
+
+def switch_note(models: list[str]) -> str:
+    """The switch's note, naming the models that will be tested."""
+    return SWITCH_NOTE.format(models=_names(models) if models else "the models here", tests=RUNS_A_NIGHT,
+                              requests=REQUESTS_A_TEST)
+
+
+def offer(platform: Any, folder: Any) -> dict[str, Any]:
+    """Can anything in ``folder`` be tested at night? ``{"can", "models",
+    "why"}``: the folder needs a Chat › Code model on its real record that
+    does not bill per use (``models``, the ones that will be tested) and a
+    kept change that makes a task. The kept pieces are read for at most
+    :data:`OFFER_LOOK_S` (each piece's task is kept per process); not known
+    by then counts as can. BLOCKING; never raises."""
+    engine = getattr(platform, "engine", None)
+    key = RF.key(folder)
+    try:
+        models = models_of(engine, key) if engine is not None and key else []
+    except Exception:  # noqa: BLE001
+        models = []
+    if not models:
+        return {"can": False, "models": [], "why": CANNOT_NO_MODEL}
+    from ..improve import budget
+
+    free = [(p, m) for p, m in models if not budget._pays(platform, p, m)]  # noqa: SLF001
+    if not free:
+        return {"can": False, "models": [], "why": CANNOT_PAY}
+    labels = [f"{p}/{m}" for p, m in free]
+    deadline = time.monotonic() + OFFER_LOOK_S
+    try:
+        for piece in pieces(engine, key):
+            if piece.ref not in _TASKS and time.monotonic() > deadline:
+                return {"can": True, "models": labels, "why": ""}
+            if task_of(piece) is not None:
+                return {"can": True, "models": labels, "why": ""}
+    except Exception:  # noqa: BLE001 — not known: offered
+        return {"can": True, "models": labels, "why": ""}
+    return {"can": False, "models": labels, "why": CANNOT_NO_TASK}
+
+
+def switch(platform: Any, folder: Any) -> dict[str, Any]:
+    """The panel's switch for ``folder``: ``{on, label, offered, note, why,
+    last}``. ``offered`` False: the panel says ``why`` instead of the switch
+    (unless it is on, so it can be turned off). ``last``: why the newest
+    night it looked here graded nothing (only while on). BLOCKING."""
+    config = getattr(platform, "config", None)
+    on = RF.is_on(config, folder)
+    got = offer(platform, folder)
+    return {
+        "on": on, "label": SWITCH_LABEL, "offered": bool(got["can"]),
+        "note": switch_note(got["models"]) if got["models"] else "",
+        "why": "" if got["can"] else str(got["why"]),
+        "last": last_line(config, folder) if on else "",
+    }
+
+
+def status_lines(platform: Any, folder: Any) -> list[str]:
+    """Chat's lines about the nightly test in ``folder``, only while it is
+    on: why nothing here can be tested, and why the newest night graded
+    nothing. BLOCKING; never raises."""
+    try:
+        config = getattr(platform, "config", None)
+        if not RF.is_on(config, folder):
+            return []
+        got = offer(platform, folder)
+        out = [] if got["can"] else [str(got["why"])]
+        last = last_line(config, folder)
+        return [*out, last] if last else out
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _scratch() -> Path:
@@ -1067,8 +1545,10 @@ def _discard(folder: Path) -> None:
 
 
 __all__ = [
-    "APPROVAL_MODE", "HeldOutLeak", "LINE", "Piece", "REPLAY_TOOLS", "RUNS_A_NIGHT", "ReplayTask",
-    "SWITCH_LABEL", "SWITCH_NOTE", "claim", "drawn", "export", "finish", "guarded_router", "leaks",
-    "models_of", "night_pass", "nightly", "pieces", "replay_ref", "request_text", "run_check", "run_model",
-    "run_task", "runs_tonight", "settle_orphans", "task_of", "validate", "words",
+    "APPROVAL_MODE", "HeldOutLeak", "LINE", "Piece", "REPLAY_TOOLS", "REQUESTS_A_TEST", "RUNS_A_NIGHT",
+    "ReplayTask", "RequestsSpent", "SWITCH_LABEL", "SWITCH_NOTE", "claim", "drawn", "export", "finish",
+    "guarded_router", "last_line", "leaks", "made_in", "models_of", "night_pass", "nightly", "note_night",
+    "offer", "own_text", "pieces", "replay_ref", "request_text", "run_check", "run_model", "run_task",
+    "runs_tonight", "settle_orphans", "status_lines", "sweep_left", "switch", "switch_note", "task_of",
+    "validate", "words",
 ]

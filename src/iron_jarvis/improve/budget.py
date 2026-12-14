@@ -238,10 +238,12 @@ def _account_refusal(platform: Any, provider: str, account: str) -> str:
 
 
 def may_spend(platform: Any, *, provider: str, model: str, account: str = "",
-              local_only: bool = False, night: str = "") -> str:
+              local_only: bool = False, night: str = "", tally: bool = True) -> str:
     """"" when ONE background request to ``provider`` / ``model`` (on
     ``account``) may be sent now for the night review; else why not. See the
-    module docstring for the order. BLOCKING (the tally file); never raises."""
+    module docstring for the order. ``tally`` False (28-c's nightly test,
+    which keeps its own cap): every rule but the night review's request
+    tally. BLOCKING (the tally file); never raises."""
     config = getattr(platform, "config", None)
     try:
         from ..agents.orchestrator import emergency_stop_on
@@ -278,6 +280,8 @@ def may_spend(platform: Any, *, provider: str, model: str, account: str = "",
     busy = _account_refusal(platform, p, account)
     if busy:
         return busy
+    if not tally:
+        return ""
     key = str(night or "") or tonight(config)
     cap = cap_of(config)
     if requests_tonight(getattr(config, "home", None), key) >= cap:

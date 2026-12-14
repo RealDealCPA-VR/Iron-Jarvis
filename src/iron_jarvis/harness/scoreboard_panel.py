@@ -378,12 +378,20 @@ def add_nightly(engine: Any, key: str, rows: list[dict[str, Any]], *, withhold_l
 
 
 def nightly_switch(platform: Any, folder: str) -> dict[str, Any]:
-    """28-c: the panel's switch for the folder, ``{on, label, note}``."""
+    """28-c: the panel's switch for the folder (``replay.switch``): ``{on,
+    label, offered, note, why, last}``; the switch is offered only where a
+    model can be tested on a kept change, else ``why`` says so. BLOCKING;
+    never raises (the record still shows)."""
     from ..harness_bench import replay as R
-    from ..harness_bench import replay_folders as RF
 
-    return {"on": RF.is_on(getattr(platform, "config", None), folder), "label": R.SWITCH_LABEL,
-            "note": R.SWITCH_NOTE}
+    try:
+        return R.switch(platform, folder)
+    except Exception:  # noqa: BLE001
+        log.warning("the nightly test's switch could not be read for %s", folder, exc_info=True)
+        from ..harness_bench import replay_folders as RF
+
+        return {"on": RF.is_on(getattr(platform, "config", None), folder), "label": R.SWITCH_LABEL,
+                "offered": False, "note": "", "why": "", "last": ""}
 
 
 __all__ = [
