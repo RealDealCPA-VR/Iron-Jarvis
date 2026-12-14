@@ -153,6 +153,14 @@ async def test_real_edge_pairs_through_the_real_form_at_375px(tmp_path, monkeypa
             code, _ = door.codes.make()
             await page.fill("#code", code)
             await page.fill("#name", "Pocket")
+            # Review 2 of H-33: the button the person presses is still pinned
+            # (a DOM read, which waits for no frame): Pair is the form's own
+            # submit button, enabled, so Enter and a press send the same form.
+            pair = await page.evaluate(
+                "(() => { const f = document.querySelector('#name').form;"
+                " const b = f && f.querySelector('button');"
+                " return b ? [b.type, b.form === f, b.disabled, b.textContent.trim()] : null; })()")
+            assert pair == ["submit", True, False, "Pair"], pair
             if button == "never_still":
                 await page.add_style_tag(content=NEVER_STILL)
             async with page.expect_navigation():

@@ -681,27 +681,47 @@ def _set_state(engine: Any, row_id: str, state: str, their_id: str = "", taken: 
     """``sending`` → ``sent`` / ``refused``, never over an ending that came
     home already. ``taken`` (H-30): how the other computer said it took the
     work ("started" or "queued"), kept in the row's ``report_json`` for the
-    phone's list. BLOCKING."""
+    phone's list, merged into it as it is NOW (review 2 of H-33: never over
+    an Emergency stop mark written in the same instant). BLOCKING."""
     from sqlalchemy import update
 
     from ..core.db import session_scope
     from ..core.ids import utcnow
     from ..peers.models import PeerCodeRecord
 
-    values: dict[str, Any] = {"state": state, "updated_at": utcnow()}
-    if their_id:
-        values["their_id"] = their_id[:80]
+    def values() -> dict[str, Any]:
+        out: dict[str, Any] = {"state": state, "updated_at": utcnow()}
+        if their_id:
+            out["their_id"] = their_id[:80]
+        return out
+
     if taken:
-        with session_scope(engine) as db:
-            row = db.get(PeerCodeRecord, row_id)
-            report = _report(row) if row is not None else {}
-        report["taken"] = taken
-        values["report_json"] = json.dumps(report)
+        # Review 2 of H-33: merged into the report as it is NOW (a guarded
+        # write, tried again when another write landed between), so an
+        # Emergency stop mark written in the same instant is never lost.
+        for _try in range(8):
+            with session_scope(engine) as db:
+                row = db.get(PeerCodeRecord, row_id)
+                if row is None or row.state != SENDING:
+                    return
+                old = row.report_json
+                report = _report(row)
+                report["taken"] = taken
+                done = db.exec(
+                    update(PeerCodeRecord)  # type: ignore[call-overload]
+                    .where(PeerCodeRecord.id == row_id, PeerCodeRecord.state == SENDING,
+                           PeerCodeRecord.report_json == old)
+                    .values(**values(), report_json=json.dumps(report))
+                )
+                db.commit()
+                if getattr(done, "rowcount", 1):
+                    return
+        log.warning("how the other computer took the work could not be kept on %s", row_id)
     with session_scope(engine) as db:
         db.exec(
             update(PeerCodeRecord)  # type: ignore[call-overload]
             .where(PeerCodeRecord.id == row_id, PeerCodeRecord.state == SENDING)
-            .values(**values)
+            .values(**values())
         )
         db.commit()
 
@@ -1116,7 +1136,10 @@ async def stop_row(platform: Any, who: Any, row: dict[str, Any]) -> tuple[str, s
 # --------------------------------------------------------------------------- #
 
 #: At most this many rows are asked to stop when Emergency stop is turned on
-#: (the oldest first; each computer is asked about its own one at a time).
+#: (the NEWEST first, review 2 of H-33: rows whose ending never came home
+#: pile up, and the newest work is the likeliest to be going on; each
+#: computer is asked about its own one at a time). Every open row not asked
+#: is counted in its computer's line as not asked (:data:`ESTOP_NOT_ASKED`).
 STOP_ROWS_MAX = 50
 #: At most this many computers are asked at once.
 STOP_AT_ONCE = 4
@@ -1158,6 +1181,17 @@ ESTOP_UNREACHED = (
     "Emergency stop there."
 )
 ESTOP_REFUSED = "{computer} did not stop {what}: {why}" + _ESTOP_HOW
+#: Review 2 of H-33: open rows Emergency stop did not ask about (beyond the
+#: newest :data:`STOP_ROWS_MAX`, ``{most}``), counted in that computer's line,
+#: never as stopped. A computer none of whose rows were asked about still
+#: gets its line (state "not_asked").
+NOT_ASKED = "not_asked"
+ESTOP_NOT_ASKED = (
+    "Iron Jarvis did not ask {computer} to stop {what} (it asks about the newest {most} only), so it may still "
+    "be running there."
+)
+#: The asking line when some of that computer's rows were not asked about.
+ESTOP_ASKING_SOME = "Asking {computer} to stop {what}…"
 
 
 def _what(count: int, of: int) -> str:
@@ -1166,10 +1200,10 @@ def _what(count: int, of: int) -> str:
     return f"{count} of the {of} coding tasks this computer sent it"
 
 
-def _open_rows(engine: Any, limit: int = STOP_ROWS_MAX) -> list[dict[str, Any]]:
+def _open_rows(engine: Any, limit: "int | None" = None) -> list[dict[str, Any]]:
     """Every row of work this computer sent to another computer that has not
-    ended here (sending or sent), whoever sent it, oldest first, at most
-    ``limit``. BLOCKING."""
+    ended here (sending or sent), whoever sent it, the NEWEST first, at most
+    ``limit`` (:data:`STOP_ROWS_MAX`, read now). BLOCKING."""
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -1179,8 +1213,8 @@ def _open_rows(engine: Any, limit: int = STOP_ROWS_MAX) -> list[dict[str, Any]]:
         rows = db.exec(
             select(PeerCodeRecord)
             .where(PeerCodeRecord.state.in_((SENDING, SENT)))  # type: ignore[attr-defined]
-            .order_by(PeerCodeRecord.created_at)  # type: ignore[arg-type]
-            .limit(limit)
+            .order_by(PeerCodeRecord.created_at.desc())  # type: ignore[attr-defined]
+            .limit(STOP_ROWS_MAX if limit is None else limit)
         ).all()
         return [{
             "id": str(r.id), "peer_id": str(r.peer_id), "computer": str(r.peer_name), "room_id": str(r.room_id),
@@ -1398,13 +1432,15 @@ def stop_answers(engine: Any) -> list[dict[str, str]]:
     read from the rows' own records: ``{computer, state, words}``, ``state``
     "asking", "stopped" (every row an answer that it stopped, is stopping,
     had ended or was not there), "no_answer", "unreached" or "refused" (the
-    worst of the rest), or "not_yet" (the rest answered "none" while its
-    Start was still on its way: it may start there). Never "stopped" for a
-    row no answer confirmed. [] when no stop was sent. BLOCKING; never
-    raises ([])."""
+    worst of the rest), "not_asked" (the rest were open rows this turn-on
+    did not ask about: beyond :data:`STOP_ROWS_MAX`, review 2 of H-33), or
+    "not_yet" (the rest answered "none" while its Start was still on its
+    way: it may start there). Never "stopped" for a row no answer
+    confirmed. [] when no stop was sent. BLOCKING; never raises ([])."""
     from datetime import datetime
 
     try:
+        from sqlalchemy import func
         from sqlmodel import select
 
         from ..core.db import session_scope
@@ -1419,6 +1455,15 @@ def stop_answers(engine: Any) -> list[dict[str, str]]:
                 .order_by(PeerCodeRecord.created_at)  # type: ignore[arg-type]
                 .limit(STOP_MARKS_READ)
             ).all()
+            # Review 2 of H-33: the open rows this turn-on did not ask about
+            # (it marks every row it asks about, and forgot every earlier
+            # mark first), counted per computer in ONE query.
+            unasked_rows = db.exec(
+                select(PeerCodeRecord.peer_name, func.count())
+                .where(PeerCodeRecord.state.in_((SENDING, SENT)),  # type: ignore[attr-defined]
+                       PeerCodeRecord.report_json.not_like('%"estop"%'))  # type: ignore[attr-defined]
+                .group_by(PeerCodeRecord.peer_name)
+            ).all() if rows else []
         marks: list[tuple[str, dict[str, Any]]] = []
         for name, raw in rows:
             mark = _report({"report_json": raw}).get("estop")
@@ -1436,19 +1481,36 @@ def stop_answers(engine: Any) -> list[dict[str, str]]:
         for name, mark in marks:
             if str(mark.get("sweep")) == latest:
                 by.setdefault(name, []).append(mark)
-        return [_stop_line(name, group, stale) for name, group in by.items()]
+        unasked: dict[str, int] = {}
+        for name, count in unasked_rows:
+            key = str(name or "") or "That computer"
+            unasked[key] = unasked.get(key, 0) + int(count or 0)
+        for name in unasked:
+            by.setdefault(name, [])
+        return [_stop_line(name, group, stale, unasked.get(name, 0)) for name, group in by.items()]
     except Exception:  # noqa: BLE001
         log.warning("what Emergency stop's stops came to could not be read", exc_info=True)
         return []
 
 
-def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool) -> dict[str, str]:
+def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool, unasked: int = 0) -> dict[str, str]:
+    """One computer's line: its marked rows' answers, and ``unasked`` open
+    rows this turn-on did not ask about (review 2 of H-33: counted, never
+    as stopped)."""
     kinds = [str(m.get("kind") or "") for m in marks]
     if stale:
         kinds = ["no_answer" if k == "asking" else k for k in kinds]
-    total = len(kinds)
+    unasked = max(0, int(unasked or 0))
+    total = len(kinds) + unasked
+    not_asked = ""
+    if unasked:
+        not_asked = ESTOP_NOT_ASKED.format(computer=computer, what=_what(unasked, total), most=STOP_ROWS_MAX) + " "
     if "asking" in kinds:
-        return {"computer": computer, "state": "asking", "words": ESTOP_ASKING.format(computer=computer)}
+        if not unasked:
+            return {"computer": computer, "state": "asking", "words": ESTOP_ASKING.format(computer=computer)}
+        return {"computer": computer, "state": "asking", "words": (
+            ESTOP_ASKING_SOME.format(computer=computer, what=_what(len(kinds), total)) + " " + not_asked.rstrip()
+            + _ESTOP_STOP_THERE.format(computer=computer))}
     ok = [k for k in kinds if k in STOP_KINDS_CONFIRMED]
     if len(ok) == total:
         return {"computer": computer, "state": "stopped", "words": _answered(computer, ok, total)}
@@ -1458,9 +1520,10 @@ def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool) -> dict[
     later = kinds.count(NOT_YET)
     if later:
         lead += ESTOP_NOT_YET.format(computer=computer, what=_what(later, total)) + " "
+    lead += not_asked
     rest = [(k, m) for k, m in zip(kinds, marks) if k not in STOP_KINDS_CONFIRMED and k != NOT_YET]
     if not rest:
-        return {"computer": computer, "state": NOT_YET,
+        return {"computer": computer, "state": NOT_ASKED if unasked else NOT_YET,
                 "words": lead.rstrip() + _ESTOP_STOP_THERE.format(computer=computer)}
     what = _what(len(rest), total)
     rest_kinds = [k for k, _m in rest]
@@ -1865,4 +1928,6 @@ __all__ = [
     "stop_answers", "stop_sent_work", "stop_sent_work_from",
     # Review 1 of H-33
     "ESTOP_NOT_YET", "NOT_YET", "STOP_MARKS_READ",
+    # Review 2 of H-33
+    "ESTOP_ASKING_SOME", "ESTOP_NOT_ASKED", "NOT_ASKED",
 ]

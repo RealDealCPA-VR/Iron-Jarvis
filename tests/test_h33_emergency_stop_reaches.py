@@ -434,6 +434,128 @@ async def test_the_lines_are_read_however_many_older_rows_this_computer_keeps(tm
     assert [line["state"] for line in await _lines()] == ["stopped"]
 
 
+def _stale_open_rows(a, computer: str, peer_id: str, count: int) -> None:
+    """``count`` rows still "sent" here whose ending never came home (a Start
+    whose answer was lost, a reinstalled desk, a computer unpaired since),
+    40 days old, with ids that computer does not know."""
+    from datetime import timedelta
+
+    from sqlalchemy import insert
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.peers.models import PeerCodeRecord
+
+    long_ago = utcnow() - timedelta(days=40)
+    with session_scope(a.state.platform.engine) as db:
+        db.connection().execute(insert(PeerCodeRecord.__table__), [{  # type: ignore[attr-defined]
+            "id": f"pc-stale-{computer}-{i}", "peer_id": peer_id, "peer_name": computer, "state": PCD.SENT,
+            "their_id": f"gone-{i}", "folder_name": "shop", "report_json": "{}",
+            "created_at": long_ago + timedelta(seconds=i), "updated_at": long_ago,
+        } for i in range(count)])
+        db.commit()
+
+
+async def test_with_more_open_rows_than_it_asks_about_the_newest_is_asked_and_the_rest_never_read_stopped(
+        tmp_path, monkeypatch, lan):
+    """Review 2 of H-33 (the reviewer's probe, with ``STOP_ROWS_MAX`` made
+    3 so it stays quick): more open rows than Emergency stop asks about, the
+    newest of them the real work. The newest are asked (the real work is
+    stopped on the desk), and the rows not asked are counted in the desk's
+    line as not asked, so it may still be running there: never "stopped"."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    [real] = _rows(a)
+    monkeypatch.setattr(PCD, "STOP_ROWS_MAX", 3)
+    _stale_open_rows(a, "desk", real.peer_id, 3)
+    await _press_emergency_stop()
+    assert len(_stops_sent(net)) == 3, net.calls
+    assert _state(b, task["id"]) == N.STOPPED, "the newest work, the real one, was not asked to stop"
+    [line] = await _lines()
+    assert line == {"computer": "desk", "state": "not_asked", "words": (
+        "desk stopped 1 of the 4 coding tasks this computer sent it, so it will not start there. "
+        "desk answered that it does not have 2 of the 4 coding tasks this computer sent it. "
+        "Iron Jarvis did not ask desk to stop 1 of the 4 coding tasks this computer sent it (it asks about the "
+        "newest 3 only), so it may still be running there. To stop it, open Iron Jarvis on desk: Coding "
+        "sessions › Tonight, or turn on Emergency stop there.")}, line
+
+
+async def test_a_computer_none_of_whose_work_was_asked_about_still_has_its_line(tmp_path, monkeypatch, lan):
+    """Review 2 of H-33: an old computer, unpaired since, whose rows never
+    came home, and the desk's real work, newer. Only one row is asked about
+    (``STOP_ROWS_MAX`` made 1): the desk's. The old computer still gets a
+    line, that its work was not asked about and may still be running there."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    monkeypatch.setattr(PCD, "STOP_ROWS_MAX", 1)
+    _stale_open_rows(a, "old-pc", "pr-gone", 2)
+    await _press_emergency_stop()
+    assert _state(b, task["id"]) == N.STOPPED, "the desk's newer work was not asked to stop"
+    lines = {line["computer"]: line for line in await _lines()}
+    assert lines["desk"]["state"] == "stopped", lines
+    assert lines.get("old-pc") == {"computer": "old-pc", "state": "not_asked", "words": (
+        "Iron Jarvis did not ask old-pc to stop the coding work this computer sent it (it asks about the newest "
+        "1 only), so it may still be running there. To stop it, open Iron Jarvis on old-pc: Coding sessions › "
+        "Tonight, or turn on Emergency stop there.")}, lines
+
+
+def test_a_line_with_rows_not_asked_about_is_never_stopped():
+    """Pure: rows not asked about are counted in their computer's line, never
+    as stopped, beside the answers of the rows that were asked."""
+    some = PCD._stop_line("desk", [{"kind": "stopped"}], stale=False, unasked=2)
+    assert some["state"] == "not_asked" and "stopped 1 of the 3" in some["words"], some
+    assert "did not ask desk to stop 2 of the 3" in some["words"], some
+    alone = PCD._stop_line("desk", [], stale=False, unasked=1)
+    assert alone["state"] == "not_asked" and "may still be running there" in alone["words"], alone
+    asking = PCD._stop_line("desk", [{"kind": "asking"}], stale=False, unasked=1)
+    assert asking["state"] == "asking", asking
+    assert asking["words"].startswith("Asking desk to stop 1 of the 2 coding tasks this computer sent it…"), asking
+    assert "did not ask desk to stop 1 of the 2" in asking["words"], asking
+    worst = PCD._stop_line("desk", [{"kind": "no_answer"}], stale=False, unasked=1)
+    assert worst["state"] == "no_answer", worst
+    assert "did not ask desk to stop 1 of the 2" in worst["words"], worst
+    assert worst["words"].endswith("Coding sessions › Tonight, or turn on Emergency stop there."), worst
+    assert worst["words"].count("To stop it") == 1, worst
+
+
+def test_a_start_answer_landing_with_an_emergency_stop_mark_keeps_both(tmp_path, monkeypatch):
+    """Review 2 of H-33's note: the Start's answer (``taken``) and Emergency
+    stop's mark land in the same instant. ``_set_state`` merges into the row
+    as it is NOW (a guarded write, tried again), so the mark is never lost
+    (before: it read the report, then wrote it back whole, over the mark)."""
+    import json
+
+    from iron_jarvis.core.db import init_db, make_engine, session_scope
+    from iron_jarvis.peers.models import PeerCodeRecord
+
+    engine = make_engine(str(tmp_path / "t.db"))
+    init_db(engine)
+    with session_scope(engine) as db:
+        db.add(PeerCodeRecord(id="pc-1", peer_name="desk", state=PCD.SENDING, report_json=json.dumps({"name": "shop"})))
+        db.commit()
+    real = PCD._report
+    landed: list[int] = []
+
+    def report(row):
+        got = real(row)
+        if not landed:  # begin_stop's mark commits between the read and the write
+            landed.append(1)
+            PCD._mark_stop(engine, "pc-1", {"sweep": "s1", "kind": "asking"})
+        return got
+
+    monkeypatch.setattr(PCD, "_report", report)
+    PCD._set_state(engine, "pc-1", PCD.SENT, "their-1", "queued")
+    monkeypatch.setattr(PCD, "_report", real)
+    assert landed, "the mark never landed: the test checks nothing"
+    with session_scope(engine) as db:
+        row = db.get(PeerCodeRecord, "pc-1")
+        state, their, got = row.state, row.their_id, real(row)
+    assert (state, their) == (PCD.SENT, "their-1")
+    assert got == {"name": "shop", "taken": "queued", "estop": {"sweep": "s1", "kind": "asking"}}, got
+
+
 async def test_work_still_on_its_way_when_asked_is_never_said_not_going_on(tmp_path, monkeypatch, lan):
     """Review 1 of H-33's note: Emergency stop turned on while the Start is
     still on its way to the desk. The desk does not have it yet and answers

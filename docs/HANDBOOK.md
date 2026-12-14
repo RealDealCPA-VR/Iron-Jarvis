@@ -162,6 +162,11 @@ never says a computer stopped when it did not answer.
   Emergency stop on (for example, this computer restarted while it asked)
   is said not to have answered, with the same words about how to stop the
   work there.
+- Jarvis asks about the newest 50 pieces of coding work still out on your
+  other computers. If there are more, each computer's line counts the ones it
+  did not ask about, says they may still be running there and how to stop
+  them there, and never counts them as stopped. A computer none of whose work
+  was asked about still gets its line.
 - The setting's description in Settings says the same: what runs on this
   computer is stopped here; coding work on your other computers is asked to
   stop there.
@@ -175,8 +180,10 @@ presses) again. The button's tip says so.
 
 **Recorded tasks are more careful.**
 
-- If Jarvis cannot read what a box in the program already holds, the run
-  stops with **Needs you** instead of typing over it. Nothing is typed.
+- If Windows fails to read what a box in the program already holds, the run
+  stops with **Needs you** instead of typing over it. Nothing is typed. A
+  program that tells Windows a box is empty while it holds text is not
+  caught: that box still reads as empty, and is typed over.
 - When a box already holds text the task did not put there, the run names the
   window it looked at, and says it may be showing another file of the same
   name, or work someone has not saved: leave its text as it is and open the
@@ -296,10 +303,11 @@ Monday at 9."
   and does not repeat what the box holds. Its words name the window, say it
   may be showing another file of the same name or work someone has not
   saved, and say to leave its text as it is and open the file the task works
-  on; they never say to empty the box. A box whose text cannot be read (some
-  programs do not show a box's text to Windows, or the read fails) stops the
-  run the same way, with nothing typed (since v1.739.1; before, it counted as
-  empty and was typed over). A Save box's file name is the one exception:
+  on; they never say to empty the box. A box whose text Windows fails to read
+  stops the run the same way, with nothing typed (since v1.739.1; before, it
+  counted as empty and was typed over). A program that tells Windows a box is
+  empty while it holds text is not caught: that box still reads as empty, and
+  is typed over. A Save box's file name is the one exception:
   its path is checked against the task's folder instead (below). A title
   that starts with * (Notepad's mark for changes that were not saved) also
   stops the run before it does anything in that window, with "Needs you" and
