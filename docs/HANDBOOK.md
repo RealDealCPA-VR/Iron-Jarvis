@@ -161,7 +161,8 @@ How the check runs:
   so a check usually runs about half an hour after that task ends. While a
   fix waits for its check inside the night window, Iron Jarvis keeps the PC
   awake, as it does for a night task (**Keep this PC awake while work runs**
-  in Settings › System turns that off), so the check is done by morning. It
+  in Settings › System › Power turns that off), so the check is usually done
+  by morning. It
   runs at low priority (its git steps too), as one test process with no
   extra workers, for at most 10 minutes in all.
 - **Your source folder's own Python environment** runs it, pointed at the
