@@ -155,19 +155,28 @@ EXPORT = [{"depth": 0, "role": "window", "name": "Invoices - Notes", "enabled": 
 async def test_a_chats_action_is_never_listed_for_the_desktop_app(tmp_path, monkeypatch):
     """A chat keeps H-15: with no app window it acts in no window. Its
     waiting action is there (``task_steps`` of its own turn lists it) but the
-    desktop app's list, the saved tasks' turns, never holds it."""
+    desktop app's list, the saved tasks' turns, never holds it: with no
+    saved task running, and (review 4) while one runs in another turn."""
     from iron_jarvis.desktop import client as desktop_client
     from iron_jarvis.desktop import tools as desktop_tools
 
     acting._reset_for_tests()
     seen: dict[str, Any] = {}
     turn = "turn-35c-chat-listed"
+    other_task = f"{DR.TURN_PREFIX}other"
 
     class _Bus(H.Bus):
         async def publish(self, type: str, payload: "dict[str, Any] | None" = None, session_id: Any = None) -> None:
             if type == acting.EVENT_ACTING and (payload or {}).get("state") == "start":
                 seen["listed"] = acting.task_steps(DR.task_turns())
                 seen["its_own"] = acting.task_steps({turn})
+                # A saved task running at the same time in its own turn.
+                DR._register(f"{DR.SESSION_PREFIX}other", DR._Live(None, other_task, unattended=True))
+                try:
+                    seen["task_turns"] = DR.task_turns()
+                    seen["listed_while_a_task_runs"] = acting.task_steps(DR.task_turns())
+                finally:
+                    DR._unregister(f"{DR.SESSION_PREFIX}other")
             await super().publish(type, payload, session_id)
 
     monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES], [dict(n) for n in EXPORT]))
@@ -187,6 +196,7 @@ async def test_a_chats_action_is_never_listed_for_the_desktop_app(tmp_path, monk
         close_chat_turn(turn)
     assert res.ok is True, res.error
     assert seen["listed"] == []
+    assert seen["task_turns"] == {other_task} and seen["listed_while_a_task_runs"] == []
     assert [(s["program"], s["waiting"]) for s in seen["its_own"]] == [("Notes", True)]
     assert acting._FRAMES == {} and acting._SHOWN == {}
 

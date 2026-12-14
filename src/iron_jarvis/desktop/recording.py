@@ -87,11 +87,17 @@ DEPTH_MAX = 30
 #: How long a chat's noted steps are kept, and for how many chats.
 KEEP_S = 6 * 3600.0
 CHATS_MAX = 64
+#: How many new chats' first replies are remembered as linked to their chat
+#: (:func:`link_turn`).
+LINKS_MAX = 256
 
+#: Said when the recorder holds no steps for the chat. It says what Jarvis
+#: holds, never that nothing was done: the steps are kept only in memory,
+#: for a while, and until a task is saved from them.
 NOTHING = (
-    "Jarvis has not done anything in a program's window in this chat since it last saved a task (or "
-    "since Iron Jarvis started), so there is nothing to save. Ask Jarvis to do the task here first, "
-    "while you watch. Nothing was saved."
+    "Jarvis holds no steps it did in a program's window for this chat, so there is nothing to save. "
+    f"It keeps them while Iron Jarvis runs, for up to {int(KEEP_S // 3600)} hours, and until a task "
+    "is saved from them. Ask Jarvis to do the task here first, while you watch. Nothing was saved."
 )
 NOT_HERE = (
     "A task Jarvis did in a program's window is saved from the chat it was done in, in Iron Jarvis on "
@@ -112,10 +118,22 @@ class TaskRefused(ValueError):
 # the recorder (in memory, per chat)
 # --------------------------------------------------------------------------- #
 _LOCK = threading.Lock()
+#: A chat's key -> ``{"steps": [...], "at": monotonic, "n": how many steps
+#: were ever noted under it}`` (``n`` tells a save which steps it took).
 _NOTED: dict[str, dict[str, Any]] = {}
+#: A NEW chat's first reply (``r:<turn>``) -> the chat the page named it
+#: later (``t:<thread>``, :func:`link_turn`). Every read and write of
+#: :data:`_NOTED` goes through :func:`_home`, under :data:`_LOCK`.
+_LINKS: dict[str, str] = {}
 #: A task's name is checked and its file written under this one lock: two
 #: saves of one name never both pass the check.
 _SAVE_LOCK = threading.Lock()
+
+
+def _home(chat: str) -> str:
+    """The key a chat's steps are kept under: a linked first reply's are its
+    chat's. Call under :data:`_LOCK`."""
+    return _LINKS.get(chat, chat)
 
 
 def _flat(value: Any, limit: int) -> str:
@@ -132,7 +150,9 @@ def _depth_of(value: Any) -> int | None:
 
 def chat_key(ctx: Any) -> str:
     """Which chat's steps a call notes and saves: the saved chat it belongs
-    to, else the one reply (an unsaved chat saves only in the same reply)."""
+    to, else the one reply. A new chat's first reply has no chat id yet (the
+    page saves the chat after sending it); once the page links that reply to
+    its chat (:func:`link_turn`), its steps are the chat's."""
     thread = str(getattr(ctx, "thread_id", "") or "").strip()
     if thread:
         return f"t:{thread}"
@@ -187,39 +207,99 @@ def note(
         with _LOCK:
             for k in [k for k, v in _NOTED.items() if now - v["at"] > KEEP_S]:
                 _NOTED.pop(k, None)
-            entry = _NOTED.pop(chat, None) or {"steps": [], "at": now}
+            home = _home(chat)
+            entry = _NOTED.pop(home, None) or {"steps": [], "at": now, "n": 0}
             entry["steps"].append(step)
             del entry["steps"][:-STEPS_MAX]
             entry["at"] = now
-            _NOTED[chat] = entry
+            entry["n"] = int(entry.get("n") or 0) + 1
+            _NOTED[home] = entry
             while len(_NOTED) > CHATS_MAX:
                 _NOTED.pop(next(iter(_NOTED)))
     except Exception:  # noqa: BLE001 — noting never fails the action it follows
         pass
 
 
-def noted(chat: str) -> list[dict[str, Any]]:
-    """The steps noted in a chat since its last save (copies)."""
+def link_turn(turn_id: Any, thread_id: Any) -> None:
+    """``POST /chat/turns/{id}/thread``: a NEW chat's first reply, sent before
+    the page's first save gave the chat an id (so its steps were noted under
+    ``r:<turn>``), belongs to the chat ``thread_id``. The steps it noted join
+    the chat's, before any a later reply of the chat noted, and every step it
+    notes, reads or clears from now on is the chat's: a link that lands
+    before the reply acted, while it acts, or after. The first link of a
+    reply stands (the turn's record keeps its first chat too). One check and
+    write under :data:`_LOCK`; in memory, never raises."""
+    turn = str(turn_id or "").strip()
+    thread = str(thread_id or "").strip()
+    if not turn or not thread:
+        return
+    src, dst = f"r:{turn}", f"t:{thread}"
+    try:
+        now = time.monotonic()
+        with _LOCK:
+            if src in _LINKS:
+                return
+            while len(_LINKS) >= LINKS_MAX:
+                _LINKS.pop(next(iter(_LINKS)))
+            _LINKS[src] = dst
+            moved = _NOTED.pop(src, None)
+            if moved is None or now - moved["at"] > KEEP_S:
+                return
+            into = _NOTED.pop(dst, None)
+            if into is not None and now - into["at"] <= KEEP_S:
+                steps = moved["steps"] + into["steps"]
+                count = int(moved.get("n") or 0) + int(into.get("n") or 0)
+                at = max(moved["at"], into["at"])
+            else:
+                steps, count, at = moved["steps"], int(moved.get("n") or 0), moved["at"]
+            del steps[:-STEPS_MAX]
+            _NOTED[dst] = {"steps": steps, "at": at, "n": count}
+            while len(_NOTED) > CHATS_MAX:
+                _NOTED.pop(next(iter(_NOTED)))
+    except Exception:  # noqa: BLE001 — the link itself already landed
+        return
+
+
+def _taken(chat: str) -> tuple[list[dict[str, Any]], int]:
+    """The steps noted in a chat since its last save (copies), and how many
+    steps were ever noted there (what :func:`_forget` is told was saved)."""
     now = time.monotonic()
     with _LOCK:
-        entry = _NOTED.get(str(chat or ""))
+        entry = _NOTED.get(_home(str(chat or "")))
         if entry is None or now - entry["at"] > KEEP_S:
-            return []
-        return json.loads(json.dumps(entry["steps"]))
+            return [], 0
+        return json.loads(json.dumps(entry["steps"])), int(entry.get("n") or 0)
+
+
+def noted(chat: str) -> list[dict[str, Any]]:
+    """The steps noted in a chat since its last save (copies)."""
+    return _taken(chat)[0]
 
 
 def has_steps(chat: str) -> bool:
     return bool(noted(chat))
 
 
-def _forget(chat: str) -> None:
+def _forget(chat: str, upto: int | None = None) -> None:
+    """Clear a chat's noted steps. With ``upto`` (the count :func:`_taken`
+    read before a save), only the steps noted up to then: one noted while
+    the task was being saved stays for the next save. Under :data:`_LOCK`."""
     with _LOCK:
-        _NOTED.pop(str(chat or ""), None)
+        home = _home(str(chat or ""))
+        entry = _NOTED.get(home)
+        if entry is None:
+            return
+        newer = int(entry.get("n") or 0) - int(upto) if upto is not None else 0
+        if newer <= 0:
+            _NOTED.pop(home, None)
+        else:
+            entry["steps"] = entry["steps"][-newer:]
 
 
 def _reset_for_tests() -> None:
     with _LOCK:
         _NOTED.clear()
+        _LINKS.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -442,7 +522,8 @@ def save_task(
     """Write the chat's noted steps as the task ``name``. BLOCKING (writes a
     file; a file name box's path is checked on the disk). Raises
     :class:`TaskRefused` with a sentence for the person. The chat's noted
-    steps are cleared once it is written."""
+    steps it read are cleared once it is written (a step noted meanwhile
+    stays)."""
     from ..skills.loader import slugify  # noqa: PLC0415
 
     title = _flat(name, NAME_MAX + 1)
@@ -453,7 +534,7 @@ def save_task(
     if slugify(title) == "skill" and not re.search(r"[A-Za-z0-9]", title):
         raise TaskRefused("Use a name with at least one letter or number in it. Nothing was saved.")
     _scanned(title, "the task's name")
-    steps = noted(chat)
+    steps, upto = _taken(chat)
     if not steps:
         raise TaskRefused(NOTHING)
     numbered = list(enumerate(steps, start=1))
@@ -521,7 +602,7 @@ def save_task(
         tmp = folder / (STEPS_FILE + ".tmp")
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(target)
-    _forget(chat)
+    _forget(chat, upto)
     return Saved(name=title, path=target.resolve(), steps=cleaned)
 
 
@@ -636,5 +717,6 @@ class DesktopSaveTaskTool(Tool):
 
 __all__ = [
     "CHECK_KINDS", "DesktopSaveTaskTool", "DesktopTask", "KINDS", "STEP_TOOL", "TaskRefused", "chat_key",
-    "clean_checks", "clean_steps", "has_steps", "load_task", "note", "noted", "save_task", "step_words",
+    "clean_checks", "clean_steps", "has_steps", "link_turn", "load_task", "note", "noted", "save_task",
+    "step_words",
 ]

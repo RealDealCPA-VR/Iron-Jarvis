@@ -4014,6 +4014,12 @@ def register(app: FastAPI, d) -> None:
         from ...capability_search.extensions import link_turn as _ext_link_turn
 
         _ext_link_turn(turn_id, tid)
+        # Next leaps 35-c: what Jarvis did in a program's window in that
+        # first reply is the chat's now, so the chat's next message can save
+        # it as a recorded task. In memory, before any await; never raises.
+        from ...desktop.recording import link_turn as _desk_link_turn
+
+        _desk_link_turn(turn_id, tid)
         logs = _turn_logs(d)
         lg = logs.get(turn_id)
         if lg is not None:

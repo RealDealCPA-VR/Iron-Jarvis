@@ -466,3 +466,207 @@ def test_the_allow_route_refuses_a_version_the_row_did_not_show(tmp_path, monkey
     ok = c.post(f"/desktop/replays/{T.SCHEDULE}/allow",
                 json={"programs": [T.NOTEPAD["path"]], "steps_hash": again["steps_hash"]}, headers=h)
     assert ok.status_code == 200, ok.text
+
+
+# --------------------------------------------------------------------------- #
+# Review 4: a NEW chat's first reply. The page sends it before its first save
+# names the chat (no thread_id), then links it (POST /chat/turns/{id}/thread);
+# what Jarvis did in that reply is the chat's, so the next message saves it.
+# --------------------------------------------------------------------------- #
+
+NEW_THREAD = "thread-35c-new"
+SAVE_WORDS = "Save what you just did as Weekly note and run it every Monday"
+
+
+def _new_chat(tmp_path, monkeypatch):
+    """A scratch daemon app (own home, no port, no keys), the fake desk, and
+    a client for the real link route."""
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", "test-bearer-35c-new")
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    desk = T.install(monkeypatch, T.FakeDesk())
+    stop_control(p.event_bus)
+    T.allow_acting(p)
+    folder = tmp_path / "work"
+    folder.mkdir()
+    client = TestClient(app)
+
+    def link(turn: str) -> None:
+        out = client.post(f"/chat/turns/{turn}/thread", json={"thread_id": NEW_THREAD},
+                          headers={"Authorization": "Bearer test-bearer-35c-new"})
+        assert out.status_code == 200, out.text
+
+    return p, desk, folder, link
+
+
+def _armed_for_next_message(p) -> list[str]:
+    """Both chat lanes' shared arming for the chat's next message, which
+    carries the chat's id."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.daemon import chat_turn as CT
+    from iron_jarvis.daemon.schemas import ChatBody
+
+    body = ChatBody(messages=[{"role": "user", "content": SAVE_WORDS}], auto_tools=True,
+                    thread_id=NEW_THREAD, turn_id="turn-35c-new-2")
+    return list(CT._resolve_armed_tools(SimpleNamespace(platform=p), body)[0])
+
+
+def _first_reply_presses_word_wrap(p, folder) -> None:
+    from ._fakes.desktop_host import Answers
+    from ._fakes.jarvis_page_host import close_chat_turn, open_chat_turn
+
+    turn = open_chat_turn(Answers(), "turn-35c-new-1")
+    try:
+        ctx = T.chat_ctx(p, folder, turn, thread="")
+
+        async def act() -> None:
+            look = await p.registry.invoke("desktop_look", {"program": "Notepad"}, ctx, p.permissions,
+                                           session_allow=["desktop_look"])
+            assert look.ok, look.error
+            pressed = await p.registry.invoke("desktop_press", {"program": "Notepad", "control": "7.1.5"}, ctx,
+                                              p.permissions, session_allow=["desktop_press"])
+            assert pressed.ok, pressed.error
+
+        asyncio.run(act())
+    finally:
+        close_chat_turn(turn)
+
+
+def _next_message_saves(p, folder) -> object:
+    from ._fakes.desktop_host import Answers
+    from ._fakes.jarvis_page_host import close_chat_turn, open_chat_turn
+
+    turn = open_chat_turn(Answers(), "turn-35c-new-2")
+    try:
+        ctx = T.chat_ctx(p, folder, turn, thread=NEW_THREAD)
+        return asyncio.run(p.registry.invoke("desktop_save_task", {"name": T.TASK, "checks": T.CHECKS}, ctx,
+                                             p.permissions, session_allow=["desktop_save_task"]))
+    finally:
+        close_chat_turn(turn)
+
+
+def test_a_new_chats_first_reply_is_saved_from_its_next_message(tmp_path, monkeypatch):
+    """THE HANDBOOK'S OWN EXAMPLE in a new chat: the first reply acts in
+    Notepad with no chat id yet, the page links it, and the next message
+    (with the chat's id) is offered the save and keeps that step."""
+    p, desk, folder, link = _new_chat(tmp_path, monkeypatch)
+    try:
+        _first_reply_presses_word_wrap(p, folder)
+        assert [r["action"] for r in desk.acts] == ["press"]
+        link("turn-35c-new-1")
+        assert "desktop_save_task" in _armed_for_next_message(p)
+        saved = _next_message_saves(p, folder)
+        assert saved.ok, saved.error
+        assert saved.data["steps"] == 1 and "press the menu item “Word wrap” in Notepad" in saved.output
+        # The steps it took are cleared, under either key.
+        assert REC.noted(f"t:{NEW_THREAD}") == [] and REC.noted("r:turn-35c-new-1") == []
+    finally:
+        REC._reset_for_tests()
+
+
+def test_a_link_that_lands_before_the_first_reply_acts_makes_its_steps_the_chats(tmp_path, monkeypatch):
+    """The page's save can land, and the link with it, before the first
+    reply's first step: every step that reply notes is the chat's."""
+    p, _desk, folder, link = _new_chat(tmp_path, monkeypatch)
+    try:
+        link("turn-35c-new-1")
+        _first_reply_presses_word_wrap(p, folder)
+        assert "desktop_save_task" in _armed_for_next_message(p)
+        saved = _next_message_saves(p, folder)
+        assert saved.ok, saved.error
+        assert saved.data["steps"] == 1
+    finally:
+        REC._reset_for_tests()
+
+
+def test_with_no_link_the_refusal_says_what_jarvis_holds_not_what_was_done(tmp_path, monkeypatch):
+    """A first reply the page never linked: its steps are not this chat's,
+    so the next message is not offered the save, and the refusal says what
+    Jarvis holds for the chat, never that Jarvis did nothing in it."""
+    p, _desk, folder, _link = _new_chat(tmp_path, monkeypatch)
+    try:
+        _first_reply_presses_word_wrap(p, folder)
+        assert "desktop_save_task" not in _armed_for_next_message(p)
+        saved = _next_message_saves(p, folder)
+        assert not saved.ok and (saved.error or "").startswith(REC.NOTHING), saved.error
+        assert "holds no steps" in REC.NOTHING and "has not done" not in REC.NOTHING
+        assert "Nothing was saved." in REC.NOTHING
+    finally:
+        REC._reset_for_tests()
+
+
+def test_a_linked_replys_steps_come_first_stay_bounded_and_its_first_link_stands(platform, tmp_path):
+    REC._reset_for_tests()
+    try:
+        first = T.chat_ctx(platform, tmp_path, "turn-35c-order", thread="")
+        later = T.chat_ctx(platform, tmp_path, "turn-35c-order-2", thread=NEW_THREAD)
+        T.note_steps(first, ("press", "Word wrap", {}))
+        T.note_steps(later, ("press", "Delete", {}))
+        REC.link_turn("turn-35c-order", NEW_THREAD)
+        assert [s["control"]["name"] for s in REC.noted(f"t:{NEW_THREAD}")] == ["Word wrap", "Delete"]
+        assert REC.noted("r:turn-35c-order") == REC.noted(f"t:{NEW_THREAD}")
+        # A second link of the same reply to another chat moves nothing.
+        REC.link_turn("turn-35c-order", "thread-35c-other")
+        T.note_steps(first, ("press", "Word wrap", {}))
+        assert REC.noted("t:thread-35c-other") == []
+        assert len(REC.noted(f"t:{NEW_THREAD}")) == 3
+        # Bounded: a long first reply keeps the newest STEPS_MAX, the chat's
+        # later steps last.
+        REC._reset_for_tests()
+        for _ in range(REC.STEPS_MAX):
+            T.note_steps(first, ("press", "Word wrap", {}))
+        T.note_steps(later, ("press", "Delete", {}))
+        REC.link_turn("turn-35c-order", NEW_THREAD)
+        kept = REC.noted(f"t:{NEW_THREAD}")
+        assert len(kept) == REC.STEPS_MAX and kept[-1]["control"]["name"] == "Delete"
+    finally:
+        REC._reset_for_tests()
+
+
+def test_a_step_noted_while_a_task_is_being_saved_stays_for_the_next_save(platform, desk, tmp_path, monkeypatch):
+    """A save clears the steps it read, and only those: a step the chat
+    noted while the file was being written stays."""
+    ctx = T.chat_ctx(platform, tmp_path, "turn-35c-meanwhile")
+    T.note_steps(ctx, ("press", "Word wrap", {}))
+    real = REC.clean_checks
+
+    def meanwhile(raw):
+        T.note_steps(ctx, ("press", "Delete", {}))
+        return real(raw)
+
+    monkeypatch.setattr(REC, "clean_checks", meanwhile)
+    saved = REC.save_task(platform.config.home, REC.chat_key(ctx), ctx, name=T.TASK, checks=T.CHECKS)
+    assert [s["control"]["name"] for s in saved.steps] == ["Word wrap"]
+    assert [s["control"]["name"] for s in REC.noted(REC.chat_key(ctx))] == ["Delete"]
+
+
+
+def test_steps_are_kept_for_the_hours_the_refusal_says_and_joined_steps_are_as_new_as_the_newest(
+    platform, tmp_path, monkeypatch
+):
+    """The refusal says how long Jarvis keeps a chat's steps; that is how long
+    they are kept. Steps a link joins are as old as the newest of them."""
+    from types import SimpleNamespace
+
+    clock = [1000.0]
+    monkeypatch.setattr(REC, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    REC._reset_for_tests()
+    try:
+        assert f"for up to {int(REC.KEEP_S // 3600)} hours" in REC.NOTHING
+        first = T.chat_ctx(platform, tmp_path, "turn-35c-clock", thread="")
+        later = T.chat_ctx(platform, tmp_path, "turn-35c-clock-2", thread=NEW_THREAD)
+        T.note_steps(first, ("press", "Word wrap", {}))
+        clock[0] += 100
+        T.note_steps(later, ("press", "Delete", {}))
+        REC.link_turn("turn-35c-clock", NEW_THREAD)
+        clock[0] = 1000.0 + REC.KEEP_S + 50
+        assert len(REC.noted(f"t:{NEW_THREAD}")) == 2
+        clock[0] = 1000.0 + 100 + REC.KEEP_S + 1
+        assert REC.noted(f"t:{NEW_THREAD}") == [] and not REC.has_steps(f"t:{NEW_THREAD}")
+    finally:
+        REC._reset_for_tests()
