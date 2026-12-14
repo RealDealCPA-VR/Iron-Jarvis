@@ -872,17 +872,20 @@ def listing(
     ``cannot_count`` is how many calls in that time cannot be undone
     (``cannot_more``: more than that); ``cleared`` (40-a review) is
     :func:`cleared_note` when part of that time is older than the history
-    keeps. Blocking; bounded."""
+    keeps. ``scan_capped`` (H-34 review 2): the read of changes stopped at
+    its bound (``records_history._SCAN_ROWS``), so the time may hold more
+    than was read (``more`` then too). Blocking; bounded."""
     from ..core.db import session_scope
 
     now = datetime.now(timezone.utc)
+    scan: dict[str, Any] = {}
     if everything:
         rows, total = H.list_changes(engine, hours=24 * 365 * 30, kind=kind, limit=limit,
-                                     session_ids=session_ids, home=home)
+                                     session_ids=session_ids, home=home, scan=scan)
         since, until = _EVER, None
     else:
         rows, total = H.list_changes(engine, hours=hours, kind=kind, limit=limit, day=day,
-                                     session_ids=session_ids, home=home)
+                                     session_ids=session_ids, home=home, scan=scan)
         since, until = day_bounds(day) if day is not None else ((now - timedelta(hours=hours)).replace(tzinfo=None), None)
     for r in rows:
         r["clock"] = clock(_parse_iso(r.get("at")))
@@ -899,9 +902,11 @@ def listing(
     # H-34 review: ``cannot_all`` (every folded row read, bounded by
     # ``CANNOT_ROWS``) is what a turn's client wall reads, so the count and
     # the note say only what that turn may be told.
+    capped = bool(scan.get("capped"))
     return {"rows": rows, "total": total, "cannot": cannot[:20], "cannot_all": cannot, "sources": sources,
             "cannot_count": sum(int(c.get("count") or 1) for c in cannot), "cannot_more": bool(more),
-            "more": bool(more or len(cannot) > 20 or total > len(rows)), "cleared": cleared}
+            "scan_capped": capped,
+            "more": bool(more or len(cannot) > 20 or total > len(rows) or capped), "cleared": cleared}
 
 
 def many_targets(

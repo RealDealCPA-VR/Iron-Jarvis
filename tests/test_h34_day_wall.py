@@ -263,6 +263,112 @@ async def test_what_cannot_be_undone_is_never_said_to_be_none_when_the_wall_kept
     assert RH.CANNOT_NOTE in out and RH.NONE_CANNOT_NOTE not in out, out
 
 
+async def _crowded_day(tmp_path):
+    """Larkspur's run changed hedge.txt early; Mossgiel's run changed three
+    files later the same day (the review's probe)."""
+    s = await _seed(tmp_path, kinds=())
+    trim = _run(s.p, "Trim the hedge", at=s.at(8, 0), ws=s.lark)
+    w_lark = await _write(s.p, s.lark, trim, "hedge.txt", "trimmed\n")
+    _stamp(s.p, [w_lark], s.at(8, 5))
+    mend = _run(s.p, "Mend the pug mill", at=s.at(14, 0), ws=s.moss)
+    moss = [await _write(s.p, s.moss, mend, f"belt-{i}.txt", "new belt\n") for i in range(3)]
+    _stamp(s.p, moss, s.at(14, 5))
+    s.ids.update(trim=trim, w_lark=w_lark, mend=mend)
+    return s
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{"date": "today", "limit": 2}, {"limit": 2}, {"date": "today", "limit": 1}])
+async def test_the_other_clients_newer_changes_never_crowd_this_clients_out_of_a_short_list(tmp_path, args):
+    """H-34 review 2: the wall is applied to every row read for the time,
+    BEFORE the list is cut to ``limit``. It was applied after, so a later
+    run of Mossgiel's filled the list and Larkspur's own change was said to
+    be none that "can be listed here" (a made-up negative)."""
+    s = await _crowded_day(tmp_path)
+    out, data = await _told(s, args)
+    told = out + json.dumps(data)
+    assert s.ids["w_lark"] in out and "hedge.txt" in out, (args, out)
+    assert "can be listed here" not in out, (args, out)
+    assert data.get("count") == 1 and data.get("total") == 1 and data.get("more") is False, (args, data)
+    assert "(1 of 1)" in out, (args, out)
+    for name in ("belt-", "Mend the pug mill"):
+        assert name not in told, (args, name, out)
+    assert data.get("left_out") == 3, (args, data)
+    assert "3 entries from other clients' work were left out of this client's chat." in out, (args, out)
+
+
+@pytest.mark.asyncio
+async def test_a_walled_list_that_read_only_the_newest_never_says_none_can_be_listed(tmp_path, monkeypatch):
+    """Past the rows one list reads (``_SCAN_ROWS``), the wall could not
+    look: an answer with nothing it may tell then says more were made than
+    were read, never that none can be listed."""
+    from iron_jarvis.settings import records_history as RH
+
+    s = await _crowded_day(tmp_path)
+    monkeypatch.setattr(RH, "_SCAN_ROWS", 2)
+    out, data = await _told(s, {"date": "today"})
+    assert s.ids["w_lark"] not in out, out
+    assert not out.startswith("No changes"), out
+    assert RH.WALLED_MORE.format(noun="change", span=f"on {RD.day_words(s.day)}") in out, out
+    assert data.get("more") is True and data.get("left_out") == 2, data
+    # A later change of Larkspur's is read: listed, its total a floor.
+    w_late = await _write(s.p, s.lark, s.ids["trim"], "hedge-late.txt", "trimmed again\n")
+    _stamp(s.p, [w_late], s.at(16, 0))
+    out, data = await _told(s, {"date": "today"})
+    assert w_late in out and "(1 of at least 1)" in out and data.get("more") is True, out
+
+
+@pytest.mark.asyncio
+async def test_the_other_clients_newer_entries_never_crowd_this_clients_out_of_the_story(tmp_path, monkeypatch):
+    """The same for the day in order: the wall reads every entry the day
+    gave BEFORE the newest ``STORY_MAX`` are kept, so a later run of
+    Mossgiel's never leaves Larkspur's chat told "nothing can be listed"."""
+    s = await _seed(tmp_path, kinds=("chat", "run"))
+    monkeypatch.setattr(RS, "STORY_MAX", 2)
+    out, data = await _told(s)
+    assert "“Hedge plan”" in out and "“Shop list”" in out, out
+    assert RS.NOTHING_HERE.split("{", 1)[0] not in out, out
+    told = out + json.dumps(data)
+    for name in ("Kiln glaze trials", "Sort the kiln photos"):
+        assert name not in told, (name, out)
+    assert data.get("left_out") == 2, data
+    # The page keeps its own cap: the newest two, every name.
+    page = TestClient(s.app).get("/changes/day", params={"date": "today", "story": "1"}).json()
+    assert len(page["story"]) == 2 and "Sort the kiln photos" in json.dumps(page["story"]), page["story"]
+
+
+@pytest.mark.asyncio
+async def test_a_walled_story_never_sends_the_turn_to_the_page_for_what_the_page_does_not_show(tmp_path, monkeypatch):
+    """Walled before the cap, the turn's list can reach further back than the
+    page's own newest ``STORY_MAX``: what it was not told of those is said
+    as more than is listed, never "on Activity › Your day"."""
+    s = await _seed(tmp_path, kinds=("chat", "run"))
+    monkeypatch.setattr(RS, "STORY_MAX", 2)
+    monkeypatch.setattr(RS, "TOLD_MAX", 1)
+    out, data = await _told(s)
+    assert "“Shop list”" in out and "Hedge plan" not in out, out
+    assert "on Activity › Your day" not in out, out
+    assert RS.MORE_TOLD in out, out
+    # With the page's cap holding the whole day, the earlier entry IS on the page.
+    monkeypatch.setattr(RS, "STORY_MAX", 4)
+    out, _data = await _told(s)
+    assert RS.EARLIER.format(n=1, ies="y", are="is") in out and RS.MORE_TOLD not in out, out
+
+
+@pytest.mark.asyncio
+async def test_a_story_that_read_only_the_newest_never_says_nothing_can_be_listed_alone(tmp_path, monkeypatch):
+    """A day whose chat replies were more than one read takes
+    (``CHAT_ROWS_MAX``): the wall kept back every reply read, so the answer
+    says the day holds more than was read, never only that nothing can be
+    listed."""
+    s = await _seed(tmp_path, kinds=("chat",))
+    monkeypatch.setattr(RS, "CHAT_ROWS_MAX", 1)
+    out, data = await _told(s)
+    assert "Hedge plan" not in out and "Kiln glaze trials" not in out, out
+    assert RS.NOTHING_HERE_MORE.split("{", 1)[0] in out, out
+    assert data.get("more") is True and data.get("left_out") == 1, data
+
+
 @pytest.mark.asyncio
 async def test_one_run_of_the_other_client_is_left_out_by_id_and_by_its_time(tmp_path):
     s = await _changes_day(tmp_path)
@@ -307,14 +413,51 @@ async def test_another_apps_task_is_told_nothing_that_has_an_owner(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_an_app_run_inside_the_clients_folder_is_walled_like_another_app(tmp_path):
-    """``narrowed`` keeps ``outside``: a run behind an app's wall in
-    Larkspur's own folder is still told none of Larkspur's work."""
+async def test_a_helper_of_an_apps_task_working_in_the_clients_folder_is_walled_like_another_app(tmp_path):
+    """``narrowed`` keeps ``outside``: a helper started inside an app's task
+    of no client's folder, working in Larkspur's own folder, is still told
+    none of Larkspur's work."""
     s = await _seed(tmp_path, kinds=())
     turn = replace(_larkspur_turn(s), outside=True)
     out, data = await _told(s, turn=turn)
     assert "Hedge plan" not in out and "“Shop list”" in out, out
     assert data.get("left_out") == 1, data
+
+
+def _app_task(s, folder: Path):
+    from iron_jarvis.core.models import Session
+    from iron_jarvis.mcpserver.apps import APP_CLAUDE
+
+    return Session(task="What did you do today?", origin=f"app:{APP_CLAUDE}", workspace_path=str(folder))
+
+
+@pytest.mark.asyncio
+async def test_an_apps_task_handed_in_is_walled_by_the_folder_it_works_in(tmp_path):
+    """H-34 review 2: the wall the runtime builds for a task another app
+    handed in (``run_client_wall``, 44-a). In a folder of no client's it is
+    told nothing that has an owner; in Larkspur's own folder it keeps
+    Larkspur's wall (its result then stays in Iron Jarvis, 44-a): told
+    Larkspur's work and nobody's, never Mossgiel's."""
+    from iron_jarvis.agents import runtime as RT
+
+    s = await _seed(tmp_path, kinds=("chat", "run"))
+    plain = await RT.run_client_wall(s.p, _app_task(s, s.plain))
+    assert plain.outside and plain.owner is None, plain
+    out, data = await _told(s, turn=plain)
+    told = out + json.dumps(data)
+    for name in ("Hedge plan", "Kiln glaze trials", "Sort the kiln photos"):
+        assert name not in told, (name, out)
+    assert "“Shop list”" in out, out
+    assert "entries for clients were left out: another app is told no client's work." in out, out
+    inside = await RT.run_client_wall(s.p, _app_task(s, s.lark))
+    assert not inside.outside and inside.owner is not None, inside
+    out, data = await _told(s, turn=inside)
+    told = out + json.dumps(data)
+    assert "“Hedge plan”" in out and "“Shop list”" in out, out
+    for name in ("Kiln glaze trials", "Sort the kiln photos"):
+        assert name not in told, (name, out)
+    assert data.get("left_out") == 2, data
+    assert "2 entries from other clients' work were left out of this client's chat." in out, out
 
 
 @pytest.mark.asyncio

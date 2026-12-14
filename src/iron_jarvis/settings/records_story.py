@@ -46,7 +46,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 from . import records_day as RD
@@ -102,6 +102,12 @@ NOTHING = "Nothing is recorded for {day}."
 #: H-34: the day held entries, and the turn's client wall kept them all
 #: back: never "nothing is recorded" (the count line follows).
 NOTHING_HERE = "Nothing recorded for {day} can be listed here."
+#: H-34 review 2: ... and the day held more than was read, so the wall could
+#: not look at all of it: never only "nothing can be listed".
+NOTHING_HERE_MORE = "Nothing read for {day} can be listed here, and this day holds more than was read."
+#: H-34 review 2: the private mark of an entry older than the page's own cap
+#: (``STORY_MAX`` of the whole day): a turn is never sent to the page for it.
+OFF_PAGE = "_off_page"
 HEAD = "Your day, {day}, in order, oldest first ({n} entr{ies}):"
 EARLIER = "{n} earlier entr{ies} of this day {are} on Activity › Your day."
 #: 40-c review: the page holds the same caps, so a turn is never sent there
@@ -293,7 +299,9 @@ def _named(text: Any) -> str:
     return RD._clip(text, 120)
 
 
-def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None) -> dict[str, Any]:
+def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None,
+              pick: Callable[[list[dict[str, Any]]], tuple[list[dict[str, Any]], int]] | None = None,
+              ) -> dict[str, Any]:
     """40-a's day (``records_day.day_changes``) and ``story``: every entry of
     the day in time order, OLDEST first — ``{kind, ref, at, clock, hour,
     words, words_safe, local_work, href, ending, place}`` (``kind``: asked,
@@ -301,7 +309,10 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
     the workflow run, the change's id, the first call's id of what cannot be
     undone, each call at its own time) — and ``story_more`` when the day held
     more than is listed (the newest are kept). Every name is kept for the
-    person's own screen; a turn is told :func:`for_model`. Blocking; bounded."""
+    person's own screen; a turn is told :func:`for_model`. ``pick`` (H-34
+    review 2, a turn's client wall: ``(the entries told, how many left
+    out)``) is applied to every entry read BEFORE the newest ``STORY_MAX``
+    are kept; ``story_held`` is its count. Blocking; bounded."""
     from ..core.db import session_scope
 
     out = RD.day_changes(engine, day, home=home, keep_days=keep_days)
@@ -409,6 +420,15 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
         })
     entries.sort(key=lambda x: (_parse(x["at"]) or datetime.min, _RANK.get(x["kind"], 5), x["ref"]))
     story = _fold(entries)
+    if pick is not None:
+        # H-34 review 2: a turn's client wall reads EVERY entry the day gave
+        # before the newest STORY_MAX are kept (kept first, another client's
+        # later work filled the list and this client's was said to be none);
+        # an entry older than the page's own cap is marked, so the turn is
+        # never sent to the page for it (:func:`told_story`).
+        cut = max(0, len(story) - STORY_MAX)
+        story = [{**e, OFF_PAGE: True} if i < cut else e for i, e in enumerate(story)]
+        story, out["story_held"] = pick(story)
     if len(story) > STORY_MAX:
         story, more = story[-STORY_MAX:], True
     out["story"] = story
@@ -631,25 +651,36 @@ def told_story(listed: dict[str, Any], day: date, recall_local: bool, *,
     words, then what is left out and where the rest is. ``left_out`` (H-34)
     is the sentence that counts what the turn's client wall kept back
     (``records_day_wall``; *listed* is already walled). Pure."""
-    story = [for_model(e, recall_local) for e in listed.get("story") or []]
+    raw = list(listed.get("story") or [])
+    story = [for_model(e, recall_local) for e in raw]
     words = RD.day_words(day)
     cleared = listed.get("cleared")
     gone = str(cleared["words"]) if cleared else ""
     unread = UNREAD if listed.get("story_unread") else ""
     if not story:
         # 40-c review: a day whose runs could not be read is never "nothing";
-        # H-34: nor one whose entries the wall kept back.
-        head = unread or (NOTHING_HERE if left_out else NOTHING).format(day=words)
+        # H-34: nor one whose entries the wall kept back; H-34 review 2: nor
+        # only "nothing can be listed" when the day held more than was read.
+        if unread:
+            head = unread
+        elif left_out:
+            head = (NOTHING_HERE_MORE if listed.get("story_more") else NOTHING_HERE).format(day=words)
+        else:
+            head = NOTHING.format(day=words)
         return " ".join(b for b in (head, left_out, gone) if b), []
     left = max(0, len(story) - TOLD_MAX)
     told = story[left:]
     n = len(told)
     lines = [HEAD.format(day=words, n=n, ies="y" if n == 1 else "ies")]
     lines += [told_line(e) for e in told]
-    if left:
+    # H-34 review 2: only the earlier entries the page itself shows are said
+    # to be there (a walled list reaches past the page's own cap).
+    on_page = sum(1 for e in raw[:left] if not e.get(OFF_PAGE))
+    if on_page:
         # These ARE on the page: the turn is told the newest of its list.
-        lines.append(EARLIER.format(n=left, ies="y" if left == 1 else "ies", are="is" if left == 1 else "are"))
-    if listed.get("story_more"):
+        lines.append(EARLIER.format(n=on_page, ies="y" if on_page == 1 else "ies",
+                                    are="is" if on_page == 1 else "are"))
+    if listed.get("story_more") or on_page < left:
         # 40-c review: the page holds the same caps, so the rest is not there either.
         lines.append(MORE_TOLD)
     if unread:

@@ -142,8 +142,14 @@ folder.
 
 - **On your phone**, the answer tells only the work of clients your message
   names, and no chat whose name names another client.
-- **Another app's task** (an app connected to Iron Jarvis) is told no
-  client's work at all.
+- **Another app's task** (an app connected to Iron Jarvis) that works in a
+  folder that is no client's is told no client's work at all. One that
+  works in a client's own folder is told only that client's work, and its
+  result stays in Iron Jarvis.
+- **A busy day is not cut short by another client's work.** The list is
+  made after the other clients' work is left out, so a short list still
+  shows this client's own; when a day holds more than one answer can read,
+  the answer says so instead of saying there is nothing.
 - **If Iron Jarvis cannot read your list of clients**, it tells only the work
   of the chat's own folder, and says why the rest was left out.
 - **A workflow run Iron Jarvis no longer keeps** (it keeps the newest 500;
@@ -159,13 +165,16 @@ folder.
 **Answers that come back later are checked too.** When another of your
 computers finishes a task in its own time and sends the answer back, or
 answers a chat you sent there with **Send to desk**, its words are checked
-before they reach the chat or your phone. Words that read like an
-order to Iron Jarvis are held back, and the line says so. The same goes for
-what a helper wrote when a coding tool that has Iron Jarvis's tools checks
-on work it handed that helper. Either way the bell shows **Blocked 1
-suspicious passage from …** and what it looked like; for an answer that
-came home to a chat, the row opens that chat. Ordinary answers come back
-word for word.
+before they reach the chat or your phone, the name of the model it says
+answered included. An answer whose words read like an order to Iron Jarvis
+is held back, and in its place the line says so in plain words ("desk's
+answer was held back because it looked like text telling the AI to ignore
+its instructions."). What a helper wrote is held back too when it reads
+like an order, when a coding tool that has Iron Jarvis's tools checks on
+work it handed that helper. Either way the bell shows **Blocked 1 suspicious passage from …** and what
+it looked like (for a coding tool, the first time on its connection); for
+an answer that came home to a chat, the row opens that chat. Ordinary
+answers come back word for word.
 
 **Two works with the same shortened name are told apart.** When you ask to
 compare with last time in a chat named only by that ask, the reply names
@@ -173,7 +182,8 @@ the recent work in the folder. Two works whose long names shorten to the
 same words are now each listed with the day it was last worked on ("Plan
 the spring seed swap with the allotment so… (11 Dec)"). Copy one with its
 day, or add "the one from 11 Dec" after the ask, and that work's last time
-is told; without the day, the reply still asks you which you mean.
+is told; without the day, or when both were last worked on the same day,
+the reply still asks you which you mean.
 
 For you, nothing changes unless you ask about your day in a client's chat,
 an answer reads like an order, or two of your works share a shortened
@@ -2287,8 +2297,9 @@ counts its work **By month and by year**. You do nothing different.
   report's last time is told. When two works'
   names shorten to the same words, each is listed with the day it was
   last worked on ("… (11 Dec)"): copied with its day, or with "the one
-  from 11 Dec" after the ask, it finds that work; without the day the
-  reply asks you which you mean. An
+  from 11 Dec" after the ask, it finds that work; without the day, or
+  when both were last worked on the same day, the reply asks you which
+  you mean. An
   ask in such a chat that names no work is asked again. Work
   kept Local only, set aside or another client's is never among the names.
   A chat with any other name (one you renamed "Garden budget", say) is read

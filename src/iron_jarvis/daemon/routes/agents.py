@@ -3866,13 +3866,15 @@ def register(app: FastAPI, d) -> None:
 
         ending = report_ending(body, kind)
         # H-34 part B (H-31's open item): an answer that comes home LATER is
-        # scanned as a tool's result is (``agents/inbound_scan``): one that
-        # reads like an order is held back everywhere it lands (the room,
-        # the chat, the phone, a queued task's row) and ``trust.lowered`` is
-        # published below, once the line is home.
+        # scanned as a tool's result is (``agents/inbound_scan``), with the
+        # words of its own that open and end the line (how its run ended,
+        # the model and provider it names): one that reads like an order is
+        # held back everywhere it lands (the room, the chat, the phone, a
+        # queued task's row) in Iron Jarvis's own plain line, and ONE
+        # ``context.blocked`` is published below, once the line is home.
         from ...agents.inbound_scan import scan_answer as _scan_answer
 
-        message, ending, _scanned = _scan_answer(message, ending)
+        message, ending, _scanned = _scan_answer(message, ending, name)
         text = remote_report_text(message, name, ending)
         if documents:
             listed = "\n".join(f"- {p}" for p in documents)

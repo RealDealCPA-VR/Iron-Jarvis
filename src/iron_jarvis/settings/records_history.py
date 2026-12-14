@@ -1693,6 +1693,7 @@ def list_changes(
     day: Any = None,
     session_ids: Any = None,
     home: Any = None,
+    scan: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """The journaled changes of the last *hours*, newest first: ``(rows,
     total in the window)``. Next leaps 40-a: ``day`` (a ``date``) reads that
@@ -1702,7 +1703,9 @@ def list_changes(
     here: ``records_day.cannot_rows`` lists those. 40-a review: a call that
     failed but kept its Undo row is here too — v1.504.0 keeps that row only
     when the failure CHANGED the target (``undo.settle_unfinished``), and
-    the run's own Revert puts it back. Blocking; bounded (``_SCAN_ROWS``)."""
+    the run's own Revert puts it back. ``scan`` (H-34 review 2): given, it
+    gets ``capped`` — the read stopped at ``_SCAN_ROWS``, so the time may
+    hold more than was read. Blocking; bounded (``_SCAN_ROWS``)."""
     from datetime import timedelta
 
     from sqlmodel import select
@@ -1731,6 +1734,8 @@ def list_changes(
         if session_ids is not None:
             stmt = stmt.where(ToolInvocation.session_id.in_(sorted(set(session_ids))))  # type: ignore[attr-defined]
         rows = db.exec(stmt.order_by(ToolInvocation.created_at.desc()).limit(_SCAN_ROWS)).all()  # type: ignore[attr-defined]
+        if scan is not None:
+            scan["capped"] = len(rows) >= _SCAN_ROWS
         picked = [
             (inv, j)
             for inv, j in rows
@@ -1804,6 +1809,12 @@ KIND_CANNOT_NOTE = (
     "messages sent); list without a kind to see them."
 )
 _STATE_WORDS = {"can": "can be undone", "undone": "already undone", "cannot": "cannot be undone"}
+#: H-34 review 2: a walled answer with nothing it may tell, when the time
+#: held more than one list reads (the wall could not look at the rest).
+WALLED_MORE = (
+    "None of the {noun}s {span} that were read can be listed here, and there were more than one list "
+    "reads: list one kind (kind) or one run (run) to reach the rest."
+)
 
 
 def _cannot_note(kind: str, cannot: list[dict[str, Any]], listed: dict[str, Any], span: str) -> str:
@@ -1946,15 +1957,19 @@ class ChangesListTool(Tool):
         cfg = self.platform.config
 
         def _read() -> tuple[dict[str, Any], int, str]:
+            # H-34: every change and every row of what cannot be undone
+            # passes the turn's wall, as work_history's rows do (13-a): what
+            # it refuses is left out and counted, naming nobody. H-34 review
+            # 2: walled, EVERY change read for the time (``_SCAN_ROWS``) is
+            # walled BEFORE the list is cut to ``limit``: cut first, another
+            # client's later changes filled the list and this client's own
+            # were said to be none.
+            walled = DW.DayWall.of(engine, turn, phone=phone)
             got = RD.listing(
-                engine, hours=hours, kind=kind, limit=limit, day=day,
+                engine, hours=hours, kind=kind, limit=limit if walled.open else _SCAN_ROWS, day=day,
                 session_ids=session_ids, home=cfg.home, everything=bool(run_ref),
                 keep_days=getattr(cfg, "event_retention_days", 0), started=(source or {}).get("started"),
             )
-            # H-34: every change and every row of what cannot be undone
-            # passes the turn's wall, as work_history's rows do (13-a): what
-            # it refuses is left out and counted, naming nobody.
-            walled = DW.DayWall.of(engine, turn, phone=phone)
             if walled.open:
                 return got, 0, ""
             rows_all = list(got["rows"])
@@ -1966,10 +1981,11 @@ class ChangesListTool(Tool):
             # H-34 review: narrowed to a kind, what cannot be undone is not
             # listed, so only its count (of what this turn may be told) is said.
             n = (len(rows_all) - len(kept)) + (held_cannot if kind == "any" else 0)
-            got = {**got, "rows": kept, "cannot": kept_cannot[:20], "cannot_all": kept_cannot,
+            more = bool(got.get("cannot_more") or len(kept_cannot) > 20 or len(kept) > limit
+                        or got.get("scan_capped"))
+            got = {**got, "rows": kept[:limit], "cannot": kept_cannot[:20], "cannot_all": kept_cannot,
                    "cannot_count": sum(int(c.get("count") or 1) for c in kept_cannot),
-                   "cannot_held": held_cannot, "walled": True,
-                   "total": max(0, int(got["total"]) - (len(rows_all) - len(kept)))}
+                   "cannot_held": held_cannot, "walled": True, "total": len(kept), "more": more}
             return got, n, walled.left(n)
 
         listed, left_n, left_words = await asyncio.to_thread(_read)
@@ -1997,7 +2013,11 @@ class ChangesListTool(Tool):
             **({"source": _safe_source(source, listed["rows"] + listed["cannot"], recall_local)} if run_ref else {}),
         }
         if not rows and not cannot:
-            if left_words:
+            if left_words and listed["more"]:
+                # H-34 review 2: past the rows read the wall could not look,
+                # so never "none can be listed": more is said, and how to reach it.
+                head = WALLED_MORE.format(noun=noun, span=f"from {span}" if run_ref else span)
+            elif left_words:
                 # H-34: what this turn may not be told is never "no changes".
                 head = f"No {noun}s {'from ' if run_ref else ''}{span} can be listed here."
             elif gone:
@@ -2005,8 +2025,10 @@ class ChangesListTool(Tool):
             else:
                 head = f"No {noun}s {'from ' if run_ref else ''}{span}."
             return ToolResult(ok=True, output=" ".join(b for b in (head, left_words, gone, note) if b), data=data)
+        # H-34 review 2: past the rows one list reads, the total is a floor.
+        of = f"at least {total}" if listed.get("scan_capped") else str(total)
         lines = [
-            f"{noun.capitalize()}s {'from ' if run_ref else ''}{span}, newest first ({len(rows)} of {total}):"
+            f"{noun.capitalize()}s {'from ' if run_ref else ''}{span}, newest first ({len(rows)} of {of}):"
         ]
         if day is None and not run_ref:
             for r in rows:
@@ -2071,12 +2093,16 @@ class ChangesListTool(Tool):
         engine = self.platform.engine
 
         def _read() -> tuple[dict[str, Any], int, str]:
-            got = RS.day_story(engine, day, home=cfg.home, keep_days=getattr(cfg, "event_retention_days", 0))
             walled = DW.DayWall.of(engine, turn, phone=phone)
+            keep = getattr(cfg, "event_retention_days", 0)
             if walled.open:
-                return got, 0, ""
-            kept, n = DW.walled_story(engine, walled, list(got.get("story") or []))
-            return {**got, "story": kept}, n, walled.left(n)
+                return RS.day_story(engine, day, home=cfg.home, keep_days=keep), 0, ""
+            # H-34 review 2: the wall reads every entry the day gave BEFORE
+            # the newest STORY_MAX are kept (``day_story``'s ``pick``).
+            got = RS.day_story(engine, day, home=cfg.home, keep_days=keep,
+                               pick=lambda story: DW.walled_story(engine, walled, story))
+            n = int(got.get("story_held") or 0)
+            return got, n, walled.left(n)
 
         listed, left_n, left_words = await asyncio.to_thread(_read)
         output, told = RS.told_story(listed, day, recall_local, left_out=left_words)

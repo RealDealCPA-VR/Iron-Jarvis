@@ -92,6 +92,38 @@ def test_two_works_cut_to_the_same_words_are_told_apart_and_each_answer_finds_it
         assert C.COMPARE_WHICH in told and C.COMPARE_LEAD not in told, path
 
 
+def test_the_day_the_line_showed_chooses_even_when_the_other_works_older_piece_shares_it(scene):
+    """H-34 review 2: the answer is chosen by the day the line SHOWED for
+    each work (its newest piece, as it is now), not by any day either work
+    was worked on. ONE was worked on 3 and 40 days ago, TWO 40 and 45 days
+    ago: the line shows ONE with the day 3 days ago and TWO with the day 40
+    days ago, and the answer with TWO's day is TWO's, though ONE has a piece
+    of that day too. The day of an older piece still chooses when the day
+    the line showed does not."""
+    one_recent = _chat(scene, GARDEN, ONE, days_ago=3)
+    _recap(scene, _chat(scene, GARDEN, ONE, days_ago=40), "Decided: WORK ONE")
+    _recap(scene, _chat(scene, GARDEN, TWO, days_ago=40), "Decided: WORK TWO")
+    _chat(scene, GARDEN, TWO, days_ago=45)
+    assert one_recent
+    cut = B._clip(ONE, C.CHOICE_CHARS)
+    scene.wm.refresh(force=True)
+    body = {"messages": [{"role": "user", "content": FIRST}], "workspace_dir": GARDEN, "auto_tools": False}
+    for path, told in _both_lanes(scene, body).items():
+        assert _names(told)[:2] == [f"{cut} ({_day(3)})", f"{cut} ({_day(40)})"], (path, _names(told))
+    own = _chat(scene, GARDEN, FIRST, days_ago=0.0001)
+    scene.wm.refresh(force=True)
+    for answer, tag in ((f"compare {cut} ({_day(40)}) with last time", "WORK TWO"),
+                        (f"compare {cut} ({_day(3)}) with last time", "WORK ONE"),
+                        (f"compare {cut} ({_day(45)}) with last time", "WORK TWO")):
+        msgs = [{"role": "user", "content": FIRST}, {"role": "assistant", "content": "Which work do you mean?"},
+                {"role": "user", "content": answer}]
+        body = {"messages": msgs, "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
+        for path, told in _both_lanes(scene, body).items():
+            assert C.COMPARE_LEAD in told and C.COMPARE_WHICH not in told, (path, answer)
+            part = _part(told)
+            assert f"Decided: {tag}" in part and part.count("Decided: WORK") == 1, (path, answer, part)
+
+
 def test_a_line_with_no_two_names_alike_carries_no_day():
     picked = [("Paint the bench", {"updated": utcnow()}), ("Prune the roses", {"updated": utcnow()})]
     assert C._told_apart(picked) == ["Paint the bench", "Prune the roses"]

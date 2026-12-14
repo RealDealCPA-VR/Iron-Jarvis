@@ -14,9 +14,14 @@ fenced) but never SCANNED:
   through Iron Jarvis's own MCP server (``mcpserver/server._call_tool``).
 
 Both are now scanned as a tool's result is: words that read like an order
-are HELD BACK (the fence's own withheld words, :func:`withheld`) and ONE
-``context.blocked`` is published (:func:`publish_held_back`; H-34 review:
-not ``trust.lowered``, since no turn's trust drops). Pure but for
+are HELD BACK and ONE ``context.blocked`` is published
+(:func:`publish_held_back`; H-34 review: not ``trust.lowered``, since no
+turn's trust drops). H-34 review 2: the answer that comes home lands on the
+user's OWN screens (the room, the chat, the phone), so what it leaves there
+is Iron Jarvis's own plain line (:func:`held_back_words`, the kind in the
+bell's words), never the fence's "[content withheld — suspected …]", which
+quoted the order itself and named the detector's category; a helper's words
+read by a coding tool's model keep the fence's words. Pure but for
 :func:`publish_held_back`; never raises.
 """
 
@@ -27,39 +32,62 @@ from typing import Any
 
 log = logging.getLogger("ironjarvis.agents")
 
+#: H-34 review 2 (VOCABULARY.md): the line a held-back answer leaves where
+#: it lands, with the kind in the bell's own words
+#: (``NotificationBell.BLOCKED_KIND_WORDS``) ...
+HELD_BACK = "{name}'s answer was held back because it looked like {kind}."
+#: ... and when the answer could not be checked at all.
+HELD_BACK_UNCHECKED = "{name}'s answer was held back because it could not be checked."
+#: The bell's words for each kind of passage the guard keeps out
+#: (``computeruse/safety._PATTERNS``); a kind it has no words for reads
+#: :data:`OTHER_KIND`, never its engine name.
+KIND_WORDS = {
+    "instruction_override": "text telling the AI to ignore its instructions",
+    "credential_harvest": "a request for passwords, keys or card numbers",
+    "phishing_urgency_payment": "an urgent request for a payment or bank details",
+    "embedded_imperative": "hidden orders aimed at the AI",
+}
+OTHER_KIND = "an order to Iron Jarvis"
+#: The answer's own words, of another computer's, that are scanned together:
+#: the sentence that opens the line and who it says answered (the line ends
+#: "Answered by <model> on <computer>.").
+_ENDING_WORDS = ("outcome_words", "answered_model", "answered_provider")
 
-def withheld(inj: dict[str, Any]) -> str:
-    """The words a held-back answer is replaced with: the same words a
-    flagged tool result is (``computeruse.safety``)."""
-    from ..computeruse.safety import _withheld
 
-    return _withheld(inj)
+def held_back_words(name: Any, inj: dict[str, Any]) -> str:
+    """The line an answer held back leaves in the room, the chat and on the
+    phone. Pure."""
+    who = " ".join(str(name or "").split()) or "Another computer"
+    category = str((inj or {}).get("category") or "")
+    if category == "unscanned":
+        return HELD_BACK_UNCHECKED.format(name=who)
+    return HELD_BACK.format(name=who, kind=KIND_WORDS.get(category, OTHER_KIND))
 
 
-def scan_answer(message: Any, ending: Any = None) -> tuple[str, Any, dict[str, Any]]:
+def scan_answer(message: Any, ending: Any = None, name: Any = "") -> tuple[str, Any, dict[str, Any]]:
     """``(message, ending, verdict)`` for an answer another computer sent
-    home: its message and its own sentence for how its run ended
-    (``ending["outcome_words"]``, which opens the line) scanned together by
-    ``detect_injection``. Flagged: the message is :func:`withheld` and that
-    sentence dropped (the line then opens with Iron Jarvis's own words for
-    the outcome). Otherwise both exactly as they came. Never raises (a scan
-    that fails holds the words back)."""
+    home: its message and its own words in ``ending`` (the sentence for how
+    its run ended, which opens the line, and the model and provider it
+    says answered, which end it: H-34 review 2) scanned together by
+    ``detect_injection``. Flagged: the message is :func:`held_back_words`
+    for the computer ``name`` and those words are dropped (the line then
+    opens with Iron Jarvis's own words for the outcome and says no model).
+    Otherwise all exactly as they came. Never raises (a scan that fails
+    holds the words back)."""
     text = str(message or "")
-    words = ""
-    if isinstance(ending, dict):
-        words = str(ending.get("outcome_words") or "")
+    own = [str(ending.get(k) or "") for k in _ENDING_WORDS] if isinstance(ending, dict) else []
     try:
         from ..computeruse.safety import detect_injection
 
-        inj = detect_injection("\n".join(b for b in (words, text) if b))
+        inj = detect_injection("\n".join(b for b in (*own, text) if b))
     except Exception:  # noqa: BLE001 — unsure: held back
         log.warning("an answer from another computer could not be scanned; it is held back", exc_info=True)
         inj = {"flagged": True, "category": "unscanned", "reason": "the answer could not be checked"}
     if not inj.get("flagged"):
         return text, ending, inj
-    if isinstance(ending, dict) and words:
-        ending = {**ending, "outcome_words": ""}
-    return withheld(inj), ending, inj
+    if isinstance(ending, dict):
+        ending = {k: v for k, v in ending.items() if k not in _ENDING_WORDS}
+    return held_back_words(name, inj), ending, inj
 
 
 async def publish_held_back(bus: Any, *, source: str, inj: dict[str, Any], chat_thread_id: str = "",
@@ -93,4 +121,4 @@ async def publish_held_back(bus: Any, *, source: str, inj: dict[str, Any], chat_
         log.debug("context.blocked could not be published", exc_info=True)
 
 
-__all__ = ["publish_held_back", "scan_answer", "withheld"]
+__all__ = ["HELD_BACK", "HELD_BACK_UNCHECKED", "KIND_WORDS", "held_back_words", "publish_held_back", "scan_answer"]

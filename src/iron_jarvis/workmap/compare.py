@@ -818,8 +818,12 @@ def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, A
     recent, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     works: dict[frozenset[str], set[str]] = {}
     pieces: dict[frozenset[str], list[dict[str, Any]]] = {}
+    # H-34 review 2: each work's pieces in the order the line of choices
+    # reads them (the folder's own newest), for the day it SHOWED.
+    shown: dict[frozenset[str], list[dict[str, Any]]] = {}
     cut_seen = False
-    for r in [*rows, *(x for x in recent if _home_key(x.get("folder")) == own)]:
+    mine = [(x, True) for x in recent if _home_key(x.get("folder")) == own]
+    for r, on_line in [*((x, False) for x in rows), *mine]:
         if job is not None and job.get("id") is not None and r.get("id") == job.get("id"):
             continue
         if str(r.get("ref") or "") in skip:
@@ -837,21 +841,45 @@ def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, A
             key = frozenset(job_words(title))
             works.setdefault(key, have)
             pieces.setdefault(key, []).append(r)
+            if on_line:
+                shown.setdefault(key, []).append(r)
     if not cut_seen or not works:
         return set(), False
     if len(works) > 1:
         # H-34 part D: two works cut to the same words; the day the line
         # gave one of them (or a day the owner's words name) chooses, when
-        # it is the day of exactly one of them.
+        # it is the day of exactly one of them. H-34 review 2: first by the
+        # day the line SHOWED for each work (:func:`_shown_day`: its newest
+        # piece the line could offer, as it is now), since one work's older
+        # piece may share the day shown for the other; only when that does
+        # not decide, by any day either work was worked on.
         if not day:
             found = _DAY_ANY_RX.search(" ".join(str(words or "")[:4000].split()))
             day = _day_key(found.group(1), found.group(2)) if found is not None else ""
         if day:
-            hits = [k for k, rs in pieces.items() if day in _days_of(reader, rs)]
+            hits = [k for k, rs in shown.items() if _shown_day(reader, rs) == day]
+            if len(hits) != 1:
+                hits = [k for k, rs in pieces.items() if day in _days_of(reader, rs)]
             if len(hits) == 1:
                 return works[hits[0]], False
         return set(), True
     return next(iter(works.values())), False
+
+
+def _shown_day(reader: Any, rows: "list[dict[str, Any]]") -> str:
+    """H-34 review 2: the day the line of choices (:func:`_choices`) showed
+    for ONE work whose pieces are ``rows`` (the folder's own newest, in the
+    line's order): its first piece the line could offer (gone at its source,
+    not allowed or behind the wall: passed over), as it is now (``_at`` of
+    the live row, :func:`_day_of`); "" for none. RAISES when the sources
+    cannot be read."""
+    live = reader.live(rows)
+    for r in rows:
+        got = live.get(r["id"])
+        if got is None or not (reader.allowed(got) and reader.told(got)):
+            continue
+        return _day_of(_at(got))
+    return ""
 
 
 def _day_key(day: str, month: str) -> str:
