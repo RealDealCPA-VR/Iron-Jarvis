@@ -275,23 +275,36 @@ Monday at 9."
   nothing. A name may be written in any alphabet, like **周报** or
   **Отчёт**, and two different names keep two tasks, even when they differ
   only in a letter like ö and ä.
-- **It works only in the window it was saved in.** Each step keeps the
-  title its window had, like **Untitled - Notepad**. Before every step the
-  run finds the program's window with that title (spaces, capitals and a
-  leading * aside), whether one window of the program is open or several.
-  If the window shows another title (another document is open there), the
-  run stops at that step, names both titles, does nothing in it and does
-  not say Done; the same if two windows have that title, or if a title
-  cannot be read. A task saved in an **Untitled** window (a new document
+- **It works in a window with the title it was saved in.** Each step keeps
+  the title its window had, like **Untitled - Notepad** or **notes.txt -
+  Notepad**. Before every step the run finds the program's window with that
+  title (spaces, capitals and a leading * aside), whether one window of the
+  program is open or several. If the window shows another title (another
+  document is open there), the run stops at that step, names both titles,
+  does nothing in it and does not say Done; the same if two windows have
+  that title, or if a title cannot be read. The title is all the run goes
+  by. Many programs show a file's name there but not its folder, so a file
+  of the same name in another folder (two files called notes.txt) looks the
+  same to the run, and its steps are done in it. To keep a task to one
+  file, give that file a name no other file on this PC has, or do the task
+  in a new document. A task saved in an **Untitled** window (a new document
   that was never saved) runs in one that is still **Untitled**: before it
-  runs, leave a new, empty document of that program open. A title that
-  starts with * means changes that were not saved: the run does nothing in
-  such a window before it has done a step there itself, because typing
-  replaces all the text in a box, and it stops with "Needs you" (save them
-  or close that window). To have a task work on one file, open that file in
-  the chat and do the task there: it then runs while that file is open,
-  under its name. There is no setting to run a task in whatever window of
-  the program is open. **Check it** finds the window the same way.
+  runs, leave a new, empty document of that program open. There is no
+  setting to run a task in whatever window of the program is open. **Check
+  it** finds the window the same way.
+- **Typing stops before it would replace other text.** Typing replaces all
+  the text in a box, so a typing step types only into a box that reads as
+  empty, or that already holds the very text the step types
+  (an earlier run left it there), or what this run typed there itself. If
+  the box holds anything else, like another file's text or a draft someone
+  wrote, the run stops at that step with "Needs you", types nothing there,
+  and does not repeat what the box holds. A Save box's file name is the one
+  exception: its path is checked against the task's folder instead (below).
+  A title that starts with * (Notepad's mark for changes that were not
+  saved) also stops the run before it does anything in that window, with
+  "Needs you" and the window to leave open; a program that puts no such
+  mark on its title is still covered by the typing rule. **Check it** says
+  the same of the box the first step types in.
 - **Allow it.** On **Schedules** its row says **Runs the recorded task
   “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
   also says each typing step with the text it will type every time, like

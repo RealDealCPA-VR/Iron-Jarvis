@@ -946,6 +946,9 @@ def test_a_save_box_path_runs_only_inside_the_tasks_folder(platform, desk, tmp_p
     T.add_schedule(platform)
     T.allow(platform)
     desk.acts.clear()
+    # A fresh Save box, holding its own name for the file (review 6: a Save
+    # box's name is checked as a path, never held to the typing rule).
+    desk.nodes = _save_nodes()
     status, words, _row = T.fire(platform)
     assert status == BR.DONE, words
     assert [(r["action"], r.get("dialog")) for r in desk.acts] == [("set_value", {"checked": str(want.resolve())})]
