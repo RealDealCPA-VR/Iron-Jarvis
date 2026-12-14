@@ -20,6 +20,13 @@ entry, names each):
   ``tests/test_next_leaps_42b_pool_queue.py``
   (``test_emergency_stop_holds_it_here_and_asks_nobody``, and the desk's own
   Emergency stop leaves no free slot there).
+* Review 4 of H-30: ``delegate_remote``, ``delegate``'s remote branch and
+  ``consult`` (a task or a question handed to a remote agent the user
+  registered, a paired computer among them): the phone's own chat never
+  arms them (below, through the real phone door and the real POST lane); a
+  run that started on its own is refused at the run door
+  (``tests/test_h30_emergency_stop_models.py``); the receiving Iron Jarvis
+  refuses at its task door (``tests/test_another_jarvis_v13570.py``).
 """
 
 from __future__ import annotations
@@ -68,3 +75,71 @@ async def test_emergency_stop_on_the_desk_refuses_a_coding_session_at_its_door_b
         _nothing_arrived(net, b)
     (rec,) = _records(a)
     assert rec.state == HO.FAILED and rec.outcome == HO.NOT_SENT
+
+
+class _Model:
+    """The POST lane's model: round 0 asks for one tool, round 1 answers."""
+
+    default_provider = "mock"
+
+    def __init__(self, call):
+        self.n = 0
+        self.call = call
+        self.offered: list[list[str]] = []
+
+    async def complete(self, **kw):
+        from iron_jarvis.providers.adapters.base import LLMResponse
+        from iron_jarvis.providers.router import RouteResult
+
+        self.offered.append([str(t.get("name")) for t in kw.get("tools") or []])
+        self.n += 1
+        calls = [self.call] if self.n == 1 else []
+        return RouteResult(LLMResponse(text="" if calls else "ok", tool_calls=calls, usage={}), "mock", "mock")
+
+
+@pytest.mark.parametrize("comm_trust", ["low", "full"])
+@pytest.mark.parametrize("name,args,words", [
+    ("delegate_remote", {"agent": "desk", "task": "add hello.py"}, "send this task to my other computer"),
+    ("delegate", {"agent_type": "remote:desk", "task": "add hello.py"}, "have a helper on my desk handle this"),
+    ("consult", {"agent": "remote:desk", "question": "add hello.py"}, "ask my desk what it thinks of this"),
+    ("send_to_computer", {"computer": "desk"}, "send this chat to my desk"),
+])
+async def test_the_phones_own_chat_hands_nothing_to_another_computer_under_emergency_stop(
+        tmp_path, monkeypatch, lan, comm_trust, name, args, words):
+    """Review 4 of H-30 (the reviewer's note: ``delegate_remote`` was not in
+    the survey). Through the real phone door and the real POST lane, with
+    THIS computer's Emergency stop on and the phone chat at either trust: a
+    model that asks to hand the work to the paired desk (each door that can)
+    is refused before anything leaves, because the phone's own chat never
+    arms any of them (ask-tier tools: the POST lane arms none from words or
+    from a lookup, and the phone door names none; ``consult`` is never a
+    chat tool). Not one request reaches the desk."""
+    from iron_jarvis.daemon.chat_turn import run_chat_turn
+    from iron_jarvis.providers.adapters.base import ToolCall
+    from tests._fakes.phone_back import telegram_back
+    from tests._fakes.phone_files import ME, poller
+    from tests.test_leap12c_peer_code import B_HOST, _rig, _say
+
+    a, b, net, repo, fake, _poll = await _rig(tmp_path, monkeypatch, lan)
+    p = a.state.platform
+    p.config.comm_trust = comm_trust
+    p.config.autonomy_kill_switch = True
+    model = _Model(ToolCall(id="c1", name=name, arguments=args))
+    monkeypatch.setattr(p, "router", model)
+    poll = poller(p, telegram_back(fake, chat_id=ME), turn=run_chat_turn)
+    poll.thread_store.resolve("tg", str(ME), "Val")
+    before = len(net.calls)
+    res = await _say(poll, fake, 1, words)
+    assert res["status"] == "chat", (res, fake.texts)
+    assert model.n == 2 and name not in model.offered[0], model.offered
+    sent = [c for c in net.calls[before:] if c["method"] != "GET" and B_HOST in c["url"]]
+    assert sent == [], [c["url"] for c in sent]
+    # Nothing ran here either: no ledger row of it says it ran.
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ToolInvocation
+
+    with session_scope(p.engine) as db:
+        rows = list(db.exec(select(ToolInvocation).where(ToolInvocation.tool == name)))
+    assert all(not r.ok for r in rows), [(r.ok, r.output) for r in rows]
