@@ -317,7 +317,7 @@ def test_a_leftover_whose_link_was_changed_is_removed_by_the_next_check(tmp_path
     sweep removes it too (21-c review), and only from git's OWN record of
     it: the owner's folder is as it was."""
     repo, base = _source(tmp_path)
-    left = B.proof_copy(str(repo), base, "fix_left")
+    left = B.proof_copy(str(repo), base, "fix_00a1")
     link = left / ".git"
     link.unlink()
     if how == "pointed":
@@ -338,7 +338,7 @@ def test_a_copy_that_cannot_be_removed_has_its_link_cut_first(tmp_path, monkeypa
     records (a git command run in it never acts on the owner's branch), and
     the next check's sweep removes the rest (21-c review)."""
     repo, base = _source(tmp_path)
-    left = B.proof_copy(str(repo), base, "fix_held")
+    left = B.proof_copy(str(repo), base, "fix_00b2")
     link = left / ".git"
     link.unlink()
     link.write_bytes(f"gitdir: {(repo / '.git').as_posix()}\n".encode())
@@ -416,7 +416,7 @@ def test_no_test_file_and_no_python_environment_are_said_not_guessed(tmp_path, e
     assert FP.holding_versions(str(repo), f"--contains={base}") == set()
     # The folder's OWN environment only: this tiny folder has no .venv.
     red = _commit_on(repo, "ij/red2", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
-    assert FP.prove_commit(str(repo), base, red, name="d") == FP.Proof(None, FP.NO_PYTHON)
+    assert FP.prove_commit(str(repo), base, red, name="fix_000d") == FP.Proof(None, FP.NO_PYTHON)
     assert _copies(repo) == []
 
 
@@ -469,9 +469,10 @@ def test_the_folders_own_python_environment_is_the_one_used(tmp_path):
 
 
 def test_only_a_proof_copy_is_ever_removed(tmp_path):
-    """``drop_proof_copy`` removes a linked copy named proof-… beside the
-    repository, and nothing else: not the owner's folder, not a session's
-    copy, not a plain folder of that name."""
+    """``drop_proof_copy`` removes a linked copy named proof-fix_<hex> beside
+    the repository, and nothing else: not the owner's folder, not a session's
+    copy, not a plain folder named proof-… (review 3: a session's copy named
+    proof-…, below)."""
     repo, base = _source(tmp_path)
     copy = B.proof_copy(str(repo), base, "fix_1")
     assert copy.name == "proof-fix_1" and B.is_proof_copy(copy) and (copy / "calc.py").exists()
@@ -494,8 +495,8 @@ def test_a_copy_an_earlier_check_left_behind_is_removed_by_the_next(tmp_path):
     check still running, and anything that is not a proof copy is left
     alone (21-c review)."""
     repo, base = _source(tmp_path)
-    old = B.proof_copy(str(repo), base, "fix_old")
-    young = B.proof_copy(str(repo), base, "fix_young")
+    old = B.proof_copy(str(repo), base, "fix_0001")
+    young = B.proof_copy(str(repo), base, "fix_0002")
     plain = old.parent / "proof-plain"
     plain.mkdir()
     long_ago = time.time() - 2 * B.PROOF_LEFTOVER_S
@@ -503,11 +504,96 @@ def test_a_copy_an_earlier_check_left_behind_is_removed_by_the_next(tmp_path):
         os.utime(folder, (long_ago, long_ago))
     red = _commit_on(repo, "ij/next", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
     # The next proof (this tiny folder has no .venv: it ends there, after the sweep).
-    assert FP.prove_commit(str(repo), base, red, name="fix_next") == FP.Proof(None, FP.NO_PYTHON)
+    assert FP.prove_commit(str(repo), base, red, name="fix_0003") == FP.Proof(None, FP.NO_PYTHON)
     assert not old.exists() and young.exists() and plain.exists()
-    assert _copies(repo) == ["proof-fix_young", "proof-plain"]
-    assert "proof-fix_old" not in git("worktree", "list", cwd=repo)
+    assert _copies(repo) == ["proof-fix_0002", "proof-plain"]
+    assert "proof-fix_0001" not in git("worktree", "list", cwd=repo)
     assert B.drop_proof_copy(str(repo), young) is True
+
+
+#: 21-c review 3: titles a session (Build › Code, a branched session, a
+#: night task's words, an attempt, a landing) may carry. Its copy of the
+#: folder is named ``branches.short_name(title)``: each of these starts
+#: "proof-", the shape the sweep used to take for a check's copy.
+_PROOF_LIKE_TITLES = ["Proof of concept for login", "proof-read the README", "proof_fix_00ab", "PROOF FIX 00ab"]
+WORK = b"an afternoon of work not yet committed\n"
+
+
+@pytest.mark.parametrize("title", _PROOF_LIKE_TITLES)
+@pytest.mark.parametrize("state", ["on-its-branch", "looking-at-an-older-commit"])
+def test_a_sessions_copy_named_like_a_check_is_never_removed(tmp_path, title, state):
+    """21-c review 3: every check first sweeps leftover check copies beside
+    the repository, and the sessions' own copies of the folder sit beside
+    them, each named after its title. A session titled "Proof of concept…"
+    had a folder named proof-…, so the sweep removed it once it was an hour
+    old, with the work in it not yet committed (nothing to the trash). A
+    check's copy is now one only by a name no session can have
+    (``proof-fix_<hex>``: a session's name is letters, digits and hyphens)
+    AND git's own record showing it detached, as the check made it. A
+    session on its branch, and one the owner detached to look at an older
+    commit, are both kept, by the sweep, by name, and by the next check."""
+    repo, base = _source(tmp_path)
+    wt = Path(B.start(str(repo), title=title)["worktree"])
+    assert wt.name.startswith("proof-"), wt.name  # the shape the sweep took
+    if state == "looking-at-an-older-commit":
+        git("switch", "-q", "--detach", base, cwd=wt)
+    work = wt / "src" / "my-work.txt"
+    work.parent.mkdir(parents=True, exist_ok=True)
+    work.write_bytes(WORK)
+    long_ago = time.time() - 2 * B.PROOF_LEFTOVER_S
+    os.utime(wt, (long_ago, long_ago))
+    assert B.sweep_proof_copies(str(repo)) == 0
+    assert B.drop_proof_copy(str(repo), wt) is False
+    # The next check's own sweep (this tiny folder has no .venv: it ends after it).
+    red = _commit_on(repo, "ij/next", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
+    assert FP.prove_commit(str(repo), base, red, name="fix_0003") == FP.Proof(None, FP.NO_PYTHON)
+    assert work.read_bytes() == WORK and B.listed_by_git(str(repo), wt)
+
+
+def test_no_sessions_name_is_ever_a_checks_name(tmp_path):
+    """The name half of the guard, without git: whatever a session's title,
+    its folder (``short_name``) is never named as a check's copy, and a
+    check's copy is ``proof-fix_<hex>`` and nothing looser."""
+    wt_dir = tmp_path / "ij-source.ij-worktrees"
+    for title in [*_PROOF_LIKE_TITLES, "proof-fix_00ab", "Proof-Fix_0A", "fix_00ab", "proof", "", "Pröof fix 1"]:
+        assert not B._proof_shaped(wt_dir / B.short_name(title)), title
+    assert B._proof_shaped(wt_dir / "proof-fix_0a1b2c3d4e5f")
+    for name in ("proof-plain", "proof-fix_", "proof-fix_00ab-1234", "proof-fix-00ab", "proof-FIX_00ab",
+                 "proof-fix_00g1"):
+        assert not B._proof_shaped(wt_dir / name), name
+
+
+def test_a_copy_with_a_checks_name_that_git_does_not_show_detached_is_never_removed(tmp_path):
+    """The record half: a worktree named exactly as a check's copy
+    (proof-fix_<hex>) but on a branch (made by hand, or one a fix's test
+    moved onto a branch) holds work Iron Jarvis did not make there. The
+    sweep, a removal by name and a new check under that name all leave it,
+    with its files."""
+    repo, base = _source(tmp_path)
+    wt = Path(B.worktrees_dir_for(str(repo))) / "proof-fix_00ab"
+    git("worktree", "add", "-q", "-b", "mine", str(wt), base, cwd=repo)
+    work = wt / "my-work.txt"
+    work.write_bytes(WORK)
+    assert B.is_proof_copy(wt) and B.listed_by_git(str(repo), wt)  # its name and its link are a check's
+    long_ago = time.time() - 2 * B.PROOF_LEFTOVER_S
+    os.utime(wt, (long_ago, long_ago))
+    assert B.sweep_proof_copies(str(repo)) == 0
+    assert B.drop_proof_copy(str(repo), wt) is False
+    with pytest.raises(B.GitRefused):
+        B.proof_copy(str(repo), base, "fix_00ab")
+    assert work.read_bytes() == WORK and B.listed_by_git(str(repo), wt)
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt) == "mine"
+
+
+def test_a_checks_copy_is_made_only_under_a_fixs_own_name(tmp_path):
+    """``proof_copy`` makes a copy only under a name the removal will know
+    again (``fix_<hex>``, a fix's id): any other name is refused before git
+    runs, so no copy is made that could never be removed."""
+    repo, base = _source(tmp_path)
+    for name in ("plain", "of-concept-88a8", "fix_", "fix_00ab/../x", "FIX_00AB", "fix-00ab", ""):
+        with pytest.raises(B.GitRefused):
+            B.proof_copy(str(repo), base, name)
+    assert _copies(repo) == [] and "proof-" not in git("worktree", "list", cwd=repo)
 
 
 # --------------------------------------------------------------------------- #

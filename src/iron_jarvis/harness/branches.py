@@ -2058,7 +2058,12 @@ def remove_worktree(home: Any, facts: dict[str, str]) -> dict[str, Any]:
 #: Next leaps 21-c: the name a fix's PROOF copy starts with, beside the
 #: sessions' copies in ``<repo>.ij-worktrees`` (``improve/fix_proof``).
 PROOF_PREFIX = "proof-"
-_PROOF_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
+#: 21-c review 3: a proof copy's WHOLE folder name: ``proof-`` and a fix's
+#: id (``fix_<hex>``, ``core/ids.new_id("fix")``). The sessions' copies sit
+#: in the same folder named ``short_name(title)``, letters, digits and
+#: hyphens only, so a session titled "Proof of concept…" is
+#: ``proof-of-concept-…``: never this shape, whatever its title.
+_PROOF_FOLDER = re.compile(r"proof-fix_[0-9a-f]{1,32}")
 
 
 def _guarded() -> list[str]:
@@ -2068,16 +2073,17 @@ def _guarded() -> list[str]:
 
 
 def _proof_shaped(p: Path) -> bool:
-    """Named :data:`PROOF_PREFIX`… inside a ``<repo>.ij-worktrees`` folder,
-    and a real folder (never a link to somewhere else)."""
-    return (p.is_absolute() and p.name.startswith(PROOF_PREFIX) and p.parent.name.endswith(WORKTREES_SUFFIX)
-            and not p.is_symlink() and not os.path.isjunction(p))
+    """Named as a proof copy (:data:`_PROOF_FOLDER`, the whole name) inside a
+    ``<repo>.ij-worktrees`` folder, and a real folder (never a link to
+    somewhere else)."""
+    return (p.is_absolute() and _PROOF_FOLDER.fullmatch(p.name) is not None
+            and p.parent.name.endswith(WORKTREES_SUFFIX) and not p.is_symlink() and not os.path.isjunction(p))
 
 
 def is_proof_copy(path: Any) -> bool:
-    """A proof's own copy: a LINKED worktree (its ``.git`` is a file) named
-    :data:`PROOF_PREFIX`… inside a ``<repo>.ij-worktrees`` folder. Nothing
-    else is ever removed as one."""
+    """A proof's own copy by its look: a LINKED worktree (its ``.git`` is a
+    file) named as one (:func:`_proof_shaped`). Removing one also needs
+    git's own record of it (:func:`drop_proof_copy`)."""
     p = Path(str(path or ""))
     return _proof_shaped(p) and (p / ".git").is_file()
 
@@ -2086,19 +2092,33 @@ def _same_place(path: Any) -> str:
     return os.path.normcase(os.path.realpath(str(path)))
 
 
-def listed_by_git(main: str, path: Any) -> bool:
-    """21-c review: git's OWN record of the repository, kept OUTSIDE the copy
-    (``git worktree list --porcelain`` in ``main``), names ``path`` as one of
-    its LINKED worktrees (never the main one). What a test run in a copy did
+def git_record_of(main: str, path: Any) -> "dict[str, Any] | None":
+    """21-c review: git's OWN record of ``path`` in the repository ``main``,
+    kept OUTSIDE the copy (``git worktree list --porcelain`` in ``main``),
+    when it names ``path`` as one of its LINKED worktrees (never the main
+    one): ``{"path", "detached", "branch"}``. What a test run in a copy did
     to the copy's own ``.git`` (pointed elsewhere, removed, a folder made in
-    its place) does not change that record. False when git cannot say.
-    BLOCKING."""
+    its place) does not change that record. None when it is not listed or
+    git cannot say. BLOCKING."""
     got = _g([*_guarded(), "worktree", "list", "--porcelain"], main, reads=True)
     if not got.ok:
-        return False
-    listed = [ln[len("worktree "):] for ln in str(got.out or "").splitlines() if ln.startswith("worktree ")]
+        return None
+    records: list[dict[str, Any]] = []
+    for ln in str(got.out or "").splitlines():
+        if ln.startswith("worktree "):
+            records.append({"path": ln[len("worktree "):], "detached": False, "branch": ""})
+        elif records and ln == "detached":
+            records[-1]["detached"] = True
+        elif records and ln.startswith("branch "):
+            records[-1]["branch"] = ln[len("branch "):]
     want = _same_place(path)
-    return any(_same_place(w) == want for w in listed[1:])
+    return next((r for r in records[1:] if _same_place(r["path"]) == want), None)
+
+
+def listed_by_git(main: str, path: Any) -> bool:
+    """Git's own record names ``path`` as a linked worktree
+    (:func:`git_record_of`). False when git cannot say. BLOCKING."""
+    return git_record_of(main, path) is not None
 
 
 def _writable_again(func: Any, path: Any, _exc: Any) -> None:
@@ -2142,17 +2162,30 @@ def drop_proof_copy(main: str, path: Any) -> bool:
     (:func:`listed_by_git`, outside the copy) has its link CUT first
     (:func:`_cut_link`) and is then removed as a folder (links inside it
     are removed, never followed), and git forgets it. A folder git's record
-    does not name is never removed. True when it is gone. BLOCKING; never
-    raises."""
+    does not name is never removed. True when it is gone.
+
+    21-c review 3: a session's own copy of the folder sits beside the proof
+    copies, named after its title, so "Proof of concept…" made a folder
+    named ``proof-…`` that the sweep removed with its uncommitted work.
+    Nothing is removed now unless it is a proof copy on BOTH counts: its
+    whole name is a proof copy's (:func:`_proof_shaped`, ``proof-fix_<hex>``,
+    a name no session can have) and git's own record shows it DETACHED, as
+    :func:`proof_copy` made it (sessions sit on ``ij/…`` branches; a
+    worktree with a proof copy's name on a branch is someone's work). A
+    proof copy that its test moved onto a branch is therefore left, never
+    removed. BLOCKING; never raises."""
     p = Path(str(path or ""))
     try:
         if not (main and Path(main).is_dir() and _proof_shaped(p)):
+            return not p.exists()
+        record = git_record_of(main, p)
+        if record is None or not record["detached"]:
             return not p.exists()
         from ..sandbox.room import git_link_problem
 
         if is_proof_copy(p) and not git_link_problem(p):
             _g([*_guarded(), "worktree", "remove", "--force", str(p)], main, timeout=START_S)
-        if p.exists() and listed_by_git(main, p):
+        if p.exists():
             _cut_link(p)
             shutil.rmtree(p, onexc=_writable_again)
         _forget_worktree(main, p)
@@ -2178,8 +2211,9 @@ def sweep_proof_copies(main: str, *, older_than_s: float = PROOF_LEFTOVER_S,
     otherwise never removed: a fix whose proof was recorded is never
     proved again. A younger copy may be a check still running: left alone.
     ``now``: the wall clock the folders' times are read on (injected by a
-    test). At most :data:`SWEEP_MAX`. How many are gone. BLOCKING; never
-    raises."""
+    test). Review 3: a session's copy beside them is never one, whatever
+    its title (:func:`drop_proof_copy`). At most :data:`SWEEP_MAX`. How
+    many are gone. BLOCKING; never raises."""
     gone = 0
     try:
         wt_dir = worktrees_dir_for(main)
@@ -2209,12 +2243,17 @@ def proof_copy(main: str, sha: str, name: str) -> Path:
     ``main`` — no branch is made, the main checkout's files, index and
     branch are untouched, and no hook of the repository runs (hooks pointed
     at an empty folder, ``sandbox/room.host_git_args``). A leftover of an
-    earlier proof of the same name is removed first. Bounded by
+    earlier proof of the same name is removed first. ``name`` is the fix's
+    id (``fix_<hex>``): any other is refused before git runs (review 3: a
+    copy made under another name would never be removed). Bounded by
     :data:`START_S`. Raises :class:`GitRefused` in words."""
     wt_dir = worktrees_dir_for(main)
     if not wt_dir or not Path(main).is_dir():
         raise GitRefused(NOT_A_REPO, 400)
-    path = Path(wt_dir) / f"{PROOF_PREFIX}{_PROOF_NAME.sub('-', str(name or 'fix'))[:60]}"
+    folder = f"{PROOF_PREFIX}{name or ''}"
+    if _PROOF_FOLDER.fullmatch(folder) is None:
+        raise GitRefused("The check's copy of the folder is made only under a fix's own name.", 400)
+    path = Path(wt_dir) / folder
     if path.exists():
         drop_proof_copy(main, path)
         if path.exists():
