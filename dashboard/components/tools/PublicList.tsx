@@ -16,7 +16,7 @@
  * it is shown as text, never as markup, and never reaches a model.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Globe, Plus, Search, X } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
 import { ErrorNote, LoaderInline } from "@/components/ui";
@@ -145,34 +145,44 @@ export function PublicResults({
   const [answer, setAnswer] = useState<PublicAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"search" | "more" | null>(null);
+  // One request per press: the press last sent, and the newest request (an
+  // older answer arriving late is dropped). Not undone by an effect's
+  // cleanup, so React running the effect twice in development (StrictMode)
+  // still sends the words once.
+  const sent = useRef("");
+  const newest = useRef(0);
 
   useEffect(() => {
-    let live = true;
+    const press = `${ask}\n${words}`;
+    if (sent.current === press) return;
+    sent.current = press;
+    const mine = ++newest.current;
     setBusy("search");
     setError(null);
     setAnswer(null);
     get<unknown>(searchPath(words), { timeoutMs: SEARCH_WAIT_MS })
       .then((res) => {
-        if (live) setAnswer(readAnswer(res));
+        if (newest.current === mine) setAnswer(readAnswer(res));
       })
       .catch((err) => {
-        if (live) setError(errorText(err));
+        if (newest.current === mine) setError(errorText(err));
       })
       .finally(() => {
-        if (live) setBusy(null);
+        if (newest.current === mine) setBusy(null);
       });
-    return () => {
-      live = false;
-    };
   }, [words, ask]);
 
   async function more() {
     if (!answer || !answer.next || busy) return;
+    // A new press while the next page is asked for wins (its answer is not
+    // joined to the old one).
+    const mine = newest.current;
     setBusy("more");
     setError(null);
     try {
       const shown = answer.results.map((r) => r.add_name);
       const next = readAnswer(await get<unknown>(searchPath(words, answer.next, shown), { timeoutMs: SEARCH_WAIT_MS }));
+      if (newest.current !== mine) return;
       // A result already shown (the same list entry, or the same name) is
       // not shown twice.
       const have = new Set([...shown, ...answer.results.map((r) => r.id).filter(Boolean)]);
@@ -183,9 +193,9 @@ export function PublicResults({
         left_out: answer.left_out + next.left_out,
       });
     } catch (err) {
-      setError(errorText(err));
+      if (newest.current === mine) setError(errorText(err));
     } finally {
-      setBusy(null);
+      if (newest.current === mine) setBusy(null);
     }
   }
 

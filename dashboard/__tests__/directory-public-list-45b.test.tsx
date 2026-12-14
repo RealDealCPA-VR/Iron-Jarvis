@@ -21,6 +21,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import type React from "react";
 
 const H = vi.hoisted(() => {
@@ -223,6 +224,29 @@ describe("the Directory's search reaches the public list of extensions", () => {
       "2 more were left out: the list does not say how Iron Jarvis can start them.",
     );
     expect(H.posts).toEqual([]);
+  });
+
+  it("one press is one request, even when React runs the page's effects twice", async () => {
+    // Development runs every effect twice (StrictMode); the words are still
+    // sent once per press.
+    H.answers = [answer([hosted()]), answer([hosted()])];
+    render(
+      <StrictMode>
+        <DirectoryPage />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(H.gets).toContain("/connectors"));
+    const box = screen.getByLabelText("Search connections") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "notes" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("public-result-example-notes");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(searches()).toEqual(["/mcp/public-search?q=notes"]);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(searches()).toHaveLength(2));
+    await screen.findByTestId("public-result-example-notes");
   });
 
   it("the line sends too, and the same words pressed again ask again", async () => {

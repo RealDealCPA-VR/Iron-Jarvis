@@ -69,6 +69,18 @@ window, every answer on the card reachable. `IJ_EXT_FIT_OUT=<folder>` writes
 the measurements, a screenshot and the page's errors per case; `IJ_E2E_DB`
 names the database of a daemon started on its own root.
 
+`e2e/public-list-fit.spec.ts` (next leaps 45-b) opens the Directory at
+390 × 844 and 1280 × 800, types `notes` in its search box (no request is seen
+until Enter), presses Enter, and measures the line "Not here? Search all
+public extensions" with what it sends, the results (a hosted one with a long
+name and address; one on this PC whose description was left out and that
+needs a key), Add's paste door rows and "Add selected", then the outcome with
+"Sign in with Example Cooperative". The public list's answer, the paste
+door's preview and its add are STUBBED in the browser; nothing reaches the
+real list. No sideways pan, every part inside the window, no page error.
+`IJ_45B_FIT_OUT=<folder>` writes the measurements, a screenshot per step and
+the console errors.
+
 `e2e/kept-note-fit.spec.ts` (next leaps 20-c) opens "Asked for, not in Iron
 Jarvis yet" at the foot of Improvements at 390 × 844 and 1280 × 900, with
 three notes kept into the fresh database by the real `misses.keep` and
