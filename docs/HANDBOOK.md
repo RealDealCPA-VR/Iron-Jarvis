@@ -277,8 +277,11 @@ Monday at 9."
   program the task works in; the second says yes for those programs and for
   this task. Jarvis must already be allowed to act in each program (the
   program's own **Read and act**). Until then a run stops with "Needs you"
-  and nothing is read or done. The yes for the task lasts 30 days; then the
-  row asks again. If the task's steps change, it asks again. Under Settings ›
+  and nothing is read or done. The yes is for the steps the row showed: if
+  the task was changed after the row showed it, **Allow** keeps nothing, says
+  so, and the row shows the new steps to read before you allow again. The
+  yes for the task lasts 30 days; then the row asks again. If the task's
+  steps change, it asks again. Under Settings ›
   Permissions & ledger › Programs, a program with that yes shows **May run
   with nobody there** with **Turn off** (two presses); nothing there turns it
   on. Switching the program to **No** or **Read only**, or adding it to
@@ -288,11 +291,18 @@ Monday at 9."
   by its kind and name (and the program's own id for it). If it is not there, or two match, the run stops at that
   step and says which; it never clicks a place on the screen. A program with
   no window open stops it "Needs you"; if earlier steps were done, it says how
-  many, and that the next run starts again from step 1. Anything that reads as deleting,
-  sending, paying or confirming (and Enter in a box) needs your OK, and with
-  nobody there the run stops with "Needs you" and does nothing in that step.
-  Saving a file goes only into the folder of the chat the task was saved
-  from, as in a chat. The orange border and **Stop Jarvis** show while it
+  many, and that the next run starts again from step 1. Wherever a run stops,
+  once earlier steps were done it says how many (**1 of 2 steps were done
+  before step 2; nothing more was done.**), never "Nothing was done". If the
+  program is open but from another place than when the task was saved (an
+  update can move a program), the run and **Check it** say so: let Jarvis act
+  in it again in a chat, then do the task again and save it. Anything that
+  reads as deleting, sending, paying or confirming (and Enter in a box) needs
+  your OK, and with nobody there the run stops with "Needs you" and does
+  nothing in that step. Saving a file goes only into the folder of the chat
+  the task was saved from, as in a chat: a path for a Save box outside that
+  folder is refused when you save the task, and every run checks it again
+  before it is typed. The orange border and **Stop Jarvis** show while it
   acts, and the Stop key works; **Emergency stop** stops a run before its next
   step. It acts only while the Iron Jarvis app is open on this PC.
 - **Done only with proof.** A run says **Done** only when every check passed
