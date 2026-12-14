@@ -364,6 +364,14 @@ def test_one_run_is_graded_after_it_with_the_tests_laid_on_top(tmp_path, monkeyp
     task = only_task(engine, repo)
     seen: dict = {}
     _scripted(platform, monkeypatch, write_mul=write_mul, seen=seen)
+    # The run's own folders, in a place of this test's own (another test's
+    # run may use the system's temporary folder at the same time).
+    from iron_jarvis.harness_bench import bench
+
+    monkeypatch.setattr(bench, "AGENT_RUNS_PARENT", str(tmp_path / "runs"))
+    made: list = []
+    real_make = bench.make_agent_root
+    monkeypatch.setattr(bench, "make_agent_root", lambda: made.append(real_make()) or made[-1])
     ref, why = R.claim(engine, task, "scripted", "s", version="9.9.9", night="2026-12-10")
     assert ref and not why
     d = SimpleNamespace(platform=platform)
@@ -382,9 +390,7 @@ def test_one_run_is_graded_after_it_with_the_tests_laid_on_top(tmp_path, monkeyp
     assert facts["room"] == R.NOT_SEALED and facts["task"] == task.ref
     # The user's own folder is untouched, and the run's folders are gone.
     assert (repo / "calc.py").read_text(encoding="utf-8") == CALC_MUL
-    from iron_jarvis.harness_bench.bench import agent_runs_root
-
-    assert not any((agent_runs_root()).glob("*/work")) if agent_runs_root().is_dir() else True
+    assert len(made) == 2 and not any(folder.exists() for folder in made), made
 
 
 def test_a_request_carrying_a_graded_line_is_never_sent(tmp_path, monkeypatch):
@@ -766,14 +772,14 @@ def test_emergency_stop_turned_on_during_the_grade_ends_its_check(tmp_path, monk
     kept_piece(engine, repo)
     task = only_task(engine, repo)
     _script(platform, monkeypatch, [[("write_file", {"path": "calc.py", "content": CALC_MUL})], "Done."], [])
-    real_export = R.export
+    real_lay = R.lay_grade
 
-    def export(task, rev, dest, *, paths=()):
-        if paths:  # the grade's tests are laid on: the run is over
-            platform.config.autonomy_kill_switch = True
-        return real_export(task, rev, dest, paths=paths)
+    def lay_grade(task, folder, kept):
+        # The grade's tests are being laid on: the run is over.
+        platform.config.autonomy_kill_switch = True
+        return real_lay(task, folder, kept)
 
-    monkeypatch.setattr(R, "export", export)
+    monkeypatch.setattr(R, "lay_grade", lay_grade)
     ref, _why = R.claim(engine, task, "scripted", "s", version="9.9.9", night="2026-12-10")
     try:
         got, why = asyncio.run(R.run_task(SimpleNamespace(platform=platform), task, "scripted", "s", ref,
@@ -949,6 +955,31 @@ def test_a_change_that_also_holds_another_sessions_work_is_never_a_task(tmp_path
     two_reply_session(engine, repo, [("t1", "Add sub to calc.py.", ("calc.py", "tests/test_sub.py"),
                                       "2026-12-01T10:30:00")], sid="s2")
     assert _made(engine, repo) == []
+
+
+def test_a_change_that_may_hold_work_whose_files_are_not_known_is_never_a_task(tmp_path, engine):
+    """Another session's reply changed files only through a command (its
+    files are not known) after the folder's last commit and before the
+    change: it may be in the change. No task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": SUB, "tests/test_mul.py": TEST_MUL,
+                                         "tests/test_sub.py": TEST_SUB})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    two_reply_session(engine, repo, [("t1", "Add sub with a script.", (), "2026-12-01T10:30:00")], sid="s2")
+    assert _made(engine, repo) == []
+
+
+def test_other_work_on_files_the_change_did_not_touch_leaves_it_a_task(tmp_path, engine):
+    """Another session changed a file the change never touched (and it is
+    not committed yet): not in the change, so the change is still a task."""
+    repo = _shop(tmp_path)
+    one = commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")],
+                      sid="s1")
+    two_reply_session(engine, repo, [("t1", "Write a README.", ("README.md",), "2026-12-01T10:30:00")], sid="s2")
+    made = _made(engine, repo)
+    assert [(t.ref, t.commit) for t in made] == [("s1:t1", one)]
 
 
 def test_other_work_kept_by_an_earlier_commit_leaves_the_change_a_task(tmp_path, engine):

@@ -281,19 +281,23 @@ window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
 you committed, merged or opened a pull request for, whose own check passed)
 and gives it again to the models in this folder's record:
 
-- the request is your own first message of that coding session, so only the
-  first change you kept in that session is used (a later change answered a
-  later message), and a change you committed once after several replies is
-  one test, not several;
+- the request is your own first message of that coding session, so a change
+  is used only when it answered that message: a reply to a later message, or
+  one you steered while it ran, is not used, and neither is a change you
+  committed together with work you asked for later in the session or in
+  another session, so a model is not graded on work its request did not ask
+  for. Two replies to that first message that you committed once are one
+  test, not two;
 - the model starts from a copy of the folder as it was just before that
   change: its files only, with no history, nothing you did later and none of
   the tests that change added;
 - when the model is done, the folder's own check (the command its reply ran)
-  runs on a copy of its work with those tests laid on top, and with the files
-  the check itself runs put back as the folder had them (its runner and its
-  settings, such as `pytest.ini` or `package.json`, where your change left
-  them as they were), so a model cannot pass by changing the runner. Passing
-  is a pass.
+  runs on a copy of its work in which the test files are exactly the ones
+  your change left (its new tests laid on top; a test the model added is
+  removed, one it changed is put back), and so are the check's own runner
+  and settings in any folder, such as `conftest.py`, `pytest.ini` or
+  `package.json` (one the model added is removed; one your change itself
+  changed is part of the work, so the model's own stays). Passing is a pass.
 
 A change is used only when its check passes on the change you kept and does
 not pass on the folder before it, so a fail is the model's, never a missing
@@ -313,6 +317,10 @@ the same line.
   one that bills per use, and only while each account is under 70% of its
   limits (read before each test and every minute during one). Work you kept
   Local only is tested only on a model that stays on your network.
+- A test asks the model being tested and no other: your team's reviewer does
+  not read a test's plan or its change, even with **Hand work to my team
+  first** on, and a test in which something asks another model is stopped
+  there, without sending it, and is not counted.
 - At most 4 tests a night, every folder together, one model at a time, each
   at most 40 requests to the model (a test that reaches them is graded on
   what it made). This cap is its own: the night review's limit does not count
@@ -351,7 +359,8 @@ look goes on to your next change.
 has no git history for the room to use), and each test's record says so. Only
 the models of Chat › Code are tested: Build › Code's coding tools (Claude
 Code, Codex and the rest) are not started at night. Only Chat › Code changes
-are used as tests.
+are used as tests. Edits you made by hand and committed together with a
+reply's work cannot be told apart from that reply's work.
 
 ---
 
