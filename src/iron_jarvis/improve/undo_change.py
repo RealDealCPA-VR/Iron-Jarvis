@@ -259,6 +259,15 @@ def way_of(db: Any, kind: str, ref: str, key: str = "") -> dict[str, Any]:
         # 18-c: no way back here (an extension is removed on its own page);
         # its id is kept so the result links to it.
         return {"way": WAY_NONE, "why": "", "extension": str(key)}
+    if kind == M.KIND_SELF_FIX:
+        # 21-c review: no way back here (a fix is taken out in the source
+        # folder); its coding session is kept so the result links THERE,
+        # never to Improvements, the page it is already on.
+        from .models import SelfFixRecord
+
+        fix = db.get(SelfFixRecord, str(ref or ""))
+        thread = str(getattr(fix, "thread_id", "") or "") if fix is not None else ""
+        return {"way": WAY_NONE, "why": "", "thread": thread} if thread else {"way": WAY_NONE, "why": ""}
     return {"way": WAY_NONE, "why": ""}
 
 

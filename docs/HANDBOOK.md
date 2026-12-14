@@ -137,12 +137,13 @@ the fix added or changed twice, in its own copy of the folder: first with the
 fix (they must pass), then on the code from before the fix. The fix on
 Improvements, and in chat, then adds one sentence:
 
-- "Its new test fails on the code before the fix." The test catches the
-  problem the fix is for.
-- "Its new test does not fail without the fix, so it may not test the
-  problem." Read the change before you keep it.
-- "Whether its new test fails without the fix could not be shown: …" with
-  the reason: the fix added or changed no test file, its test is not a Python
+- "The test it added or changed fails on the code before the fix." The test
+  catches the problem the fix is for. (A fix often puts its test in a test
+  file that was already there, so the line before may say "no new tests".)
+- "The test it added or changed does not fail without the fix, so it may not
+  test the problem." Read the change before you keep it.
+- "Whether the test it added or changed fails without the fix could not be
+  shown: …" with the reason: the fix added or changed no test file, its test is not a Python
   test, its test did not pass even with the fix, the check ran past 10
   minutes, your source folder has no Python environment of its own, or the
   fix's night task ran in the sealed room.

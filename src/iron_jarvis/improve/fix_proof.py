@@ -4,7 +4,8 @@ the change").
 
 TWO PROOFS, each from Iron Jarvis's own records, never from a model's words:
 
-1. ITS NEW TEST FAILS ON THE CODE BEFORE THE FIX (:func:`prove_commit`). A
+1. THE TEST IT ADDED OR CHANGED FAILS ON THE CODE BEFORE THE FIX
+   (:func:`prove_commit`). A
    fix whose night task ended with tests passed (21-b's ``ready``) has its
    test files run twice in Iron Jarvis's OWN copy of the folder
    (``harness/branches.proof_copy``: a detached copy at the fix's commit,
@@ -79,19 +80,19 @@ PASSED, FAILED, NOT_RUN, TIMED_OUT, STOPPED = "passed", "failed", "not_run", "ti
 # Why a proof could not be shown (each ends the sentence
 # ``self_fix.PROOF_UNKNOWN``).
 NO_TEST = "it added or changed no test file"
-NOT_PYTHON = "its new test is not a Python test, the only kind this check runs"
+NOT_PYTHON = "its test is not a Python test, the only kind this check runs"
 NO_BASE = "the commit its branch started from is not known"
 NO_PYTHON = "the source folder has no Python environment of its own to run it with"
 UNTRUSTED = "the source folder's Python environment could not be pointed at the check's copy"
 NO_COPY = "its own copy of the folder could not be made"
-NOT_GREEN = "its new test did not pass with the fix in its own copy of the folder"
+NOT_GREEN = "its test did not pass with the fix in its own copy of the folder"
 TOO_LONG = "the check did not finish within 10 minutes, so it was stopped"
-NOT_RUN_BEFORE = "its new test could not be run on the code before the fix"
+NOT_RUN_BEFORE = "its test could not be run on the code before the fix"
 FAULT = "the check itself failed"
 #: The test, run with the fix, changed its copy's link to the folder's
 #: records (``.git``): Iron Jarvis's own git never runs there after it
 #: (``sandbox/room.git_link_problem``), so the owner's folder is never moved.
-LINK_CHANGED = "its new test changed how its copy links to your folder, so nothing more was run there"
+LINK_CHANGED = "its test changed how its copy links to your folder, so nothing more was run there"
 #: The fix's night task ran in the sealed room (29-a): its test is never run
 #: on this PC by itself, outside the room.
 SEALED = "its night task ran in the sealed room, and this check runs only on this PC"
@@ -244,8 +245,19 @@ def prove_commit(main: str, base: str, sha: str, *, name: str, python: str = "",
                  budget_s: float = PROOF_S) -> Proof:
     """The proof (the module docstring, part 1) for the fix at ``sha`` whose
     branch started at ``base``, in the source folder ``main``. ``python``:
-    a given interpreter instead of the folder's own (a test). BLOCKING;
-    never raises."""
+    a given interpreter instead of the folder's own (a test). The WHOLE
+    proof runs in ``core/procs``' background lane (21-c review): its git
+    children too start below normal priority, not only the test child.
+    BLOCKING; never raises."""
+    from ..core import procs
+
+    with procs.background_lane():
+        return _prove_commit(main, base, sha, name=name, python=python, clock=clock, stop=stop,
+                             budget_s=budget_s)
+
+
+def _prove_commit(main: str, base: str, sha: str, *, name: str, python: str,
+                  clock: Callable[[], float], stop: Callable[[], bool], budget_s: float) -> Proof:
     from ..harness import branches as B
 
     deadline = clock() + max(1.0, float(budget_s))
@@ -266,6 +278,8 @@ def prove_commit(main: str, base: str, sha: str, *, name: str, python: str = "",
         return Proof(None, NOT_PYTHON)
     if stop():
         return Proof(None, stopped=True)
+    # 21-c review: a copy an earlier check could not remove goes now.
+    B.sweep_proof_copies(main)
     try:
         copy = B.proof_copy(main, sha, name)
     except B.GitRefused:

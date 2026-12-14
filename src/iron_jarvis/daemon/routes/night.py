@@ -1656,29 +1656,48 @@ _PROOF_STOP_ATTR = "_self_fix_proof_stop"
 
 def stop_proof(platform: Any) -> None:
     """The daemon goes down: a running proof kills its test child and
-    records nothing (it runs again after the next start). Never raises."""
-    event = getattr(platform, _PROOF_STOP_ATTR, None)
-    if event is not None:
+    records nothing (it runs again after the next start), and none starts
+    after this (the switch is made here when no proof made it yet). Never
+    raises."""
+    import threading
+
+    try:
+        event = getattr(platform, _PROOF_STOP_ATTR, None)
+        if event is None:
+            event = threading.Event()
+            setattr(platform, _PROOF_STOP_ATTR, event)
         event.set()
+    except Exception:  # noqa: BLE001 — shutdown never raises
+        log.warning("the fix proof's stop could not be set", exc_info=True)
 
 
 def start_proof(d: Any) -> bool:
-    """Next leaps 21-c: a ready fix whose new test has not been checked
-    against the code before it gets its proof (``self_fix.prove``) on a
-    tracked background task, ONE at a time, never inside the night pass's
-    lock (a proof may take minutes), only while Self-development is on and
-    Emergency stop is not engaged. True when one started. Never raises."""
+    """Next leaps 21-c: a ready fix whose test has not been checked against
+    the code before it gets its proof (``self_fix.prove``) on a tracked
+    background task, ONE at a time, never inside the night pass's lock (a
+    proof may take minutes), only while Self-development is on, Emergency
+    stop is not engaged, and the night window is open
+    (``harness/night.window_open``, the night shift's own clock). Paced like
+    the night review (G7, the plan's pacing table: "Night window, idle"):
+    once there is a fix to prove, the task runs it only while Iron Jarvis is
+    idle (``night_review.busy_reason``: nothing working, no chat used in the
+    last 30 minutes, no night task running); otherwise the next pass tries
+    again. True when its task started. Never raises."""
     try:
         platform = d.platform
         config = getattr(platform, "config", None)
         if getattr(config, "self_dev_enabled", False) is not True or _emergency(d):
             return False
+        at = N.now_local()
+        if not N.window_open(config, at):
+            return False  # 21-c review: night window only, never in the working day
         running = getattr(platform, _PROOF_ATTR, None)
         if running is not None and not running.done():
             return False
         loop = asyncio.get_running_loop()
         import threading
 
+        from ...improve import night_review as NR
         from ...improve import self_fix as SF
 
         stop = getattr(platform, _PROOF_STOP_ATTR, None)
@@ -1690,8 +1709,13 @@ def start_proof(d: Any) -> bool:
 
         async def _run() -> None:
             try:
-                if await asyncio.to_thread(SF.to_prove, platform.engine) is not None:
-                    await asyncio.to_thread(SF.prove, platform.engine, config, stop=stop.is_set)
+                if await asyncio.to_thread(SF.to_prove, platform.engine) is None:
+                    return
+                busy = await asyncio.to_thread(NR.busy_reason, d, at)
+                if busy:
+                    log.debug("self fix proof waits: %s", busy)
+                    return  # not idle: the next pass tries again
+                await asyncio.to_thread(SF.prove, platform.engine, config, stop=stop.is_set)
             except Exception:  # noqa: BLE001 — tried again at the next pass
                 log.warning("self fix proof failed", exc_info=True)
 

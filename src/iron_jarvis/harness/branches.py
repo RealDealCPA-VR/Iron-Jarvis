@@ -2088,9 +2088,48 @@ def drop_proof_copy(main: str, path: Any) -> bool:
             _g([*_guarded(), "worktree", "remove", "--force", str(p)], main, timeout=START_S)
             _forget_worktree(main, p)
         return not p.exists()
-    except Exception:  # noqa: BLE001 — a leftover is removed by the next proof of the same fix
+    except Exception:  # noqa: BLE001 — a leftover is removed by the next proof (sweep_proof_copies)
         log.warning("a proof's copy of the folder could not be removed", exc_info=True)
         return False
+
+
+#: 21-c review: a proof's copy older than this is a LEFTOVER (a proof is
+#: bounded at 10 minutes): the next proof removes it.
+PROOF_LEFTOVER_S = 3600.0
+#: The most leftovers one sweep removes.
+SWEEP_MAX = 10
+
+
+def sweep_proof_copies(main: str, *, older_than_s: float = PROOF_LEFTOVER_S,
+                       now: "float | None" = None) -> int:
+    """21-c review: remove the proof copies (:func:`is_proof_copy` only)
+    beside ``main`` whose folder last changed more than ``older_than_s``
+    ago. A copy whose removal failed after its proof (a file another program
+    held) is otherwise never removed: a fix whose proof was recorded is never
+    proved again. A younger copy may be a check still running: left alone.
+    ``now``: the wall clock the folders' times are read on (injected by a
+    test). At most :data:`SWEEP_MAX`. How many are gone. BLOCKING; never
+    raises."""
+    gone = 0
+    try:
+        wt_dir = worktrees_dir_for(main)
+        if not wt_dir or not Path(wt_dir).is_dir():
+            return 0
+        moment = time.time() if now is None else float(now)
+        for child in sorted(Path(wt_dir).iterdir()):
+            if gone >= SWEEP_MAX:
+                break
+            if not child.name.startswith(PROOF_PREFIX) or not is_proof_copy(child):
+                continue
+            try:
+                age = moment - child.stat().st_mtime
+            except OSError:
+                continue
+            if age > older_than_s and drop_proof_copy(main, child):
+                gone += 1
+    except Exception:  # noqa: BLE001 — tried again at the next proof
+        log.warning("leftover copies of the folder could not be swept", exc_info=True)
+    return gone
 
 
 def proof_copy(main: str, sha: str, name: str) -> Path:

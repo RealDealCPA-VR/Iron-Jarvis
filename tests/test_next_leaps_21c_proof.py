@@ -5,8 +5,9 @@ Pinned here:
 
 * A ready fix's new test is run on the code BEFORE the fix, in Iron Jarvis's
   own copy of the folder (``improve/fix_proof.prove_commit``): a real
-  failing-then-passing test reads "Its new test fails on the code before the
-  fix."; a test that always passes reads "…may not test the problem."; a
+  failing-then-passing test reads "The test it added or changed fails on the
+  code before the fix." (a test added to an existing file too); a test that
+  always passes reads "…may not test the problem."; a
   test that does not pass even with the fix, no test, no environment: said
   so, never a guess.
 * The test child goes through ``core/procs.spawn`` in the background lane,
@@ -30,9 +31,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,9 +46,10 @@ from sqlmodel import select
 from iron_jarvis.core import procs
 from iron_jarvis.core.db import init_db, make_engine, session_scope
 from iron_jarvis.core.ids import new_id
-from iron_jarvis.core.models import ChatThreadRecord, ToolInvocation
+from iron_jarvis.core.models import ChatThreadRecord, PermissionMode, ToolInvocation
 from iron_jarvis.harness import branches as B
 from iron_jarvis.harness import failure_kind as FK
+from iron_jarvis.harness import night as N
 from iron_jarvis.improve import fix_proof as FP
 from iron_jarvis.improve import metrics as M
 from iron_jarvis.improve import results as R
@@ -70,6 +74,10 @@ FIXED = b"def add(a, b):\n    return a + b\n"
 RED_TEST = b"from calc import add\n\n\ndef test_add_adds():\n    assert add(2, 3) == 5\n"
 ALWAYS_TEST = b"def test_always():\n    assert True\n"
 NEVER_TEST = b"def test_never():\n    assert False\n"
+#: A fix that ADDS what its test imports: on the code before it the test
+#: cannot even be collected (pytest's exit 2).
+MUL_FIXED = FIXED + b"\n\ndef mul(a, b):\n    return a * b\n"
+MUL_TEST = b"from calc import mul\n\n\ndef test_mul_multiplies():\n    assert mul(2, 3) == 6\n"
 
 
 @pytest.fixture
@@ -111,14 +119,15 @@ def _source(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _ready(engine, repo: Path, base: str, sha: str, *, title: str = "the PDF reader fails",
-           setup: "str | None" = "") -> str:
+           setup: "str | None" = "", new_tests: int = 1) -> str:
     """A ready fix and its night task's coding session (``setup`` its stored
-    setup; None = no session row, as when it was deleted)."""
+    setup; None = no session row, as when it was deleted). ``new_tests``: the
+    test files it ADDED, as 21-b's ``task_facts`` counts them."""
     thread = new_id("chat")
     fix = SelfFixRecord(id=new_id("fix"), title=title, source=SF.SOURCE_TOOL, key=f"tool:{TOOL}", tool=TOOL,
                         status="ready", night_task_id="night_x", thread_id=thread, branch="ij/fix",
                         commit_sha=sha,
-                        facts_json=json.dumps({"files": 2, "new_tests": 1, "tests": "passed", "commit": sha,
+                        facts_json=json.dumps({"files": 2, "new_tests": new_tests, "tests": "passed", "commit": sha,
                                                "folder": str(repo), "base_commit": base, "ready": True}))
     with session_scope(engine) as db:
         if setup is not None:
@@ -168,7 +177,7 @@ def test_a_fix_whose_new_test_fails_before_it_says_so_and_the_folder_is_untouche
     assert proof["red_before"] is True and proof["why"] == "", proof
     words = SF.state_words("ready", _facts(engine, fix_id))
     assert words == ("A fix is ready on its own branch: 2 files changed, 1 new test, tests passed. "
-                     "Its new test fails on the code before the fix."), words
+                     "The test it added or changed fails on the code before the fix."), words
     # No hook of the repository ran; its own copy is gone, git forgot it, and
     # the owner's copy is as it was.
     assert not marker.exists()
@@ -187,7 +196,7 @@ def test_a_fix_whose_new_test_always_passes_says_it_may_not_test_the_problem(tmp
     facts = _facts(engine, fix_id)
     assert facts["proof"]["red_before"] is False, facts
     assert SF.state_words("ready", facts).endswith(
-        " Its new test does not fail without the fix, so it may not test the problem.")
+        " The test it added or changed does not fail without the fix, so it may not test the problem.")
 
 
 def test_a_test_that_fails_even_with_the_fix_shows_nothing_it_cannot_prove(tmp_path, engine):
@@ -199,19 +208,48 @@ def test_a_test_that_fails_even_with_the_fix_shows_nothing_it_cannot_prove(tmp_p
     facts = _facts(engine, fix_id)
     assert facts["proof"]["red_before"] is None and facts["proof"]["why"] == FP.NOT_GREEN
     assert SF.proof_words(facts) == (
-        "Whether its new test fails without the fix could not be shown: its new test did not pass with the fix "
-        "in its own copy of the folder.")
+        "Whether the test it added or changed fails without the fix could not be shown: its test did not pass "
+        "with the fix in its own copy of the folder.")
 
 
 def test_a_changed_test_file_is_checked_with_the_old_code(tmp_path, engine):
     """A fix that adds its test to an EXISTING test file: that file, as the
-    fix left it, is what runs on the code before the fix."""
+    fix left it, is what runs on the code before the fix. 21-b counts no NEW
+    test file then ("no new tests"), so the proof's sentence speaks of the
+    test it added OR CHANGED, never of "its new test" (21-c review 1)."""
     repo, base = _source(tmp_path)
     sha = _commit_on(repo, "ij/changed", base, {"calc.py": FIXED, "tests/test_old.py": RED_TEST}, "fix in place")
     assert FP.changed_test_side(str(repo), base, sha) == (["tests/test_old.py"], ["tests/test_old.py"])
-    fix_id = _ready(engine, repo, base, sha)
+    assert SF.new_test_files(str(repo), sha, base=base) == []  # 21-b's count: no new test file
+    fix_id = _ready(engine, repo, base, sha, new_tests=0)
     assert SF.prove(engine, _config(), python=PY) == fix_id
     assert _facts(engine, fix_id)["proof"]["red_before"] is True
+    assert SF.state_words("ready", _facts(engine, fix_id)) == (
+        "A fix is ready on its own branch: 2 files changed, no new tests, tests passed. "
+        "The test it added or changed fails on the code before the fix.")
+
+
+def test_a_test_of_something_only_the_fix_adds_fails_before_it(tmp_path, engine, monkeypatch):
+    """The commonest real proof: the test imports what only the fix adds
+    (``calc.mul``), so on the code before the fix pytest cannot even collect
+    it and ends with exit 2, never 1. That is "fails before", never "could
+    not be run" (21-c review 2)."""
+    repo, base = _source(tmp_path)
+    sha = _commit_on(repo, "ij/mul", base, {"calc.py": MUL_FIXED, "tests/test_mul.py": MUL_TEST}, "add mul")
+    runs: list = []
+    real = FP.run_tests
+
+    def spy(*a, **kw):
+        got = real(*a, **kw)
+        runs.append(got)
+        return got
+
+    monkeypatch.setattr(FP, "run_tests", spy)
+    fix_id = _ready(engine, repo, base, sha)
+    assert SF.prove(engine, _config(), python=PY) == fix_id
+    assert runs == [(FP.PASSED, 0), (FP.FAILED, 2)], runs  # with the fix; then not collected before it
+    proof = _facts(engine, fix_id)["proof"]
+    assert proof["red_before"] is True and proof["why"] == "", proof
 
 
 def test_a_test_that_points_its_copy_at_your_folder_never_moves_your_branch(tmp_path, engine):
@@ -279,7 +317,8 @@ def test_a_fix_whose_night_task_ran_sealed_is_never_run_on_this_pc(tmp_path, eng
     proof = _facts(engine, fix_id)["proof"]
     assert proof["red_before"] is None and proof["why"] == why, proof
     assert seen["spawned"] == [] and _copies(repo) == []  # no test child, no copy
-    assert SF.proof_words(_facts(engine, fix_id)) == f"Whether its new test fails without the fix could not be shown: {why}."
+    assert SF.proof_words(_facts(engine, fix_id)) == (
+        f"Whether the test it added or changed fails without the fix could not be shown: {why}.")
     # No session named: not known either. (An unsealed one, every other
     # test's default, runs it.)
     assert SF.sealed_of(engine, "") is None
@@ -322,6 +361,29 @@ def test_only_a_proof_copy_is_ever_removed(tmp_path):
     git("worktree", "remove", "--force", str(session), cwd=repo)
 
 
+def test_a_copy_an_earlier_check_left_behind_is_removed_by_the_next(tmp_path):
+    """A copy whose removal failed (a file another program held) would stay
+    for ever: a fix whose proof was recorded is never proved again. The next
+    proof sweeps proof copies older than an hour; a younger one may be a
+    check still running, and anything that is not a proof copy is left
+    alone (21-c review)."""
+    repo, base = _source(tmp_path)
+    old = B.proof_copy(str(repo), base, "fix_old")
+    young = B.proof_copy(str(repo), base, "fix_young")
+    plain = old.parent / "proof-plain"
+    plain.mkdir()
+    long_ago = time.time() - 2 * B.PROOF_LEFTOVER_S
+    for folder in (old, plain):
+        os.utime(folder, (long_ago, long_ago))
+    red = _commit_on(repo, "ij/next", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
+    # The next proof (this tiny folder has no .venv: it ends there, after the sweep).
+    assert FP.prove_commit(str(repo), base, red, name="fix_next") == FP.Proof(None, FP.NO_PYTHON)
+    assert not old.exists() and young.exists() and plain.exists()
+    assert _copies(repo) == ["proof-fix_young", "proof-plain"]
+    assert "proof-fix_old" not in git("worktree", "list", cwd=repo)
+    assert B.drop_proof_copy(str(repo), young) is True
+
+
 # --------------------------------------------------------------------------- #
 # the child: core/procs, bounded, killed as a tree
 # --------------------------------------------------------------------------- #
@@ -344,11 +406,13 @@ class _Child:
 
 def _fake_procs(monkeypatch, clock: list[float], step: float) -> dict:
     """Only the TEST child is a stand-in; git still runs for real."""
-    seen: dict = {"spawned": [], "killed": 0, "released": 0}
+    seen: dict = {"spawned": [], "killed": 0, "released": 0, "git_lanes": []}
     real_spawn, real_kill, real_release = procs.spawn, procs.kill_tree, procs.release
 
     def spawn(argv, **kw):
         if list(argv[1:3]) != ["-m", "pytest"]:
+            if Path(str(argv[0])).stem.lower() == "git":
+                seen["git_lanes"].append(kw.get("background") or procs.in_background_lane())
             return real_spawn(argv, **kw)
         seen["spawned"].append((list(argv), kw))
         return _Child(clock, step)
@@ -386,12 +450,18 @@ def test_the_test_child_goes_through_core_procs_and_is_killed_at_ten_minutes(tmp
     assert kw["background"] is True and kw["stdout"] == subprocess.DEVNULL and kw["stdin"] == subprocess.DEVNULL
     assert Path(kw["cwd"]).name == f"proof-{fix_id}"
     assert seen["killed"] == 1 and seen["released"] == 1
+    # 21-c review: its git children run below normal priority too (the
+    # whole proof is in the background lane), not only the test child.
+    assert seen["git_lanes"] and all(seen["git_lanes"]), seen["git_lanes"]
     assert _copies(repo) == []
     assert SF.proof_words(_facts(engine, fix_id)).endswith(
         "could not be shown: the check did not finish within 10 minutes, so it was stopped.")
 
 
-def test_emergency_stop_kills_the_child_and_records_nothing(tmp_path, engine, monkeypatch):
+@pytest.mark.parametrize("switch", ["emergency_stop", "self_development_off"])
+def test_emergency_stop_kills_the_child_and_records_nothing(tmp_path, engine, monkeypatch, switch):
+    """Emergency stop, or Self-development switched off, WHILE the test
+    child runs: its tree is killed at once and nothing is recorded."""
     repo, base = _source(tmp_path)
     sha = _commit_on(repo, "ij/stopme", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "fix")
     fix_id = _ready(engine, repo, base, sha)
@@ -401,7 +471,10 @@ def test_emergency_stop_kills_the_child_and_records_nothing(tmp_path, engine, mo
 
     def stop_after_first_wait() -> bool:
         if clock[0] >= 1.0:
-            config.autonomy_kill_switch = True
+            if switch == "emergency_stop":
+                config.autonomy_kill_switch = True
+            else:
+                config.self_dev_enabled = False
         return False
 
     assert SF.prove(engine, config, python=PY, clock=lambda: clock[0], stop=stop_after_first_wait) is None
@@ -446,6 +519,14 @@ def test_the_proof_is_written_only_on_the_same_ready_fix(tmp_path, engine, monke
 # --------------------------------------------------------------------------- #
 # the night pass: ONE proof in the background, the words on the page
 # --------------------------------------------------------------------------- #
+def _night_at(day: datetime, hour: int) -> datetime:
+    """``hour`` o'clock local on the day after ``day``: always later than
+    every row this test writes on the real clock, so none of them reads as a
+    chat used in the last 30 minutes."""
+    nxt = (day + timedelta(days=1)).date()
+    return datetime(nxt.year, nxt.month, nxt.day, hour, 0).astimezone()
+
+
 async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, monkeypatch):
     from iron_jarvis.daemon.app import create_app
     from iron_jarvis.daemon.routes import night as night_routes
@@ -459,6 +540,32 @@ async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, 
     fix_id = _ready(platform.engine, repo, base, sha)
     # The tiny folder has no .venv of its own: this process's Python stands in.
     monkeypatch.setattr(FP, "proof_python", lambda main, copy: (PY, None, ""))
+    # 21-c review (G7, "Night window, idle"): in the working day (2 PM,
+    # outside the default 11 PM to 7 AM window) the pass starts none.
+    now = datetime.now()
+    monkeypatch.setattr(N, "CLOCK", lambda: _night_at(now, 14))
+    await night_routes.night_pass(app.state.d)
+    assert getattr(platform, night_routes._PROOF_ATTR, None) is None
+    # At 2 AM, with a chat used five minutes ago: the PC is not idle, so the
+    # task it starts runs nothing, and the next pass tries again.
+    night = _night_at(now, 2)
+    monkeypatch.setattr(N, "CLOCK", lambda: night)
+    used = (night - timedelta(minutes=5)).astimezone(timezone.utc).replace(tzinfo=None)
+    with session_scope(platform.engine) as db:
+        chat = ChatThreadRecord(title="A chat", updated_at=used)
+        db.add(chat)
+        db.commit()
+        chat_id = chat.id
+    await night_routes.night_pass(app.state.d)
+    assert getattr(platform, night_routes._PROOF_ATTR, None) is not None
+    await night_routes.proof_settled(app.state.d)
+    assert "proof" not in _facts(platform.engine, fix_id)
+    # Idle (that chat last used two hours ago): the proof runs.
+    with session_scope(platform.engine) as db:
+        row = db.get(ChatThreadRecord, chat_id)
+        row.updated_at = used - timedelta(hours=2)
+        db.add(row)
+        db.commit()
     await night_routes.night_pass(app.state.d)
     started = getattr(platform, night_routes._PROOF_ATTR, None)
     assert started is not None
@@ -467,13 +574,13 @@ async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, 
     status, got = await asgi_get(app, "/improvements")
     assert status == 200, got
     item = next(i for i in got["items"] if i["id"] == f"self_fix:{fix_id}")
-    assert "tests passed. Its new test fails on the code before the fix." in item["why"], item["why"]
+    assert "tests passed. The test it added or changed fails on the code before the fix." in item["why"], item["why"]
     # Chat's list of improvements carries the same sentence.
     from iron_jarvis.inbox.tools import SuggestionListTool
 
     listed = (await SuggestionListTool(platform).execute({}, None)).output
     line = next(ln for ln in listed.splitlines() if f"[self_fix:{fix_id}]" in ln)
-    assert "Its new test fails on the code before the fix." in line, line
+    assert "The test it added or changed fails on the code before the fix." in line, line
     # Self-development off, or Emergency stop: the pass starts none.
     platform.config.self_dev_enabled = False
     assert night_routes.start_proof(app.state.d) is False
@@ -495,15 +602,22 @@ async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, 
     assert night_routes.start_proof(app.state.d) is False
 
 
-def test_the_start_notes_the_running_version_once(tmp_path):
+def test_the_start_notes_the_running_version_once_and_closing_stops_a_proof(tmp_path):
     from fastapi.testclient import TestClient
 
     from iron_jarvis import __version__
     from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.daemon.routes import night as night_routes
 
     app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
     with TestClient(app):
-        pass
+        assert getattr(platform, night_routes._PROOF_STOP_ATTR, None) is None
+    # 21-c review 3: closing Iron Jarvis sets the proof's stop through the
+    # app's own shutdown (a running proof kills its child; none starts
+    # after), even when no proof had started.
+    stop = getattr(platform, night_routes._PROOF_STOP_ATTR, None)
+    assert stop is not None and stop.is_set()
     engine = app.state.platform.engine
     with session_scope(engine) as db:
         rows = list(db.exec(select(AppVersionRecord.version)))
@@ -533,9 +647,10 @@ def _released(tmp_path) -> tuple[Path, str, str]:
     return repo, base, sha
 
 
-def _kept(engine, repo: Path, base: str, sha: str) -> str:
+def _kept(engine, repo: Path, base: str, sha: str, *, thread: str = "") -> str:
     fix = SelfFixRecord(id=new_id("fix"), title="“extract pdf” failed 5 times this week", source=SF.SOURCE_TOOL,
                         key=f"tool:{TOOL}", tool=TOOL, status="kept", branch="ij/fix", commit_sha=sha,
+                        thread_id=thread,
                         facts_json=json.dumps({"folder": str(repo), "base_commit": base, "commit": sha}),
                         created_at=T - timedelta(days=3), decided_at=T - timedelta(days=2))
     with session_scope(engine) as db:
@@ -552,6 +667,25 @@ def _calls(engine, start: datetime, n: int, *, failed: int = 0) -> None:
             bad = i < failed
             db.add(ToolInvocation(session_id="chat", agent_run_id="chat", tool=TOOL, ok=not bad,
                                   output=FAULT if bad else "3 pages read", created_at=start + timedelta(hours=i)))
+        db.commit()
+
+
+#: A failed call that is NOT Iron Jarvis's own fault: the PC (a file another
+#: program holds) and the model (an argument it left out).
+NOT_OURS = ("The process cannot access the file because it is being used by another process",
+            "the argument `path` is required")
+
+
+def _noise(engine, at: datetime) -> None:
+    """Beside the counted calls: one failure of the PC, one of the model,
+    and one call that was REFUSED (with Iron Jarvis's own fault as its text,
+    so counting it would add a use AND a failure)."""
+    with session_scope(engine) as db:
+        for i, text in enumerate(NOT_OURS):
+            db.add(ToolInvocation(session_id="chat", agent_run_id="chat", tool=TOOL, ok=False, output=text,
+                                  created_at=at + timedelta(minutes=i)))
+        db.add(ToolInvocation(session_id="chat", agent_run_id="chat", tool=TOOL, ok=False, output=FAULT,
+                              verdict=PermissionMode.DENY, created_at=at + timedelta(minutes=5)))
         db.commit()
 
 
@@ -573,12 +707,16 @@ def test_which_versions_hold_the_fix_is_read_in_the_source_folder(tmp_path):
 
 def test_a_kept_fix_is_counted_from_the_first_version_that_holds_it(tmp_path, engine):
     assert FK.classify(TOOL, "{}", FAULT) == FK.HARNESS  # the failures seeded are Iron Jarvis's own
+    assert [FK.classify(TOOL, "{}", t) for t in NOT_OURS] == [FK.ENVIRONMENT, FK.MODEL]  # these are not
     repo, base, sha = _released(tmp_path)
     fix_id = _kept(engine, repo, base, sha)
     FP.note_version(engine, "1.0.0", at=T - timedelta(days=20))
     FP.note_version(engine, "1.0.1", at=T - timedelta(days=1))  # after the fix was made, without it
-    # The week before the version that holds it: 5 failures in 9 uses.
+    # The week before the version that holds it: 5 failures in 9 uses, and
+    # on each side a failure of the PC, one of the model (two more uses,
+    # never failures of Iron Jarvis) and a refused call (never a use).
     _calls(engine, T - timedelta(days=6), 9, failed=5)
+    _noise(engine, T - timedelta(days=4))
     # Kept, but no version that holds it has started: it waits, no number.
     waiting = _result(engine, fix_id, T - timedelta(hours=1))
     assert waiting["state"] == M.WAITING and waiting["words"] == M.WAITS_FOR[M.KIND_SELF_FIX]
@@ -586,14 +724,23 @@ def test_a_kept_fix_is_counted_from_the_first_version_that_holds_it(tmp_path, en
     # Version 1.1.0 starts at T: 12 uses since, none failing.
     FP.note_version(engine, "1.1.0", at=T)
     _calls(engine, T + timedelta(hours=1), 12)
+    _noise(engine, T + timedelta(days=2))
     name = SF._name(TOOL)
     running = _result(engine, fix_id, T + timedelta(days=3))
     assert running["words"] == (f"Since version 1.1.0 was installed on {M.day_words(T)}, “{name}” failed 0 times "
-                                "in 12 uses. In the week before, 5 times in 9."), running
+                                "in 14 uses. In the week before, 5 times in 11."), running
     assert (running["state"], running["verdict"]) == (M.READY, M.BETTER)
-    assert running["before"]["n"] == 9 and running["after"]["n"] == 12
+    assert running["before"]["n"] == 11 and running["after"]["n"] == 14
+    assert R.self_fix_tool_counts(engine, TOOL, T - timedelta(days=7), T) == (11, 5)
     over = _result(engine, fix_id, T + timedelta(days=9))
     assert over["words"].startswith(f"In the week after version 1.1.0 was installed on {M.day_words(T)}, "), over
+    # Like every result, it is shown for the two months after the fix was
+    # kept (``results.LOOK_DAYS``), and no longer counted after them.
+    assert R.LOOK_DAYS == 60
+    R.refresh(engine, now=T + timedelta(days=57))
+    assert any(r["id"] == f"self_fix:{fix_id}" for r in R.page(engine, now=T + timedelta(days=57)))
+    R.refresh(engine, now=T + timedelta(days=59))
+    assert not any(r["id"] == f"self_fix:{fix_id}" for r in R.page(engine, now=T + timedelta(days=59)))
 
 
 def test_a_version_without_the_fix_is_never_counted_as_after(tmp_path, engine):
@@ -614,6 +761,33 @@ def test_a_version_without_the_fix_is_never_counted_as_after(tmp_path, engine):
                             "In the 3 days before, 3 times in 6."), got["words"]
     # Only versions that started after the fix was made are looked at.
     assert FP.after_window(engine, str(repo), sha, made_at=T + timedelta(days=1)) is None
+
+
+def test_a_fix_that_may_be_making_things_worse_opens_its_coding_session(tmp_path, engine):
+    """A counted fix can now read WORSE. It can't be undone here (it is
+    taken out in the source folder), and its Open goes to the coding session
+    that made it, never to Improvements, the page it is already on, where a
+    kept fix is not listed (21-c review)."""
+    from iron_jarvis.improve import undo_change as UC
+
+    repo, base, sha = _released(tmp_path)
+    fix_id = _kept(engine, repo, base, sha, thread="chat_fix_session")
+    FP.note_version(engine, "1.1.0", at=T)
+    _calls(engine, T - timedelta(days=6), 10, failed=1)
+    _calls(engine, T + timedelta(hours=1), 10, failed=6)
+    got = _result(engine, fix_id, T + timedelta(days=9))
+    assert (got["verdict"], got["warning"]) == (M.WORSE, True), got
+    session = {"href": "/chat?view=code&session=chat_fix_session", "label": R.OPEN_LABEL}
+    assert got["home"] == session and got["cannot"] == {"words": UC.CANNOT, "home": session}, got
+    assert got["undo"] is None and got["keep"] is not None
+    # A row whose way back was kept before 21-c names no session: Chat › Code.
+    with session_scope(engine) as db:
+        row = db.get(ChangeResultRecord, f"self_fix:{fix_id}")
+        row.undo_json = json.dumps({"way": "none", "why": ""})
+        db.add(row)
+        db.commit()
+    older = next(r for r in R.page(engine, now=T + timedelta(days=9)) if r["id"] == f"self_fix:{fix_id}")
+    assert older["home"] == {"href": "/chat?view=code", "label": R.OPEN_LABEL}, older
 
 
 def test_too_little_use_on_a_side_gives_no_comparison():

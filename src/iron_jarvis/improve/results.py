@@ -1378,7 +1378,14 @@ def _title(row: ChangeResultRecord) -> str:
     return name
 
 
-def _home(row: ChangeResultRecord) -> dict[str, str]:
+def _home(row: ChangeResultRecord, way: "dict[str, Any] | None" = None) -> dict[str, str]:
+    if row.kind == KIND_SELF_FIX:
+        # 21-c review: a kept fix lives in its coding session (its Changes),
+        # never on Improvements, where kept fixes are not listed; a row with
+        # no session kept (made before 21-c) opens Chat › Code.
+        thread = str((UC.loads(row.undo_json) or dict(way or {})).get("thread") or "")
+        href = f"/chat?view=code&session={_seg(thread)}" if thread else "/chat?view=code"
+        return {"href": href, "label": OPEN_LABEL}
     if row.kind == KIND_COACH:
         return {"href": f"/agents?view=team&agent={_seg(row.target)}", "label": OPEN_LABEL}
     if row.kind == KIND_HABIT:
@@ -1394,7 +1401,7 @@ def _home(row: ChangeResultRecord) -> dict[str, str]:
 
 #: 18-c: where each other kind lives (its own page).
 _HOMES = {KIND_LESSON: "/chat?view=code", KIND_PREFERENCE: "/memory#prefs-kept", KIND_TOOL: "/tools",
-          KIND_TIDY_UP: "/memory", KIND_SELF_FIX: "/improvements"}
+          KIND_TIDY_UP: "/memory"}
 
 
 def _ext_id(row: ChangeResultRecord) -> str:
@@ -1447,7 +1454,7 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
     after_raw = _loads(row.after_json)
     after = M.Side.from_view(after_raw)
     unread = _not_read(row, check)
-    home = _home(row)
+    home = _home(row, way)
     # 18-b: a worse result's warning and its answers; a kept or undone one
     # says so (the words below), with no answers; one whose change is no
     # longer in force (taken back elsewhere, or replaced) keeps 18-a's words.

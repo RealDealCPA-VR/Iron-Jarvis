@@ -847,11 +847,13 @@ def failed_words(facts: dict[str, Any]) -> str:
     return f"This fix is not ready. {why}" if why else "This fix is not ready."
 
 
-# 21-c: whether the fix's new test fails on the code before the fix
-# (``fix_proof.prove_commit``, read off ``facts["proof"]``).
-PROOF_RED = "Its new test fails on the code before the fix."
-PROOF_GREEN = "Its new test does not fail without the fix, so it may not test the problem."
-PROOF_UNKNOWN = "Whether its new test fails without the fix could not be shown: {why}."
+# 21-c: whether the test the fix added or changed fails on the code before
+# the fix (``fix_proof.prove_commit``, read off ``facts["proof"]``). Worded
+# for both: a fix often puts its test in an EXISTING test file, and then
+# ``ready_words`` says "no new tests" (21-c review 1).
+PROOF_RED = "The test it added or changed fails on the code before the fix."
+PROOF_GREEN = "The test it added or changed does not fail without the fix, so it may not test the problem."
+PROOF_UNKNOWN = "Whether the test it added or changed fails without the fix could not be shown: {why}."
 
 
 def proof_words(facts: dict[str, Any]) -> str:
@@ -870,7 +872,8 @@ def proof_words(facts: dict[str, Any]) -> str:
 
 def state_words(status: str, facts: dict[str, Any]) -> str:
     """Where a fix stands, in words ("" while it waits for Fix it tonight).
-    21-c: a ready fix adds whether its new test fails without it."""
+    21-c: a ready fix adds whether the test it added or changed fails
+    without it."""
     if status == FIX_QUEUED:
         return QUEUED_WORDS
     if status == FIX_RUNNING:
@@ -1338,7 +1341,7 @@ def settle(engine: Any) -> list[str]:
 
 
 # --------------------------------------------------------------------------- #
-# 21-c: the proof that its new test fails without it (BLOCKING)
+# 21-c: the proof that the test it added or changed fails without it (BLOCKING)
 # --------------------------------------------------------------------------- #
 def where_of(engine: Any, row: Any) -> tuple[str, str]:
     """``(source folder, the commit its branch started from)`` of a fix: off
