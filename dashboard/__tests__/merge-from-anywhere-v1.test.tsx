@@ -91,6 +91,7 @@ const LANDING = {
 const CARD = {
   kind: "merge",
   night: "2026-11-21",
+  night_label: "Saturday, November 21",
   landings: [LANDING],
   refused: [{ card: "pr:x", why: "Only a coding session's own branch is merged by its card, and pr:x is not one." }],
   push_line: "Nothing is pushed. Undo puts it back.",
@@ -124,6 +125,10 @@ describe("chat's merge card", () => {
     };
     render(<ApprovalCard approval={approval} scope="chat" />);
     const card = screen.getByTestId("approval-merge-card");
+    // Which night "last night" is, said first (the newest night with a summary, however old).
+    expect(within(card).getByTestId("approval-merge-night")).toHaveTextContent(
+      "From the night of Saturday, November 21.",
+    );
     expect(within(card).getByTestId("merge-step-night_1")).toHaveTextContent("Add CSV export");
     expect(within(card).getByTestId("merge-files-night_1")).toHaveTextContent("export.py");
     expect(within(card).getByTestId("merge-clash-tool:app_1")).toHaveTextContent("Merging would clash in login.py.");
@@ -136,6 +141,20 @@ describe("chat's merge card", () => {
     expect(screen.getByTestId("approval-why")).toHaveTextContent(MERGE_CARD_WHY);
     // The words are not said twice (the card holds them).
     expect(screen.queryByTestId("approval-cost")).toBeNull();
+  });
+
+  it("a merge of sessions' own branches only names no night", () => {
+    const ask = decodeMergeAsk({ ...CARD, night: "", night_label: "" })!;
+    expect(ask.nightLabel).toBe("");
+    render(
+      <ApprovalCard
+        approval={{ id: "apr_2", callId: "c1", tool: "night_land", args: { cards: ["code:chat_a"] }, onceOnly: true,
+                    onceReason: "once" as const, costNote: "", why: "w", mergeCard: ask }}
+        scope="chat"
+      />,
+    );
+    expect(screen.getByTestId("approval-merge-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("approval-merge-night")).toBeNull();
   });
 });
 

@@ -30,6 +30,13 @@ D-25.2: chat on a paired phone, a destination's message and work nobody at
 this PC started never merge (``phone/allowed.PHONE_HELD_TOOLS``,
 ``attended_only``): the phone tells you what passed; you merge in the app.
 
+Local only (H-1): in a turn that may not hear Local only work, EVERY answer
+of the three tools names it only as one (:data:`LOCAL_ONLY_NAME`): the list,
+the card's words, the yes's answer, a refusal (25-a's name a busy task by its
+title and a checkout by its folder: :data:`LOCAL_ONLY_NOT_STARTED`,
+:data:`LOCAL_ONLY_NOT_UNDONE`) and a fault (:func:`_kept_home`), each with
+where to look (:func:`where`).
+
 Both chat lanes arm these through ``records_build.build_tools_for``
 (:func:`merge_tools_for`). Git reads run off the event loop; every git call
 is 25-a's (``core/procs``, bounded, under the session locks).
@@ -54,8 +61,41 @@ UNDO = "night_land_undo"
 NAMES: tuple[str, ...] = (PREVIEW, MERGE, UNDO)
 
 NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
-#: The place the person merges from, in the app.
+#: The place the person merges a night's work from, in the app.
 PLACE = "Coding sessions › Last night"
+#: Where a merge of coding sessions' own branches only (no night) is shown,
+#: with its result and its Undo: each session's Branch view (its record is
+#: kept under ``landing.BOARD_NIGHT``, which Last night does not list).
+BRANCH_PLACE = "the session's Changes pane, under Branch"
+
+
+def where(night: Any) -> str:
+    """Where the person sees a merge, its result and its Undo, as words that
+    follow "look" or "see why": ``on Coding sessions › Last night`` for a
+    night's merge, ``in the session's Changes pane, under Branch`` for coding
+    sessions' own branches only (no night, or the board's key). Pure."""
+    from ..harness.landing import BOARD_NIGHT
+
+    n = str(night or "").strip()
+    return f"on {PLACE}" if n and n != BOARD_NIGHT else f"in {BRANCH_PLACE}"
+
+
+def night_label(night: Any) -> str:
+    """A night's key as its heading on Last night ("Saturday, November
+    21"); "" for none or the board's key. Pure."""
+    from ..harness.landing import BOARD_NIGHT
+    from ..harness.night_morning import night_label as label
+
+    n = str(night or "").strip()
+    return label(n) if n and n != BOARD_NIGHT else ""
+
+
+def night_line(night: Any) -> str:
+    """"From the night of Saturday, November 21." — which night a merge
+    reads ("last night" is the newest night with a summary, however old).
+    Pure."""
+    label = night_label(night)
+    return f"From the night of {label}." if label else ""
 NO_CARD = (
     "Nothing was merged: a merge from chat runs only from its card. Ask again, and say yes on the card that "
     "shows what would be merged."
@@ -67,7 +107,7 @@ CHANGED = (
 NOTHING_TO_MERGE = "Nothing can be merged right now."
 STILL_MERGING = (
     "It is still merging (the tests run after each branch). It carries on by itself: its result and its Undo "
-    "are on " + PLACE + "."
+    "are {where}."
 )
 NO_MERGE_YET = "There is no merge to undo."
 NO_UNDO_CARD = "Nothing was undone: an Undo from chat runs only from its card. Ask again, and say yes on its card."
@@ -154,7 +194,22 @@ EMERGENCY_LOOK = "Emergency stop is on, so nothing can be merged now. Turn it of
 #: and why stay on this PC; the card on screen shows them.
 LOCAL_ONLY_NAME = "A Local only task"
 LOCAL_ONLY_FOLDER = "a folder with Local only work"
-LOCAL_ONLY_SEE = "Names of Local only work stay on this PC: they are on the card, and on " + PLACE + "."
+LOCAL_ONLY_SEE = "Names of Local only work stay on this PC: they are on the card, and {where}."
+#: After the yes (no card any more).
+LOCAL_ONLY_SEE_AFTER = "Names of Local only work stay on this PC: they are {where}."
+#: A REFUSAL (or a fault) of work that holds Local only work, in such a turn:
+#: 25-a's refusals name a task by its title ("'Add c' is still answering"), a
+#: checkout by its folder, and git's own words name paths, so the model hears
+#: a count and where to look, never the refusal's words (review 4 of 25-c:
+#: every answer of the three tools, a refusal included, keeps them home).
+LOCAL_ONLY_NOT_STARTED = "{n} with Local only work could not start. Why stays on this PC: look {where}."
+LOCAL_ONLY_NOT_UNDONE = (
+    "Nothing was undone: this merge holds Local only work, so why stays on this PC. Look {where}."
+)
+UNDONE_ALREADY = "That merge was undone already."
+#: A fault (an exception) of any of the three tools in such a turn: its words
+#: may name a task or a folder (git's error, a path), so only its kind is said.
+LOCAL_ONLY_FAULT = "It failed ({kind}). Its words may name Local only work, so they stay on this PC."
 
 
 def _withhold() -> bool:
@@ -183,6 +238,12 @@ def preview_words(out: dict[str, Any], *, hide: bool = False) -> str:
     lines: list[str] = []
     if out.get("emergency_stop"):
         lines.append(EMERGENCY_LOOK)
+    night = str(out.get("night") or "")
+    look = where(night)
+    if night_line(night):
+        # Which night "last night" is (the newest night with a summary,
+        # however old): said, so an older night is never read as last night.
+        lines.append(night_line(night))
     withheld = False
     for land in out.get("landings") or []:
         private = hide and _private(land)
@@ -194,7 +255,7 @@ def preview_words(out: dict[str, Any], *, hide: bool = False) -> str:
         head = str(land.get("words") or "").strip()
         lines.append(f"Into {into}: {head}" if head and into else (f"Into {into}:" if into else head))
         if land.get("blocked"):
-            lines.append("  It cannot merge now" + (f": see why on {PLACE}." if private else f": {land['blocked']}"))
+            lines.append("  It cannot merge now" + (f": see why {look}." if private else f": {land['blocked']}"))
 
         def name(x: dict[str, Any]) -> str:
             return LOCAL_ONLY_NAME if hide and x.get("local_only") else _q(x.get("title"))
@@ -223,8 +284,8 @@ def preview_words(out: dict[str, Any], *, hide: bool = False) -> str:
     for r in out.get("refused") or []:
         lines.append(f"Not merged: {r.get('card')}: {r.get('why')}")
     if withheld:
-        lines.append(LOCAL_ONLY_SEE)
-    if not lines:
+        lines.append(LOCAL_ONLY_SEE.format(where=look))
+    if not [x for x in lines if x != night_line(night)]:
         lines.append(NOTHING_TO_MERGE)
     return "\n".join(lines)
 
@@ -236,6 +297,7 @@ def card_of(out: dict[str, Any]) -> dict[str, Any]:
     keep = ("id", "night", "folder", "folder_name", "into", "base", "base_short", "words", "blocked", "steps",
             "left", "merged", "ready", "green", "total", "command", "command_words")
     return {"kind": "merge", "night": str(out.get("night") or ""),
+            "night_label": night_label(out.get("night")),
             "landings": [{k: land.get(k) for k in keep if k in land} for land in out.get("landings") or []],
             "refused": list(out.get("refused") or []), "push_line": PUSH_LINE}
 
@@ -259,6 +321,29 @@ _ARGS_WORDS = (
 )
 
 
+async def _kept_home(run: Any, what: str) -> ToolResult:
+    """Run one of the three tools' bodies. In a turn that may not hear Local
+    only work, a FAULT's words (git's error, a path, a title) stay on this
+    PC: the model hears its kind only (:data:`LOCAL_ONLY_FAULT`), and the
+    log keeps the rest. In a Local only turn it raises as before (the
+    registry says it). A fault is still a failed step."""
+    try:
+        return await run
+    except Exception as exc:
+        if not _withhold():
+            raise
+        log.warning("%s failed", what, exc_info=True)
+        return ToolResult(ok=False, error=LOCAL_ONLY_FAULT.format(kind=type(exc).__name__))
+
+
+def _landing(out: Any, pid: str) -> dict[str, Any]:
+    """The landing ``pid`` of a preview (``{}`` when it is not there). Pure."""
+    for x in (out.get("landings") or []) if isinstance(out, dict) else []:
+        if isinstance(x, dict) and str(x.get("id") or "") == pid:
+            return x
+    return {}
+
+
 class NightLandPreviewTool(Tool):
     """25-c: what a merge would do, in words (read only)."""
 
@@ -276,6 +361,9 @@ class NightLandPreviewTool(Tool):
         self.platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        return await _kept_home(self._run(args), "the merge's list")
+
+    async def _run(self, args: dict[str, Any]) -> ToolResult:
         out, why = await _look(self.platform, args)
         if out is None:
             return ToolResult(ok=False, error=why)
@@ -327,10 +415,13 @@ class NightLandTool(Tool):
                           once_only=True, attended_only=True, card=card_of(out))
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from ..daemon.routes import merge_any as MA
-
         with _LOCK:
             shown = _MERGE_CARDS.pop(_key(ctx, args), None)
+        return await _kept_home(self._run(args, shown), "the merge from chat")
+
+    async def _run(self, args: dict[str, Any], shown: "list[str] | None") -> ToolResult:
+        from ..daemon.routes import merge_any as MA
+
         out, why = await _look(self.platform, args, put_back=bool(shown))
         if out is not None and out.get("emergency_stop"):
             from ..harness.landing import EMERGENCY_ON
@@ -348,27 +439,37 @@ class NightLandTool(Tool):
             return ToolResult(ok=False, error=CHANGED.format(what=what))
         d = _d(self.platform)
         cards, night = _ask_of(args)
+        hide = _withhold()
+        look = where(out.get("night"))
         started: list[str] = []
         refused: list[str] = []
+        kept_home = 0
         for pid in shown:
             resp = await MA.start(d, cards, night, pid, leave_fixes=True)
             body = _body(resp)
             if getattr(resp, "status_code", 0) == 202 and isinstance(body.get("merge"), dict):
                 started.append(str(body["merge"].get("id") or ""))
+            elif hide and (_private(_landing(out, pid)) or _private(_landing(body.get("preview"), pid))):
+                # 25-a's refusal names a busy task by its title, a checkout
+                # by its folder: a Local only landing's stays on this PC.
+                kept_home += 1
             else:
                 refused.append(str(body.get("detail") or "It could not start."))
+        if kept_home:
+            from ..harness.landing import _plural
+
+            refused.append(LOCAL_ONLY_NOT_STARTED.format(n=_plural(kept_home, "merge"), where=look))
         if not started:
             return ToolResult(ok=False, error="Nothing was merged: " + " ".join(refused))
         recs = await _wait(self.platform, started)
-        hide = _withhold()
         lines = [result_line(r, hide=hide) for r in recs]
         lines += [f"Undo: {r['undo']['words']}" for r in recs if (r.get("undo") or {}).get("words")
                   and not (hide and _record_private(r) and r["undo"].get("how") not in ("put_back", "reverse"))]
         if any(r.get("state") in ("running", "moving") for r in recs):
-            lines.append(STILL_MERGING)
+            lines.append(STILL_MERGING.format(where=look))
         lines += [f"Not started: {w}" for w in refused]
         if hide and any(_record_private(r) for r in recs):
-            lines.append(LOCAL_ONLY_SEE.replace("on the card, and ", ""))
+            lines.append(LOCAL_ONLY_SEE_AFTER.format(where=look))
         lines.append("Nothing was pushed.")
         keep = ("id", "state", "merged", "base") if hide else ("id", "state", "merged", "base", "folder")
         return ToolResult(ok=True, output="\n".join(x for x in lines if x),
@@ -395,9 +496,10 @@ def result_line(rec: dict[str, Any], *, hide: bool = False) -> str:
         return f"Merged {n} into {base}. {L.PUSH_WORDS.format(base=base)}"
     if state in ("running", "moving"):
         return ""
+    look = where(rec.get("night"))
     if n:
-        return f"Merged {n} into {base}, then it stopped: see why on {PLACE}."
-    return f"Nothing was merged into {base}: see why on {PLACE}."
+        return f"Merged {n} into {base}, then it stopped: see why {look}."
+    return f"Nothing was merged into {base}: see why {look}."
 
 
 def _body(resp: Any) -> dict[str, Any]:
@@ -474,9 +576,15 @@ class NightLandUndoTool(Tool):
         if rec is None:
             return None, NL.NO_SUCH_MERGE
         undo = rec.get("undo") or {}
+        # The plan's refusal names the repository or the checkout by its
+        # folder ("Your checkout of main at <folder> has changes…"): a merge
+        # of Local only work keeps it home in such a turn.
+        home = _record_private(rec) and _withhold()
         if rec.get("undone"):
-            return None, rec.get("undo_words") or "That merge was undone already."
+            return None, (UNDONE_ALREADY if home else rec.get("undo_words") or UNDONE_ALREADY)
         if not undo.get("how") or undo.get("how") == "refused":
+            if home:
+                return None, LOCAL_ONLY_NOT_UNDONE.format(where=where(rec.get("night")))
             return None, str(undo.get("words") or "That merge cannot be undone.")
         return rec, ""
 
@@ -505,12 +613,15 @@ class NightLandUndoTool(Tool):
         return SpendCheck(ask=True, words=self._words(rec), once_only=True, attended_only=True)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from ..daemon.routes import night_land as NL
-
         key = json.dumps([str(getattr(ctx, "thread_id", "") or ""),
                           str((args or {}).get("merge_id") or "").strip() if isinstance(args, dict) else ""])
         with _LOCK:
             shown = _UNDO_CARDS.pop(key, None)
+        return await _kept_home(self._run(args, shown), "the Undo of a merge from chat")
+
+    async def _run(self, args: dict[str, Any], shown: "tuple[str, str] | None") -> ToolResult:
+        from ..daemon.routes import night_land as NL
+
         rec, why = await self._plan(args)
         if shown is None:
             return ToolResult(ok=False, error=why or NO_UNDO_CARD)
@@ -520,6 +631,11 @@ class NightLandUndoTool(Tool):
             return ToolResult(ok=False, error=UNDO_CHANGED.format(words=self._words(rec)))
         done = await NL.undo(_d(self.platform), shown[0], shown[1])
         if not isinstance(done, dict):
+            # 25-a's refusal names a busy task by its title ("'Add c' is
+            # still answering"), a clash by the task's title, the plan by a
+            # folder: a merge of Local only work keeps it home in such a turn.
+            if _record_private(rec) and _withhold():
+                return ToolResult(ok=False, error=LOCAL_ONLY_NOT_UNDONE.format(where=where(rec.get("night"))))
             return ToolResult(ok=False, error=str(_body(done).get("detail") or "Nothing was undone."))
         return ToolResult(ok=True, output=str(done.get("undo_words") or "Undone."),
                           data={"merge_id": shown[0], "how": shown[1], "night": str(done.get("night") or "")})
@@ -596,5 +712,5 @@ def merge_tools_for(text: str) -> list[str]:
 
 __all__ = [
     "MERGE", "NAMES", "PREVIEW", "UNDO", "NightLandPreviewTool", "NightLandTool", "NightLandUndoTool", "card_of",
-    "merge_tools", "merge_tools_for", "preview_words",
+    "merge_tools", "merge_tools_for", "night_line", "preview_words", "where",
 ]

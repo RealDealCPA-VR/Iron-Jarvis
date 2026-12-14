@@ -324,7 +324,8 @@ async def test_what_cannot_be_merged_says_why_and_a_fix_is_not_merged_with_the_o
 async def test_an_attempt_a_council_host_and_an_archived_session_are_refused_with_why(app, repo):
     """Named by its card, each is refused in words and nothing is read
     further: an attempt (its kept attempt is on its session's branch), a
-    council's hidden host, and an archived session."""
+    Build › Code council's attempt row, a council's hidden host, and an
+    archived session."""
     from datetime import timezone
 
     from iron_jarvis.harness import council_hosts as CH
@@ -343,11 +344,15 @@ async def test_an_attempt_a_council_host_and_an_archived_session_are_refused_wit
         g.archived_at = datetime.now(timezone.utc)
         db.add(g)
         db.commit()
-    status, look = await asgi(app, "GET", url(["attempt:a1", host["card"], gone["card"]]))
+    # A Build › Code council's attempt row (review 4): one attempt of several,
+    # never merged on its own.
+    attempt = HSTORE.create(engine, harness="codex", folder=str(repo), council_of="t1:cn-1", title="Attempt 1")
+    cards = ["attempt:a1", host["card"], gone["card"], f"tool:{attempt.id}"]
+    status, look = await asgi(app, "GET", url(cards))
     assert status == 200, look
     why = {x["card"]: x["why"] for x in look["refused"]}
     assert why == {"attempt:a1": MA.ATTEMPT_MERGE, host["card"]: MA.COUNCIL_HOST,
-                   gone["card"]: BA.ARCHIVED_WORK}, why
+                   gone["card"]: BA.ARCHIVED_WORK, f"tool:{attempt.id}": MA.ATTEMPT_MERGE}, why
     assert look["landings"] == [] and land_count(app) == 0
 
 

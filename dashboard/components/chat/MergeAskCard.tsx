@@ -9,6 +9,8 @@
  * each, a clash said before anything merges, what is left out and why. Its
  * "Allow once" merges exactly this list (the daemon checks the list again and
  * refuses anything that changed); Deny merges nothing. No button of its own.
+ * It says which night first ("From the night of Saturday, November 21."):
+ * "last night" is the newest night with a summary, however old.
  */
 
 import { PreviewCard } from "@/components/harness/LastNightMerge";
@@ -17,6 +19,11 @@ import type { MergeAsk } from "@/lib/mergeAny";
 export function MergeAskCard({ ask }: { ask: MergeAsk }) {
   return (
     <div data-testid="approval-merge-card" className="min-w-0 space-y-2">
+      {ask.nightLabel ? (
+        <p data-testid="approval-merge-night" className="break-words text-[12px] text-zinc-400">
+          From the night of {ask.nightLabel}.
+        </p>
+      ) : null}
       {ask.landings.map((l) => (
         <PreviewCard key={l.id || l.folderKey || l.folder} landing={l} busy={false} />
       ))}

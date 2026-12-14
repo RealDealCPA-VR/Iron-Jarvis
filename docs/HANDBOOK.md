@@ -153,7 +153,9 @@ pushed: you push.
 **From chat.** Say *"merge last night's work"*, or name coding sessions too
 (*"merge last night's work and my Build › Code session's branch"*). Chat shows the
 same preview on its card: every branch in the order it would merge, its
-commits and files, what would clash and what is left out, and why. **Allow
+commits and files, what would clash and what is left out, and why. It says
+first which night it read (*From the night of Saturday, November 21.*), since
+"last night" is the newest night that has a summary. **Allow
 once** merges exactly that list; if anything moved since the card was shown,
 nothing is merged and it says so. **Deny** merges nothing. The card asks
 every time, in every approval level, and only while you are there: a
@@ -165,7 +167,12 @@ says which Undo it gets, and only your yes runs it. While Emergency stop is
 on, chat shows no merge card and merges nothing. Work that is Local only
 keeps its name, branch and folder on this PC: unless the chat is Local only
 itself, chat's model hears it only as *A Local only task*, while the card on
-your screen shows it whole.
+your screen shows it whole. That holds when a merge or an Undo of Local only
+work cannot run, too (a session is still answering, your checkout has
+changes that are not committed, or something fails): chat's model hears only
+that it could not, and where to look, which is Coding sessions › Last night
+for a night's work and the session's **Changes** pane for a session's own
+branch.
 
 **On your phone.** The night's message now says how many passed: *5 passed:
 merge them in the app.* It merges nothing, and neither does a reply to it:

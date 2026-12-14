@@ -319,7 +319,32 @@ async def test_the_reader_merges_nothing_and_says_the_list(app, repo):
     res = await reader.execute(w["call"], _ctx(app, "chat_read"))
     assert res.ok, res.error
     assert "'Add n'" in res.output and "'Add c'" in res.output and RM.PUSH_LINE in res.output
+    # "Last night" is the newest night with a summary, however old: which
+    # night it is, is said first (review 4).
+    assert res.output.splitlines()[0] == f"From the night of {M.night_label(NIGHT)}.", res.output
     assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+
+def test_which_night_and_where_to_look_are_said_for_each_kind_of_merge():
+    """A night's merge is looked at on Coding sessions › Last night; a merge
+    of sessions' own branches only (no night: the board's key) in the
+    session's Branch view, which is where its result and its Undo are. The
+    card carries the night's heading for the screen."""
+    assert RM.where(NIGHT) == "on " + RM.PLACE
+    for none in ("", None, L.BOARD_NIGHT):
+        assert RM.where(none) == "in " + RM.BRANCH_PLACE, none
+    private = {"state": L.STOPPED, "merged": 0, "base": "main", "steps": [{"local_only": True}]}
+    assert RM.result_line({**private, "night": L.BOARD_NIGHT}, hide=True) == (
+        f"Nothing was merged into main: see why in {RM.BRANCH_PLACE}.")
+    assert RM.result_line({**private, "night": NIGHT}, hide=True) == (
+        f"Nothing was merged into main: see why on {RM.PLACE}.")
+    assert RM.night_line(NIGHT) == f"From the night of {M.night_label(NIGHT)}."
+    assert RM.night_line(L.BOARD_NIGHT) == "" == RM.night_line("")
+    assert RM.preview_words({"night": NIGHT, "landings": []}).splitlines() == [RM.night_line(NIGHT),
+                                                                                RM.NOTHING_TO_MERGE]
+    assert RM.preview_words({"night": "", "landings": []}) == RM.NOTHING_TO_MERGE
+    assert RM.card_of({"night": NIGHT, "landings": []})["night_label"] == M.night_label(NIGHT)
+    assert RM.card_of({"night": "", "landings": []})["night_label"] == ""
 
 
 async def local_only_world(app, repo: Path) -> dict:
@@ -372,7 +397,8 @@ async def test_local_only_work_is_named_only_as_one_in_a_turn_that_may_leave(app
     res = await reader.execute(w["call"], ctx)
     assert res.ok, res.error
     _says_no_local_only_name(res.output, w, repo)
-    assert res.output.count(RM.LOCAL_ONLY_NAME) == 2 and RM.LOCAL_ONLY_SEE in res.output, res.output
+    assert res.output.count(RM.LOCAL_ONLY_NAME) == 2, res.output
+    assert RM.LOCAL_ONLY_SEE.format(where=RM.where(NIGHT)) in res.output, res.output
     check = await tool.spend_check(w["call"], ctx)
     assert check is not None and check.ask is True
     _says_no_local_only_name(check.words, w, repo)
@@ -393,6 +419,110 @@ async def test_local_only_work_is_named_only_as_one_in_a_turn_that_may_leave(app
     assert ucheck is not None and ucheck.ask is True
     _says_no_local_only_name(ucheck.words, w, repo)
     assert RM.LOCAL_ONLY_FOLDER in ucheck.words, ucheck.words
+
+
+async def test_a_refusal_or_a_fault_of_local_only_work_names_none_of_it(app, repo, monkeypatch):
+    """Review 4 of 25-c, closing the kind: EVERY answer of ``night_land`` and
+    ``night_land_undo`` a model reads in a turn that may leave this network,
+    a refusal included, names no Local only task, branch or folder — 25-a's
+    refusals name a busy task by its title and a checkout by its folder. Each
+    door: a Local only session busy at the yes (``merge_any.start``'s 409);
+    an Undo refused by a checkout with changes (the plan's words, with no
+    card and at the yes); an Undo refused because a session is busy
+    (``night_land.undo``'s 409); a fault of each of the three tools. A Local
+    only turn hears the refusal's own words, and a fault raises there."""
+    from iron_jarvis.daemon.routes import build as BUILD
+    from iron_jarvis.daemon.routes import night_land as NL
+    from iron_jarvis.providers.egress import local_only_scope
+
+    w = await local_only_world(app, repo)
+    p = app.state.platform
+    reader, tool, undo = (p.registry.get(n) for n in (RM.PREVIEW, RM.MERGE, RM.UNDO))
+    ctx = _ctx(app, "chat_private_no")
+    busy = w["code"]["sid"]
+    before = git("rev-parse", "main", cwd=repo)
+
+    async def merge_while_busy() -> str:
+        check = await tool.spend_check(w["call"], ctx)
+        assert check is not None and check.ask is True
+        BUILD._STARTING.add(busy)  # noqa: SLF001 — the Local only session is still starting
+        try:
+            res = await tool.execute(w["call"], ctx)
+        finally:
+            BUILD._STARTING.discard(busy)  # noqa: SLF001
+        assert not res.ok, res
+        return res.error
+
+    # 1. The merge's yes, refused because a Local only session is busy.
+    said = await merge_while_busy()
+    _says_no_local_only_name(said, w, repo)
+    assert said == "Nothing was merged: " + RM.LOCAL_ONLY_NOT_STARTED.format(n="1 merge", where=RM.where(NIGHT))
+    with local_only_scope(True):
+        heard = await merge_while_busy()
+    assert heard.startswith("Nothing was merged: 'Add c' is still answering"), heard
+    assert git("rev-parse", "main", cwd=repo) == before and land_count(app) == 0
+
+    # The merge, for real.
+    check = await tool.spend_check(w["call"], ctx)
+    assert check is not None and check.ask is True
+    done = await tool.execute(w["call"], ctx)
+    assert done.ok, done.error
+    merged = git("rev-parse", "main", cwd=repo)
+    assert merged != before
+
+    # 2. The Undo, refused at the yes because a Local only session is busy.
+    async def undo_while_busy() -> str:
+        ucheck = await undo.spend_check({}, ctx)
+        assert ucheck is not None and ucheck.ask is True
+        BUILD._STARTING.add(busy)  # noqa: SLF001
+        try:
+            res = await undo.execute({}, ctx)
+        finally:
+            BUILD._STARTING.discard(busy)  # noqa: SLF001
+        assert not res.ok, res
+        return res.error
+
+    said = await undo_while_busy()
+    _says_no_local_only_name(said, w, repo)
+    assert said == RM.LOCAL_ONLY_NOT_UNDONE.format(where=RM.where(NIGHT)), said
+    with local_only_scope(True):
+        heard = await undo_while_busy()
+    assert heard.startswith("'Add c' is still answering"), heard
+    assert git("rev-parse", "main", cwd=repo) == merged
+
+    # 3. The Undo, refused by a checkout of main with changes: no card, and
+    # the refusal names the checkout's folder.
+    (repo / "n.py").write_bytes(b"N = 2\n")
+    try:
+        ucheck = await undo.spend_check({}, ctx)
+        assert ucheck is not None and ucheck.ask is False
+        res = await undo.execute({}, ctx)
+        assert not res.ok
+        _says_no_local_only_name(res.error, w, repo)
+        assert res.error == RM.LOCAL_ONLY_NOT_UNDONE.format(where=RM.where(NIGHT)), res.error
+        with local_only_scope(True):
+            heard = await undo.execute({}, ctx)
+        assert "has changes that are not committed" in heard.error and repo.name in heard.error, heard.error
+    finally:
+        git("checkout", "--", "n.py", cwd=repo)
+    assert git("rev-parse", "main", cwd=repo) == merged
+
+    # 4. A fault of each tool: git's words or a path stay on this PC.
+    async def look_fails(*_a, **_k):
+        raise RuntimeError(f"git failed in {repo} on {w['code']['branch']}")
+
+    def record_fails(*_a, **_k):
+        raise RuntimeError(f"git failed in {repo}")
+
+    monkeypatch.setattr(MA, "look_now", look_fails)
+    monkeypatch.setattr(NL, "record_view", record_fails)
+    fault = RM.LOCAL_ONLY_FAULT.format(kind="RuntimeError")
+    for t, args in ((reader, w["call"]), (tool, w["call"]), (undo, {})):
+        res = await t.execute(args, ctx)
+        assert not res.ok and res.error == fault, (t.name, res)
+        with local_only_scope(True), pytest.raises(RuntimeError):
+            await t.execute(args, ctx)
+    assert git("rev-parse", "main", cwd=repo) == merged
 
 
 async def test_emergency_stop_shows_no_card_and_merges_nothing(app, repo):

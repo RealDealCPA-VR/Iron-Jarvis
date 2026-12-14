@@ -88,8 +88,11 @@ export async function startMergeAny(cards: readonly string[], previewId: string,
 
 /** The approval card of chat's `night_land` (its card IS the preview): the
  *  landings a yes merges, what is not merged and why, and the line on
- *  pushing. null when the card is not a merge card. */
+ *  pushing. null when the card is not a merge card. `nightLabel`: which night
+ *  "last night" is ("Saturday, November 21": the newest night with a summary,
+ *  however old), "" when no night is merged. */
 export interface MergeAsk {
+  nightLabel: string;
   landings: Landing[];
   refused: MergeRefused[];
   pushLine: string;
@@ -100,7 +103,12 @@ export function decodeMergeAsk(raw: unknown): MergeAsk | null {
   if (!r || r.kind !== "merge") return null;
   const landings = list(r.landings).map(decodeLanding).filter((l): l is Landing => l !== null);
   if (!landings.length) return null;
-  return { landings, refused: decodeRefused(r.refused), pushLine: str(r.push_line, 200) };
+  return {
+    nightLabel: str(r.night_label, 80),
+    landings,
+    refused: decodeRefused(r.refused),
+    pushLine: str(r.push_line, 200),
+  };
 }
 
 /** Why the approval card of a merge asks (the card's one line). */
