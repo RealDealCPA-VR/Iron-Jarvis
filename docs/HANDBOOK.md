@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.737.0 (2026-11-19).*
+holds itself to. Current as of v1.738.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Point at a row or card, and ask about it (v1.737.0)
+## Point at a row or card, and ask about it (v1.738.0)
 
 In **Chat beside**, press **Point** (beside the send button), then click a row
 or a card on the page: a schedule, a watcher, a rule, a setting. The click goes to

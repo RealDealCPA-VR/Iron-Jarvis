@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.738.0
+
+**Point at a row or card, and ask about it.** In **Chat beside**, press **Point** (beside the send button), then click a row or a card on the page: a schedule, a watcher, a rule, a setting.
+
 ## v1.737.0
 
 **Sorting learns where things go, and a folder can sort itself.** The second time you sort, things go where you put them the first time.
@@ -77,7 +81,3 @@
 ## v1.719.0
 
 **Schedules, rules and goals can browse in the Jarvis browser on their own.** A schedule, a rule or a goal can now use the **Jarvis browser** with nobody there, without a recording.
-
-## v1.718.0
-
-**Compare with the last time you did it.** When you pick a folder for a new chat, its card now also says when you last did the same work, and what came of it: **Last time you did this (March 2025): 4 files, 2 decisions.**
