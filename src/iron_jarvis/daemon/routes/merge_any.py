@@ -186,6 +186,12 @@ def _night_part(engine: Any, night: str) -> "tuple[list[dict[str, Any]], dict[st
     if rows is None:
         raise _Refusal(NO_SUMMARY, 404)
     rows = NL._fixes_marked(engine, rows)  # noqa: SLF001
+    # Review 9 of 25-c (H-1): each row is Local only by what its task holds
+    # NOW (``board.local_only_rows``: its mark, its session turned Local
+    # only since, or the Local only session whose card it was queued from).
+    from ...harness.board import local_only_rows
+
+    rows = local_only_rows(engine, rows)
     facts = NL.facts_by_thread(engine, [str(r.get("thread_id") or "") for r in rows])
     positions = NL._positions(engine, [str(r.get("id") or "") for r in rows])  # noqa: SLF001
     settles = L.newest_settles(L.settles_for_night(engine, night))

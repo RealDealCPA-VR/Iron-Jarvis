@@ -612,6 +612,97 @@ def _task_local_only(task: Any) -> bool:
     return task.get("local_only") is True or morning.get("local_only") is True
 
 
+#: How far back :func:`local_only_tasks` follows a task queued again from
+#: another (``from_card`` "night:<id>").
+_AGAIN_DEPTH = 5
+
+
+def _named_sessions(task: dict[str, Any]) -> set[str]:
+    """The Chat › Code sessions a night task names: its own (``thread_id``),
+    the one it carries on (``continue_thread``) and the one whose board card
+    it was queued from (``from_card`` "code:<id>", the only link a task
+    that starts a new session has before it runs). Pure."""
+    kind, _, rest = str(task.get("from_card") or "").partition(":")
+    named = {str(task.get("thread_id") or ""), str(task.get("continue_thread") or ""),
+             rest if kind == "code" else ""}
+    return {t for t in named if t}
+
+
+def local_only_tasks(engine: Any, tasks: "Iterable[Any]") -> set[str]:
+    """The ids of the night tasks in ``tasks`` that hold Local only work
+    (H-1, review 9 of 25-c): queued inside it (:func:`_task_local_only`: its
+    own mark or its morning's), OR a Chat › Code session it names
+    (:func:`_named_sessions`) runs Local only or has a setup that cannot be
+    read (H-17), read straight from the records, never from the board's
+    newest rows; a task queued again from another (``from_card``
+    "night:<id>") holds what that one held (at most :data:`_AGAIN_DEPTH`
+    back). Work queued from a Local only session's card before its task
+    carried the mark is so kept home. A session that is gone says nothing
+    (the task's own mark decides, as ``records_merge._step_local_only``).
+    FAILS CLOSED: when the records cannot be read, every task counts.
+    BLOCKING."""
+    listed = [t for t in tasks if isinstance(t, dict)]
+    if not listed:
+        return set()
+    try:
+        from ..core.models import ChatThreadRecord
+        from ..providers.egress import setup_local_only_or_unread
+        from . import night as N
+
+        by_id = {str(t.get("id") or ""): t for t in listed}
+        chains: dict[str, list[dict[str, Any]]] = {}
+        for t in listed:
+            chain: list[dict[str, Any]] = []
+            cur: Any = t
+            seen: set[str] = set()
+            while isinstance(cur, dict) and len(chain) <= _AGAIN_DEPTH:
+                cid = str(cur.get("id") or "")
+                if cid in seen:
+                    break
+                seen.add(cid)
+                chain.append(cur)
+                kind, _, rest = str(cur.get("from_card") or "").partition(":")
+                cur = (by_id.get(rest) or N.get_task(engine, rest)) if kind == "night" and rest else None
+            chains[str(t.get("id") or "")] = chain
+        threads = sorted({s for chain in chains.values() for c in chain for s in _named_sessions(c)})
+        private: set[str] = set()
+        if threads:
+            T = ChatThreadRecord
+            with session_scope(engine) as db:
+                found = db.exec(select(T.id, T.setup_json).where(col(T.id).in_(threads))).all()
+            private = {str(i) for i, raw in found if setup_local_only_or_unread(raw)}
+        return {tid for tid, chain in chains.items()
+                if any(_task_local_only(c) or _named_sessions(c) & private for c in chain)}
+    except Exception:  # noqa: BLE001 — unsure: every task kept home (fail closed)
+        log.warning("which night tasks hold Local only work could not be read", exc_info=True)
+        return {str(t.get("id") or "") for t in listed}
+
+
+def local_only_rows(engine: Any, rows: "Iterable[Any]") -> list[dict[str, Any]]:
+    """A night summary's rows (each names its task by ``id``), each marked
+    ``local_only`` when it was, or when its task holds Local only work NOW
+    (:func:`local_only_tasks`, its task read again; a row whose task is gone
+    is judged by its own session). FAILS CLOSED: a row that cannot be read
+    is marked. BLOCKING."""
+    from . import night as N
+
+    out = [dict(r) for r in rows if isinstance(r, dict)]
+    try:
+        seen: list[dict[str, Any]] = []
+        for r in out:
+            rid = str(r.get("id") or "")
+            task = (N.get_task(engine, rid) if rid else None) or {}
+            seen.append({**task, "id": rid, "thread_id": str(task.get("thread_id") or r.get("thread_id") or "")})
+        private = local_only_tasks(engine, seen)
+    except Exception:  # noqa: BLE001 — unsure: kept home
+        log.warning("the night's rows could not be read for Local only work", exc_info=True)
+        private = {str(r.get("id") or "") for r in out}
+    for r in out:
+        if str(r.get("id") or "") in private:
+            r["local_only"] = True
+    return out
+
+
 def told(card: dict[str, Any], *, hide: bool = False) -> dict[str, Any]:
     """ONE card as chat's ``coding_board`` tells it, in its words and its
     data: ``{id, lane, title, folder, folder_name, why, check}``. With
@@ -891,8 +982,9 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
 
     H-1 (25-c review): a Chat › Code session's card, its attempts, its pull
     request's card and a night task's card carry ``local_only`` (its setup
-    says Local only or cannot be read, or its night task was queued inside
-    Local only work); chat's reader tells such a card by :func:`told`."""
+    says Local only or cannot be read, or its night task holds Local only
+    work by :func:`local_only_tasks`: its mark or a session it names); chat's
+    reader tells such a card by :func:`told`."""
     from ..core.models import BUILD_SURFACE, ChatThreadRecord
     from . import branches as B
     from . import night as N
@@ -933,6 +1025,10 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         tasks = []
     if len(tasks) > MAX_PER_KIND:
         truncated, tasks = True, tasks[:MAX_PER_KIND]
+    # Review 9 of 25-c: the tasks that hold Local only work by their own mark
+    # OR a session they name (one queued from a Local only session's card
+    # before its task carried the mark), read past the newest rows above.
+    private_tasks = local_only_tasks(engine, tasks)
     night_by_thread: dict[str, dict[str, Any]] = {}
     for t in tasks:
         # 24-b: a task queued from the board that carries on a session is that
@@ -1058,8 +1154,8 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "why": why_of(facts, lane), "at": _iso(updated), "thread_id": tid,
             "night": bool(task),
             # H-1: its setup says Local only (or cannot be read), or its night
-            # task was queued inside Local only work.
-            "local_only": tid in private_threads or _task_local_only(task),
+            # task holds Local only work (:func:`local_only_tasks`).
+            "local_only": tid in private_threads or (bool(task) and str(task.get("id") or "") in private_tasks),
         }
         if task:
             card["task_id"] = str(task.get("id") or "")
@@ -1117,7 +1213,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "folder": str(t.get("folder") or ""), "branch": str(t.get("branch") or ""), "pr": None, "check": "",
             "why": why_of(facts, lane), "at": str(t.get("updated_at") or t.get("created_at") or ""),
             "task_id": str(t.get("id") or ""), "thread_id": tid, "night": True,
-            "local_only": _task_local_only(t) or tid in private_threads,
+            "local_only": str(t.get("id") or "") in private_tasks or tid in private_threads,
             **acts_of(KIND_NIGHT, lane, on_list=state in (N.QUEUED, N.RUNNING),
                       from_issue=bool(t.get("source")), stop="night" if state == N.RUNNING else ""),
         })
@@ -1395,5 +1491,6 @@ def words(view: dict[str, Any], *, folder: str = "", hide: bool = False) -> str:
 __all__ = [
     "LANES", "LANE_WORDS", "MAX_PER_KIND", "MERGED_SHOWN_DAYS", "acts_of", "cards", "count_words", "install",
     "lane_of",
-    "NOT_CODING_TOOLS", "line_facts", "terminal_facts", "terminal_source", "told", "why_of", "words",
+    "NOT_CODING_TOOLS", "line_facts", "local_only_rows", "local_only_tasks", "terminal_facts", "terminal_source", "told", "why_of",
+    "words",
 ]

@@ -1565,17 +1565,20 @@ class NightTaskListTool(Tool):
         if not tasks:
             lines.append("Nothing is queued for the night shift.")
         # H-1 (25-c review, the board reader's kind): in a turn that may not
-        # hear Local only work, a task queued inside it is named only as one,
-        # with its id: its words and its folder stay on this PC.
-        from ..harness.board import _task_local_only
+        # hear Local only work, a task that holds it is named only as one,
+        # with its id: its words and its folder stay on this PC. Review 9: by
+        # its own mark OR a session it names (``board.local_only_tasks``: one
+        # queued from a Local only session's card before it carried the mark).
+        from ..harness.board import local_only_tasks
         from ..harness.night_morning import LOCAL_ONLY_TITLE
 
         hide = _withhold_local_only()
+        private = await asyncio.to_thread(local_only_tasks, _engine(self.platform), tasks) if hide else set()
         withheld = False
 
         def named(t: dict[str, Any], state: str) -> str:
             nonlocal withheld
-            if hide and _task_local_only(t):
+            if hide and str(t.get("id") or "") in private:
                 withheld = True
                 return f"{LOCAL_ONLY_TITLE} — {state} (id {t.get('id')})"
             return f"{_tq(t)} — {state}, in {t.get('folder')} (id {t.get('id')})"

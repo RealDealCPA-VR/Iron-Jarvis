@@ -490,7 +490,8 @@ def _step_local_only(engine: Any, step: dict[str, Any]) -> bool:
     three doors write it), OR what its work says now, because a record made
     before 25-c (25-a's Merge all, 24-b's board) has no mark and a False one
     may be a door that never looked (review 5 of 25-c): its night task
-    queued inside Local only work, or its Chat › Code session's setup that
+    holding Local only work (``board.local_only_tasks``: its mark, its
+    morning's, or a session it names, review 9), or its Chat › Code session's setup that
     says Local only or cannot be read (H-17). A Build › Code session
     (``app:``) has no Local only switch. A step whose task and session are
     both gone, or that cannot be read, counts (fail closed). BLOCKING."""
@@ -506,9 +507,13 @@ def _step_local_only(engine: Any, step: dict[str, Any]) -> bool:
         from ..providers.egress import setup_local_only_or_unread
 
         task = N.get_task(engine, task_id) if task_id else None
-        if task is not None and (task.get("local_only") is True
-                                 or (task.get("morning") or {}).get("local_only") is True):
-            return True
+        if task is not None:
+            # Review 9 of 25-c: its mark, its morning's, or a session it
+            # names (the Local only session whose card it was queued from).
+            from ..harness.board import local_only_tasks
+
+            if str(task.get("id") or "") in local_only_tasks(engine, [task]):
+                return True
         if thread_id.startswith(HOSTED_PREFIX):
             return False
         found, setup = False, None

@@ -162,6 +162,14 @@ async def plan_from_card(d: Any, kind: str, cid: str, *, handoff: bool = True) -
         if getattr(row, "archived_at", None) is not None:
             raise N.NightRefused(ARCHIVED_WORK, 409)
         words = CARRY_ON.format(title=_title(row.title))
+        # Review 9 of 25-c (H-1): work queued from a Local only session's
+        # card (a setup that cannot be read counts: H-17) is Local only work:
+        # its task carries the mark, so its session runs Local only and its
+        # hand-off never reaches a model off this PC, and every reader names
+        # it only as one in a turn that may leave this PC.
+        from .merge_any import _local_only_setup
+
+        base["local_only"] = _local_only_setup(row)
         setup = S._setup(row)  # noqa: SLF001 — the session's stored setup
         git = B.facts_of(setup)
         if git and not git.get("removed_at"):
@@ -229,10 +237,15 @@ async def plan_from_card(d: Any, kind: str, cid: str, *, handoff: bool = True) -
         if task.get("source"):
             raise N.NightRefused(ISSUE_AGAIN.format(n=int(task.get("issue") or 0)), 409)
         folder = await _check_folder(str(task.get("folder") or ""))
+        # Review 9 of 25-c: again, it holds what the task held (its mark, or
+        # a session it names: ``board.local_only_tasks``).
+        from ...harness.board import local_only_tasks
+
+        private = str(task.get("id") or "") in await asyncio.to_thread(local_only_tasks, engine, [task])
         return {**base, "kind": "again", "folder": folder, "words": str(task.get("words") or ""),
                 "provider": str(task.get("provider") or ""), "model": str(task.get("model") or ""),
                 "team": bool(task.get("team")), "account": str(task.get("account") or ""),
-                "local_only": task.get("local_only") is True, "sentence": S_AGAIN}
+                "local_only": private, "sentence": S_AGAIN}
     raise N.NightRefused(UNKNOWN_CARD)
 
 

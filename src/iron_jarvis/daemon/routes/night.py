@@ -546,10 +546,13 @@ async def _announce_night(platform: Any, key: str, rows: list[dict[str, Any]],
         return False
 
 
-def _mark_local_only(engine: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _mark_local_only(engine: Any, rows: list[dict[str, Any]], *, tasks: bool = False) -> list[dict[str, Any]]:
     """v1.399.0 review: a row whose session is Local only NOW (the user may
     turn it on after the task ended) is marked so too — the notice never
-    carries its words. BLOCKING; never raises."""
+    carries its words. ``tasks`` (a night summary's rows): review 9 of 25-c,
+    a row whose task holds Local only work by a session it names
+    (``board.local_only_rows``: the Local only session whose card it was
+    queued from) is marked too. BLOCKING; never raises."""
     from ...providers.egress import thread_local_only_or_unread
 
     out: list[dict[str, Any]] = []
@@ -563,6 +566,10 @@ def _mark_local_only(engine: Any, rows: list[dict[str, Any]]) -> list[dict[str, 
             except Exception:  # noqa: BLE001 — unreadable: the safer reading
                 r["local_only"] = True
         out.append(r)
+    if tasks:
+        from ...harness.board import local_only_rows
+
+        out = local_only_rows(engine, out)
     return out
 
 
@@ -609,7 +616,7 @@ async def _announce_once(platform: Any, key: str) -> bool:
         return False
     if not await asyncio.to_thread(M.claim_notice, engine, key):
         return False
-    rows = await asyncio.to_thread(_mark_local_only, engine, list(summary.get("rows") or []))
+    rows = await asyncio.to_thread(_mark_local_only, engine, list(summary.get("rows") or []), tasks=True)
     # 26-d: the night's review comments answered overnight, in the same notice.
     answers = await asyncio.to_thread(_answers_of, engine, key)
     # 25-c (R5.17, D-25.2): how many passed, read with no git call (Merge all
@@ -1359,6 +1366,14 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                 why = await asyncio.to_thread(pay_problem, platform, *_night_pair(platform, task))
                 if why:
                     raise CreateRefused(why)
+            if task.get("local_only") is not True and task.get("from_card"):
+                # Review 9 of 25-c (H-1): a task queued from a Local only
+                # session's card before its task carried the mark (its
+                # hand-off is that session's) runs Local only all the same.
+                from ...harness.board import local_only_tasks
+
+                if str(tid) in await asyncio.to_thread(local_only_tasks, engine, [task]):
+                    task = {**task, "local_only": True}
             setup = night_setup(task)
             # v1.424.0 (D6): the account the user chose for this task — checked
             # again now (removed or turned off since, Iron-Proxy off, another

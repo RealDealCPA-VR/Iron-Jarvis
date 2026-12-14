@@ -177,8 +177,12 @@ keeps its name, branch and folder on this PC: unless the chat is Local only
 itself, chat's model hears it only as *A Local only task*, while the card on
 your screen shows it whole. When chat reads the board (to find a session's
 card) or Tonight's list, they name it the same way, with only its id beside
-it, so chat can still merge it by its card. That holds when a merge or an Undo of Local only
-work cannot run, too (a session is still answering, your checkout has
+it, so chat can still merge it by its card. Work you put on Tonight's list
+from a Local only session's card is Local only work too, whether it carries
+that session on or starts a new one from it: it runs Local only, chat names
+it the same way, and the night's message on your phone leaves its words out,
+also when it was put there before this update. That holds when a merge or an
+Undo of Local only work cannot run, too (a session is still answering, your checkout has
 changes that are not committed, its folder cannot be read, or something
 fails): chat's model hears only that it could not, and where to look, which
 is Coding sessions › Last night for a night's work and the session's
