@@ -1299,9 +1299,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
         ConfigWriter, which publishes ONE ``config.changed``) sends each paired
         computer that holds coding work this computer sent the phone's own
         stop (``harness/peer_code.stop_sent_work_from``): marked here, on this
-        worker thread, and asked on the daemon's loop. The press's own writes
-        (actor "autonomy_page") are its route's to send, as the platform's
-        ``_emergency_stop_watch`` leaves them. Never raises."""
+        worker thread, and asked on the daemon's loop. Turned OFF by such a
+        door, what the last turn-on's stops came to is forgotten
+        (``forget_stop_answers``), unless it is on again by then. The press's
+        own writes (actor "autonomy_page") are its route's, both ways, as the
+        platform's ``_emergency_stop_watch`` leaves them. Never raises."""
         try:
             from ..core.events import EventType as _ET
 
@@ -1313,10 +1315,12 @@ def create_app(project_root: str | None = None) -> FastAPI:
             if payload.get("actor") == "autonomy_page":
                 return
             from ..agents.orchestrator import emergency_stop_on
-            from ..harness.peer_code import stop_sent_work_from
+            from ..harness.peer_code import forget_stop_answers, stop_sent_work_from
 
             if emergency_stop_on(platform.config):
                 stop_sent_work_from(platform, _live_rearm.get("loop"))
+            else:
+                forget_stop_answers(platform.engine, still_off=lambda: not emergency_stop_on(platform.config))
         except Exception:  # noqa: BLE001 — the bus must survive any handler
             log.warning("Emergency stop could not reach the other computers", exc_info=True)
 

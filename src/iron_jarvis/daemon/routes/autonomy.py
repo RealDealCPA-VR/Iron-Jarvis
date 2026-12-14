@@ -290,7 +290,8 @@ def register(app: FastAPI, d) -> None:
         (``harness/peer_code.stop_sent_work``: on its own tracked task, each
         request bounded); ``other_computers`` (only when one was asked) says
         each one's line as it stands now ("asking"), and ``GET /autonomy``
-        says what they answered."""
+        says what they answered. Turned OFF, those answers are forgotten:
+        each turn-on's lines are its own."""
         # Redesign S2: the one writer (ledger + Undo, loop re-armed).
         from .settings import config_writer
 
@@ -309,6 +310,14 @@ def register(app: FastAPI, d) -> None:
                 stop = getattr(orch, "stop_unattended", None)
                 if callable(stop):
                     stopped = list(stop() or [])
+            else:
+                # H-33: turned off, what the stops came to is forgotten, so a
+                # later turn-on never shows it as its own (unless a turn-on
+                # came between).
+                from ...harness.peer_code import forget_stop_answers
+
+                forget_stop_answers(d.platform.engine,
+                                    still_off=lambda: not bool(d.platform.config.autonomy_kill_switch))
             return len(stopped)
 
         stopped = await asyncio.to_thread(engage)

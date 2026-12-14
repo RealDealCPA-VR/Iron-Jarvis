@@ -92,6 +92,15 @@ describe("a remote agent can message back (v1.285.0)", () => {
     expect(box).toHaveTextContent("tok_shown_once_ABC123");
     expect(box).toHaveTextContent("http://desk:8787/agents/remote/hermes/inbound");
     expect(box).toHaveTextContent(/shown once/i);
+    // H-33 (its reviewer's note): the token is a secret, so a chat's page
+    // capture and a Point never carry it; the words around it are still read.
+    const { capturePageContext, pointedFrom } = await import("@/lib/pageContext");
+    const captured = capturePageContext(document).text;
+    expect(captured).toContain("message back now");
+    expect(captured).not.toContain("tok_shown_once_ABC123");
+    for (const el of [box, screen.getByTestId("inbound-minted-token")]) {
+      expect(JSON.stringify(pointedFrom(el) ?? {})).not.toContain("tok_shown_once_ABC123");
+    }
     expect(api.posts.at(-1)?.path).toBe("/agents/remote/hermes/inbound/enable");
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     // Done hides it — and nothing on the row can bring the token back.

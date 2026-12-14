@@ -1,9 +1,14 @@
 """What the Linux release does for one version: where its rehearsal starts, and which files go up.
 
-Run by ``.github/workflows/linux-release.yml`` with the runner's own python3
-(standard library only), from the WORKFLOW's commit: a run for an older tag
-still decides with today's rules.
+Run by ``.github/workflows/linux-release.yml`` (and its ``start`` by
+``linux-release-start.yml``) with the runner's own python3 (standard library
+only), from the WORKFLOW's commit: a run for an older tag still decides with
+today's rules.
 
+``start``  (H-33) after a Release run ends: whether it published the newest
+           release, which does not yet have its Linux files, so the Linux
+           release of that version is started. Decided outside the Linux
+           release's queue, which a run that builds nothing must never join.
 ``plan``   reads EVERY release (``gh api --paginate``) and the version that
            ``updates-linux`` names, and says:
            * ``previous``: the newest published version older than this one
@@ -240,6 +245,39 @@ def attach_plan(release: dict, built_dir: Path, fetch=None) -> list[Step]:
 
 
 # --------------------------------------------------------------------------- #
+# H-33: whether the end of a Release run starts the Linux release at all
+# --------------------------------------------------------------------------- #
+
+
+def start_decision(*, conclusion: str, event: str, branch: str, run_sha: str, newest: str, newest_sha: str,
+                   release: dict | None) -> tuple[bool, str]:
+    """``(start, why)``: whether ``linux-release-start.yml`` starts the Linux
+    release of ``newest`` after a Release run ended. Only a run that may
+    build joins the ``linux-release`` queue, where GitHub keeps ONE waiting
+    run and a run that joins replaces it: so this is decided OUTSIDE the
+    queue, and a run that would build nothing never joins it. It starts
+    when the Release run succeeded, was a push (master, or a version tag
+    pushed by hand) or ran on master, published the newest release (its
+    tag is on the commit the run built), and that release does not yet have
+    its three Linux files."""
+    if conclusion != "success":
+        return False, f"the Release run did not succeed ({conclusion or 'no conclusion'}) - nothing to build"
+    if event != "push" and branch != "master":
+        return False, f"a Release run on a branch ({branch or 'none'}) publishes nothing - nothing to build"
+    if parse_version(newest) is None:
+        return False, f"no published version to build for ('{newest}')"
+    if not isinstance(release, dict) or release.get("draft") is not False:
+        return False, f"v{newest} is not a published release - nothing to build"
+    if not newest_sha or newest_sha != run_sha:
+        return False, f"the newest release (v{newest}) is not from this Release run - nothing to build"
+    state = release_state(release)
+    if state.kind == "complete":
+        return False, (f"v{newest} already has its three Linux files - nothing to build (if updates-linux still "
+                       "names an older version, run the Linux release by hand)")
+    return True, f"this Release run published v{newest} - starting its Linux release"
+
+
+# --------------------------------------------------------------------------- #
 # the commands
 # --------------------------------------------------------------------------- #
 
@@ -328,9 +366,31 @@ def cmd_attach(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_start(a: argparse.Namespace) -> int:
+    text = _read(a.release).strip() if a.release else ""
+    try:
+        release = json.loads(text) if text else None
+    except ValueError:
+        release = None
+    start, why = start_decision(conclusion=a.conclusion, event=a.event, branch=a.branch, run_sha=a.run_sha,
+                                newest=a.newest, newest_sha=a.newest_sha, release=release)
+    _write_outputs(a.out, {"start": "true" if start else "false", "version": a.newest if start else ""})
+    print(why)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("start")
+    s.add_argument("--conclusion", required=True)
+    s.add_argument("--event", required=True)
+    s.add_argument("--branch", default="")
+    s.add_argument("--run-sha", required=True)
+    s.add_argument("--newest", default="", help="the newest published release's version (no v)")
+    s.add_argument("--newest-sha", default="", help="the commit its tag is on")
+    s.add_argument("--release", default="", help="that release (gh api .../releases/tags/vX); empty: none")
+    s.add_argument("--out", required=True, help="the step's output file ($GITHUB_OUTPUT)")
     p = sub.add_parser("plan")
     p.add_argument("--releases", required=True, help="every release, as gh api --paginate printed them")
     p.add_argument("--release", required=True, help="this version's release (gh api .../releases/tags/vX)")
@@ -347,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--report", action="store_true", help="say what publish would do; never fail")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "start":
+            return cmd_start(a)
         return cmd_plan(a) if a.cmd == "plan" else cmd_attach(a)
     except PlanError as exc:
         print(f"::error::{exc}")

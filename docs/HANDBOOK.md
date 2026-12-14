@@ -148,10 +148,15 @@ never says a computer stopped when it did not answer.
   computer, Coding sessions › Tonight, or turn on Emergency stop there. When
   a computer refuses, its own words are shown, with anything that looks like
   a key or a password hidden.
-- It works whichever way you turn Emergency stop on: the Autonomy page, the
-  strip, Settings, from chat or from your phone. Work the other computer had
-  already finished is not asked about, and turning Emergency stop off asks
-  nothing.
+- It works whichever way you turn Emergency stop on: the Autonomy page,
+  Settings, from chat or from your phone. Work the other computer had
+  already finished is not asked about. Turning Emergency stop off asks
+  nothing, and forgets those lines: the next time you turn it on, the lines
+  are about that time only, and with no coding work out on another computer
+  there are none.
+- When a computer answers that it does not have the work (for example, it
+  never arrived there), the line says just that, never that the work ended
+  there.
 - The setting's description in Settings says the same: what runs on this
   computer is stopped here; coding work on your other computers is asked to
   stop there.
@@ -181,9 +186,10 @@ presses) again. The button's tip says so.
   shows, like the name of the file it saved.
 
 **Pairing codes stay off the page Jarvis reads.** The six digits shown to
-pair another computer or your phone are never part of what Jarvis is shown
-when you point at something or ask about the page. A row whose first cell is
-hidden from Jarvis is no longer named by that cell.
+pair another computer or your phone, and the token shown once when you let a
+remote agent message back (on the Agents page), are never part of what
+Jarvis is shown when you point at something or ask about the page. A row
+whose first cell is hidden from Jarvis is no longer named by that cell.
 
 **A sorting rule never moves a file into a client's folder it does not name.**
 When a sorting rule runs by itself, every move it plans is checked, including
@@ -282,18 +288,19 @@ Monday at 9."
   (an earlier run left it there), or what this run typed there itself. If
   the box holds anything else, like another file's text or a draft someone
   wrote, the run stops at that step with "Needs you", types nothing there,
-  and does not repeat what the box holds. A Save box's file name is the one
-  exception: its path is checked against the task's folder instead (below).
-  A title that starts with * (Notepad's mark for changes that were not
-  saved) also stops the run before it does anything in that window, with
-  "Needs you" and the window to leave open; a program that puts no such
-  mark on its title is still covered by the typing rule. **Check it** says
-  the same of the box the first step types in. Two limits: a box whose text
-  cannot be read (some programs do not show a box's text to Windows, or the
-  read fails) counts as empty, and is typed over. And when a run stops
-  because a box holds other text, the window may be showing another file of
-  the same name: the stop's words say to leave the box empty, but open the
-  file the task was saved in instead, and do not empty the other file.
+  and does not repeat what the box holds. Its words name the window, say it
+  may be showing another file of the same name or work someone has not
+  saved, and say to leave its text as it is and open the file the task works
+  on; they never say to empty the box. A box whose text cannot be read (some
+  programs do not show a box's text to Windows, or the read fails) stops the
+  run the same way, with nothing typed (since v1.739.1; before, it counted as
+  empty and was typed over). A Save box's file name is the one exception:
+  its path is checked against the task's folder instead (below). A title
+  that starts with * (Notepad's mark for changes that were not saved) also
+  stops the run before it does anything in that window, with "Needs you" and
+  the window to leave open; a program that puts no such mark on its title is
+  still covered by the typing rule. **Check it** says the same of the box the
+  first step types in.
 - **Allow it.** On **Schedules** its row says **Runs the recorded task
   “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
   also says each typing step with the text it will type every time, like
@@ -310,7 +317,9 @@ Monday at 9."
   Permissions & ledger › Programs, a program with that yes shows **May run
   with nobody there** with **Turn off** (two presses); nothing there turns it
   on. Switching the program to **No** or **Read only**, or adding it to
-  **Never touched**, takes the yes back too.
+  **Never touched**, takes the yes back too. Since v1.739.1 each of these
+  also takes back every schedule's yes for that program, so each schedule
+  needs its own **Allow** again.
 - **It stops rather than guess.** Before each step it reads the program's
   window again, as deep as Jarvis read it in the chat, and finds the control
   by its kind and name (and the program's own id for it). If it is not there, or two match, the run stops at that
@@ -320,9 +329,11 @@ Monday at 9."
   once earlier steps were done it says how many (**1 of 2 steps were done
   before step 2; nothing more was done.**), never "Nothing was done", and
   the bell's line keeps that count when it shortens the words. If the
-  program is open but from another place than when the task was saved (an
-  update can move a program), the run and **Check it** say so: let Jarvis act
-  in it again in a chat, then do the task again and save it. Anything that
+  program is not open from the place it was when the task was saved, but a
+  program of the same name is open from another place, the run and **Check
+  it** say just that: Jarvis does not act in a program from another place
+  unless you let it again in a chat; then do the task again there and save
+  it. Anything that
   reads as deleting, sending, paying or confirming (and Enter in a box) needs
   your OK, and with nobody there the run stops with "Needs you" and does
   nothing in that step. Saving a file goes only into the folder of the chat

@@ -1,0 +1,74 @@
+name: Linux release start
+
+# Starts the Linux release (linux-release.yml) after a Release run ends, ONLY
+# when that Release run published the newest version and that version does
+# not have its three Linux files yet (H-33).
+#
+# WHY A WORKFLOW OF ITS OWN: linux-release.yml waits in one queue (its
+# concurrency group "linux-release"), and GitHub keeps ONE waiting run per
+# group: a run that joins replaces the one waiting. When every Release run's
+# end started a Linux run, a run that then built nothing (a hand-pushed tag's
+# Release run for an older version, a push with no bump) still joined the
+# queue and replaced a waiting run that would have built: v1.739.0 got no
+# Linux files that way. This workflow has NO concurrency group: it never
+# waits and never replaces anything, and it starts the Linux release only
+# when there is something to build (scripts/linux_release_plan.py start
+# decides; tests/test_h33_linux_release_queue.py runs the decision).
+#
+# It writes nothing. Its token may only read the repository and start a
+# workflow: a workflow_dispatch made with a run's own token does start a run.
+# Like linux-release.yml, it changes nothing for the Windows app: release.yml
+# is not touched, and this runs only after a Release run has ended.
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The decision comes from THIS workflow's commit (the default branch).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Did this Release run publish the newest version?
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          newest=""; sha=""; : > release.json
+          # Nothing is asked of GitHub for a run that cannot have published.
+          if [ "$RUN_CONCLUSION" = "success" ] && { [ "$RUN_EVENT" = "push" ] || [ "$RUN_BRANCH" = "master" ]; }; then
+            newest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName' | sed 's/^v//')"
+            if [ -n "$newest" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$newest" > release.json 2>/dev/null || : > release.json
+              sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/v$newest" -q .sha 2>/dev/null || true)"
+            fi
+          fi
+          python3 tooling/scripts/linux_release_plan.py start --conclusion "$RUN_CONCLUSION" --event "$RUN_EVENT" \
+            --branch "$RUN_BRANCH" --run-sha "$RUN_SHA" --newest "$newest" --newest-sha "$sha" \
+            --release release.json --out "$GITHUB_OUTPUT"
+      - name: Start the Linux release of that version
+        if: steps.decide.outputs.start == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.decide.outputs.version }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          gh workflow run linux-release.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f version="$VERSION" -f dry_run=false
+          echo "started the Linux release of v$VERSION"

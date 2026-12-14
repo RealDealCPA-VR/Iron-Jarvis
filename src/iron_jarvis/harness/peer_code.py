@@ -1135,6 +1135,8 @@ ESTOP_STOPPING = (
     "{computer} is stopping {what}; what already ran keeps its own branch there, and nothing is merged."
 )
 ESTOP_NOTHING_LEFT = "{computer} answered that {what} had already ended there."
+#: The answer "none": that computer has no such coding work from this one.
+ESTOP_NOT_THERE = "{computer} answered that it does not have {what}."
 _ESTOP_HOW = (
     " It may still be running there. To stop it, open Iron Jarvis on {computer}: Coding sessions › Tonight, "
     "or turn on Emergency stop there."
@@ -1177,11 +1179,19 @@ def _open_rows(engine: Any, limit: int = STOP_ROWS_MAX) -> list[dict[str, Any]]:
         } for r in rows]
 
 
-def _mark_stop(engine: Any, row_id: str, mark: dict[str, Any]) -> None:
+#: Emergency stop's marks belong to ONE turn-on: a turn-on's marking and a
+#: turn-off's forgetting (each on a worker thread) never interleave.
+_STOP_LOCK = threading.Lock()
+
+
+def _mark_stop(engine: Any, row_id: str, mark: "dict[str, Any] | None", *, only_sweep: str = "") -> None:
     """Keep what Emergency stop's stop came to on the row (``report_json``'s
-    ``estop``), merged into the row's report as it is NOW (a guarded write,
-    tried again when another write landed between: ``taken`` and the like
-    are never lost). BLOCKING."""
+    ``estop``; ``None`` takes it away), merged into the row's report as it is
+    NOW (a guarded write, tried again when another write landed between:
+    ``taken`` and the like are never lost). With ``only_sweep``, written only
+    while the row still carries that turn-on's mark: an answer that lands
+    after the switch went off (or after a newer turn-on) is not kept.
+    BLOCKING."""
     from sqlalchemy import update
 
     from ..core.db import session_scope
@@ -1194,7 +1204,16 @@ def _mark_stop(engine: Any, row_id: str, mark: dict[str, Any]) -> None:
                 return
             old = row.report_json
             report = _report(row)
-            report["estop"] = mark
+            if only_sweep:
+                now = report.get("estop")
+                if not (isinstance(now, dict) and str(now.get("sweep") or "") == only_sweep):
+                    return
+            if mark is None:
+                if "estop" not in report:
+                    return
+                report.pop("estop", None)
+            else:
+                report["estop"] = mark
             done = db.exec(
                 update(PeerCodeRecord)  # type: ignore[call-overload]
                 .where(PeerCodeRecord.id == str(row_id), PeerCodeRecord.report_json == old)
@@ -1206,19 +1225,56 @@ def _mark_stop(engine: Any, row_id: str, mark: dict[str, Any]) -> None:
     log.warning("what Emergency stop's stop came to could not be kept on %s", row_id)
 
 
+def _forget_marks(engine: Any) -> int:
+    """Take every row's Emergency stop mark away. How many. BLOCKING; the
+    caller holds :data:`_STOP_LOCK`."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..peers.models import PeerCodeRecord
+
+    with session_scope(engine) as db:
+        ids = [str(i) for i in db.exec(
+            select(PeerCodeRecord.id).where(PeerCodeRecord.report_json.like('%"estop"%'))  # type: ignore[attr-defined]
+        ).all()]
+    for row_id in ids:
+        _mark_stop(engine, row_id, None)
+    return len(ids)
+
+
+def forget_stop_answers(engine: Any, still_off: Any = None) -> int:
+    """Emergency stop was turned off (through any door): what the last
+    turn-on's stops came to is forgotten, so a later turn-on never shows
+    it as its own. ``still_off()`` is asked under the lock (a turn-on that
+    came between keeps its marks). How many rows were cleared. BLOCKING;
+    never raises (0)."""
+    try:
+        with _STOP_LOCK:
+            if still_off is not None and not still_off():
+                return 0
+            return _forget_marks(engine)
+    except Exception:  # noqa: BLE001
+        log.warning("what Emergency stop's stops came to could not be forgotten", exc_info=True)
+        return 0
+
+
 def begin_stop(engine: Any) -> tuple[str, list[dict[str, Any]]]:
-    """Emergency stop was turned on: the rows of work this computer sent to
-    other computers that may still go on there, each marked "asking" (one
-    stamp for this turn-on). ``("", [])`` when there are none. BLOCKING."""
+    """Emergency stop was turned on: every mark an earlier turn-on left is
+    forgotten, then the rows of work this computer sent to other computers
+    that may still go on there are each marked "asking" (one stamp for this
+    turn-on). ``("", [])`` when there are none: nothing is asked, and nothing
+    of an earlier turn-on is said. BLOCKING."""
     from ..core.ids import utcnow
 
-    rows = _open_rows(engine)
-    if not rows:
-        return "", []
-    sweep = utcnow().isoformat()
-    for row in rows:
-        _mark_stop(engine, row["id"], {"sweep": sweep, "kind": "asking"})
-    return sweep, rows
+    with _STOP_LOCK:
+        _forget_marks(engine)
+        rows = _open_rows(engine)
+        if not rows:
+            return "", []
+        sweep = utcnow().isoformat()
+        for row in rows:
+            _mark_stop(engine, row["id"], {"sweep": sweep, "kind": "asking"})
+        return sweep, rows
 
 
 async def ask_to_stop(platform: Any, sweep: str, rows: list[dict[str, Any]]) -> None:
@@ -1249,9 +1305,11 @@ async def ask_to_stop(platform: Any, sweep: str, rows: list[dict[str, Any]]) -> 
                         why = _stop_why(kind, words)
                         if kind in _STOP_SAME_FOR_ALL:
                             same = (kind, why)
+                    # Kept only on this turn-on's own mark: an answer that
+                    # lands after the switch went off is not kept.
                     await asyncio.to_thread(_mark_stop, engine, row["id"], {
                         "sweep": sweep, "kind": kind, "why": why[:300], "at": utcnow().isoformat(),
-                    })
+                    }, only_sweep=sweep)
                 except Exception:  # noqa: BLE001 — one row never stops the rest
                     log.warning("Emergency stop could not ask about %s", row.get("id"), exc_info=True)
 
@@ -1292,11 +1350,12 @@ async def stop_sent_work(platform: Any) -> list[dict[str, str]]:
     """Emergency stop turned on by a press that waits for its answer (``POST
     /autonomy/kill``): the rows are marked, the asking runs on its own
     tracked task, and the lines as they stand now come back (each computer
-    "asking"). Never raises."""
+    "asking"). [] when no row was marked (nothing was asked). Never raises."""
     try:
         sweep, rows = await asyncio.to_thread(begin_stop, platform.engine)
-        if rows:
-            _spawn_stop(platform, sweep, rows)
+        if not rows:
+            return []
+        _spawn_stop(platform, sweep, rows)
         return await asyncio.to_thread(stop_answers, platform.engine)
     except Exception:  # noqa: BLE001
         log.warning("Emergency stop could not ask the other computers to stop", exc_info=True)
@@ -1373,17 +1432,11 @@ def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool) -> dict[
         return {"computer": computer, "state": "asking", "words": ESTOP_ASKING.format(computer=computer)}
     ok = [k for k in kinds if k in STOP_KINDS_CONFIRMED]
     if len(ok) == total:
-        if "stopping" in ok:
-            words = ESTOP_STOPPING.format(computer=computer, what=_what(total, total))
-        elif "stopped" in ok:
-            words = ESTOP_STOPPED.format(computer=computer, what=_what(total, total))
-        else:
-            words = ESTOP_NOTHING_LEFT.format(computer=computer, what=_what(total, total))
-        return {"computer": computer, "state": "stopped", "words": words}
+        return {"computer": computer, "state": "stopped", "words": _answered(computer, ok, total)}
     left = total - len(ok)
     lead = ""
     if ok:
-        lead = f"{computer} stopped {len(ok)} of the {total} coding tasks this computer sent it. "
+        lead = _answered(computer, ok, total) + " "
     what = _what(left, total)
     rest = [m for m in marks if str(m.get("kind") or "") not in STOP_KINDS_CONFIRMED]
     rest_kinds = ["no_answer" if (stale and str(m.get("kind")) == "asking") else str(m.get("kind") or "")
@@ -1397,6 +1450,19 @@ def _stop_line(computer: str, marks: list[dict[str, Any]], stale: bool) -> dict[
         why = " ".join(why.split()).rstrip(".") or "it did not say why"
         state, words = "refused", ESTOP_REFUSED.format(computer=computer, what=what, why=why + ".")
     return {"computer": computer, "state": state, "words": lead + words}
+
+
+def _answered(computer: str, ok: list[str], total: int) -> str:
+    """What that computer answered for its rows that are not going on there,
+    one sentence per answer, each counted (never one answer's words for
+    another's: "none" is never "ended")."""
+    out: list[str] = []
+    for kind, words in (("stopped", ESTOP_STOPPED), ("stopping", ESTOP_STOPPING),
+                        ("ended", ESTOP_NOTHING_LEFT), ("none", ESTOP_NOT_THERE)):
+        count = ok.count(kind)
+        if count:
+            out.append(words.format(computer=computer, what=_what(count, total)))
+    return " ".join(out)
 
 
 # --------------------------------------------------------------------------- #
@@ -1771,7 +1837,7 @@ __all__ = [
     # H-30
     "carry_words", "peer_said_extra", "row_line", "row_of", "rows_of", "said_by", "stop_row",
     # H-33
-    "ESTOP_ASKING", "ESTOP_NO_ANSWER", "ESTOP_NOTHING_LEFT", "ESTOP_REFUSED", "ESTOP_STOPPED", "ESTOP_STOPPING",
-    "ESTOP_UNREACHED", "STOP_KINDS_CONFIRMED", "ask_to_stop", "begin_stop", "stop_answers", "stop_sent_work",
-    "stop_sent_work_from",
+    "ESTOP_ASKING", "ESTOP_NO_ANSWER", "ESTOP_NOTHING_LEFT", "ESTOP_NOT_THERE", "ESTOP_REFUSED", "ESTOP_STOPPED",
+    "ESTOP_STOPPING", "ESTOP_UNREACHED", "STOP_KINDS_CONFIRMED", "ask_to_stop", "begin_stop", "forget_stop_answers",
+    "stop_answers", "stop_sent_work", "stop_sent_work_from",
 ]

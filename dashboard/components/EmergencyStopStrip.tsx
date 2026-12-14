@@ -341,7 +341,7 @@ export function EmergencyStopStrip() {
           // H-33: each paired computer that holds coding work this computer
           // sent, in the daemon's words: stopped, asking, or that it did not
           // answer or could not be reached (then that it may still run there).
-          <ul data-testid="emergency-stop-others" className="basis-full space-y-0.5 text-xs text-rose-100/75">
+          <ul data-testid="emergency-stop-others" className="basis-full space-y-0.5 text-xs text-rose-100/70">
             {stop.others.map((o, i) => (
               <li key={`${o.computer}-${i}`} data-testid="emergency-stop-other" data-state={o.state}
                 className="break-words">

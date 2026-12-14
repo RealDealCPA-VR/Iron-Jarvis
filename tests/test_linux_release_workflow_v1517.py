@@ -63,8 +63,12 @@ def _steps(job: str) -> str:
 
 def test_it_runs_only_after_a_release_run_or_by_hand():
     on = _doc()[True]  # YAML reads the key "on" as true
-    assert set(on) == {"workflow_run", "workflow_dispatch"}
-    assert on["workflow_run"] == {"workflows": ["Release"], "types": ["completed"]}
+    # H-33: after a Release run, linux-release-start.yml starts it (by
+    # workflow_dispatch) only when that run published something to build.
+    assert set(on) == {"workflow_dispatch"}
+    start = yaml.safe_load((ROOT / ".github" / "workflows" / "linux-release-start.yml").read_text(
+        encoding="utf-8").replace("\r\n", "\n"))
+    assert start[True] == {"workflow_run": {"workflows": ["Release"], "types": ["completed"]}}
     assert on["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
     assert not (ROOT / ".github" / "workflows" / "linux-preview.yml").exists(), "two workflows would both attach files"
 
@@ -160,10 +164,15 @@ def test_stable_reads_only_the_three_windows_files():
 
 
 def test_the_plan_wants_a_successful_release_run_and_a_published_version():
+    # H-33: whether a Release run succeeded and published the newest version
+    # is decided by linux-release-start.yml (``linux_release_plan.py start``,
+    # run in tests/test_h33_linux_release_queue.py), before this one starts.
+    start = (ROOT / ".github" / "workflows" / "linux-release-start.yml").read_text(encoding="utf-8")
+    assert "--exclude-drafts --exclude-pre-releases" in start.replace("\r\n", "\n")
+    assert "linux_release_plan.py start" in start
     code = _steps("plan")
-    assert '"$RUN_CONCLUSION" != "success"' in code
-    assert "--exclude-drafts --exclude-pre-releases" in code
-    assert '"$sha" != "$RUN_SHA"' in code
+    # The plan still refuses a version that is not a published release.
+    assert "jq -r '.draft')\" != \"false\" ]; then" in code
     # v1.540.0 (LX2, LX3): which Linux files the release has, and where the
     # rehearsal starts, are the plan script's (its own tests pin both).
     assert "python3 tooling/scripts/linux_release_plan.py plan" in code

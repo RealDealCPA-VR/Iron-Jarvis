@@ -557,7 +557,7 @@ export default function AutonomyPage() {
                 // computers, one line each, in the daemon's words (asking,
                 // stopped, or that it may still be running there and how to
                 // stop it there). Never "stopped" without that computer's answer.
-                <div className="mt-2 text-rose-100/75" data-testid="kill-switch-others">
+                <div className="mt-2 text-rose-100/70" data-testid="kill-switch-others">
                   <div className="font-medium text-rose-200/90">
                     Coding work this computer sent to your other computers:
                   </div>

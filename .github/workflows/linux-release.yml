@@ -8,7 +8,8 @@ name: Linux release
 # 2026-11-16): nothing done for Linux may affect the Windows app or its release
 # in any way.
 #   * release.yml is not changed by a byte. This runs AFTER a Release run has
-#     finished, so nothing here can delay, block or fail the Windows installer.
+#     finished (linux-release-start.yml starts it, H-33), so nothing here can
+#     delay, block or fail the Windows installer.
 #   * It writes only its OWN things: the two Linux files and `latest-linux.yml`
 #     on the release, one line in the release notes, and the branch
 #     `updates-linux`. It never touches the installer, its blockmap,
@@ -37,11 +38,15 @@ name: Linux release
 #
 # Try it without publishing anything:
 #   gh workflow run linux-release.yml -f version=X.Y.Z -f dry_run=true
+#
+# HOW IT STARTS (H-33): only by workflow_dispatch. After every Release run,
+# linux-release-start.yml (no queue of its own) decides whether that run
+# published the newest version, which has no Linux files yet, and only then
+# starts this with that version and dry_run off. A Release run that would
+# build nothing (failed, cancelled, tried on a branch, a push with no bump, a
+# hand-pushed tag for an older version) never starts a run here.
 
 on:
-  workflow_run:
-    workflows: ["Release"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -58,34 +63,19 @@ permissions:
 # One Linux release at a time. A newer one waits its turn; of several waiting,
 # GitHub keeps the newest, and an older version's Linux files are then skipped.
 #
-# ONLY A RUN THAT MAY PUBLISH WAITS IN THAT QUEUE (H-33). GitHub keeps ONE
-# waiting run per group, and a run that joins it replaces the one waiting. With
-# one fixed group, a run that then built nothing (the Linux run of a Release
-# dry run tried on a branch, of a failed or cancelled Release run) took the
-# waiting place of a run that would have built, and that version never got
-# its Linux files. Such runs are known by their trigger, before anything runs:
-#   * the queue "linux-release": a successful Release run started by a push
-#     (master, or a version tag pushed by hand) or by hand on master, and this
-#     workflow run by hand with dry_run off;
-#   * "linux-release-dry-run": this workflow run by hand as a dry run (one at
-#     a time, so at most five of its jobs run beside a real one);
-#   * every other run (a Release run that failed, was cancelled, or ran by
-#     hand on a branch) gets a group of its own, "linux-release-alone-<run
-#     id>": it neither replaces nor is replaced, and its plan job, testing the
-#     same facts, builds nothing.
-# What a trigger cannot tell is left to the plan job, which may still build
-# nothing in the queue: a version that already has its Linux files (the Linux
-# run of a tag pushed by hand after the master push published it), or a
-# Release run whose version is not the newest release.
-# tests/test_h33_linux_release_queue.py evaluates this group for each trigger.
+# ONLY A RUN STARTED TO PUBLISH WAITS IN THAT QUEUE (H-33). GitHub keeps ONE
+# waiting run per group, and a run that joins it replaces the one waiting.
+# When every Release run's end started a run here, a run that then built
+# nothing took the waiting place of one that would have built, and that
+# version never got its Linux files (v1.739.0: H-32's hand-pushed tag). Now:
+#   * "linux-release": a run started to publish (by linux-release-start.yml,
+#     only when there is something to build, or by hand with dry_run off);
+#   * "linux-release-dry-run": a dry run by hand (one at a time, so at most
+#     five of its jobs run beside a real one).
+# tests/test_h33_linux_release_queue.py evaluates this group and runs the
+# start's decision.
 concurrency:
-  group: >-
-    ${{ github.event_name == 'workflow_dispatch'
-    && (inputs.dry_run && 'linux-release-dry-run' || 'linux-release')
-    || github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
-    && (github.event.workflow_run.event == 'push' || github.event.workflow_run.head_branch == 'master')
-    && 'linux-release'
-    || format('linux-release-alone-{0}', github.run_id) }}
+  group: ${{ inputs.dry_run && 'linux-release-dry-run' || 'linux-release' }}
   cancel-in-progress: false
 
 env:
@@ -116,46 +106,22 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
-          RUN_EVENT: ${{ github.event.workflow_run.event }}
-          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
           ASKED: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           say() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           say build false; say attach false; say version ""; say previous ""
-          if [ "$EVENT" = "workflow_run" ]; then
-            if [ "$RUN_CONCLUSION" != "success" ]; then
-              echo "the Release run did not succeed - nothing to build"; exit 0
-            fi
-            # The same test as the concurrency group above (H-33): a run that
-            # did not wait in the queue never builds.
-            if [ "$RUN_EVENT" != "push" ] && [ "$RUN_BRANCH" != "master" ]; then
-              echo "a Release run on a branch ($RUN_BRANCH) publishes nothing - nothing to build"; exit 0
-            fi
-            ver="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName' | sed 's/^v//')"
-            attach=true
-          else
-            ver="$(printf '%s' "$ASKED" | sed 's/^v//')"
-            if [ "$DRY_RUN" = "false" ]; then attach=true; else attach=false; fi
-          fi
+          # The version it was started for: by hand, or by linux-release-start.yml
+          # (which already found that a Release run published it, H-33).
+          ver="$(printf '%s' "$ASKED" | sed 's/^v//')"
+          if [ "$DRY_RUN" = "false" ]; then attach=true; else attach=false; fi
           if ! printf '%s' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "no published version to build for ('$ver')"; exit 0
           fi
           rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$ver" 2>/dev/null || true)"
           if [ -z "$rel" ] || [ "$(printf '%s' "$rel" | jq -r '.draft')" != "false" ]; then
             echo "v$ver is not a published release - nothing to build"; exit 0
-          fi
-          if [ "$EVENT" = "workflow_run" ]; then
-            # Only the version THAT Release run published: its tag must sit on
-            # the commit the run built.
-            sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/v$ver" -q .sha 2>/dev/null || true)"
-            if [ "$sha" != "$RUN_SHA" ]; then
-              echo "the newest release (v$ver) is not from this Release run - nothing to build"; exit 0
-            fi
           fi
           printf '%s' "$rel" > release.json
           # EVERY release, every page: the version the rehearsal starts from can

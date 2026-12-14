@@ -2277,7 +2277,13 @@ function RemoteRow({
             {agent.name} can message back now. Copy the token. It is shown once.
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
-            <code className="min-w-0 truncate rounded-md bg-ink-900/80 px-2 py-1 font-mono text-[12px] text-zinc-100">
+            {/* H-33: the token is a secret, never read into a chat's page
+                capture or a Point (data-no-page-context). */}
+            <code
+              data-no-page-context
+              data-testid="inbound-minted-token"
+              className="min-w-0 truncate rounded-md bg-ink-900/80 px-2 py-1 font-mono text-[12px] text-zinc-100"
+            >
               {minted.token}
             </code>
             <button

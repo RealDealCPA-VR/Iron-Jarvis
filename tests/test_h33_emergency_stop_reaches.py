@@ -232,6 +232,158 @@ async def test_turned_off_the_lines_are_gone(tmp_path, monkeypatch, lan):
     assert await _lines() == []
 
 
+# --------------------------------------------------------------------------- #
+# The lines are this turn-on's own: never an earlier turn-on's answers
+# --------------------------------------------------------------------------- #
+
+
+async def _press(enabled: bool, *, drain: bool = True) -> dict:
+    async with _client(A_HOST) as ca:
+        r = await ca.post("/autonomy/kill", json={"enabled": enabled})
+    assert r.status_code == 200, r.text
+    if drain:
+        await td.drain_replies()
+    return r.json()
+
+
+async def _settings_row(on: bool) -> None:
+    """The Settings row (any door other than the Autonomy page's press)."""
+    async with _client(A_HOST) as ca:
+        r = await ca.put("/settings/values", json={"values": {"autonomy_kill_switch": on}})
+    assert r.status_code == 200, r.text
+
+
+def _end_every_row(a) -> None:
+    """The desk's ending came home for every row this computer sent."""
+    from sqlalchemy import update
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.peers.models import PeerCodeRecord
+
+    with session_scope(a.state.platform.engine) as db:
+        db.exec(update(PeerCodeRecord).values(state=PCD.ENDED, outcome="done"))
+        db.commit()
+
+
+def _marked(a) -> int:
+    """How many rows still carry an Emergency stop mark (read straight from
+    the rows: ``GET /autonomy`` says nothing while the switch is off)."""
+    return sum(1 for r in _rows(a) if "estop" in PCD._report(r))
+
+
+async def test_a_second_turn_on_with_no_work_out_says_nothing_of_the_first(tmp_path, monkeypatch, lan):
+    """The reviewer's scenario: on (the desk asked), off, the desk's ending
+    comes home, on again days later with no work out anywhere. Nothing is
+    asked, the press says no computer, and the page and strip say nothing
+    (before: the first turn-on's line came back, and the flash said one
+    computer was asked)."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    first = await _press_emergency_stop()
+    assert first["other_computers"]
+    await _press(False)
+    _end_every_row(a)
+    second = await _press_emergency_stop()
+    assert "other_computers" not in second, second
+    assert await _lines() == []
+    assert len(_stops_sent(net)) == 1, "the second turn-on asked again with no work out"
+
+
+async def test_a_turn_on_with_nothing_out_forgets_a_turn_off_this_computer_did_not_see(tmp_path, monkeypatch, lan):
+    """The switch went off by a write whose change this daemon never heard
+    (no running loop: as when it was changed while Iron Jarvis was not
+    running), so no turn-off forgot the marks. The next turn-on, with no
+    work out, forgets them itself."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    await _press_emergency_stop()
+    a.state.d._live_rearm.pop("loop", None)
+    await _settings_row(False)
+    assert _marked(a) == 1  # nothing heard the turn-off
+    _end_every_row(a)
+    out = await _press_emergency_stop()
+    assert "other_computers" not in out, out
+    assert await _lines() == [] and _marked(a) == 0
+
+
+async def test_turning_it_off_with_the_press_forgets_what_the_stops_came_to(tmp_path, monkeypatch, lan):
+    """Off by the Autonomy page's press, then on by a door whose change this
+    daemon does not hear (so nothing is asked): nothing of the first turn-on
+    is said."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    await _press_emergency_stop()
+    await _press(False)
+    assert _marked(a) == 0
+    a.state.d._live_rearm.pop("loop", None)
+    await _settings_row(True)
+    assert await _lines() == []
+
+
+async def test_turning_it_off_by_any_other_door_forgets_them_too(tmp_path, monkeypatch, lan):
+    """Off by the Settings row (its ``config.changed`` reaches the daemon's
+    handler, as Ctrl K's and chat's do)."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    await _press_emergency_stop()
+    assert _marked(a) == 1
+    a.state.d._live_rearm["loop"] = asyncio.get_running_loop()
+    await _settings_row(False)
+    for _ in range(400):  # the published change reaches the handler: a condition, bounded
+        if _marked(a) == 0:
+            break
+        await td.drain_replies()
+        await asyncio.sleep(0.02)
+    assert _marked(a) == 0
+    a.state.d._live_rearm.pop("loop", None)
+    await _settings_row(True)
+    assert await _lines() == []
+
+
+async def test_an_answer_that_lands_after_the_switch_went_off_is_not_kept(tmp_path, monkeypatch, lan):
+    """The desk's answer to the first turn-on arrives after the switch went
+    off: it is not written back, so a later turn-on never shows it."""
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    real = L.code
+    held = asyncio.Event()
+
+    async def code(address, token, body):
+        if "stop" in body:
+            await held.wait()
+        return await real(address, token, body)
+
+    monkeypatch.setattr(L, "code", code)
+    out = await _press(True, drain=False)
+    assert [line["state"] for line in out["other_computers"]] == ["asking"]
+    await _press(False, drain=False)
+    held.set()
+    await td.drain_replies()
+    assert _marked(a) == 0, "the answer was written back after the switch went off"
+    a.state.d._live_rearm.pop("loop", None)
+    await _settings_row(True)
+    assert await _lines() == []
+
+
+def test_a_computer_that_has_no_such_work_is_said_so_never_that_it_ended():
+    """"none" is that computer's answer that it has no such coding work from
+    this computer; never worded as work that ended there."""
+    none = PCD._stop_line("desk", [{"kind": "none"}], stale=False)
+    assert none == {"computer": "desk", "state": "stopped", "words": PCD.ESTOP_NOT_THERE.format(
+        computer="desk", what="the coding work this computer sent it")}, none
+    assert "ended" not in none["words"] and "does not have" in none["words"], none
+    ended = PCD._stop_line("desk", [{"kind": "ended"}], stale=False)
+    assert ended["words"] == "desk answered that the coding work this computer sent it had already ended there."
+    both = PCD._stop_line("desk", [{"kind": "ended"}, {"kind": "none"}], stale=False)
+    assert both["words"] == (
+        "desk answered that 1 of the 2 coding tasks this computer sent it had already ended there. "
+        "desk answered that it does not have 1 of the 2 coding tasks this computer sent it."), both
+    mixed = PCD._stop_line("desk", [{"kind": "stopped"}, {"kind": "none"}], stale=False)
+    assert mixed["words"] == (
+        "desk stopped 1 of the 2 coding tasks this computer sent it, so it will not start there. "
+        "desk answered that it does not have 1 of the 2 coding tasks this computer sent it."), mixed
+
+
 def test_a_line_never_says_stopped_for_a_row_no_answer_confirmed():
     """Pure: the summary of one computer's rows. A mix says how many stopped
     and what the rest came to; a stop still asking after this computer
@@ -239,8 +391,12 @@ def test_a_line_never_says_stopped_for_a_row_no_answer_confirmed():
     marks = [{"kind": "stopped"}, {"kind": "unreached"}]
     line = PCD._stop_line("desk", marks, stale=False)
     assert line["state"] == "unreached", line
-    assert line["words"].startswith("desk stopped 1 of the 2 coding tasks this computer sent it. desk could not be "
-                                    "reached, so 1 of the 2 coding tasks this computer sent it was not stopped."), line
+    assert line["words"].startswith("desk stopped 1 of the 2 coding tasks this computer sent it, so it will not "
+                                    "start there. desk could not be reached, so 1 of the 2 coding tasks this "
+                                    "computer sent it was not stopped."), line
+    ended = PCD._stop_line("desk", [{"kind": "ended"}, {"kind": "no_answer"}], stale=False)
+    assert ended["words"].startswith("desk answered that 1 of the 2 coding tasks this computer sent it had already "
+                                     "ended there. desk did not answer"), ended
     asking = PCD._stop_line("desk", [{"kind": "asking"}], stale=False)
     assert asking["state"] == "asking"
     stale = PCD._stop_line("desk", [{"kind": "asking"}], stale=True)

@@ -1,24 +1,31 @@
-"""H-33 part E: a Linux release run that cannot build never takes the place
-of a waiting run that would.
+"""H-33 part E: a Linux release run that would build nothing never takes the
+place of a waiting run that would.
 
 GitHub keeps ONE waiting run per concurrency group, and a run that joins the
-group replaces the one waiting. With one fixed group ("linux-release"), a run
-that then built nothing (a failed Release run, a Release dry run tried on a
-branch, a dry run of this workflow) cancelled the waiting run that would have
-built, and that version never got its Linux files. The group is now keyed by
-the trigger: only a run that may build shares "linux-release"; any other gets
-a group of its own.
+group replaces the one waiting. v1.739.0 lost its Linux files that way: H-32's
+hand-pushed tag started a second Release run (for v1.738.2), whose Linux run
+joined "linux-release", replaced v1.739.0's waiting run, and then built
+nothing ("the newest release is not from this Release run").
 
-This reads ``.github/workflows/linux-release.yml`` (line endings normalised,
-as CI's Windows runners check out with CRLF) and EVALUATES its group for each
-trigger with a small reader of GitHub's expression language (the operators
-the group uses: ``&&``, ``||``, ``!``, ``==``, parentheses, strings and
-``format``), so a change to the group's logic is read, not its spelling.
+So the decision is made OUTSIDE the queue. ``linux-release-start.yml`` runs
+after every Release run, with no concurrency group at all, and asks
+``scripts/linux_release_plan.py start`` whether that run published the newest
+release, which does not have its Linux files yet. Only then does it start
+``linux-release.yml`` (by workflow_dispatch, dry_run off). ``linux-release.yml``
+no longer runs on a Release run's end itself: the only runs in its queue are
+ones started to publish.
+
+This reads both workflows (line endings normalised, as CI's Windows runners
+check out with CRLF) and EVALUATES the queue's group for each way it can be
+started, with a small reader of GitHub's expression language (``&&``, ``||``,
+``!``, ``==``, parentheses, strings and ``format``), so a change to the
+group's logic is read, not its spelling. The decision itself runs here.
 """
 
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +33,26 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-WF = ROOT / ".github" / "workflows" / "linux-release.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
+WF = WORKFLOWS / "linux-release.yml"
+START = WORKFLOWS / "linux-release-start.yml"
 CI_RULES = ROOT / "docs" / "rules" / "ci.md"
 SHARED = "linux-release"
 
+sys.path.insert(0, str(ROOT / "scripts"))
+import linux_release_plan as P  # noqa: E402
+
+
+def _load(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
+
 
 def _doc() -> dict:
-    return yaml.safe_load(WF.read_text(encoding="utf-8").replace("\r\n", "\n"))
+    return _load(WF)
+
+
+def _start() -> dict:
+    return _load(START)
 
 
 # --------------------------------------------------------------------------- #
@@ -142,70 +162,142 @@ def _group(ctx: dict[str, Any]) -> str:
     return str(_Reader(m.group(1), ctx).value())
 
 
-def _release_run(conclusion: str, event: str, branch: str = "master") -> dict[str, Any]:
-    return {"github": {"event_name": "workflow_run", "run_id": 4242,
-                       "event": {"workflow_run": {"conclusion": conclusion, "event": event,
-                                                  "head_branch": branch}}},
-            "inputs": {}}
-
-
-def _by_hand(dry_run: bool) -> dict[str, Any]:
+def _started(dry_run: bool) -> dict[str, Any]:
+    """linux-release.yml started by workflow_dispatch: by hand, or by the start
+    workflow (always dry_run off)."""
     return {"github": {"event_name": "workflow_dispatch", "run_id": 4242, "event": {}},
             "inputs": {"version": "1.739.1", "dry_run": dry_run}}
 
 
-@pytest.mark.parametrize("ctx, why", [
-    (_release_run("success", "push"), "a Release run of a push to master"),
-    (_release_run("success", "push", branch="v1.739.1"), "a Release run of a version tag pushed by hand"),
-    (_release_run("success", "workflow_dispatch"), "Release run by hand on master (dry_run off publishes)"),
-    (_by_hand(False), "this workflow run by hand to publish"),
-])
-def test_a_run_that_may_publish_waits_in_the_one_queue(ctx, why):
-    assert _group(ctx) == SHARED, why
+# --------------------------------------------------------------------------- #
+# the queue: only a run started to publish is in it
+# --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("ctx, why", [
-    (_release_run("failure", "push"), "a failed Release run builds nothing"),
-    (_release_run("cancelled", "push"), "a cancelled Release run builds nothing"),
-    (_release_run("success", "workflow_dispatch", branch="lane/W"), "a Release dry run tried on a branch"),
-])
-def test_a_run_that_cannot_build_never_takes_the_waiting_place(ctx, why):
-    group = _group(ctx)
-    assert group == "linux-release-alone-4242", (why, group)
+def test_the_end_of_a_release_run_never_puts_a_linux_run_in_the_queue_itself():
+    """Before: every Release run's end started a Linux run, which joined the
+    queue before its plan could know it would build nothing."""
+    on = _doc()[True]  # YAML reads the key "on" as true
+    assert set(on) == {"workflow_dispatch"}, on
 
 
-def test_a_dry_run_by_hand_waits_only_behind_another_dry_run():
-    group = _group(_by_hand(True))
-    assert group == "linux-release-dry-run", group
-
-
-def _gate() -> dict:
-    steps = _doc()["jobs"]["plan"]["steps"]
-    return next(s for s in steps if s.get("id") == "gate")
-
-
-def test_the_plan_builds_nothing_for_a_run_that_did_not_wait_in_the_queue():
-    """The group and the plan test the same facts: a Release run that ran by
-    hand on a branch gets a group of its own, so its plan must never build
-    (two Linux runs could otherwise publish one version at once). The check
-    comes before the first question to GitHub."""
-    gate = _gate()
-    assert gate["env"]["RUN_EVENT"] == "${{ github.event.workflow_run.event }}"
-    assert gate["env"]["RUN_BRANCH"] == "${{ github.event.workflow_run.head_branch }}"
-    code = [ln.strip() for ln in str(gate["run"]).splitlines() if not ln.strip().startswith("#")]
-    check = 'if [ "$RUN_EVENT" != "push" ] && [ "$RUN_BRANCH" != "master" ]; then'
-    assert check in code, "the plan's own branch check"
-    at = code.index(check)
-    assert code[at + 1].endswith("exit 0") and "nothing to build" in code[at + 1], code[at + 1]
-    first_ask = next(i for i, ln in enumerate(code) if re.search(r"\bgh (release|api)\b", ln))
-    assert at < first_ask
-    # Inside the workflow_run branch of the gate, after its success check.
-    assert code.index('if [ "$EVENT" = "workflow_run" ]; then') < code.index(
-        'if [ "$RUN_CONCLUSION" != "success" ]; then') < at
+def test_a_run_started_to_publish_waits_in_the_one_queue_and_a_dry_run_in_its_own():
+    assert _group(_started(False)) == SHARED
+    assert _group(_started(True)) == "linux-release-dry-run"
 
 
 def test_the_queue_never_cancels_the_run_in_progress():
     assert _doc()["concurrency"]["cancel-in-progress"] is False
+
+
+# --------------------------------------------------------------------------- #
+# the start: outside every queue
+# --------------------------------------------------------------------------- #
+
+
+def test_the_start_runs_after_every_release_run_and_waits_in_no_queue():
+    doc = _start()
+    assert doc[True] == {"workflow_run": {"workflows": ["Release"], "types": ["completed"]}}
+    assert "concurrency" not in doc, "the start must never wait in, or replace a run in, any queue"
+    for name, job in doc["jobs"].items():
+        assert "concurrency" not in job, name
+        assert isinstance(job.get("timeout-minutes"), int), name
+    # It may start a workflow and read the repository; it writes nothing else.
+    assert doc["permissions"] == {"contents": "read", "actions": "write"}
+
+
+def _start_steps() -> list[dict]:
+    [job] = _start()["jobs"].values()
+    return job["steps"]
+
+
+def test_the_start_starts_the_linux_release_only_when_the_decision_says_so():
+    steps = _start_steps()
+    first = steps[0]
+    assert first["uses"].startswith("actions/checkout@") and first["with"]["ref"] == "${{ github.sha }}"
+    assert first["with"]["sparse-checkout"] == "scripts" and first["with"]["persist-credentials"] is False
+    decide = next(s for s in steps if s.get("id") == "decide")
+    assert "python3 tooling/scripts/linux_release_plan.py start" in decide["run"]
+    for flag, value in (("RUN_CONCLUSION", "conclusion"), ("RUN_SHA", "head_sha"), ("RUN_EVENT", "event"),
+                        ("RUN_BRANCH", "head_branch")):
+        assert decide["env"][flag] == "${{ github.event.workflow_run.%s }}" % value, flag
+    starts = [s for s in steps if "gh workflow run" in str(s.get("run", ""))]
+    assert len(starts) == 1, "one place starts the Linux release"
+    [go] = starts
+    assert go["if"] == "steps.decide.outputs.start == 'true'"
+    run = " ".join(str(go["run"]).split())
+    assert run.startswith("gh workflow run linux-release.yml "), run
+    assert '-f version="$VERSION"' in run and "-f dry_run=false" in run, run
+    assert go["env"]["VERSION"] == "${{ steps.decide.outputs.version }}"
+    assert steps.index(decide) < steps.index(go)
+
+
+def _asset(name: str, state: str = "uploaded") -> dict:
+    return {"name": name, "state": state, "size": 1, "digest": "sha256:" + "0" * 64}
+
+
+def _release(*, draft: bool = False, linux: "tuple[str, ...]" = ()) -> dict:
+    files = [_asset("latest.yml")] + [_asset(n) for n in linux]
+    return {"tag_name": "v1.739.0", "draft": draft, "prerelease": False, "assets": files}
+
+
+SHA = "a" * 40
+OTHER = "b" * 40
+
+
+def _decide(**over: Any) -> tuple[bool, str]:
+    facts: dict[str, Any] = {"conclusion": "success", "event": "push", "branch": "master", "run_sha": SHA,
+                             "newest": "1.739.0", "newest_sha": SHA, "release": _release()}
+    facts.update(over)
+    return P.start_decision(**facts)
+
+
+@pytest.mark.parametrize("over, why", [
+    ({}, "a push to master that published the newest release"),
+    ({"branch": "v1.739.0"}, "a version tag pushed by hand whose Release run published it"),
+    ({"event": "workflow_dispatch"}, "a Release run by hand on master that published"),
+    ({"release": _release(linux=(P.APPIMAGE,))}, "a half-done release: the plan says what to do"),
+])
+def test_a_release_run_that_published_the_newest_version_starts_its_linux_release(over, why):
+    start, words = _decide(**over)
+    assert start is True, (why, words)
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"conclusion": "failure"}, "a failed Release run"),
+    ({"conclusion": "cancelled"}, "a cancelled Release run"),
+    ({"event": "workflow_dispatch", "branch": "lane/W"}, "a Release dry run tried on a branch"),
+    ({"branch": "v1.738.2", "newest_sha": OTHER},
+     "H-32's case: a hand-pushed tag's Release run, when the newest release is a later one"),
+    ({"newest_sha": OTHER}, "a push with no bump: the newest release is an earlier commit's"),
+    ({"newest_sha": ""}, "the newest release's commit could not be read"),
+    ({"release": _release(linux=P.LINUX_FILES)}, "the version already has its three Linux files"),
+    ({"release": _release(draft=True)}, "a draft is not published"),
+    ({"release": None}, "no release could be read"),
+    ({"newest": ""}, "no published version"),
+])
+def test_a_release_run_that_would_build_nothing_starts_nothing(over, why):
+    start, words = _decide(**over)
+    assert start is False, (why, words)
+    assert "nothing to build" in words or "no published version" in words, words
+
+
+def test_the_start_command_writes_its_answer_for_the_next_step(tmp_path):
+    rel = tmp_path / "release.json"
+    rel.write_text('{"tag_name": "v1.739.0", "draft": false, "assets": []}', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    common = ["start", "--conclusion", "success", "--event", "push", "--branch", "master", "--run-sha", SHA,
+              "--newest", "1.739.0", "--release", str(rel), "--out", str(out)]
+    assert P.main(common + ["--newest-sha", SHA]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == ["start=true", "version=1.739.0"]
+    out.unlink()
+    assert P.main(common + ["--newest-sha", OTHER]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == ["start=false", "version="]
+    out.unlink()
+    empty = tmp_path / "empty.json"
+    empty.write_text("", encoding="utf-8")
+    assert P.main([*common[:-4], "--release", str(empty), "--out", str(out), "--newest-sha", SHA]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == ["start=false", "version="]
 
 
 def test_the_reader_reads_the_operators_as_github_does():
@@ -220,4 +312,5 @@ def test_the_reader_reads_the_operators_as_github_does():
 
 def test_the_ci_rules_say_what_a_hand_pushed_tag_does():
     text = CI_RULES.read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert "linux-release-alone-" in text and "hand-pushed tag" in text.casefold(), "docs/rules/ci.md names the queue rule"
+    assert "linux-release-start.yml" in text and "hand-pushed tag" in text.casefold(), (
+        "docs/rules/ci.md names the start and what a hand-pushed tag does")
