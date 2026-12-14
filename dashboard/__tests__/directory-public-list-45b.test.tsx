@@ -361,6 +361,50 @@ describe("the Directory's search reaches the public list of extensions", () => {
     expect(within(outcome).getByTestId("sign-in-example-notes").textContent).toContain("Sign in with Example");
   });
 
+  it("a key the list marks secret is typed into a password box and kept in the vault, whatever it is called", async () => {
+    // None of these names reads as a secret by the door's name rule: the
+    // preview's `secret_asks` (the list's own mark) is what makes them keys.
+    H.answers = [
+      answer([local({ needs: ["SMTP_PASS", "MAIL_DIR", "access_code"], secret_needs: ["SMTP_PASS", "access_code"] })]),
+    ];
+    H.preview = {
+      servers: [
+        {
+          name: "notes-local",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@someone/notes-mcp@0.1.4", "${access_code}"],
+          url: "",
+          header_names: [],
+          env_keys: ["MAIL_DIR", "SMTP_PASS"],
+          secret_keys: [],
+          asks: ["SMTP_PASS", "MAIL_DIR", "access_code"],
+          secret_asks: ["SMTP_PASS", "access_code"],
+          exists: false,
+          runtime_ready: true,
+          launcher_note: null,
+          source: "claude-code",
+          origin: "paste",
+        },
+      ],
+      unrecognised: false,
+    };
+    const box = await openPage();
+    fireEvent.change(box, { target: { value: "notes" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const row = await screen.findByTestId("public-result-notes-local");
+    expect(within(row).getByTestId("public-access-notes-local").textContent).toBe(
+      "Needs a key: SMTP_PASS, access_code. Asks for: MAIL_DIR.",
+    );
+    fireEvent.click(within(row).getByTestId("public-add-notes-local"));
+    const pass = (await within(row).findByTestId("override-notes-local-SMTP_PASS")) as HTMLInputElement;
+    expect(pass.type).toBe("password");
+    expect((within(row).getByTestId("override-notes-local-access_code") as HTMLInputElement).type).toBe("password");
+    expect((within(row).getByTestId("override-notes-local-MAIL_DIR") as HTMLInputElement).type).toBe("text");
+    expect(within(row).getByText("Kept in the encrypted vault, never in the config file.")).toBeTruthy();
+    expect(within(row).getByText("2 in vault")).toBeTruthy();
+  });
+
   it("More results sends the list's cursor and the names already shown", async () => {
     H.answers = [
       answer([hosted()], { next: "io.example/next:1.0.0", left_out: 1, left_out_withdrawn: 1 }),

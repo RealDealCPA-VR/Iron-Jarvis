@@ -44,6 +44,11 @@ export interface PreviewRow {
    *  `${input:token}`, a plugin's `${GITHUB_TOKEN}`, `Bearer ${TOKEN}`); the
    *  door asks for each and the daemon fills it in. Absent when none. */
   asks?: string[] | null;
+  /** Next leaps 45-b: of `asks`, the ones the config marks as a password
+   *  (VS Code's `inputs`; every value the public list marks secret). Shown
+   *  as a password box, and kept in the vault whatever it is called. Absent
+   *  when none. */
+  secret_asks?: string[] | null;
   /** v1.355.0: the SAME server is already added under this other spelling
    *  (`brave_search` for an imported `brave-search`). Absent otherwise. */
   exists_name?: string | null;

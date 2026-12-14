@@ -220,6 +220,8 @@ def add_pack(
     secret_keys: Iterable[str] = (),
     replace: bool = False,
     enabled: bool = True,
+    secret_headers: Iterable[str] = (),
+    secret_args: Iterable[int] = (),
 ) -> dict[str, Any]:
     """Register an external MCP server (persisted; loaded live best-effort,
     guaranteed on the next restart). The body of ``routes/agents.
@@ -230,6 +232,13 @@ def add_pack(
     ``secret_keys`` (v1.355.0): env keys that go to the vault even when their
     NAME does not say secret (the Directory's Box "client id" field is kind
     "secret"). ``replace`` (v1.355.0): a reconnect — see the module doc.
+
+    ``secret_headers`` / ``secret_args`` (next leaps 45-b): header names (an
+    http/sse pack) and argument indexes (a pack on this PC) whose value goes
+    to the vault whatever it is called — a value the config it came from
+    marks as a password (``import_config.secret_places``). A secret argument
+    is stored as ``***`` with ``arg_secrets`` naming its vault row, the shape
+    a secret found inside an argument has had since v1.351.0.
 
     ``enabled`` (v1.356.0, G78): ``False`` saves the pack SWITCHED OFF (the
     import door, for a server its app had turned off and the user ticked):
@@ -329,6 +338,17 @@ def add_pack(
     # text back at launch. Every pasted, imported, typed or Directory pack
     # comes through here, so this is the one split for them all.
     shown_args, arg_values = ([], {}) if is_http else _split_args([str(a) for a in body.args])
+    if not is_http:
+        # Next leaps 45-b: an argument its config marks as a password goes
+        # to the vault whole, whatever its text looks like.
+        from ..detections.redact import MASK as _MASK
+
+        raw_args = [str(a) for a in body.args]
+        for i in sorted({int(i) for i in secret_args}):
+            if 0 <= i < len(raw_args) and i not in arg_values and raw_args[i] and raw_args[i] != _MASK:
+                arg_values[i] = raw_args[i]
+                shown_args[i] = _MASK
+    marked_headers = {str(h).strip() for h in secret_headers if str(h).strip()}
     shown_url, url_value = _split_url(body.url) if is_http else ("", "")
     plain_headers: dict[str, str] = {}
     header_secret_values: dict[str, str] = {}
@@ -338,7 +358,7 @@ def add_pack(
             v = "" if value is None else str(value)
             if not h:
                 continue
-            if _is_secret_key(h):
+            if _is_secret_key(h) or h in marked_headers:
                 if v:
                     header_secret_values[h] = v
             else:

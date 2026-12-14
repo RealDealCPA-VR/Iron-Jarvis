@@ -186,7 +186,10 @@ function PreviewList({
           ? webAddressWords(row.transport)
           : (row.command ?? "").trim() || "a program on this PC";
         const launcherTitle = isHttp ? transportTitle(row.transport) : undefined;
-        const secretKeys = row.secret_keys ?? [];
+        // The secret env keys, and (next leaps 45-b) every value the config
+        // marks as a password, whatever it is called: a password box, kept
+        // in the vault.
+        const secretKeys = [...new Set([...(row.secret_keys ?? []), ...(row.secret_asks ?? [])])];
         // v1.355.0: the secret keys plus every placeholder the config left.
         const asked = askedNames(row);
         const envKeys = (row.env_keys ?? []).filter((k) => !asked.includes(k));

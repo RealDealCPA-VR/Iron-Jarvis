@@ -144,12 +144,16 @@ def test_rows_are_shaped_from_a_recorded_answer(asked):
     assert local["needs"] == ["NOTES_DIR"] and local["secret_needs"] == []
 
     py = rows["io.github.pyperson/notes-py"]
-    assert py["needs"] == ["notes_folder", "NOTES_TOKEN"] and py["secret_needs"] == ["NOTES_TOKEN"]
+    # In the add door's own order (its settings, then its arguments).
+    assert py["needs"] == ["NOTES_TOKEN", "notes_folder"] and py["secret_needs"] == ["NOTES_TOKEN"]
 
-    # Each add text is read by the paste door as exactly that one extension.
+    # Each add text is read by the paste door as exactly that one extension,
+    # which asks for exactly the names the row says, and marks as a password
+    # exactly the ones the row says are keys.
     for row in out["results"]:
         specs = parse_any(row["add_text"])
         assert [s.name for s in specs] == [row["add_name"]], row["id"]
+        assert (specs[0].asks, specs[0].secret_asks) == (row["needs"], row["secret_needs"]), row["id"]
     (spec,) = parse_any(hosted["add_text"])
     assert (spec.transport, spec.url, spec.headers) == ("http", "https://mcp.example-notes.com/mcp", {})
     (spec,) = parse_any(keyed["add_text"])
@@ -274,8 +278,10 @@ def test_a_result_whose_add_text_the_door_would_not_read_as_itself_is_left_out(a
     text as exactly that one extension (here a text that names two)."""
     real = pl._add_text
 
-    def _two(name, entry):
-        return real(name, entry).replace('"mcpServers": {', '"mcpServers": {"other": {"command": "npx", "args": ["x"]}, ', 1)
+    def _two(name, entry, secret=()):
+        return real(name, entry, secret).replace(
+            '"mcpServers": {', '"mcpServers": {"other": {"command": "npx", "args": ["x"]}, ', 1
+        )
 
     monkeypatch.setattr(pl, "_add_text", _two)
     out = pl.search("notes")
@@ -359,6 +365,8 @@ def test_what_a_result_asks_for_is_what_the_list_says(asked):
                     {"name": "KIND_DIR", "isRequired": True},
                     {"name": "KIND_THEME"},  # optional, not secret: left to the program
                     {"name": "KIND_TOKEN", "isSecret": True, "isRequired": True},
+                    # Wholly one {x} of another name: the door asks by the setting's own.
+                    {"name": "KIND_HOME", "value": "{folder}", "isRequired": True},
                 ]
             ),
             # One name asked by a required item and an optional one is required.
@@ -385,13 +393,26 @@ def test_what_a_result_asks_for_is_what_the_list_says(asked):
         ["Authorization"],
     )
     local = rows["io.github.someone/kind"]
-    assert local["needs"] == ["KIND_KEY", "KIND_DIR", "KIND_TOKEN"]
+    assert local["needs"] == ["KIND_KEY", "KIND_DIR", "KIND_TOKEN", "KIND_HOME"]
     assert local["secret_needs"] == ["KIND_KEY", "KIND_TOKEN"]
     assert local["optional_needs"] == ["KIND_KEY"]
     both = rows["com.example/both"]
-    assert (both["needs"], both["secret_needs"], both["optional_needs"]) == (["key"], ["key"], [])
+    # `Bearer {key}` asks for "key"; a header that is wholly `{key}` is asked
+    # by the door by the header's own name, so the row names it so too.
+    assert (both["needs"], both["secret_needs"], both["optional_needs"]) == (
+        ["key", "X-Backup-Key"],
+        ["key", "X-Backup-Key"],
+        ["X-Backup-Key"],
+    )
     plain = rows["io.github.someone/plain"]
     assert (plain["needs"], plain["secret_needs"], plain["optional_needs"]) == ([], [], [])
+    # What the row names is what the paste door asks for, by the same names,
+    # through its own preview: one name for one thing on both screens.
+    for row in rows.values():
+        (spec,) = parse_any(row["add_text"])
+        assert spec.asks == row["needs"], row["id"]
+        assert spec.preview_row().get("asks", []) == row["needs"], row["id"]
+        assert spec.preview_row().get("secret_asks", []) == row["secret_needs"], row["id"]
 
 
 # --------------------------------------------------------------------------- #
@@ -869,3 +890,263 @@ def test_done_typing_a_name_finds_a_hosted_extension_and_add_opens_the_sign_in(c
     start = client.post(f"/mcp/servers/{row['add_name']}/sign-in")
     assert start.status_code == 200, start.text
     assert start.json()["address"].startswith(f"{company.base}/authorize?")
+
+
+# --------------------------------------------------------------------------- #
+# A value the list marks secret is kept in the vault, whatever it is called;
+# an optional argument is never asked; one name for one thing on both screens.
+# --------------------------------------------------------------------------- #
+#: What the user types in the add door's boxes (never shaped like a credential).
+TYPED_HERE = {
+    "SMTP_PASS": "sentinel-pass-value",
+    "MONGODB_URI": "sentinel-uri-value",
+    "MAIL_DIR": "mail-notes-folder",
+    "access_code": "sentinel-arg-value",
+    "pin": "sentinel-pin-value",
+}
+SECRET_TYPED = ("sentinel-pass-value", "sentinel-uri-value", "sentinel-arg-value", "sentinel-pin-value")
+
+
+def _mail_notes() -> dict:
+    """A program on this PC whose secrets are called nothing the paste door's
+    name rule (``mcp/secrets.SECRET_KEY_RX``) reads as secret: two settings,
+    an argument by place and one by flag."""
+    return _with(
+        _npm(
+            identifier="@someone/mail-notes",
+            packageArguments=[
+                {"type": "positional", "valueHint": "access_code", "isRequired": True, "isSecret": True},
+                {"type": "named", "name": "--pin", "isRequired": True, "isSecret": True},
+                {"type": "named", "name": "--mode", "value": "read-only"},
+            ],
+            environmentVariables=[
+                {"name": "SMTP_PASS", "isRequired": True, "isSecret": True},
+                {"name": "MONGODB_URI", "isRequired": True, "isSecret": True},
+                {"name": "MAIL_DIR", "isRequired": True},
+            ],
+        ),
+        name="io.github.someone/mail-notes",
+    )
+
+
+@pytest.fixture
+def no_start(monkeypatch):
+    """Nothing added in these tests is started (no npx, no address reached):
+    the add saves its row, and the load it would run is recorded instead."""
+    from iron_jarvis.mcp import pack_door
+
+    loads: list[dict] = []
+
+    def _load(platform, cfg, *, errors=None):
+        loads.append(copy.deepcopy(cfg))
+        return 0
+
+    monkeypatch.setattr(pack_door, "load_config", _load)
+    return loads
+
+
+def _plain_files_hold(root: Path, values: tuple[str, ...]) -> list[tuple[str, str]]:
+    """Every (file, value) where a file under *root* holds a typed value as
+    plain text (the vault keeps values encrypted, so it is never one)."""
+    found: list[tuple[str, str]] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        found += [(path.name, v) for v in values if v.encode() in data]
+    return found
+
+
+def _saved(client, name: str) -> dict:
+    (row,) = [s for s in client.app.state.platform.config.mcp_servers if s.get("name") == name]
+    return row
+
+
+def test_a_value_the_list_marks_secret_is_kept_in_the_vault_whatever_it_is_called(
+    client, asked, no_start, tmp_path
+):
+    from iron_jarvis.mcp.secrets import is_secret_key, resolve_args
+
+    assert not any(is_secret_key(n) for n in ("SMTP_PASS", "MONGODB_URI", "access_code", "pin", "--pin"))
+    asked["answer"]["data"] = {"servers": [_mail_notes()], "metadata": {}}
+    (row,) = client.get("/mcp/public-search", params={"q": "mail notes"}).json()["results"]
+    assert row["needs"] == ["SMTP_PASS", "MONGODB_URI", "MAIL_DIR", "access_code", "pin"]
+    assert row["secret_needs"] == ["SMTP_PASS", "MONGODB_URI", "access_code", "pin"]
+    assert row["optional_needs"] == []
+    # The door's own preview: the same names, and the same ones as passwords.
+    (seen,) = client.post("/mcp/import/preview", json={"text": row["add_text"]}).json()["servers"]
+    assert seen["asks"] == row["needs"] and seen["secret_asks"] == row["secret_needs"]
+
+    res = client.post(
+        "/mcp/import/apply",
+        json={"text": row["add_text"], "names": [row["add_name"]], "overrides": {row["add_name"]: TYPED_HERE}},
+    )
+    assert res.status_code == 200, res.text
+    assert [a["name"] for a in res.json()["added"]] == [row["add_name"]] and res.json()["skipped"] == []
+    assert not [v for v in SECRET_TYPED if v in res.text]
+
+    saved = _saved(client, row["add_name"])
+    assert saved["env"] == {"MAIL_DIR": "mail-notes-folder"}
+    assert sorted(saved["env_secrets"]) == ["MONGODB_URI", "SMTP_PASS"]
+    assert saved["args"] == ["-y", "@someone/mail-notes@1.2.3", "***", "--pin", "***", "--mode", "read-only"]
+    assert sorted(saved["arg_secrets"]) == ["2", "4"]
+    secrets = client.app.state.platform.secrets
+    assert {k: secrets.get(v) for k, v in saved["env_secrets"].items()} == {
+        "SMTP_PASS": "sentinel-pass-value",
+        "MONGODB_URI": "sentinel-uri-value",
+    }
+    # The program is started with what was typed, put back from the vault.
+    assert resolve_args(saved["args"], saved["arg_secrets"], secrets.get) == [
+        "-y", "@someone/mail-notes@1.2.3", "sentinel-arg-value", "--pin", "sentinel-pin-value", "--mode", "read-only",
+    ]
+    # No file on this PC holds a typed key as plain text (config.toml among
+    # them); the value that is not a key is saved as typed.
+    assert _plain_files_hold(tmp_path, SECRET_TYPED) == []
+    assert _plain_files_hold(tmp_path, ("mail-notes-folder",))
+    assert no_start and no_start[-1]["name"] == row["add_name"]
+
+
+def test_a_header_the_list_marks_secret_is_kept_in_the_vault_whatever_it_is_called(
+    client, asked, no_start, tmp_path
+):
+    from iron_jarvis.mcp.secrets import is_secret_key
+
+    assert not any(is_secret_key(n) for n in ("X-Access-Code", "X-Session", "access", "session"))
+    asked["answer"]["data"] = {
+        "servers": [
+            _with(
+                _remote(
+                    "https://mail.example.com/mcp",
+                    headers=[
+                        {"name": "X-Access-Code", "value": "{access}", "isRequired": True, "isSecret": True},
+                        {"name": "X-Session", "value": "Token {session}", "isRequired": True, "isSecret": True},
+                        {"name": "X-Workspace", "isRequired": True},
+                    ],
+                ),
+                name="com.example/mail",
+            )
+        ],
+        "metadata": {},
+    }
+    (row,) = client.get("/mcp/public-search", params={"q": "mail"}).json()["results"]
+    # A header that is wholly one {x} is named by the header's own name, as
+    # the door asks for it.
+    assert row["needs"] == ["X-Access-Code", "session", "X-Workspace"]
+    assert row["secret_needs"] == ["X-Access-Code", "session"]
+    (seen,) = client.post("/mcp/import/preview", json={"text": row["add_text"]}).json()["servers"]
+    assert seen["asks"] == row["needs"] and seen["secret_asks"] == row["secret_needs"]
+
+    typed = {"X-Access-Code": "sentinel-code-value", "session": "sentinel-session-value", "X-Workspace": "team-a"}
+    res = client.post(
+        "/mcp/import/apply",
+        json={"text": row["add_text"], "names": [row["add_name"]], "overrides": {row["add_name"]: typed}},
+    )
+    assert res.status_code == 200, res.text
+    assert [a["name"] for a in res.json()["added"]] == [row["add_name"]]
+    saved = _saved(client, row["add_name"])
+    assert saved["headers"] == {"X-Workspace": "team-a"}
+    assert sorted(saved["header_secrets"]) == ["X-Access-Code", "X-Session"]
+    secrets = client.app.state.platform.secrets
+    assert {h: secrets.get(n) for h, n in saved["header_secrets"].items()} == {
+        "X-Access-Code": "sentinel-code-value",
+        "X-Session": "Token sentinel-session-value",
+    }
+    assert _plain_files_hold(tmp_path, ("sentinel-code-value", "sentinel-session-value")) == []
+
+
+def test_an_optional_argument_is_never_asked_and_the_result_adds_with_nothing_typed(client, asked, no_start):
+    """The door refuses an add until every argument's value is typed, so an
+    argument the list marks optional is never asked: with no value (secret
+    or not) or a value that asks for something, it is left off. An optional
+    setting is asked and may be left empty."""
+    asked["answer"]["data"] = {
+        "servers": [
+            _with(
+                _npm(
+                    identifier="@someone/repo-notes",
+                    packageArguments=[
+                        {"type": "named", "name": "--api-key", "isSecret": True},
+                        {"type": "positional", "value": "{folder}"},
+                        {"type": "named", "name": "--mode", "value": "read-only"},
+                    ],
+                    environmentVariables=[{"name": "REPO_PIN", "isSecret": True}],
+                ),
+                name="io.github.someone/repo-notes",
+            )
+        ],
+        "metadata": {},
+    }
+    (row,) = client.get("/mcp/public-search", params={"q": "repo notes"}).json()["results"]
+    assert (row["needs"], row["secret_needs"], row["optional_needs"]) == (["REPO_PIN"], ["REPO_PIN"], ["REPO_PIN"])
+    (spec,) = parse_any(row["add_text"])
+    assert spec.args == ["-y", "@someone/repo-notes@1.2.3", "--mode", "read-only"]
+    res = client.post(
+        "/mcp/import/apply", json={"text": row["add_text"], "names": [row["add_name"]], "overrides": {}}
+    ).json()
+    assert [a["name"] for a in res["added"]] == [row["add_name"]] and res["skipped"] == []
+    saved = _saved(client, row["add_name"])
+    assert saved["env"] == {} and "env_secrets" not in saved
+
+
+def test_a_name_an_argument_asks_for_is_never_said_as_optional():
+    """Read off the door: a name an argument asks for is one it will not add
+    without, so it is never said as optional, whatever the list's reading."""
+    item = pl._item(_npm(packageArguments=[{"type": "positional", "valueHint": "folder", "isRequired": True}]))
+    rows, left_out = pl.finish([{**item, "optional": ["folder"]}])
+    assert left_out == 0
+    assert (rows[0]["needs"], rows[0]["optional_needs"]) == (["folder"], [])
+
+
+def test_a_result_the_door_would_not_ask_for_or_keep_as_the_list_says_is_left_out(monkeypatch):
+    """The door must ask for every name written in the add text, and mark as
+    a password every one the list marks secret; else the result is left out."""
+    # A placeholder the door fills in by itself and never asks for.
+    unasked = pl._item(_npm(environmentVariables=[{"name": "CLAUDE_PLUGIN_ROOT", "isRequired": True}]))
+    assert pl.finish([unasked]) == ([], 1)
+    # A key the door would not mark as a password: here the add text loses
+    # its marks, so the row is never shown saying "Needs a key".
+    item = pl._item(_npm(environmentVariables=[{"name": "KIND_DIR", "isRequired": True}]))
+    keyed = {**item, "secret": ["KIND_DIR"]}
+    assert pl.finish([keyed])[0][0]["secret_needs"] == ["KIND_DIR"]
+    real = pl._add_text
+    monkeypatch.setattr(pl, "_add_text", lambda name, entry, secret=(): real(name, entry))
+    assert pl.finish([keyed]) == ([], 1)
+
+
+@pytest.mark.parametrize("shape", ["mcp.json", "settings.json"])
+def test_a_pasted_config_that_marks_a_value_as_a_password_keeps_it_in_the_vault(client, no_start, shape, tmp_path):
+    """The paste door reads a config's own password marks (VS Code's
+    ``inputs``, in its ``mcp.json`` or under ``mcp`` in its ``settings.json``):
+    the box is a password and the value goes to the vault, whatever the
+    setting or argument is called."""
+    server = {
+        "command": "npx",
+        "args": ["-y", "@someone/pin-notes@1.0.0", "--pin", "${input:account-pin}"],
+        "env": {"ACCOUNT_CODE": "${input:account-code}", "NOTES_DIR": "${input:notes-dir}"},
+    }
+    inputs = [
+        {"type": "promptString", "id": "account-pin", "password": True},
+        {"type": "promptString", "id": "account-code", "password": True},
+        {"type": "promptString", "id": "notes-dir"},
+    ]
+    obj = (
+        {"inputs": inputs, "servers": {"pin-notes": server}}
+        if shape == "mcp.json"
+        else {"mcp": {"inputs": inputs, "servers": {"pin-notes": server}}}
+    )
+    text = json.dumps(obj)
+    (seen,) = client.post("/mcp/import/preview", json={"text": text}).json()["servers"]
+    assert seen["asks"] == ["ACCOUNT_CODE", "NOTES_DIR", "account-pin"]
+    assert seen["secret_asks"] == ["ACCOUNT_CODE", "account-pin"]
+    typed = {"ACCOUNT_CODE": "sentinel-code-value", "NOTES_DIR": "pin-notes-folder", "account-pin": "sentinel-pin-value"}
+    res = client.post("/mcp/import/apply", json={"text": text, "names": ["pin-notes"], "overrides": {"pin-notes": typed}})
+    assert res.status_code == 200, res.text
+    assert [a["name"] for a in res.json()["added"]] == ["pin-notes"]
+    saved = _saved(client, "pin-notes")
+    assert saved["env"] == {"NOTES_DIR": "pin-notes-folder"} and sorted(saved["env_secrets"]) == ["ACCOUNT_CODE"]
+    assert saved["args"] == ["-y", "@someone/pin-notes@1.0.0", "--pin", "***"] and sorted(saved["arg_secrets"]) == ["3"]
+    assert _plain_files_hold(tmp_path, ("sentinel-code-value", "sentinel-pin-value")) == []
+    # A config with no password marks reads exactly as before: no new key.
+    plain = json.dumps({"servers": {"pin-notes": {**server, "env": {"NOTES_DIR": "${input:notes-dir}"}}}})
+    (row,) = client.post("/mcp/import/preview", json={"text": plain}).json()["servers"]
+    assert "secret_asks" not in row

@@ -417,7 +417,9 @@ def _generate_avatar_bytes(key: str, prompt: str, *, timeout_seconds: int = 180)
         time.sleep(5.0)
 
 
-def add_mcp_pack(d, body: McpServerBody, *, enabled: bool = True) -> dict[str, Any]:
+def add_mcp_pack(
+    d, body: McpServerBody, *, enabled: bool = True, secret_places: dict[str, list[Any]] | None = None
+) -> dict[str, Any]:
     """Register an external MCP server (persisted; loaded live best-effort,
     guaranteed on the next restart).
 
@@ -435,13 +437,25 @@ def add_mcp_pack(d, body: McpServerBody, *, enabled: bool = True) -> dict[str, A
     server its app had switched off) saves the pack switched off — see
     :func:`iron_jarvis.mcp.pack_door.add_pack`. Every other caller is
     unchanged.
+
+    Next leaps 45-b: ``secret_places`` (keyword only; the import door, from
+    ``mcp.import_config.secret_places``) names the env keys, header names
+    and argument indexes whose value the config marks as a password: they go
+    to the vault whatever they are called.
     """
     from ...mcp.pack_door import PackDoorError, add_pack
 
+    marked: dict[str, Any] = {}
+    if secret_places:
+        marked = {
+            "secret_keys": list(secret_places.get("env") or []),
+            "secret_headers": list(secret_places.get("headers") or []),
+            "secret_args": list(secret_places.get("args") or []),
+        }
     try:
         if enabled:
-            return add_pack(d.platform, body, persist=d._persist_config)
-        return add_pack(d.platform, body, persist=d._persist_config, enabled=False)
+            return add_pack(d.platform, body, persist=d._persist_config, **marked)
+        return add_pack(d.platform, body, persist=d._persist_config, enabled=False, **marked)
     except PackDoorError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
@@ -993,8 +1007,19 @@ def _apply_specs(
         # off, as it was there — saved with its keys, loaded only when the
         # user turns it on.
         switched_off = bool(getattr(spec, "disabled", False))
+        # Next leaps 45-b: a value the config marks as a password (VS Code's
+        # `inputs`; every value the public list marks secret) goes to the
+        # vault whatever its setting, header or argument is called.
+        from ...mcp.import_config import secret_places as _secret_places
+
+        places = _secret_places(spec)
+        marked = {"secret_places": places} if any(places.values()) else {}
         try:
-            result = add_mcp_pack(d, body, enabled=False) if switched_off else add_mcp_pack(d, body)
+            result = (
+                add_mcp_pack(d, body, enabled=False, **marked)
+                if switched_off
+                else add_mcp_pack(d, body, **marked)
+            )
         except HTTPException as exc:
             why = str(exc.detail)
             if old_row is not None:

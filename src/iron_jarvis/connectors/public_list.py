@@ -40,9 +40,17 @@ sign-in shows 45-a's "Sign in with <company>".
   left out and counted (``left_out``), and the ones the list itself marks as
   removed or no longer recommended are counted apart as well
   (``left_out_withdrawn``), so the page says why of each.
-* **What a result asks for is what the list says.** ``needs`` are the names
-  the add door will ask for, ``secret_needs`` the ones the list marks secret,
-  ``optional_needs`` the ones it marks optional (asked, may be left empty).
+* **What a result asks for is what the list says, and what the door does.**
+  ``needs`` are the names the add door asks for, read off the door's own
+  reading of the add text (a value wholly one ``{x}`` is written with its
+  setting's or header's own name, the name the door asks by);
+  ``secret_needs`` the ones the list marks secret, each written into the add
+  text as a password (VS Code's ``inputs``), so the door shows a password box
+  and keeps what is typed in the vault whatever the value is called (a result
+  whose secret the door would not mark is left out); ``optional_needs`` the
+  ones the list marks optional that the door lets the user leave empty. An
+  argument is never optional at the door, so an optional argument is passed
+  only when its value is fixed and asks for nothing.
 """
 
 from __future__ import annotations
@@ -305,8 +313,9 @@ def _value_of(item: dict[str, Any]) -> tuple[str | None, bool]:
     """``(the text to write in, ask for it)`` for one argument, setting or
     header: its fixed ``value``; else, when it is required, its ``default``
     or (with none) a question; else (optional) nothing, so the program uses
-    its own default. A secret with no value is asked even when optional (the
-    user may leave it empty)."""
+    its own default. A secret setting or header with no value is asked even
+    when optional (the user may leave it empty: the door then leaves it out);
+    an argument never is (:func:`_arguments`)."""
     value = item.get("value")
     if isinstance(value, str) and value != "":
         return value, False
@@ -321,7 +330,13 @@ def _value_of(item: dict[str, Any]) -> tuple[str | None, bool]:
 def _arguments(items: Any, asks: _Asks) -> list[str]:
     """The program's own arguments, as a list of words; a ``{x}`` in a value
     and a required value with none given become ``${x}`` (asked by the door).
-    An optional argument with no fixed value is left off."""
+
+    The add door cannot leave an argument empty (``import_config.
+    fill_placeholders`` refuses the add until every argument's value is
+    typed), so an argument the list marks OPTIONAL is passed only when its
+    value is fixed and asks for nothing; one with no value, or whose value
+    holds a ``{x}``, is left off (secret or not) and the program uses its own
+    default. Every name an argument asks for is therefore a required one."""
     out: list[str] = []
     if items is None:
         return out
@@ -331,19 +346,26 @@ def _arguments(items: Any, asks: _Asks) -> list[str]:
         if not isinstance(arg, dict):
             raise _NotLaunchable
         kind = arg.get("type")
+        required = _bool(arg.get("isRequired"))
         value, ask = _value_of(arg)
+        ask = ask and required
+        # Checked whether it is passed or not: a value the door could not
+        # launch leaves the result out either way.
+        text = _template(value) if value is not None else None
+        if text is not None and not required and _ASKED.search(text):
+            text = None
         words: list[str] = []
         if kind == "positional":
-            if value is not None:
-                words.append(_template(value))
+            if text is not None:
+                words.append(text)
             elif ask:
                 words.append("${" + _ask_name(arg.get("valueHint"), f"value_{i + 1}") + "}")
         elif kind == "named":
             flag = arg.get("name")
             if not isinstance(flag, str) or not _FLAG.fullmatch(flag):
                 raise _NotLaunchable
-            if value is not None:
-                words += [flag, _template(value)]
+            if text is not None:
+                words += [flag, text]
             elif ask:
                 if arg.get("format") == "boolean":
                     words.append(flag)
@@ -360,11 +382,21 @@ def _arguments(items: Any, asks: _Asks) -> list[str]:
 #: A setting's value: anything on one line but a brace (a brace is only ever
 #: a ``{name}`` to ask for).
 _SETTING_PIECE = re.compile(r"[^{}\x00-\x1f\x7f]*")
+#: A value that is wholly one placeholder (space around it aside).
+_WHOLE = re.compile(r"\s*\$\{[^{}]+\}\s*")
+
+
+def _by_own_name(text: str, name: str) -> str:
+    """*text*, or ``${name}`` when *text* is wholly one placeholder: the add
+    door asks for such a value by the setting's or header's OWN name
+    (``import_config.mark_placeholders``), so the row names it the same."""
+    return "${" + name + "}" if _WHOLE.fullmatch(text) else text
 
 
 def _settings(items: Any, asks: _Asks) -> dict[str, str]:
     """The package's settings (env), read by :func:`_value_of`; asked as
-    ``${NAME}``. A setting that changes how the launcher itself runs
+    ``${NAME}`` (a value that is wholly one ``{x}`` too, :func:`_by_own_name`).
+    A setting that changes how the launcher itself runs
     (:func:`_launcher_name`) leaves the package out."""
     env: dict[str, str] = {}
     if items is None:
@@ -379,7 +411,7 @@ def _settings(items: Any, asks: _Asks) -> dict[str, str]:
             raise _NotLaunchable
         value, ask = _value_of(item)
         if value is not None:
-            env[name] = _template(value, piece=_SETTING_PIECE)
+            env[name] = _by_own_name(_template(value, piece=_SETTING_PIECE), name)
         elif ask:
             env[name] = "${" + name + "}"
         if name in env:
@@ -389,7 +421,8 @@ def _settings(items: Any, asks: _Asks) -> dict[str, str]:
 
 def _headers(items: Any, asks: _Asks) -> dict[str, str]:
     """The headers for a hosted address, read like :func:`_settings`; a
-    ``{key}`` inside a value is asked by its name."""
+    ``{key}`` inside a value (``Bearer {key}``) is asked by its name, a value
+    that is wholly one ``{x}`` by the header's own (:func:`_by_own_name`)."""
     out: dict[str, str] = {}
     if items is None:
         return out
@@ -403,7 +436,7 @@ def _headers(items: Any, asks: _Asks) -> dict[str, str]:
             raise _NotLaunchable
         value, ask = _value_of(item)
         if value is not None:
-            out[name] = _template(value, piece=_HEADER_PIECE)
+            out[name] = _by_own_name(_template(value, piece=_HEADER_PIECE), name)
         elif ask:
             out[name] = "${" + name + "}"
         if name in out:
@@ -612,25 +645,43 @@ def _choose_name(item: dict[str, Any], taken: set[str], same: Callable[[dict[str
     return ""
 
 
-def _add_text(name: str, entry: dict[str, Any]) -> str:
-    """The text the add door reads, in the shape a README's config has."""
-    return json.dumps({"mcpServers": {name: entry}}, indent=2, ensure_ascii=True)
+def _add_text(name: str, entry: dict[str, Any], secret: Iterable[str] = ()) -> str:
+    """The text the add door reads, in the shape a README's config has. Each
+    name the list marks secret is listed as a password the way VS Code's
+    config does (``"inputs": [{"id": …, "password": true}]``), so the door
+    shows its box as a password and keeps what is typed in the vault, whatever
+    the setting, header or argument is called."""
+    block: dict[str, Any] = {}
+    marked = [n for n in dict.fromkeys(secret) if n]
+    if marked:
+        block["inputs"] = [{"type": "promptString", "id": n, "password": True} for n in marked]
+    block["mcpServers"] = {name: entry}
+    return json.dumps(block, indent=2, ensure_ascii=True)
 
 
-def _parses_to(text: str, name: str, item: dict[str, Any]) -> bool:
-    """Does the add door read *text* as exactly this one extension?"""
+def _read_as(text: str, name: str, item: dict[str, Any]) -> Any:
+    """The add door's own reading of *text* when it is exactly this one
+    extension, asks for exactly the names written in it, and marks as a
+    password every name the list marks secret; else None (Iron Jarvis cannot
+    add it safely as the list describes it)."""
     try:
         from ..mcp.import_config import parse_any
 
         specs = parse_any(text)
     except Exception:  # noqa: BLE001
-        return False
+        return None
     if len(specs) != 1 or specs[0].name != name:
-        return False
+        return None
     spec = specs[0]
     if item["runs"] == "hosted":
-        return spec.transport == item["entry"]["type"] and spec.url == item["url"]
-    return spec.transport == "stdio" and spec.command == item["entry"]["command"]
+        same = spec.transport == item["entry"]["type"] and spec.url == item["url"]
+    else:
+        same = spec.transport == "stdio" and spec.command == item["entry"]["command"]
+    if not same or set(spec.asks) != set(_written(item["entry"])):
+        return None
+    if not set(item["secret"]) <= set(spec.secret_asks):
+        return None
+    return spec
 
 
 def _company(url: str) -> str:
@@ -658,21 +709,35 @@ def finish(
     """``(rows, left out)``: each kept item named for THIS install (*taken*:
     the names already in use, folded; *same*: the stored extension that runs
     the same server, by name) with the text the add door reads. An item whose
-    text does not parse to exactly itself is left out (Iron Jarvis cannot add
-    it safely as the list describes it)."""
+    text the door does not read as exactly itself (:func:`_read_as`) is left
+    out (Iron Jarvis cannot add it safely as the list describes it).
+
+    What a row says it asks for is read off the door's OWN reading of its
+    text: ``needs`` are the names the door asks, in its order;
+    ``secret_needs`` the ones it marks as a password (every one the list
+    marks secret, or the row is left out); ``optional_needs`` the ones the
+    list marks optional that the door lets the user leave empty (never an
+    argument's: the door will not add without it)."""
     used = {_fold(t) for t in taken}
     same = same or (lambda _item: "")
     rows: list[dict[str, Any]] = []
     left_out = 0
     for item in items:
         name = _choose_name(item, used, same)
-        text = _add_text(name, item["entry"]) if name else ""
-        if not name or not _parses_to(text, name, item):
+        text = _add_text(name, item["entry"], item["secret"]) if name else ""
+        spec = _read_as(text, name, item) if name else None
+        if spec is None:
             left_out += 1
             continue
         used.add(_fold(name))
         hosted = item["runs"] == "hosted"
-        needs = _needs(item["entry"])
+        needs = list(spec.asks)
+        must = {
+            str(n)
+            for fill in spec.fills
+            if fill.get("where") == "arg"
+            for n in dict(fill.get("names") or {}).values()
+        }
         rows.append(
             {
                 "id": item["id"],
@@ -686,8 +751,8 @@ def finish(
                 "company": _company(item["url"]) if hosted else "",
                 "program": "" if hosted else item["package"],
                 "needs": needs,
-                "secret_needs": [n for n in needs if n in item["secret"]],
-                "optional_needs": [n for n in needs if n in item["optional"]],
+                "secret_needs": [n for n in needs if n in spec.secret_asks],
+                "optional_needs": [n for n in needs if n in item["optional"] and n not in must],
                 "add_name": name,
                 "add_text": text,
             }
@@ -695,10 +760,9 @@ def finish(
     return rows, left_out
 
 
-def _needs(entry: dict[str, Any]) -> list[str]:
-    """The names the add door will ask for, in order (never a value). A value
-    that is wholly one ``${KEY}`` is written with its own key's name, so the
-    door's name for it (``import_config.mark_placeholders``) is the same."""
+def _written(entry: dict[str, Any]) -> list[str]:
+    """Every placeholder name written into *entry* (never a value), in
+    order: what the door must ask for, no more and no less (:func:`_read_as`)."""
     out: list[str] = []
     pieces = [
         *entry.get("args", []),
