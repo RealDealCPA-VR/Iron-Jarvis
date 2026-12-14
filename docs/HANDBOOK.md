@@ -129,6 +129,56 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A fix to Iron Jarvis shows its test is real, and later whether it helped (v1.740.0)
+
+When **Fix it tonight** has made a fix ready, Iron Jarvis now checks the
+fix's own test before you decide what to do with it. It runs the test files
+the fix added or changed twice, in its own copy of the folder: first with the
+fix (they must pass), then on the code from before the fix. The fix on
+Improvements, and in chat, then adds one sentence:
+
+- "Its new test fails on the code before the fix." The test catches the
+  problem the fix is for.
+- "Its new test does not fail without the fix, so it may not test the
+  problem." Read the change before you keep it.
+- "Whether its new test fails without the fix could not be shown: …" with
+  the reason: the fix added or changed no test file, its test is not a Python
+  test, its test did not pass even with the fix, the check ran past 10
+  minutes, or your source folder has no Python environment of its own.
+
+How the check runs:
+
+- **One check at a time**, after the night shift's pass, at low priority, as
+  one test process with no extra workers, for at most 10 minutes in all.
+- **Your source folder's own Python environment** runs it, pointed at the
+  check's copy. With none, it says so instead of guessing.
+- **Your own copy of the folder is not touched.** The check's copy is made
+  beside the repository, no hook of the repository runs in it, and it is
+  removed when the check ends.
+- **Emergency stop ends it at once**, and so does closing Iron Jarvis: nothing
+  is recorded, and it is checked again later. It runs only while
+  Self-development is on.
+
+**Did it help?** After you keep a fix, its row under **Results of changes you
+accepted** reads "Not measured yet: a fix to Iron Jarvis is counted once a
+version that contains it is installed." Iron Jarvis notes which version runs
+each time it starts, and reads in your source folder whether that version's
+release tag holds the fix (or a copy of the same change). From the first start
+of a version that holds it, it counts a week on each side, for example "Since
+version 1.552.0 was installed on 12 March, “extract pdf” failed 0 times in 12
+uses. In the week before, 5 times in 9." A fix for a tool that kept failing is
+also marked better, the same or worse, by the same rule as other results; a
+fix for a problem in coding sessions counts how often it came up there.
+
+- **A version without the fix is never counted as after.** If one starts
+  again within the week, the count ends there and says so ("until a version
+  without the fix started").
+- **Under five uses on either side** it says "Not enough uses yet", with no
+  comparison.
+- A source folder with no release tags never counts a fix: it keeps waiting.
+
+---
+
 ## Emergency stop reaches coding work you sent to another computer, and Turn off stays off (v1.740.2)
 
 **Emergency stop** now also asks each of your other computers that holds

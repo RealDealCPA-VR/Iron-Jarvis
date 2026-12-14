@@ -189,7 +189,7 @@ function runs.
 | `webhooks` | automations | 7 | **7**: comm, daemon, integrations, peers, platform, scheduling, settings | core, tools | reflex, settings, triggers |
 | `assignments` | agents | 7 | **6**: agents, daemon, learning, platform, projects, settings | core, tools | agents, detections, iron_proxy, peers, providers |
 | `history` | tools | 5 | **6**: daemon, hosted, learning, settings, skills, workmap | none | providers |
-| `improve` | memory | 13 | **6**: comm, daemon, improvement, inbox, learning, platform | core, harness, tools | __init__, agents, capability_search, coach, daemon, eval, goals, improvement, iron_proxy, learning, memory, motivation, providers, sandbox, scheduling, settings, skills, workmap |
+| `improve` | memory | 14 | **6**: comm, daemon, improvement, inbox, learning, platform | core, harness, tools | __init__, agents, capability_search, coach, daemon, eval, goals, improvement, iron_proxy, learning, memory, motivation, providers, sandbox, scheduling, settings, skills, workmap |
 | `maintenance` | daemon | 1 | **6**: agents, daemon, documents, harness, onboarding, settings | core | browser, iron_proxy |
 | `coach` | agents | 5 | **5**: agents, daemon, improve, inbox, platform | agents, core, detections, goals, improvement, learning | iron_proxy, providers, tools |
 | `improvement` | agents | 3 | **5**: coach, improve, inbox, platform, skills | core, harness, learning | agents, goals, improve, providers |

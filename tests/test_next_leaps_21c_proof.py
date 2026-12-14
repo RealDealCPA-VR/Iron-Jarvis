@@ -111,7 +111,8 @@ def _source(tmp_path: Path) -> tuple[Path, str]:
 
 def _ready(engine, repo: Path, base: str, sha: str, *, title: str = "the PDF reader fails") -> str:
     fix = SelfFixRecord(id=new_id("fix"), title=title, source=SF.SOURCE_TOOL, key=f"tool:{TOOL}", tool=TOOL,
-                        status="ready", night_task_id="night_x", thread_id="", branch="ij/fix", commit_sha=sha,
+                        status="ready", night_task_id="night_x", thread_id=new_id("chat"), branch="ij/fix",
+                        commit_sha=sha,
                         facts_json=json.dumps({"files": 2, "new_tests": 1, "tests": "passed", "commit": sha,
                                                "folder": str(repo), "base_commit": base, "ready": True}))
     with session_scope(engine) as db:
@@ -133,18 +134,37 @@ def _copies(repo: Path) -> list[str]:
 # --------------------------------------------------------------------------- #
 # the proof: a real test, run on the code before the fix
 # --------------------------------------------------------------------------- #
+def _hook(repo: Path, marker: Path) -> None:
+    """A ``post-checkout`` hook of the repository that leaves a mark when it
+    runs: the check's copy must never run one."""
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_bytes(f"#!/bin/sh\necho ran > '{marker.as_posix()}'\n".encode())
+    hook.chmod(0o755)
+
+
 def test_a_fix_whose_new_test_fails_before_it_says_so_and_the_folder_is_untouched(tmp_path, engine):
     repo, base = _source(tmp_path)
     sha = _commit_on(repo, "ij/red", base, {"calc.py": FIXED, "tests/test_calc_new.py": RED_TEST}, "the fix")
+    marker = tmp_path / "hook-ran"
+    _hook(repo, marker)
+    git("checkout", "-q", "main", cwd=repo)  # the hook is live: git's own checkout runs it
+    assert marker.exists()
+    marker.unlink()
     before = snapshot(repo)
     fix_id = _ready(engine, repo, base, sha)
+    # Before its proof has run, the ready words say nothing of it.
+    assert SF.state_words("ready", _facts(engine, fix_id)) == (
+        "A fix is ready on its own branch: 2 files changed, 1 new test, tests passed.")
     assert SF.prove(engine, _config(), python=PY) == fix_id
     proof = _facts(engine, fix_id)["proof"]
     assert proof["red_before"] is True and proof["why"] == "", proof
     words = SF.state_words("ready", _facts(engine, fix_id))
     assert words == ("A fix is ready on its own branch: 2 files changed, 1 new test, tests passed. "
                      "Its new test fails on the code before the fix."), words
-    # Its own copy is gone, git forgot it, and the owner's copy is as it was.
+    # No hook of the repository ran; its own copy is gone, git forgot it, and
+    # the owner's copy is as it was.
+    assert not marker.exists()
     assert _copies(repo) == []
     assert "proof-" not in git("worktree", "list", cwd=repo)
     assert snapshot(repo) == before
@@ -216,6 +236,25 @@ def test_the_folders_own_python_environment_is_the_one_used(tmp_path):
     path_key = next(k for k in env if k.upper() == "PATH")
     assert env[path_key].split(";" if sys.platform == "win32" else ":")[0] == found.venv_bin
     assert not any(k.upper().startswith("PYTEST_") for k in env) and env["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_only_a_proof_copy_is_ever_removed(tmp_path):
+    """``drop_proof_copy`` removes a linked copy named proof-… beside the
+    repository, and nothing else: not the owner's folder, not a session's
+    copy, not a plain folder of that name."""
+    repo, base = _source(tmp_path)
+    copy = B.proof_copy(str(repo), base, "fix_1")
+    assert copy.name == "proof-fix_1" and B.is_proof_copy(copy) and (copy / "calc.py").exists()
+    plain = copy.parent / "proof-plain"
+    plain.mkdir()
+    (plain / "keep.txt").write_bytes(b"mine\n")
+    session = copy.parent / "a-session"
+    git("worktree", "add", "-q", "--detach", str(session), base, cwd=repo)
+    for other in (repo, plain, session):
+        assert B.drop_proof_copy(str(repo), other) is False and other.exists()
+    assert (plain / "keep.txt").read_bytes() == b"mine\n" and (repo / "calc.py").exists()
+    assert B.drop_proof_copy(str(repo), copy) is True and not copy.exists()
+    git("worktree", "remove", "--force", str(session), cwd=repo)
 
 
 # --------------------------------------------------------------------------- #
@@ -305,8 +344,9 @@ def test_emergency_stop_kills_the_child_and_records_nothing(tmp_path, engine, mo
     assert "proof" not in _facts(engine, fix_id) and _copies(repo) == []
     # While it is engaged, and while Self-development is off, no proof starts.
     seen["spawned"].clear()
-    assert SF.prove(engine, config, python=PY) is None
-    assert SF.prove(engine, _config(self_dev_enabled=False), python=PY) is None
+    tick = lambda: clock[0]  # noqa: E731 — the same injected clock: a break here ends at the bound
+    assert SF.prove(engine, config, python=PY, clock=tick) is None
+    assert SF.prove(engine, _config(self_dev_enabled=False), python=PY, clock=tick) is None
     assert seen["spawned"] == [] and "proof" not in _facts(engine, fix_id)
 
 
@@ -364,7 +404,16 @@ async def test_the_night_pass_proves_a_ready_fix_and_the_page_says_so(tmp_path, 
     assert status == 200, got
     item = next(i for i in got["items"] if i["id"] == f"self_fix:{fix_id}")
     assert "tests passed. Its new test fails on the code before the fix." in item["why"], item["why"]
-    # Emergency stop: the pass starts none.
+    # Chat's list of improvements carries the same sentence.
+    from iron_jarvis.inbox.tools import SuggestionListTool
+
+    listed = (await SuggestionListTool(platform).execute({}, None)).output
+    line = next(ln for ln in listed.splitlines() if f"[self_fix:{fix_id}]" in ln)
+    assert "Its new test fails on the code before the fix." in line, line
+    # Self-development off, or Emergency stop: the pass starts none.
+    platform.config.self_dev_enabled = False
+    assert night_routes.start_proof(app.state.d) is False
+    platform.config.self_dev_enabled = True
     platform.config.autonomy_kill_switch = True
     assert night_routes.start_proof(app.state.d) is False
     # Shutting down stops it, and none starts after.
@@ -492,6 +541,31 @@ def test_a_version_without_the_fix_is_never_counted_as_after(tmp_path, engine):
                             "In the 3 days before, 3 times in 6."), got["words"]
     # Only versions that started after the fix was made are looked at.
     assert FP.after_window(engine, str(repo), sha, made_at=T + timedelta(days=1)) is None
+
+
+def test_too_little_use_on_a_side_gives_no_comparison():
+    """Under five uses on either side: "Not enough", no verdict (D-18.1)."""
+    def judged(before, after, now):
+        c = M.self_fix_sides(before, after, source=SF.SOURCE_TOOL, thing="“reader”", version="1.1.0", start=T,
+                             days=M.SELF_FIX_DAYS, ended=M.ENDED_DAYS)
+        return M.judge(M.KIND_SELF_FIX, c, accepted_at=T, now=now)
+
+    day = M.day_words(T)
+    few = judged((9, 5), (3, 0), T + timedelta(days=2))
+    assert (few.state, few.verdict) == (M.NOT_ENOUGH, "")
+    assert few.words == f"Not enough uses yet: 3 of 5 since version 1.1.0 was installed on {day}."
+    early = judged((2, 2), (9, 0), T + timedelta(days=9))
+    assert (early.state, early.verdict) == (M.NOT_ENOUGH, "")
+    assert early.words == f"Not enough earlier uses to compare: 2 of 5 in the week before version 1.1.0 was installed on {day}."
+    worse = judged((10, 1), (10, 6), T + timedelta(days=9))
+    assert (worse.state, worse.verdict) == (M.READY, M.WORSE)
+    # A problem coding sessions ran into: how often, no verdict.
+    c = M.self_fix_sides((6, 4), (7, 0), source=SF.SOURCE_FIX_REQUEST, thing="", version="1.1.0", start=T,
+                         days=M.SELF_FIX_DAYS, ended=M.ENDED_DAYS)
+    j = M.judge(M.KIND_SELF_FIX, c, accepted_at=T, now=T + timedelta(days=2))
+    assert (j.state, j.verdict) == (M.READY, "")
+    assert j.words == (f"Since version 1.1.0 was installed on {day}, this problem came up 0 times in 7 coding "
+                       "sessions. In the week before, 4 times in 6.")
 
 
 def test_a_row_an_older_version_called_not_measured_now_waits(tmp_path, engine):
