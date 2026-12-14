@@ -1505,6 +1505,12 @@ async def test_putting_a_local_only_card_on_tonights_list_names_it_only_as_one(a
             assert secret not in said, (secret, said)
 
     call = {"card": kept["card"]}
+    # A board card's work takes its folder from Iron Jarvis's own records: no
+    # question card holds it (this chat is in no project).
+    adder = app.state.platform.registry.get("night_task_add")
+    asks = _ctx(app, "chat_add_asks")
+    assert adder.missing_details({"words": "tidy up"}, asks), "anti-vacuity: no folder and no project asks"
+    assert adder.missing_details(call, asks) == {}
     BD.forget_cache()
     (stream, post), asked, frames = await heard_with_a_yes_in_both_lanes(
         app, monkeypatch, ADD_ASK, [("night_task_add", call)], "chat_add_private")
