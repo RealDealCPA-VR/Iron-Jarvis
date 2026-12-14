@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.738.2 (2026-11-19).*
+holds itself to. Current as of v1.739.0 (2026-11-19).*
 
 ---
 
@@ -129,6 +129,125 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A task Jarvis did in a program's window can run on a schedule while you are away (v1.739.0)
+
+When Jarvis has done something in a program's window in a chat while you
+watched (pressed a button, typed in a box, chose an item, pressed a key), you
+can keep it as a **recorded task** and put it on a schedule. It then runs in
+that program by itself, with nobody there, and each run shows where it
+finished. "Save what you just did in Notepad as Weekly note, and run it every
+Monday at 9."
+
+- **Save it from the same chat.** Ask Jarvis to save it, with a name and what
+  shows it worked: the window's title contains some words, the window shows
+  some words, or it shows a button (or another control) by its name. At
+  least one check is needed. Jarvis lists the steps it kept, like **press the
+  menu item “Word wrap” in Notepad**, and where the task was kept on this PC.
+  Each step keeps the control by its kind and its name, never what was typed
+  in the chat. A typing step needs the text to type there every time, said by
+  you for the task; text that looks like a password or a key is refused. If
+  a control's name reads like instructions to the AI, the task is not saved:
+  leave that step out and save again. A new chat works too: do the task in
+  its first message, then ask to save it in the next. Jarvis keeps what it
+  did for a chat while Iron Jarvis runs, for up to 6 hours, until a task is
+  saved from it; if it holds nothing for the chat, it says so and saves
+  nothing. A name may be written in any alphabet, like **周报** or
+  **Отчёт**, and two different names keep two tasks, even when they differ
+  only in a letter like ö and ä.
+- **It works in a window with the title it was saved in.** Each step keeps
+  the title its window had, like **Untitled - Notepad** or **notes.txt -
+  Notepad**. Before every step the run finds the program's window with that
+  title (spaces, capitals and a leading * aside), whether one window of the
+  program is open or several. If the window shows another title (another
+  document is open there), the run stops at that step, names both titles,
+  does nothing in it and does not say Done; the same if two windows have
+  that title, or if a title cannot be read. The title is all the run goes
+  by. Many programs show a file's name there but not its folder, so a file
+  of the same name in another folder (two files called notes.txt) looks the
+  same to the run, and its steps are done in it. To keep a task to one
+  file, give that file a name no other file on this PC has, or do the task
+  in a new document. A task saved in an **Untitled** window (a new document
+  that was never saved) runs in one that is still **Untitled**: before it
+  runs, leave a new, empty document of that program open. There is no
+  setting to run a task in whatever window of the program is open. **Check
+  it** finds the window the same way.
+- **Typing stops before it would replace other text.** Typing replaces all
+  the text in a box, so a typing step types only into a box that reads as
+  empty, or that already holds the very text the step types
+  (an earlier run left it there), or what this run typed there itself. If
+  the box holds anything else, like another file's text or a draft someone
+  wrote, the run stops at that step with "Needs you", types nothing there,
+  and does not repeat what the box holds. A Save box's file name is the one
+  exception: its path is checked against the task's folder instead (below).
+  A title that starts with * (Notepad's mark for changes that were not
+  saved) also stops the run before it does anything in that window, with
+  "Needs you" and the window to leave open; a program that puts no such
+  mark on its title is still covered by the typing rule. **Check it** says
+  the same of the box the first step types in. Two limits: a box whose text
+  cannot be read (some programs do not show a box's text to Windows, or the
+  read fails) counts as empty, and is typed over. And when a run stops
+  because a box holds other text, the window may be showing another file of
+  the same name: the stop's words say to leave the box empty, but open the
+  file the task was saved in instead, and do not empty the other file.
+- **Allow it.** On **Schedules** its row says **Runs the recorded task
+  “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
+  also says each typing step with the text it will type every time, like
+  **Step 1: type “Weekly note for the team” in the document “Text editor” in
+  Notepad.**, read from the saved task itself. The first press names every
+  program the task works in; the second says yes for those programs and for
+  this task. Jarvis must already be allowed to act in each program (the
+  program's own **Read and act**). Until then a run stops with "Needs you"
+  and nothing is read or done. The yes is for the steps the row showed: if
+  the task was changed after the row showed it, **Allow** keeps nothing, says
+  so, and the row shows the new steps to read before you allow again. The
+  yes for the task lasts 30 days; then the row asks again. If the task's
+  steps change, it asks again. Under Settings ›
+  Permissions & ledger › Programs, a program with that yes shows **May run
+  with nobody there** with **Turn off** (two presses); nothing there turns it
+  on. Switching the program to **No** or **Read only**, or adding it to
+  **Never touched**, takes the yes back too.
+- **It stops rather than guess.** Before each step it reads the program's
+  window again, as deep as Jarvis read it in the chat, and finds the control
+  by its kind and name (and the program's own id for it). If it is not there, or two match, the run stops at that
+  step and says which; it never clicks a place on the screen. A program with
+  no window open stops it "Needs you"; if earlier steps were done, it says how
+  many, and that the next run starts again from step 1. Wherever a run stops,
+  once earlier steps were done it says how many (**1 of 2 steps were done
+  before step 2; nothing more was done.**), never "Nothing was done", and
+  the bell's line keeps that count when it shortens the words. If the
+  program is open but from another place than when the task was saved (an
+  update can move a program), the run and **Check it** say so: let Jarvis act
+  in it again in a chat, then do the task again and save it. Anything that
+  reads as deleting, sending, paying or confirming (and Enter in a box) needs
+  your OK, and with nobody there the run stops with "Needs you" and does
+  nothing in that step. Saving a file goes only into the folder of the chat
+  the task was saved from, as in a chat: a path for a Save box outside that
+  folder is refused when you save the task, and every run checks it again
+  before it is typed. The orange border and **Stop Jarvis** show while it
+  acts, and the Stop key works; **Emergency stop** stops a run before its next
+  step. It acts only while the Iron Jarvis app is running on this PC. The
+  window need not be open: closed to the tray, or not opened since you signed
+  in, the app still brings up **Stop Jarvis** and the Stop key for each step
+  itself. If the app is not running, or cannot show them in time, the step is
+  not done and the run stops with "Needs you" and says so.
+- **Done only with proof.** A run says **Done** only when every check passed
+  on one last read of the window it worked in (never another window of the
+  program, even one with the same title; saving a file may have changed its
+  title). If that last read cannot be made (the last step closed the
+  program, say), it says every step was done and that it could not prove it
+  finished. A picture of the window as it finished is
+  kept: **Picture** on the schedule's row and on the bell's line, and its
+  place on this PC in the schedule's notice. No picture is taken after a
+  stop, or when the program's yes was taken back during the run. A run that did not end Done is
+  counted on the bell and said once on this PC.
+- **Check it** on the row finds the program's window with the title the
+  task was saved in and the first control the task needs, and changes
+  nothing. A rehearsal of the schedule does the same.
+- **Where it runs.** A recorded task in a program's window runs only from its
+  schedule, on Windows. A chat or an agent run cannot start one.
+
+---
+
 ## Point at a row or card, and ask about it (v1.738.0)
 
 In **Chat beside**, press **Point** (beside the send button), then click a row
@@ -247,125 +366,6 @@ nobody there:
 - a file the rule's own sort moved never starts the rule again.
 
 Nothing to set up: there is no new setting and no new page.
-
----
-
-## A task Jarvis did in a program's window can run on a schedule while you are away (v1.737.0)
-
-When Jarvis has done something in a program's window in a chat while you
-watched (pressed a button, typed in a box, chose an item, pressed a key), you
-can keep it as a **recorded task** and put it on a schedule. It then runs in
-that program by itself, with nobody there, and each run shows where it
-finished. "Save what you just did in Notepad as Weekly note, and run it every
-Monday at 9."
-
-- **Save it from the same chat.** Ask Jarvis to save it, with a name and what
-  shows it worked: the window's title contains some words, the window shows
-  some words, or it shows a button (or another control) by its name. At
-  least one check is needed. Jarvis lists the steps it kept, like **press the
-  menu item “Word wrap” in Notepad**, and where the task was kept on this PC.
-  Each step keeps the control by its kind and its name, never what was typed
-  in the chat. A typing step needs the text to type there every time, said by
-  you for the task; text that looks like a password or a key is refused. If
-  a control's name reads like instructions to the AI, the task is not saved:
-  leave that step out and save again. A new chat works too: do the task in
-  its first message, then ask to save it in the next. Jarvis keeps what it
-  did for a chat while Iron Jarvis runs, for up to 6 hours, until a task is
-  saved from it; if it holds nothing for the chat, it says so and saves
-  nothing. A name may be written in any alphabet, like **周报** or
-  **Отчёт**, and two different names keep two tasks, even when they differ
-  only in a letter like ö and ä.
-- **It works in a window with the title it was saved in.** Each step keeps
-  the title its window had, like **Untitled - Notepad** or **notes.txt -
-  Notepad**. Before every step the run finds the program's window with that
-  title (spaces, capitals and a leading * aside), whether one window of the
-  program is open or several. If the window shows another title (another
-  document is open there), the run stops at that step, names both titles,
-  does nothing in it and does not say Done; the same if two windows have
-  that title, or if a title cannot be read. The title is all the run goes
-  by. Many programs show a file's name there but not its folder, so a file
-  of the same name in another folder (two files called notes.txt) looks the
-  same to the run, and its steps are done in it. To keep a task to one
-  file, give that file a name no other file on this PC has, or do the task
-  in a new document. A task saved in an **Untitled** window (a new document
-  that was never saved) runs in one that is still **Untitled**: before it
-  runs, leave a new, empty document of that program open. There is no
-  setting to run a task in whatever window of the program is open. **Check
-  it** finds the window the same way.
-- **Typing stops before it would replace other text.** Typing replaces all
-  the text in a box, so a typing step types only into a box that reads as
-  empty, or that already holds the very text the step types
-  (an earlier run left it there), or what this run typed there itself. If
-  the box holds anything else, like another file's text or a draft someone
-  wrote, the run stops at that step with "Needs you", types nothing there,
-  and does not repeat what the box holds. A Save box's file name is the one
-  exception: its path is checked against the task's folder instead (below).
-  A title that starts with * (Notepad's mark for changes that were not
-  saved) also stops the run before it does anything in that window, with
-  "Needs you" and the window to leave open; a program that puts no such
-  mark on its title is still covered by the typing rule. **Check it** says
-  the same of the box the first step types in. Two limits: a box whose text
-  cannot be read (some programs do not show a box's text to Windows, or the
-  read fails) counts as empty, and is typed over. And when a run stops
-  because a box holds other text, the window may be showing another file of
-  the same name: the stop's words say to leave the box empty, but open the
-  file the task was saved in instead, and do not empty the other file.
-- **Allow it.** On **Schedules** its row says **Runs the recorded task
-  “Weekly note” in Notepad.** and has **Allow**. Until it is allowed, the row
-  also says each typing step with the text it will type every time, like
-  **Step 1: type “Weekly note for the team” in the document “Text editor” in
-  Notepad.**, read from the saved task itself. The first press names every
-  program the task works in; the second says yes for those programs and for
-  this task. Jarvis must already be allowed to act in each program (the
-  program's own **Read and act**). Until then a run stops with "Needs you"
-  and nothing is read or done. The yes is for the steps the row showed: if
-  the task was changed after the row showed it, **Allow** keeps nothing, says
-  so, and the row shows the new steps to read before you allow again. The
-  yes for the task lasts 30 days; then the row asks again. If the task's
-  steps change, it asks again. Under Settings ›
-  Permissions & ledger › Programs, a program with that yes shows **May run
-  with nobody there** with **Turn off** (two presses); nothing there turns it
-  on. Switching the program to **No** or **Read only**, or adding it to
-  **Never touched**, takes the yes back too.
-- **It stops rather than guess.** Before each step it reads the program's
-  window again, as deep as Jarvis read it in the chat, and finds the control
-  by its kind and name (and the program's own id for it). If it is not there, or two match, the run stops at that
-  step and says which; it never clicks a place on the screen. A program with
-  no window open stops it "Needs you"; if earlier steps were done, it says how
-  many, and that the next run starts again from step 1. Wherever a run stops,
-  once earlier steps were done it says how many (**1 of 2 steps were done
-  before step 2; nothing more was done.**), never "Nothing was done", and
-  the bell's line keeps that count when it shortens the words. If the
-  program is open but from another place than when the task was saved (an
-  update can move a program), the run and **Check it** say so: let Jarvis act
-  in it again in a chat, then do the task again and save it. Anything that
-  reads as deleting, sending, paying or confirming (and Enter in a box) needs
-  your OK, and with nobody there the run stops with "Needs you" and does
-  nothing in that step. Saving a file goes only into the folder of the chat
-  the task was saved from, as in a chat: a path for a Save box outside that
-  folder is refused when you save the task, and every run checks it again
-  before it is typed. The orange border and **Stop Jarvis** show while it
-  acts, and the Stop key works; **Emergency stop** stops a run before its next
-  step. It acts only while the Iron Jarvis app is running on this PC. The
-  window need not be open: closed to the tray, or not opened since you signed
-  in, the app still brings up **Stop Jarvis** and the Stop key for each step
-  itself. If the app is not running, or cannot show them in time, the step is
-  not done and the run stops with "Needs you" and says so.
-- **Done only with proof.** A run says **Done** only when every check passed
-  on one last read of the window it worked in (never another window of the
-  program, even one with the same title; saving a file may have changed its
-  title). If that last read cannot be made (the last step closed the
-  program, say), it says every step was done and that it could not prove it
-  finished. A picture of the window as it finished is
-  kept: **Picture** on the schedule's row and on the bell's line, and its
-  place on this PC in the schedule's notice. No picture is taken after a
-  stop, or when the program's yes was taken back during the run. A run that did not end Done is
-  counted on the bell and said once on this PC.
-- **Check it** on the row finds the program's window with the title the
-  task was saved in and the first control the task needs, and changes
-  nothing. A rehearsal of the schedule does the same.
-- **Where it runs.** A recorded task in a program's window runs only from its
-  schedule, on Windows. A chat or an agent run cannot start one.
 
 ---
 
