@@ -46,14 +46,20 @@ def _node_options(doc: dict, job: dict, step: dict) -> str:
 
 
 def _type_checks(doc: dict) -> list[tuple[str, str, int | None]]:
-    """(job, step name, heap in MB or None) for every step that runs ``tsc --noEmit``."""
+    """(job, step name, heap in MB or None) for every step that runs ``tsc --noEmit``.
+
+    Node takes the LAST ``--max-old-space-size`` it is given. A command that sets
+    NODE_OPTIONS itself would override the ``env`` this reads, so it counts as no
+    setting: the setting lives in ``env``, where this test can read it."""
     found = []
     for job_id, job in (doc.get("jobs") or {}).items():
         for step in job.get("steps") or []:
-            if not _TSC.search(str(step.get("run", ""))):
+            run = str(step.get("run", ""))
+            if not _TSC.search(run):
                 continue
-            size = _HEAP.search(_node_options(doc, job, step))
-            found.append((job_id, str(step.get("name", "")), int(size.group(1)) if size else None))
+            sizes = _HEAP.findall(_node_options(doc, job, step))
+            heap = int(sizes[-1]) if sizes and "NODE_OPTIONS" not in run else None
+            found.append((job_id, str(step.get("name", "")), heap))
     return found
 
 
@@ -111,8 +117,18 @@ def test_the_reader_finds_a_type_check_with_no_setting_and_reads_env_as_github_d
         "        run: npx tsc -p . --noEmit\n"
         "      - name: not a type check\n"
         "        run: pnpm test\n"
+        "      - name: the last size wins, as in Node\n"
+        "        env:\n"
+        "          NODE_OPTIONS: --max-old-space-size=4096 --max-old-space-size=1024\n"
+        "        run: npx tsc --noEmit\n"
+        "      - name: a command that sets its own options is not read\n"
+        "        env:\n"
+        "          NODE_OPTIONS: --max-old-space-size=4096\n"
+        "        run: NODE_OPTIONS=--max-old-space-size=1024 npx tsc --noEmit\n"
     )
     assert _type_checks(layered) == [
         ("d", "job wins over the workflow", 1024),
         ("d", "step wins over the job", 4096),
+        ("d", "the last size wins, as in Node", 1024),
+        ("d", "a command that sets its own options is not read", None),
     ]
