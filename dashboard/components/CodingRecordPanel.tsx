@@ -14,11 +14,101 @@
  * role's record. Every word is the daemon's, every figure with its count.
  * It chooses nothing: the menu is where the model is picked.
  *
+ * 28-c (R5.19): under a model's lines, its NIGHTLY TEST line ("Nightly test:
+ * passed 4 of 6"), the daemon's own words from past kept changes given again
+ * at night, never mixed into the real work above it. At the foot, the
+ * folder's switch "Test models on this folder's past changes at night" (off
+ * until pressed; the settings row `nightly_test_folders`), with Undo after a
+ * press.
+ *
  * One column top to bottom (it reads the same at 390 px); one quiet Close.
  */
 
+import { useEffect, useState } from "react";
+
 import { Modal } from "@/components/Modal";
-import { RECORD_PANEL_TITLE, useRecordPanel } from "@/lib/scoreboard";
+import {
+  RECORD_PANEL_TITLE,
+  setNightlyTest,
+  undoNightlyTest,
+  useRecordPanel,
+  type NightlySwitch,
+} from "@/lib/scoreboard";
+
+/** 28-c: the switch's own lines (VOCABULARY.md). */
+export const NIGHTLY_UNDO = "Undo";
+export const NIGHTLY_FAILED = "The switch could not be changed just now.";
+
+function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySwitch }) {
+  const [on, setOn] = useState(start.on);
+  const [undoId, setUndoId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setOn(start.on);
+    setUndoId("");
+    setFailed(false);
+  }, [folder, start.on]);
+  const press = async (want: boolean) => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const got = await setNightlyTest(folder, want);
+      setOn(got.on);
+      setUndoId(got.actionId);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const undo = async () => {
+    if (!undoId) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await undoNightlyTest(undoId);
+      setOn((v) => !v);
+      setUndoId("");
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div data-testid="record-panel-nightly-switch" className="min-w-0 border-t border-white/[0.06] pt-2.5">
+      <label className="flex min-w-0 items-start gap-2 text-zinc-200">
+        <input
+          type="checkbox"
+          data-testid="record-panel-nightly-toggle"
+          checked={on}
+          disabled={busy}
+          onChange={(e) => void press(e.target.checked)}
+          className="mt-0.5"
+        />
+        <span className="break-words">{start.label}</span>
+      </label>
+      {start.note ? <p className="mt-1 break-words text-[12px] text-zinc-500">{start.note}</p> : null}
+      {undoId ? (
+        <button
+          type="button"
+          data-testid="record-panel-nightly-undo"
+          disabled={busy}
+          onClick={() => void undo()}
+          className="mt-1 rounded-lg px-2 py-1 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+        >
+          {NIGHTLY_UNDO}
+        </button>
+      ) : null}
+      {failed ? (
+        <p data-testid="record-panel-nightly-failed" className="mt-1 text-[12px] text-zinc-500">
+          {NIGHTLY_FAILED}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 export function CodingRecordPanel({
   folder,
@@ -67,6 +157,11 @@ export function CodingRecordPanel({
                         {t}
                       </p>
                     ))}
+                    {r.nightly ? (
+                      <p data-testid="record-panel-nightly" className="break-words text-[12px] text-zinc-400">
+                        {r.nightly}
+                      </p>
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -90,6 +185,9 @@ export function CodingRecordPanel({
                   ))}
                 </ul>
               </div>
+            ) : null}
+            {got.nightly && got.rows.length > 0 && folder ? (
+              <NightlyTestSwitch folder={folder} start={got.nightly} />
             ) : null}
             {got.note ? <p className="text-[12px] text-zinc-500">{got.note}</p> : null}
           </>

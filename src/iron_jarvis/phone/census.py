@@ -192,6 +192,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/build/night/{task_id}/move'),
     ('GET', '/build/scoreboard'),
     ('GET', '/build/scoreboard/panel'),
+    ('POST', '/build/scoreboard/nightly'),
     ('GET', '/build/sessions'),
     ('POST', '/build/sessions'),
     ('DELETE', '/build/sessions/{thread_id}'),

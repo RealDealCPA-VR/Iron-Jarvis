@@ -1611,6 +1611,11 @@ class Config(BaseModel):
     #: tasks run their commands there by themselves. Off (turning it off from
     #: chat asks every time): night tasks run as before, "not sealed".
     night_sealed: bool = True
+    #: 28-c (R5.19, D-28.3): the folders whose past kept changes are tested on
+    #: the models of their record at night ("Nightly test"). Empty by default:
+    #: nothing is tested until the user turns it on for a folder (the panel
+    #: "This folder's record", or chat). One folder per entry, kept once.
+    nightly_test_folders: list[str] = Field(default_factory=list)
     # SHARE MY PROFILE WITH BUILD (v1.306.0) — one switch per vendor CLI, OFF
     # by default: when on, Iron Jarvis keeps a generated block (the profile +
     # confirmed preferences) in that CLI's user-level instruction file
@@ -1736,6 +1741,15 @@ class Config(BaseModel):
         if len(out) > MAX_READABLE_FOLDERS:
             raise ValueError(f"at most {MAX_READABLE_FOLDERS} folders")
         return out
+
+    @field_validator("nightly_test_folders", mode="before")
+    @classmethod
+    def _clean_nightly_test_folders(cls, v: Any) -> list[str]:
+        # 28-c: one folder per entry, blanks dropped, a folder kept once by
+        # the coding record's own key (``harness/replay_folders.clean``).
+        from ..harness_bench.replay_folders import clean
+
+        return clean(v)
 
     @field_validator("account_groups")
     @classmethod

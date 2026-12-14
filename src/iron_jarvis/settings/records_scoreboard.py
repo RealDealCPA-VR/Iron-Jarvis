@@ -83,6 +83,9 @@ def detail_lines(row: dict[str, Any]) -> list[str]:
     if row.get("time"):
         out.append(str(row["time"]))
     out += [str(c) for c in row.get("cost") or []]
+    # 28-c: the nightly test's own line, apart from the real work.
+    if row.get("nightly"):
+        out.append(str(row["nightly"]))
     return [x for x in out if x.strip()]
 
 
@@ -104,7 +107,9 @@ class CodingRecordTool(Tool):
         "how many of its pieces the user kept (committed, merged, opened a pull request, kept an "
         "attempt) out of those decided, how many passed Iron Jarvis's own checks, and how many are not "
         "decided yet; split by small fix, feature and test work, with the usual time and cost of a kept "
-        "piece. Use it for \"which model does best in this folder?\", \"how often do I keep "
+        "piece, and the nightly test's own line when the user turned it on (\"Nightly test: passed 4 of 6\": "
+        "past kept changes given again to each model at night, never mixed into the real work). Use it for "
+        "\"which model does best in this folder?\", \"how often do I keep "
         "Codex's work here?\". `folder` is the folder's full location; leave it out for this coding "
         "session's folder (or every folder with a record). It never says which is best: it gives the "
         "counts. Read-only."
@@ -209,6 +214,9 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
             local_held += sum(1 for r in got if r.local_only)
             got = [r for r in got if not r.local_only]
         rows = SP.build(got)
+        # 28-c: each model's nightly test line, through its one view, with
+        # the same Local only rule as the rows.
+        SP.add_nightly(engine, key, rows, withhold_local=withhold)
         said = SP.comparison(rows)
         rows = [r for r in rows if r.get("words")][:ROWS_MAX]
         shown = PHONE_FOLDER if phone else key
@@ -224,7 +232,7 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
             lines.append(said)
         out_rows += [{"folder": "" if phone else key, **{k: r[k] for k in (
             "tool", "provider", "model", "kept", "thrown", "undecided", "passed", "failed", "samples", "words",
-            "time", "cost")}, "kinds": [k["words"] for k in r.get("kinds") or []]}
+            "time", "cost", "nightly")}, "kinds": [k["words"] for k in r.get("kinds") or []]}
             for r in rows]
         if said:
             sentences.append(said)

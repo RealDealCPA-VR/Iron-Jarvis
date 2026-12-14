@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -81,6 +82,13 @@ class InitBody(BaseModel):
     """v1.449.0 (Wave D item 36): the folder to make a repository of."""
 
     path: str = Field(default="", max_length=4096)
+
+
+class NightlyTestBody(BaseModel):
+    """28-c: the nightly test's switch for one folder."""
+
+    folder: str = Field(default="", max_length=4096)
+    on: bool = False
 
 
 class CommitBody(BaseModel):
@@ -262,6 +270,32 @@ def register(app: FastAPI, d: Any) -> None:
         where = str(folder or "")[:4096]
         SB.keep_own_commits(engine_of(), where)
         return SP.panel(engine_of(), where, platform=d.platform)
+
+    @app.post("/build/scoreboard/nightly")
+    def coding_record_nightly(body: NightlyTestBody) -> dict[str, Any]:
+        """Next leaps 28-c: the panel's switch "Test models on this folder's
+        past changes at night" for ONE folder. It changes the settings row
+        ``nightly_test_folders`` through the settings writer (journaled: the
+        answer's ``action_id`` is its Undo, ``POST /undo/{action_id}``); the
+        list is read and written under the writer's own lock, so a change
+        made meanwhile (Settings, chat, another press) is never lost. A plain
+        def (the writer's file write)."""
+        from ...harness_bench import replay as R
+        from ...harness_bench import replay_folders as RF
+        from .settings import config_writer
+
+        where = str(body.folder or "").strip()[:4096]
+        if not where or not os.path.isabs(where):
+            raise HTTPException(status_code=400, detail="Name the folder's full location.")
+        writer = config_writer(d)
+        with writer._lock:  # noqa: SLF001 — read and write as one
+            try:
+                now = RF.with_folder(writer.current("nightly_test_folders"), where, bool(body.on))
+                change = writer.apply({"nightly_test_folders": now}, actor="user")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            on = RF.is_on(d.platform.config, where)
+        return {"on": on, "label": R.SWITCH_LABEL, "action_id": change.action_id or ""}
 
     @app.post("/build/git/init")
     async def git_init(body: InitBody) -> Any:

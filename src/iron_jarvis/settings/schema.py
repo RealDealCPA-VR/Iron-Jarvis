@@ -221,6 +221,13 @@ def _night_time(v: Any) -> None:
     check_time(v)
 
 
+def _nightly_folders(v: Any) -> list[str]:
+    """28-c: the nightly test's folders, one full location each, kept once."""
+    from ..harness_bench.replay_folders import clean
+
+    return clean(v)
+
+
 #: v1.393.0: the Group choice's own words (the Iron-Proxy card says them too —
 #: dashboard/lib/ironProxy.ts ``GROUP_HELP``, pinned equal).
 ACCOUNT_GROUPS_HELP = (
@@ -975,6 +982,22 @@ SETTINGS: tuple[SettingDef, ...] = (
       "their record says not sealed.",
       tier="allow", floor_when=(False,), section="Night shift", advanced=True,
       aliases=("sealed room", "night sealed room", "seal night tasks", "night tasks sealed")),
+    # 28-c (R5.19, D-28.3): the nightly test, per folder, OFF (empty) until
+    # the user turns it on. It uses plan accounts at night, so turning it on
+    # from chat asks.
+    S("nightly_test_folders", "Test models on this folder's past changes at night", "automation", "list",
+      "For each folder here, each night while your PC has nothing else to do, Iron Jarvis gives a "
+      "change you kept in it, from before that change, to the models in the folder's record, then "
+      "runs the folder's own check with the tests that change added. The next morning This folder's "
+      "record shows a second line per model, for example Nightly test: passed 4 of 6, apart from your "
+      "real work. Only models on this PC, on your own network or on a plan with room are used, never "
+      "one that bills per use, and only while each account is under 70% of its limits. One folder "
+      "per line. Empty: nothing is tested.",
+      tier="ask", section="Night shift", advanced=True,
+      normalize=_nightly_folders,
+      aliases=("nightly test", "nightly tests", "test models at night", "test models on past changes",
+               "night test of models"),
+      placeholder="One folder per line"),
     # v1.350.0: an agent's plan, shown before any step runs. Turning it OFF
     # from chat asks every time (a model must not quietly drop the check).
     S("plan_approval", "Ask me to approve an agent's plan before it starts", "automation", "bool",

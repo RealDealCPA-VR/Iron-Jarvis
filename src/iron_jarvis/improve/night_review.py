@@ -3191,6 +3191,18 @@ async def review_loop(d: Any, on_tick: Callable[[bool, Any], None], *, on_off: "
             raise
         except Exception as exc:  # noqa: BLE001 — a failed look is a health row, not a crash
             on_tick(False, exc)
+        # 28-c: the nightly test runs inside this loop, after the review's
+        # look (never beside it), by its own switch (``nightly_test_folders``,
+        # empty by default) and the same night rules. Its failure is logged,
+        # never the review's health row.
+        try:
+            from ..harness_bench.replay import night_pass as _nightly_test
+
+            await _nightly_test(d)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.warning("the nightly test's look failed", exc_info=True)
         await asyncio.sleep(PASS_EVERY_S if interval is None else interval)
 
 

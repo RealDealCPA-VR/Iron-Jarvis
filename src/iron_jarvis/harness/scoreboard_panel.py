@@ -37,6 +37,7 @@ chat's ``coding_record`` runs off the loop.
 
 from __future__ import annotations
 
+import logging
 import math
 import statistics
 from typing import Any, Iterable
@@ -45,6 +46,8 @@ from sqlmodel import select
 
 from ..core.db import session_scope
 from . import scoreboard as SB
+
+log = logging.getLogger(__name__)
 
 #: Each side needs at least this many decided pieces before the sentence.
 COMPARE_MIN = 8
@@ -348,13 +351,42 @@ def panel(engine: Any, folder: str, *, platform: Any = None, withhold_local: boo
     if engine is None or not key:
         return out
     rows = build(rows_of(engine, key, withhold_local=withhold_local))
+    add_nightly(engine, key, rows, withhold_local=withhold_local)
     out["rows"] = rows
     out["sentence"] = comparison(rows)
     out["team"] = team(platform) if platform is not None else []
+    if platform is not None:
+        out["nightly"] = nightly_switch(platform, folder)
     return out
 
 
+def add_nightly(engine: Any, key: str, rows: list[dict[str, Any]], *, withhold_local: bool = False) -> None:
+    """28-c: each row's second line, "Nightly test: passed 4 of 6", read
+    through the nightly test's one view (``harness_bench/replay.nightly``:
+    never mixed into the real-work figures above). "" where the model has
+    no graded nightly run. BLOCKING; never raises."""
+    try:
+        from ..harness_bench import replay as R
+
+        lines = R.nightly(engine, key, withhold_local=withhold_local)
+    except Exception:  # noqa: BLE001 — the real-work record still shows
+        log.warning("the nightly test's lines could not be read for %s", key, exc_info=True)
+        lines = {}
+    for r in rows:
+        got = lines.get((r["surface"], r["tool"], r["provider"], r["model"])) or {}
+        r["nightly"] = str(got.get("words") or "")
+
+
+def nightly_switch(platform: Any, folder: str) -> dict[str, Any]:
+    """28-c: the panel's switch for the folder, ``{on, label, note}``."""
+    from ..harness_bench import replay as R
+    from ..harness_bench import replay_folders as RF
+
+    return {"on": RF.is_on(getattr(platform, "config", None), folder), "label": R.SWITCH_LABEL,
+            "note": R.SWITCH_NOTE}
+
+
 __all__ = [
-    "COMPARE_MIN", "COMPARE_Z", "TITLE", "build", "clears", "comparison", "cost_lines", "gap_low",
-    "kind_line", "panel", "rows_of", "sentence", "team", "time_line", "time_words",
+    "COMPARE_MIN", "COMPARE_Z", "TITLE", "add_nightly", "build", "clears", "comparison", "cost_lines", "gap_low",
+    "kind_line", "nightly_switch", "panel", "rows_of", "sentence", "team", "time_line", "time_words",
 ]

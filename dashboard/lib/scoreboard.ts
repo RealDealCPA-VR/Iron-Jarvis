@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { get } from "@/lib/api";
+import { get, post } from "@/lib/api";
 
 /** Chat › Code's own coding tool on the record. */
 export const JARVIS_TOOL = "jarvis";
@@ -144,6 +144,15 @@ export interface RecordPanelRow {
   kinds: string[];
   time: string;
   cost: string[];
+  /** 28-c: "Nightly test: passed 4 of 6" ("" = none), apart from the real work. */
+  nightly: string;
+}
+
+/** 28-c: the folder's nightly test switch, as the daemon words it. */
+export interface NightlySwitch {
+  on: boolean;
+  label: string;
+  note: string;
 }
 
 export interface RecordPanelMember {
@@ -159,6 +168,8 @@ export interface RecordPanel {
   team: RecordPanelMember[];
   teamNote: string;
   note: string;
+  /** 28-c: null when the daemon sent no switch. */
+  nightly: NightlySwitch | null;
 }
 
 function strings(v: unknown, cap = 400): string[] {
@@ -182,6 +193,7 @@ export function decodeRecordPanel(raw: unknown): RecordPanel {
           .filter((k) => k.trim() !== ""),
         time: str(r.time),
         cost: strings(r.cost),
+        nightly: str(r.nightly),
       }))
       .filter((r) => r.words.trim() !== ""),
     sentence: str(o.sentence),
@@ -198,7 +210,38 @@ export function decodeRecordPanel(raw: unknown): RecordPanel {
       .filter((m) => m.name !== ""),
     teamNote: str(o.team_note),
     note: str(o.note),
+    nightly: decodeNightlySwitch(o.nightly),
   };
+}
+
+function decodeNightlySwitch(raw: unknown): NightlySwitch | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const label = str(o.label, 200);
+  return label ? { on: o.on === true, label, note: str(o.note, 400) } : null;
+}
+
+/** 28-c: the answer of the switch's press: whether it is on now, and the
+ *  change's Undo (`POST /undo/{action_id}`; "" when nothing changed). */
+export interface NightlyPress {
+  on: boolean;
+  actionId: string;
+}
+
+export function decodeNightlyPress(raw: unknown): NightlyPress {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return { on: o.on === true, actionId: str(o.action_id, 200) };
+}
+
+/** 28-c: turn the nightly test on or off for one folder (the settings row
+ *  `nightly_test_folders`, journaled with its Undo). */
+export async function setNightlyTest(folder: string, on: boolean): Promise<NightlyPress> {
+  return decodeNightlyPress(await post<unknown>("/build/scoreboard/nightly", { folder, on }));
+}
+
+/** 28-c: Undo the switch's last press. */
+export async function undoNightlyTest(actionId: string): Promise<void> {
+  await post<unknown>(`/undo/${encodeURIComponent(actionId)}`, {});
 }
 
 /** The panel's answer: "loading", the record, or "failed". Read each time
