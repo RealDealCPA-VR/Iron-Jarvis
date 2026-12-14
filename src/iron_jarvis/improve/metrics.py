@@ -89,8 +89,12 @@ BETTER, SAME, WORSE = "better", "same", "worse"
 # What is counted.
 HANDS_OFF, ENDED_WELL, TEAM_RECORD = "hands_off", "ended_well", "team_record"
 # Why the after side ended (``Counted.ended``). 21-c: ``without``, a
-# version of Iron Jarvis without the fix started (never counted as after).
+# version of Iron Jarvis KNOWN to lack the fix started (never counted as
+# after); ``unread`` (review 4), one NOT KNOWN either way started (its
+# release tag not in the source folder, say): never counted as after, never
+# said to lack it, and NEVER final, so the next count reads it again.
 ENDED_DAYS, ENDED_NEXT, ENDED_REMOVED, ENDED_WITHOUT = "days", "next", "removed", "without"
+ENDED_UNREAD = "unread"
 
 KIND_COACH, KIND_SKILL, KIND_REFINE, KIND_HABIT = "coach", "skill", "skill_refine", "habit"
 # 18-c: every other kind of change the owner accepts.
@@ -342,19 +346,20 @@ def count_times(tasks: Iterable[Outcome], hits: Iterable[Any], accepted_at: Any,
 
 
 def self_fix_sides(before: tuple[int, int], after: tuple[int, int], *, source: str, thing: str, version: str,
-                   start: Any, days: int, ended: str) -> Counted:
+                   start: Any, days: int, ended: str, upto: str = "") -> Counted:
     """21-c: a kept fix to Iron Jarvis: ``(work, times)`` on each side of the
     first start of ``version`` (one that holds it), over ``days`` whole days
     each (:data:`SELF_FIX_DAYS`, fewer when a version without it started
-    sooner, ``ended`` :data:`ENDED_WITHOUT`). A side's ``detail`` keeps how
-    often (``times``) and what the words need. Graded sources
+    sooner, ``ended`` :data:`ENDED_WITHOUT`, or one not known either way,
+    :data:`ENDED_UNREAD`; ``upto`` names that version). A side's ``detail``
+    keeps how often (``times``) and what the words need. Graded sources
     (:data:`SELF_FIX_COUNTS`): good = the work that did not fail."""
     begin = naive(start)
     if begin is None:
         raise ValueError("a fix with no version start cannot be split")
     _what, _unit, graded = SELF_FIX_COUNTS.get(source, SELF_FIX_COUNTS["fix_request"])
     detail = {"source": source, "thing": thing, "version": version, "from": begin.isoformat(),
-              "days": max(0, int(days))}
+              "days": max(0, int(days)), "upto": str(upto or "")}
 
     def side(raw: tuple[int, int]) -> Side:
         n, times = max(0, int(raw[0])), max(0, int(raw[1]))
@@ -566,11 +571,20 @@ def _judge_self_fix(counted: Counted, moment: datetime, over: bool, final: bool)
     what, unit, graded = SELF_FIX_COUNTS.get(source, SELF_FIX_COUNTS["fix_request"])
     days = d.get("days") if isinstance(d.get("days"), int) and not isinstance(d.get("days"), bool) else 0
     since = f"version {d.get('version') or ''} was installed on {day_words(d.get('from'), moment)}"
+    unread = counted.ended == ENDED_UNREAD
+    # Review 4: a version not known either way may hold the fix: its count is
+    # read again at the next check, never settled, never said to lack it.
+    final = final and not unread
+    later = f"version {d.get('upto')}" if d.get("upto") else "a later version"
     if days < 1:
+        if unread:
+            return Judged(NOT_ENOUGH, "", f"Not enough time to tell yet: {later} started within a day after "
+                          f"{since}, and whether it contains the fix is not known yet.", True, final)
         return Judged(NOT_ENOUGH, "", f"Not enough time to tell: a version without the fix started within a day "
                       f"after {since}.", True, final)
     span = _days(days)
-    cut = " (until a version without the fix started)" if counted.ended == ENDED_WITHOUT else ""
+    cut = (f" (until {later} started; whether it contains the fix is not known yet)" if unread else
+           " (until a version without the fix started)" if counted.ended == ENDED_WITHOUT else "")
     if not a.enough:
         words = (f"Not enough {unit} yet: {a.n} of {MIN_TASKS} since {since}." if not over else
                  f"Not enough {unit} to tell: {a.n} of {MIN_TASKS} in {span} after {since}{cut}.")
@@ -616,7 +630,7 @@ __all__ = [
     "AFTER_DAYS", "AFTER_MAX", "BEFORE_DAYS", "BETTER", "CALLS_WORKED", "CORRECTIONS", "COUNT_KINDS", "Counted",
     "KIND_EXTENSION", "KIND_LESSON", "KIND_PREFERENCE", "KIND_SELF_FIX", "KIND_TIDY_UP", "KIND_TOOL", "MISSES",
     "NOT_MEASURED_WHY", "SELF_FIX_COUNTS", "SELF_FIX_DAYS", "WAITS_FOR", "count_lesson", "count_times", "count_tool",
-    "self_fix_sides", "times_of", "ENDED_DAYS", "ENDED_NEXT", "ENDED_REMOVED", "ENDED_WITHOUT",
+    "self_fix_sides", "times_of", "ENDED_DAYS", "ENDED_NEXT", "ENDED_REMOVED", "ENDED_UNREAD", "ENDED_WITHOUT",
     "ENDED_WELL", "HANDS_OFF", "Judged", "KIND_COACH", "KIND_HABIT", "KIND_REFINE", "KIND_SKILL", "MIN_TASKS",
     "NOT_ENOUGH", "NOT_MEASURED", "Outcome", "READY", "SAME", "SETTLE_DAYS", "SHIFT", "Side", "TEAM_RECORD",
     "WAITING", "WORSE", "WORSE_HEAD", "after_end", "count_coach", "count_refine", "count_skill", "day_words",

@@ -984,27 +984,30 @@ def self_fix_tool_counts(engine: Any, name: str, since: datetime, until: datetim
     (the ledger; an undo and a refused call never counted): a failure is a
     failed call whose error is Iron Jarvis's own (``harness/failure_kind``:
     its code, or an ability it lacks), the kind that made the fix. Local only
-    and low-trust work is counted too: only the numbers are shown. RAISES on
+    and low-trust work is counted too: only the numbers are shown. Review 4:
+    every call is read as ``(ok, verdict)`` only; a call's text (its
+    arguments and output) is read only for the ones that failed. RAISES on
     a failed read, and when the read hit its bound."""
     from ..core.models import PermissionMode, ToolInvocation as T
     from ..harness import failure_kind as FK
 
+    def refused(verdict: Any) -> bool:
+        return verdict == PermissionMode.DENY or str(verdict) in ("deny", "PermissionMode.DENY")
+
+    def calls(*columns: Any) -> Any:
+        return (select(*columns).where(T.tool == str(name))
+                .where(T.created_at >= since, T.created_at < until)  # type: ignore[operator]
+                .where(T.undo_of.is_(None))  # type: ignore[union-attr]
+                .limit(CALLS_MAX + 1))
+
     with session_scope(engine) as db:
-        rows = db.exec(
-            select(T.ok, T.verdict, T.args_json, T.output).where(T.tool == str(name))
-            .where(T.created_at >= since, T.created_at < until)  # type: ignore[operator]
-            .where(T.undo_of.is_(None))  # type: ignore[union-attr]
-            .limit(CALLS_MAX + 1)
-        ).all()
-    if len(rows) > CALLS_MAX:
-        raise Truncated("too many calls to read")
-    uses = failures = 0
-    for ok, verdict, args_json, output in rows:
-        if verdict == PermissionMode.DENY or str(verdict) in ("deny", "PermissionMode.DENY"):
-            continue  # refused: never a use of the tool
-        uses += 1
-        if not ok and FK.classify(str(name), args_json, output) in (FK.HARNESS, FK.MISSING):
-            failures += 1
+        rows = db.exec(calls(T.ok, T.verdict)).all()
+        if len(rows) > CALLS_MAX:
+            raise Truncated("too many calls to read")
+        failed = db.exec(calls(T.verdict, T.args_json, T.output).where(T.ok == False)).all()  # noqa: E712
+    uses = sum(1 for _ok, verdict in rows if not refused(verdict))  # refused: never a use of the tool
+    failures = sum(1 for verdict, args_json, output in failed
+                   if not refused(verdict) and FK.classify(str(name), args_json, output) in (FK.HARNESS, FK.MISSING))
     return uses, failures
 
 
@@ -1035,7 +1038,9 @@ def _self_fix_counts(engine: Any, fix: Any, lo: datetime, hi: datetime, days: in
 def _measure_self_fixes(engine: Any, changes: list[Change], now: datetime) -> "dict[str, M.Counted | None]":
     """21-c: each kept fix from the first start of a version that holds it
     (``fix_proof.after_window``) — None (waiting, ``metrics.WAITS_FOR``)
-    while none has started here; a version without it is never after."""
+    while none has started here; a version without it is never after, and
+    one not known either way ends it ``metrics.ENDED_UNREAD`` (never
+    final: read again at the next count)."""
     from . import fix_proof as FP
     from . import self_fix as SF
     from .models import SelfFixRecord
@@ -1057,7 +1062,7 @@ def _measure_self_fixes(engine: Any, changes: list[Change], now: datetime) -> "d
         after = _self_fix_counts(engine, fix, win.start, win.start + span, days) if days else (0, 0)
         thing = f"“{SF._name(str(fix.tool or ''))}”" if fix.source == SF.SOURCE_TOOL else ""
         return M.self_fix_sides(before, after, source=str(fix.source or ""), thing=thing, version=win.version,
-                                start=win.start, days=days, ended=win.ended)
+                                start=win.start, days=days, ended=win.ended, upto=win.upto)
 
     return _each(changes, read, "fixes to Iron Jarvis")  # type: ignore[arg-type]
 

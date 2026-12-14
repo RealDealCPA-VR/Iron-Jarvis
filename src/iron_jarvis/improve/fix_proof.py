@@ -33,12 +33,18 @@ TWO PROOFS, each from Iron Jarvis's own records, never from a model's words:
    is counted from the FIRST start, on this PC, of a version whose source
    holds its commit — the versions that ran are noted at start-up
    (:func:`note_version`, ``AppVersionRecord``), and whether a version holds
-   the commit is read in the source folder (ONE ``git tag --contains
-   <commit> --list v*``, else ``git cherry`` for a copy of the same change
-   made by a rebase or a pick, at most :data:`COPIES_MAX` versions asked).
-   A version without it is NEVER counted as after: the
-   after side ends where one starts. No tag, no source folder: not counted
-   (fail closed; the result waits).
+   the commit is read in the source folder (:class:`Holding`: ``git tag
+   --contains <commit>``, and for a copy of the same change made by a rebase
+   or a pick one ``git rev-list --cherry-mark`` under the highest tag, else
+   ``git cherry``, at most :data:`COPIES_MAX` versions asked).
+   A version KNOWN to lack it is NEVER counted as after: the after side ends
+   where one starts (``ENDED_WITHOUT``). A version NOT KNOWN either way (its
+   release tag is not in the source folder, git's answer could not be read,
+   past the cap: :data:`UNKNOWN`) is never read as lacking it (21-c review
+   4): it ends the after side as ``ENDED_UNREAD``, which never settles, so
+   the next count reads it again; before the first version known to hold
+   the fix, it keeps the result waiting. No source folder: not counted (fail
+   closed; the result waits).
 
 Nothing here merges, pushes or releases, and Iron Jarvis's own steps never
 change the owner's own copy of the folder (its git runs only in the check's
@@ -412,6 +418,16 @@ def _ask(args: list[str], folder: str) -> Any:
     return got
 
 
+def _tag_versions(folder: str, args: list[str]) -> "set[str] | None":
+    """The versions of the release tags (``v<version>``) ONE ``git tag
+    <args> --list v*`` lists in the source folder; None when git's answer
+    could not be read. RAISES as :func:`holding_versions`."""
+    got = _ask(["tag", *args, "--list", "v*"], folder)
+    if not got.ok:
+        return None
+    return {ln.strip()[1:] for ln in str(got.out or "").splitlines() if ln.strip().startswith("v")}
+
+
 def holding_versions(folder: str, sha: str) -> set[str]:
     """The versions whose release tag (``v<version>``) has the commit ``sha``
     as an ancestor: ONE ``git tag --contains`` in the source folder. A commit
@@ -421,25 +437,35 @@ def holding_versions(folder: str, sha: str) -> set[str]:
         raise LookupError("the source folder is not there")
     if not _is_sha(sha):
         return set()
-    got = _ask(["tag", "--contains", str(sha), "--list", "v*"], folder)
-    if not got.ok:
-        return set()
-    return {ln.strip()[1:] for ln in str(got.out or "").splitlines() if ln.strip().startswith("v")}
+    return _tag_versions(folder, ["--contains", str(sha)]) or set()
+
+
+def _copy_of(folder: str, sha: str, version: str) -> "bool | None":
+    """``git cherry v<version> <sha> <sha>^``: True when the tag holds a COPY
+    of the change ``sha`` made (``-``), False when it does not (``+``), None
+    when git's answer could not be read (no such tag, an unknown commit)."""
+    if not _is_sha(sha):
+        return None
+    got = _ask(["cherry", f"refs/tags/v{version}", str(sha), f"{sha}^"], folder)
+    lines = [ln.strip() for ln in str(got.out or "").splitlines() if ln.strip()]
+    if not got.ok or len(lines) != 1 or lines[0][:2] not in ("- ", "+ "):
+        return None
+    return lines[0].startswith("- ")
 
 
 def holds_a_copy(folder: str, sha: str, version: str) -> bool:
     """``v<version>`` holds a COPY of the change ``sha`` made (a rebase or a
     pick gives it another commit): ``git cherry v<version> <sha> <sha>^``
     marks it ``-``. RAISES as :func:`holding_versions`."""
-    if not _is_sha(sha):
-        return False
-    got = _ask(["cherry", f"refs/tags/v{version}", str(sha), f"{sha}^"], folder)
-    lines = [ln.strip() for ln in str(got.out or "").splitlines() if ln.strip()]
-    return got.ok and len(lines) == 1 and lines[0].startswith("- ")
+    return _copy_of(folder, sha, version) is True
 
 
-#: The most versions one count asks ``git cherry`` about for one fix.
+#: The most versions one count asks ``git cherry`` about for one fix, one
+#: by one (after the one read of every tag under the highest, below).
 COPIES_MAX = 30
+#: The most copies of one change whose tags are read (a change is copied
+#: once or twice: a rebase, a pick).
+COPY_IDS_MAX = 10
 
 
 def contains(folder: str, sha: str, version: str) -> bool:
@@ -448,17 +474,96 @@ def contains(folder: str, sha: str, version: str) -> bool:
     return version in holding_versions(folder, sha) or holds_a_copy(folder, sha, version)
 
 
+#: What the source of one version that ran is known to hold
+#: (:class:`Holding`): the fix (its commit or a copy of its change), NOT the
+#: fix (its release tag is in the source folder and holds neither), or NOT
+#: KNOWN (its tag is not in the source folder, git's answer could not be
+#: read, or it was past :data:`COPIES_MAX`). Not known is never read as
+#: either (21-c review 4).
+HOLDS, LACKS, UNKNOWN = "holds", "lacks", "unknown"
+
+
+def _order(version: str) -> tuple[int, ...]:
+    return tuple(int(p) if p.isdigit() else -1 for p in re.split(r"[.+-]", str(version)))
+
+
+class Holding:
+    """Which versions hold the fix ``sha``, read in the source ``folder`` for
+    ONE count (``versions``: the ones that ran). ``git tag --contains`` (the
+    commit itself) and ``git tag --list`` (which tags are there) once; then,
+    for the tagged versions that do not hold the commit, ONE ``git rev-list
+    --cherry-mark`` from the highest one's tag finds every copy of the change
+    under it (a rebase or a pick), and ``git tag --merged`` / ``--contains``
+    say which tags hold one: a version under that tag is then known either
+    way. Any other is asked with ``git cherry``, at most :data:`COPIES_MAX`.
+    RAISES when the folder is gone or git did not answer in time."""
+
+    def __init__(self, folder: str, sha: str, versions: "list[str]") -> None:
+        if not Path(str(folder or "")).is_dir():
+            raise LookupError("the source folder is not there")
+        self.folder, self.sha = str(folder), str(sha)
+        self.copies: "dict[str, bool | None]" = {}
+        self.asked = 0
+        ok = _is_sha(sha)
+        self.holders = _tag_versions(self.folder, ["--contains", self.sha]) if ok else None
+        self.tags = _tag_versions(self.folder, []) if ok else None
+        if self.holders is not None and self.tags is not None:
+            rest = [v for v in dict.fromkeys(versions) if v in self.tags and v not in self.holders]
+            if rest:
+                self._read_under(max(rest, key=_order))
+
+    def _read_under(self, tip: str) -> None:
+        under = _tag_versions(self.folder, ["--merged", f"refs/tags/v{tip}"])
+        if under is None:
+            return
+        got = _ask(["rev-list", "--cherry-mark", "--left-only", "--no-merges", f"refs/tags/v{tip}...{self.sha}",
+                    f"^{self.sha}^"], self.folder)
+        if not got.ok:
+            return
+        ids = [ln.strip()[1:] for ln in str(got.out or "").splitlines() if ln.strip().startswith("=")]
+        if len(ids) > COPY_IDS_MAX or not all(_is_sha(c) for c in ids):
+            return
+        held: set[str] = set()
+        for c in ids:
+            tags = _tag_versions(self.folder, ["--contains", c])
+            if tags is None:
+                return
+            held |= tags
+        # Every copy reachable from the tip was marked ``=``, so a tag under
+        # it that holds no copy commit holds none at all; a tag that holds
+        # one (under the tip or not) holds the change.
+        self.copies.update({v: v in held for v in under | held})
+
+    def state(self, version: str) -> str:
+        """:data:`HOLDS`, :data:`LACKS` or :data:`UNKNOWN`."""
+        if self.holders is None or self.tags is None:
+            return UNKNOWN
+        if version in self.holders:
+            return HOLDS
+        if version not in self.tags:
+            return UNKNOWN  # its release tag is not in the source folder (yet)
+        if version not in self.copies:
+            if self.asked >= COPIES_MAX:
+                return UNKNOWN  # not asked: not known
+            self.asked += 1
+            self.copies[version] = _copy_of(self.folder, self.sha, version)
+        got = self.copies[version]
+        return UNKNOWN if got is None else (HOLDS if got else LACKS)
+
+
 @dataclass(frozen=True)
 class Window:
     """Where a kept fix is counted: from ``start`` (the first start of
     ``version``, which holds it) for ``days`` whole days, ended by the days
-    (``M.ENDED_DAYS``) or by the start of a version without it
-    (``M.ENDED_WITHOUT``)."""
+    (``M.ENDED_DAYS``), by the start of a version KNOWN to lack it
+    (``M.ENDED_WITHOUT``) or by the start of one not known either way
+    (``M.ENDED_UNREAD``: never final). ``upto``: the version that ended it."""
 
     version: str
     start: datetime
     days: int
     ended: str
+    upto: str = ""
 
     @property
     def end(self) -> datetime:
@@ -467,45 +572,41 @@ class Window:
 
 def after_window(engine: Any, folder: str, sha: str, *, made_at: Any) -> "Window | None":
     """The kept fix's after side (the module docstring, part 2), or None
-    while no version that holds it has started here. Only versions that
-    started after the fix was made are looked at (one from before cannot
-    hold a commit made later). RAISES when the source folder cannot be
-    read."""
+    while no version that holds it has started here, and while a version
+    that started before the first one known to hold it is not known either
+    way (where its after side starts is not known: the result waits). Only
+    versions that started after the fix was made are looked at (one from
+    before cannot hold a commit made later). RAISES when the source folder
+    cannot be read."""
     if not _is_sha(sha):
         return None
     runs = version_runs(engine, since=made_at)
     if not runs:
         return None
-    ancestors = holding_versions(folder, sha)
-    asked: dict[str, bool] = {}
-
-    def holds(version: str) -> bool:
-        if version in ancestors:
-            return True
-        if version not in asked:
-            if len(asked) >= COPIES_MAX:
-                return False  # not asked: never counted as holding it
-            asked[version] = holds_a_copy(folder, sha, version)
-        return asked[version]
-
+    held = Holding(folder, sha, [v for v, _at in runs])
     for i, (version, start) in enumerate(runs):
-        if not holds(version):
+        state = held.state(version)
+        if state == UNKNOWN:
+            return None  # it may hold the fix: the after side may start here
+        if state == LACKS:
             continue
-        end, ended = start + timedelta(days=M.SELF_FIX_DAYS), M.ENDED_DAYS
+        end, ended, upto = start + timedelta(days=M.SELF_FIX_DAYS), M.ENDED_DAYS, ""
         for later, at in runs[i + 1:]:
             if at >= end:
                 break
-            if not holds(later):
-                end, ended = at, M.ENDED_WITHOUT
+            got = held.state(later)
+            if got != HOLDS:
+                end, upto = at, later
+                ended = M.ENDED_WITHOUT if got == LACKS else M.ENDED_UNREAD
                 break
         days = M.SELF_FIX_DAYS if ended == M.ENDED_DAYS else int((end - start) // timedelta(days=1))
-        return Window(version, start, max(0, days), ended)
+        return Window(version, start, max(0, days), ended, upto)
     return None
 
 
 __all__ = [
     "FAILED", "LINK_CHANGED", "NOT_RUN", "PASSED", "POLL_S", "PROOF_S", "Proof", "ROOM_UNKNOWN", "SEALED", "STOPPED", "TIMED_OUT",
-    "Window", "after_window",
+    "COPIES_MAX", "COPY_IDS_MAX", "HOLDS", "Holding", "LACKS", "UNKNOWN", "Window", "after_window",
     "changed_test_side", "contains", "holding_versions", "holds_a_copy", "note_version", "proof_env", "proof_python", "prove_commit", "run_tests",
     "proof_argv", "version_runs",
 ]

@@ -28,6 +28,11 @@ Pinned here:
   from the tags already in the folder: never a fetch); a version without
   the commit is never counted as after; each source (a tool, a problem in
   coding sessions, a note) counts only its own problem.
+* Review 4: a version NOT KNOWN either way (its tag not in the folder, past
+  the ``git cherry`` cap, an answer not read) is never "a version without
+  the fix": it ends the count with words that say so, never settles, and
+  before the first version known to hold the fix it keeps the result
+  waiting.
 
 Every repository here is a tiny one made in the test's own folder; no test
 starts a coding tool, a model or a long-running child.
@@ -997,7 +1002,7 @@ def test_a_kept_fix_is_counted_from_the_first_version_that_holds_it(tmp_path, en
     _noise(engine, T + timedelta(days=2))
     name = SF._name(TOOL)
     # The release tags already in the source folder are read: git is asked
-    # only ``tag --contains`` and ``cherry``, never to fetch anything.
+    # only ``tag``, ``rev-list`` and ``cherry``, never to fetch anything.
     asked: list = []
     real_g = B._g
 
@@ -1007,13 +1012,20 @@ def test_a_kept_fix_is_counted_from_the_first_version_that_holds_it(tmp_path, en
 
     monkeypatch.setattr(B, "_g", spy_g)
     running = _result(engine, fix_id, T + timedelta(days=3))
-    assert asked and {a[0] for a in asked} <= {"tag", "cherry"}, asked
+    assert asked and {a[0] for a in asked} <= {"tag", "rev-list", "cherry"}, asked
     monkeypatch.setattr(B, "_g", real_g)
     assert running["words"] == (f"Since version 1.1.0 was installed on {M.day_words(T)}, “{name}” failed 0 times "
                                 "in 14 uses. In the week before, 5 times in 11."), running
     assert (running["state"], running["verdict"]) == (M.READY, M.BETTER)
     assert running["before"]["n"] == 11 and running["after"]["n"] == 14
     assert R.self_fix_tool_counts(engine, TOOL, T - timedelta(days=7), T) == (11, 5)
+    # Review 4: a call's text is read only for the calls that failed: one
+    # that WORKED is never a failure, whatever its output says.
+    with session_scope(engine) as db:
+        db.add(ToolInvocation(session_id="chat", agent_run_id="chat", tool=TOOL, ok=True, output=FAULT,
+                              created_at=T + timedelta(days=20)))
+        db.commit()
+    assert R.self_fix_tool_counts(engine, TOOL, T + timedelta(days=20), T + timedelta(days=21)) == (1, 0)
     over = _result(engine, fix_id, T + timedelta(days=9))
     assert over["words"].startswith(f"In the week after version 1.1.0 was installed on {M.day_words(T)}, "), over
     # Like every result, it is shown for the two months after the fix was
@@ -1043,6 +1055,162 @@ def test_a_version_without_the_fix_is_never_counted_as_after(tmp_path, engine):
                             "In the 3 days before, 3 times in 6."), got["words"]
     # Only versions that started after the fix was made are looked at.
     assert FP.after_window(engine, str(repo), sha, made_at=T + timedelta(days=1)) is None
+
+
+# --------------------------------------------------------------------------- #
+# review 4: a version NOT KNOWN either way is never read as one without it
+# --------------------------------------------------------------------------- #
+def _final(engine, fix_id: str) -> bool:
+    """The result's row is settled (``results._settled``: never counted again)."""
+    with session_scope(engine) as db:
+        row = db.get(ChangeResultRecord, f"self_fix:{fix_id}")
+        return json.loads(row.after_json or "{}").get("final") is True
+
+
+def _git_spy(monkeypatch) -> list:
+    asked: list = []
+    real_g = B._g
+
+    def spy_g(args, *a, **kw):
+        asked.append(list(args))
+        return real_g(args, *a, **kw)
+
+    monkeypatch.setattr(B, "_g", spy_g)
+    return asked
+
+
+def test_the_versions_that_hold_a_fix_are_read_in_one_go_under_the_highest_tag(tmp_path, monkeypatch):
+    """Every tagged version is known either way from ONE read under the
+    highest tag (the commit itself, a picked copy, neither), so no version is
+    asked one by one; a version with no tag in the folder is not known."""
+    repo, _base, sha = _released(tmp_path)
+    asked = _git_spy(monkeypatch)
+    held = FP.Holding(str(repo), sha, ["1.0.0", "1.0.1", "1.1.0", "1.2.0", "1.3.0"])
+    states = {v: held.state(v) for v in ("1.0.0", "1.0.1", "1.1.0", "1.2.0", "1.3.0")}
+    assert states == {"1.0.0": FP.LACKS, "1.0.1": FP.LACKS, "1.1.0": FP.HOLDS, "1.2.0": FP.HOLDS,
+                      "1.3.0": FP.UNKNOWN}, states
+    assert held.asked == 0 and not [a for a in asked if a[0] == "cherry"], asked
+    assert {a[0] for a in asked} <= {"tag", "rev-list"}, asked  # reads only: never a fetch
+    # A fix of TWO commits (``sha``, then ``more``): a tag holding a copy of
+    # the first only does not hold the fix (its last commit); one holding a
+    # copy of the last does. Each is the highest tag of its own read.
+    more = _commit_on(repo, "ij/fix2", sha, {"more.txt": b"more\n"}, "more")
+    for tag, pick in (("v1.4.0", sha), ("v1.5.0", more)):
+        git("switch", "-q", "-c", f"picked-{tag}", git("rev-parse", "v1.0.1", cwd=repo), cwd=repo)
+        git("cherry-pick", "-x", pick, cwd=repo)
+        git("tag", tag, "HEAD", cwd=repo)
+        git("switch", "-q", "main", cwd=repo)
+    for version, state in (("1.4.0", FP.LACKS), ("1.5.0", FP.HOLDS)):
+        held = FP.Holding(str(repo), more, [version])
+        assert (held.state(version), held.asked) == (state, 0), version
+
+
+@pytest.mark.parametrize("later", [timedelta(hours=6), timedelta(days=3)])
+def test_a_later_version_whose_tag_is_not_in_the_folder_is_never_said_to_lack_the_fix(tmp_path, engine,
+                                                                                       monkeypatch, later):
+    """Review 4: version 1.1.1 is built from main after the merge, but its tag
+    has not reached the source folder. It is NOT KNOWN either way, never
+    "a version without the fix": the count ends there and says so, never
+    settles, and once the tag is there it counts the whole week."""
+    repo, base, sha = _released(tmp_path)
+    fix_id = _kept(engine, repo, base, sha)
+    FP.note_version(engine, "1.1.0", at=T)
+    _calls(engine, T - timedelta(days=2), 9, failed=5)
+    _calls(engine, T + timedelta(hours=1), 5)
+    FP.note_version(engine, "1.1.1", at=T + later)
+    _calls(engine, T + timedelta(days=4), 7)
+    asked = _git_spy(monkeypatch)
+    win = FP.after_window(engine, str(repo), sha, made_at=T - timedelta(days=3))
+    days = later // timedelta(days=1)
+    assert (win.version, win.start, win.days, win.ended, win.upto) == ("1.1.0", T, days, M.ENDED_UNREAD, "1.1.1")
+    # Its tag is not there: git is never asked about it.
+    assert not [a for a in asked if any("1.1.1" in str(x) for x in a)], asked
+    name, day = SF._name(TOOL), M.day_words(T)
+    for at in (T + later + timedelta(days=2), T + timedelta(days=12)):
+        got = _result(engine, fix_id, at)
+        assert "without the fix" not in got["words"], got["words"]
+        if days < 1:
+            assert got["words"] == (f"Not enough time to tell yet: version 1.1.1 started within a day after version "
+                                    f"1.1.0 was installed on {day}, and whether it contains the fix is not known "
+                                    "yet."), got["words"]
+            assert got["state"] == M.NOT_ENOUGH
+        else:
+            assert got["words"] == (f"In the 3 days after version 1.1.0 was installed on {day} (until version 1.1.1 "
+                                    f"started; whether it contains the fix is not known yet), “{name}” failed 0 "
+                                    "times in 5 uses. In the 3 days before, 5 times in 9."), got["words"]
+        assert not _final(engine, fix_id)  # read again at the next count
+    # The tag reaches the folder (the owner fetched): the next count reads
+    # 1.1.1 as holding the fix, and counts the whole week.
+    git("tag", "v1.1.1", "main", cwd=repo)
+    got = _result(engine, fix_id, T + timedelta(days=13))
+    assert got["words"] == (f"In the week after version 1.1.0 was installed on {day}, “{name}” failed 0 times in "
+                            "12 uses. In the week before, 5 times in 9."), got["words"]
+    assert (got["state"], got["verdict"]) == (M.READY, M.BETTER) and _final(engine, fix_id)
+
+
+@pytest.mark.parametrize("why", ["past-the-cap", "answer-not-read"])
+def test_a_version_past_the_cherry_cap_is_never_said_to_lack_the_fix(tmp_path, engine, monkeypatch, why):
+    """Review 4: a version that is not under the highest tag is asked on its
+    own with ``git cherry``; one past :data:`FP.COPIES_MAX` was never asked,
+    and one whose answer could not be read was not answered, so either is
+    not known either way, never "without the fix"."""
+    repo, base, sha = _released(tmp_path)
+    # v1.0.2: a release on a line of its own, without the fix; v1.0.1 is not
+    # under its tag, so v1.0.1 is asked about one by one.
+    side = _commit_on(repo, "side", base, {"side.txt": b"side work\n"}, "side work")
+    git("tag", "v1.0.2", side, cwd=repo)
+    fix_id = _kept(engine, repo, base, sha)
+    FP.note_version(engine, "1.1.0", at=T)
+    FP.note_version(engine, "1.0.1", at=T + timedelta(days=3))
+    FP.note_version(engine, "1.0.2", at=T + timedelta(days=5))
+    _calls(engine, T - timedelta(days=2), 9, failed=5)
+    _calls(engine, T + timedelta(hours=1), 5)
+    name, day = SF._name(TOOL), M.day_words(T)
+    real_g = B._g
+    if why == "past-the-cap":
+        monkeypatch.setattr(FP, "COPIES_MAX", 0)
+    else:
+        def failing_cherry(args, *a, **kw):
+            if args and args[0] == "cherry":
+                return SimpleNamespace(ok=False, code=128, out="", err="fatal: bad revision", timed_out=False)
+            return real_g(args, *a, **kw)
+
+        monkeypatch.setattr(B, "_g", failing_cherry)
+    win = FP.after_window(engine, str(repo), sha, made_at=T - timedelta(days=3))
+    assert (win.days, win.ended, win.upto) == (3, M.ENDED_UNREAD, "1.0.1")
+    got = _result(engine, fix_id, T + timedelta(days=5))
+    assert got["words"] == (f"In the 3 days after version 1.1.0 was installed on {day} (until version 1.0.1 "
+                            f"started; whether it contains the fix is not known yet), “{name}” failed 0 times in 5 "
+                            "uses. In the 3 days before, 5 times in 9."), got["words"]
+    assert not _final(engine, fix_id)
+    # Asked and answered: 1.0.1 is KNOWN to lack it, and the count settles.
+    monkeypatch.setattr(FP, "COPIES_MAX", 30)
+    monkeypatch.setattr(B, "_g", real_g)
+    got = _result(engine, fix_id, T + timedelta(days=6))
+    assert got["words"] == (f"In the 3 days after version 1.1.0 was installed on {day} (until a version without the "
+                            f"fix started), “{name}” failed 0 times in 5 uses. In the 3 days before, 5 times in 9."), \
+        got["words"]
+    assert _final(engine, fix_id)
+
+
+@pytest.mark.parametrize("found", ["without", "with"])
+def test_a_version_not_known_before_the_first_that_holds_it_keeps_the_fix_waiting(tmp_path, engine, found):
+    """Review 4: version 1.0.5 started after the fix was made, before 1.1.0
+    (which holds it), and its tag is not in the folder: it may hold the fix,
+    so where the after side starts is not known and the result waits. Once
+    its tag is there, the count starts at the first version that holds it."""
+    repo, base, sha = _released(tmp_path)
+    fix_id = _kept(engine, repo, base, sha)
+    FP.note_version(engine, "1.0.5", at=T - timedelta(days=1))
+    FP.note_version(engine, "1.1.0", at=T)
+    _calls(engine, T + timedelta(hours=1), 6)
+    assert FP.after_window(engine, str(repo), sha, made_at=T - timedelta(days=3)) is None
+    waiting = _result(engine, fix_id, T + timedelta(days=3))
+    assert waiting["state"] == M.WAITING and waiting["words"] == M.WAITS_FOR[M.KIND_SELF_FIX], waiting
+    git("tag", "v1.0.5", git("rev-parse", "v1.0.1" if found == "without" else "main", cwd=repo), cwd=repo)
+    win = FP.after_window(engine, str(repo), sha, made_at=T - timedelta(days=3))
+    expected = ("1.1.0", T) if found == "without" else ("1.0.5", T - timedelta(days=1))
+    assert (win.version, win.start, win.ended) == (*expected, M.ENDED_DAYS), win
 
 
 def test_a_fix_that_may_be_making_things_worse_opens_its_coding_session(tmp_path, engine):
