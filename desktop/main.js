@@ -10047,12 +10047,12 @@ async function startup() {
   showWindowWhenReady = false;
   installDaemonWatchdog(); // v1.226.0: a daemon that is up but not answering gets restarted
   installAskWatcher(); // v1.249.0 (R-03): waiting jobs reach a closed window
-  installDesktopTaskWatcher(); // 35-c: a recorded task's Stop control, window or not
   maybeOfferStartWithWindows(); // v1.249.0 (R-04); v1.310.0: a day after the first launch
   checkForUpdates();
   // Long-lived tray apps must keep looking for updates, not just at boot.
   setInterval(checkForUpdates, UPDATE_RECHECK_MS);
   installKeepAwake(); // v1.391.0: no sleep while work runs (Settings › System)
+  installDesktopTaskWatcher(); // 35-c: a recorded task's Stop control, window or not
   installDesktopSwitches(); // v1.438.0: Start with Windows / keep running, from settings
   installTalkKey(); // 37-b: the talk key, only once the user said yes in settings
   installVoiceSwitches(); // 37-c: Hold to talk and "Hey Jarvis", both off until turned on

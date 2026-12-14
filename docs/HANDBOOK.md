@@ -293,7 +293,8 @@ Monday at 9."
   no window open stops it "Needs you"; if earlier steps were done, it says how
   many, and that the next run starts again from step 1. Wherever a run stops,
   once earlier steps were done it says how many (**1 of 2 steps were done
-  before step 2; nothing more was done.**), never "Nothing was done". If the
+  before step 2; nothing more was done.**), never "Nothing was done", and
+  the bell's line keeps that count when it shortens the words. If the
   program is open but from another place than when the task was saved (an
   update can move a program), the run and **Check it** say so: let Jarvis act
   in it again in a chat, then do the task again and save it. Anything that
@@ -304,7 +305,11 @@ Monday at 9."
   folder is refused when you save the task, and every run checks it again
   before it is typed. The orange border and **Stop Jarvis** show while it
   acts, and the Stop key works; **Emergency stop** stops a run before its next
-  step. It acts only while the Iron Jarvis app is open on this PC.
+  step. It acts only while the Iron Jarvis app is running on this PC. The
+  window need not be open: closed to the tray, or not opened since you signed
+  in, the app still brings up **Stop Jarvis** and the Stop key for each step
+  itself. If the app is not running, or cannot show them in time, the step is
+  not done and the run stops with "Needs you" and says so.
 - **Done only with proof.** A run says **Done** only when every check passed
   on one last read of the window. If that last read cannot be made (the last
   step closed the program, say), it says every step was done and that it
