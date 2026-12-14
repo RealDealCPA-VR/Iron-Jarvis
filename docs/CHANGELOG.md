@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.737.0
+
+**Sorting learns where things go, and a folder can sort itself.** The second time you sort, things go where you put them the first time.
+
 ## v1.736.0
 
 **Change the words of a saved deck, and chat beside Word or PowerPoint.** Say "change the date on slide 3 of Quarterly review.pptx" in Chat about a deck saved on this PC, and Jarvis changes those words in the file and keeps its look.
@@ -77,7 +81,3 @@
 ## v1.718.0
 
 **Compare with the last time you did it.** When you pick a folder for a new chat, its card now also says when you last did the same work, and what came of it: **Last time you did this (March 2025): 4 files, 2 decisions.**
-
-## v1.717.0
-
-**Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
