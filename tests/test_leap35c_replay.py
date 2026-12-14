@@ -1180,3 +1180,19 @@ def test_a_folder_that_holds_another_task_names_the_task_saved_there(platform, d
         "Use another name. Nothing was saved."
     )
     assert REC.load_task(platform.config.home, "Weekly note").name == "Weekly note"
+
+
+def test_two_titles_are_compared_with_spaces_capitals_and_a_leading_mark_aside(platform, desk, tmp_path):
+    """Only white space, capitals and a LEADING mark of changes not saved are
+    set aside; a mark anywhere else, or another word, is another title."""
+    assert DR.title_key("  *Untitled  -  NOTEPAD ") == DR.title_key("Untitled - Notepad") == "untitled - notepad"
+    assert DR.title_key("● notes.txt - Editor") == "notes.txt - editor"
+    assert DR.unsaved("*Untitled - Notepad") and DR.unsaved(" • x") and not DR.unsaved("Untitled - Notepad")
+    assert DR.title_key("Untitled - Notepad*") != DR.title_key("Untitled - Notepad")
+    assert DR.title_key("Untitled 2 - Notepad") != DR.title_key("Untitled - Notepad")
+    assert DR.title_key("") == DR.title_key(" * ") == ""
+    # Through a run: the same title in other capitals and spacing is the window.
+    _ready_task(platform, tmp_path)
+    desk.windows = [dict(T.NOTEPAD, title="UNTITLED  -  notepad")]
+    status, words, _row = T.fire(platform)
+    assert status == BR.DONE, words
