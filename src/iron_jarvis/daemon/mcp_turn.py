@@ -627,8 +627,15 @@ class TurnInteractions:
         }
 
 
+#: Next leaps 40-c review: what the sampling call's usage row was for (its
+#: ``result``, as a follow-up's row says its own), so no reader takes it
+#: for a reply the person asked for (Your day's "You asked in …").
+SAMPLING_USAGE_LABEL = "An app's own question to your model"
+
+
 def _bill(d: Any, route: Any) -> None:
-    """One ``session_id="chat"`` run row, like a chat completion."""
+    """One ``session_id="chat"`` run row, like a chat completion, labelled
+    (:data:`SAMPLING_USAGE_LABEL`): it is not a reply of its own."""
     usage = getattr(getattr(route, "response", None), "usage", None) or {}
     try:
         from ..core.models import AgentState
@@ -642,7 +649,7 @@ def _bill(d: Any, route: Any) -> None:
         _persist_chat_usage(
             d, provider=provider, model=model, state=AgentState.COMPLETED,
             completions=1, usage_in=tally.input_tokens, usage_out=tally.output_tokens,
-            cost_usd=tally.cost_usd, cost_source=tally.cost_source,
+            cost_usd=tally.cost_usd, cost_source=tally.cost_source, label=SAMPLING_USAGE_LABEL,
         )
     except Exception:  # noqa: BLE001 — accounting never fails the answer
         log.debug("pack sampling usage not recorded", exc_info=True)

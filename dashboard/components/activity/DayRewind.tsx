@@ -27,7 +27,8 @@
  *    each schedule and workflow did, the reports that came in, and the
  *    changes in between, each linked to its chat or run. A change keeps its
  *    own row (tick, Before and after, Undo), so "Undo these" works the same
- *    in either view. **By place** is 40-a's view, and the first one.
+ *    in either view, and names its chat or run beside its time, linked.
+ *    **By place** is 40-a's view, and the first one.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -77,6 +78,8 @@ export const NOTHING_LINE = "Iron Jarvis changed nothing on this day.";
 /** 40-c: an empty day, as it happened. */
 export const NOTHING_HAPPENED_LINE = "Nothing is recorded for this day.";
 export const STORY_MORE_LINE = "This day holds more than is shown; the newest are here.";
+/** 40-c review: the event log could not be read; never "nothing" or "more". */
+export const STORY_UNREAD_LINE = "The runs and reports of this day could not be read.";
 /** 40-c: the two ways to show the day (VOCABULARY.md). */
 const ORDERS: { value: DayOrder; label: string }[] = [
   { value: ORDER_PLACE, label: "By place" },
@@ -117,6 +120,7 @@ function ChangeRow({
   armed,
   busy,
   onUndo,
+  place,
 }: {
   change: DayChange;
   ticked: boolean;
@@ -126,6 +130,9 @@ function ChangeRow({
   armed: boolean;
   busy: boolean;
   onUndo: () => void;
+  /** 40-c review: as it happened, the change's chat or run by name, linked
+   *  (By place already names it in the section's head). */
+  place?: { name: string; href: string };
 }) {
   const name = changeName(change);
   return (
@@ -148,6 +155,20 @@ function ChangeRow({
         </label>
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 pl-[21px] sm:pl-0">
           {change.clock && <span className="text-[12px] text-zinc-500">{change.clock}</span>}
+          {place?.name &&
+            (place.href ? (
+              <Link
+                href={place.href}
+                data-testid="day-change-place"
+                className="min-w-0 text-[12px] text-zinc-400 hover:text-zinc-100 hover:underline [overflow-wrap:anywhere]"
+              >
+                {place.name}
+              </Link>
+            ) : (
+              <span data-testid="day-change-place" className="min-w-0 text-[12px] text-zinc-500 [overflow-wrap:anywhere]">
+                {place.name}
+              </span>
+            ))}
           {change.state === "undone" && <span className="text-[12px] text-zinc-500">Undone</span>}
           {change.state === "cannot" && (
             <span data-testid="day-change-cannot" className="text-[12px] text-tone-warn [overflow-wrap:anywhere]">
@@ -263,12 +284,18 @@ export function DayRewind({
     }
   }, [date, order]);
 
+  const lastSeen = useRef<string | null>(null);
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     setDay(null);
     setTicked(new Set());
     setOpened(new Set());
     setResult(null);
     setFailed(null);
+    // 40-c review: a new day or view is read here; only what arrives after
+    // it moves the list (a view's own older events never do).
+    lastSeen.current = null;
     void load();
   }, [load]);
 
@@ -276,9 +303,9 @@ export function DayRewind({
   // refreshes the list, at most once every DAY_REFRESH_MS. An older day
   // never refreshes by itself.
   // 40-c: in order, a run's start or end, a workflow's end, a schedule's
-  // fire or a report moves the day too (the same pause).
-  const { events } = useEvents(20, { types: [...STORY_EVENT_TYPES] });
-  const lastSeen = useRef<string | null>(null);
+  // fire or a report moves the day too (the same pause). By place listens
+  // to the changes alone, as 40-a did.
+  const { events } = useEvents(20, { types: [...(inOrder ? STORY_EVENT_TYPES : DAY_EVENT_TYPES)] });
   useEffect(() => {
     const moves: readonly string[] = inOrder ? STORY_EVENT_TYPES : DAY_EVENT_TYPES;
     const newest = events.find((e) => moves.includes(e.type))?.id ?? null;
@@ -288,9 +315,23 @@ export function DayRewind({
     }
     if (!newest || newest === lastSeen.current || date !== today) return;
     lastSeen.current = newest;
-    const t = setTimeout(() => void load(), DAY_REFRESH_MS);
-    return () => clearTimeout(t);
+    // 40-c review: the pending refresh lives in a ref, so an event that does
+    // not move the list (or a new window of the same events) never drops it.
+    if (pending.current !== null) clearTimeout(pending.current);
+    pending.current = setTimeout(() => {
+      pending.current = null;
+      void load();
+    }, DAY_REFRESH_MS);
   }, [events, date, today, load, inOrder]);
+  // A pending refresh belongs to the day and the view it was set for: a new
+  // day, a new view or leaving the page drops it.
+  useEffect(
+    () => () => {
+      if (pending.current !== null) clearTimeout(pending.current);
+      pending.current = null;
+    },
+    [load],
+  );
 
   useEffect(() => {
     if (!armed) return;
@@ -463,6 +504,7 @@ export function DayRewind({
                       armed={armed === c.id}
                       busy={undoing === c.id}
                       onUndo={() => void undoOne(c.id)}
+                      place={{ name: e.place, href: e.href }}
                     />
                   ) : (
                     <StoryRow key={`${e.kind}-${e.ref}-${j}`} entry={e} />
@@ -473,10 +515,15 @@ export function DayRewind({
           ))}
         </ol>
       )}
-      {story && story.length === 0 && !day?.cleared && (
+      {story && story.length === 0 && !day?.cleared && !day?.storyUnread && (
         <Empty icon={<CalendarDays size={22} aria-hidden />}>{NOTHING_HAPPENED_LINE}</Empty>
       )}
       {story && day?.storyMore && <p className="text-[12px] text-zinc-500">{STORY_MORE_LINE}</p>}
+      {story && day?.storyUnread && (
+        <p data-testid="day-story-unread" className="text-[12px] text-zinc-500">
+          {STORY_UNREAD_LINE}
+        </p>
+      )}
 
       {!inOrder && day && day.cannot.length > 0 && (
         <section data-testid="day-cannot" className="min-w-0 rounded-xl border border-white/[0.06] p-3">

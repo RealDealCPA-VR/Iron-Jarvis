@@ -87,12 +87,21 @@ REPORT_UNNAMED = "A report came into a chat"
 LOCAL_REPORT = "A report came into a Local only chat"
 WORKFLOW = "The workflow “{name}” ran"
 WORKFLOW_UNNAMED = "A workflow ran"
-LOCAL_WORKFLOW = "A workflow ran for a Local only chat"
+#: 40-c review: a workflow run that is Local only (its own record says so,
+#: H-1, or its chat is Local only). When that cannot be told, a turn hears
+#: :data:`WORKFLOW_UNNAMED`: the name left out, nothing claimed.
+LOCAL_WORKFLOW = "A Local only workflow ran"
 FIRED = "A schedule fired"
 STILL_GOING = "Still going"
 NOTHING = "Nothing is recorded for {day}."
 HEAD = "Your day, {day}, in order, oldest first ({n} entr{ies}):"
 EARLIER = "{n} earlier entr{ies} of this day {are} on Activity › Your day."
+#: 40-c review: the page holds the same caps, so a turn is never sent there
+#: for what the page does not show either.
+MORE_TOLD = "This day holds more than is listed; the newest are here."
+#: 40-c review: the event log could not be read (runs, workflows, schedules
+#: and reports come from it); what was asked and what changed still read.
+UNREAD = "The runs and reports of this day could not be read."
 #: Where a ``story`` read refuses a narrowing it cannot keep.
 WHOLE_DAY = "story lists a whole day in order; leave out {what}, or list without story."
 
@@ -115,13 +124,16 @@ def _iso(at: datetime | None) -> str | None:
 
 
 def _entry(kind: str, at: datetime, *, ref: str, words: str, words_safe: str | None = None,
-           local_work: bool = False, href: str = "", ending: str = "") -> dict[str, Any]:
+           local_work: bool = False, href: str = "", ending: str = "", place: str = "") -> dict[str, Any]:
     lt = RD._local(at)
     return {
         "kind": kind, "ref": ref, "at": _iso(at), "clock": RD.clock(at),
         "hour": lt.hour if lt is not None else None,
         "words": words, "words_safe": words if words_safe is None else words_safe,
         "local_work": bool(local_work), "href": href, "ending": ending,
+        # 40-c review: a change's place by name (its chat or run), for the
+        # person's own page only; :func:`for_model` never tells it.
+        "place": place,
     }
 
 
@@ -287,27 +299,34 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
     since, until = RD.day_bounds(day)
     entries: list[dict[str, Any]] = []
     more = bool(out.get("more"))
+    unread = False
     try:
         events, more_events = _timeline(engine, RUN_EVENTS, since, until, EVENTS_MAX)
         updates, more_updates = _timeline(engine, (CHAT_UPDATED,), since, until, REPORT_EVENTS_MAX)
         more = more or more_events or more_updates
     except Exception:  # noqa: BLE001 — the changes still read; the rest is said missing
         log.warning("your day: the event log could not be read", exc_info=True)
-        events, updates, more = [], [], True
+        # 40-c review: said as what it is (``story_unread``), never as "more".
+        events, updates, unread = [], [], True
     reports = []
     for e in updates:
         p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
         if p.get("who") == REPORT_WHO:
             reports.append((str(p.get("thread_id") or ""), e["_at"], str(e.get("id") or "")))
+    wf_ids = sorted({
+        str((e.get("payload") or {}).get("run_id") or "")
+        for e in events if e.get("type") == "workflow.completed" and isinstance(e.get("payload"), dict)
+    } - {""})
     local = _local_chats(engine)
     with session_scope(engine) as db:
         asked, more_asked = _chat_rows(db, since, until)
         more = more or more_asked
-        chats = _chats(db, {t for t, _a in asked} | {t for t, _a, _i in reports})
         entries += _run_entries(db, engine, events)
         # Each chat change links to its own chat (40-b stamps the call).
         chat_ids = [r["id"] for g in out["groups"] for r in g["rows"] if r["session_id"] == "chat"]
         threads = _change_threads(db, chat_ids)
+        chats = _chats(db, {t for t, _a in asked} | {t for t, _a, _i in reports} | set(threads.values()))
+        wf_runs = _workflow_runs(db, wf_ids)
     # What you asked: a chat's replies in a row are one entry.
     for tid, at in asked:
         title, surface = chats.get(tid, ("", ""))
@@ -331,12 +350,15 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
         if e.get("type") == "workflow.completed":
             name = _named(p.get("workflow"))
             words = WORKFLOW.format(name=name) if name else WORKFLOW_UNNAMED
-            tid = str(p.get("chat_thread_id") or "")
-            is_local = bool(tid) and _is_local(tid, local)
-            status = str(p.get("status") or "")
+            run_id = str(p.get("run_id") or "")
+            rec = wf_runs.get(run_id) if wf_runs is not None else None
+            withheld, safe = _workflow_withheld(rec, str(p.get("chat_thread_id") or ""), local)
+            # Outcomes come from the ledger: the run's own record as it
+            # stands; the event's status only when that record is gone.
+            status = rec[0] if rec is not None else str(p.get("status") or "")
             entries.append(_entry(
-                "workflow", e["_at"], ref=str(p.get("run_id") or e.get("id") or ""), words=words,
-                words_safe=LOCAL_WORKFLOW if is_local else words, local_work=is_local, href=WORKFLOWS_HREF,
+                "workflow", e["_at"], ref=run_id or str(e.get("id") or ""), words=words,
+                words_safe=safe if withheld else words, local_work=withheld, href=WORKFLOWS_HREF,
                 ending=_workflow_ending(status),
             ))
         elif e.get("type") == "schedule.fired":
@@ -349,10 +371,14 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
             if at is None:
                 continue
             tid = threads.get(r["id"], "")
+            title, surface = chats.get(tid, ("", "")) if tid else ("", "")
+            # 40-c review: each change names and links its place on the page:
+            # the reply's own chat (40-b's stamp), else 40-a's source.
             entries.append({
                 **_entry("change", at, ref=r["id"], words=r["what"], words_safe=r["what_safe"],
                          local_work=bool(r.get("local_work")),
-                         href=f"/chat?thread={quote(tid, safe='')}" if tid else str(src.get("href") or "")),
+                         href=_chat_href(tid, surface) if tid else str(src.get("href") or ""),
+                         place=(_named(title) or str(src.get("name") or "")) if tid else str(src.get("name") or "")),
                 "state": r["state"], "why": r.get("why") or "",
             })
     for c in out["cannot"]:
@@ -371,16 +397,64 @@ def day_story(engine: Any, day: date, *, home: Any = None, keep_days: Any = None
         story, more = story[-STORY_MAX:], True
     out["story"] = story
     out["story_more"] = bool(more)
+    out["story_unread"] = unread
     return out
 
 
-def _workflow_ending(status: str) -> str:
+def _workflow_runs(db: Any, ids: list[str]) -> dict[str, tuple[str, bool]] | None:
+    """``{run id: (status, local_only)}`` of the workflow runs named, from
+    their own records (``WorkflowRunRecord``; H-1 sets ``local_only`` for a
+    Local only workflow and for one started inside Local only work). None
+    when they cannot be read (fail closed: every one counts as unknown)."""
+    if not ids:
+        return {}
     try:
-        from ..agents.outcome import run_ending
+        from sqlmodel import select
 
-        return run_ending(status, None).words if status else ""
-    except Exception:  # noqa: BLE001
-        return ""
+        from ..workflows.models import WorkflowRunRecord
+
+        out: dict[str, tuple[str, bool]] = {}
+        for start in range(0, len(ids), 500):
+            for rid, status, local_only in db.exec(
+                select(WorkflowRunRecord.id, WorkflowRunRecord.status, WorkflowRunRecord.local_only).where(
+                    WorkflowRunRecord.id.in_(ids[start:start + 500])  # type: ignore[attr-defined]
+                )
+            ):
+                out[str(rid)] = (str(status or ""), local_only is True)
+        return out
+    except Exception:  # noqa: BLE001 — unknown: every workflow's name is withheld
+        log.warning("your day: the workflow runs could not be read", exc_info=True)
+        return None
+
+
+def _workflow_withheld(rec: tuple[str, bool] | None, tid: str, local: frozenset[str] | None) -> tuple[bool, str]:
+    """``(withheld, words_safe)`` for one workflow entry (40-c review). Its
+    name is withheld from a turn that may not recall Local only work when its
+    run is Local only (its own record), when its chat is, or when either
+    cannot be told (no record, an unreadable record or Local only list: fail
+    closed, and then nothing is claimed, the name is only left out)."""
+    if rec is not None and rec[1]:
+        return True, LOCAL_WORKFLOW
+    if tid and local is not None and tid in local:
+        return True, LOCAL_WORKFLOW
+    if rec is None or local is None:
+        return True, WORKFLOW_UNNAMED
+    return False, ""
+
+
+def _workflow_ending(status: str) -> str:
+    """A workflow run's ending in the vocabulary's words (40-c review): its
+    statuses are the engine's own (``workflows.engine``: completed,
+    ``PART_FAILED_STATUS``, failed, cancelled), never shown as they are. Any
+    other status says nothing rather than an engine word."""
+    from ..agents import outcome as OC
+
+    return {
+        "completed": OC.WORD_DONE,
+        OC.OUTCOME_WITH_FAILURES: OC.WORD_PART_FAILED,
+        "failed": OC.WORD_FAILED,
+        "cancelled": OC.WORD_STOPPED,
+    }.get(str(status or "").strip().lower(), "")
 
 
 def _change_threads(db: Any, ids: list[str]) -> dict[str, str]:
@@ -461,19 +535,24 @@ def told_story(listed: dict[str, Any], day: date, recall_local: bool) -> tuple[s
     words = RD.day_words(day)
     cleared = listed.get("cleared")
     gone = str(cleared["words"]) if cleared else ""
+    unread = UNREAD if listed.get("story_unread") else ""
     if not story:
-        head = NOTHING.format(day=words)
+        # 40-c review: a day whose runs could not be read is never "nothing".
+        head = unread or NOTHING.format(day=words)
         return " ".join(b for b in (head, gone) if b), []
     left = max(0, len(story) - TOLD_MAX)
     told = story[left:]
     n = len(told)
     lines = [HEAD.format(day=words, n=n, ies="y" if n == 1 else "ies")]
     lines += [told_line(e) for e in told]
-    if left or listed.get("story_more"):
-        if left:
-            lines.append(EARLIER.format(n=left, ies="y" if left == 1 else "ies", are="is" if left == 1 else "are"))
-        else:
-            lines.append("This day holds more than is listed; the newest are here, and the rest on Activity › Your day.")
+    if left:
+        # These ARE on the page: the turn is told the newest of its list.
+        lines.append(EARLIER.format(n=left, ies="y" if left == 1 else "ies", are="is" if left == 1 else "are"))
+    if listed.get("story_more"):
+        # 40-c review: the page holds the same caps, so the rest is not there either.
+        lines.append(MORE_TOLD)
+    if unread:
+        lines.append(unread)
     if gone:
         lines.append(gone)
     lines.append(

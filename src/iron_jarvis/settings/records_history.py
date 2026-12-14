@@ -2011,7 +2011,7 @@ class ChangesListTool(Tool):
         output, told = RS.told_story(listed, day, recall_local)
         data = {"story": told, "count": len(told), "date": day.isoformat(),
                 "more": bool(listed.get("story_more")) or len(told) < len(listed.get("story") or []),
-                "cleared": listed.get("cleared")}
+                "unread": bool(listed.get("story_unread")), "cleared": listed.get("cleared")}
         return ToolResult(ok=True, output=output, data=data)
 
 

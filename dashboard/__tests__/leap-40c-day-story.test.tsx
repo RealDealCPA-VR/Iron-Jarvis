@@ -38,6 +38,8 @@ const hooks = vi.hoisted(() => {
     day: {} as Record<string, unknown>,
     undo: {} as Record<string, unknown>,
     events: [] as { id: string; type: string; payload: Record<string, unknown>; session_id: null; ts: string }[],
+    /** The types the page last asked useEvents for (null: every frame). */
+    types: null as string[] | null,
   };
 });
 
@@ -70,7 +72,12 @@ vi.mock("@/lib/api", () => ({
   patch: vi.fn(() => Promise.resolve({})),
   del: vi.fn(() => Promise.resolve({})),
 }));
-vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: hooks.events, connected: true }) }));
+vi.mock("@/lib/useEvents", () => ({
+  useEvents: (_max: number, opts?: { types?: readonly string[] }) => {
+    hooks.types = opts?.types ? [...opts.types] : null;
+    return { events: hooks.events, connected: true };
+  },
+}));
 vi.mock("@/components/TimeTravelFeed", () => ({ TimeTravelFeed: () => <div data-testid="timeline-feed" /> }));
 vi.mock("@/components/SafetyChecks", () => ({ SafetyChecksCard: () => <div /> }));
 vi.mock("@/components/AgentHistory", () => ({ AgentHistoryCard: () => <div /> }));
@@ -92,8 +99,15 @@ vi.mock("@/components/motion", () => ({
 }));
 
 import ActivityPage from "@/app/activity/page";
-import { DayRewind, NOTHING_HAPPENED_LINE, STORY_MORE_LINE } from "@/components/activity/DayRewind";
-import { DAY_REFRESH_MS, decodeStoryEntry, orderFromSearch, todayLocal } from "@/lib/dayChanges";
+import { DayRewind, NOTHING_HAPPENED_LINE, STORY_MORE_LINE, STORY_UNREAD_LINE } from "@/components/activity/DayRewind";
+import {
+  DAY_EVENT_TYPES,
+  DAY_REFRESH_MS,
+  decodeStoryEntry,
+  orderFromSearch,
+  STORY_EVENT_TYPES,
+  todayLocal,
+} from "@/lib/dayChanges";
 
 const DASH = join(__dirname, "..");
 const TODAY = todayLocal();
@@ -128,7 +142,7 @@ function seedDay(date = TODAY) {
       { kind: "run", ref: "session_n", at: "a", clock: "2:00 am", hour: 2,
         words: "The schedule “Nightly backup” ran", href: "/sessions/session_n", ending: "Done" },
       { kind: "change", ref: "tool_a", at: "b", clock: "2:01 am", hour: 2, words: "made 1 file: backup.log",
-        href: "/sessions/session_n", state: "can" },
+        href: "/sessions/session_n", place: "Nightly backup", state: "can" },
       { kind: "report", ref: "chat_sp", at: "c", clock: "2:04 am", hour: 2,
         words: "A report came into “Supplier prices”", href: "/chat?thread=chat_sp" },
       { kind: "asked", ref: "chat_sp", at: "d", clock: "9:00 am", last_clock: "9:02 am", count: 2, hour: 9,
@@ -136,7 +150,7 @@ function seedDay(date = TODAY) {
       { kind: "run", ref: "session_1", at: "e", clock: "3:00 pm", hour: 15,
         words: "The run “Tidy the reports” started", href: "/sessions/session_1", ending: "Needs you" },
       { kind: "change", ref: "tool_b", at: "f", clock: "3:03 pm", hour: 15, words: "made 1 file: summary.txt",
-        href: "/sessions/session_1", state: "can" },
+        href: "/sessions/session_1", place: "Tidy the reports", state: "can" },
       { kind: "cannot", ref: "tool_sent", at: "g", clock: "3:04 pm", hour: 15, words: "sent a notification",
         why: "it left this PC (a message sent)", href: "/sessions/session_1", count: 1 },
       { kind: "run", ref: "session_x", at: "h", clock: "4:00 pm", hour: 16,
@@ -222,6 +236,29 @@ describe("the day in order", () => {
     expect(changes).toHaveLength(2);
     expect(within(changes[0]).getByTestId("day-change-open")).toBeTruthy();
     expect(within(changes[0]).getByTestId("day-change-undo")).toBeTruthy();
+    // 40-c review: each change names its run (or chat) beside its time, linked.
+    const places = changes.map((c) => within(c).getByTestId("day-change-place"));
+    expect(places.map((p) => [p.textContent, p.getAttribute("href")])).toEqual([
+      ["Nightly backup", "/sessions/session_n"],
+      ["Tidy the reports", "/sessions/session_1"],
+    ]);
+  });
+
+  it("a change's place that is not a page of this app is its name, never a link; By place names none per row", async () => {
+    const story = hooks.day.story as Record<string, unknown>[];
+    hooks.day = {
+      ...hooks.day,
+      story: story.map((e) => (e.ref === "tool_b" ? { ...e, href: "//elsewhere.example/x" } : e)),
+    };
+    const { unmount } = render(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
+    const list = await screen.findByTestId("day-story");
+    const places = within(list).getAllByTestId("day-change-place");
+    expect(places[1].textContent).toBe("Tidy the reports");
+    expect(places[1].tagName).toBe("SPAN");
+    unmount();
+    render(<DayRewind date={TODAY} onDate={() => {}} order="place" onOrder={() => {}} />);
+    await screen.findByTestId("day-group");
+    expect(screen.queryAllByTestId("day-change-place")).toHaveLength(0);
   });
 
   it("Undo these works in order: one confirmation lists every change by name", async () => {
@@ -257,6 +294,28 @@ describe("the day in order", () => {
     render(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
     expect((await screen.findByTestId("day-cleared")).textContent).toContain("30 days");
     expect(screen.queryByText(NOTHING_HAPPENED_LINE)).toBeNull();
+  });
+
+  it("a day whose runs and reports could not be read says so: never nothing, never only more", async () => {
+    hooks.day = { ...hooks.day, groups: [], cannot: [], story: [], story_more: false, story_unread: true };
+    const { unmount } = render(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
+    expect((await screen.findByTestId("day-story-unread")).textContent).toBe(STORY_UNREAD_LINE);
+    expect(screen.queryByText(NOTHING_HAPPENED_LINE)).toBeNull();
+    expect(screen.queryByText(STORY_MORE_LINE)).toBeNull();
+    unmount();
+    seedDay();
+    hooks.day = { ...hooks.day, story_unread: true };
+    render(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
+    await screen.findByTestId("day-story");
+    expect(screen.getByTestId("day-story-unread").textContent).toBe(STORY_UNREAD_LINE);
+  });
+
+  it("the page's words under As it happened never promise an Undo for every change", async () => {
+    window.history.replaceState(null, "", "/activity?view=day&order=time");
+    render(<ActivityPage />);
+    await screen.findByTestId("day-story");
+    expect(document.body.textContent).toContain("what changed, with Undo where there is one.");
+    expect(document.body.textContent).not.toContain("each with its Undo");
   });
 
   it("decodes only the entries it knows, and only addresses of this app", () => {
@@ -301,6 +360,85 @@ describe("calm", () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(reads()).toBe(3);
+  });
+
+  it("by place, an event that is not a change inside the pause never drops the refresh a change set", async () => {
+    vi.useFakeTimers();
+    const reads = () => hooks.gets.filter((g) => g.startsWith("/changes/day")).length;
+    const ev = (id: string, type: string) => ({ id, type, payload: {}, session_id: null, ts: "x" });
+    const view = (order: "place" | "time") => <DayRewind date={TODAY} onDate={() => {}} order={order} onOrder={() => {}} />;
+    const placed = render(view("place"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(reads()).toBe(1);
+    // a run's last change, then its end (or a chat's update) a second later
+    hooks.events = [ev("t1", "tool.executed")];
+    placed.rerender(view("place"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    hooks.events = [ev("c1", "chat.thread_updated"), ev("t1", "tool.executed")];
+    placed.rerender(view("place"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DAY_REFRESH_MS * 3);
+    });
+    expect(reads()).toBe(2);
+    // a new window holding the same events moves nothing either
+    hooks.events = [...hooks.events];
+    placed.rerender(view("place"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DAY_REFRESH_MS * 3);
+    });
+    expect(reads()).toBe(2);
+    placed.unmount();
+
+    // in order: a change, then the same window again inside the pause
+    hooks.events = [];
+    const inOrder = render(view("time"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(reads()).toBe(3);
+    hooks.events = [ev("t2", "tool.executed")];
+    inOrder.rerender(view("time"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    hooks.events = [...hooks.events];
+    inOrder.rerender(view("time"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DAY_REFRESH_MS * 3);
+    });
+    expect(reads()).toBe(4);
+  });
+
+  it("by place listens to the changes alone, as 40-a did; as it happened, to the day's runs and reports too", async () => {
+    const placed = render(<DayRewind date={TODAY} onDate={() => {}} order="place" onOrder={() => {}} />);
+    await screen.findByTestId("day-group");
+    expect(hooks.types).toEqual([...DAY_EVENT_TYPES]);
+    placed.rerender(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
+    await screen.findByTestId("day-story");
+    expect(hooks.types).toEqual([...STORY_EVENT_TYPES]);
+  });
+
+  it("switching the view reads it once; the other view's older events never refresh it", async () => {
+    vi.useFakeTimers();
+    const reads = () => hooks.gets.filter((g) => g.startsWith("/changes/day")).length;
+    hooks.events = [
+      { id: "s1", type: "session.completed", payload: {}, session_id: null, ts: "x" },
+      { id: "t0", type: "tool.executed", payload: {}, session_id: null, ts: "x" },
+    ];
+    const r = render(<DayRewind date={TODAY} onDate={() => {}} order="time" onOrder={() => {}} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(reads()).toBe(1);
+    r.rerender(<DayRewind date={TODAY} onDate={() => {}} order="place" onOrder={() => {}} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DAY_REFRESH_MS * 3);
+    });
+    expect(reads()).toBe(2);
   });
 
   it("at 390 px each entry stacks and wraps: nothing has a fixed width", () => {

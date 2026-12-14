@@ -18,22 +18,29 @@ never a sleep).
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import json
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import select
 
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import AgentRun, ChatThreadRecord, EventRecord, Session, SessionStatus, ToolInvocation
 from iron_jarvis.daemon import chat_turn as CT
 from iron_jarvis.daemon import doors
+from iron_jarvis.daemon import mcp_turn
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.providers import egress
 from iron_jarvis.settings import records_day as RD
 from iron_jarvis.settings import records_history as H
 from iron_jarvis.settings import records_story as RS
+from iron_jarvis.workflows.engine import PART_FAILED_STATUS
+from iron_jarvis.workflows.models import WorkflowRunRecord
 from tests.test_chat_history_tools_v14350 import _ctx
 from tests.test_leap40a_day_changes import _app, _local_utc, _run, _sent, _stamp, _write
 
@@ -190,12 +197,18 @@ async def test_a_seeded_day_reads_back_as_one_ordered_list_with_its_changes_in_p
     assert {s.ids["w1"], s.ids["w3"], s.ids["w4"]} <= in_groups
     assert by[s.ids["w1"]]["state"] == "can" and by[s.ids["w1"]]["href"] == f"/sessions/{s.run}"
     assert by[s.ids["w4"]]["href"] == "/chat?thread=chat_sp"  # the reply's own chat
+    # 40-c review: each change names its place for the page: the reply's own
+    # chat by its title, else the run (a schedule's run by its schedule)
+    assert by[s.ids["w4"]]["place"] == "Supplier prices"
+    assert by[s.ids["w1"]]["place"] == "Tidy the quarterly reports"
+    assert by[s.ids["w3"]]["place"] == "Nightly backup" and by[s.ids["w3"]]["href"] == f"/sessions/{s.nightly}"
     assert by[s.ids["sent"]]["why"] == RD.SENT_WHY
     # nobody's name is the helper's, nor yesterday's run
     text = json.dumps(story)
     assert s.helper not in text and "check the totals" not in text and "Yesterday" not in text
     assert "Midnight sort" not in text
     assert body["story_more"] is False
+    assert body["story_unread"] is False
 
 
 @pytest.mark.asyncio
@@ -342,3 +355,166 @@ def test_what_did_you_do_today_arms_the_day_list(lane, text):
 ])
 def test_an_everyday_question_about_a_day_arms_no_list(lane, text):
     assert "changes_list" not in set(CT.settings_ask_tools(lane, text, [], [])), text
+
+
+def _workflow_run(p, rid: str, name: str, *, status: str = "completed", local_only: bool = False,
+                  chat: str = "") -> None:
+    """A workflow run's own record (what ``WorkflowEngine.create_record`` writes)."""
+    with session_scope(p.engine) as db:
+        db.add(WorkflowRunRecord(id=rid, workflow_name=name, status=status, local_only=local_only,
+                                 chat_thread_id=chat))
+        db.commit()
+
+
+def _told(p, tmp_path) -> str:
+    async def go():
+        res = await p.registry.get("changes_list").execute({"story": True}, _ctx(p, tmp_path))
+        assert res.ok, res.error
+        return res.output + json.dumps(res.data)
+
+    return asyncio.run(go())
+
+
+def test_a_local_only_workflow_is_never_named_to_a_turn_that_may_not_recall_it(tmp_path, monkeypatch):
+    """40-c review: a workflow's run that is Local only by its OWN record (H-1:
+    a Local only workflow, or one started inside Local only work) is withheld
+    like a Local only chat's or run's, with or without a chat; a workflow whose
+    record or the Local only list cannot be read is withheld too, and then
+    nothing is claimed about it."""
+    app, p = _app(tmp_path)
+    day = RD.today_local()
+    at = lambda h, m=0: _local_utc(day, h, m)  # noqa: E731
+    _chat(p, "chat_lo", "Garden", local_only=True)
+    _workflow_run(p, "wfr_lo", "Hartley pond tidy", local_only=True)              # no chat
+    _event(p, "workflow.completed", at(11, 10), workflow="Hartley pond tidy", status="completed", run_id="wfr_lo")
+    _workflow_run(p, "wfr_lochat", "Hartley beds", chat="chat_lo")              # its chat is
+    _event(p, "workflow.completed", at(11, 20), workflow="Hartley beds", status="completed", run_id="wfr_lochat",
+           chat_thread_id="chat_lo")
+    _event(p, "workflow.completed", at(11, 30), workflow="Hartley gone", status="completed", run_id="wfr_pruned")
+    _workflow_run(p, "wfr_plain", "Weekly tidy")
+    _event(p, "workflow.completed", at(11, 40), workflow="Weekly tidy", status="completed", run_id="wfr_plain")
+    out = _told(p, tmp_path)
+    assert "Hartley" not in out, out
+    lines = [line for line in out.splitlines() if line.startswith("- ")]
+    assert [line.split(" — ", 1)[1] for line in lines] == [
+        f"{RS.LOCAL_WORKFLOW} — Done",            # its own record says Local only
+        f"{RS.LOCAL_WORKFLOW} — Done",            # its chat is Local only
+        f"{RS.WORKFLOW_UNNAMED} — Done",          # no record to tell by: left out, nothing claimed
+        "The workflow “Weekly tidy” ran — Done",
+    ], out
+    # A turn that may recall Local only work, and the person's own page, name them.
+    with egress.local_only_scope(True):
+        mine = _told(p, tmp_path)
+    assert "“Hartley pond tidy”" in mine and "“Hartley beds”" in mine, mine
+    page = TestClient(app).get("/changes/day", params={"date": "today", "story": "1"}).json()
+    assert "Hartley pond tidy" in json.dumps(page["story"])
+    # The Local only list cannot be read: every workflow's name is left out.
+    monkeypatch.setattr(egress, "local_only_thread_ids", lambda engine: None)
+    closed = _told(p, tmp_path)
+    assert "Weekly tidy" not in closed and "Hartley" not in closed, closed
+    monkeypatch.undo()
+    # The run records cannot be read: the same.
+    monkeypatch.setattr(RS, "_workflow_runs", lambda db, ids: None)
+    unread = _told(p, tmp_path)
+    assert "Weekly tidy" not in unread and "Hartley" not in unread, unread
+
+
+def test_a_workflow_s_ending_is_in_the_vocabulary_s_words_from_its_own_record(tmp_path):
+    """40-c review: a skipped failure ends a workflow run as the engine's
+    ``completed_with_failures``; the day says **Part failed**, never the
+    engine's words, and the run's own record wins over the event's word."""
+    app, p = _app(tmp_path)
+    day = RD.today_local()
+    at = lambda h, m=0: _local_utc(day, h, m)  # noqa: E731
+    for i, (status, said) in enumerate([("completed", "completed"), (PART_FAILED_STATUS, PART_FAILED_STATUS),
+                                         ("failed", "failed"), ("cancelled", "cancelled"),
+                                         (PART_FAILED_STATUS, "completed")]):
+        _workflow_run(p, f"wfr_{i}", f"Tidy {i}", status=status)
+        _event(p, "workflow.completed", at(9, i), workflow=f"Tidy {i}", status=said, run_id=f"wfr_{i}")
+    _event(p, "workflow.completed", at(9, 9), workflow="Tidy gone", status=PART_FAILED_STATUS, run_id="wfr_gone")
+    story = _story(TestClient(app))["story"]
+    assert [e["ending"] for e in story if e["kind"] == "workflow"] == [
+        "Done", "Part failed", "Failed", "Stopped", "Part failed", "Part failed",
+    ], story
+    assert "Completed with failures" not in json.dumps(story)
+    assert RS._workflow_ending("running") == ""
+
+
+def test_an_app_s_own_question_to_the_model_is_no_entry_of_what_you_asked(tmp_path):
+    """40-c review: an extension's sampling call writes a chat usage row
+    (``mcp_turn._bill``); it is labelled, so "What you asked" never lists it."""
+    app, p = _app(tmp_path)
+    route = SimpleNamespace(provider="mock", model="m",
+                            response=SimpleNamespace(usage={"input_tokens": 5, "output_tokens": 2}))
+    mcp_turn._bill(SimpleNamespace(platform=p), route)
+    with session_scope(p.engine) as db:
+        rows = [r for r in db.exec(select(AgentRun)) if r.session_id == "chat"]
+    assert [r.result for r in rows] == [mcp_turn.SAMPLING_USAGE_LABEL], rows
+    story = _story(TestClient(app))["story"]
+    assert [e for e in story if e["kind"] == "asked"] == [], story
+
+
+def test_every_chat_usage_row_says_whether_it_is_a_reply():
+    """40-c review: "What you asked" (and the fix request's reply rows) read
+    a chat usage row with no ``result`` as a person's reply. So EVERY writer
+    of one passes ``reply_trust`` (the two reply lanes) or ``label`` (what the
+    row was for). Every reference to ``_persist_chat_usage`` in the source is
+    a call, or an argument of one, that is checked here."""
+    root = Path(RS.__file__).resolve().parents[1]
+    calls: list[tuple[str, int, set]] = []
+    refs = covered = 0
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if "_persist_chat_usage" not in text:
+            continue
+        tree = ast.parse(text)
+        named = lambda n: (isinstance(n, ast.Name) and n.id == "_persist_chat_usage") or (  # noqa: E731
+            isinstance(n, ast.Attribute) and n.attr == "_persist_chat_usage")
+        for node in ast.walk(tree):
+            if named(node) and isinstance(getattr(node, "ctx", None), ast.Load):
+                refs += 1
+            if isinstance(node, ast.Call):
+                hits = [n for n in [node.func, *node.args] if named(n)]
+                if hits:
+                    covered += len(hits)
+                    calls.append((path.name, node.lineno, {k.arg for k in node.keywords}))
+    assert refs == covered, (refs, covered, calls)
+    assert len(calls) >= 8, calls
+    bad = [(name, line) for name, line, kws in calls if not ({"label", "reply_trust"} & kws)]
+    assert bad == [], bad
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_event_log_is_said_as_such_and_a_capped_day_never_sends_a_turn_to_the_page(
+    tmp_path, monkeypatch,
+):
+    """40-c review: when the event log cannot be read, the day says its runs
+    and reports could not be read (never "nothing", never "more"); when the
+    day is over the caps the page has too, a turn is not told "the rest" is
+    on Activity."""
+    app, p = _app(tmp_path)
+    day = RD.today_local()
+    _chat(p, "chat_sp", "Supplier prices")
+    _asked(p, "chat_sp", _local_utc(day, 9, 0))
+    listing = p.registry.get("changes_list")
+
+    def boom(*a, **k):
+        raise RuntimeError("the event log is busy")
+
+    monkeypatch.setattr(RS, "_timeline", boom)
+    body = _story(TestClient(app))
+    assert body["story_unread"] is True and body["story_more"] is False, body
+    res = await listing.execute({"story": True}, _ctx(p, tmp_path))
+    assert RS.UNREAD in res.output and "holds more" not in res.output, res.output
+    assert res.data["unread"] is True
+    # nothing else on the day: still never "Nothing is recorded"
+    empty = await listing.execute({"story": True, "date": "yesterday"}, _ctx(p, tmp_path))
+    assert empty.output.startswith(RS.UNREAD) and "Nothing is recorded" not in empty.output, empty.output
+    monkeypatch.undo()
+    _chat(p, "chat_b", "Shop list")
+    _asked(p, "chat_b", _local_utc(day, 10, 0))
+    _asked(p, "chat_sp", _local_utc(day, 11, 0))
+    monkeypatch.setattr(RS, "STORY_MAX", 2)
+    capped = await listing.execute({"story": True}, _ctx(p, tmp_path))
+    assert RS.MORE_TOLD in capped.output and "Activity" not in capped.output, capped.output
+    assert RS.UNREAD not in capped.output

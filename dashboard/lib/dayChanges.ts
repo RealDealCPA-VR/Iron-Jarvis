@@ -122,6 +122,9 @@ export interface DayChanges {
   story: StoryEntry[] | null;
   /** 40-c: the day held more than `story` lists (the newest are kept). */
   storyMore: boolean;
+  /** 40-c review: the runs and reports of the day could not be read (the
+   *  event log); what was asked and what changed are still listed. */
+  storyUnread: boolean;
 }
 
 /** Next leaps 40-c: one entry of the day as it happened. `ref` is the chat,
@@ -137,6 +140,9 @@ export interface StoryEntry {
   hour: number | null;
   words: string;
   href: string;
+  /** 40-c review: a change's place by name (its chat or its run), shown
+   *  beside its time and linked to `href`. */
+  place: string;
   ending: string;
   why: string;
   count: number;
@@ -265,6 +271,7 @@ export function decodeStoryEntry(raw: unknown): StoryEntry | null {
     hour: num(r.hour),
     words,
     href: safeHref(r.href),
+    place: str(r.place, 120),
     ending: str(r.ending, 40),
     why: str(r.why, 300),
     count: Math.max(1, num(r.count) ?? 1),
@@ -295,6 +302,7 @@ export function decodeDay(raw: unknown): DayChanges {
       ? r.story.slice(0, 1000).map(decodeStoryEntry).filter((x): x is StoryEntry => x !== null)
       : null,
     storyMore: r.story_more === true,
+    storyUnread: r.story_unread === true,
   };
 }
 
