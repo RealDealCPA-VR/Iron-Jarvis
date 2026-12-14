@@ -139,16 +139,22 @@ def mask(value):
 # already read, and :func:`mask` itself, which every other surface uses, is
 # unchanged. Every pattern is bounded, so a read is linear in the text.
 
+#: H-31 (review 6): what joins the two words of a label ("pass code",
+#: "api-key"): a space, "_", a hyphen, an en or em dash (every other hyphen
+#: and dash is read as one of these, :data:`_PLAIN_FORMS`), or a line break
+#: (at most four: :func:`_spaced` writes a run of spaces holding line breaks
+#: as its line breaks, at most :data:`_RUN_BREAKS`).
+_LJ = r"(?:[ _\-\u2013\u2014]|\n{1,4})"
 #: The labels a person writes before a password or a key, singular or
 #: plural, as a whole word (so "passport" and "keyboard" are not labels).
 #: Longer labels first ("api key" before "key", "pin code" before "pin").
 _SAID_LABEL = re.compile(
     r"(?<![^\W_])("
-    r"api[ _-]?keys?|access[ _-]?(?:keys?|codes?|tokens?)|secret[ _-]?keys?|private[ _-]?keys?"
-    r"|security[ _-]?codes?|pin[ _-]?(?:codes?|numbers?)"
+    r"api" + _LJ + r"?keys?|access" + _LJ + r"?(?:keys?|codes?|tokens?)|secret" + _LJ + r"?keys?"
+    r"|private" + _LJ + r"?keys?|security" + _LJ + r"?codes?|pin" + _LJ + r"?(?:codes?|numbers?)"
     # H-31: a label written as two words or with a sign ("pass code",
     # "pass word", "pass-phrase"); "pass" alone is one only before ":" "="
-    r"|pass[ _-](?:words?|codes?|phrases?)"
+    r"|pass" + _LJ + r"(?:words?|codes?|phrases?)"
     r"|passwords?|passwd|passcodes?|passphrases?|pwd|pw|pass"
     r"|pins?|secrets?|tokens?|keys?|log-?ins?|logons?|credentials?"
     r"|passwort|kennwort|contrase(?:ñ|n)as?|senhas?|mot de passe"
@@ -176,8 +182,9 @@ _STRONG = frozenset({
 #: no room (a zero-width space or joiner). Every rule below reads this where
 #: it read spaces and tabs only.
 #: The signs that take no room (inside a character class): never part of a
-#: word in these rules, so a run of them splits one way only.
-_ZW = "\u200b-\u200d\u2060\ufeff"
+#: word in these rules, so a run of them splits one way only. H-31 (review
+#: 6): a soft hyphen too ("pass\u00adword" reads as "pass word").
+_ZW = "\u00ad\u200b-\u200d\u2060\ufeff"
 _H = r"(?:[^\S\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]|[" + _ZW + r"])"
 #: H-31: a run of spaces of any kind, line breaks and signs that take no
 #: room. :func:`said_secrets` reads every such run as ONE space, or as its
@@ -192,9 +199,17 @@ _RUN_BREAKS = 4
 #: H-31: full-width forms of the signs, letters and digits (U+FF01 to U+FF5E,
 #: "PIN\uff1a44179") read as their plain forms, and look-alikes of ``:`` and ``=``
 #: as those signs: one sign for one, so where each sign is never moves.
+#: Review 6: the colons made of a letter's sign ("PIN\u02d044179", U+02D0 is
+#: a LETTER, so the label did not even end there) and of other alphabets;
+#: every hyphen as ``-`` ("pass\u2010code", a minus sign, a small hyphen);
+#: every other long dash as an em dash (an en or em dash is kept: straight
+#: after a label with no space it says the value follows, "password\u2014X").
 _PLAIN_FORMS: dict[int, "int | str"] = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
-_PLAIN_FORMS.update({ord(c): ":" for c in "\u2236\ua789\ufe13\ufe55"})
-_PLAIN_FORMS.update({ord(c): "=" for c in "\ufe66"})
+_PLAIN_FORMS.update({ord(c): ":" for c in "\u2236\ua789\ufe13\ufe55\u02d0\u02f8\u0589\u05c3\ufe30"})
+_PLAIN_FORMS.update({ord(c): "=" for c in "\ufe66\ua78a\u2e40\u1400"})
+_PLAIN_FORMS.update({ord(c): "-" for c in "\u2010\u2011\u2043\u2212\ufe63"})
+_PLAIN_FORMS.update({ord(c): "\u2013" for c in "\u2012"})
+_PLAIN_FORMS.update({ord(c): "\u2014" for c in "\u2015\ufe58\u2e3a\u2e3b\ufe31"})
 
 
 def _spaced(value: str) -> "tuple[str, list[int], list[tuple[int, int, int, int]]]":
@@ -989,7 +1004,9 @@ def said_secrets(value: str) -> tuple[str, bool]:
     spans: list[tuple[int, int]] = []
     unjudged = False
     for m in _SAID_LABEL.finditer(text):
-        label = " ".join(m.group(1).casefold().split())
+        # H-31 (review 6): "pass\u2013word" and "pass\nword" are "pass-word"
+        # and "pass word" (:data:`_LJ`).
+        label = " ".join(m.group(1).casefold().replace("\u2013", "-").replace("\u2014", "-").split())
         strong = label.rstrip("s") in _STRONG or label in _STRONG
         got, unsure, phrase = _read_label(text, m.start(), m.end(), label, strong)
         spans.extend(got)

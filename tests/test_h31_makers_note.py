@@ -220,6 +220,83 @@ def test_a_value_written_in_full_width_digits_is_hidden_where_the_lookup_writes_
     assert PIN not in _note(client, gid)
 
 
+#: Review 6 of H-31: the shapes above with a hyphen, a dash or a colon of
+#: another kind, or a line break between a label's two words. ``(lead,
+#: value, after)``; each is HIDDEN (not only unjudged).
+LOOK_ALIKE_SHAPES = [
+    ("pass\u2010code: ", PIN, ""),          # a hyphen (U+2010)
+    ("pass\u2011code: ", PIN, ""),          # a hyphen that does not break
+    ("pass\ncode: ", PIN, ""),              # a line break between the words
+    ("PIN\u02d0", PIN, ""),                 # a colon made of a letter's sign
+    ("pass\u2013word: ", VAL, ""),          # an en dash
+    ("pass\u2014code = ", PIN, ""),         # an em dash
+    ("pass\u00adword: ", VAL, ""),          # a soft hyphen
+    ("pass\u2212code: ", PIN, ""),          # a minus sign
+    ("pass\ufe63phrase: ", VAL, ""),        # a small hyphen
+    ("PIN\u02f8 ", PIN, " for the gate"),   # a raised colon
+    ("pass \r\n  word = ", VAL, ""),        # a line break and spaces
+    ("api\nkey: ", VAL, ""),                # another label of two words
+    ("token\ua78a ", VAL, ""),              # an equals sign made of a letter's sign
+    ("PIN\u0589 ", PIN, " for the gate"),   # a colon of another alphabet
+]
+LOOK_ALIKE_IDS = [f"lookalike{k:02d}" for k in range(len(LOOK_ALIKE_SHAPES))]
+
+
+@pytest.mark.parametrize("lead,value,after", LOOK_ALIKE_SHAPES, ids=LOOK_ALIKE_IDS)
+def test_a_label_with_another_hyphen_colon_or_a_line_break_is_hidden_in_the_note(desk, lead, value, after):
+    """Review 6: each of these left the value visible and the ask vouched
+    for, so ``note_text`` copied it into the note. Now the value is hidden
+    in the rules, in what ``keep`` stores and in the note, both the text
+    ``note_text`` makes and the page's copy."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = "fax the lease to the county. " + lead + value + after
+    out, _unjudged = R.said_secrets(words)
+    assert value not in out and R.MASK in out, (lead, out)
+    gid = _kept(engine, words, f"send a fax / {value} gate / fax machine")
+    row = _last_row(engine, gid)
+    assert value not in row.query and value not in row.words, (lead, row.query, row.words)
+    assert value not in M.note_text(engine, gid), lead
+    assert value not in _note(client, gid), lead
+
+
+@pytest.mark.parametrize("lead,value,after", LOOK_ALIKE_SHAPES, ids=LOOK_ALIKE_IDS)
+def test_a_label_with_another_hyphen_colon_or_a_line_break_never_reaches_build_it_tonight(desk, tmp_path, lead,
+                                                                                          value, after):
+    """The same shapes through ``build_from_note``: the night task's prompt,
+    the fix's title and report, and the commit subject."""
+    app, _client = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    gid = _kept(engine, "fax the lease to the county. " + lead + value + after,
+                f"send a fax / {value} gate / fax machine")
+    got = SF.build_from_note(engine, app.state.platform.config, gid)
+    assert got["status"] == SF.FIX_QUEUED, got
+    (task,) = _tasks(engine)
+    (fix,) = _fixes(engine)
+    assert value not in task.words, (lead, task.words)
+    assert value not in fix.title and value not in fix.report_md, (lead, fix.title)
+    assert value not in SF.commit_words({"source": task.source, "words": task.words}), lead
+
+
+@pytest.mark.parametrize("label", ["pass\u2013word", "pass\u2014code", "pass\u2015phrase", "pass\nword",
+                                   "api\u2014key"])
+def test_a_password_label_joined_by_a_dash_or_a_line_break_is_still_a_password_label(label):
+    """A plain word after a password label cannot be judged ("my password
+    sunshine"); the label joined by a dash or a line break is the same
+    label, so the same plain word is unjudged after it too."""
+    assert R.said_secrets("fax it, my " + label + " sunshine")[1] is True, label
+
+
+@pytest.mark.parametrize("phrase", [
+    "fax it\u2014the pass\u2013fail sheet is ready", "fax the word\u2010count to me", "fax it at 10\u02d030",
+    "pass\nthe salt and fax it", "fax the pass\nsheet over",
+])
+def test_an_ordinary_phrase_with_these_signs_is_judged_and_keeps_its_ways(phrase):
+    """The guard: a sign of another kind next to no label hides nothing."""
+    assert R.said_secrets(phrase) == (phrase, False), phrase
+
+
 @pytest.mark.parametrize("phrase", [
     "pin this chat and fax it", "fax it, the key points are clear", "fax issue #12 to the team",
     "pass the salt and fax it", "fax the boarding pass to the airline", "fax it, no password needed",
