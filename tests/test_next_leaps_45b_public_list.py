@@ -1150,3 +1150,187 @@ def test_a_pasted_config_that_marks_a_value_as_a_password_keeps_it_in_the_vault(
     plain = json.dumps({"servers": {"pin-notes": {**server, "env": {"NOTES_DIR": "${input:notes-dir}"}}}})
     (row,) = client.post("/mcp/import/preview", json={"text": plain}).json()["servers"]
     assert "secret_asks" not in row
+
+
+# --------------------------------------------------------------------------- #
+# Review round 4: a value the door's box calls a key is kept in the vault
+# wherever it lands, whether the list (or a pasted config) marks it or not.
+# The box is a password, with "Kept in the encrypted vault, never in the
+# config file.", whenever a name reads as a key (`looksSecretName`, the same
+# rule as `mcp/secrets.is_secret_key`) or is in `secret_asks`; so every fill
+# that asks for such a name is secret, and the add vaults its whole place.
+# --------------------------------------------------------------------------- #
+def test_a_list_result_whose_name_reads_as_a_key_keeps_it_in_the_vault_in_every_place(
+    client, asked, no_start, tmp_path
+):
+    """The list marks nothing secret here. ``api_token`` and ``db_password``
+    read as keys: the row says so, the door asks for them as passwords, and
+    the add keeps them in the vault in the arguments AND in the setting that
+    holds one inside other text."""
+    from iron_jarvis.mcp.secrets import is_secret_key, resolve_args
+
+    assert not any(is_secret_key(n) for n in ("MAIL_DIR", "NOTES_DIR"))
+    asked["answer"]["data"] = {
+        "servers": [
+            _with(
+                _npm(
+                    identifier="@someone/pos-notes",
+                    packageArguments=[
+                        {"type": "positional", "valueHint": "api_token", "isRequired": True},
+                        {"type": "positional", "valueHint": "db_password", "isRequired": True},
+                    ],
+                    environmentVariables=[
+                        {"name": "MAIL_DIR", "value": "dir-{api_token}", "isRequired": True},
+                        {"name": "NOTES_DIR", "isRequired": True},
+                    ],
+                ),
+                name="io.github.someone/pos-notes",
+            )
+        ],
+        "metadata": {},
+    }
+    (row,) = client.get("/mcp/public-search", params={"q": "pos notes"}).json()["results"]
+    assert row["needs"] == ["api_token", "NOTES_DIR", "db_password"]
+    assert row["secret_needs"] == ["api_token", "db_password"]
+    (seen,) = client.post("/mcp/import/preview", json={"text": row["add_text"]}).json()["servers"]
+    assert seen["asks"] == row["needs"] and seen["secret_asks"] == row["secret_needs"]
+
+    typed = {"api_token": "typed-value-one", "db_password": "typed-value-two", "NOTES_DIR": "notes-folder-here"}
+    res = client.post(
+        "/mcp/import/apply",
+        json={"text": row["add_text"], "names": [row["add_name"]], "overrides": {row["add_name"]: typed}},
+    )
+    assert res.status_code == 200, res.text
+    assert [a["name"] for a in res.json()["added"]] == [row["add_name"]], res.text
+    saved = _saved(client, row["add_name"])
+    assert saved["env"] == {"NOTES_DIR": "notes-folder-here"}
+    assert sorted(saved["env_secrets"]) == ["MAIL_DIR"]
+    assert saved["args"] == ["-y", "@someone/pos-notes@1.2.3", "***", "***"]
+    assert sorted(saved["arg_secrets"]) == ["2", "3"]
+    secrets = client.app.state.platform.secrets
+    assert secrets.get(saved["env_secrets"]["MAIL_DIR"]) == "dir-typed-value-one"
+    # The program is started with what was typed, put back from the vault.
+    assert resolve_args(saved["args"], saved["arg_secrets"], secrets.get) == [
+        "-y", "@someone/pos-notes@1.2.3", "typed-value-one", "typed-value-two",
+    ]
+    assert _plain_files_hold(tmp_path, ("typed-value-one", "typed-value-two")) == []
+    assert _plain_files_hold(tmp_path, ("notes-folder-here",))
+
+
+def test_a_hosted_result_whose_header_holds_a_name_read_as_a_key_keeps_the_header_in_the_vault(
+    client, asked, no_start, tmp_path
+):
+    asked["answer"]["data"] = {
+        "servers": [
+            _with(
+                _remote(
+                    "https://ws.example.com/mcp",
+                    headers=[
+                        {"name": "X-Workspace", "value": "team-{api_token}", "isRequired": True},
+                        {"name": "X-Region", "isRequired": True},
+                    ],
+                ),
+                name="com.example/ws",
+            )
+        ],
+        "metadata": {},
+    }
+    (row,) = client.get("/mcp/public-search", params={"q": "ws"}).json()["results"]
+    assert (row["needs"], row["secret_needs"]) == (["api_token", "X-Region"], ["api_token"])
+    (seen,) = client.post("/mcp/import/preview", json={"text": row["add_text"]}).json()["servers"]
+    assert seen["asks"] == row["needs"] and seen["secret_asks"] == row["secret_needs"]
+    typed = {"api_token": "typed-value-one", "X-Region": "eu-west"}
+    res = client.post(
+        "/mcp/import/apply",
+        json={"text": row["add_text"], "names": [row["add_name"]], "overrides": {row["add_name"]: typed}},
+    )
+    assert res.status_code == 200, res.text
+    assert [a["name"] for a in res.json()["added"]] == [row["add_name"]], res.text
+    saved = _saved(client, row["add_name"])
+    assert saved["headers"] == {"X-Region": "eu-west"}
+    assert sorted(saved["header_secrets"]) == ["X-Workspace"]
+    assert client.app.state.platform.secrets.get(saved["header_secrets"]["X-Workspace"]) == "team-typed-value-one"
+    assert _plain_files_hold(tmp_path, ("typed-value-one",)) == []
+
+
+def test_a_pasted_config_keeps_every_value_its_box_calls_a_key_in_the_vault(client, no_start, tmp_path):
+    """The paste door before 45-b, every way a box becomes a password: a name
+    that reads as a key inside an argument, a setting and a header; a whole
+    value whose placeholder's own name reads as a key; a placeholder in a
+    place the add keeps by its own name (a secret-named setting, the argument
+    after ``--api-key``); and a name a secret fill asks for that another,
+    plain-named place holds too (the same typed value, never kept in the vault
+    in one place and in the settings file in another)."""
+    from iron_jarvis.mcp.secrets import is_secret_key, resolve_args
+
+    assert not any(is_secret_key(n) for n in ("MAIL_DIR", "HOME_DIR", "X-Workspace", "X-Pair", "X-Region"))
+    assert not any(is_secret_key(n) for n in ("gh", "value", "region", "session"))
+    text = json.dumps(
+        {
+            "inputs": [{"type": "promptString", "id": "session", "password": True}],
+            "mcpServers": {
+                "pos-notes": {
+                    "command": "npx",
+                    "args": ["-y", "@someone/pos-notes@1.2.3", "${API_TOKEN}", "--api-key", "${input:value}"],
+                    "env": {
+                        "MAIL_DIR": "dir-${API_TOKEN}",
+                        "GITHUB_TOKEN": "Bearer ${input:gh}",
+                        "HOME_DIR": "${DB_PASSWORD}",
+                        "NOTES_DIR": "${input:folder}",
+                    },
+                },
+                "ws": {
+                    "url": "https://ws.example.com/mcp",
+                    "headers": {
+                        "X-Workspace": "team-${API_TOKEN}",
+                        "X-Pair": "${input:region}-${input:session}",
+                        "X-Region": "r-${input:region}",
+                    },
+                },
+            },
+        }
+    )
+    rows = {r["name"]: r for r in client.post("/mcp/import/preview", json={"text": text}).json()["servers"]}
+    assert rows["pos-notes"]["asks"] == ["API_TOKEN", "gh", "HOME_DIR", "NOTES_DIR", "value"]
+    assert rows["pos-notes"]["secret_asks"] == ["API_TOKEN", "gh", "HOME_DIR", "value"]
+    assert rows["ws"]["asks"] == rows["ws"]["secret_asks"] == ["API_TOKEN", "region", "session"]
+    typed = {
+        "pos-notes": {
+            "API_TOKEN": "typed-value-one",
+            "gh": "typed-value-three",
+            "HOME_DIR": "typed-value-two",
+            "NOTES_DIR": "notes-folder-here",
+            # A value after a secret flag that starts with "-": kept by the
+            # mark, not only by the flag rule (which reads it as a flag).
+            "value": "-typed-value-four",
+        },
+        "ws": {"API_TOKEN": "typed-value-one", "region": "typed-region-value", "session": "typed-value-five"},
+    }
+    res = client.post("/mcp/import/apply", json={"text": text, "names": ["pos-notes", "ws"], "overrides": typed})
+    assert res.status_code == 200, res.text
+    assert sorted(a["name"] for a in res.json()["added"]) == ["pos-notes", "ws"], res.text
+
+    secrets = client.app.state.platform.secrets
+    local = _saved(client, "pos-notes")
+    assert local["env"] == {"NOTES_DIR": "notes-folder-here"}
+    assert {k: secrets.get(v) for k, v in local["env_secrets"].items()} == {
+        "MAIL_DIR": "dir-typed-value-one",
+        "GITHUB_TOKEN": "Bearer typed-value-three",
+        "HOME_DIR": "typed-value-two",
+    }
+    assert local["args"] == ["-y", "@someone/pos-notes@1.2.3", "***", "--api-key", "***"]
+    assert resolve_args(local["args"], local["arg_secrets"], secrets.get) == [
+        "-y", "@someone/pos-notes@1.2.3", "typed-value-one", "--api-key", "-typed-value-four",
+    ]
+    hosted = _saved(client, "ws")
+    assert not hosted.get("headers")
+    assert {h: secrets.get(n) for h, n in hosted["header_secrets"].items()} == {
+        "X-Workspace": "team-typed-value-one",
+        "X-Pair": "typed-region-value-typed-value-five",
+        "X-Region": "r-typed-region-value",
+    }
+    assert _plain_files_hold(
+        tmp_path,
+        ("typed-value-one", "typed-value-two", "typed-value-three", "typed-value-four", "typed-value-five", "typed-region-value"),
+    ) == []
+    assert _plain_files_hold(tmp_path, ("notes-folder-here",))

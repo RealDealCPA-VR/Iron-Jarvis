@@ -463,15 +463,24 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
     asks for the placeholder's name and keeps the template, so the typed
     value is filled in where it stood.
 
-    Next leaps 45-b: a fill that holds a placeholder the config marks as a
-    password (:attr:`PackSpec.secret_inputs`, by the placeholder's own name)
-    is ``"secret": True``. Never raises."""
+    Next leaps 45-b: a fill is ``"secret": True`` when what is typed for it
+    is a key, so the door's password box, its vault line and the stored row
+    say the same thing (:func:`_is_secret_fill`, :func:`_spread_secret`):
+    a placeholder the config marks as a password (:attr:`PackSpec.
+    secret_inputs`), a name that reads as a key (``api_token``, by
+    :func:`mcp.secrets.is_secret_key`, the rule the dashboard's
+    ``looksSecretName`` copies), a place the add keeps in the vault by its
+    own name (a secret-named setting or header, the argument after a
+    secret-named flag), or a name another secret fill asks for. Never
+    raises."""
     try:
         fills: list[dict[str, Any]] = []
         marked = spec.secret_inputs
 
-        def _secret(found: list[tuple[str, str]]) -> dict[str, Any]:
-            return {"secret": True} if any(name in marked for _ph, name in found) else {}
+        def _secret(found: list[tuple[str, str]], place: bool) -> dict[str, Any]:
+            return {"secret": True} if _is_secret_fill(found, place, marked) else {}
+
+        from .secrets import _secret_flag, is_secret_key
 
         for key in list(spec.env):
             text = _with_defaults(spec.env[key])
@@ -481,7 +490,15 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
                 continue
             whole = len(found) == 1 and text.strip() == found[0][0]
             names = {found[0][0]: key} if whole else {ph: name for ph, name in found}
-            fills.append({"where": "env", "key": key, "template": text, "names": names, **_secret(found)})
+            fills.append(
+                {
+                    "where": "env",
+                    "key": key,
+                    "template": text,
+                    "names": names,
+                    **_secret(found, is_secret_key(key)),
+                }
+            )
             spec.env[key] = ""
         for key in list(spec.headers):
             text = _with_defaults(spec.headers[key])
@@ -491,26 +508,74 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
                 continue
             whole = len(found) == 1 and text.strip() == found[0][0]
             names = {found[0][0]: key} if whole else {ph: name for ph, name in found}
-            fills.append({"where": "header", "key": key, "template": text, "names": names, **_secret(found)})
+            fills.append(
+                {
+                    "where": "header",
+                    "key": key,
+                    "template": text,
+                    "names": names,
+                    **_secret(found, is_secret_key(key)),
+                }
+            )
             spec.headers[key] = ""
         for i, arg in enumerate(list(spec.args)):
             text = _with_defaults(arg)
             spec.args[i] = text
             found = _open_placeholders(text)
             if found:
+                names = {ph: name for ph, name in found}
+                after_flag = i > 0 and _secret_flag(spec.args[i - 1])
                 fills.append(
                     {
                         "where": "arg",
                         "key": i,
                         "template": text,
-                        "names": {ph: name for ph, name in found},
-                        **_secret(found),
+                        "names": names,
+                        **_secret(found, after_flag),
                     }
                 )
+        _spread_secret(fills)
         spec.fills = fills
     except Exception:  # noqa: BLE001 — a parser never raises into a route
         pass
     return spec
+
+
+def _is_secret_fill(found: list[tuple[str, str]], place: bool, marked: frozenset[str]) -> bool:
+    """Next leaps 45-b: one fill's value is a key when its ``place`` is one
+    the add keeps in the vault by its own name (a secret-named setting or
+    header, the argument after a secret-named flag), when one of its
+    placeholders is a name the config marks as a password (``marked``), or
+    when a placeholder's own name reads as a key (``api_token``,
+    ``db_password``; :func:`mcp.secrets.is_secret_key`).
+
+    That covers every name the door asks by (:attr:`PackSpec.asks`): the
+    door asks by a placeholder's own name, or, for a setting or header that
+    is wholly one placeholder, by the setting's or header's own name, which
+    ``place`` reads."""
+    from .secrets import is_secret_key
+
+    if place or any(name in marked for _ph, name in found):
+        return True
+    return any(is_secret_key(name) for _ph, name in found)
+
+
+def _spread_secret(fills: list[dict[str, Any]]) -> None:
+    """Next leaps 45-b: a name a secret fill asks for is typed into a
+    password box and said to be kept in the vault, so EVERY fill that asks
+    for it is secret too (and every other name those fills ask for, until
+    nothing changes): the same typed value is never kept in the vault in one
+    place and in the settings file in another."""
+    keyed = {str(n) for f in fills if f.get("secret") for n in dict(f.get("names") or {}).values()}
+    grew = True
+    while grew:
+        grew = False
+        for fill in fills:
+            names = [str(n) for n in dict(fill.get("names") or {}).values()]
+            if not fill.get("secret") and any(n in keyed for n in names):
+                fill["secret"] = True
+                keyed.update(names)
+                grew = True
 
 
 def fill_placeholders(spec: PackSpec, typed: dict[str, str]) -> list[str]:
