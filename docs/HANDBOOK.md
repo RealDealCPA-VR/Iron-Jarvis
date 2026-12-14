@@ -144,11 +144,12 @@ other extensions goes with them.
 
 **What a result says.** Each result under **From the public list of
 extensions** shows its name, what it does, and either **Hosted at** its web
-address (it runs at the company that made it) or **Runs on this PC** (with the
+address (it runs on the web at that address) or **Runs on this PC** (with the
 program it starts). It also says what the list says it needs: a key
 (**Needs a key:**, or **Can take a key:** when the list marks it optional), a
 value you fill in (**Asks for:**), or, for a hosted one, that a sign-in would
-be on the company's own page. When the list names nothing for a program on
+be on the company's own page. Each name is the one the add rows ask for, and
+one marked optional may be left empty there. When the list names nothing for a program on
 this PC, the result says **The list names no key or sign-in for it.** (the
 program may still ask for one of its own when it starts). A description that
 reads like instructions to an assistant, or one Iron Jarvis could not check,
@@ -160,8 +161,9 @@ next page.
 
 **Add one.** Press **Add** on a result. The same rows as when you paste an
 extension open under it: check what it starts, type any key or value it asks
-for (a key goes into the encrypted vault on this PC), and press **Add
-selected**. A hosted extension that wants a sign-in then shows **Sign in
+for, and press **Add selected**. A key the list marks secret is typed into a
+hidden box and kept in the encrypted vault on this PC, never in the settings
+file, whatever it is called. A hosted extension that wants a sign-in then shows **Sign in
 with** and the company's name, exactly as when you add one by its address.
 A result you already added says so instead of adding it twice.
 
