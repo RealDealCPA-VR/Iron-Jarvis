@@ -295,6 +295,37 @@ def quoting_content(result: ToolResult) -> ToolResult:
     return replace(result, data={**(result.data or {}), QUOTES_CONTENT_KEY: True})
 
 
+#: H-31 (review 7): set on an ``execute`` that :func:`marks_its_failures`
+#: wrapped, so :func:`failures_marked` can tell.
+_MARKS_FAILURES = "_marks_failures"
+
+
+def marks_its_failures(cls: type) -> type:
+    """Class decorator (H-31, review 7): every result *cls*'s ``execute``
+    gives passes through :func:`quoting_content`, so each FAILURE is marked
+    as words that may quote the file the tool read and both chat lanes fence
+    it, as the agent runtime fences every failure of a
+    ``returns_untrusted_content`` tool. An exception still goes to the
+    registry, which reports it in its own words (unmarked)."""
+    import functools
+
+    run = cls.execute
+
+    @functools.wraps(run)
+    async def execute(self, args, ctx):
+        return quoting_content(await run(self, args, ctx))
+
+    setattr(execute, _MARKS_FAILURES, True)
+    cls.execute = execute
+    return cls
+
+
+def failures_marked(tool: Any) -> bool:
+    """Is the ``execute`` *tool* runs one :func:`marks_its_failures`
+    wrapped? A subclass's own ``execute`` that was not wrapped is not."""
+    return getattr(getattr(type(tool), "execute", None), _MARKS_FAILURES, False) is True
+
+
 def failure_quotes_content(result: Any) -> bool:
     """Did the tool mark this FAILED result as quoting the file it read? Only
     an exact ``True`` under :data:`QUOTES_CONTENT_KEY` on a result that is not

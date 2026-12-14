@@ -43,7 +43,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
+from ..tools.base import Reversibility, Tool, ToolContext, ToolResult, marks_its_failures
 
 MAX_ROWS = 50_000
 SHOWN = 40
@@ -623,6 +623,7 @@ _SIDE_SCHEMA = {
 }
 
 
+@marks_its_failures
 class ExcelReconcileTool(Tool):
     name = "excel_reconcile"
     #: Leap 06-b review: checked in a rehearsal (``Tool.rehearsal_preflight``).

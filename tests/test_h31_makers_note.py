@@ -279,8 +279,102 @@ def test_a_label_with_another_hyphen_colon_or_a_line_break_never_reaches_build_i
     assert value not in SF.commit_words({"source": task.source, "words": task.words}), lead
 
 
+#: Review 7 of H-31: a sign the rules do not read glued between a label and
+#: a value with more words after it (the label is not a password label, so
+#: the value was read as an ordinary word and the ask stayed vouched for), a
+#: colon made of a Lisu letter (the label did not even end), and a label of
+#: two words joined by "." "/" or "\\". ``(lead, value, after)``; each is
+#: HIDDEN.
+GLUED_SHAPES = [
+    ("PIN\u205a", PIN, " for the gate"),         # two dots
+    ("PIN\u0903", PIN, " for the gate"),         # a sign of another alphabet
+    ("PIN\u1361", PIN, " for the gate"),         # Ethiopic word space
+    ("PIN\u16ec", PIN, " for the gate"),         # Runic punctuation
+    ("PIN\u1803", PIN, " for the gate"),         # Mongolian full stop
+    ("PIN|", PIN, " for the gate"),              # a bar with no space
+    ("PIN\ua4fd", PIN, " for the gate"),         # a colon made of a letter
+    ("token\u205a", VAL, " for the portal"),
+    ("pass.code: ", PIN, ""),
+    ("pass/word: ", VAL, ""),
+    ("pass\\phrase = ", VAL, ""),
+    ("my pass.code is ", PIN, ", fax it"),
+    ("pin/code: ", PIN, " for the gate"),
+    ("access.code = ", PIN, " for the gate"),
+    ("security/code: ", PIN, ""),
+    ("pin.number: ", PIN, " for the gate"),
+]
+GLUED_IDS = [f"glued{k:02d}" for k in range(len(GLUED_SHAPES))]
+
+
+@pytest.mark.parametrize("lead,value,after", GLUED_SHAPES, ids=GLUED_IDS)
+def test_a_value_after_a_glued_sign_or_a_joined_label_is_hidden_in_the_note(desk, lead, value, after):
+    """Review 7: each of these left the value visible and the ask vouched
+    for. Now the value is hidden in the rules, in what ``keep`` stores and
+    in the note, both the text ``note_text`` makes and the page's copy."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = "fax the lease to the county. " + lead + value + after
+    out, _unjudged = R.said_secrets(words)
+    assert value not in out and R.MASK in out, (lead, out)
+    gid = _kept(engine, words, f"send a fax / {value} gate / fax machine")
+    row = _last_row(engine, gid)
+    assert value not in row.query and value not in row.words, (lead, row.query, row.words)
+    assert value not in M.note_text(engine, gid), lead
+    assert value not in _note(client, gid), lead
+
+
+@pytest.mark.parametrize("lead,value,after", GLUED_SHAPES, ids=GLUED_IDS)
+def test_a_value_after_a_glued_sign_or_a_joined_label_never_reaches_build_it_tonight(desk, tmp_path, lead, value,
+                                                                                      after):
+    app, _client = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    gid = _kept(engine, "fax the lease to the county. " + lead + value + after,
+                f"send a fax / {value} gate / fax machine")
+    got = SF.build_from_note(engine, app.state.platform.config, gid)
+    assert got["status"] == SF.FIX_QUEUED, got
+    (task,) = _tasks(engine)
+    (fix,) = _fixes(engine)
+    assert value not in task.words, (lead, task.words)
+    assert value not in fix.title and value not in fix.report_md, (lead, fix.title)
+    assert value not in SF.commit_words({"source": task.source, "words": task.words}), lead
+
+
+@pytest.mark.parametrize("lead", ["PIN\u205a", "token\u16ec", "key\u1361"])
+def test_a_plain_word_after_a_glued_sign_fails_closed(desk, lead):
+    """A plain word after a sign the rules do not read, glued to the label,
+    may be the value: the ask is not judged and none of its ways is copied."""
+    app, client = desk
+    engine = app.state.platform.engine
+    words = "fax it, " + lead + "sunshine for the gate"
+    assert R.said_secrets(words)[1] is True, lead
+    gid = _kept(engine, words, "send a fax / sunshine gate / fax machine")
+    assert _last_row(engine, gid).secrets_checked is False
+    assert "sunshine" not in _note(client, gid), lead
+
+
+@pytest.mark.parametrize("phrase", [
+    "fax it, the key\u2122 points are clear", "fax the pass/fail sheet", "**key** ideas: fax it", "fax the pin/code page", "fax the api/keys page", "fax it \u2014 key\u00b7points",
+])
+def test_an_ordinary_phrase_with_a_glued_sign_or_a_joined_word_is_judged(phrase):
+    """The guard: a sign followed by a space, a sign glued to a word that
+    usually follows the label, and a word that is no label after "/" keep
+    their ways."""
+    assert R.said_secrets(phrase) == (phrase, False), phrase
+
+
+def test_a_two_word_label_split_by_many_line_breaks_is_still_read():
+    """Review 7: the rules entry said a two-word label split by more than
+    four line breaks was not recognised; it is (a run is read as four at
+    most), so the entry no longer says so."""
+    out, _unjudged = R.said_secrets("pass" + "\n" * 9 + "code: " + PIN)
+    assert PIN not in out and R.MASK in out, out
+
+
 @pytest.mark.parametrize("label", ["pass\u2013word", "pass\u2014code", "pass\u2015phrase", "pass\nword",
-                                   "api\u2014key"])
+                                   "api\u2014key",
+                                   # review 7: joined by "." "/" "\\"
+                                   "pass.word", "pass/code", "pass\\phrase", "pin/code", "security.code"])
 def test_a_password_label_joined_by_a_dash_or_a_line_break_is_still_a_password_label(label):
     """A plain word after a password label cannot be judged ("my password
     sunshine"); the label joined by a dash or a line break is the same

@@ -31,7 +31,7 @@ from ..tools.base import (
     ToolContext,
     ToolResult,
     atomic_target,
-    quoting_content,
+    marks_its_failures,
     safe_path,
 )
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
@@ -158,6 +158,7 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
     return out
 
 
+@marks_its_failures
 class ExcelReadTool(Tool):
     name = "excel_read"
     reversibility = Reversibility.READONLY
@@ -432,6 +433,7 @@ def uncached_formulas(path: Path, sheet: "str | None", max_rows: int = 50_000) -
         return 0
 
 
+@marks_its_failures
 class ExcelEditTool(Tool):
     name = "excel_edit"
     #: Leap 06-b review: checked in a rehearsal (``Tool.rehearsal_preflight``).
@@ -533,11 +535,6 @@ class ExcelEditTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        """H-31 (review 6): every failure marked as words that may quote the
-        workbook (the chat lanes fence it)."""
-        return quoting_content(await self._execute(args, ctx))
-
-    async def _execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         try:
             target = safe_path(ctx.workspace, args["path"])
         except Exception as exc:  # noqa: BLE001
@@ -822,6 +819,7 @@ def _row_matches(row: list[Any], cond: dict[str, Any], headers: list[str]) -> bo
     raise ValueError(f"unknown where op {op!r} — use one of {_WHERE_OPS}")
 
 
+@marks_its_failures
 class ExcelProfileTool(Tool):
     name = "excel_profile"
     reversibility = Reversibility.READONLY
@@ -895,6 +893,7 @@ class ExcelProfileTool(Tool):
         return ToolResult(ok=True, output="\n".join(lines), data=data)
 
 
+@marks_its_failures
 class ExcelQueryTool(Tool):
     name = "excel_query"
     reversibility = Reversibility.READONLY
@@ -1161,6 +1160,7 @@ def _excel_word(op: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+@marks_its_failures
 class ExcelFormulaCheckTool(Tool):
     name = "excel_formula_check"
     reversibility = Reversibility.READONLY
@@ -1287,6 +1287,7 @@ def _cell_cr(ref: str) -> tuple[int, int]:
     return column_index_from_string(m.group(1).upper()), int(m.group(2))
 
 
+@marks_its_failures
 class ExcelSheetSpecTool(Tool):
     name = "excel_sheet_spec"
     reversibility = Reversibility.READONLY
@@ -1635,6 +1636,7 @@ class ExcelApplySpecTool(Tool):
             "path": rel, "abs_path": _abs, **data, **({"figure_links": kept} if kept else {})})
 
 
+@marks_its_failures
 class ExcelAccountsDiffTool(Tool):
     name = "excel_accounts_diff"
     reversibility = Reversibility.READONLY

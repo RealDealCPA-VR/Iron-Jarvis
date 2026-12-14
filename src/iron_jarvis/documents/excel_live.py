@@ -40,7 +40,15 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_id
-from ..tools.base import Reversibility, RiskClass, SpendCheck, Tool, ToolContext, ToolResult
+from ..tools.base import (
+    Reversibility,
+    RiskClass,
+    SpendCheck,
+    Tool,
+    ToolContext,
+    ToolResult,
+    marks_its_failures,
+)
 
 log = logging.getLogger("iron_jarvis.documents.excel_live")
 
@@ -591,6 +599,7 @@ def change_summary(out: dict) -> str:
 # ---------------------------------------------------------------------- tools --
 
 
+@marks_its_failures
 class ExcelLiveLookTool(Tool):
     name = "excel_live_look"
     description = (
@@ -719,6 +728,7 @@ _EDIT_HELP = (
 )
 
 
+@marks_its_failures
 class ExcelLiveEditTool(Tool):
     name = "excel_live_edit"
     description = _EDIT_HELP

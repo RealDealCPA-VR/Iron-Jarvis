@@ -145,16 +145,26 @@ def mask(value):
 #: (at most four: :func:`_spaced` writes a run of spaces holding line breaks
 #: as its line breaks, at most :data:`_RUN_BREAKS`).
 _LJ = r"(?:[ _\-\u2013\u2014]|\n{1,4})"
+#: H-31 (review 7): and "." "/" "\\" too, for the labels whose second word
+#: is no label on its own ("pass.code", "pass/word", "pin/code",
+#: "access.code", "security/code": the value after them was read as nothing
+#: at all). Not for "api/keys" and the like: "keys" is a label on its own,
+#: and an address such as "/api/keys" is not a password label.
+_LJS = r"(?:" + _LJ + r"|[./\\])"
+#: The signs between a label's two words read as a hyphen, so a label is
+#: looked up in :data:`_STRONG` in one form.
+_LABEL_SIGNS = str.maketrans({"–": "-", "—": "-", ".": "-", "/": "-", "\\": "-"})
 #: The labels a person writes before a password or a key, singular or
 #: plural, as a whole word (so "passport" and "keyboard" are not labels).
 #: Longer labels first ("api key" before "key", "pin code" before "pin").
 _SAID_LABEL = re.compile(
     r"(?<![^\W_])("
-    r"api" + _LJ + r"?keys?|access" + _LJ + r"?(?:keys?|codes?|tokens?)|secret" + _LJ + r"?keys?"
-    r"|private" + _LJ + r"?keys?|security" + _LJ + r"?codes?|pin" + _LJ + r"?(?:codes?|numbers?)"
+    r"api" + _LJ + r"?keys?|access" + _LJ + r"?(?:keys?|tokens?)|access" + _LJS + r"?codes?"
+    r"|secret" + _LJ + r"?keys?"
+    r"|private" + _LJ + r"?keys?|security" + _LJS + r"?codes?|pin" + _LJS + r"?(?:codes?|numbers?)"
     # H-31: a label written as two words or with a sign ("pass code",
     # "pass word", "pass-phrase"); "pass" alone is one only before ":" "="
-    r"|pass" + _LJ + r"(?:words?|codes?|phrases?)"
+    r"|pass" + _LJS + r"(?:words?|codes?|phrases?)"
     r"|passwords?|passwd|passcodes?|passphrases?|pwd|pw|pass"
     r"|pins?|secrets?|tokens?|keys?|log-?ins?|logons?|credentials?"
     r"|passwort|kennwort|contrase(?:ñ|n)as?|senhas?|mot de passe"
@@ -205,7 +215,9 @@ _RUN_BREAKS = 4
 #: every other long dash as an em dash (an en or em dash is kept: straight
 #: after a label with no space it says the value follows, "password\u2014X").
 _PLAIN_FORMS: dict[int, "int | str"] = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
-_PLAIN_FORMS.update({ord(c): ":" for c in "\u2236\ua789\ufe13\ufe55\u02d0\u02f8\u0589\u05c3\ufe30"})
+#: Review 7: and U+A4FD, a Lisu letter drawn as a colon ("PIN\ua4fd44179": a
+#: letter, so the label did not end there either).
+_PLAIN_FORMS.update({ord(c): ":" for c in "\u2236\ua789\ufe13\ufe55\u02d0\u02f8\u0589\u05c3\ufe30\ua4fd"})
 _PLAIN_FORMS.update({ord(c): "=" for c in "\ufe66\ua78a\u2e40\u1400"})
 _PLAIN_FORMS.update({ord(c): "-" for c in "\u2010\u2011\u2043\u2212\ufe63"})
 _PLAIN_FORMS.update({ord(c): "\u2013" for c in "\u2012"})
@@ -560,6 +572,21 @@ _EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}(?![^\W_])")
 #: letters and digits straight after one.
 _JOINERS = frozenset("-_./\\")
 _PIECE = re.compile(r"[^\W_]{1,200}")
+#: H-31 (review 7): the signs other than letters, digits and spaces that
+#: :func:`_tail` reads for what they are when they follow a label: the ends
+#: of a clause, quotes and brackets, the signs that say the value follows,
+#: the joiners above, "#" and "№" (read before the tail), "@" of an
+#: address, "`" of code and the other ASCII signs.
+_READ_SIGNS = frozenset(
+    "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{}~…¿¡“”‘’–—№" + _ZW
+)
+
+
+def _odd_sign(c: str) -> bool:
+    """H-31 (review 7): is *c* a sign the rules do not read ("⁚" drawn as a
+    colon, "|"), so that glued between a label and a word it may stand where
+    ``:`` would?"""
+    return c == "|" or not (c.isalnum() or c.isspace() or c in _READ_SIGNS)
 
 
 def _sign_only(word: str) -> bool:
@@ -740,6 +767,18 @@ def _tail(text: str, at: int, strong: bool, thing: bool = False,
                 or (not strong and folded in _FOLLOWER_WORDS)):
             return spans, False
         return spans, strong  # "password-sunshine": it may be the password
+    odd = False  # H-31 (review 7): a sign the rules do not read, glued between the label and a word
+    if not thing and at < len(text) and _odd_sign(text[at]):
+        end = at + 1
+        while end < len(text) and end - at < 8 and _odd_sign(text[end]):
+            end += 1
+        if end < len(text) and text[end].isalnum():
+            # "PIN⁚44179 for the gate", "PIN|44179": the sign stands where
+            # ":" would. A word with a value's shape after it is the value, a
+            # plain word may be one (fail closed), and a word that usually
+            # follows the label keeps it an ordinary phrase ("key·points").
+            boundary = odd = True
+            pos = end
     fresh = False  # a new clause or sentence started with a function word
     copula = False  # in it, is / was / 's ("My password? It is X")
     first = True  # H-31: no word or sign read yet
@@ -804,6 +843,7 @@ def _tail(text: str, at: int, strong: bool, thing: bool = False,
         if _SAID_LABEL.fullmatch(word):
             return spans, False  # another label: it reads its own value
         if folded in _FUNCTION_WORDS:
+            odd = False  # only the word straight after the glued sign is in doubt
             if thing:
                 return spans, False  # "the password manager is open"
             if boundary and not fresh:
@@ -826,7 +866,10 @@ def _tail(text: str, at: int, strong: bool, thing: bool = False,
         if strong:
             return spans, True  # a plain word: it may be the password
         if boundary:
-            return spans, False  # "pin this chat, then fax it"
+            # "pin this chat, then fax it"; review 7: a plain word straight
+            # after a glued sign the rules do not read ("PIN⁚sunshine") may
+            # be the value: not judged.
+            return spans, odd
     return spans, strong and (copula or not fresh)
 
 
@@ -1005,8 +1048,9 @@ def said_secrets(value: str) -> tuple[str, bool]:
     unjudged = False
     for m in _SAID_LABEL.finditer(text):
         # H-31 (review 6): "pass\u2013word" and "pass\nword" are "pass-word"
-        # and "pass word" (:data:`_LJ`).
-        label = " ".join(m.group(1).casefold().replace("\u2013", "-").replace("\u2014", "-").split())
+        # and "pass word" (:data:`_LJ`); review 7: "pass.code" and
+        # "pin/code" are "pass-code" and "pin-code" (:data:`_LJS`).
+        label = " ".join(m.group(1).casefold().translate(_LABEL_SIGNS).split())
         strong = label.rstrip("s") in _STRONG or label in _STRONG
         got, unsure, phrase = _read_label(text, m.start(), m.end(), label, strong)
         spans.extend(got)

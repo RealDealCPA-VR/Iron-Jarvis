@@ -39,7 +39,15 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_id
-from ..tools.base import Reversibility, RiskClass, SpendCheck, Tool, ToolContext, ToolResult
+from ..tools.base import (
+    Reversibility,
+    RiskClass,
+    SpendCheck,
+    Tool,
+    ToolContext,
+    ToolResult,
+    marks_its_failures,
+)
 
 log = logging.getLogger("iron_jarvis.documents.office_live")
 
@@ -577,6 +585,7 @@ def other_document(answer: dict, looked: dict, *, program: str, thing: str) -> s
 # ---------------------------------------------------------------------- tools --
 
 
+@marks_its_failures
 class WordLiveLookTool(Tool):
     name = "word_live_look"
     description = (
@@ -631,6 +640,7 @@ _EDIT_HELP = (
 )
 
 
+@marks_its_failures
 class WordLiveEditTool(Tool):
     name = "word_live_edit"
     description = _EDIT_HELP
@@ -1187,6 +1197,7 @@ def _deck_copy_name(name: str) -> str:
     return keep if _DECK_ENDINGS.search(keep) else keep + ".pptx"
 
 
+@marks_its_failures
 class SlidesLiveLookTool(Tool):
     name = "slides_live_look"
     description = (
@@ -1250,6 +1261,7 @@ _SLIDES_EDIT_HELP = (
 )
 
 
+@marks_its_failures
 class SlidesLiveEditTool(Tool):
     name = "slides_live_edit"
     description = _SLIDES_EDIT_HELP

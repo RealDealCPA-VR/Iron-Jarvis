@@ -28,7 +28,7 @@ from ..tools.base import (
     Tool,
     ToolContext,
     ToolResult,
-    quoting_content,
+    marks_its_failures,
     safe_path,
     unwritable_workspace_error,
 )
@@ -176,6 +176,7 @@ async def _capture_output_undo(target: Path, rel: str, ctx: ToolContext) -> "dic
     return await asyncio.to_thread(_capture)
 
 
+@marks_its_failures
 class DocxEditTool(Tool):
     name = "docx_edit"
     #: Leap 06-b review: checked in a rehearsal (``Tool.rehearsal_preflight``).
@@ -275,10 +276,10 @@ class DocxEditTool(Tool):
         return res
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        """H-31: every failure marked as words that may quote the document
-        (the chat lanes fence it), and the copy chosen for this call let go."""
+        """H-31: the copy chosen for this call let go (every failure is
+        marked by ``marks_its_failures``: the chat lanes fence it)."""
         try:
-            return quoting_content(await self._execute(args, ctx))
+            return await self._execute(args, ctx)
         finally:
             _forget_copy(args)
 
@@ -517,6 +518,7 @@ def _file_sha(path: Path) -> str:
         return "?"
 
 
+@marks_its_failures
 class PptxEditTool(Tool):
     """Idea 32-c: change the words of a SAVED deck and keep its look."""
 
@@ -630,10 +632,10 @@ class PptxEditTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        """H-31: every failure marked as words that may quote the deck (the
-        chat lanes fence it), and the copy chosen for this call let go."""
+        """H-31: the copy chosen for this call let go (every failure is
+        marked by ``marks_its_failures``: the chat lanes fence it)."""
         try:
-            return quoting_content(await self._execute(args, ctx))
+            return await self._execute(args, ctx)
         finally:
             _forget_copy(args)
 
@@ -740,6 +742,7 @@ class PptxEditTool(Tool):
         )
 
 
+@marks_its_failures
 class CompareDocumentsTool(Tool):
     name = "compare_documents"
     reversibility = Reversibility.READONLY
@@ -794,6 +797,7 @@ class CompareDocumentsTool(Tool):
         return ToolResult(ok=True, output=render_report(result), data=result)
 
 
+@marks_its_failures
 class PdfFormFieldsTool(Tool):
     name = "pdf_form_fields"
     reversibility = Reversibility.READONLY
@@ -844,6 +848,7 @@ class PdfFormFieldsTool(Tool):
         return ToolResult(ok=True, output="\n".join(lines), data={"path": str(path), "fields": fields})
 
 
+@marks_its_failures
 class PdfFormFillTool(Tool):
     name = "pdf_form_fill"
     #: Leap 06-b review: checked in a rehearsal (``Tool.rehearsal_preflight``).
@@ -893,10 +898,10 @@ class PdfFormFillTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        """H-31: every failure marked as words that may quote the form (the
-        chat lanes fence it), and the copy chosen for this call let go."""
+        """H-31: the copy chosen for this call let go (every failure is
+        marked by ``marks_its_failures``: the chat lanes fence it)."""
         try:
-            return quoting_content(await self._execute(args, ctx))
+            return await self._execute(args, ctx)
         finally:
             _forget_copy(args)
 
@@ -971,6 +976,7 @@ def _version_words(row: "dict[str, Any]") -> str:
     return f"version {row.get('n')} ({who}{', ' + when if when else ''}){': ' + what if what else ''}"
 
 
+@marks_its_failures
 class DocumentVersionsTool(Tool):
     """Idea 34-a review: the versions the canvas keeps, reachable from chat
     ("what versions of this report are there?"). Reads Iron Jarvis's own

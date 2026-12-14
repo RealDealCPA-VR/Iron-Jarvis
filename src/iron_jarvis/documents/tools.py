@@ -27,6 +27,7 @@ from ..tools.base import (
     Tool,
     ToolContext,
     ToolResult,
+    marks_its_failures,
     safe_path,
     unwritable_workspace_error,
 )
@@ -310,6 +311,7 @@ CSV_SHOWN_NOTE = (
 )
 
 
+@marks_its_failures
 class ReadDocumentTool(Tool):
     name = "read_document"
     reversibility = Reversibility.READONLY  # extraction has no side effect
@@ -618,6 +620,7 @@ class WriteDocumentTool(Tool):
         )
 
 
+@marks_its_failures
 class ExtractPdfTool(Tool):
     name = "extract_pdf"
     reversibility = Reversibility.READONLY  # extraction has no side effect
@@ -911,6 +914,7 @@ class ConvertDocumentTool(Tool):
         )
 
 
+@marks_its_failures
 class RedactScanTool(Tool):
     name = "redact_scan"
     reversibility = Reversibility.READONLY  # detection only — nothing written
@@ -1351,6 +1355,7 @@ class RedactPiiTool(Tool):
         )
 
 
+@marks_its_failures
 class BatchDocumentsTool(Tool):
     name = "batch_documents"
     # Default IRREVERSIBLE stands: a batch spends real provider tokens and

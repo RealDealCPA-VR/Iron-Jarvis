@@ -24,7 +24,15 @@ from pathlib import Path
 from typing import Any
 
 from ..core.fs_policy import fs_read_ok
-from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult, safe_path
+from ..tools.base import (
+    Reversibility,
+    RiskClass,
+    Tool,
+    ToolContext,
+    ToolResult,
+    marks_its_failures,
+    safe_path,
+)
 from ..tools.undo import read_envelope, revert_workspace_file, sha256_target
 from . import stack as S
 from .tools import _resolve_read_path
@@ -96,6 +104,7 @@ def phone_words(name: str) -> str:
     )
 
 
+@marks_its_failures
 class StackPlanTool(Tool):
     name = "stack_plan"
     reversibility = Reversibility.READONLY  # keeps a plan in Iron Jarvis's home; no file of the user's
@@ -402,6 +411,7 @@ def folder_phone_words(name: str) -> str:
     )
 
 
+@marks_its_failures
 class StackApplyTool(Tool):
     name = "stack_apply"
     reversibility = Reversibility.REVERSIBLE

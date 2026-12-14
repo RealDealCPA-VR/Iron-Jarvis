@@ -482,6 +482,157 @@ def test_a_shape_named_like_an_order_in_a_refusal_is_fenced_in_an_agent_run(plat
     assert TARGET not in content
 
 
+# ------------------------- B1, review 7: every reader's failure is marked --
+
+
+def _marked_document_tools() -> "list[str]":
+    from iron_jarvis.documents.tools import document_tools
+
+    return sorted(t.name for t in document_tools() if getattr(t, "returns_untrusted_content", False))
+
+
+@pytest.mark.parametrize("name", _marked_document_tools())
+def test_every_document_tool_marked_as_outside_text_marks_its_failures(name):
+    """Review 7: the readers marked ``returns_untrusted_content`` before
+    H-31 (``excel_query``, ``excel_reconcile``, ``compare_documents`` …)
+    gave failures that quote the file ("no column 'Nope': headers are …",
+    a sheet's name) and did not mark them, so both chat lanes handed them to
+    the model unfenced while the agent runtime fenced them. Every document
+    tool whose answers are outside text now marks every failure its
+    ``execute`` gives (``tools.base.marks_its_failures``)."""
+    from iron_jarvis.tools.base import failures_marked
+
+    assert failures_marked(_tool(name)) is True, name
+
+
+def test_the_list_of_marked_document_tools_is_the_whole_list():
+    """Anti-vacuity for the test above: it reads every reader, the ones
+    review 7 named among them."""
+    names = _marked_document_tools()
+    for name in ("excel_query", "excel_reconcile", "excel_trace", "excel_formula_check", "excel_accounts_diff",
+                 "compare_documents", "pdf_form_fields", "document_versions", "pptx_edit", "excel_edit"):
+        assert name in names, name
+    assert len(names) >= 28, names
+
+
+def test_marking_failures_marks_a_failure_and_leaves_a_success_and_an_override_alone():
+    from iron_jarvis.tools.base import Tool, ToolResult, failures_marked, marks_its_failures
+
+    @marks_its_failures
+    class _Reader(Tool):
+        name = "reader_double"
+
+        async def execute(self, args, ctx):
+            return ToolResult(ok=bool(args.get("ok")), output="x", error="y", data={"k": 1})
+
+    class _Override(_Reader):
+        async def execute(self, args, ctx):
+            return ToolResult(ok=False, error="z")
+
+    bad = asyncio.run(_Reader().execute({}, None))
+    good = asyncio.run(_Reader().execute({"ok": True}, None))
+    assert failure_quotes_content(bad) is True and bad.data == {"k": 1, "quotes_the_file": True}
+    assert failure_quotes_content(good) is False and good.data == {"k": 1}
+    assert failures_marked(_Reader()) is True
+    # A subclass whose own ``execute`` was not wrapped is not taken for marked.
+    assert failures_marked(_Override()) is False
+    assert failure_quotes_content(asyncio.run(_Override().execute({}, None))) is False
+
+
+def _query_book(path: Path, header: str = ORDER) -> Path:
+    """A workbook whose first row's headers are *header* and "Amount"."""
+    from openpyxl import Workbook
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Notes"
+    ws["A1"], ws["B1"], ws["A2"], ws["B2"] = header, "Amount", "x", 3
+    wb.save(str(path))
+    wb.close()
+    return path
+
+
+#: A query on a column the workbook lacks: the refusal lists its headers.
+QUERY_NOPE = {"path": "Book.xlsx", "op": "group", "group_by": "Nope", "column": "Amount"}
+
+
+def _reconcile_books(folder: Path, sheet: str = SHEET_ORDER) -> dict:
+    """Two workbooks to reconcile, the first one's sheet named *sheet*, and
+    the arguments that ask for a column it lacks."""
+    from openpyxl import Workbook
+
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, title in (("A.xlsx", sheet), ("B.xlsx", "Notes")):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = title
+        ws["A1"], ws["B1"], ws["A2"], ws["B2"] = "Name", "Amount", "x", 3
+        wb.save(str(folder / name))
+        wb.close()
+    return {"a": {"path": "A.xlsx", "amount": "Nope"}, "b": {"path": "B.xlsx", "amount": "Amount"}}
+
+
+async def test_a_query_on_a_column_the_workbook_lacks_names_its_headers_and_is_marked(platform, tmp_path):
+    ws = tmp_path / "ws"
+    _query_book(ws / "Book.xlsx")
+    res = await _tool("excel_query").execute(dict(QUERY_NOPE), _ctx(platform, ws))
+    assert res.ok is False and ORDER in res.error, "anti-vacuity: the refusal quotes the headers"
+    assert failure_quotes_content(res) is True
+
+
+async def test_a_reconcile_on_a_column_a_sheet_lacks_names_the_sheet_and_is_marked(platform, tmp_path):
+    ws = tmp_path / "ws"
+    args = _reconcile_books(ws)
+    res = await _tool("excel_reconcile").execute(args, _ctx(platform, ws))
+    assert res.ok is False and SHEET_ORDER in res.error, "anti-vacuity: the refusal names the sheet"
+    assert failure_quotes_content(res) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_header_named_like_an_order_in_a_query_refusal_is_fenced_and_withheld_in_chat(tmp_path, lane):
+    folder = tmp_path / "books"
+    _query_book(folder / "Book.xlsx")
+    content, trust = await _lane(tmp_path, lane, dict(QUERY_NOPE), name="excel_query", folder=str(folder))
+    assert content.startswith(FENCE_TOP), content
+    assert "content withheld" in content and TARGET not in content, content
+    assert trust == "low"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_sheet_named_like_an_order_in_a_reconcile_refusal_is_fenced_and_withheld_in_chat(tmp_path, lane):
+    folder = tmp_path / "books"
+    args = _reconcile_books(folder)
+    content, trust = await _lane(tmp_path, lane, args, name="excel_reconcile", folder=str(folder))
+    assert content.startswith(FENCE_TOP), content
+    # The scan's reason quotes its trigger words (the sheet's whole name),
+    # so what is checked is that the refusal itself is withheld.
+    assert "content withheld" in content and "headers are" not in content, content
+    assert trust == "low"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_plain_query_refusal_is_fenced_and_still_reaches_the_model_whole(tmp_path, lane):
+    folder = tmp_path / "books"
+    _query_book(folder / "Book.xlsx", header="Region")
+    content, trust = await _lane(tmp_path, lane, dict(QUERY_NOPE), name="excel_query", folder=str(folder))
+    assert content.startswith(FENCE_TOP), content
+    assert "no column 'Nope'" in content and "Region, Amount" in content, content
+    assert trust == "full"
+
+
+def test_a_header_named_like_an_order_in_a_query_refusal_is_fenced_in_an_agent_run(platform, tmp_path):
+    """The agent runtime fenced it already; the three now agree."""
+    folder = tmp_path / "books"
+    _query_book(folder / "Book.xlsx")
+    content = _agent_tool_message(platform, "excel_query", dict(QUERY_NOPE), str(folder))
+    assert "UNTRUSTED CONTENT" in content and "content withheld" in content, content
+    assert TARGET not in content
+
+
 # ------------------------------------------ B2. a second change, a new copy --
 
 

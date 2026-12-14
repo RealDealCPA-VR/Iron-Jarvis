@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
+from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult, marks_its_failures
 from .excel_formula import ExcelError, FormulaError, Grid, _col_letters, _col_num, _tokenize, from_serial
 
 MAX_DEPTH = 6
@@ -949,6 +949,7 @@ def _money(v: Any) -> str:
     return show(v)
 
 
+@marks_its_failures
 class ExcelTraceTool(Tool):
     name = "excel_trace"
     description = (

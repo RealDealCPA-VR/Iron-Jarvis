@@ -35,7 +35,15 @@ from pathlib import Path
 from typing import Any
 
 from ..core.fs_policy import fs_read_ok
-from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult, safe_path
+from ..tools.base import (
+    Reversibility,
+    RiskClass,
+    Tool,
+    ToolContext,
+    ToolResult,
+    marks_its_failures,
+    safe_path,
+)
 from . import recording as R
 from . import recording_jobs as J
 from .tools import _resolve_read_path
@@ -380,6 +388,7 @@ def _stop_pressed(ctx: ToolContext) -> bool:
         return False
 
 
+@marks_its_failures
 class TranscribeRecordingTool(Tool):
     name = "transcribe_recording"
     reversibility = Reversibility.REVERSIBLE  # NEW files only; one Undo removes them
