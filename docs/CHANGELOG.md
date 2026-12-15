@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.741.1
+
+**You can add another model server when the first one has a key.** On **Settings › Connections**, the **Model servers on your network** card lost its list of your servers and its **Add another model server** button once a server on it was saved with an API key.
+
 ## v1.741.0
 
 **A fix to Iron Jarvis shows its test is real, and later whether it helped.** When **Fix it tonight** has made a fix ready, Iron Jarvis now checks the fix's own test at night, while the PC is idle.
@@ -77,7 +81,3 @@
 ## v1.724.0
 
 **Give a goal to the team.** A goal you set in chat can now be worked by **the team** instead of one agent.
-
-## v1.723.0
-
-**The council at night.** On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on several models" is now **Ask the council**.

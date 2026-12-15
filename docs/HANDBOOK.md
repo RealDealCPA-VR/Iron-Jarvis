@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.741.0 (2026-11-19).*
+holds itself to. Current as of v1.741.1 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,23 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## You can add another model server when the first one has a key (v1.741.1)
+
+On **Settings › Connections**, the **Model servers on your network** card
+lost its list of your servers and its **Add another model server** button
+once a server on it was saved with an API key. The card showed only
+**Default**, **Test** and **Disconnect**, so there was no way to add a second
+server from the page.
+
+- **Now.** The card shows **Default**, **Test** and **Disconnect** for the
+  keyed server, and below them **Your model servers** (rename, delete and
+  check each one) and **Add another model server**.
+- **What it does not change.** Adding a server saves a new one; the server
+  you already have, and what answers your chats, stay as they are. Other
+  connected cards (a cloud account with a key) look the same as before.
 
 ---
 

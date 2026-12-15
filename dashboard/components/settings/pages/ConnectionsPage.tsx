@@ -1406,9 +1406,14 @@ function ConnectionCard({
           The built-in demo model: {DEMO_REPLIES}. Always available for testing. No key
           needed.
         </p>
-      ) : conn.connected && !ownEndpoint ? (
+      ) : (
+        <>
+      {conn.connected && !ownEndpoint && (
         // v1.354.0 (G47): a card connected through its own keyless server
         // (ownEndpoint) keeps the endpoint list + add form below instead.
+        // v1.741.1: the model-server card connected with a saved KEY shows
+        // these actions AND, below them, the server list + add form; it used
+        // to show the actions alone, so a keyed server hid "Add another".
         // v1.329.0 (H3): the actions row WRAPS inside the card. Three across
         // beside the Settings sidebar, "Make default" + Test + Disconnect did
         // not fit one line, so Disconnect spilled past the card's right edge
@@ -1456,7 +1461,8 @@ function ConnectionCard({
             />
           )}
         </div>
-      ) : (
+      )}
+      {(!conn.connected || ownEndpoint || isCustom) && (
         <div className="space-y-3">
           {/* Account login (OAuth) — only for user-registered-app providers
               (Google/Gemini, Dropbox, Drive, OneDrive). Anthropic/OpenAI are
@@ -1821,6 +1827,8 @@ function ConnectionCard({
           )}
           {keyFirst && oauthLogin}
         </div>
+      )}
+        </>
       )}
 
       {/* Runs on the legacy config slot are recorded under provider "custom"
