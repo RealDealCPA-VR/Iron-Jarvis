@@ -129,6 +129,27 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Choose how hard your model server's model thinks, from the chat box (v1.742.0)
+
+Some model servers run one model three ways, as three models: for example
+`glm-5.3-flash`, `glm-5.3-flash-think` and `glm-5.3-flash-fast`. The model
+menu listed all three, so to make the model think harder you opened the
+menu, opened your server and picked another row.
+
+- **Now.** The model menu lists the model once (`glm-5.3-flash`). Beside the
+  model, in the chat box, a small choice reads **Normal**; change it to
+  **Think** or **Fast** whenever you like, without opening the menu. Picking
+  the model again keeps the choice you made.
+- **Only where it does something.** The choice shows only when your server
+  offers more than one way to run the picked model. A model with one way
+  (`vision`, `frontier`) shows no choice. Models that have their own
+  **Reasoning** levels keep that chip, as before.
+- **What it does not change.** Each choice is the server's own model, on the
+  same server: your words never go to another provider or a paid model. A
+  lone model named `-think` with no plain twin stays a row of its own.
+
+---
+
 ## You can add another model server when the first one has a key (v1.741.1)
 
 On **Settings › Connections**, the **Model servers on your network** card

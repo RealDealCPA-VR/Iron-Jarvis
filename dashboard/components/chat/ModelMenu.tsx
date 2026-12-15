@@ -72,6 +72,7 @@ import {
   reasoningTitle,
 } from "@/lib/reasoningChip";
 import type { ModelOption } from "@/lib/types";
+import { EFFORT_TITLE, EFFORT_WORDS, foldEffortVariants, type Effort } from "@/lib/effortVariants";
 import {
   MENU_WIDTH_PX,
   appTopLimit,
@@ -402,6 +403,59 @@ export function ReasoningChip({
   );
 }
 
+/**
+ * How hard the model thinks, for a model server that runs each effort as its
+ * own model (lib/effortVariants: `glm-5.3-flash`, `-fast`, `-think`). Drawn
+ * beside the model chip ONLY when the picked model has more than one effort;
+ * a pick here is the server's own model for that effort, so the turn goes
+ * where it went before. Same look as the Reasoning chip.
+ */
+export function EffortChip({
+  efforts,
+  value,
+  disabled = false,
+  onChange,
+}: {
+  /** The efforts the server offers for the picked model (two or more). */
+  efforts: readonly Effort[];
+  /** The effort the pick runs at. */
+  value: Effort;
+  disabled?: boolean;
+  onChange: (effort: Effort) => void;
+}) {
+  const words = EFFORT_WORDS[value];
+  return (
+    <span
+      className={`relative inline-flex h-[30px] shrink-0 items-center rounded-lg pl-2 pr-6 text-[13px] text-zinc-400 transition-colors has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-accent/50 ${
+        disabled ? "opacity-40" : "hover:bg-white/[0.06] hover:text-zinc-200"
+      }`}
+    >
+      <span aria-hidden data-testid="effort-chip-words" className="whitespace-nowrap">
+        {words}
+      </span>
+      <select
+        aria-label="Reasoning level"
+        data-testid="effort-level"
+        value={value}
+        onChange={(e) => {
+          const next = e.target.value as Effort;
+          if (next !== value) onChange(next);
+        }}
+        disabled={disabled}
+        title={EFFORT_TITLE}
+        className="absolute inset-0 h-full w-full cursor-pointer appearance-none rounded-lg border-0 bg-transparent text-[13px] opacity-0 focus-visible:outline-none disabled:cursor-default"
+      >
+        {efforts.map((e) => (
+          <option key={e || "normal"} value={e} className="bg-ink-900 text-zinc-200">
+            {EFFORT_WORDS[e]}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={12} aria-hidden className="pointer-events-none absolute right-2 text-zinc-500" />
+    </span>
+  );
+}
+
 /** v1.376.0: an account's state in the IJ harness's menu — its words, and a
  *  second cue beyond colour: a mark for a state that asks the user to act,
  *  a small meter for a percent the vendor sent. */
@@ -535,6 +589,7 @@ export function ModelMenu({
   chatAccounts,
   onConnect,
   recordFolder,
+  foldEfforts = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -575,6 +630,10 @@ export function ModelMenu({
   /** Next leaps 28-a (a coding session's menu only): the folder whose coding
    *  record goes under each model row. Absent: no line, no read. */
   recordFolder?: string | null;
+  /** The chat composer only: a model server's `x-fast` / `x-think` rows are
+   *  listed once, as `x` (lib/effortVariants); the composer's EffortChip
+   *  picks among them. Absent: one row per model, exactly as before. */
+  foldEfforts?: boolean;
 }) {
   const popRef = useRef<HTMLDivElement>(null);
   // Next leaps 28-a: read once per opening (never while closed).
@@ -636,7 +695,14 @@ export function ModelMenu({
   const plan = useMemo(() => foldPlanRows(models), [models]);
   // v1.640.0: a keyless "Anthropic" served by Claude Code is listed once,
   // under Claude Code (the harness folds it the same way, companyMenu).
-  const served = useMemo(() => foldServedApis(plan.models), [plan]);
+  const served = useMemo(() => {
+    const s = foldServedApis(plan.models);
+    if (!foldEfforts) return s;
+    const e = foldEffortVariants(s.models);
+    const alias: Record<string, string> = {};
+    for (const [k, v] of Object.entries(s.alias)) alias[k] = e.alias[v] ?? v;
+    return { models: e.models, alias: { ...e.alias, ...alias } };
+  }, [plan, foldEfforts]);
   const matches = useMemo(() => matchModels(served.models, filter, MODEL_FILTER_MAX), [served, filter]);
   const providers = useMemo(() => modelProvidersOf(foldServedApis(models).models), [models]);
   /** v1.640.0: Claude Code's update press: idle, opened, or its error. */

@@ -597,12 +597,14 @@ import { CALM_GHOST_BTN, RetryTurnButton } from "@/components/chat/RetryTurnButt
 import { readRecentModels } from "@/lib/recentModels";
 import { reasoningDefaultOf } from "@/lib/reasoningChip";
 import {
+  EffortChip,
   ModelMenu,
   REASONING_LEVELS,
   ReasoningChip,
   modelTriggerOf,
   splitChoice,
 } from "@/components/chat/ModelMenu";
+import { effortBase, effortGroupOf, effortOf, withEffort } from "@/lib/effortVariants";
 import {
   accountAfterPick,
   accountForTurn,
@@ -4531,6 +4533,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     return reasoningDefaultOf(reasoningRowFor(c));
   }
   const [choice, setChoice] = useState(""); // "" => server default model
+  /** The `provider::model` a pick runs on ("" = the default model's). */
+  function effortValue(c: string): string {
+    return c || (defaultProviderId && defaultModelName ? `${defaultProviderId}::${defaultModelName}` : "");
+  }
   // v1.263.0: the reasoning level for this conversation — "" = the model's own
   // default. Sent on every turn; the daemon applies it only where the serving
   // model offers one, and the receipt says what was applied. Persists with the
@@ -5739,6 +5745,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *  v1.424.0: and the account it was picked under (lib/chatAccount). */
   function pickModel(v: string, account?: string) {
     setDefaultNote("");
+    // The menu lists a model server's `x-fast` / `x-think` once, as `x`
+    // (lib/effortVariants): picking it keeps the effort the bar is on, when
+    // the server offers that effort for it.
+    v = withEffort(v, effortOf(effortValue(choice), models), models);
     setChoice(v);
     setChatAccountNow(accountAfterPick(chatAccountRef.current, v, account, accountsView));
     markSetupChanged();
@@ -5751,7 +5761,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // raw id in the inner title (components/chat/ModelMenu modelTriggerOf).
   // v1.424.0: and the chat's account after the model ("Opus 4.8 · Work").
   const modelTrigger = useMemo(() => {
-    const t = modelTriggerOf(choice, models, defaultProviderId, defaultModelName);
+    // The chip names the model once; the effort chip beside it says how hard
+    // it thinks (lib/effortVariants). The inner title keeps the exact id.
+    const defaultBase = defaultModelName
+      ? (splitChoice(effortBase(`${defaultProviderId}::${defaultModelName}`, models)).model ?? defaultModelName)
+      : defaultModelName;
+    const named = modelTriggerOf(effortBase(choice, models), models, defaultProviderId, defaultBase);
+    const t = { ...named, raw: modelTriggerOf(choice, models, defaultProviderId, defaultModelName).raw };
     const acct = chatAccount && accountForTurn(chatAccount, choice) ? chatAccount : null;
     return acct ? { ...t, account: acct.name || acct.id } : t;
   }, [choice, models, defaultProviderId, defaultModelName, chatAccount]);
@@ -17770,6 +17786,26 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                             }}
                           />
                         )}
+                        {/* How hard the model thinks, for a model server that runs
+                            each effort as its own model (lib/effortVariants): ONLY
+                            when the picked model has more than one, and only where
+                            the Reasoning chip above is not drawn. */}
+                        {reasoningLevelsFor(choice).length === 0 &&
+                          (() => {
+                            const g = effortGroupOf(effortValue(choice), models);
+                            if (!g || g.variants.length < 2) return null;
+                            return (
+                              <EffortChip
+                                efforts={g.variants.map((x) => x.effort)}
+                                value={effortOf(effortValue(choice), models)}
+                                disabled={awaiting && sessionId !== null}
+                                onChange={(effort) => {
+                                  setChoice(withEffort(effortValue(choice), effort, models));
+                                  markSetupChanged();
+                                }}
+                              />
+                            );
+                          })()}
                         <ModelMenu
                           open={modelMenuOpen}
                           onOpenChange={setModelMenuOpen}
@@ -17777,6 +17813,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           models={models}
                           trigger={modelTrigger}
                           onPick={pickModel}
+                          foldEfforts
                           disabled={awaiting && sessionId !== null}
                           localOnlyLine={localOnly ? LOCAL_ONLY_MODEL_MENU_LINE : null}
                           onMakeDefault={() => void makeDefault()}
