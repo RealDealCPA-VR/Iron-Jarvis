@@ -269,22 +269,19 @@ describe("the composer's model menu on the live rows: words, the raw id only on 
     expect(sub.textContent).not.toMatch(/subscription/i);
   });
 
-  it("the user's own server and OpenCode say 'Your model server' for the fleet alias; other names stay", async () => {
+  it("the user's own server says 'Your model server' for the fleet alias; other names stay", async () => {
     render(<ChatPage />);
     await openComposerMenu();
-    let sub = await openGroup("Your model server");
+    // 2026-12-15: the user's own models are under one "Local models" row, and
+    // OpenCode on the same server (spark/fleet) is not listed a second time.
+    expect(screen.getByTestId("model-menu").textContent).not.toContain("OpenCode");
+    let sub = await openGroup("Local models");
     await waitFor(() => expect(within(screen.getByTestId("model-sub")).getByText("glm")).toBeInTheDocument());
     sub = screen.getByTestId("model-sub");
     expect(within(sub).getByText("Your model server")).toHaveAttribute("title", "fleet");
     // A name the server owner chose is theirs, and has nothing to add on hover.
     expect(within(sub).getByText("glm")).not.toHaveAttribute("title");
     expect(sub.textContent).not.toMatch(/\bfleet\b/);
-
-    sub = await openGroup("OpenCode");
-    await waitFor(() =>
-      expect(within(screen.getByTestId("model-sub")).getByText("Your model server")).toHaveAttribute("title", "spark/fleet"),
-    );
-    expect(screen.getByTestId("model-sub").textContent).not.toMatch(/fleet/);
   });
 
   it("an unlabelled Claude id under Anthropic reads 'Opus 4.8'", async () => {
@@ -317,7 +314,9 @@ describe("the composer's model menu on the live rows: words, the raw id only on 
     // Picking the fleet alias: the chip follows the row's words.
     fireEvent.click(trigger);
     const box = (await screen.findByTestId("model-filter")) as HTMLInputElement;
-    fireEvent.change(box, { target: { value: "spark/fleet" } });
+    // (2026-12-15: OpenCode's spark/fleet is no longer listed; the server's own
+    // fleet alias is the same model.)
+    fireEvent.change(box, { target: { value: "fleet" } });
     await waitFor(() => expect(screen.getAllByTestId("model-match")).toHaveLength(1));
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(screen.queryByTestId("model-filter")).toBeNull());

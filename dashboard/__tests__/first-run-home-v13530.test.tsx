@@ -466,13 +466,19 @@ describe("G57 — names, not provider ids", () => {
     fireEvent.click(await screen.findByTitle("Switch model"));
     const menu = await screen.findByTestId("model-menu");
     // v1.640.0: the keyless Anthropic (served by Claude Code) is listed once, as Claude Code.
-    await waitFor(() => expect(within(menu).getAllByTestId("model-kind-badge").length).toBe(6));
+    // 2026-12-15: the user's own models (Your model server, DGX Spark, Ollama)
+    // are under one "Local models" row, each named by where it runs; OpenCode
+    // here reaches a cloud model, so it keeps its own row.
+    await waitFor(() => expect(within(menu).getAllByTestId("model-kind-badge").length).toBe(3));
     const names = within(menu)
       .getAllByTestId("model-kind-badge")
       .map((b) => b.closest("button")!.querySelector("span")!.textContent);
-    expect(new Set(names)).toEqual(
-      new Set(["Claude Code", "Codex", "Your model server", "OpenCode", "DGX Spark", "Ollama"]),
-    );
+    expect(new Set(names)).toEqual(new Set(["Claude Code", "Codex", "OpenCode"]));
+    fireEvent.click(within(menu).getByTestId("model-local-group"));
+    const where = within(await screen.findByTestId("model-sub"))
+      .getAllByTestId("model-where")
+      .map((w) => w.firstChild?.textContent);
+    expect(new Set(where)).toEqual(new Set(["Your model server", "DGX Spark", "Ollama"]));
     expect(menu.textContent).not.toMatch(/\bclaude-cli\b|\bcodex-cli\b|\bopencode-cli\b|\bcustom\b|\bfleet-dgx\b/);
   });
 

@@ -300,7 +300,8 @@ describe("the composer's chip and model menu on the live rows", () => {
   it("the custom group's alias row reads 'DGX Spark', the raw id on hover", async () => {
     render(<ChatPage />);
     await openMenu();
-    await openGroup("Your model server");
+    // 2026-12-15: the user's own models are under one "Local models" row.
+    await openGroup("Local models");
     await waitFor(() => expect(within(screen.getByTestId("model-sub")).getByText("glm")).toBeInTheDocument());
     const sub = screen.getByTestId("model-sub");
     expect(within(sub).getByText("DGX Spark")).toHaveAttribute("title", "fleet");
@@ -333,7 +334,7 @@ describe("the composer's chip and model menu on the live rows", () => {
     await waitFor(() => expect(trigger.textContent).toContain("Your model server"));
     expect(trigger.textContent).not.toMatch(/Custom endpoint|\bfleet\b/);
     await openMenu();
-    await openGroup("Your model server");
+    await openGroup("Local models");
     await waitFor(() => expect(within(screen.getByTestId("model-sub")).getByText("glm")).toBeInTheDocument());
     expect(within(screen.getByTestId("model-sub")).getByText("Your model server")).toHaveAttribute("title", "fleet");
   });

@@ -919,9 +919,11 @@ describe("G21: every reply says where it ran", () => {
     const metered = await badge("OpenAI");
     expect(metered.textContent).toBe("cloud · pay per use");
     expect(metered.getAttribute("title")).toMatch(/Each message is billed/);
-    const local = await badge("Ollama");
-    expect(local.textContent).toBe("local");
-    expect(local.getAttribute("title")).toMatch(/your own hardware/);
+    // 2026-12-15: your own models are under one "Local models" row; its name
+    // says where they run, and its title says what that costs.
+    const local = await screen.findByTestId("model-local-group");
+    expect(local.textContent).toContain("Local models");
+    expect(local.getAttribute("title")).toMatch(/your own hardware.*No charge per message/);
     expect(document.body.textContent).not.toMatch(/\bincluded\b/);
   });
 });
@@ -947,20 +949,25 @@ describe("v1.352.0 re-review: what the chat page itself wires", () => {
     fireEvent.click(await screen.findByTitle("Switch model"));
     const badge = async (name: string) =>
       within((await screen.findByText(name)).closest("button")!).getByTestId("model-kind-badge");
-    expect((await badge("DGX Spark")).textContent).toBe("local");
-    expect((await badge("Ollama")).textContent).toBe("local");
+    // 2026-12-15: DGX Spark and Ollama are under the one "Local models" row.
+    const local = await screen.findByTestId("model-local-group");
+    expect(local.getAttribute("title")).toMatch(/your own hardware/);
+    fireEvent.click(local);
+    const panel = await screen.findByTestId("model-sub");
+    expect(within(panel).getAllByTestId("model-where").map((w) => w.textContent)).toEqual(["DGX Spark", "Ollama"]);
+    fireEvent.click(local);
     const cloudy = await badge("DeepSeek API");
     expect(cloudy.textContent).toBe("cloud");
     expect(cloudy.getAttribute("title")).toMatch(/outside your network/);
     expect(cloudy.getAttribute("title")).not.toMatch(/No charge per message/);
     expect((await badge("OpenAI")).textContent).toBe("cloud · pay per use");
     // …and it ranks with the cloud rows, after every model on your own hardware.
-    const rows = screen
-      .getAllByTestId("model-kind-badge")
-      .map((b) => b.closest("button")!.textContent ?? "");
+    const rows = Array.from(screen.getByTestId("model-menu-list").querySelectorAll("button[aria-expanded]")).map(
+      (b) => b.textContent ?? "",
+    );
     const at = (name: string) => rows.findIndex((r) => r.includes(name));
-    expect(at("DeepSeek API")).toBeGreaterThan(at("DGX Spark"));
-    expect(at("DeepSeek API")).toBeGreaterThan(at("Ollama"));
+    expect(at("Local models")).toBeGreaterThan(-1);
+    expect(at("DeepSeek API")).toBeGreaterThan(at("Local models"));
   });
 
   it("a hand-off that named nobody settles under the agent the RECEIPT says ran (the page's own call)", async () => {

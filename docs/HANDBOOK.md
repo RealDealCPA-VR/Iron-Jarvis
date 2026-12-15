@@ -140,9 +140,13 @@ models. Finding the model you wanted meant opening row after row.
   hardware: this PC or a computer on your network. Open it and pick the model.
   When your models are on more than one server, each one says where it runs
   under its name.
-- **Each model once.** A server listed twice is listed once, and OpenCode is
-  left out of the chat's menu while any other model of yours is there (if
-  OpenCode is your only way to a model of your own, it stays).
+- **Each model once.** A server listed twice is listed once. OpenCode, when
+  it answers with one of your own models, is left out of the chat's menu,
+  since that model is already under **Local models**. OpenCode set up with a
+  cloud model keeps its own row, and so does OpenCode when it is your only way
+  to a model of your own.
+- **Search still knows your machines.** Typing a computer's name in the
+  menu's search box ("DGX") still finds the models on it.
 - **What it does not change.** A pick runs exactly where it ran before, on
   that server: nothing is sent anywhere new. A chat already set to OpenCode
   keeps it. Cloud models keep their own rows, and so does a server you added

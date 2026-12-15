@@ -155,7 +155,8 @@ async function openServerPanel() {
   fireEvent.click(await screen.findByTitle("Switch model"));
   const providerRow = (await screen.findAllByRole("button"))
     .filter((b) => b.hasAttribute("aria-expanded"))
-    .find((b) => /model server|custom/i.test(b.textContent ?? "")) as HTMLButtonElement;
+    // 2026-12-15: the server's models are under the chat's one "Local models" row.
+    .find((b) => /local models|model server|custom/i.test(b.textContent ?? "")) as HTMLButtonElement;
   fireEvent.click(providerRow);
   const panel = await screen.findByTestId("model-sub");
   return Array.from(panel.querySelectorAll("button")).map((b) => (b.textContent ?? "").trim());

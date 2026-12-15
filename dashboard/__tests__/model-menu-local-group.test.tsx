@@ -78,6 +78,36 @@ describe("the chat's model menu: one row for your own models", () => {
     expect(foldLocalRepeats(only).models.map((m) => m.provider)).toContain("opencode-cli");
   });
 
+  it("keeps OpenCode set up with a cloud model: it repeats none of your own", () => {
+    const cloud = [...CATALOG.filter((m) => m.provider !== "opencode-cli"), row("opencode-cli", "lan/qwen3", { kind: "api", on_this_network: false })];
+    const { models, hidden } = foldLocalRepeats(cloud);
+    expect(models.map((m) => m.provider)).toContain("opencode-cli");
+    expect(hidden.size).toBe(0);
+    expect(providersWithLocalGroup(models).map((p) => p.label)).toContain("OpenCode");
+  });
+
+  it("finds a model by the machine name only its removed server copy carried", () => {
+    const named = [
+      row("custom", "fleet"),
+      row("fleet-custom", "fleet", { name: "DGX Spark", source: "endpoint" }),
+    ];
+    render(
+      <ModelMenu
+        open
+        onOpenChange={() => {}}
+        choice=""
+        models={named}
+        trigger={{ text: "default model", raw: "", isDefault: false }}
+        onPick={() => {}}
+        oneLocalGroup
+      />,
+    );
+    fireEvent.change(screen.getByTestId("model-filter"), { target: { value: "DGX" } });
+    const hits = screen.getAllByTestId("model-match");
+    expect(hits).toHaveLength(1);
+    expect(hits[0].textContent).toContain("DGX Spark");
+  });
+
   it("one 'Local models' row first; no two rows share a name; off-network rows keep their own row", () => {
     const rows = providersWithLocalGroup(foldLocalRepeats(CATALOG).models);
     expect(rows[0]).toMatchObject({ id: LOCAL_GROUP_ID, label: LOCAL_GROUP_LABEL, available: true });

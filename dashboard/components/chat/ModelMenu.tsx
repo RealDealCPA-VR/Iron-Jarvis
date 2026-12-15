@@ -237,7 +237,7 @@ const OPENCODE_PROVIDER = "opencode-cli";
  * The chat menu's rows with the repeats of the user's own models taken out
  * (pure): a model-server entry's copy of a Settings slot's model (the same
  * server, read twice: "Custom endpoint" beside "Your model server"), and
- * OpenCode while any other local model is listed. `alias` maps a dropped
+ * OpenCode on a local model while any other local model is listed. `alias` maps a dropped
  * row's value to the one that stands for it, so a saved pick is marked there;
  * `hidden` holds the dropped rows with no stand-in (OpenCode), which Recent
  * leaves out too. A saved pick of one still runs, and the chip still names it.
@@ -258,7 +258,9 @@ export function foldLocalRepeats<T extends ModelOption>(
       alias[v] = key(slot, m.model);
       continue;
     }
-    if (m.provider === OPENCODE_PROVIDER && otherLocal) {
+    // Only a LOCAL OpenCode row repeats the user's own models: OpenCode set
+    // up with a cloud model is a way to that model, and keeps its row.
+    if (m.provider === OPENCODE_PROVIDER && otherLocal && isLocalRow(m)) {
       hidden.add(v);
       continue;
     }
@@ -814,7 +816,12 @@ export function ModelMenu({
     for (const [k, v] of Object.entries(s.alias)) alias[k] = e.alias[v] ?? v;
     return { models: e.models, alias: { ...e.alias, ...alias } };
   }, [plan, foldEfforts, localFold]);
-  const matches = useMemo(() => matchModels(served.models, filter, MODEL_FILTER_MAX), [served, filter]);
+  const matches = useMemo(
+    // Named from the WHOLE catalog: a machine's name ("DGX Spark") can live on a
+    // model-server twin the local fold took out (`foldLocalRepeats`).
+    () => matchModels(served.models, filter, MODEL_FILTER_MAX, models),
+    [served, filter, models],
+  );
   const providers = useMemo(
     () =>
       localFold
