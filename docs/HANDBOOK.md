@@ -129,6 +129,28 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Your own models are under one row in the model menu (v1.743.0)
+
+The chat's model menu gave every place a model of yours runs its own row:
+your model server, the same server a second time as **Custom endpoint**, each
+other computer's server, and **OpenCode**, which answers with those same
+models. Finding the model you wanted meant opening row after row.
+
+- **Now.** One row, **Local models**, holds every model that runs on your own
+  hardware: this PC or a computer on your network. Open it and pick the model.
+  When your models are on more than one server, each one says where it runs
+  under its name.
+- **Each model once.** A server listed twice is listed once, and OpenCode is
+  left out of the chat's menu while any other model of yours is there (if
+  OpenCode is your only way to a model of your own, it stays).
+- **What it does not change.** A pick runs exactly where it ran before, on
+  that server: nothing is sent anywhere new. A chat already set to OpenCode
+  keeps it. Cloud models keep their own rows, and so does a server you added
+  at an address outside your network. Build's coding-session menus are
+  unchanged.
+
+---
+
 ## Choose how hard your model server's model thinks, from the chat box (v1.742.0)
 
 Some model servers run one model three ways, as three models: for example

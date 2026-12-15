@@ -19,6 +19,11 @@
  * serves once, under the CLI (lib/onboarding `foldServedApis`); an OpenAI
  * with its OWN key is still its own row. And an out-of-date Claude Code
  * (rows carrying `cli_newer`) says so under its models, with an update press.
+ *
+ * 2026-12-15 (an INTENDED change, fixture regenerated): every model on the
+ * user's own hardware is under ONE "Local models" row (the owner: "all local
+ * models should simply be behind one option"); here the Ollama row became
+ * that row. Nothing else in the menu changed (model-menu-local-group.test).
  */
 
 import { readFileSync, writeFileSync } from "node:fs";

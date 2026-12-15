@@ -17814,6 +17814,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           trigger={modelTrigger}
                           onPick={pickModel}
                           foldEfforts
+                          oneLocalGroup
                           disabled={awaiting && sessionId !== null}
                           localOnlyLine={localOnly ? LOCAL_ONLY_MODEL_MENU_LINE : null}
                           onMakeDefault={() => void makeDefault()}

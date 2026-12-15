@@ -193,14 +193,104 @@ export function modelProvidersOf(models: readonly ModelOption[]): ProviderRow[] 
       prev.size = Math.min(prev.size, size);
     }
   }
-  return [...seen.values()].sort((a, b) => {
-    if (a.available !== b.available) return a.available ? -1 : 1; // offline last
-    const ra = PROVIDER_RANK[a.kind] ?? 3;
-    const rb = PROVIDER_RANK[b.kind] ?? 3;
-    if (ra !== rb) return ra - rb;
-    if (a.size !== b.size) return a.size - b.size; // smallest local rung first
-    return a.label.localeCompare(b.label);
-  });
+  return [...seen.values()].sort(byWhereItRuns);
+}
+
+/** The menu's provider order: offline last, then local, plans, metered;
+ *  within one, the smallest model first. */
+function byWhereItRuns(a: ProviderRow, b: ProviderRow): number {
+  if (a.available !== b.available) return a.available ? -1 : 1; // offline last
+  const ra = PROVIDER_RANK[a.kind] ?? 3;
+  const rb = PROVIDER_RANK[b.kind] ?? 3;
+  if (ra !== rb) return ra - rb;
+  if (a.size !== b.size) return a.size - b.size; // smallest local rung first
+  return a.label.localeCompare(b.label);
+}
+
+/**
+ * ONE "Local models" ROW (2026-12-15; the owner, a screenshot of the chat's
+ * menu: two "Your model server" rows, "Custom endpoint", a Mac Studio row and
+ * OpenCode, "all local models should simply be behind one option"). The chat
+ * menu lists every model that runs on the user's own hardware (this PC or a
+ * machine on their network) under one row, `LOCAL_GROUP_ID`, whose panel
+ * names where each runs when there is more than one place. A pick is still
+ * that model's own `provider::model`: nothing about what runs changes.
+ */
+export const LOCAL_GROUP_ID = "local-models";
+export const LOCAL_GROUP_LABEL = "Local models";
+export const LOCAL_GROUP_OFFLINE = "None of your own models is reachable. Set one up on Connections.";
+
+/** A row that runs on the user's own hardware (the "Local models" row). */
+export function isLocalRow(m: ModelOption): boolean {
+  const kind = rowKind(m);
+  return kind === "local" || kind === "network";
+}
+
+/** The Settings slots the daemon also lists as a model-server entry reading
+ *  the same address (`routes/connections._SLOT_TWINS`): the entry -> its slot. */
+const SLOT_TWIN_OF: Readonly<Record<string, string>> = { "fleet-custom": "custom", "fleet-ollama": "ollama" };
+/** OpenCode in the chat answers with one of the user's own models, which the
+ *  menu already lists: a second way to the same model is not a choice. */
+const OPENCODE_PROVIDER = "opencode-cli";
+
+/**
+ * The chat menu's rows with the repeats of the user's own models taken out
+ * (pure): a model-server entry's copy of a Settings slot's model (the same
+ * server, read twice: "Custom endpoint" beside "Your model server"), and
+ * OpenCode while any other local model is listed. `alias` maps a dropped
+ * row's value to the one that stands for it, so a saved pick is marked there;
+ * `hidden` holds the dropped rows with no stand-in (OpenCode), which Recent
+ * leaves out too. A saved pick of one still runs, and the chip still names it.
+ */
+export function foldLocalRepeats<T extends ModelOption>(
+  models: readonly T[],
+): { models: T[]; alias: Record<string, string>; hidden: Set<string> } {
+  const key = (p: string, m: string) => `${p}::${m}`;
+  const listed = new Set(models.map((m) => key(m.provider, m.model)));
+  const otherLocal = models.some((m) => m.provider !== OPENCODE_PROVIDER && isLocalRow(m));
+  const out: T[] = [];
+  const alias: Record<string, string> = {};
+  const hidden = new Set<string>();
+  for (const m of models) {
+    const v = key(m.provider, m.model);
+    const slot = SLOT_TWIN_OF[m.provider];
+    if (slot && listed.has(key(slot, m.model))) {
+      alias[v] = key(slot, m.model);
+      continue;
+    }
+    if (m.provider === OPENCODE_PROVIDER && otherLocal) {
+      hidden.add(v);
+      continue;
+    }
+    out.push(m);
+  }
+  return { models: out, alias, hidden };
+}
+
+/** The chat menu's provider rows with every local model under ONE row
+ *  (`LOCAL_GROUP_ID`), placed by the same order as the rest; a provider
+ *  that also lists a model off the user's network keeps a row for those. */
+export function providersWithLocalGroup(models: readonly ModelOption[]): ProviderRow[] {
+  const local = models.filter(isLocalRow);
+  const rest = modelProvidersOf(models.filter((m) => !isLocalRow(m)));
+  if (local.length === 0) return rest;
+  const sizes = local.map((m) => (typeof m.size_b === "number" ? m.size_b : Number.POSITIVE_INFINITY));
+  const group: ProviderRow = {
+    id: LOCAL_GROUP_ID,
+    label: LOCAL_GROUP_LABEL,
+    kind: "local",
+    available: local.some((m) => m.available !== false),
+    size: Math.min(...sizes),
+  };
+  return [group, ...rest].sort(byWhereItRuns);
+}
+
+/** The "Local models" panel's rows: by where they run (the menu's provider
+ *  order, smallest first), each place's models in the catalog's order. */
+export function localGroupRows<T extends ModelOption>(models: readonly T[]): T[] {
+  const local = models.filter(isLocalRow);
+  const order = modelProvidersOf(local).map((p) => p.id);
+  return order.flatMap((id) => local.filter((m) => m.provider === id));
 }
 
 /** Badge for a provider row: where it runs, and for a cloud model how it
@@ -590,6 +680,7 @@ export function ModelMenu({
   onConnect,
   recordFolder,
   foldEfforts = false,
+  oneLocalGroup = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -634,6 +725,11 @@ export function ModelMenu({
    *  listed once, as `x` (lib/effortVariants); the composer's EffortChip
    *  picks among them. Absent: one row per model, exactly as before. */
   foldEfforts?: boolean;
+  /** The chat composer only (2026-12-15): every model on the user's own
+   *  hardware under ONE "Local models" row, each listed once
+   *  (`foldLocalRepeats`, `providersWithLocalGroup`). Absent: one row per
+   *  provider, exactly as before. */
+  oneLocalGroup?: boolean;
 }) {
   const popRef = useRef<HTMLDivElement>(null);
   // Next leaps 28-a: read once per opening (never while closed).
@@ -695,16 +791,37 @@ export function ModelMenu({
   const plan = useMemo(() => foldPlanRows(models), [models]);
   // v1.640.0: a keyless "Anthropic" served by Claude Code is listed once,
   // under Claude Code (the harness folds it the same way, companyMenu).
+  // 2026-12-15 (`oneLocalGroup`): the repeats of the user's own models are
+  // taken out first, so the effort fold below sees each model once.
+  const localFold = useMemo(
+    () => (oneLocalGroup ? foldLocalRepeats(foldServedApis(plan.models).models) : null),
+    [plan, oneLocalGroup],
+  );
   const served = useMemo(() => {
-    const s = foldServedApis(plan.models);
+    const s0 = foldServedApis(plan.models);
+    const s = localFold
+      ? {
+          models: localFold.models,
+          alias: {
+            ...localFold.alias,
+            ...Object.fromEntries(Object.entries(s0.alias).map(([k, v]) => [k, localFold.alias[v] ?? v])),
+          },
+        }
+      : s0;
     if (!foldEfforts) return s;
     const e = foldEffortVariants(s.models);
     const alias: Record<string, string> = {};
     for (const [k, v] of Object.entries(s.alias)) alias[k] = e.alias[v] ?? v;
     return { models: e.models, alias: { ...e.alias, ...alias } };
-  }, [plan, foldEfforts]);
+  }, [plan, foldEfforts, localFold]);
   const matches = useMemo(() => matchModels(served.models, filter, MODEL_FILTER_MAX), [served, filter]);
-  const providers = useMemo(() => modelProvidersOf(foldServedApis(models).models), [models]);
+  const providers = useMemo(
+    () =>
+      localFold
+        ? providersWithLocalGroup(localFold.models)
+        : modelProvidersOf(foldServedApis(models).models),
+    [models, localFold],
+  );
   /** v1.640.0: Claude Code's update press: idle, opened, or its error. */
   const [cliUpdate, setCliUpdate] = useState<"" | "busy" | "opened" | string>("");
   // v1.376.0 (IJ harness): the rows listed (a keyless API folded into the
@@ -717,8 +834,15 @@ export function ModelMenu({
   /** The chat's Recent picks as the folded list spells them, each once. */
   const chatRecent = useMemo(
     () =>
-      [...new Set(recent.map((v) => plan.alias[v] ?? v).map((v) => served.alias[v] ?? v))],
-    [recent, plan, served],
+      [
+        ...new Set(
+          recent
+            .filter((v) => !localFold?.hidden.has(v))
+            .map((v) => plan.alias[v] ?? v)
+            .map((v) => served.alias[v] ?? v),
+        ),
+      ],
+    [recent, plan, served, localFold],
   );
   const companyMatches = useMemo(
     () => (companies ? companies.match(filter, MODEL_FILTER_MAX) : []),
@@ -922,24 +1046,42 @@ export function ModelMenu({
   /** A provider's models in its side panel. `account` (harness only): the
    *  Iron-Proxy account they are listed under — a pick switches to it, and a
    *  row is marked only under the account the session runs on. */
-  const modelRows = (provider: string, account?: MenuAccount, anyAccount = false) =>
-    listed
-      .filter((m) => m.provider === provider)
-      .map((m) => {
+  const modelRows = (provider: string, account?: MenuAccount, anyAccount = false) => {
+    const group = provider === LOCAL_GROUP_ID;
+    const rows = group
+      ? localGroupRows(listed)
+      : listed.filter((m) => m.provider === provider && !(localFold && isLocalRow(m)));
+    // "Local models": where each runs, only when there is more than one place.
+    const places = group ? new Set(rows.map((m) => modelGroupName(m))).size : 0;
+    return rows.map((m) => {
         const v = `${m.provider}::${m.model}`;
         // v1.424.0: under the chat's "Any free account", a row is the pick
         // only while the chat has no account of its own.
         const on = chosen === v && (anyAccount ? !chatAccounts?.current : !account || account.current);
+        const offline = group && m.available === false;
         return (
           <button
             key={v}
             type="button"
             onClick={() => pick(v, anyAccount ? "" : account?.id)}
+            disabled={offline}
             className={`flex w-full items-center rounded-lg px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-white/[0.06] ${
-              on ? "text-accent-soft" : "text-zinc-300"
-            }`}
+              group ? "disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent " : ""
+            }${on ? "text-accent-soft" : "text-zinc-300"}`}
           >
-            {nameCell(modelTitle(m, models), modelText(m, models), v)}
+            {places > 1 || offline ? (
+              <span className="min-w-0">
+                <span className="block truncate" title={modelTitle(m, models)}>
+                  {modelText(m, models)}
+                </span>
+                <span data-testid="model-where" className="block truncate font-sans text-[11px] text-zinc-500">
+                  {modelGroupName(m)}
+                  {offline ? <NotConnectedTail /> : null}
+                </span>
+              </span>
+            ) : (
+              nameCell(modelTitle(m, models), modelText(m, models), v)
+            )}
             <span className="ml-1.5 inline-flex shrink-0 items-center gap-1">
               <ModelRowChips m={m} />
             </span>
@@ -947,6 +1089,7 @@ export function ModelMenu({
           </button>
         );
       });
+  };
 
   /** A model's side panel, beside the row that opened it. */
   const modelPanel = (provider: string, account?: MenuAccount, anyAccount = false) => (
@@ -1017,19 +1160,35 @@ export function ModelMenu({
     <div key={p.id} className="relative">
       <button
         type="button"
+        data-testid={p.id === LOCAL_GROUP_ID ? "model-local-group" : undefined}
         onClick={() => setSub(sub === p.id ? null : p.id)}
         disabled={!p.available}
-        title={p.available ? undefined : `${p.label} isn't connected. Set it up on Connections.`}
+        title={
+          p.id === LOCAL_GROUP_ID
+            ? p.available
+              ? KIND_BADGE.local.title
+              : LOCAL_GROUP_OFFLINE
+            : p.available
+              ? undefined
+              : `${p.label} isn't connected. Set it up on Connections.`
+        }
         aria-expanded={sub === p.id}
         className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent ${
-          splitChoice(chosen).provider === p.id ? "text-accent-soft" : "text-zinc-300"
+          (
+            p.id === LOCAL_GROUP_ID
+              ? localGroupRows(listed).some((m) => `${m.provider}::${m.model}` === chosen)
+              : splitChoice(chosen).provider === p.id &&
+                !(localFold && listed.some((m) => `${m.provider}::${m.model}` === chosen && isLocalRow(m)))
+          )
+            ? "text-accent-soft"
+            : "text-zinc-300"
         }`}
       >
         <RowName label={p.label} available={p.available} />
         {/* Where it runs — the whole point of the reorder: a list
             you can act on without knowing which of your
-            providers costs money. */}
-        {kindBadge(p.kind, p.available)}
+            providers costs money. "Local models" says it in its name. */}
+        {p.id === LOCAL_GROUP_ID ? null : kindBadge(p.kind, p.available)}
         <ChevronRight size={12} className="ml-auto shrink-0 text-zinc-500" />
       </button>
       {sub === p.id && modelPanel(p.id)}

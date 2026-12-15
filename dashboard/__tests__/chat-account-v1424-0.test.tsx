@@ -237,8 +237,9 @@ describe("the chat page's model menu (v1.424.0)", () => {
     expect(within(menu).getByTestId("model-account-g-work")).toBeTruthy();
     // Nothing chosen: "Any free account" is this chat's way.
     expect(within(menu).getByTestId("model-account-any-claude-cli").getAttribute("data-current")).toBe("true");
-    // A provider with no accounts keeps its one row (no company groups here).
-    expect(within(menu).getByText("Ollama")).toBeTruthy();
+    // A provider with no accounts keeps its one row (no company groups here);
+    // since 2026-12-15 the local ones share one: "Local models".
+    expect(within(menu).getByText("Local models")).toBeTruthy();
     expect(within(menu).queryByTestId("model-company")).toBeNull();
   });
 
