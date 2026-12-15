@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.742.0
+
+**Choose how hard your model server's model thinks, from the chat box.** Some model servers run one model three ways, as three models: for example `glm-5.3-flash`, `glm-5.3-flash-think` and `glm-5.3-flash-fast`.
+
 ## v1.741.1
 
 **You can add another model server when the first one has a key.** On **Settings › Connections**, the **Model servers on your network** card lost its list of your servers and its **Add another model server** button once a server on it was saved with an API key.
@@ -77,7 +81,3 @@
 ## v1.725.0
 
 **Close Quick Ask mid-answer and it keeps going.** Ask Quick Ask something, then close its window (Esc, or its close button) before the answer is done.
-
-## v1.724.0
-
-**Give a goal to the team.** A goal you set in chat can now be worked by **the team** instead of one agent.
