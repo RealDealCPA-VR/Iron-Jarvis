@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.743.0
+
+**Your own models are under one row in the model menu.** The chat's model menu gave every place a model of yours runs its own row: your model server, the same server a second time as **Custom endpoint**, each other computer's server, and **OpenCode**, which answers with those same models.
+
 ## v1.742.0
 
 **Choose how hard your model server's model thinks, from the chat box.** Some model servers run one model three ways, as three models: for example `glm-5.3-flash`, `glm-5.3-flash-think` and `glm-5.3-flash-fast`.
@@ -77,7 +81,3 @@
 ## v1.726.0
 
 **Iron Jarvis on your phone's home screen, with alerts that open the right page.** With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert that reaches only you now ends with a link that opens the page it is about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's home screen with its own icon.
-
-## v1.725.0
-
-**Close Quick Ask mid-answer and it keeps going.** Ask Quick Ask something, then close its window (Esc, or its close button) before the answer is done.
