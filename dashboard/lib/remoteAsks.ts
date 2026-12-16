@@ -22,6 +22,17 @@ export const REMOTE_SETTING = "remote_asks";
 /** Where a destination is set up. */
 export const REMOTE_SETUP_HREF = "/settings?section=connections-notifications";
 
+/** How a press with no destination goes to the setup: a plain page load, not
+ *  the app router. The chip sits in chat, a coding session and the new-session
+ *  box, which are drawn in places with no app router (a pop-out window, and
+ *  every test that renders those pages); `useRouter` there throws. The same
+ *  seam as `doorNav` in lib/improvements: a test replaces `go`. */
+export const remoteNav = {
+  go(href: string): void {
+    window.location.assign(href);
+  },
+};
+
 export const REMOTE_LABEL = "Remote";
 export const REMOTE_ON_TITLE =
   "Remote is on: when work needs your OK, the ask also goes to {where}, and you can answer it there. Press to turn it off.";

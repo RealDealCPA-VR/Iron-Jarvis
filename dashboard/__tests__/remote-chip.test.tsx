@@ -6,11 +6,8 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-
-const push = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 const api = vi.hoisted(() => ({
   channels: { channels: [] as unknown[], remote_asks: false } as Record<string, unknown>,
@@ -33,18 +30,25 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { RemoteChip } from "@/components/RemoteChip";
-import { REMOTE_SETUP_HREF, remotePress, remoteStateOf, remoteTitle, whereWords } from "@/lib/remoteAsks";
+import { REMOTE_SETUP_HREF, remoteNav, remotePress, remoteStateOf, remoteTitle, whereWords } from "@/lib/remoteAsks";
 
 const THIS_PC = { name: "this-pc", builtin: true };
 const SLACK = { name: "Slack", builtin: false };
 
+// The chip leaves for the setup through the `remoteNav` seam, never the app
+// router: no test here mocks next/navigation, so a chip that called
+// `useRouter` again would throw "expected app router to be mounted" on render.
+let push: MockInstance<(href: string) => void>;
 beforeEach(() => {
-  push.mockReset();
+  push = vi.spyOn(remoteNav, "go").mockImplementation(() => {});
   api.channels = { channels: [THIS_PC], remote_asks: false };
   api.puts = [];
   api.putFails = false;
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  push.mockRestore();
+});
 
 describe("remoteAsks (pure)", () => {
   it("reads the switch and leaves the built-in destinations out", () => {

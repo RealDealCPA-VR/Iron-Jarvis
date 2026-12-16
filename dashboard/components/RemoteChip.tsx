@@ -12,13 +12,13 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { RadioTower } from "lucide-react";
 import {
   REMOTE_FAILED,
   REMOTE_LABEL,
   REMOTE_SETUP_HREF,
   readRemote,
+  remoteNav,
   remotePress,
   remoteTitle,
   saveRemote,
@@ -31,7 +31,6 @@ const CHIP =
   "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-50";
 
 export function RemoteChip({ testId = "remote-chip" }: { testId?: string }) {
-  const router = useRouter();
   const [state, setState] = useState<RemoteState | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -59,7 +58,7 @@ export function RemoteChip({ testId = "remote-chip" }: { testId?: string }) {
     const what = remotePress(state);
     if (what === "wait" || !state) return;
     if (what === "setup") {
-      router.push(REMOTE_SETUP_HREF);
+      remoteNav.go(REMOTE_SETUP_HREF);
       return;
     }
     setBusy(true);

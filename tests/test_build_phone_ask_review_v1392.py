@@ -10,6 +10,11 @@ poller with a fake phone channel.
 - A batch card says how many calls ride on the one answer.
 
 The five minutes are read through ``harness.stall.CLOCK`` (moved by the test).
+
+v1.749.0 made Remote (``config.remote_asks``, the composer's switch) OFF by
+default: an ask reaches the phone only once Remote is on. The phone tests here
+turn it on through that one setting (``remote_on``); the twin at the end keeps
+the default and proves the same card never reaches the phone.
 """
 
 from __future__ import annotations
@@ -84,6 +89,14 @@ def phone(app):
 
 
 @pytest.fixture()
+def remote_on(app):
+    """Remote on, through the setting itself (``config.remote_asks``, read
+    live by the notifier and ``comm/prompts``): these tests pin what an ask
+    says and where it goes once it is sent."""
+    app.state.platform.config.remote_asks = True
+
+
+@pytest.fixture()
 def ticks(monkeypatch):
     seen = {"n": 0}
     real = stall.PhoneAsk.tick
@@ -101,7 +114,7 @@ def _cards(app, turn: str) -> list[dict]:
 
 
 async def test_an_in_app_answer_closes_the_phone_prompt_and_the_phone_answers_only_the_next_card(
-    app, work, clock, phone, ticks,
+    app, work, clock, phone, ticks, remote_on,
 ):
     ch, desk_sent = phone
     pstore = app.state.pending_prompt_store
@@ -161,7 +174,9 @@ async def test_an_in_app_answer_closes_the_phone_prompt_and_the_phone_answers_on
     assert desk_sent == []
 
 
-async def test_a_batch_card_on_the_phone_says_how_many_calls_ride_on_it(app, work, clock, phone, ticks):
+async def test_a_batch_card_on_the_phone_says_how_many_calls_ride_on_it(
+    app, work, clock, phone, ticks, remote_on,
+):
     ch, _desk = phone
     sid = new_session(app, work, title="Batch")["id"]
     wire(app, Script([
@@ -189,6 +204,45 @@ async def test_a_batch_card_on_the_phone_says_how_many_calls_ride_on_it(app, wor
         drop.set()
         await task
     assert dict(turn_frames(app, "bt-batch"))["done"]["tools_used"] == ["shell", "shell"]
+
+
+async def test_with_remote_off_by_default_the_same_card_never_reaches_the_phone(app, work, clock, phone, ticks):
+    """The twin of the two above with Remote left as it starts (off): the
+    card's five minutes pass and its ask is published, every handler has
+    read it, and still nothing went to the phone and no phone answer is
+    open. The card waits in the app and is answered there."""
+    ch, desk_sent = phone
+    pstore = app.state.pending_prompt_store
+    assert app.state.platform.config.remote_asks is False, "Remote must start off"
+    asked: list[dict] = []
+    # Added last, so it runs after the notifier and comm/prompts have read the
+    # same ask (the bus runs its handlers in order before publish returns).
+    app.state.platform.event_bus.add_handler(
+        lambda ev: asked.append(dict(ev.payload or {}))
+        if ev.type == "approval.requested" and (ev.payload or {}).get("surface") == stall.PHONE_SURFACE
+        else None
+    )
+    sid = new_session(app, work, title="Stays here")["id"]
+    wire(app, Script([[ToolCall(id="o1", name="Bash", arguments={"command": "python -c \"print('here')\""})], "Ran it."]))
+    drop = asyncio.Event()
+    task = asyncio.create_task(open_turn(app, sid, {"text": "run it", "turn_id": "bt-off"}, drop=drop))
+    try:
+        card = await _card(app, "bt-off")
+        await _armed(ticks)
+        clock.advance(301)
+        assert await until(lambda: [a for a in asked if a.get("approval_id") == card["id"]], 30), (
+            "the card's five minutes passed and its ask was never published"
+        )
+        assert ch.sent == [], "Remote is off and the ask still reached the phone"
+        assert pstore.newest_open("tg", "777") is None, "Remote is off and a phone answer was opened"
+        assert (await asgi(app, "POST", f"/chat/approvals/{card['id']}", {"decision": "once"}))[0] == 200
+        lg = turn_log(app, "bt-off")
+        assert await until(lambda: lg.status != "running", 30)
+    finally:
+        drop.set()
+        await task
+    assert dict(turn_frames(app, "bt-off"))["done"]["reply"] == "Ran it."
+    assert ch.sent == [] and desk_sent == []
 
 
 @pytest.mark.parametrize("kind", ["local_ask", "priced"])
