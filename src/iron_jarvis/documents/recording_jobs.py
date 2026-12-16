@@ -1422,6 +1422,42 @@ async def write_notes(job: Job, choice: "dict[str, Any]", *, local_only: bool) -
                        for it in checked.items[k]] for k in R.KINDS}
     _set_status(job, STATUS_DONE)
     await _save(job)
+    await _tell_recap(job)
+
+
+def recap_entry(state: "dict[str, Any]") -> "dict[str, Any] | None":
+    """Idea 33-c: what the chat's recap is told of this recording's notes
+    (``workmap/recap.notes_kept``): ``{id, name, notes, sha}``, the notes file
+    and the bytes it was written with; None while no notes are written."""
+    notes = str(state.get("notes") or "")
+    hashes = state.get("hashes") if isinstance(state.get("hashes"), dict) else {}
+    sha = str(hashes.get(notes) or "")
+    if not state.get("notes_written") or not notes or not sha:
+        return None
+    return {"id": str(state.get("id") or ""), "name": str(state.get("source_name") or ""),
+            "notes": notes, "sha": sha}
+
+
+async def _tell_recap(job: Job) -> None:
+    """Idea 33-c: the notes are written: the chat they were handed to gets
+    its recap asked at the next pass (one early try, inside the recaps' own
+    limits), and that recap counts these notes as on record. Only a job that
+    ended ``done`` with its notes, in a chat known by now (a new chat's first
+    turn tells it when the page links it, :func:`home_turn`). Never fails
+    the notes."""
+    st = job.state
+    tid = str(st.get("thread_id") or "")
+    if not tid or _undone(job) or st.get("status") != STATUS_DONE:
+        return
+    entry = recap_entry(st)
+    if entry is None:
+        return
+    try:
+        from ..workmap import recap as _work_recap
+
+        await asyncio.to_thread(_work_recap.notes_kept, job.env.home, tid, entry)
+    except Exception:  # noqa: BLE001 — a recap is extra
+        log.debug("recording %s: the chat's recap could not be told", job.id, exc_info=True)
 
 
 async def notes_after_yes(env: Env, rid: str, *, provider: str, model: Any, thread_id: str,
@@ -1601,6 +1637,8 @@ async def home_turn(env: Env, turn_id: str, thread_id: str) -> int:
             await _report(job)
         else:
             await _save(job)
+        # 33-c: notes written before the chat had an id reach its recap now.
+        await _tell_recap(job)
     return homed
 
 

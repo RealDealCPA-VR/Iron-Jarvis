@@ -383,6 +383,30 @@ def _attach_recaps(rows: list[dict[str, Any]], kept: dict[str, dict[str, Any]],
             if shut:
                 got = {**got, "lines": open_items.without_closed(got.get("lines") or [], shut)}
             r["recap"] = recap_lines(got)
+            # Idea 33-c: a recap that counted a recording's notes is told
+            # under the meeting's title.
+            head = meeting_head(got.get("meetings") or []) if r["recap"] else ""
+            if head:
+                r["recap_head"] = head
+
+
+def meeting_head(meetings: "list[dict[str, Any]]") -> str:
+    """Idea 33-c: the line told above a recap that counted a recording's
+    notes: each meeting's title (its recording's name without the ending),
+    its recording and its notes file, and what a bracketed time is. Masked
+    and scanned like every line here; "" when it may not be told."""
+    parts = []
+    for m in meetings[:3]:
+        name = keys.file_name(str(m.get("name") or "")) or "a recording"
+        title = name.rsplit(".", 1)[0] if "." in name else name
+        notes = keys.file_name(str(m.get("notes") or ""))
+        parts.append(f'"{_clip(title, TITLE_CHARS)}" (recorded in {_clip(name, TITLE_CHARS)}; its notes: '
+                     f"{_clip(notes, TITLE_CHARS)})")
+    if not parts:
+        return ""
+    lead = "From the meeting " if len(parts) == 1 else "From the meetings "
+    return _safe("  " + lead + "; ".join(parts)
+                 + ". A time in brackets is how far into the recording it was said:")
 
 
 def _with_recaps(engine: Any, rows: list[dict[str, Any]]) -> None:
@@ -479,7 +503,10 @@ def here_part(engine: Any, folder: str, here_rows: list[dict[str, Any]], now: da
         shown: list[str] = []
         extra = row.get("recap") or []
         if extra:
-            whole = "\n".join([line, *extra])
+            # Idea 33-c: the meeting's title above the recap it counted
+            # (said with the recap, never instead of a line of it).
+            head = [row["recap_head"]] if row.get("recap_head") else []
+            whole = "\n".join([line, *head, *extra])
             if used + len(whole) + 1 <= room:
                 line, shown = whole, list(extra)
         told.append({"row": row, "times": times, "line": line, "recap": shown})

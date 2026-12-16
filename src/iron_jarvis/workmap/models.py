@@ -136,6 +136,12 @@ class WorkRecap(SQLModel, table=True):
     #: words, the label left off). ``recap.check`` refuses such a line on
     #: every later rewrite, and ``recap._store`` keeps the list across one.
     withdrawn_json: str = ""
+    #: Idea 33-c: the recordings whose checked notes this recap counted as on
+    #: record, a JSON list of ``{id, name, notes, sha}`` (the notes file and
+    #: the bytes it was written with). "" = none (every recap before 33-c).
+    #: A recap is told only while each of those files still holds those
+    #: bytes (``recap.meetings_still_kept``).
+    notes_json: str = ""
 
 
 # --------------------------------------------------------------------------- #

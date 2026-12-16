@@ -643,6 +643,12 @@ class TranscribeRecordingTool(Tool):
                 drop_kept_paths(ctx.engine, [str(state.get("transcript"))] if state else [])
             except Exception:  # noqa: BLE001
                 pass
+            if removed and state is not None and state.get("thread_id"):
+                # 33-c: what the chat's recap carried from these notes is not
+                # told as still open (the recap itself is no longer told).
+                from ..workmap.recap import notes_taken_back
+
+                notes_taken_back(ctx.engine, str(state.get("thread_id")))
             if state is not None:
                 state["status"] = J.STATUS_UNDONE
                 state["transcript_written"] = False
