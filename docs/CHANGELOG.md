@@ -64,7 +64,7 @@
 
 ## v1.740.0
 
-**Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
+**Test the models on this folder's own past changes, at night.** **This folder's record** (the quiet press at the foot of a coding session's model menu) now has a switch at its foot: **Test models on this folder's past changes at night**. **Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
 
 ## v1.739.0
 
