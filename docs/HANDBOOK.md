@@ -129,6 +129,26 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A chat can read a PDF on the web (v1.744.0)
+
+When a chat looked something up, it could read a web page but not a PDF at a
+web address: official forms and instructions were refused, and the reply had to
+work from search snippets or try other addresses.
+
+- **Now.** A PDF at a web address is read like a page: its words come back
+  marked page by page, so the reply can say which page a fact is on. A long
+  document is read from the start, and the chat can ask for later pages.
+- **Said plainly when it can't.** A scanned PDF has no words to read, so the
+  chat is told it is probably a scan instead of getting an empty answer. A
+  password-protected PDF, a damaged one and one over 50 MB are each refused in
+  plain words.
+- **What it does not change.** A PDF from the web is outside text, read and
+  checked exactly like a web page: nothing in it is followed as an
+  instruction. Nothing is saved to your PC. A watcher on a web page still
+  watches pages, not PDFs.
+
+---
+
 ## Your own models are under one row in the model menu (v1.743.0)
 
 The chat's model menu gave every place a model of yours runs its own row:

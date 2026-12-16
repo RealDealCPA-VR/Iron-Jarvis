@@ -161,14 +161,16 @@ async def test_max_chars_is_capped(ctx):
 
 
 async def test_non_text_content_type_refused(ctx):
-    resp = _FakeResp("%PDF-1.7 binary soup", content_type="application/pdf")
+    # A PDF is READ now (tests/test_webfetch_pdf.py); a picture is still
+    # refused honestly.
+    resp = _FakeResp("\x89PNG binary soup", content_type="image/png")
     tool = WebFetchTool(http_get=_make_http_get(resp))
 
-    res = await tool.execute({"url": "https://example.com/report.pdf"}, ctx)
+    res = await tool.execute({"url": "https://example.com/chart.png"}, ctx)
 
     assert res.ok is False
-    assert "application/pdf" in (res.error or "")
-    assert res.data["content_type"] == "application/pdf"
+    assert "image/png" in (res.error or "")
+    assert res.data["content_type"] == "image/png"
 
 
 async def test_text_plain_is_allowed(ctx):
