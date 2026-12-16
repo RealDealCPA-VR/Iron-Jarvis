@@ -298,11 +298,14 @@ and gives it again to the models in this folder's record:
   work. Iron Jarvis reads which files that work changed from its own record:
   a reply's own file steps; a coding tool's own file steps in its session,
   each naming every file it changed (a step that changes several files at
-  once, as Codex's do, is read from the list of files it names); the files
-  an attempt's card names, and any file of the change in a build or cache
+  once, as Codex's do, is read from the list of files it names, and a file
+  Codex moved counts under its old name and its new one); the files an
+  attempt's card names, and any file of the change in a build or cache
   folder, which a card never lists. Where it cannot read them (a change made
   by a command, a session or card no longer there, a step that names no
-  file, whose list was cut or that never finished), that work is left out
+  file, whose list was cut or that never finished, a file moved by any
+  coding tool but Codex, a patch whose text was cut, or a kind of step
+  Iron Jarvis does not know), that work is left out
   only if you kept it (committed, merged, opened a pull request for, or kept
   the attempt) before the commit the change was made from was written;
   otherwise it may be in any file of the change. A commit that a rebase or

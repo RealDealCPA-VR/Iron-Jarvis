@@ -1396,8 +1396,10 @@ def _tool_session(engine, home: Path, repo: Path, sid: str, turns: dict, *, cut:
     for turn, files in turns.items():
         if turn not in cut:
             lines.append({"type": "user", "turn": turn, "text": "Tidy the app."})
+        # Claude Code's Edit, as its driver names the step (a step with no
+        # known one-file tool name has files not known: ``ONE_FILE_STEPS``)
         lines += [{"type": "tool", "kind": "edit", "status": "done", "item": f"{turn}-{i}", "turn": turn,
-                   "path": f if i == 0 else str(repo / f)} for i, f in enumerate(files)]
+                   "name": "Edit", "path": f if i == 0 else str(repo / f)} for i, f in enumerate(files)]
         lines.append({"type": "done", "turn": turn})
     where = session_dir(home, sid)
     where.mkdir(parents=True, exist_ok=True)
