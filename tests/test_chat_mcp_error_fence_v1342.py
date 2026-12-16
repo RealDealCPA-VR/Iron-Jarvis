@@ -19,8 +19,10 @@ lane's test and no other):
     "ran" (``tools_used`` empty);
   - a pack tool failing with a plain error: fenced, NOT withheld, no taint —
     the fence must not eat the real diagnostic;
-  - a NON-pack tool failing with the same injection: unchanged — the error is
-    the registry's own words and reaches the model bare, trust stays full.
+  - a tool WITHOUT the ``returns_untrusted_content`` mark failing with the
+    same injection: unchanged — the error is Iron Jarvis's own words and
+    reaches the model bare, trust stays full. (H-35: a marked tool's failure
+    is fenced whatever its name, ``tests/test_h35_outside_failures.py``.)
 """
 
 from __future__ import annotations
@@ -70,6 +72,13 @@ class _FailingTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         self.calls.append(dict(args))
         return ToolResult(ok=False, error=self._error)
+
+
+class _UnmarkedFailingTool(_FailingTool):
+    """The same failure from a tool WITHOUT the mark (H-35: the mark, not the
+    name, decides the fence)."""
+
+    returns_untrusted_content = False
 
 
 def _app(tmp_path, *tools: _FailingTool):
@@ -254,9 +263,9 @@ async def test_stream_lane_fences_a_plain_pack_failure_without_eating_it(tmp_pat
 
 @pytest.mark.asyncio
 async def test_stream_lane_leaves_a_non_pack_failure_bare(tmp_path):
-    """The registry's own words are not remote content: a non-pack tool's
+    """Iron Jarvis's own words are not outside text: an UNMARKED tool's
     failure is handed on as it is, even when it carries the same sentence."""
-    tool = _FailingTool(PLAIN_TOOL, INJECTION)
+    tool = _UnmarkedFailingTool(PLAIN_TOOL, INJECTION)
     platform = _app(tmp_path, tool)
     published = _spy_bus(platform)
     platform.router.stream = _stream_double(PLAIN_TOOL)
@@ -324,7 +333,7 @@ async def test_post_lane_fences_a_plain_pack_failure_without_eating_it(tmp_path,
 
 @pytest.mark.asyncio
 async def test_post_lane_leaves_a_non_pack_failure_bare(tmp_path, monkeypatch):
-    tool = _FailingTool(PLAIN_TOOL, INJECTION)
+    tool = _UnmarkedFailingTool(PLAIN_TOOL, INJECTION)
     platform = _app(tmp_path, tool)
     published = _spy_bus(platform)
     double = _complete_double(PLAIN_TOOL)
@@ -364,5 +373,7 @@ def test_each_lane_still_has_exactly_one_fence_call_and_gates_it_on_a_pack_failu
         assert inspect.getsource(chat_turn.harness_check_runner).count("await _fence_tool_output(") == 1
         assert inspect.getsource(chat_turn.finish_fence).count("await _fence_tool_output(") == 1
         assert src.count("await _fence_tool_output(") == 1 + extra
-        assert src.count('tc.name.startswith("mcp__")') == 1, module.__name__
+        # H-35: the gate is the one helper both lanes ask (the mark, not
+        # the ``mcp__`` name).
+        assert src.count("failure_is_outside_text(") == 1, module.__name__
         assert src.count("if ran or _pack_failure:") == 1, module.__name__

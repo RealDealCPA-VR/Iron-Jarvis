@@ -338,6 +338,21 @@ def failures_marked(tool: Any) -> bool:
     return getattr(getattr(type(tool), "execute", None), _MARKS_FAILURES, False) is True
 
 
+def failure_is_outside_text(tool: Any, result: Any) -> bool:
+    """H-35 (part A): is this FAILED *result* of *tool* outside text, to be
+    fenced and scanned like an answer? Yes for every failure of a tool marked
+    ``returns_untrusted_content``: another computer's HTTP body
+    (``delegate_remote``), an extension's ``isError`` answer, a failing
+    command's output and a file's own words all ride ``result.error``. The
+    agent runtime fences every such failure (v1.98.1); both chat lanes ask
+    this ONE helper so they cannot drift (it used to be extensions and the
+    failures marked by :func:`quoting_content` only). A result that succeeded,
+    no result at all (the lane's own crash words) and a tool without the mark
+    are not. Never raises."""
+    return (result is not None and getattr(result, "ok", True) is False
+            and bool(getattr(tool, "returns_untrusted_content", False)))
+
+
 def failure_quotes_content(result: Any) -> bool:
     """Did the tool mark this FAILED result as quoting the file it read? Only
     an exact ``True`` under :data:`QUOTES_CONTENT_KEY` on a result that is not
