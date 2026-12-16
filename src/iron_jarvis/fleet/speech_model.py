@@ -336,21 +336,13 @@ class Download:
         self,
         home: "str | os.PathLike[str]",
         *,
-        source: "dict[str, Any] | None" = None,
         opener: Callable[..., Any] | None = None,
         disk_usage: Callable[[str], Any] = shutil.disk_usage,
-        check: Callable[[Path], Any] = check_zip,
-        unpacked: int = UNPACKED_BYTES,
-        files: int = FILE_COUNT,
     ) -> None:
         self.home = Path(home)
         self.where = model_dir(home)
-        self.source = dict(source or SOURCE)
         self._open = opener or (lambda url, timeout: urllib.request.urlopen(url, timeout=timeout))  # noqa: S310
         self._disk_usage = disk_usage
-        self._check = check
-        self._unpacked = unpacked
-        self._files = files
         self._state = NOT_STARTED
         self._done = 0
         self._words = ""
@@ -359,7 +351,7 @@ class Download:
 
     # -- reading ------------------------------------------------------------
     def view(self, total_ram: "int | None" = None) -> dict[str, Any]:
-        total = int(self.source["size"])
+        total = int(SOURCE["size"])
         with _LOCK:
             state, done, words = self._state, self._done, self._words
             here = _installed_unlocked(self.home) is not None
@@ -392,7 +384,7 @@ class Download:
             elif _installed_unlocked(self.home) is not None:
                 self._state = READY
             else:
-                need = int(self.source["size"]) + int(self._unpacked)
+                need = int(SOURCE["size"]) + int(UNPACKED_BYTES)
                 problem = room_problem(self.where, need, self._disk_usage)
                 if problem:
                     raise DownloadRefused(problem)
@@ -471,10 +463,10 @@ class Download:
                 shutil.rmtree(unpack, ignore_errors=True)
 
     def _fetch(self, part: Path, cancel: threading.Event) -> None:
-        size = int(self.source["size"])
+        size = int(SOURCE["size"])
         md5 = hashlib.md5()  # noqa: S324 — the checksum the publisher lists, not a secret
         got = 0
-        with self._open(self.source["url"], timeout=READ_STALL_S) as resp, open(part, "wb") as out:
+        with self._open(SOURCE["url"], timeout=READ_STALL_S) as resp, open(part, "wb") as out:
             while True:
                 if cancel.is_set():
                     raise _Cancelled()
@@ -489,11 +481,11 @@ class Download:
                 self._set(done=got)
         if got != size:
             raise Mismatch("its size differs from the publisher's")
-        if md5.hexdigest() != self.source["md5"]:
+        if md5.hexdigest() != SOURCE["md5"]:
             raise Mismatch("its contents differ from the publisher's")
 
     def _unpack(self, part: Path, unpack: Path) -> None:
-        infos = self._check(part)
+        infos = check_zip(part)
         if unpack.exists():
             shutil.rmtree(unpack, ignore_errors=True)
         unpack.mkdir(parents=True)
@@ -508,7 +500,7 @@ class Download:
         if not (inner / "am").is_dir():
             raise Mismatch("it has no speech model in it")
         (inner / MARK).write_text(json.dumps({
-            "md5": self.source["md5"], "files": self._files, "bytes": self._unpacked, "from": self.source["url"],
+            "md5": SOURCE["md5"], "files": FILE_COUNT, "bytes": UNPACKED_BYTES, "from": SOURCE["url"],
         }), encoding="utf-8")
         stale = folder(self.home) / (NAME + ".removing")
         with _LOCK:

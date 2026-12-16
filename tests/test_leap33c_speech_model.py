@@ -1,0 +1,335 @@
+"""Idea 33-c, decision D-33.2: a better speech model for recordings, offered
+once the first time a long recording is handed in, through the model library
+(idea 43).
+
+* THE OFFER: after a recording longer than ``speech_model.LONG_SECONDS`` was
+  heard by the small model that comes with the app, in a chat a person is in,
+  the call's answer carries the offer once, with its cost in words (G10): the
+  download's size, the disk it takes and the memory it can use. A shorter
+  recording, a second long one, and a run nobody watches carry none.
+* THE DOWNLOAD is pinned to the publisher's own list (size and MD5) and to the
+  zip's own table of contents (file count and unpacked bytes, every file
+  under the model's folder). A file that differs in any of these is refused
+  by name and nothing of it is kept or used.
+* ONCE IT IS HERE AND CHECKED, a recording turned into text on this PC is
+  heard with it (the worker is handed its folder) and the transcript says the
+  large model made it. Remove is refused while a recording is heard with it.
+* CHAT reaches it: ``model_download`` with "large speech model" asks on a
+  card that says its cost, then starts it; ``model_library`` lists it.
+
+The worker child is the real one with the stand-in recognizer (CI has no Vosk
+model); the network is a stand-in opener (``no_network`` is on).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import zipfile
+from collections import namedtuple
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from iron_jarvis.documents import recording as R
+from iron_jarvis.documents import recording_jobs as J
+from iron_jarvis.fleet import speech_model as SM
+from iron_jarvis.tools.base import ToolContext
+from tests._fakes.recordings import LOCAL_CHOICE, MEETING, Deps, NotesModel, use_fake_vosk, wav
+
+pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(300)]
+
+Usage = namedtuple("Usage", "total used free")
+ROOMY = lambda path: Usage(10 ** 13, 0, 10 ** 13)  # noqa: E731
+
+
+def test_the_pins_are_the_publisher_s_own():
+    """Read 2026-12-16 from the publisher's model-list.json and the zip's own
+    table of contents; a change here is a change of what is downloaded."""
+    assert SM.SOURCE == {
+        "url": "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22.zip",
+        "size": 1913365522,
+        "md5": "228741ed058893e403dce60bdd659f42",
+    }
+    assert (SM.UNPACKED_BYTES, SM.FILE_COUNT) == (2865977882, 42)
+    words = SM.cost_words(8 * 1024 ** 3)
+    assert "1.9 GB to download" in words and "2.9 GB of disk once unpacked" in words
+    assert "up to 16 GB of memory" in words and "this PC has 8 GB, so it may not fit" in words
+
+
+# --------------------------------------------------------------------------- #
+# a small stand-in for the publisher's zip
+# --------------------------------------------------------------------------- #
+def _zip(files: "dict[str, bytes] | None" = None) -> bytes:
+    files = files if files is not None else {
+        f"{SM.NAME}/am/final.mdl": b"acoustic" * 50,
+        f"{SM.NAME}/graph/HCLG.fst": b"graph" * 40,
+        f"{SM.NAME}/conf/model.conf": b"--sample-frequency=16000\n",
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _pin(monkeypatch, blob: bytes, *, md5: "str | None" = None, size: "int | None" = None,
+         files: "int | None" = None, unpacked: "int | None" = None) -> None:
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+    monkeypatch.setattr(SM, "SOURCE", {
+        "url": "https://publisher.invalid/vosk-model-en-us-0.22.zip",
+        "size": len(blob) if size is None else size,
+        "md5": hashlib.md5(blob).hexdigest() if md5 is None else md5,  # noqa: S324
+    })
+    monkeypatch.setattr(SM, "FILE_COUNT", len(infos) if files is None else files)
+    monkeypatch.setattr(SM, "UNPACKED_BYTES", sum(i.file_size for i in infos) if unpacked is None else unpacked)
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        self.close()
+        return False
+
+
+def _opener(blob: bytes, asked: "list | None" = None):
+    def opener(url: str, timeout: float):
+        if asked is not None:
+            asked.append(url)
+        return _Resp(blob)
+
+    return opener
+
+
+def _download(home: Path, blob: bytes, asked: "list | None" = None) -> SM.Download:
+    dl = SM.Download(home, opener=_opener(blob, asked), disk_usage=ROOMY)
+    SM._DOWNLOADS[SM._key(home)] = dl  # noqa: SLF001 — the one download of this home
+    return dl
+
+
+def _finish(dl: SM.Download) -> dict:
+    dl.start()
+    dl.wait(60)
+    return dl.view()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_downloads():
+    SM._DOWNLOADS.clear()  # noqa: SLF001
+    yield
+    SM._DOWNLOADS.clear()  # noqa: SLF001
+    SM._HOLDS.clear()  # noqa: SLF001
+
+
+# --------------------------------------------------------------------------- #
+# the download is pinned
+# --------------------------------------------------------------------------- #
+def test_a_download_that_matches_its_pins_is_unpacked_checked_and_installed(tmp_path, monkeypatch):
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    asked: list = []
+    v = _finish(_download(tmp_path, blob, asked))
+    assert v["state"] == SM.READY, v
+    assert asked == [SM.SOURCE["url"]]
+    assert SM.installed(tmp_path) == str(SM.model_dir(tmp_path))
+    assert (SM.model_dir(tmp_path) / "am" / "final.mdl").is_file()
+    left = sorted(p.name for p in SM.folder(tmp_path).iterdir())
+    assert left == [SM.NAME], "the download itself and the unpacking folder are removed"
+
+
+@pytest.mark.parametrize("why, pins, said", [
+    ("checksum", {"md5": "0" * 32}, "its contents differ from the publisher's"),
+    ("size", {"size": 10}, "larger than the publisher's"),
+    ("short", {"size": 10 ** 9}, "its size differs from the publisher's"),
+    ("file count", {"files": 99}, "its contents differ from the publisher's"),
+    ("unpacked bytes", {"unpacked": 1}, "its contents differ from the publisher's"),
+])
+def test_a_download_that_differs_from_its_pins_is_refused_and_nothing_is_kept(tmp_path, monkeypatch, why, pins, said):
+    blob = _zip()
+    _pin(monkeypatch, blob, **pins)
+    v = _finish(_download(tmp_path, blob))
+    assert v["state"] == SM.FAILED, why
+    assert "did not match the one its publisher released" in v["words"] and said in v["words"], v["words"]
+    assert SM.installed(tmp_path) is None
+    assert not SM.model_dir(tmp_path).exists()
+    assert sorted(p.name for p in SM.folder(tmp_path).iterdir()) == [], "nothing of it is kept"
+
+
+def test_a_zip_with_a_file_outside_the_model_s_folder_is_refused(tmp_path, monkeypatch):
+    blob = _zip({f"{SM.NAME}/am/final.mdl": b"x" * 10, "elsewhere/run.bat": b"echo"})
+    _pin(monkeypatch, blob)
+    v = _finish(_download(tmp_path, blob))
+    assert v["state"] == SM.FAILED and "outside the model's folder" in v["words"]
+    assert not (tmp_path / "elsewhere").exists() and SM.installed(tmp_path) is None
+
+
+def test_a_download_that_would_leave_the_drive_too_full_never_starts(tmp_path, monkeypatch):
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    asked: list = []
+    dl = SM.Download(tmp_path, opener=_opener(blob, asked), disk_usage=lambda p: Usage(1000, 950, 50))
+    with pytest.raises(SM.DownloadRefused, match="less than a tenth of the drive free"):
+        dl.start()
+    assert asked == []
+
+
+def test_remove_is_refused_while_a_recording_is_heard_with_it(tmp_path, monkeypatch):
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    dl = _download(tmp_path, blob)
+    assert _finish(dl)["state"] == SM.READY
+    assert SM.hold(tmp_path) is True
+    with pytest.raises(SM.DownloadRefused, match="being heard with the large English speech model"):
+        dl.remove()
+    assert SM.installed(tmp_path)
+    SM.let_go(tmp_path)
+    assert dl.remove()["state"] == SM.NOT_STARTED
+    assert not SM.model_dir(tmp_path).exists()
+    assert SM.hold(tmp_path) is False, "a model removed is never held"
+
+
+# --------------------------------------------------------------------------- #
+# the offer, once, and the model used once it is here
+# --------------------------------------------------------------------------- #
+def _rig(tmp_path: Path, monkeypatch):
+    from iron_jarvis.daemon.app import create_app
+
+    use_fake_vosk(monkeypatch, tmp_path, MEETING)
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    monkeypatch.setattr(J, "_DEPS", Deps(p, model="C:/fake/vosk-model"))
+    monkeypatch.setattr(J, "notes_choice", lambda r, c, local_only, chat=None: dict(LOCAL_CHOICE))
+    monkeypatch.setattr(J, "INLINE_WAIT_S", 200.0)
+    monkeypatch.setattr(SM, "total_ram", lambda: 32 * 1024 ** 3)
+    p.router.complete = NotesModel().complete
+    asked: list = []
+    real = J._run_worker  # noqa: SLF001
+
+    def worker(job, request, timeout):
+        asked.append(dict(request))
+        return real(job, request, timeout)
+
+    monkeypatch.setattr(J, "_run_worker", worker)
+    ws = tmp_path / "Calls"
+    ws.mkdir()
+    return app, p, ws, asked
+
+
+def _hand_in(p, ws: Path, clip: Path, *, session_id: str = "chat"):
+    ctx = ToolContext(workspace=ws, session_id=session_id, agent_run_id="run_1", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine, thread_id="")
+    return asyncio.run(p.registry.invoke("transcribe_recording", {"path": str(clip)}, ctx, p.permissions, None,
+                                         allowed_names={"transcribe_recording"}))
+
+
+def test_the_offer_is_made_once_after_a_long_recording_and_never_after_a_short_one(tmp_path, monkeypatch):
+    app, p, ws, _asked = _rig(tmp_path, monkeypatch)
+    home = Path(p.config.home)
+    short = _hand_in(p, ws, wav(ws / "short.wav", 130.0))
+    assert short.ok, short.error
+    assert "larger speech model" not in short.output and "speech_model_offer" not in short.data
+    assert not SM.offered(home), "a short recording leaves the offer for a long one"
+
+    first = _hand_in(p, ws, wav(ws / "long call.wav", SM.LONG_SECONDS + 30))
+    assert first.ok, first.error
+    offer = first.data["speech_model_offer"]
+    assert offer in first.output and "Say this to the user once" in first.output
+    assert "1.9 GB to download" in offer and "2.9 GB of disk" in offer and "up to 16 GB of memory" in offer
+    assert "this PC has 32 GB" in offer and "download the large speech model" in offer
+    assert SM.offered(home)
+
+    second = _hand_in(p, ws, wav(ws / "another call.wav", SM.LONG_SECONDS + 60))
+    assert second.ok, second.error
+    assert "speech_model_offer" not in second.data and "larger speech model" not in second.output
+
+
+def test_a_run_nobody_watches_takes_no_offer(tmp_path, monkeypatch):
+    app, p, ws, _asked = _rig(tmp_path, monkeypatch)
+    out = _hand_in(p, ws, wav(ws / "long call.wav", SM.LONG_SECONDS + 30), session_id="sess_rule_run")
+    assert out.ok, out.error
+    assert "speech_model_offer" not in out.data and not SM.offered(Path(p.config.home))
+
+
+def test_once_it_is_here_recordings_are_heard_with_it_and_no_offer_is_made(tmp_path, monkeypatch):
+    app, p, ws, asked = _rig(tmp_path, monkeypatch)
+    home = Path(p.config.home)
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    assert _finish(_download(home, blob))["state"] == SM.READY
+    out = _hand_in(p, ws, wav(ws / "long call.wav", SM.LONG_SECONDS + 30))
+    assert out.ok, out.error
+    assert [a["model"] for a in asked] == [str(SM.model_dir(home))], "the worker is handed the large model"
+    assert "speech_model_offer" not in out.data
+    assert out.data["recording"]["made_words"] == R.LARGE_MODEL_WORDS
+    transcript = (ws / "long call transcript.md").read_text(encoding="utf-8")
+    assert R.LARGE_MODEL_WORDS in transcript and R.SMALL_MODEL_WORDS not in transcript
+    assert SM.held(home) == 0, "let go once the recording was heard"
+
+
+def test_a_large_model_removed_before_its_recording_is_heard_is_said_never_swapped(tmp_path, monkeypatch):
+    app, p, ws, asked = _rig(tmp_path, monkeypatch)
+    home = Path(p.config.home)
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    dl = _download(home, blob)
+    assert _finish(dl)["state"] == SM.READY
+    real_choose = J.choose_now
+
+    async def choose_then_remove(env, *, local_only):
+        tr = await real_choose(env, local_only=local_only)
+        await asyncio.to_thread(dl.remove)
+        return tr
+
+    monkeypatch.setattr(J, "choose_now", choose_then_remove)
+    out = _hand_in(p, ws, wav(ws / "call.wav", 130.0))
+    assert not out.ok
+    assert "was removed before call.wav was heard" in out.error
+    assert asked == [], "no worker was started with the small model in its place"
+
+
+# --------------------------------------------------------------------------- #
+# chat and the Models tab reach it
+# --------------------------------------------------------------------------- #
+def test_chat_downloads_it_after_a_card_that_says_its_cost(tmp_path, monkeypatch):
+    from iron_jarvis.settings.records_library import ModelDownloadTool
+
+    app, p, ws, _asked = _rig(tmp_path, monkeypatch)
+    home = Path(p.config.home)
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    dl = _download(home, blob)
+    tool = ModelDownloadTool(p)
+    ctx = ToolContext(workspace=ws, session_id="chat", agent_run_id="run_1", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine)
+    card = asyncio.run(tool.spend_check({"model": "the large speech model"}, ctx))
+    assert card.ask is True and card.once_only and card.attended_only and card.dont_ask_skips is False
+    assert card.words.startswith("Downloads the large English speech model for recordings:")
+    assert "of disk once unpacked" in card.words and "memory" in card.words
+    out = asyncio.run(tool.execute({"model": "large speech model"}, ctx))
+    assert out.ok, out.error
+    assert "not finished" in out.output and "Model servers › Models" in out.output
+    dl.wait(60)
+    assert SM.installed(home)
+    again = asyncio.run(tool.spend_check({"model": "large speech model"}, ctx))
+    assert again.ask is False
+
+
+def test_the_models_tab_reads_it_and_refuses_in_words(tmp_path, monkeypatch):
+    app, p, ws, _asked = _rig(tmp_path, monkeypatch)
+    home = Path(p.config.home)
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    SM._DOWNLOADS[SM._key(home)] = SM.Download(  # noqa: SLF001
+        home, opener=_opener(blob), disk_usage=lambda path: Usage(1000, 950, 50))
+    with TestClient(app) as c:
+        v = c.get("/fleet/library/speech").json()
+        assert v["state"] == SM.NOT_STARTED and v["title"] == SM.TITLE
+        assert "of disk once unpacked" in v["cost"] and "this PC has 32 GB" in v["cost"]
+        r = c.post("/fleet/library/speech/download")
+        assert r.status_code == 409 and "less than a tenth of the drive free" in r.json()["detail"]
