@@ -121,16 +121,17 @@ def scene(tmp_path, monkeypatch):
     return s
 
 
-def _chat(scene, title="Call with the design team", *, talk=HANDED, minutes_ago=1.0) -> str:
+def _chat(scene, title="Call with the design team", *, talk=HANDED, minutes_ago=1.0,
+          provider="claude-cli", model="sonnet", setup=None) -> str:
     messages = []
     for role, content in talk:
         m = {"role": role, "content": content}
         if role == "assistant":
-            m["route"] = {"provider": "claude-cli", "model": "sonnet", "reason": "default"}
+            m["route"] = {"provider": provider, "model": model, "reason": "default"}
         messages.append(m)
     with session_scope(scene.engine) as db:
         rec = ChatThreadRecord(title=title, messages_json=json.dumps(messages),
-                               setup_json=json.dumps({"workspace_dir": str(scene.folder)}),
+                               setup_json=json.dumps({"workspace_dir": str(scene.folder), **(setup or {})}),
                                updated_at=utcnow() - timedelta(minutes=minutes_ago))
         db.add(rec)
         db.commit()
@@ -258,6 +259,30 @@ def test_the_early_try_waits_for_a_running_reply_and_the_daily_limit(scene, monk
     monkeypatch.setattr(R, "calls_today", counted)
     _pass(scene)
     assert len(scene.calls) == 1
+
+
+@pytest.mark.parametrize("case", ["pay per use", "local only", "demo model", "recaps off", "emergency stop"])
+def test_the_early_try_keeps_every_rule_of_who_writes_a_recap(scene, monkeypatch, case):
+    kw = {}
+    if case == "pay per use":
+        monkeypatch.setattr(R, "_bills_per_use", lambda platform, provider, model: True)
+    elif case == "local only":
+        monkeypatch.setattr(egress, "stays_on_this_network", lambda *a, **k: False)
+        kw["setup"] = {"local_only": True}
+    elif case == "demo model":
+        kw.update(provider="mock", model="mock")
+    elif case == "recaps off":
+        scene.platform.config.work_recaps = False
+    else:
+        scene.platform.config.autonomy_kill_switch = True
+    ref = _chat(scene, **kw)
+    _notes(scene, ref)
+    _pass(scene)
+    assert scene.calls == [], f"{case}: the notes are never sent for a recap"
+    assert "From the meeting" not in _block(scene)
+    if case in ("pay per use", "local only", "demo model"):
+        assert _recap(scene, ref).reason == {"pay per use": R.WHY_PAY, "local only": R.WHY_LOCAL_ONLY,
+                                             "demo model": R.WHY_DEMO}[case]
 
 
 def test_notes_taken_back_hide_the_recap_settle_its_items_and_it_is_asked_again(scene):
