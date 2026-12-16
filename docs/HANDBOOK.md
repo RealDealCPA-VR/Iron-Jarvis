@@ -301,14 +301,17 @@ and gives it again to the models in this folder's record:
   once, as Codex's do, is read from the list of files it names, and a file
   Codex moved counts under its old name and its new one); the files an
   attempt's card names, and any file of the change in a build or cache
-  folder, which a card never lists. Where it cannot read them (a change made
-  by a command, a session or card no longer there, a step that names no
-  file, whose list was cut or that never finished, a file moved by any
-  coding tool but Codex, a patch whose text was cut, or a kind of step
-  Iron Jarvis does not know), that work is left out
+  folder, which a card never lists. Where it cannot read them (a reply that
+  changed files only by commands, a session or card no longer there, a step
+  that names no file, whose list was cut or that never finished, a coding
+  tool's own move step other than Codex's, a patch whose text was cut, or a
+  kind of step Iron Jarvis does not know), that work is left out
   only if you kept it (committed, merged, opened a pull request for, or kept
   the attempt) before the commit the change was made from was written;
-  otherwise it may be in any file of the change. A commit that a rebase or
+  otherwise it may be in any file of the change. A file a reply changed by a
+  command, when the same reply also changed other files with its own file
+  steps, is not told apart from your change (Claude Code, for one, moves a
+  file by a command). A commit that a rebase or
   an amend gave a later time counts from when it was written, and one
   written before the reply is never taken for its change. A change with more
   work before it than Iron Jarvis reads at once (200 pieces) is used only
