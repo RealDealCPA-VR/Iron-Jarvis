@@ -420,7 +420,13 @@ class WriteDocumentTool(Tool):
         "categories_range, anchor}]} for engine-drawn charts. Every "
         ".docx/.xlsx write is QA-linted (empty sections, zero-row tables, "
         "error cells...) and findings are reported back — fix and rewrite "
-        "when they matter."
+        "when they matter. A path ending in .chart.json saves a CHART as a "
+        "file (content: the same JSON as a ```chart block) that opens on the "
+        "canvas beside the chat and keeps versions; to change a chart the user "
+        "selected there, write the whole chart again with its base_sha256. To "
+        "put a saved chart INTO a document, write a line "
+        "![Its title](name.chart.json) where it goes: a .docx or .html gets the "
+        "chart as a picture, any other kind its numbers as a table."
     )
     input_schema = {
         "type": "object",
@@ -458,6 +464,13 @@ class WriteDocumentTool(Tool):
                     "theme), freeze_header (bool), banded (bool), "
                     "number_formats ({column letter: Excel format, e.g. "
                     "{'B': '#,##0.00'}})."
+                ),
+            },
+            "base_sha256": {
+                "type": "string",
+                "description": (
+                    "For a .chart.json the user selected on the canvas: the file's sha256 "
+                    "given with the selection (a chart changed since is not written over)."
                 ),
             },
         },
@@ -520,6 +533,7 @@ class WriteDocumentTool(Tool):
             opts["theme"] = str(args["theme"]).strip()
         warns: list[str] = []
         written: dict[str, Any] = {}
+        placed: list[dict[str, Any]] = []
 
         def _clean_and_write() -> Path:
             # Idea 30-c (D-30.2): a figure link a model put in the content or
@@ -528,16 +542,27 @@ class WriteDocumentTool(Tool):
             # content that may hold 40,000 rows.
             written["content"] = _doc_links.clean(args["content"])
             cleaned = _doc_links.clean(opts) if opts else opts
-            return write_document(
+            # Idea 34-c: a saved chart placed by a line ![title](x.chart.json),
+            # read (through the read gate) BEFORE anything is written.
+            content, wanted = _place_charts(written["content"], target, args.get("kind"), ctx)
+            out = write_document(
                 target,
-                written["content"],
+                content,
                 kind=args.get("kind"),
                 options=cleaned or None,
                 warnings=warns,
             )
+            if wanted:
+                _put_chart_pictures(out, wanted)
+                placed.extend(wanted)
+            return out
 
         try:
             target = safe_path(ctx.workspace, args["path"])
+            from .chart_file import is_chart_file
+
+            if is_chart_file(target):
+                return await self._save_chart(args, ctx, target)
             # The render is CPU-bound (docx/xlsx/pdf generation) — off the loop,
             # exactly as ConvertDocumentTool always did (v1.167.0: a 40k-row
             # workbook rendered inline froze the whole daemon for ~2s, the
@@ -550,6 +575,8 @@ class WriteDocumentTool(Tool):
             return ToolResult(
                 ok=False, error=unwritable_workspace_error(exc, ctx.workspace)
             )
+        except ChartPlaceRefused as exc:
+            return ToolResult(ok=False, error=f"{exc}, so nothing was written")
         except Exception as exc:
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         rel = str(out.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
@@ -607,17 +634,188 @@ class WriteDocumentTool(Tool):
             + ("".join(f"\nwarning: {w}" for w in warns))
             + sheet_line
             + qa_line
+            + _placed_words(placed)
             + _doc_links.kept_words(kept),
             data={
                 "path": rel,
                 "abs_path": _abs,
                 "bytes": size,
+                **({"charts_placed": [c["name"] for c in placed]} if placed else {}),
                 **({"figure_links": kept} if kept else {}),
                 **({"warnings": warns} if warns else {}),
                 **({"workbook": sheet_data} if sheet_data else {}),
                 **({"lint": lint} if lint is not None else {}),
             },
         )
+
+
+    async def _save_chart(self, args: dict[str, Any], ctx: ToolContext, target: Path) -> ToolResult:
+        """Idea 34-c: a chart saved as a ``.chart.json`` file (the fence's
+        JSON, checked by ``chart_file.clean_chart``), checked and written under
+        the file's one lock: a chart changed since it was selected
+        (``base_sha256``) is refused, the chart as it was is kept as a version
+        first, and the new one is a version made by Jarvis."""
+        from . import versions
+        from .chart_file import TYPE_WORDS, ChartRefused, chart_bytes, clean_chart, title_of
+
+        try:
+            chart = clean_chart(args.get("content"))
+            data = chart_bytes(chart)
+        except ChartRefused as exc:
+            return ToolResult(ok=False, error=f"{exc}, so nothing was written")
+        base = str(args.get("base_sha256") or "").strip().lower()
+        engine, home = ctx.engine, ctx.config.home
+
+        def _run() -> "tuple[bool, Any]":
+            from ..tools.base import atomic_write_bytes
+
+            with versions.file_lock(target):
+                existed = target.is_file()
+                if existed:
+                    if base and sha256_bytes(target.read_bytes()) != base:
+                        raise ChartRefused(
+                            "the chart changed after it was selected, so nothing was written. "
+                            "Open it again on the canvas and select it"
+                        )
+                    if versions.keep_current(engine, home, target) is None:
+                        raise ChartRefused(
+                            "the chart as it is now could not be kept as a version first, so "
+                            "nothing was written"
+                        )
+                elif base:
+                    raise ChartRefused("the chart that was selected is not there any more, so nothing was written")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_bytes(target, data)
+                row = versions.record(
+                    engine, home, target, data, made_by="jarvis",
+                    turn_id=getattr(ctx, "turn_id", "") or "",
+                    words=("changed the chart" if existed else "made the chart"),
+                )
+                return existed, row
+
+        try:
+            existed, row = await asyncio.to_thread(_run)
+        except ChartRefused as exc:
+            return ToolResult(ok=False, error=str(exc))
+        except PermissionError as exc:
+            return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
+        _abs = str(target.resolve())
+        try:
+            await ctx.event_bus.publish("document.version", {"path": _abs, "n": getattr(row, "n", 0)})
+        except Exception:  # noqa: BLE001 — the canvas also reads it when it opens
+            pass
+        rel = str(target.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
+        kept = f" Kept as version {row.n}." if row is not None else " No version could be kept."
+        title = title_of(chart)
+        return ToolResult(
+            ok=True,
+            output=(
+                f"{'changed' if existed else 'saved'} the {TYPE_WORDS[chart['type']]} "
+                f"\u201c{title}\u201d in {_abs}.{kept} It opens on the canvas beside the chat; "
+                f"to put it in a document, write a line ![{title}]({target.name}) there."
+            ),
+            data={"path": rel, "abs_path": _abs, "bytes": len(data), "chart": chart,
+                  "version": getattr(row, "n", None)},
+            created_paths=None if existed else [_abs],
+        )
+
+
+class ChartPlaceRefused(ValueError):
+    """A chart a document places could not be read; nothing is written."""
+
+
+#: Idea 34-c: the kinds of file that get a placed chart as a PICTURE; any
+#: other kind gets its numbers as a table.
+_PICTURE_KINDS = ("docx", "html", "htm")
+_CHART_TOKEN = "IJCHARTPLACE{n}"
+_MAX_PLACED = 20
+
+
+def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "tuple[Any, list[dict[str, Any]]]":
+    """Idea 34-c: every line ``![title](x.chart.json)`` of a markdown *content*
+    replaced by the chart it names: a placeholder for a Word document (the
+    picture goes in after the write, :func:`_put_chart_pictures`), the picture
+    itself for a web page, and the chart's numbers as a table for any other
+    kind. Each chart is read through the read gate; one that cannot be read
+    raises :class:`ChartPlaceRefused` before anything is written. BLOCKING."""
+    import base64
+
+    from .chart_file import PLACE_RX, ChartRefused, chart_table, read_chart, render_png, title_of
+
+    if not isinstance(content, str) or ".chart.json" not in content.lower():
+        return content, []
+    fmt = str(kind or target.suffix.lstrip(".")).lower().lstrip(".")
+    if fmt in ("xlsx", "xlsm", "csv", "json", "yaml", "yml"):
+        return content, []
+    wanted: list[dict[str, Any]] = []
+
+    def one(m: "re.Match[str]") -> str:
+        if len(wanted) >= _MAX_PLACED:
+            raise ChartPlaceRefused(f"a document places at most {_MAX_PLACED} charts")
+        raw = m.group(2).strip()
+        p = Path(raw) if Path(raw).is_absolute() else Path(ctx.workspace) / raw
+        ok, why = fs_read_ok(str(p))
+        if not ok:
+            raise ChartPlaceRefused(f"the chart {raw} may not be read ({why})")
+        try:
+            chart = read_chart(p)
+        except FileNotFoundError:
+            raise ChartPlaceRefused(f"there is no chart {raw}") from None
+        except (ChartRefused, OSError) as exc:
+            raise ChartPlaceRefused(f"the chart {raw} could not be read: {exc}") from None
+        title = m.group(1).strip() or title_of(chart)
+        entry = {"name": p.name, "title": title, "chart": chart, "token": _CHART_TOKEN.format(n=len(wanted) + 1)}
+        if fmt == "docx":
+            wanted.append(entry)
+            return entry["token"]
+        if fmt in ("html", "htm"):
+            png = base64.b64encode(render_png(chart)).decode("ascii")
+            wanted.append({**entry, "inline": True})
+            return f"![{title}](data:image/png;base64,{png})"
+        wanted.append({**entry, "inline": True})
+        return chart_table(chart)
+
+
+    out = PLACE_RX.sub(one, content)
+    return out, wanted
+
+
+def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> None:
+    """Idea 34-c: each placeholder paragraph of the Word document *path*
+    becomes its chart, drawn on this PC (``chart_file.render_png``), centred,
+    6 inches wide, its title as the picture's alternative text. Saved beside,
+    then swapped. BLOCKING."""
+    todo = [w for w in wanted if not w.get("inline")]
+    if not todo:
+        return
+    import docx
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Inches
+
+    from ..tools.base import atomic_target
+    from .chart_file import render_png
+
+    doc = docx.Document(str(path))
+    by_token = {w["token"]: w for w in todo}
+    for para in doc.paragraphs:
+        w = by_token.get(para.text.strip())
+        if w is None:
+            continue
+        para.clear()
+        para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        para.add_run().add_picture(io.BytesIO(render_png(w["chart"])), width=Inches(6.0))
+        for pr in para._p.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"):
+            pr.set("descr", w["title"])
+            pr.set("title", w["title"])
+    with atomic_target(path) as tmp:
+        doc.save(str(tmp))
+
+
+def _placed_words(placed: "list[dict[str, Any]]") -> str:
+    if not placed:
+        return ""
+    names = ", ".join(sorted({c["name"] for c in placed}))
+    return f"\nplaced {len(placed)} chart(s) from {names}"
 
 
 @marks_its_failures

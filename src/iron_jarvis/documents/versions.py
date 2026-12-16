@@ -80,10 +80,18 @@ RESTORE_IN_WORD = (
 )
 
 
+#: 34-c: what a restore says when Excel has the workbook open.
+RESTORE_IN_EXCEL = (
+    "This workbook is open in Excel, so it was not changed here: close it in Excel "
+    "first, then restore this version."
+)
+
+
 class OpenInWord(OSError):
-    """A canvas write refused because Word has the document open (34-b). Its
-    message is a sentence for the user (``core/failures.own_sentence`` keeps
-    it: the class lives in this package)."""
+    """A canvas write refused because Word has the document open (34-b), or
+    Excel the workbook (34-c). Its message is a sentence for the user
+    (``core/failures.own_sentence`` keeps it: the class lives in this
+    package)."""
 
 
 _LOCKS_GUARD = threading.Lock()
@@ -126,6 +134,18 @@ def open_in_word(path: "str | Path") -> bool:
         return False
 
 
+def open_in_excel(path: "str | Path") -> bool:
+    """34-c: whether Excel has the workbook *path* open now
+    (``office_live.workbook_has_open``). Never raises: a check that cannot
+    answer says no."""
+    try:
+        from .office_live import workbook_has_open
+
+        return bool(workbook_has_open(path))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class DocVersion(SQLModel, table=True):
     """One kept state of a document changed on the canvas."""
 
@@ -159,6 +179,16 @@ def path_key(path: "str | Path") -> str:
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def copy_suffix(path: "str | Path") -> str:
+    """The ending a kept copy of *path* is named with, so it is read as the
+    same kind of file: its suffix, and a chart's whole ``.chart.json`` (34-c:
+    ``.json`` alone would read as any JSON file)."""
+    name = Path(str(path)).name.lower()
+    if name.endswith(".chart.json"):
+        return ".chart.json"
+    return Path(name).suffix[:12]
 
 
 def as_dict(v: DocVersion) -> "dict[str, Any]":
@@ -230,7 +260,7 @@ def record(
         return None
     key = path_key(path)
     sha = _sha(data)
-    suffix = Path(str(path)).suffix.lower()[:12]
+    suffix = copy_suffix(path)
     try:
         existing = versions_of(engine, path)
         if existing and existing[-1].sha256 == sha:
@@ -444,7 +474,7 @@ def version_read(v: DocVersion) -> "tuple[list[str], bool, str]":
 
     data = read_copy(v)
     with tempfile.TemporaryDirectory(prefix="ij-version-") as tmp:
-        copy = Path(tmp) / f"v{v.n}{Path(v.path).suffix.lower()}"
+        copy = Path(tmp) / f"v{v.n}{copy_suffix(v.path)}"
         copy.write_bytes(data)
         return compare_read(copy)
 
@@ -516,6 +546,8 @@ def restore(engine: Any, home: "str | Path", version_id: str) -> "dict[str, Any]
     with file_lock(target):
         if open_in_word(target):
             raise OpenInWord(RESTORE_IN_WORD)
+        if open_in_excel(target):
+            raise OpenInWord(RESTORE_IN_EXCEL)
         return _restore_locked(engine, home, v, target)
 
 

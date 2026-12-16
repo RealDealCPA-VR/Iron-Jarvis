@@ -236,6 +236,29 @@ def word_has_open(path: "str | Path") -> bool:
         return False
 
 
+#: The workbooks the sheet canvas opens (34-c).
+WORKBOOK_SUFFIXES = (".xlsx", ".xlsm")
+
+
+def workbook_has_open(path: "str | Path") -> bool:
+    """Idea 34-c: whether Excel has the workbook *path* open now, so the sheet
+    canvas says "Open in Excel: change it there" and nothing writes it here.
+    The same rule as :func:`word_has_open`: Excel's owner file (``~$`` and the
+    name) beside the workbook AND Excel running now; ``IRONJARVIS_OFFICE_SEEN``
+    decides when set (tests). A false "open" refuses a write, never loses one.
+    BLOCKING; never raises."""
+    try:
+        if Path(str(path)).suffix.lower() not in WORKBOOK_SUFFIXES:
+            return False
+        if not any(c.is_file() for c in word_owner_files(path)):
+            return False
+        if (os.environ.get(SEEN_ENV) or "").strip():
+            return apps_seen()["excel"]
+        return bool(apps_running().get("excel"))
+    except Exception:  # noqa: BLE001 — a check that cannot answer says no
+        return False
+
+
 #: The files PowerPoint opens that ``pptx_edit`` may be asked to write (32-c).
 DECK_SUFFIXES = (".pptx", ".pptm", ".ppt", ".potx", ".ppsx")
 

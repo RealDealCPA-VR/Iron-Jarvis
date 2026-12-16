@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-#: The suffixes the canvas opens (34-a). Sheets wait for 34-c.
+#: The suffixes the BLOCK canvas opens (34-a); workbooks and charts: :func:`opens_on_canvas` (34-c).
 CANVAS_SUFFIXES = (".docx", ".md", ".markdown")
 #: At most this many blocks are returned for the canvas; the answer says when
 #: there were more ("truncated"), never a list that looks complete.
@@ -512,6 +512,16 @@ def file_sha256(path: Path) -> str:
 
 def is_canvas_file(path: "str | Path") -> bool:
     return Path(str(path)).suffix.lower() in CANVAS_SUFFIXES
+
+
+def opens_on_canvas(path: "str | Path") -> bool:
+    """34-c: a file the canvas opens and keeps versions of: a Word document or
+    a markdown file (blocks), a workbook (cells) or a chart (``.chart.json``).
+    :func:`is_canvas_file` stays the block canvas's own test."""
+    from .chart_file import is_chart_file
+    from .sheet_canvas import is_sheet_file
+
+    return is_canvas_file(path) or is_sheet_file(path) or is_chart_file(path)
 
 
 def blocks_of(path: "str | Path") -> "dict[str, Any]":
@@ -1111,9 +1121,21 @@ def compare_read(path: "str | Path") -> "tuple[list[str], bool, str]":
     ``/documents/versions/{id}/lines``)."""
     p = Path(path)
     suffix = p.suffix.lower()
-    if suffix not in CANVAS_SUFFIXES:
-        raise ValueError(f"the canvas opens Word documents and markdown files, not {suffix or p.name}")
-    lines, unread = _docx_compare(p) if suffix == ".docx" else _md_compare(p)
+    if suffix in CANVAS_SUFFIXES:
+        lines, unread = _docx_compare(p) if suffix == ".docx" else _md_compare(p)
+    else:
+        # 34-c: a workbook (every cell that holds something, as written) and
+        # a chart (its words and numbers) are compared the same way.
+        from .chart_file import chart_compare, is_chart_file
+        from .sheet_canvas import compare_read as sheet_compare
+        from .sheet_canvas import is_sheet_file
+
+        if is_sheet_file(p):
+            lines, _early, unread = sheet_compare(p, COMPARE_MAX_LINES + 1, COMPARE_MAX_CHARS + 1)
+        elif is_chart_file(p):
+            lines, unread = chart_compare(p)
+        else:
+            raise ValueError(f"the canvas opens documents, workbooks and charts, not {suffix or p.name}")
     cut = False
     if len(lines) > COMPARE_MAX_LINES:
         lines = lines[:COMPARE_MAX_LINES]

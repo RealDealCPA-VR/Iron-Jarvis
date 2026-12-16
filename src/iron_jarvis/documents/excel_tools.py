@@ -238,13 +238,16 @@ def _read_cells_map(path: Path, data: dict[str, Any], cell_range: "str | None") 
 
 
 def _apply_edits(path: Path, sheet: "str | None", edits: list[dict[str, Any]],
-                 add_sheets: list[str], features: "list[dict[str, Any]] | None" = None) -> dict[str, Any]:
+                 add_sheets: list[str], features: "list[dict[str, Any]] | None" = None,
+                 *, rich_text: bool = False) -> dict[str, Any]:
     from openpyxl import load_workbook
 
     # keep_vba MUST track the extension: this saves back over the SAME path, and
     # openpyxl drops the vbaProject part when keep_vba is False — a .xlsm saved
     # that way loses every macro and Excel often refuses to open it at all.
-    wb = load_workbook(str(path), keep_vba=path.suffix.lower() == ".xlsm")
+    # Idea 34-c: a change to a selected range keeps the rich text of every
+    # other cell (``rich_text``), which a plain load would flatten.
+    wb = load_workbook(str(path), keep_vba=path.suffix.lower() == ".xlsm", rich_text=rich_text)
     for name in add_sheets:
         if name not in wb.sheetnames:
             wb.create_sheet(title=name)
@@ -476,7 +479,11 @@ class ExcelEditTool(Tool):
         "file: read the results and report those numbers, never your own "
         "arithmetic. Untouched cells keep their formatting/formulas. Undoable. "
         "Note: exotic content (some charts, macros) may be simplified by the "
-        "editor — mention it when the workbook looks complex."
+        "editor — mention it when the workbook looks complex. "
+        "Cells the user SELECTED on the canvas beside the chat are changed with "
+        "`scope_range` (the selected range, e.g. 'Data!B2:D5') and `base_sha256`: "
+        "only cells inside it may be edited, every cell outside it is proven "
+        "unchanged by code (or nothing is written), and a version is kept."
     )
     input_schema = {
         "type": "object",
@@ -508,6 +515,17 @@ class ExcelEditTool(Tool):
                 "type": "array",
                 "description": "Excel's own features to add, each {op, ...} (see the description)",
                 "items": {"type": "object", "properties": {"op": {"type": "string"}, "sheet": {"type": "string"}}, "required": ["op"]},
+            },
+            "scope_range": {
+                "type": "string",
+                "description": (
+                    "The cells the user selected on the canvas ('Data!B2:D5'). Only these "
+                    "may change; every edit must name a cell inside it."
+                ),
+            },
+            "base_sha256": {
+                "type": "string",
+                "description": "The workbook's sha256 the selection was made on (given with the selection).",
             },
         },
         "required": ["path"],
@@ -558,6 +576,14 @@ class ExcelEditTool(Tool):
         edits = [e for e in (args.get("edits") or []) if isinstance(e, dict)]
         add_sheets = [str(s) for s in (args.get("add_sheets") or []) if str(s).strip()]
         features = args.get("features") or []
+        if str(args.get("scope_range") or "").strip():
+            # Idea 34-c: only the cells the user selected on the canvas.
+            if add_sheets or features:
+                return ToolResult(ok=False, error=(
+                    "only the selected cells may change, and adding sheets or Excel's own "
+                    "features reaches outside them, so nothing was changed"
+                ))
+            return await self._scoped(args, ctx, target, edits)
         if features:
             # Checked before the workbook is opened: a step only Excel itself
             # can make safely (a sort, an inserted row) is refused in words.
@@ -607,6 +633,89 @@ class ExcelEditTool(Tool):
             ok=True,
             output=said_apart(own, "\n".join(lines)),
             data={"path": rel, "abs_path": _abs, **result},
+        ), own)
+
+    async def _scoped(
+        self, args: dict[str, Any], ctx: ToolContext, target: Path, edits: "list[dict[str, Any]]",
+    ) -> ToolResult:
+        """Idea 34-c: change ONLY the cells the user selected on the sheet
+        canvas, proven by code (``sheet_canvas.apply_scoped``); checked and
+        written under the file's one lock; the workbook as it was is kept as a
+        version first and the change as a version made by Jarvis."""
+        from . import versions
+        from .excel_formula import OutsideFormula
+        from .sheet_canvas import SheetRefused, apply_scoped, file_sha256, split_scope
+
+        if target.suffix.lower() not in (".xlsx", ".xlsm"):
+            return ToolResult(ok=False, error=f"not an Excel workbook: {target.name}")
+        try:
+            sheet, rng = split_scope(args.get("scope_range"), str(args.get("sheet") or ""))
+        except SheetRefused as exc:
+            return ToolResult(ok=False, error=f"{exc}, so nothing was changed")
+        if args.get("sheet") and sheet and str(args.get("sheet")) != sheet:
+            return ToolResult(ok=False, error=(
+                f"the selected cells are on {sheet!r}, not {args.get('sheet')!r}, so nothing was changed"
+            ))
+        base = str(args.get("base_sha256") or "").strip().lower()
+        engine = ctx.engine
+        home = ctx.config.home
+
+        def _run() -> "tuple[dict[str, Any], Any]":
+            with versions.file_lock(target):
+                if versions.open_in_excel(target):
+                    raise SheetRefused(
+                        "this workbook is open in Excel, so nothing was changed here. Change it "
+                        "there (excel_live_edit changes the open workbook), or close it in Excel first"
+                    )
+                if base and file_sha256(target) != base:
+                    raise SheetRefused(
+                        "the workbook changed after the cells were selected, so nothing was changed. "
+                        "Open it again on the canvas and select the cells"
+                    )
+                if versions.keep_current(engine, home, target) is None:
+                    raise SheetRefused(
+                        "the workbook as it is now could not be kept as a version first, so nothing "
+                        "was changed"
+                    )
+                done = apply_scoped(target, target, edits, sheet, rng)
+                row = versions.record(
+                    engine, home, target, target.read_bytes(), made_by="jarvis",
+                    turn_id=getattr(ctx, "turn_id", "") or "",
+                    words=f"changed cells {done['range']} on {done['sheet']} ({done['applied']} edit(s))",
+                )
+                return done, row
+
+        try:
+            result, row = await asyncio.to_thread(_run)
+        except SheetRefused as exc:
+            return ToolResult(ok=False, error=str(exc))
+        except OutsideFormula as exc:
+            return ToolResult(ok=False, error=f"{exc} Nothing was changed.")
+        except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
+            return ToolResult(ok=False, error=_open_error(exc, target))
+        _abs = str(target.resolve())
+        try:
+            await ctx.event_bus.publish("document.version", {"path": _abs, "n": getattr(row, "n", 0)})
+        except Exception:  # noqa: BLE001 — the canvas also reads it when it opens
+            pass
+        rel = str(target.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
+        version_words = f" Kept as version {row.n}." if row is not None else " No version could be kept."
+        own = (
+            f"changed only {result['sheet']}!{result['range']} in {target.name}: applied "
+            f"{result['applied']} edit(s). Every cell outside it is unchanged.{version_words}\nSaved to: {_abs}"
+        )
+        lines: list[str] = []
+        for r in (result.get("results") or [])[:40]:
+            shown = (_shown(r["value"]) if "value" in r
+                     else f"NOT WORKED OUT ({r['error']})")
+            lines.append(f"{r['sheet']}!{r['cell']} {r['formula']} = {shown}")
+        if result.get("note"):
+            lines.append(result["note"])
+        return own_words(ToolResult(
+            ok=True,
+            output=said_apart(own, "\n".join(lines)) if lines else own,
+            data={"path": rel, "abs_path": _abs, **result, "scope_range": f"{result['sheet']}!{result['range']}",
+                  "version": getattr(row, "n", None)},
         ), own)
 
 

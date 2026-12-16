@@ -487,6 +487,9 @@ class ExcelNow(BaseModel):
 CANVAS_PATH_CHARS = 1_000
 CANVAS_IDS = 50
 CANVAS_TEXT_CHARS = 4_000
+#: 34-c: a sheet's name (Excel allows 31 characters) and a range, cut.
+CANVAS_SHEET_CHARS = 100
+CANVAS_RANGE_CHARS = 40
 
 
 class CanvasSelection(BaseModel):
@@ -501,11 +504,32 @@ class CanvasSelection(BaseModel):
     block_ids: list[str] = Field(default_factory=list)
     text: str = ""
     sha256: str = ""
+    #: 34-c: cells selected on the sheet canvas (a workbook): the sheet's
+    #: name and the range ("B2:D5"); checked by ``chat_turn.sheet_selection_of``.
+    sheet: str = ""
+    range: str = ""
+    #: 34-c: the chart on the canvas (a ``.chart.json`` file) was selected.
+    chart: bool = False
 
-    @field_validator("path", "text", "sha256", mode="before")
+    @field_validator("path", "text", "sha256", "sheet", "range", mode="before")
     @classmethod
     def _none_is_empty(cls, v: Any) -> Any:
         return "" if v is None else str(v)
+
+    @field_validator("sheet")
+    @classmethod
+    def _cut_sheet(cls, v: str) -> str:
+        return v[:CANVAS_SHEET_CHARS]
+
+    @field_validator("range")
+    @classmethod
+    def _cut_range(cls, v: str) -> str:
+        return v[:CANVAS_RANGE_CHARS]
+
+    @field_validator("chart", mode="before")
+    @classmethod
+    def _chart_bool(cls, v: Any) -> bool:
+        return v is True
 
     @field_validator("block_ids", mode="before")
     @classmethod
@@ -544,6 +568,20 @@ class BlockEditBody(BaseModel):
     base_sha256: str = Field(default="", max_length=64)
     row: int | None = Field(default=None, ge=1, le=100_000)
     column: int | None = Field(default=None, ge=1, le=10_000)
+
+
+class SheetEditBody(BaseModel):
+    """What the user typed into one cell on the sheet canvas (next leaps 34-c,
+    ``POST /documents/sheet/edit``): the workbook, the sheet, the cell
+    ("B3"), the cell's whole new text and the sha256 of the workbook the
+    canvas showed. ``documents/sheet_canvas.type_cell`` checks every field;
+    a text past a cell's bound is refused there in words, never cut."""
+
+    path: str = Field(default="", max_length=CANVAS_PATH_CHARS)
+    sheet: str = Field(default="", max_length=CANVAS_SHEET_CHARS)
+    cell: str = Field(default="", max_length=12)
+    text: str = Field(default="", max_length=40_000)
+    base_sha256: str = Field(default="", max_length=64)
 
 
 class PointedElement(BaseModel):

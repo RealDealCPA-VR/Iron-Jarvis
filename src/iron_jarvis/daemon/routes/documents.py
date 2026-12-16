@@ -19,6 +19,7 @@ from .. import app as _app
 from ..schemas import (
     BatchFolderBody,
     BlockEditBody,
+    SheetEditBody,
     DocEnhanceBody,
     DocumentOpenBody,
     ExcelGotoBody,
@@ -753,11 +754,11 @@ def register(app: FastAPI, d) -> None:
         look, the settings and the properties (round 4: the canvas says "No
         words changed" only over equal marks). Sync: FastAPI runs it on the
         threadpool."""
-        from ...documents.blocks import compare_read, file_sha256, is_canvas_file
+        from ...documents.blocks import compare_read, file_sha256, opens_on_canvas
 
         p = _preview_path(path)
-        if not is_canvas_file(p):
-            raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
+        if not opens_on_canvas(p):
+            raise HTTPException(status_code=422, detail="The canvas opens documents, workbooks and charts.")
         try:
             lines, cut, unread = compare_read(p)
             sha = file_sha256(p)
@@ -803,6 +804,120 @@ def register(app: FastAPI, d) -> None:
             except Exception:  # noqa: BLE001 — the canvas reads it again anyway
                 pass
         return out
+
+    # ------------------------------------------------------------------ #
+    # Idea 34-c: a workbook and a chart on the canvas. JSON only.
+    # ------------------------------------------------------------------ #
+    @app.get("/documents/sheet")
+    def document_sheet(path: str, sheet: str = "") -> dict[str, Any]:
+        """One sheet of a workbook for the sheet canvas
+        (``documents/sheet_canvas.sheet_view``: the cells through
+        ``excel_read``'s reader, each formula's text, ``locked`` when the
+        workbook holds what this canvas cannot keep) and ``open_in_excel``.
+        Sync: FastAPI runs it on the threadpool."""
+        from ...documents.sheet_canvas import is_sheet_file, sheet_view
+        from ...documents.versions import open_in_excel
+
+        p = _preview_path(path)
+        if not is_sheet_file(p):
+            raise HTTPException(status_code=422, detail="The sheet canvas opens .xlsx and .xlsm workbooks.")
+        try:
+            view = sheet_view(p, sheet or None)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=plain_failure("That workbook could not be read.", exc))
+        view["open_in_excel"] = open_in_excel(p)
+        return view
+
+    @app.post("/documents/sheet/edit")
+    async def document_sheet_edit(body: SheetEditBody) -> dict[str, Any]:
+        """34-c: what the user typed into one cell on the sheet canvas
+        (``documents/sheet_canvas.type_cell``): only that cell changes, proven
+        by code; the workbook as it was is kept as a version first and the
+        typed change is a version made by you. 409 when the workbook changed
+        after the canvas showed it or Excel has it open; 422 otherwise. Off
+        the loop."""
+        from ...documents.sheet_canvas import SheetRefused, type_cell
+
+        p = await asyncio.to_thread(_preview_path, body.path)
+        try:
+            out = await asyncio.to_thread(
+                type_cell, d.platform.engine, d.platform.config.home, p,
+                sheet=body.sheet, cell=body.cell, text=body.text, base_sha256=body.base_sha256,
+            )
+        except SheetRefused as exc:
+            code = 409 if exc.code in ("changed", "open_in_excel") else 422
+            raise HTTPException(status_code=code, detail=plain_failure("What you typed could not be saved.", exc))
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=plain_failure(
+                "This workbook could not be written, so what you typed was not saved. If it is open in "
+                "another program, close it there and try again.", exc,
+            ))
+        except Exception as exc:  # noqa: BLE001 — a real file must never crash the route
+            raise HTTPException(status_code=422, detail=plain_failure(
+                "What you typed could not be saved. Nothing was changed.", exc,
+            ))
+        if out.get("changed"):
+            try:
+                await d.platform.event_bus.publish(
+                    "document.version",
+                    {"path": out["path"], "n": (out.get("version") or {}).get("n", 0)},
+                )
+            except Exception:  # noqa: BLE001 — the canvas reads it again anyway
+                pass
+        return out
+
+    @app.get("/documents/chart")
+    def document_chart(path: str) -> dict[str, Any]:
+        """34-c: a chart file (``.chart.json``) for the canvas: the chart, the
+        file's sha256 (the selection's base). 422 in words when the file is
+        not a chart this app draws."""
+        from ...documents.chart_file import ChartRefused, is_chart_file, read_chart
+        from ...documents.sheet_canvas import file_sha256
+
+        p = _preview_path(path)
+        if not is_chart_file(p):
+            raise HTTPException(status_code=422, detail="The canvas opens charts saved as .chart.json files.")
+        try:
+            chart = read_chart(p)
+            sha = file_sha256(p)
+        except (ChartRefused, OSError) as exc:
+            raise HTTPException(status_code=422, detail=plain_failure("That chart could not be read.", exc))
+        return {"kind": "chart", "path": str(p), "name": p.name, "sha256": sha, "chart": chart}
+
+    def _version_copy(version_id: str, read: Any) -> dict[str, Any]:
+        """34-c: *read* (a reader of a path) over a kept version's sha-checked
+        copy, named so it reads as the same kind of file."""
+        import tempfile
+
+        from ...documents.versions import copy_suffix, read_copy
+
+        v = _version_or_404(version_id)
+        try:
+            data = read_copy(v)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=410, detail=plain_failure("That version could not be read.", exc))
+        with tempfile.TemporaryDirectory(prefix="ij-version-") as tmp:
+            copy = Path(tmp) / f"v{v.n}{copy_suffix(v.path)}"
+            copy.write_bytes(data)
+            try:
+                out = read(copy)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
+        return {**out, "path": v.path, "name": Path(v.path).name, "version": v.n}
+
+    @app.get("/documents/versions/{version_id}/sheet")
+    def document_version_sheet(version_id: str, sheet: str = "") -> dict[str, Any]:
+        """34-c: one kept version of a workbook, to look at before restoring it."""
+        from ...documents.sheet_canvas import sheet_view
+
+        return _version_copy(version_id, lambda c: sheet_view(c, sheet or None))
+
+    @app.get("/documents/versions/{version_id}/chart")
+    def document_version_chart(version_id: str) -> dict[str, Any]:
+        """34-c: one kept version of a chart, to look at before restoring it."""
+        from ...documents.chart_file import read_chart
+
+        return _version_copy(version_id, lambda c: {"kind": "chart", "chart": read_chart(c)})
 
     @app.get("/documents/versions")
     def document_versions(path: str) -> dict[str, Any]:

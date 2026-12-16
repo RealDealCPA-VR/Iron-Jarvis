@@ -2196,6 +2196,192 @@ def canvas_of(body) -> "tuple[str, list[str], str, str] | None":
         return None
 
 
+#: Next leaps 34-c: what the model is told to do with cells selected on the
+#: sheet canvas, and with a chart selected on the canvas.
+CANVAS_SHEET_USE = (
+    "To change them, call excel_edit with this path, scope_range set to exactly the selected "
+    "range as given, base_sha256 as given, and edits only to cells inside that range. Only the "
+    "selected cells may change: an edit that names any other cell, or a change that touches "
+    "anything outside the range, is refused by code and writes nothing, so never change another "
+    "cell to make it fit. Answer about the selection from the cells below."
+)
+CANVAS_CHART_USE = (
+    "To change it, call write_document with this path, content set to the WHOLE chart as JSON "
+    '(the same shape as a ```chart block: "type", "title", "unit", "labels", "series", and "x" '
+    "for a scatter chart) and base_sha256 as given: the file is replaced by what you write, and "
+    "a version is kept. To put it into a document, write that document with a line "
+    "![Its title](the chart's path) where it goes. Answer about the chart from the JSON below."
+)
+_SHEET_RANGE_RX = _re.compile(
+    r"^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}(?::\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})?$"
+)
+
+
+def _canvas_path(cv) -> str:
+    raw = str(getattr(cv, "path", "") or "")
+    path = "".join(ch for ch in raw if ch >= " " and ch not in "\x7f\u2028\u2029").strip()
+    return path if path and Path(path).is_absolute() else ""
+
+
+def _canvas_sha(cv) -> str:
+    sha = str(getattr(cv, "sha256", "") or "").strip().lower()
+    return sha if _re.fullmatch(r"[0-9a-f]{64}", sha) else ""
+
+
+def sheet_selection_of(body) -> "tuple[str, str, str, str] | None":
+    """34-c: a turn's cells selected on the sheet canvas as ``(path, sheet,
+    range, sha256)``, checked (an absolute path of a workbook, a range shaped
+    like ``B2:D5``), or None. Never raises."""
+    cv = getattr(body, "canvas", None)
+    if cv is None:
+        return None
+    try:
+        from ..documents.sheet_canvas import is_sheet_file, norm_range
+
+        path = _canvas_path(cv)
+        rng = str(getattr(cv, "range", "") or "").strip()
+        if not path or not is_sheet_file(path) or not _SHEET_RANGE_RX.match(rng):
+            return None
+        sheet = " ".join(str(getattr(cv, "sheet", "") or "").split())
+        return path, sheet, norm_range(rng), _canvas_sha(cv)
+    except Exception:  # noqa: BLE001 — an optional block never costs the turn
+        return None
+
+
+def chart_selection_of(body) -> "tuple[str, str] | None":
+    """34-c: a turn's chart selected on the canvas as ``(path, sha256)``
+    (an absolute path of a ``.chart.json`` file, ``chart`` set), or None.
+    Never raises."""
+    cv = getattr(body, "canvas", None)
+    if cv is None or getattr(cv, "chart", False) is not True:
+        return None
+    try:
+        from ..documents.chart_file import is_chart_file
+
+        path = _canvas_path(cv)
+        if not path or not is_chart_file(path):
+            return None
+        return path, _canvas_sha(cv)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def canvas_tool_of(body) -> str:
+    """34-c: the change a canvas selection arms ("" when there is none): a
+    part of a document ``docx_edit``, cells of a workbook ``excel_edit``, a
+    chart ``write_document``."""
+    if canvas_of(body) is not None:
+        return "docx_edit"
+    if sheet_selection_of(body) is not None:
+        return "excel_edit"
+    if chart_selection_of(body) is not None:
+        return "write_document"
+    return ""
+
+
+def _gate(path: str) -> str:
+    """Why *path* may not be read here ("" when it may). BLOCKING."""
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+
+    ok, why = fs_read_ok(path)
+    if not ok or is_protected_path(path):
+        return why or "Iron Jarvis may not read that file."
+    if not Path(path).is_file():
+        return "That file is not there any more."
+    return ""
+
+
+def _sheet_read(path: str, sheet: str, rng: str) -> "tuple[str, str, str, str, str]":
+    """34-c: the selected cells read from the workbook itself (BLOCKING):
+    ``(table, sheet found, range, sha256, refusal)``."""
+    from ..documents.sheet_canvas import selected_cells
+
+    refusal = _gate(path)
+    if refusal:
+        return "", "", rng, "", refusal
+    text, found, rng, sha = selected_cells(path, sheet, rng)
+    return text, found, rng, sha, ""
+
+
+def _chart_read(path: str) -> "tuple[str, str, str]":
+    """34-c: the selected chart read from its file (BLOCKING): ``(JSON,
+    sha256, refusal)``."""
+    import json as _json
+
+    from ..documents.chart_file import ChartRefused, read_chart
+    from ..documents.sheet_canvas import file_sha256
+
+    refusal = _gate(path)
+    if refusal:
+        return "", "", refusal
+    try:
+        chart = read_chart(path)
+    except (ChartRefused, OSError) as exc:
+        return "", "", f"it is not a chart this app draws ({exc})."
+    return _json.dumps(chart, ensure_ascii=False, indent=1), file_sha256(path), ""
+
+
+async def _fenced(d, inner: str, source: str) -> str:
+    from ..computeruse.safety import wrap_untrusted
+    from ..core.promptguard import publish_blocked, scan_context
+
+    scan = await asyncio.to_thread(scan_context, inner, source=source, cap=None)
+    if scan.blocked:
+        publish_blocked(getattr(getattr(d, "platform", None), "event_bus", None), "chat", scan)
+    return wrap_untrusted(scan.text)
+
+
+async def _sheet_or_chart_section(d, body) -> str:
+    """34-c: the "Selected on the canvas" block for cells of a workbook or a
+    chart, read from the FILE (never the page's copy), fenced and scanned as
+    untrusted data; the words outside the fence are Iron Jarvis's own. ""
+    when the selection is neither."""
+    from ..computeruse.safety import detect_injection
+
+    sheet_sel = sheet_selection_of(body)
+    chart_sel = None if sheet_sel else chart_selection_of(body)
+    if sheet_sel is None and chart_sel is None:
+        return ""
+    path = (sheet_sel or chart_sel)[0]
+    client_sha = (sheet_sel or chart_sel)[-1]
+    if detect_injection(path).get("flagged"):
+        return "\n\n" + "\n".join([CANVAS_HEADING, "A part of a file was selected; its name was withheld."])
+    if sheet_sel is not None:
+        _path, sheet, rng, _sha = sheet_sel
+        text, found, rng, sha, refusal = await asyncio.to_thread(_sheet_read, path, sheet, rng)
+        if refusal:
+            return "\n\n" + "\n".join([CANVAS_HEADING, f"Cells of a workbook were selected, but {refusal}"])
+        lines = [
+            CANVAS_HEADING,
+            "The user selected cells of a workbook on the canvas beside this chat. "
+            '"This", "these", "here" and "the selection" mean those cells unless the user says otherwise.',
+            f"File: {path}",
+        ]
+        if not found:
+            lines.append("The selected sheet is no longer in the workbook (it changed since); ask the user to select again.")
+            return "\n\n" + "\n".join(lines)
+        quoted = "'" + found.replace("'", "''") + "'"
+        lines += [f"Selected range: {quoted}!{rng}", f"base_sha256: {sha}"]
+        if client_sha and client_sha != sha:
+            lines.append("The workbook changed after the cells were selected: say so, and ask the user to select again.")
+        lines += [CANVAS_SHEET_USE, CANVAS_UNTRUSTED_LINE, await _fenced(d, text, "the cells selected on the canvas")]
+        return "\n\n" + "\n".join(lines)
+    text, sha, refusal = await asyncio.to_thread(_chart_read, path)
+    if refusal:
+        return "\n\n" + "\n".join([CANVAS_HEADING, f"A chart was selected, but {refusal}"])
+    lines = [
+        CANVAS_HEADING,
+        "The user selected a chart on the canvas beside this chat. "
+        '"This", "it" and "the chart" mean that chart unless the user says otherwise.',
+        f"File: {path}",
+        f"base_sha256: {sha}",
+    ]
+    if client_sha and client_sha != sha:
+        lines.append("The chart changed after it was selected: say so, and ask the user to select it again.")
+    lines += [CANVAS_CHART_USE, CANVAS_UNTRUSTED_LINE, await _fenced(d, text, "the chart selected on the canvas")]
+    return "\n\n" + "\n".join(lines)
+
+
 def _canvas_read(path: str, ids: "list[str]") -> "tuple[str, list[str], str, str]":
     """The selected blocks read from the file itself (BLOCKING): ``(markdown,
     ids found, sha256, refusal)``. The read gate first; "" + why when it may
@@ -2220,7 +2406,12 @@ async def _canvas_section(d, body) -> str:
     outside the fence are Iron Jarvis's own. Never raises."""
     sel = canvas_of(body)
     if sel is None:
-        return ""
+        try:
+            # 34-c: cells of a workbook, or a chart.
+            return await _sheet_or_chart_section(d, body)
+        except Exception:  # noqa: BLE001 — an optional block never costs the turn
+            log.warning("the canvas block could not be prepared; omitting it", exc_info=True)
+            return ""
     try:
         from ..computeruse.safety import detect_injection, wrap_untrusted
         from ..core.promptguard import publish_blocked, scan_context
@@ -7803,14 +7994,17 @@ def _resolve_armed_tools(
     # their own act, like "Use it in this chat": the change that touches only
     # that part (``docx_edit`` with ``scope_blocks``) is armed whatever the
     # words say and whatever Auto tools is set to, under the same ceiling.
+    # 34-c: cells of a workbook arm ``excel_edit`` (with ``scope_range``) and
+    # a chart ``write_document``, the same way.
+    _canvas_tool = canvas_tool_of(body)
     if (
-        canvas_of(body) is not None
+        _canvas_tool
         and (_ceiling >= _MAX_ARMED_TOOLS or len(explicit) + len(auto) < _ceiling)
-        and "docx_edit" not in explicit
-        and "docx_edit" not in auto
-        and d.platform.registry.get("docx_edit") is not None
+        and _canvas_tool not in explicit
+        and _canvas_tool not in auto
+        and d.platform.registry.get(_canvas_tool) is not None
     ):
-        auto.append("docx_edit")
+        auto.append(_canvas_tool)
     # v1.467.0: the read tools that reach the open workbook through a "live:"
     # path (tracing, grouped totals) ride with the look, and tracing rides
     # with any spreadsheet tool the turn already has. Each only while the
