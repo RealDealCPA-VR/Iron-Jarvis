@@ -37,10 +37,13 @@ Never the home folder, the main folder itself, ``/run`` or ``/var`` (where
 the sockets of the PC's services are), ``--share-net``, a ``--dev-bind`` or an
 added capability (:data:`NEVER_FLAGS`).
 
-WEAKER THAN A CONTAINER, AND SAID SO: it hides the PC's other files and the
-network, but every command shares the PC's own system core (the kernel) with
-the user's other programs, so a fault in that core could reach out where a
-Docker or Podman room's small Linux machine could not. The record and
+WEAKER THAN A CONTAINER, AND SAID SO: it hides the network and every folder
+of the PC it does not show (review 4 of 29-c: it SHOWS the system folders,
+the main folder's packages and a borrowed program's folder read-only, so no
+sentence of it says "only the copy" or "none of your other files"), but
+every command shares the PC's own system core (the kernel) with the user's
+other programs, so a fault in that core could reach out where a Docker or
+Podman room's small Linux machine could not. The record and
 Settings say it in those words (``harness/night_room.SEALED_BWRAP``,
 :data:`WEAKER`).
 
@@ -160,9 +163,9 @@ NO_ROOM = (
 )
 #: What Settings and the doctor say beside "ready (bubblewrap)".
 WEAKER = (
-    "Nothing to download or set up: it uses this PC's own programs, read-only. It hides your other files and "
-    "the network, but it shares this PC's system core with your other programs, so it is weaker than a "
-    "sealed room made by Docker or Podman."
+    "Nothing to download or set up: it holds each task's copy of the folder and shows this PC's own programs "
+    "and your main folder's packages, read-only. It has no network, but it shares this PC's system core with "
+    "your other programs, so it is weaker than a sealed room made by Docker or Podman."
 )
 #: The probe's own line inside the room.
 PROBE_SCRIPT = "cat /proc/net/dev; echo ij-room-ok"

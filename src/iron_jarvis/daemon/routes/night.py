@@ -1109,9 +1109,11 @@ SEALED_MODEL_NOTE = (
 #: 29-c: the same for a room bubblewrap made (no image: the PC's own
 #: programs, read-only; each command is a room of its own).
 SEALED_MODEL_NOTE_BWRAP = (
-    "Your commands run in a sealed room: this Linux PC's own programs, read-only, with only this task's copy "
-    "of the folder at /workspace, no network and none of the PC's other files. The main folder's .venv and "
-    "node_modules are there read-only when it has them, and nothing can be downloaded or installed now. "
+    "Your commands run in a sealed room with no network: this task's copy of the folder at /workspace (the "
+    "only place you can change), and, read-only, this Linux PC's system folders (/usr, /etc, /opt) with their "
+    "programs. The main folder's .venv and node_modules, and the folder of the Python or Node they use when it "
+    "is installed elsewhere, are there read-only when it has them, and nothing can be downloaded or installed "
+    "now. "
     "Most programs installed in the user's home folder are NOT there (uv in ~/.local/bin, cargo in ~/.cargo/bin): "
     "run the .venv's own programs instead (python -m pytest, not uv run pytest). Every command starts fresh "
     "and nothing it leaves running outlives it: run each command with your shell tool and wait for it. Iron "

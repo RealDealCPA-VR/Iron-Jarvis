@@ -287,7 +287,7 @@ export function roomHoldsWords(room: SessionRoom): string {
   if (room.kind === "bwrap") {
     // 29-c: no image: the PC's own programs and the main folder's packages, read-only.
     const pk = room.packages.length ? `, your main folder's ${room.packages.join(" and ")}` : "";
-    return `It holds only this session's copy of the folder, with this PC's own programs${pk}, read-only. No network, none of your other files.`;
+    return `It holds this session's copy of the folder, and shows this PC's system folders and programs${pk}, read-only. No network.`;
   }
   const pk = room.packages.length ? `, its packages (${room.packages.join(", ")})` : "";
   return `It holds only this session's copy of the folder${pk}. No network, none of your other files.`;

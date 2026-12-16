@@ -50,8 +50,8 @@ log = logging.getLogger(__name__)
 
 #: The words of the switch.
 NEEDS_COPY = (
-    "The sealed room holds only a session's own copy of the folder, and this session works in the folder "
-    "itself. Start a new session with the sealed room on: it gets its own copy."
+    "The sealed room holds a session's own copy of the folder, never the folder itself, and this session "
+    "works in the folder itself. Start a new session with the sealed room on: it gets its own copy."
 )
 NO_FOLDER = "A session with no folder cannot use the sealed room: start one in a folder."
 HELD = (
@@ -82,9 +82,11 @@ MODEL_NOTE = (
 #: 29-c: the same for a room bubblewrap made (no image, each command a room
 #: of its own, so nothing it leaves running outlives it and it has no page door).
 MODEL_NOTE_BWRAP = (
-    "Your commands run in a sealed room: this Linux PC's own programs, read-only, with only this session's "
-    "copy of the folder at /workspace, no network and none of the PC's other files. The main folder's .venv "
-    "and node_modules are there read-only when it has them, and nothing can be downloaded or installed now. "
+    "Your commands run in a sealed room with no network: this session's copy of the folder at /workspace "
+    "(the only place you can change), and, read-only, this Linux PC's system folders (/usr, /etc, /opt) with "
+    "their programs. The main folder's .venv and node_modules, and the folder of the Python or Node they use "
+    "when it is installed elsewhere, are there read-only when it has them, and nothing can be downloaded or "
+    "installed now. "
     "Most programs installed in the user's home folder are NOT there (uv in ~/.local/bin, cargo in ~/.cargo/bin): "
     "run the .venv's own programs instead (python -m pytest, not uv run pytest). Every command starts fresh: a "
     "program you start in the background runs on a network of its own, so no page it serves can be seen from "

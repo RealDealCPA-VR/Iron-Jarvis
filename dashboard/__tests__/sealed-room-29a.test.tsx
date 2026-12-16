@@ -179,9 +179,9 @@ describe("Settings › Night shift's sealed room line", () => {
 
   it("29-c: a room bubblewrap makes says so, and that it is weaker, with nothing to set up", async () => {
     const note =
-      "Nothing to download or set up: it uses this PC's own programs, read-only. It hides your other files and " +
-      "the network, but it shares this PC's system core with your other programs, so it is weaker than a " +
-      "sealed room made by Docker or Podman.";
+      "Nothing to download or set up: it holds each task's copy of the folder and shows this PC's own programs " +
+      "and your main folder's packages, read-only. It has no network, but it shares this PC's system core with " +
+      "your other programs, so it is weaker than a sealed room made by Docker or Podman.";
     api.room = { ready: true, engine: "bubblewrap", kind: "bwrap", note, reason: "", on: true, folders: [] };
     render(<SealedRoomLine />);
     expect((await screen.findByTestId("sealed-room-status")).textContent).toBe("Sealed room: ready (bubblewrap)");

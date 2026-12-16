@@ -643,8 +643,69 @@ async def test_from_chat_a_yes_downloads_nothing_where_bubblewrap_makes_the_room
     assert "or on Linux bubblewrap, which needs nothing set up" in RBT.CodingSessionSealedTool.description
     assert "(bubblewrap's room has none)" in RBT.CodingSessionSealedTool.description
     help_ = schema.get("night_sealed").help
-    assert "or on Linux with bubblewrap" in help_ and "with bubblewrap there is nothing to set up and nothing is asked" \
-        in help_
+    assert "On Linux with bubblewrap instead" in help_ and "there is nothing to set up and nothing is asked" in help_
+
+
+#: Review 4 of 29-c: what bubblewrap's room SHOWS read-only, so no sentence a
+#: bubblewrap PC reaches may say the room holds only the copy, or none of the
+#: user's other files.
+_NEVER_SAID_OF_BWRAP = (
+    "holds only", "held only", "none of your other files", "none of the user's other files",
+    "none of the PC's other files", "Your home folder, your other projects",
+)
+
+
+def _bwrap_part(text: str, start: str) -> str:
+    """The bubblewrap clause of a sentence that names both rooms."""
+    assert start in text, start
+    return text[text.index(start):]
+
+
+def test_no_sentence_says_bubblewrap_s_room_holds_only_the_copy():
+    """Review 4 of 29-c: bubblewrap's room shows, read-only, the PC's system
+    folders, the main folder's .venv and node_modules and the folder of a
+    Python or Node installed elsewhere (``borrowed``/``tool_prefix``). Every
+    sentence a bubblewrap PC reaches says what it can read, never "only" or
+    "none of your other files": the setting's help, both chat tools, what
+    the model is told (a session's and a night task's), the switch's refusal,
+    Settings' note, the record, and this release's Handbook section."""
+    from iron_jarvis.daemon.routes.night import SEALED_MODEL_NOTE_BWRAP
+    from iron_jarvis.harness.night_room import SEALED_BWRAP
+    from iron_jarvis.harness.sealed_session import MODEL_NOTE_BWRAP, NEEDS_COPY
+    from iron_jarvis.settings import records_build as RBT
+    from iron_jarvis.settings import schema
+
+    shows = "/usr, /etc, /opt"
+    parts = {
+        "setting": _bwrap_part(schema.get("night_sealed").help, "On Linux with bubblewrap instead"),
+        "night_room_set": _bwrap_part(RBT.NightRoomSetTool.description, "on Linux with bubblewrap it holds"),
+        "coding_session_sealed": _bwrap_part(RBT.CodingSessionSealedTool.description, "with bubblewrap it holds"),
+        "session model": MODEL_NOTE_BWRAP,
+        "night model": SEALED_MODEL_NOTE_BWRAP,
+    }
+    for name, text in parts.items():
+        for said in _NEVER_SAID_OF_BWRAP:
+            assert said not in text, (name, said)
+        assert shows in text and "read-only" in text and ".venv" in text, name
+        assert "Python or Node" in text, name
+    for name, text in {"refusal": NEEDS_COPY, "Settings": RB.WEAKER, "record": SEALED_BWRAP,
+                       "chat": RBT.ROOM_BWRAP_WORDS}.items():
+        for said in _NEVER_SAID_OF_BWRAP:
+            assert said not in text, (name, said)
+    assert "read-only" in RB.WEAKER and "It has no network" in RB.WEAKER
+    # this release's Handbook section
+    import re
+
+    hb = (Path(__file__).resolve().parents[1] / "docs" / "HANDBOOK.md").read_text(encoding="utf-8")
+    hb = hb.replace("\r\n", "\n")
+    head = re.search(r"^## On Linux, the sealed room is ready with nothing to download \(v[0-9.]+\)$", hb, re.M)
+    assert head is not None
+    section = hb[head.end():].split("\n## ", 1)[0]
+    for said in _NEVER_SAID_OF_BWRAP:
+        assert said not in section, said
+    flat = " ".join(section.split())
+    assert "the folder of the Python your `.venv` was made from, or of your Node" in flat
+    assert "`/usr`, `/etc`, `/opt`" in flat
 
 
 def test_a_bubblewrap_tasks_tests_never_say_its_main_folders_code_ran():
@@ -738,7 +799,13 @@ async def test_iron_jarvis_own_folder_in_a_system_folder_means_no_bubblewrap_roo
     R.note_app_home(str(home))
     why = RB.HOME_IN_SYSTEM.format(top=str(own))
     assert RB.home_misfit(home) == why
+    assert R.bwrap_status() == R.Status(False, BWRAP, why)  # the remembered answer
+    # review 4: a FRESH ask (the memory dropped, or "check again") says the
+    # same: the home check holds on the probe's own path too
+    R.forget_status()
     assert R.bwrap_status() == R.Status(False, BWRAP, why)
+    assert R.bwrap_status(refresh=True) == R.Status(False, BWRAP, why)
+    R.forget_status()
     st = R.status()
     assert st.ready is False and st.kind == "" and st.reason == f"{R.NO_ENGINE} {why}"
     # night tasks: as before, and why

@@ -217,7 +217,7 @@ export const NOT_NOW_WORDS = "Not now";
 /** The mark on a sealed session (its header and its row in the list). */
 export const SEALED_MARK = "Sealed";
 export const SEALED_MARK_TITLE =
-  "Sealed room: this session's commands and programs run in a box that holds only its own copy of the folder, with no network";
+  "Sealed room: this session's commands and programs run in a box with its own copy of the folder and no network";
 
 export type SealedState = "ready" | "getting_ready" | "not_ready";
 
@@ -280,7 +280,7 @@ export function sealedStateLine(s: SessionSealed | null): string {
 
 /** The start box's switch, in words. */
 export const SEALED_START_TITLE =
-  "Run this session's commands and programs in a sealed room: a box with only its own copy of this folder, no network and none of your other files";
+  "Run this session's commands and programs in a sealed room: a box with its own copy of this folder and no network";
 
 /** The card's sentence when a SESSION asks for a folder's room (the same
  *  answer is kept for the folder's night tasks). */

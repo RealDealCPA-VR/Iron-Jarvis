@@ -80,7 +80,9 @@ import { HarnessSidebar } from "@/components/harness/HarnessSidebar";
 import { startCreateBody } from "@/components/harness/HarnessStartComposer";
 import { decodeFolders, decodeSessionView } from "@/lib/buildSessions";
 import {
+  SEALED_MARK_TITLE,
   SEALED_OFF_ASK,
+  SEALED_START_TITLE,
   decodeSessionSealed,
   sealedRefusal,
   sealedStateLine,
@@ -312,8 +314,8 @@ describe("the words and the reads", () => {
     const room = got.room!;
     expect(roomHeadline(room)).toBe("Sealed room: ready (bubblewrap)");
     expect(roomHoldsWords(room)).toBe(
-      "It holds only this session's copy of the folder, with this PC's own programs, your main folder's .venv and " +
-        "node_modules, read-only. No network, none of your other files.",
+      "It holds this session's copy of the folder, and shows this PC's system folders and programs, your main " +
+        "folder's .venv and node_modules, read-only. No network.",
     );
     expect(noDoorWords(room)).toBe(
       "It has no page door: in a room bubblewrap makes, each command has a network of its own, so a page served in " +
@@ -321,6 +323,13 @@ describe("the words and the reads", () => {
     );
     for (const w of [roomHeadline(room), roomHoldsWords(room), noDoorWords(room)]) {
       expect(w).not.toMatch(/sandbox|container|kernel|bwrap/i);
+    }
+    // review 4 of 29-c: bubblewrap's room SHOWS the PC's system folders and the
+    // main folder's packages, so no words a bubblewrap PC shows say "only" or
+    // "none of your other files" (the Session tab, the mark's and the switch's titles)
+    for (const w of [roomHoldsWords(room), SEALED_MARK_TITLE, SEALED_START_TITLE]) {
+      expect(w).not.toMatch(/holds only|with only|none of your other files/);
+      expect(w).toMatch(/no network/i);
     }
     // a room with an image is unchanged
     const dk = decodePrograms({ programs: [], others: 0, room: { on: true, state: "ready", image: "node:22", packages: [] } }).room!;

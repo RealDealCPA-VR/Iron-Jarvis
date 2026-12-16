@@ -42,9 +42,9 @@ const SIZES = [
 
 /** The daemon's own words (room_bwrap.WEAKER, sealed_session.NO_DOOR_BWRAP). */
 const NOTE =
-  "Nothing to download or set up: it uses this PC's own programs, read-only. It hides your other files and " +
-  "the network, but it shares this PC's system core with your other programs, so it is weaker than a " +
-  "sealed room made by Docker or Podman.";
+  "Nothing to download or set up: it holds each task's copy of the folder and shows this PC's own programs " +
+  "and your main folder's packages, read-only. It has no network, but it shares this PC's system core with " +
+  "your other programs, so it is weaker than a sealed room made by Docker or Podman.";
 const NO_DOOR =
   "It has no page door: in a room bubblewrap makes, each command has a network of its own, so a page " +
   "served in it cannot be seen here.";
@@ -168,8 +168,8 @@ for (const size of SIZES) {
     await expect(room).toBeVisible({ timeout: 30_000 });
     await expect(room.locator("p").first()).toHaveText("Sealed room: ready (bubblewrap)");
     await expect(room).toContainText(
-      "It holds only this session's copy of the folder, with this PC's own programs, your main folder's .venv and " +
-        "node_modules, read-only. No network, none of your other files.",
+      "It holds this session's copy of the folder, and shows this PC's system folders and programs, your main " +
+        "folder's .venv and node_modules, read-only. No network.",
     );
     await expect(page.getByTestId("session-rail-room-no-door")).toHaveText(NO_DOOR);
     await room.scrollIntoViewIfNeeded();

@@ -138,11 +138,15 @@ app's package asks for it, so it is usually there already. There is nothing to
 download and nothing to set up: no image, no install step, and Tonight asks
 nothing.
 
-**What the room holds.** This PC's own programs, read-only; the task's own copy
-of the folder; and, when your main folder has them, its `.venv` and
-`node_modules`, read-only, so tests run with the packages you already
-installed. Your home folder, your other projects and the network are not
-there, so nothing can be downloaded or installed inside it.
+**What the room holds.** The task's own copy of the folder, the only place its
+commands can change. Read-only, it also shows this PC's system folders (`/usr`,
+`/etc`, `/opt` and the like) with the programs in them; when your main folder
+has them, its `.venv` and `node_modules`, so tests run with the packages you
+already installed; and the folder of the Python your `.venv` was made from, or
+of your Node, when it is installed elsewhere (in your home folder, say, as uv
+and nvm do). So unlike a Docker or Podman room, it is not a room with only the
+task's copy in it. The network is not there, so nothing can be downloaded or
+installed inside it.
 
 **Programs in your home folder.** Most programs you installed in your home
 folder are not in the room either: `uv` in `~/.local/bin` and `cargo` in
