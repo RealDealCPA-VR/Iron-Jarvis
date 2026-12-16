@@ -300,6 +300,7 @@ def test_notes_taken_back_hide_the_recap_settle_its_items_and_it_is_asked_again(
     undo = {"pre_inline": json.dumps({"paths": [], "mode": "raw", "sha256": {}, "recording_id": job.id})}
     out = asyncio.run(tool.revert(undo, ctx))
     assert out.ok and not Path(job.state["notes"]).exists()
+    assert _recap(scene, ref).reason == R.WHY_NOTES_GONE, "taken away by the Undo itself"
     told = _block(scene)
     assert "Decided:" not in told and "From the meeting" not in told, "taken back: never told again"
     assert "Call with the design team" in told, "the chat itself is still listed"
@@ -344,18 +345,47 @@ def test_an_edited_notes_file_is_no_longer_the_record(scene):
         "the rewritten recap no longer lists the notes' item"
 
 
-def test_notes_removed_by_hand_end_the_recap_and_settle_its_items_at_the_next_pass(scene):
+@pytest.mark.parametrize("swept", [True, False], ids=["the sweep", "the chat's own pass"])
+def test_notes_removed_by_hand_end_the_recap_and_settle_its_items_at_the_next_pass(scene, swept):
     ref = _chat(scene, minutes_ago=30.0)
     job = _notes(scene, ref)
     _pass(scene)
     assert any(status == "open" for _t, status in _open_items(scene, ref))
     Path(job.state["notes"]).unlink()
     assert "From the meeting" not in _block(scene)
+    R.reset_calls()
+    if not swept:
+        R._SWEPT_AT[:] = [R.time.monotonic()]  # the sweep ran a moment ago: the chat's pass meets it
     _pass(scene)
     row = _recap(scene, ref)
     assert row.state == RECAP_NONE and row.reason == R.WHY_SHORT
     assert all(status != "open" for _t, status in _open_items(scene, ref)), \
         "the recap that carried them is gone: its items are settled in the same write"
+
+
+def test_an_old_chats_notes_edited_by_hand_settle_its_items_at_the_sweep(scene):
+    ref = _chat(scene)
+    job = _notes(scene, ref)
+    _pass(scene)
+    old = utcnow() - timedelta(days=R.LOOK_BACK_DAYS + 6)
+    with session_scope(scene.engine) as db:
+        rec = db.get(ChatThreadRecord, ref)
+        rec.updated_at = old
+        db.add(rec)
+        row = db.get(WorkRecap, f"chat:{ref}")
+        row.source_updated = R.stamp_of(old)
+        db.add(row)
+        db.commit()
+    assert "From the meeting" in _block(scene), "an old chat's recap is still told"
+    notes = Path(job.state["notes"])
+    notes.write_text(notes.read_text(encoding="utf-8").replace("March", "April"), encoding="utf-8")
+    assert "From the meeting" not in _block(scene)
+    R.reset_calls()
+    _pass(scene)
+    row = _recap(scene, ref)
+    assert row.state == RECAP_NONE and row.reason == R.WHY_NOTES_GONE and row.text == ""
+    assert all(status != "open" for _t, status in _open_items(scene, ref))
+    assert len(scene.calls) == 1, "too old to be asked again: nothing is sent"
 
 
 def test_notes_written_soon_after_a_recap_are_asked_about_without_the_hour(scene):

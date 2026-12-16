@@ -904,6 +904,7 @@ def reset_calls() -> None:
     """Tests: forget what this process remembers (as a restart does)."""
     _CALLS.clear()
     _WAITING.clear()
+    _SWEPT_AT.clear()
 
 
 def _wait(wid: str, seconds: float = WAIT_RETRY_S) -> None:
@@ -1128,36 +1129,63 @@ def notes_part(meetings: "list[dict[str, Any]]") -> str:
     return "\n\n".join(parts)
 
 
-def notes_taken_back(engine: Any, thread_id: str) -> int:
-    """Idea 33-c: a recording's notes were taken back (the Undo of
-    ``transcribe_recording`` removed them): the open items carried from a
-    recap of that chat which counted notes no longer on record are SETTLED
-    now, in one write under ``open_items.WRITING`` (the lock every carrier of
-    recap lines takes), not at the next pass. The recap itself is no longer
-    told anywhere (:func:`current_for`) and the next pass writes it again.
-    How many items were settled. BLOCKING. Never raises."""
+#: Idea 33-c: why a recap that counted a recording's notes was taken away.
+WHY_NOTES_GONE = "the recording's notes it was written from are no longer on record"
+#: Idea 33-c: how often a pass looks for kept recaps whose notes are gone,
+#: whatever the age of their chat (:func:`notes_taken_back` with no chat).
+SWEEP_EVERY_S = 600.0
+_SWEPT_AT: list[float] = []
+
+
+def notes_taken_back(engine: Any, thread_id: "str | None" = None) -> int:
+    """Idea 33-c: a KEPT recap that counted a recording's notes no longer on
+    record (taken back by the Undo of ``transcribe_recording``, removed or
+    edited) is taken away in ONE write under ``open_items.WRITING`` (the lock
+    every carrier of recap lines takes): the open items it carried are
+    SETTLED, and the row becomes ``none`` (:data:`WHY_NOTES_GONE`), keeping
+    which notes it counted, so the next pass that reaches the chat writes it
+    again without them. The check and the write are in the same session.
+    ``thread_id``: that chat's recaps (the Undo); None: every kept recap with
+    notes (the pass's sweep, :func:`sweep_notes`). How many recaps were taken
+    away. BLOCKING. Never raises."""
     from . import open_items
 
-    tid = str(thread_id or "")
-    if engine is None or not tid:
+    if engine is None or (thread_id is not None and not str(thread_id)):
         return 0
-    settled = 0
+    gone = 0
     try:
         with open_items.WRITING, session_scope(engine) as db:
-            rows = list(db.exec(
-                select(WorkRecap).where(WorkRecap.ref == tid)
-                .where(WorkRecap.kind.in_((KIND_CHAT, KIND_CODE)))  # type: ignore[attr-defined]
-            ))
-            for r in rows:
-                if r.state != RECAP_KEPT or not (r.notes_json or ""):
-                    continue
+            stmt = (select(WorkRecap).where(WorkRecap.state == RECAP_KEPT)
+                    .where(WorkRecap.notes_json != "")
+                    .where(WorkRecap.kind.in_((KIND_CHAT, KIND_CODE))))  # type: ignore[attr-defined]
+            if thread_id is not None:
+                stmt = stmt.where(WorkRecap.ref == str(thread_id))
+            for r in list(db.exec(stmt.limit(2000))):
                 if meetings_still_kept(meetings_from_row(r.notes_json)):
                     continue
-                settled += int(open_items.sync(db, str(r.id), [], now=_now()).get("settled", 0))
+                open_items.sync(db, str(r.id), [], now=_now())
+                r.state = RECAP_NONE
+                r.text = ""
+                r.reason = WHY_NOTES_GONE
+                r.open_synced = False
+                db.add(r)
+                gone += 1
             db.commit()
-    except Exception:  # noqa: BLE001 — the next pass settles them too
-        log.warning("work recaps: the items of notes taken back could not be settled", exc_info=True)
-    return settled
+    except Exception:  # noqa: BLE001 — the next sweep tries again
+        log.warning("work recaps: a recap whose notes are gone could not be taken away", exc_info=True)
+    return gone
+
+
+def sweep_notes(engine: Any) -> int:
+    """:func:`notes_taken_back` for every chat, at most once every
+    :data:`SWEEP_EVERY_S` (a notes file edited or removed by hand has no
+    event; a chat older than :data:`LOOK_BACK_DAYS` is never a candidate, so
+    its recap's items are settled here). BLOCKING."""
+    clock = time.monotonic()
+    if _SWEPT_AT and clock - _SWEPT_AT[0] < SWEEP_EVERY_S:
+        return 0
+    _SWEPT_AT[:] = [clock]
+    return notes_taken_back(engine, None)
 
 
 MEETING_ASK = (
@@ -2803,6 +2831,8 @@ async def pass_once(platform: Any) -> "dict[str, Any] | None":
         wm = work_map(getattr(platform, "engine", None), home)
         if wm is not None:
             wm.refresh()
+        # 33-c: recaps whose recording's notes are gone are taken away first.
+        sweep_notes(getattr(platform, "engine", None))
         return next_job(platform)
 
     job, stats = await asyncio.to_thread(find)
