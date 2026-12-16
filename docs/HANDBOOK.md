@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.745.0 (2026-11-19).*
+holds itself to. Current as of v1.745.1 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Your day keeps each client's work apart, late answers from another computer are checked, and two works of one name are told apart (v1.741.1)
+## Your day keeps each client's work apart, late answers from another computer are checked, and two works of one name are told apart (v1.745.1)
 
 **"What did you do today?" keeps the wall between your clients.** Asked in a
 chat in one client's folder, the answer tells that client's work and work
@@ -528,7 +528,9 @@ told the name of a Local only chat, run or workflow: it hears "You asked in a
 Local only chat", "A Local only run started" or "A Local only workflow ran"
 instead. If Iron Jarvis cannot tell which chats or workflows are Local only,
 it leaves every name out. A chat in one client's folder is not told another
-client's work either (see "Your day keeps each client's work apart" above).
+client's work either, and a chat that belongs to no client is told a client's
+work only when your own message names that client (see "Your day keeps each
+client's work apart" above).
 
 For you, nothing changes unless you choose **As it happened** or ask in chat.
 Days older than the **Keep activity history** setting are shown as they were
@@ -11527,7 +11529,11 @@ what cannot be undone first; after you allow it the reply says "12 files put
 back" and names any it could not put back, with why, and how many were
 already undone. "The 3 pm run" is the run that started nearest 3 pm that day
 (a helper's run counts as part of the run that started it); if none started
-within an hour and a half, the reply names that day's runs instead. Like every undo from chat, it
+within an hour and a half, the reply names that day's runs instead. Asking
+what a run changed keeps the wall between clients (see "Your day keeps each
+client's work apart"); undoing by a run's time does not yet: it still picks
+the run of that day that started nearest that time, whoever's work it was,
+and the card names every change before anything is put back. Like every undo from chat, it
 asks every time, Enter never allows it, it is never asked on your phone, and
 it works only in a chat on the Chat page. The card never leaves a change
 out: a very long name is shortened in the middle, and if one card still

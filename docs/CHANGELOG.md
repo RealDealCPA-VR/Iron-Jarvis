@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.745.1
+
+**Your day keeps each client's work apart, late answers from another computer are checked, and two works of one name are told apart.** **"What did you do today?" keeps the wall between your clients.** Asked in a chat in one client's folder, the answer tells that client's work and work that is nobody's, and leaves out every other client's: their chats, runs, schedules, workflows, reports and changes.
+
 ## v1.745.0
 
 **Tidier coding sessions list.** In **Chat › Code**, each folder in the list folds away: press its name.
@@ -77,7 +81,3 @@
 ## v1.729.0
 
 **Press a time on a recording's card and it plays from there.** A recording you hand to a chat (see *Hand Jarvis a recording*) now plays beside the chat, from the moment that matters.
-
-## v1.728.0
-
-**Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
