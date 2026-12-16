@@ -486,6 +486,30 @@ async def test_the_routes_refuse_any_model_beside_a_pick_and_keep_it_alone(tonig
     assert status == 200 and patched["any_model"] is True, patched
 
 
+async def test_a_task_with_a_model_and_an_account_is_edited_to_any_model_and_keeps_no_account(tonight):
+    """46-c review: the Tonight form shows the account only beside a model,
+    so an edit to Any model clears it — sent as "" by the form, or left out
+    (an older form): never a refusal naming a choice the user cannot see."""
+    app = tonight.app
+    engine = app.state.platform.engine
+    repo = make_repo(tonight.tmp / "repo")
+    edit = {"folder": str(repo), "words": "tidy", "provider": "", "model": "", "team": False, "try_on": [],
+            "any_model": True}
+    for body in ({**edit, "account": ""}, edit):
+        task = _add(app, repo, "tidy", provider="claude-cli", model="claude-sonnet-4-5", account="acct-a")
+        assert task["account"] == "acct-a" and task["any_model"] is False
+        status, patched = await asgi(app, "PATCH", f"/build/night/{task['id']}", body)
+        assert status == 200, (body, patched)
+        assert patched["any_model"] is True and patched["account"] == "" and patched["model"] == "", patched
+        assert N.get_task(engine, task["id"])["account"] == ""
+    # An account sent beside Any model is still refused, and nothing changes.
+    task = _add(app, repo, "tidy", provider="claude-cli", model="claude-sonnet-4-5", account="acct-a")
+    status, body = await asgi(app, "PATCH", f"/build/night/{task['id']}", {**edit, "account": "acct-a"})
+    assert status == 400 and body["detail"] == N.ANY_MODEL_AND_PICK, body
+    kept = N.get_task(engine, task["id"])
+    assert (kept["account"], kept["model"], kept["any_model"]) == ("acct-a", "claude-sonnet-4-5", False)
+
+
 async def test_chat_queues_an_any_model_task_and_lists_tonights_plan(tonight):
     from iron_jarvis.settings import records_build as RB
 
@@ -596,6 +620,28 @@ async def test_a_task_given_a_model_never_starts_on_a_local_model_whatever_the_p
     assert starting.turns[0]["line"] is None
 
 
+async def test_a_row_marked_any_model_beside_a_model_still_starts_on_its_model(starting, monkeypatch):
+    """46-c review: the start reads the pick itself, not only the mark. A row
+    that holds both (written straight to the table, as an older or hand-made
+    row might) starts on the model it names, never on the planned local one."""
+    app = starting.app
+    engine = app.state.platform.engine
+    monkeypatch.setattr(NF, "still_local", lambda platform_, provider, model: True)
+    task = _add(app, starting.repo, "tidy the repo", any_model=True)
+    with session_scope(engine) as db:
+        row = db.get(N.NightTaskRecord, task["id"])
+        row.provider, row.model = "claude-cli", "claude-sonnet-4-5"
+        db.add(row)
+        db.commit()
+    both = N.get_task(engine, task["id"])
+    assert both["any_model"] is True and both["model"] == "claude-sonnet-4-5"
+    assert await night_routes.start_task(app.state.d, both, _local_plan()) is True
+    now = N.get_task(engine, task["id"])
+    assert _setup(app, now["thread_id"]).get("model") == "claude-sonnet-4-5"
+    assert starting.paid == [("claude-cli", "claude-sonnet-4-5")]
+    assert starting.turns[0]["line"] is None
+
+
 async def test_every_door_where_any_model_cannot_stand_refuses_it_or_leaves_it_off(tonight):
     """Close the kind: each door that adds or edits a night task and cannot
     hold "Any model" says so in words, or stores it off — never placed."""
@@ -621,7 +667,7 @@ async def test_every_door_where_any_model_cannot_stand_refuses_it_or_leaves_it_o
     # A fix to Iron Jarvis itself runs on one model.
     fix = _add(app, repo, "fix it", source="self_fix")
     status, body = await asgi(app, "PATCH", f"/build/night/{fix['id']}", {"any_model": True})
-    assert status == 400 and body["detail"] == night_routes.SELF_FIX_ONE_MODEL, body
+    assert status == 400 and body["detail"] == night_routes.SELF_FIX_ANY_MODEL, body
     assert N.get_task(engine, fix["id"])["any_model"] is False
     # Local only work runs as it is set: added or edited, it is stored off.
     added = await night_routes.add_night_task(

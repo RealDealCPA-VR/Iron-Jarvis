@@ -251,6 +251,12 @@ function TaskForm({
       draft.provider = provider;
       draft.model = model ?? "";
       draft.account = account;
+    } else if (initial.account !== undefined) {
+      // 46-c review: the account choice shows only beside a model, so an
+      // edit to Any model, the team, the council or none clears it (an
+      // account the form no longer shows is never kept, nor refused beside
+      // Any model).
+      draft.account = "";
     }
     setBusy(true);
     setProblem(null);

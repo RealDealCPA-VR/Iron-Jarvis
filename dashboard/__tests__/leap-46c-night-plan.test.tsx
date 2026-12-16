@@ -202,4 +202,30 @@ describe("Any model", () => {
     await waitFor(() => expect(api.calls.some((c) => c.method === "POST" && c.path === "/build/night")).toBe(true));
     expect("any_model" in (api.calls.find((c) => c.method === "POST")!.body as object)).toBe(false);
   });
+
+  it("an edit away from a model clears the account the form no longer shows", async () => {
+    // 46-c review: the account choice shows only beside a model, so an edit
+    // to Any model, your default model or the team sends account "" (never
+    // a hidden account kept, nor refused beside Any model).
+    for (const choice of ["any", "default", "team"]) {
+      cleanup();
+      api.calls = [];
+      api.gets["/build/night"] = listOf([
+        task("q1", { provider: "claude-cli", model: "claude-opus-4-8", account: "acct-a" }),
+      ]);
+      render(<TonightList folders={["/work/site"]} onOpenSession={vi.fn()} />);
+      await screen.findByTestId("tonight-task-q1");
+      fireEvent.click(screen.getByTestId("tonight-edit-q1"));
+      const how = screen.getByTestId("tonight-how") as HTMLSelectElement;
+      expect(how.value).toBe("model:claude-cli::claude-opus-4-8");
+      fireEvent.change(how, { target: { value: choice } });
+      expect(screen.queryByTestId("tonight-account")).toBeNull();
+      fireEvent.click(screen.getByTestId("tonight-submit"));
+      await waitFor(() => expect(api.calls.some((c) => c.method === "PATCH")).toBe(true));
+      const body = api.calls.find((c) => c.method === "PATCH")!.body as Record<string, unknown>;
+      expect(body.account).toBe("");
+      expect(body.any_model).toBe(choice === "any");
+      expect(body.model).toBe("");
+    }
+  });
 });

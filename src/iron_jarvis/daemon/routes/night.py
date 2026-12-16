@@ -2248,6 +2248,8 @@ ISSUE_FOLDER = "A task from a GitHub issue stays in the folder of that issue's r
 #: ``self_fix``) stays in the source folder and runs on one model.
 SELF_FIX_FOLDER = "A fix to Iron Jarvis itself stays in the source folder Iron Jarvis checked."
 SELF_FIX_ONE_MODEL = "A fix to Iron Jarvis itself runs on one model. Pick one model, or none, not several."
+#: 46-c review: Any model on a fix to Iron Jarvis itself, said as what it is.
+SELF_FIX_ANY_MODEL = "A fix to Iron Jarvis itself runs on its own model, so it cannot be marked Any model."
 
 
 def queue_issue(engine: Any, folder: str, number: int, extra: str = "", *, who: str = "",
@@ -2460,6 +2462,11 @@ def register(app: FastAPI, d: Any) -> None:
                                     local_only=current.get("local_only") is True)
             if "account" in fields and body.account is not None:
                 changes["account"] = body.account
+            elif "any_model" in fields and body.any_model is True:
+                # 46-c review: Any model chosen in an edit that names no
+                # account (an older form hid the account choice) clears the
+                # account the task kept; one sent beside it is refused.
+                changes["account"] = ""
             account = changes.get("account", current.get("account", ""))
             if account and any(k in changes for k in ("provider", "model", "try_on", "account")):
                 changes["account"] = await _check_account(d, account, provider, model, list(picks or []))
@@ -2469,7 +2476,7 @@ def register(app: FastAPI, d: Any) -> None:
                 if body.any_model and current.get("from_card"):
                     raise N.NightRefused(ANY_MODEL_FROM_CARD)
                 if body.any_model and current.get("source") == "self_fix":
-                    raise N.NightRefused(SELF_FIX_ONE_MODEL)
+                    raise N.NightRefused(SELF_FIX_ANY_MODEL)
                 # A Local only task runs as it is set (never placed).
                 changes["any_model"] = body.any_model is True and current.get("local_only") is not True
             task = await asyncio.to_thread(N.edit_task, engine, task_id, changes)
