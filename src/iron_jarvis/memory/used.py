@@ -244,7 +244,8 @@ def where_of(value: object) -> str:
 
 def make(kind: str, ref: object, label: object, *, when: Any = None, href: object = "",
          fix: Iterable[str] = (), text: object = "", client: object = "",
-         where: object = "", lines: Iterable[object] = ()) -> "dict[str, Any] | None":
+         where: object = "", lines: Iterable[object] = (),
+         minutes: Iterable[object] = ()) -> "dict[str, Any] | None":
     """One item, or None when it cannot be said safely: an unknown kind, no
     id, a label that is empty or cannot be masked (fail closed). The item's
     own words (``text``, else the label) are kept as ``_words`` for
@@ -282,6 +283,12 @@ def make(kind: str, ref: object, label: object, *, when: Any = None, href: objec
         told = [t for t in told if t.strip()]
         if told:
             item["lines"] = told
+        # Idea 33-c: the times told under a meeting's title, each with the
+        # one recording it was said in (``workmap/block._split_meeting_lines``),
+        # so the page can play that recording from a time the reply repeats.
+        mins = _minutes(minutes)
+        if mins:
+            item["minutes"] = mins
     cid = str(client or "")
     if kind == "client_preference":
         if not _CLIENT_ID.fullmatch(cid):
@@ -290,6 +297,31 @@ def make(kind: str, ref: object, label: object, *, when: Any = None, href: objec
             item["client"] = cid
     item["_words"] = stems(str(text or "")[:_TEXT_CHARS] or shown)
     return item
+
+
+#: Idea 33-c: the most times one recap item carries, and the latest time.
+MINUTES_MAX = 40
+_REC_ID = re.compile(r"rec_[0-9a-f]{16}")
+
+
+def _minutes(raw: Iterable[object]) -> list[dict[str, Any]]:
+    """``[{recording, seconds}]``: only a recording's id and a whole second
+    within a day, at most :data:`MINUTES_MAX`, each once."""
+    out: list[dict[str, Any]] = []
+    for m in list(raw or ())[:MINUTES_MAX * 2]:
+        if not isinstance(m, dict):
+            continue
+        rid, sec = m.get("recording"), m.get("seconds")
+        if not isinstance(rid, str) or not _REC_ID.fullmatch(rid):
+            continue
+        if not isinstance(sec, int) or isinstance(sec, bool) or not 0 <= sec < 86_400:
+            continue
+        got = {"recording": rid, "seconds": sec}
+        if got not in out:
+            out.append(got)
+        if len(out) >= MINUTES_MAX:
+            break
+    return out
 
 
 def note(kind: str, ref: object, label: object, **kw: Any) -> None:

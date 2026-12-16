@@ -1113,6 +1113,42 @@ def meetings_still_kept(meetings: "list[dict[str, Any]]") -> bool:
                for m in meetings or [])
 
 
+#: A time in brackets as the notes and a recap line write it: ``[01:10]``,
+#: ``[1:02:03]``.
+BRACKET_TIME_RX = re.compile(r"\[(?:(\d{1,2}):)?(\d{1,3}):(\d{2})\]")
+
+
+def bracket_seconds(text: str) -> list[int]:
+    """Each time in brackets in ``text``, in seconds, in order (a time that
+    is not one, like ``[01:75]``, is skipped)."""
+    out: list[int] = []
+    for m in BRACKET_TIME_RX.finditer(str(text or "")):
+        h = int(m.group(1) or 0)
+        mins, secs = int(m.group(2)), int(m.group(3))
+        if secs >= 60 or (m.group(1) is not None and mins >= 60):
+            continue
+        out.append(h * 3600 + mins * 60 + secs)
+    return out
+
+
+def meeting_minutes(meetings: "list[dict[str, Any]]") -> "dict[int, list[str]]":
+    """Idea 33-c: ``{seconds: [recording id, ...]}`` of every time in
+    brackets the notes still on record give (a notes file changed since it
+    was written gives none). What tells a recap line that came from a
+    recording apart from one of the chat's own. BLOCKING (small files)."""
+    out: dict[int, list[str]] = {}
+    for m in meetings or []:
+        raw = _notes_bytes(str(m.get("notes") or ""), str(m.get("sha") or ""))
+        if raw is None:
+            continue
+        rid = str(m.get("id") or "")
+        for s in bracket_seconds(raw.decode("utf-8", "replace")):
+            have = out.setdefault(s, [])
+            if rid not in have:
+                have.append(rid)
+    return out
+
+
 def notes_part(meetings: "list[dict[str, Any]]") -> str:
     """The notes as the recap's model is shown them (and as the check counts
     them on record), each fenced and named, after the conversation."""
@@ -1332,6 +1368,12 @@ def _store(engine: Any, *, id: str, kind: str, ref: str, state: str, text: str =
             # forgotten): nothing about it is kept.
             return
         now = _now()
+        if state == RECAP_KEPT and notes_json and not meetings_still_kept(meetings_from_row(notes_json)):
+            # Idea 33-c: the notes this recap counted were taken back (or
+            # changed) while its model was being asked: checked HERE, under
+            # the lock the Undo's own taking-away holds, so a recap written
+            # from them is never kept and its items never become open.
+            state, text, reason = RECAP_NONE, "", WHY_NOTES_GONE
         kept = state == RECAP_KEPT
         # Next leaps 15-b: what the owner withdrew stays withdrawn across
         # every rewrite (``db.merge`` below writes the whole row), and no
@@ -1766,11 +1808,12 @@ def _next_chat_job(platform: Any, *, now: datetime) -> "tuple[Job | None, dict[s
         window = _window_chars(platform, provider, model)
         if meetings:
             # 33-c: the notes go AFTER the conversation, inside the same
-            # data fence, and count as on record for the check; their room
-            # comes out of the conversation's.
+            # data fence, and count as on record for the check (their times,
+            # quoted words, figures and file names are in ``shown``: each
+            # notes part names its file and its recording); their room comes
+            # out of the conversation's.
             extra = notes_part(meetings)
             shown = transcript_text(lines, cap=max(2_000, window - len(extra))) + "\n\n" + extra
-            known |= {m["notes"] for m in meetings} | {m["name"] for m in meetings}
         else:
             shown = transcript_text(lines, cap=window)
         same_lines = unsettled_failure and prior.covers == covers
@@ -2815,6 +2858,11 @@ async def pass_once(platform: Any) -> "dict[str, Any] | None":
     raises; a record that cannot be READ does (the loop reports it as its
     health row, which is where a database fault belongs)."""
     home = getattr(getattr(platform, "config", None), "home", None)
+    # 33-c: recaps whose recording's notes are gone are taken away first: a
+    # local write with no model, so neither Work recaps off, Emergency stop
+    # nor the daily limit holds it back (what they carried as open is never
+    # left standing while recaps are off).
+    await asyncio.to_thread(sweep_notes, getattr(platform, "engine", None))
     if not enabled(platform):
         await asyncio.to_thread(note_off, home)
         return None
@@ -2822,9 +2870,6 @@ async def pass_once(platform: Any) -> "dict[str, Any] | None":
         return {"skipped": "emergency stop"}
     if not await asyncio.to_thread(back_on, home):
         return {"skipped": "the marker could not be kept"}
-    # 33-c: recaps whose recording's notes are gone are taken away first
-    # (a local write, no model: the daily limit does not hold it back).
-    await asyncio.to_thread(sweep_notes, getattr(platform, "engine", None))
     if await asyncio.to_thread(calls_today, home) >= RECAPS_PER_DAY:
         return {"skipped": "daily limit"}
 

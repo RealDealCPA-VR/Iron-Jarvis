@@ -454,3 +454,98 @@ def test_the_marker_keeps_a_bounded_record_under_its_lock(scene, monkeypatch):
     R.notes_kept(scene.home, "chat5", {"id": "rec_5", "name": "m.m4a", "notes": "x", "sha": sha}, now=old)
     assert "chat5" not in R.soon_refs(scene.home), "a flag the pass never used is dropped in time"
     assert "chat5" not in _marker(scene)["notes_soon"]
+
+
+# --------------------------------------------------------------------------- #
+# review: only the lines from the notes are told as the meeting's
+# --------------------------------------------------------------------------- #
+CHAT_TOO = HANDED + [("user", "Let's not call Bob; we'll email him instead."),
+                     ("assistant", "Agreed: we will email Bob instead of calling.")]
+
+
+def test_a_line_decided_in_the_chat_is_never_told_as_said_in_the_meeting(scene):
+    ref = _chat(scene, talk=CHAT_TOO)
+    _notes(scene, ref)
+    scene.answer = "DECIDED: We will email Bob instead of calling\n" + RECAP_ANSWER
+    _pass(scene)
+    assert "Decided: We will email Bob instead of calling" in _recap(scene, ref).text
+    told = _block(scene)
+    head = told.index('  From the meeting "meeting" (recorded in meeting.m4a; its notes: meeting notes.md).')
+    assert told.index("  Decided: We will email Bob instead of calling") < head, "the chat's own decision"
+    assert told.index("  Done: The notes are in meeting notes.md") < head, "no time from the notes: the chat's"
+    assert head < told.index("  Decided: The launch moves to March [01:10] (meeting)")
+    assert head < told.index("  Open: Send the revised plan on Friday [01:35]")
+
+
+def test_a_recap_with_no_line_from_the_notes_has_no_meeting_heading(scene):
+    ref = _chat(scene, talk=CHAT_TOO)
+    _notes(scene, ref)
+    scene.answer = "DECIDED: We will email Bob instead of calling"
+    _pass(scene)
+    told = _block(scene)
+    assert "  Decided: We will email Bob instead of calling" in told
+    assert "From the meeting" not in told
+
+
+def test_the_reply_is_told_which_recording_each_time_was_said_in(scene):
+    ref = _chat(scene)
+    job = _notes(scene, ref)
+    _pass(scene)
+    scene.wm.refresh(force=True)
+    text, items = B.work_block_with_rows(scene.platform, folder=str(scene.folder))
+    assert "From the meeting" in text
+    recap = [i for i in items if i["kind"] == "recap"]
+    assert len(recap) == 1
+    assert recap[0]["minutes"] == [{"recording": job.id, "seconds": 70}, {"recording": job.id, "seconds": 95}]
+
+
+def test_a_time_two_recordings_give_names_no_one_recording(scene):
+    ref = _chat(scene)
+    first = _notes(scene, ref, name="monday.m4a")
+    second = _notes(scene, ref, name="tuesday.m4a")
+    _pass(scene)
+    scene.wm.refresh(force=True)
+    text, items = B.work_block_with_rows(scene.platform, folder=str(scene.folder))
+    assert 'From the meetings "tuesday"' in text and '"monday"' in text
+    recap = [i for i in items if i["kind"] == "recap"][0]
+    assert {first.id, second.id}.isdisjoint({m["recording"] for m in recap.get("minutes") or []}), \
+        "both notes give [01:10] and [01:35]: which recording would play is not known"
+
+
+@pytest.mark.parametrize("off", ["recaps off", "emergency stop"])
+def test_notes_removed_while_recaps_are_off_settle_its_items_at_the_next_pass(scene, off):
+    ref = _chat(scene, minutes_ago=30.0)
+    job = _notes(scene, ref)
+    _pass(scene)
+    assert any(status == "open" for _t, status in _open_items(scene, ref))
+    if off == "recaps off":
+        scene.platform.config.work_recaps = False
+    else:
+        scene.platform.config.autonomy_kill_switch = True
+    Path(job.state["notes"]).unlink()
+    R.reset_calls()
+    _pass(scene)
+    row = _recap(scene, ref)
+    assert row.state == RECAP_NONE and row.reason == R.WHY_NOTES_GONE
+    assert all(status != "open" for _t, status in _open_items(scene, ref))
+    assert len(scene.calls) == 1, "nothing is sent while recaps are off or stopped"
+
+
+def test_notes_taken_back_while_the_recap_is_being_written_are_never_kept(scene):
+    ref = _chat(scene, minutes_ago=30.0)
+    job = _notes(scene, ref)
+
+    async def undo_meanwhile(**kw):
+        # The Undo lands while the recap's model is being asked.
+        scene.calls.append(kw)
+        Path(job.state["notes"]).unlink()
+        assert R.notes_taken_back(scene.engine, ref) == 0, "nothing kept yet to take away"
+        return RouteResult(LLMResponse(text=RECAP_ANSWER), kw.get("provider"), kw.get("model") or "")
+
+    scene.platform.router.complete = undo_meanwhile
+    _pass(scene)
+    assert len(scene.calls) == 1
+    row = _recap(scene, ref)
+    assert row.state == RECAP_NONE and row.reason == R.WHY_NOTES_GONE and row.text == ""
+    assert _open_items(scene, ref) == [] or all(status != "open" for _t, status in _open_items(scene, ref))
+    assert "From the meeting" not in _block(scene) and "Decided:" not in _block(scene)

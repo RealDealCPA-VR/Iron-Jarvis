@@ -383,11 +383,53 @@ def _attach_recaps(rows: list[dict[str, Any]], kept: dict[str, dict[str, Any]],
             if shut:
                 got = {**got, "lines": open_items.without_closed(got.get("lines") or [], shut)}
             r["recap"] = recap_lines(got)
-            # Idea 33-c: a recap that counted a recording's notes is told
-            # under the meeting's title.
-            head = meeting_head(got.get("meetings") or []) if r["recap"] else ""
-            if head:
-                r["recap_head"] = head
+            # Idea 33-c: the lines of a recap that came from a recording's
+            # notes are told under the meeting's title, and only those.
+            if r["recap"] and got.get("meetings"):
+                _split_meeting_lines(r, got.get("meetings") or [])
+
+
+def _split_meeting_lines(row: dict[str, Any], meetings: "list[dict[str, Any]]") -> None:
+    """Idea 33-c: a recap that counted a recording's notes mixes the chat's
+    own lines with lines from the notes. A line is the meeting's only when
+    it carries a time in brackets that those notes give (a line with no
+    such time is the chat's own: "we'll email Bob instead" decided in the
+    chat is never told as said in the meeting). The chat's own lines stay
+    first; the meeting's follow under :func:`meeting_head`, naming only the
+    meetings a told line came from. Sets ``recap_head`` (the heading),
+    ``recap_head_at`` (where it goes among ``recap``) and ``recap_minutes``
+    (``[{recording, seconds}]``: each time told whose recording is known for
+    sure, for the reply's links to the minute). BLOCKING (small files)."""
+    from . import recap as _recap
+
+    minutes = _recap.meeting_minutes(meetings)
+    if not minutes:
+        return
+    own: list[str] = []
+    theirs: list[str] = []
+    named: list[str] = []
+    told: list[dict[str, Any]] = []
+    for line in row.get("recap") or []:
+        hits = [s for s in _recap.bracket_seconds(line) if s in minutes]
+        if not hits:
+            own.append(line)
+            continue
+        theirs.append(line)
+        for s in hits:
+            ids = minutes[s]
+            for rid in ids:
+                if rid not in named:
+                    named.append(rid)
+            if len(ids) == 1 and not any(t["seconds"] == s and t["recording"] == ids[0] for t in told):
+                told.append({"recording": ids[0], "seconds": s})
+    head = meeting_head([m for m in meetings if str(m.get("id") or "") in named])
+    if not head:
+        return
+    row["recap"] = own + theirs
+    row["recap_head"] = head
+    row["recap_head_at"] = len(own)
+    if told:
+        row["recap_minutes"] = told
 
 
 def meeting_head(meetings: "list[dict[str, Any]]") -> str:
@@ -503,10 +545,14 @@ def here_part(engine: Any, folder: str, here_rows: list[dict[str, Any]], now: da
         shown: list[str] = []
         extra = row.get("recap") or []
         if extra:
-            # Idea 33-c: the meeting's title above the recap it counted
-            # (said with the recap, never instead of a line of it).
-            head = [row["recap_head"]] if row.get("recap_head") else []
-            whole = "\n".join([line, *head, *extra])
+            # Idea 33-c: the meeting's title above the lines that came from
+            # its notes, after the chat's own (said with the recap, never
+            # instead of a line of it).
+            if row.get("recap_head"):
+                at = int(row.get("recap_head_at") or 0)
+                whole = "\n".join([line, *extra[:at], row["recap_head"], *extra[at:]])
+            else:
+                whole = "\n".join([line, *extra])
             if used + len(whole) + 1 <= room:
                 line, shown = whole, list(extra)
         told.append({"row": row, "times": times, "line": line, "recap": shown})
@@ -903,6 +949,7 @@ def _note_rows(rows: "list[tuple[dict[str, Any], bool]]") -> None:
                 text=f"{title} {files} {extra}",
                 fix=_used.CHANGE_FIXES if with_recap else _used.EXCLUDE_FIXES,
                 lines=[str(x) for x in (row.get("recap") or [])] if with_recap else (),
+                minutes=(row.get("recap_minutes") or []) if with_recap else (),
             )
     except Exception:  # noqa: BLE001 — the list is extra; the block is not
         log.debug("work record: the rows told could not be listed", exc_info=True)
