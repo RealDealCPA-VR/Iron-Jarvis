@@ -83,6 +83,7 @@ import {
   deleteSession,
   listArchivedSessions,
   listSessionsWithRoot,
+  patchSession,
   renameFolder,
   unarchiveSession,
   type BuildFolder,
@@ -570,6 +571,20 @@ export function IjHarnessView({
     return null;
   }
 
+  // 2026-12-16 (the owner: "easy to manage previous sessions"): rename a
+  // session from its row (the PATCH its own title uses); an open one reads
+  // itself again so its heading takes the new name.
+  async function renameRow(id: string, title: string): Promise<string | null> {
+    try {
+      await patchSession(id, { title });
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+    setReread((r) => ({ id, n: r.n + 1 }));
+    changed();
+    return null;
+  }
+
   async function deleteRow(id: string): Promise<string | null> {
     try {
       await deleteSession(id);
@@ -682,6 +697,7 @@ export function IjHarnessView({
       onBringBack={bringBack}
       onArchive={archiveRow}
       onDelete={deleteRow}
+      onRenameSession={renameRow}
       terminals={terminals}
       onOpenTerminal={onOpenTerminal}
       newRequest={newRequest}

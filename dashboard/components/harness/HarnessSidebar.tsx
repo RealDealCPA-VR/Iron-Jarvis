@@ -31,7 +31,7 @@
  *    (lib/harnessKeys HARNESS_LIST_ATTR), and ↑/↓ move between session rows.
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -39,6 +39,7 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  ListChecks,
   FolderOpen,
   FolderX,
   Loader2,
@@ -48,6 +49,8 @@ import {
   Pencil,
   Plus,
   Search,
+  Square,
+  SquareCheck,
   SquareTerminal,
   Sunrise,
   Trash2,
@@ -69,6 +72,8 @@ import type { CodeDefaults } from "@/lib/folderDefaults";
 // v1.530.0: Claude Code and Codex sessions running beside the IJ harness.
 import OtherToolChats from "@/components/chat/OtherToolChats";
 import { useSidebarFold } from "@/lib/sidebarFolds";
+// 2026-12-16 (the owner): folders fold away, old sessions are easy to manage.
+import { FOLDER_SHOWS, NO_FOLDER_KEY, foldedFolderNote, sessionsShown, useFolderFolds } from "@/lib/harnessFolderFolds";
 
 /** v1.420.0 (fix plan C2.9): the attribute that marks a session row (↑/↓
  *  move between them) and the one that marks the list as the harness's. */
@@ -117,8 +122,26 @@ function FolderGroup({
   onDelete,
   settingsOf,
   describeDefaults,
+  folded = false,
+  onToggleFold,
+  showAll = false,
+  selected = null,
+  onToggleSelect,
+  onRenameSession,
 }: {
   folder: BuildFolder;
+  /** 2026-12-16: the folder's sessions are folded away (its heading says
+   *  what it holds); `onToggleFold` absent: the heading does not fold. */
+  folded?: boolean;
+  onToggleFold?: () => void;
+  /** Every session shown (a search is typed): no "Show N more". */
+  showAll?: boolean;
+  /** Choosing sessions to archive together: the chosen ids (null: not
+   *  choosing). A row press then chooses it instead of opening it. */
+  selected?: ReadonlySet<string> | null;
+  onToggleSelect?: (ids: string[]) => void;
+  /** Rename a session (its row's ⋯ menu); resolves to the refusal, or null. */
+  onRenameSession?: (id: string, title: string) => Promise<string | null>;
   selectedId: string | null;
   besideId?: string | null;
   onSelect: (id: string) => void;
@@ -151,7 +174,8 @@ function FolderGroup({
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [menuFor]);
-  const hasMenu = !!(onArchive || onDelete);
+  const choosing = selected !== null;
+  const hasMenu = !choosing && !!(onArchive || onDelete || onRenameSession);
   async function rowAction(run: () => Promise<string | null>) {
     setMenuFor(null);
     setProblem(null);
@@ -162,6 +186,76 @@ function FolderGroup({
   useEffect(() => {
     if (renaming !== null) inputRef.current?.focus();
   }, [renaming !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A session renamed in place from its ⋯ menu (one at a time).
+  const [rowRename, setRowRename] = useState<{ id: string; value: string } | null>(null);
+  const rowInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (rowRename) rowInputRef.current?.focus();
+  }, [rowRename?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function saveRow(id: string, was: string) {
+    const title = (rowRename?.id === id ? rowRename.value : "").trim();
+    setRowRename(null);
+    if (!title || title === was || !onRenameSession) return;
+    setProblem(null);
+    const err = await onRenameSession(id, title);
+    if (err) setProblem(err);
+  }
+  const [moreOpen, setMoreOpen] = useState(false);
+  const { shown, hidden } =
+    showAll || moreOpen
+      ? { shown: folder.sessions, hidden: 0 }
+      : sessionsShown(folder.sessions, FOLDER_SHOWS, (id) => id === selectedId || id === besideId);
+  const allChosen = choosing && folder.sessions.length > 0 && folder.sessions.every((s) => selected.has(s.id));
+  const foldButton = (icon: ReactNode, title: string) =>
+    onToggleFold ? (
+      <button
+        type="button"
+        data-testid="harness-folder-fold"
+        aria-expanded={!folded}
+        title={folded ? `Show the sessions in ${folder.name}` : `Fold ${folder.name} away`}
+        onClick={onToggleFold}
+        className="flex min-w-0 flex-1 items-center gap-1 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+      >
+        {folded ? (
+          <ChevronRight size={11} aria-hidden className="shrink-0 text-zinc-500" />
+        ) : (
+          <ChevronDown size={11} aria-hidden className="shrink-0 text-zinc-500" />
+        )}
+        {icon}
+        <span data-testid="harness-folder-name" title={title} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-400">
+          {folder.name}
+        </span>
+        {folded && folder.sessions.length > 0 ? (
+          <span
+            data-testid="harness-folder-note"
+            className={`shrink-0 text-[11px] font-normal ${folder.sessions.some((s) => s.waiting || s.running) ? "text-accent-soft/90" : "text-zinc-600"}`}
+          >
+            {foldedFolderNote(folder.sessions)}
+          </span>
+        ) : null}
+      </button>
+    ) : (
+      <>
+        {icon}
+        <span data-testid="harness-folder-name" title={title} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-400">
+          {folder.name}
+        </span>
+      </>
+    );
+  const chooseAll =
+    choosing && onToggleSelect && !folded && folder.sessions.length > 0 ? (
+      <button
+        type="button"
+        data-testid="harness-folder-choose-all"
+        aria-pressed={allChosen}
+        aria-label={allChosen ? `Unchoose every session in ${folder.name}` : `Choose every session in ${folder.name}`}
+        title={allChosen ? "Unchoose them all" : "Choose them all"}
+        onClick={() => onToggleSelect(folder.sessions.filter((s) => selected.has(s.id) === allChosen).map((s) => s.id))}
+        className={GHOST}
+      >
+        {allChosen ? <SquareCheck size={13} aria-hidden /> : <Square size={13} aria-hidden />}
+      </button>
+    ) : null;
 
   async function save() {
     const name = (renaming ?? "").trim();
@@ -183,14 +277,11 @@ function FolderGroup({
           // v1.379.0: the sessions started with no folder — one plain group,
           // nothing to rename, and its "+" starts another one.
           <>
-            <FolderX size={12} aria-hidden className="shrink-0 text-zinc-500" />
-            <span
-              data-testid="harness-folder-name"
-              title="Sessions with no folder: each keeps its files in a folder of its own"
-              className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-400"
-            >
-              {folder.name}
-            </span>
+            {foldButton(
+              <FolderX size={12} aria-hidden className="shrink-0 text-zinc-500" />,
+              "Sessions with no folder: each keeps its files in a folder of its own",
+            )}
+            {chooseAll}
             <button
               type="button"
               data-testid="harness-folder-new"
@@ -223,14 +314,11 @@ function FolderGroup({
           </>
         ) : (
           <>
-            <FolderOpen size={12} aria-hidden className="shrink-0 text-zinc-500" />
-            <span
-              data-testid="harness-folder-name"
-              title={folder.isProject ? `${folder.path} (a project)` : folder.path}
-              className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-400"
-            >
-              {folder.name}
-            </span>
+            {foldButton(
+              <FolderOpen size={12} aria-hidden className="shrink-0 text-zinc-500" />,
+              folder.isProject ? `${folder.path} (a project)` : folder.path,
+            )}
+            {chooseAll}
             <button
               type="button"
               data-testid="harness-folder-rename"
@@ -272,7 +360,7 @@ function FolderGroup({
           {problem}
         </p>
       ) : null}
-      {defaultsOpen && settingsOf && describeDefaults && !folder.noFolder ? (
+      {defaultsOpen && !folded && settingsOf && describeDefaults && !folder.noFolder ? (
         <FolderDefaultsPanel
           folder={folder.path}
           view="code"
@@ -281,20 +369,46 @@ function FolderGroup({
           testId="harness-folder-defaults-panel"
         />
       ) : null}
+      {folded ? null : (
       <ul className="space-y-0.5">
-        {folder.sessions.map((s) => {
+        {shown.map((s) => {
           const current = s.id === selectedId;
           // v1.406.0 part 7: the session open in the OTHER column of a split.
           const beside = !current && !!besideId && s.id === besideId;
+          const chosen = choosing && selected.has(s.id);
+          if (rowRename?.id === s.id) {
+            return (
+              <li key={s.id} className="px-1">
+                <input
+                  ref={rowInputRef}
+                  aria-label={`New name for ${s.title}`}
+                  data-testid={`harness-row-rename-input-${s.id}`}
+                  value={rowRename.value}
+                  maxLength={400}
+                  onChange={(e) => setRowRename({ id: s.id, value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveRow(s.id, s.title);
+                    else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setRowRename(null);
+                    }
+                  }}
+                  onBlur={() => void saveRow(s.id, s.title)}
+                  className="w-full rounded-md border hairline bg-transparent px-2 py-1 text-[13px] text-zinc-200 outline-none focus:border-accent/50"
+                />
+              </li>
+            );
+          }
           return (
             <li key={s.id} ref={menuFor === s.id ? menuRowRef : undefined} className="group/row relative">
               <button
                 type="button"
                 data-testid={`harness-session-row-${s.id}`}
                 aria-current={current ? "true" : undefined}
+                aria-pressed={choosing ? chosen : undefined}
                 data-beside={beside ? "true" : undefined}
                 title={s.branch ? `On its own branch, ${s.branch}` : undefined}
-                onClick={() => onSelect(s.id)}
+                onClick={() => (choosing && onToggleSelect ? onToggleSelect([s.id]) : onSelect(s.id))}
                 // v1.406.0 part 7: Shift+Enter on a row opens it beside; the
                 // row can be dragged to the view's right edge to do the same.
                 {...ROW_MARK}
@@ -325,7 +439,15 @@ function FolderGroup({
                       : "text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"
                 }`}
               >
-                <SessionDot running={s.running} waiting={s.waiting} />
+                {choosing ? (
+                  chosen ? (
+                    <SquareCheck size={13} aria-hidden className="shrink-0 text-accent" />
+                  ) : (
+                    <Square size={13} aria-hidden className="shrink-0 text-zinc-500" />
+                  )
+                ) : (
+                  <SessionDot running={s.running} waiting={s.waiting} />
+                )}
                 <span className="min-w-0 flex-1 truncate">{s.title}</span>
                 {/* 29-b (R4.33): the "Sealed" mark (an icon; its name for
                     a screen reader and on hover). */}
@@ -339,7 +461,7 @@ function FolderGroup({
                   {s.waiting ? "needs you" : s.running ? "working" : formatAge(s.updatedAt)}
                 </span>
               </button>
-              {onOpenBeside && !current && !beside ? (
+              {onOpenBeside && !choosing && !current && !beside ? (
                 <button
                   type="button"
                   data-testid={`harness-open-beside-${s.id}`}
@@ -356,7 +478,7 @@ function FolderGroup({
                   type="button"
                   data-testid={`harness-row-menu-${s.id}`}
                   aria-label={`More for ${s.title}`}
-                  title="Archive or delete"
+                  title="Rename, archive or delete"
                   aria-haspopup="menu"
                   aria-expanded={menuFor === s.id}
                   onClick={() => setMenuFor((cur) => (cur === s.id ? null : s.id))}
@@ -381,6 +503,20 @@ function FolderGroup({
                   }}
                   className="absolute right-1 top-full z-30 mt-0.5 w-44 space-y-0.5 rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
                 >
+                  {onRenameSession ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid={`harness-row-rename-${s.id}`}
+                      onClick={() => {
+                        setMenuFor(null);
+                        setRowRename({ id: s.id, value: s.title });
+                      }}
+                      className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06]"
+                    >
+                      Rename
+                    </button>
+                  ) : null}
                   {onArchive ? (
                     <button
                       type="button"
@@ -415,6 +551,26 @@ function FolderGroup({
           );
         })}
       </ul>
+      )}
+      {!folded && hidden > 0 ? (
+        <button
+          type="button"
+          data-testid="harness-folder-more"
+          onClick={() => setMoreOpen(true)}
+          className="w-full rounded-md px-2.5 py-0.5 text-left text-[12px] text-zinc-500 transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+        >
+          Show {hidden} more
+        </button>
+      ) : !folded && moreOpen && !showAll && folder.sessions.length > FOLDER_SHOWS ? (
+        <button
+          type="button"
+          data-testid="harness-folder-fewer"
+          onClick={() => setMoreOpen(false)}
+          className="w-full rounded-md px-2.5 py-0.5 text-left text-[12px] text-zinc-500 transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+        >
+          Show fewer
+        </button>
+      ) : null}
     </section>
   );
 }
@@ -432,7 +588,10 @@ function ArchivedFold({
   onSelect,
   onBringBack,
   onDelete,
+  forceOpen = false,
 }: {
+  /** A search is typed: the fold holds only the matches, and opens. */
+  forceOpen?: boolean;
   folders: BuildFolder[];
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -440,7 +599,8 @@ function ArchivedFold({
   /** v1.500.1: delete an archived session for good (two presses). */
   onDelete?: (id: string) => Promise<string | null>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openPicked, setOpen] = useState(false);
+  const open = openPicked || forceOpen;
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const n = archivedCount(folders);
@@ -568,8 +728,11 @@ export function HarnessSidebar({
   onBringBack,
   onArchive,
   onDelete,
+  onRenameSession,
   newOpen = false,
 }: {
+  /** 2026-12-16: rename a session from its row (absent: no Rename). */
+  onRenameSession?: (id: string, title: string) => Promise<string | null>;
   /** v1.500.1 (the owner: "no way to archive, or delete a session"): each
    *  row's ⋯ menu (both absent: no menu). Archive stops a working session
    *  first when `stopFirst`; each resolves to the refusal in words, or null.
@@ -651,6 +814,42 @@ export function HarnessSidebar({
     if (searchRequest > 0) searchRef.current?.focus();
   }, [searchRequest]);
   const shown = folders ? filterFolders(folders, query) : null;
+  const searching = query.trim() !== "";
+  const [foldedFolders, toggleFolder] = useFolderFolds();
+  // 2026-12-16 (the owner: "easy to manage previous sessions"): choose
+  // sessions, then archive them together. Archive MOVES them (Bring back puts
+  // each back), so a bulk delete is never offered here.
+  const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
+  const [archiving, setArchiving] = useState(false);
+  function toggleChosen(ids: string[]) {
+    setChosen((was) => {
+      const next = new Set(was ?? []);
+      for (const id of ids) {
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }
+  const chosenRows = chosen && folders ? folders.flatMap((f) => f.sessions).filter((s) => chosen.has(s.id)) : [];
+  const anyRunning = chosenRows.some((s) => s.running);
+  async function archiveChosen() {
+    if (!onArchive || chosenRows.length === 0) return;
+    setArchiving(true);
+    setGroupProblem(null);
+    const refused: string[] = [];
+    for (const s of chosenRows) {
+      const err = await onArchive(s.id, s.running);
+      if (err) refused.push(`${s.title}: ${err}`);
+    }
+    setArchiving(false);
+    setChosen(null);
+    if (refused.length) {
+      setGroupProblem(
+        `Archived ${chosenRows.length - refused.length} of ${chosenRows.length}. Not archived: ${refused.join(" ")}`,
+      );
+    }
+  }
   const total = folders ? folders.reduce((n, f) => n + f.sessions.length, 0) : 0;
 
   async function startIn(folder: string) {
@@ -671,6 +870,7 @@ export function HarnessSidebar({
       {...LIST_MARK}
       className="flex h-full min-h-0 flex-col gap-2"
     >
+      <div className="flex shrink-0 items-center gap-1">
       <button
         type="button"
         data-testid="harness-new-session"
@@ -678,43 +878,47 @@ export function HarnessSidebar({
         onClick={() => void startBlank()}
         disabled={startingBlank}
         title="A new session, ready to type: choose its folder under the box, or keep none"
-        className="flex h-8 w-full shrink-0 items-center gap-2 rounded-[10px] px-2.5 text-left text-[13px] text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-60"
+        className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 text-left text-[13px] text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-60"
       >
         {startingBlank ? <Loader2 size={14} className="shrink-0 animate-spin" /> : <Plus size={14} className="shrink-0" />}
         New session
       </button>
+      {/* 2026-12-16 (the owner): Tonight (v1.398.0, night shift N1) and Last
+          night (v1.399.0, N2) are two icons side by side on New session's
+          row; each one's name is its label and its hover text. */}
       {onTonight ? (
-        // v1.398.0 (night shift N1): the night's queue, one row under New
-        // session (the session rows' own look).
         <button
           type="button"
           data-testid="harness-tonight"
+          aria-label="Tonight"
+          title="Tonight: the work queued for the night"
           aria-current={tonightOpen ? "page" : undefined}
           onClick={onTonight}
-          className={`${ROW} shrink-0 ${tonightOpen ? "bg-white/[0.07] text-zinc-100" : "text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"}`}
+          className={`grid h-8 w-8 shrink-0 place-items-center rounded-[10px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${tonightOpen ? "bg-white/[0.07] text-zinc-100" : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"}`}
         >
-          <Moon size={14} className="shrink-0" aria-hidden />
-          Tonight
+          <Moon size={14} aria-hidden />
         </button>
       ) : null}
       {onLastNight ? (
-        // v1.399.0 (night shift N2): the morning's summary, beside Tonight.
         <button
           type="button"
           data-testid="harness-last-night"
+          aria-label="Last night"
+          title="Last night: what the night's work did"
           aria-current={lastNightOpen ? "page" : undefined}
           onClick={onLastNight}
-          className={`${ROW} shrink-0 ${lastNightOpen ? "bg-white/[0.07] text-zinc-100" : "text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"}`}
+          className={`grid h-8 w-8 shrink-0 place-items-center rounded-[10px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${lastNightOpen ? "bg-white/[0.07] text-zinc-100" : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"}`}
         >
-          <Sunrise size={14} className="shrink-0" aria-hidden />
-          Last night
+          <Sunrise size={14} aria-hidden />
         </button>
       ) : null}
+      </div>
 
       {total > 0 ? (
         // `isolate` + `z-[1]` (the v1.313.0 rule): the icon paints OVER the
         // field, not under its fill.
-        <div className="relative isolate shrink-0">
+        <div className="flex shrink-0 items-center gap-1">
+        <div className="relative isolate min-w-0 flex-1">
           <Search
             size={12}
             aria-hidden="true"
@@ -738,6 +942,51 @@ export function HarnessSidebar({
             className="field w-full py-1.5 pl-8 text-[12px]"
           />
         </div>
+        {onArchive ? (
+          <button
+            type="button"
+            data-testid="harness-choose"
+            aria-pressed={chosen !== null}
+            aria-label={chosen ? "Stop choosing sessions" : "Choose sessions to archive"}
+            title={chosen ? "Stop choosing" : "Choose sessions, then archive them together"}
+            onClick={() => setChosen((was) => (was ? null : new Set()))}
+            className={`${GHOST} h-8 w-8 ${chosen ? "bg-white/[0.07] text-zinc-100" : ""}`}
+          >
+            <ListChecks size={14} aria-hidden />
+          </button>
+        ) : null}
+        </div>
+      ) : null}
+      {chosen ? (
+        <div
+          data-testid="harness-choose-bar"
+          className="flex shrink-0 items-center gap-1.5 rounded-[10px] border hairline px-2 py-1 text-[12px] text-zinc-400"
+        >
+          <span className="min-w-0 flex-1 truncate">
+            {chosen.size === 0 ? "Choose sessions" : `${chosen.size} chosen`}
+          </span>
+          <button
+            type="button"
+            data-testid="harness-choose-archive"
+            disabled={chosen.size === 0 || archiving}
+            title="Move them to Archived at the foot of the list (Bring back puts each back)"
+            onClick={() => void archiveChosen()}
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-40"
+          >
+            {archiving ? <Loader2 size={11} aria-hidden className="animate-spin" /> : <Archive size={11} aria-hidden />}
+            {anyRunning ? "Stop and archive" : "Archive"}
+          </button>
+          <button
+            type="button"
+            data-testid="harness-choose-cancel"
+            aria-label="Stop choosing sessions"
+            title="Stop choosing"
+            onClick={() => setChosen(null)}
+            className={GHOST}
+          >
+            <X size={12} aria-hidden />
+          </button>
+        </div>
       ) : null}
       <div data-testid="harness-session-groups" className="min-h-0 flex-1 space-y-3 overflow-y-auto">
         {listError ? (
@@ -759,8 +1008,14 @@ export function HarnessSidebar({
         ) : (
           shown.map((f) => (
             <FolderGroup
-              key={f.noFolder ? "\u0000no-folder" : f.path}
+              key={f.noFolder ? NO_FOLDER_KEY : f.path}
               folder={f}
+              folded={!searching && foldedFolders.has(f.noFolder ? NO_FOLDER_KEY : f.path)}
+              onToggleFold={searching ? undefined : () => toggleFolder(f.noFolder ? NO_FOLDER_KEY : f.path)}
+              showAll={searching}
+              selected={chosen}
+              onToggleSelect={toggleChosen}
+              onRenameSession={onRenameSession}
               selectedId={selectedId}
               besideId={besideId}
               onSelect={onSelect}
@@ -786,7 +1041,8 @@ export function HarnessSidebar({
         ) : null}
         {archived && onBringBack ? (
           <ArchivedFold
-            folders={archived}
+            folders={searching ? filterFolders(archived, query) : archived}
+            forceOpen={searching}
             selectedId={selectedId}
             onSelect={onSelect}
             onBringBack={onBringBack}

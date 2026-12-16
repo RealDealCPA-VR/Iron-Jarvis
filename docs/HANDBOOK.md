@@ -129,6 +129,22 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Tidier coding sessions list (v1.745.0)
+In **Chat › Code**, each folder in the list folds away: press its name. A folded
+folder says how many sessions it holds, or how many are working or need you, and
+stays folded next time. An open folder shows its newest five sessions; **Show N
+more** lists the rest (one that is working is always shown). **Tonight** and
+**Last night** are now the moon and sunrise icons beside **New session**.
+
+To tidy old sessions, a session's **⋯** menu now has **Rename** beside
+**Archive** and **Delete**. To clear several at once, press the list icon beside
+the search, choose sessions (or a whole folder with the box on its heading), then
+**Archive**. Archived sessions move to **Archived** at the foot of the list, and
+**Bring back** puts each one back. Typing in the search opens every folder and
+searches **Archived** too.
+
+---
+
 ## A chat can read a PDF on the web (v1.744.0)
 
 When a chat looked something up, it could read a web page but not a PDF at a
