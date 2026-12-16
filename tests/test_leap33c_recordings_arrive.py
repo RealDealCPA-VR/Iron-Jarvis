@@ -154,3 +154,103 @@ def test_the_worker_reads_only_the_length_of_a_recording_too_long_for_a_message(
     got = audio_worker.answer({"op": "transcribe", "path": str(clip), "model": str(tmp_path / "no-model"),
                                "max_audio_s": 600, "long_s": 1})
     assert got == {"long": True, "duration": 3.0}
+
+
+# --------------------------------------------------------------------------- #
+# a recording dropped in a watched folder (05-a): the rule's run hands it on
+# --------------------------------------------------------------------------- #
+# A file rule's run is the Supervisor's unless the rule names an agent
+# (``reflex/router._run_session``), so the Supervisor can reach the recording
+# job, and the tool answers a run as it answers the phone: no card is
+# promised, the job is no chat's, and the notes wait for a yes given on the
+# recording's card in a chat (D-33.1: nothing is sent to a cloud model by a
+# task nobody is watching).
+def test_a_rules_run_can_hand_a_recording_to_the_recording_job(platform):
+    from iron_jarvis.agents.types import get_agent_definition
+    from iron_jarvis.core.models import AgentType
+
+    sup = get_agent_definition(AgentType.SUPERVISOR)
+    advertised = {s.get("name") for s in platform.registry.specs(list(sup.tools))}
+    assert "transcribe_recording" in advertised
+
+
+def _run_rig(tmp_path, monkeypatch, choice):
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.documents import recording_jobs as J
+    from tests._fakes.recordings import MEETING, Deps, use_fake_vosk, wav
+
+    use_fake_vosk(monkeypatch, tmp_path, MEETING)
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    monkeypatch.setattr(J, "_DEPS", Deps(p, model="C:/fake/vosk-model"))
+    monkeypatch.setattr(J, "notes_choice", lambda r, c, local_only, chat=None: dict(choice))
+    ws = tmp_path / "Calls"
+    ws.mkdir()
+    clip = wav(ws / "call.wav", 130.0)
+    return p, ws, clip
+
+
+def _run_ctx(p, ws, *, session_id: str):
+    from iron_jarvis.tools.base import ToolContext
+
+    # A run asked in a chat carries that chat (``chat_thread_of``); the job is
+    # still no chat's: no card in that chat answers for it.
+    return ToolContext(workspace=ws, session_id=session_id, agent_run_id="run_1", config=p.config,
+                       event_bus=p.event_bus, engine=p.engine, thread_id="thr_rule_chat")
+
+
+@pytest.mark.timeout(300)
+def test_a_run_with_a_model_on_this_pc_gets_the_transcript_and_notes_and_no_card_promise(tmp_path, monkeypatch):
+    import asyncio
+
+    from iron_jarvis.documents import recording_jobs as J
+    from tests._fakes.recordings import LOCAL_CHOICE, NotesModel
+
+    p, ws, clip = _run_rig(tmp_path, monkeypatch, LOCAL_CHOICE)
+    notes = NotesModel()
+    p.router.complete = notes.complete
+    out = asyncio.run(p.registry.invoke("transcribe_recording", {"path": str(clip)},
+                                        _run_ctx(p, ws, session_id="sess_rule_run"), p.permissions, None,
+                                        allowed_names={"transcribe_recording"}))
+    assert out.ok, out.error
+    assert sorted(x.name for x in ws.iterdir()) == ["call notes.md", "call transcript.md", "call.wav"]
+    assert "card" not in out.output, "a run draws no card: none is promised"
+    state = J.load_state(p.config.home, out.data["recording_id"])
+    assert state["thread_id"] == "", "the job is no chat's: nothing is reported into a chat"
+
+
+@pytest.mark.timeout(300)
+def test_a_run_never_sends_the_transcript_to_a_cloud_model_and_says_how_to_have_the_notes(tmp_path, monkeypatch):
+    import asyncio
+
+    from iron_jarvis.documents import recording_jobs as J
+    from tests._fakes.recordings import CLOUD_CHOICE
+
+    p, ws, clip = _run_rig(tmp_path, monkeypatch, CLOUD_CHOICE)
+    J.keep_consent(p.config.home, "thr_rule_chat", "anthropic")  # a yes given in that chat
+    sent: list = []
+
+    async def complete(**kw):
+        sent.append(kw)
+        raise AssertionError("nothing is sent")
+
+    p.router.complete = complete
+    out = asyncio.run(p.registry.invoke("transcribe_recording", {"path": str(clip)},
+                                        _run_ctx(p, ws, session_id="sess_rule_run"), p.permissions, None,
+                                        allowed_names={"transcribe_recording"}))
+    assert out.ok, out.error
+    assert sent == [], "a task nobody is watching never sends a recording's transcript to a cloud model"
+    words = out.output
+    assert "A task that runs by itself shows no card, and nothing was sent." in words
+    assert "Say in the task's report: to have the notes written, hand call.wav to a chat" in words
+    assert "card under your reply" not in words and "This conversation" not in words
+    assert sorted(x.name for x in ws.iterdir()) == ["call transcript.md", "call.wav"]
+
+
+def test_a_chat_turn_is_not_a_run():
+    from iron_jarvis.documents.recording_tools import in_a_run
+
+    assert in_a_run(SimpleNamespace(session_id="sess_abc"))
+    assert not in_a_run(SimpleNamespace(session_id="chat"))
+    assert not in_a_run(SimpleNamespace(session_id="build:sess_abc"))
+    assert not in_a_run(SimpleNamespace(session_id=""))

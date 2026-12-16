@@ -519,11 +519,6 @@ _OFF_ROSTER_BY_DESIGN = {
     # answers `files_move`'s ask (one call, one Undo); no lane arms it for a
     # model. Pinned by tests/test_leap31b_files_move.py.
     "files_move",
-    # Idea 33-a: a recording handed to a CHAT: its card shows how far it is
-    # and asks the one yes the notes may need (D-33.1); chat arms it by the
-    # file's type (`chat_turn.recording_turn`). Recordings reaching agent
-    # work by themselves are 33-c. Pinned by tests/test_leap33a_*.py.
-    "transcribe_recording",
     # Next leaps 46-a: what everything cost, asked in chat, where the owner is
     # present and the turn's client wall decides what may be named; chat arms
     # it (settings.records_usage.usage_tools_for). Pinned by

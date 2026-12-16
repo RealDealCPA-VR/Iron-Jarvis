@@ -287,6 +287,11 @@ _DEFINITIONS: dict[AgentType, AgentDefinition] = {
         tools=[
             "delegate", "read_file", "list_files", "read_document", "recall_lessons",
             "list_agents", "spawn_agent", "notify",
+            # Idea 33-c: a rule's run (the Supervisor, unless the rule names
+            # an agent) can hand a recording dropped in its folder to the
+            # recording job: a transcript and checked notes as new files.
+            # Answered as the phone is (no card; ``recording_tools.in_a_run``).
+            "transcribe_recording",
         # Federated memory recall (v1.141.0): the supervisor used to delegate
         # BLIND — it could not check what was already known before splitting
         # work. v1.173.0 adds `ltm_search` beside it: the supervisor decides

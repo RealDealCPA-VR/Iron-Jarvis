@@ -72,6 +72,26 @@ def _chat_model_of(ctx: ToolContext) -> "tuple[str, str] | None":
     return None
 
 
+def in_a_run(ctx: Any) -> bool:
+    """Idea 33-c: this call is an agent's RUN (a rule's, a schedule's, a
+    hand-off), not a chat turn: its session is a run's own row, never
+    ``chat`` or a Build session's ``build:<id>``. Nobody draws a card for a
+    run, so it is answered as the phone is (no card is promised, the reply
+    waits longer) and the job is no chat's (its end goes in the run's own
+    report; a later chat handed the same recording in the same folder shows
+    its card)."""
+    sid = str(getattr(ctx, "session_id", "") or "")
+    return bool(sid) and sid != "chat" and not sid.startswith("build:")
+
+
+#: Idea 33-c: where no card is drawn, as the words say it: the phone's
+#: conversation, or a run with nobody there.
+_NO_CARD = {False: "This conversation cannot show that card", True: "A task that runs by itself shows no card"}
+_TELL = {False: "Tell the user", True: "Say in the task's report"}
+_NO_MESSAGE = {False: "No message comes to this conversation when it is.",
+               True: "No message comes to this task when it is."}
+
+
 def _answers_the_phone() -> bool:
     try:
         from ..providers.failure_words import answers_the_phone
@@ -139,20 +159,20 @@ def find_earlier(home: Path, sha256: str, workspace: Path) -> "dict[str, Any] | 
     return best
 
 
-def phone_notes_words(model_name: str, name: Any) -> str:
+def phone_notes_words(model_name: str, name: Any, *, run: bool = False) -> str:
     """On the PHONE (no card there), why the notes wait, and what to do: the
     yes is asked on the recording's card, which only Iron Jarvis on this PC
     shows. The job keeps waiting for it, so handing the same recording to a
     chat there shows the card (in the same folder nothing is heard again)."""
     return (
         f"The notes are not written yet: no model on this PC or your network is set up, and writing them "
-        f"sends the transcript to {model_name}, which needs the user's yes on the recording's card. This "
-        f"conversation cannot show that card, and nothing was sent. Tell the user: to have the notes written, "
+        f"sends the transcript to {model_name}, which needs the user's yes on the recording's card. "
+        f"{_NO_CARD[run]}, and nothing was sent. {_TELL[run]}: to have the notes written, "
         f"hand {name} to a chat in Iron Jarvis on this PC and press Write the notes on its card. Do not write "
         "the notes yourself.")
 
 
-def phone_pending_notes_words(outlook: "dict[str, Any]", name: Any) -> str:
+def phone_pending_notes_words(outlook: "dict[str, Any]", name: Any, *, run: bool = False) -> str:
     """On the PHONE, for a recording still being heard: what happens to its
     notes with no press, from :func:`recording_jobs.notes_outlook` as things
     stand. Only notes written with no press are promised: the yes for a
@@ -169,8 +189,8 @@ def phone_pending_notes_words(outlook: "dict[str, Any]", name: Any) -> str:
         return (
             f"The notes will not be written by themselves: no model on this PC or your network is set up, and "
             f"writing them sends the transcript to {choice.get('name')}, which needs the user's yes on the "
-            "recording's card. This conversation cannot show that card, and nothing is sent without it. Tell "
-            f"the user: once the transcript is done, to have the notes written, hand {name} to a chat in Iron "
+            f"recording's card. {_NO_CARD[run]}, and nothing is sent without it. {_TELL[run]}: once the "
+            f"transcript is done, to have the notes written, hand {name} to a chat in Iron "
             "Jarvis on this PC and press Write the notes on its card.")
     if outlook.get("nobody"):
         return str(outlook["nobody"])
@@ -206,7 +226,7 @@ def pending_home_words(outlook: "dict[str, Any] | None", state: "dict[str, Any]"
 
 
 def result_words(state: "dict[str, Any]", *, finished: bool, phone: bool,
-                 outlook: "dict[str, Any] | None" = None, other_chat: bool = False) -> str:
+                 outlook: "dict[str, Any] | None" = None, other_chat: bool = False, run: bool = False) -> str:
     """What the model is told, from the job's own record. ``outlook``: who
     would write the notes of a recording still being heard
     (:func:`pending_outlook`). ``other_chat``: the job running is one another
@@ -222,10 +242,10 @@ def result_words(state: "dict[str, Any]", *, finished: bool, phone: bool,
         if phone:
             lines.append(
                 f"{name} is still being turned into text {where}. It keeps going on this PC; the transcript will "
-                f"be saved in the chat's folder ({Path(str(state.get('workspace')))}) when it is done. No message "
-                "comes to this conversation when it is.")
-            lines.append(phone_pending_notes_words(outlook or {}, name))
-            lines.append("Tell the user that. Do not write a transcript or notes yourself.")
+                f"be saved in the chat's folder ({Path(str(state.get('workspace')))}) when it is done. "
+                f"{_NO_MESSAGE[run]}")
+            lines.append(phone_pending_notes_words(outlook or {}, name, run=run))
+            lines.append(f"{_TELL[run]} that. Do not write a transcript or notes yourself.")
         elif other_chat:
             lines.append(
                 f"{name} is still being turned into text {where} ({tr.get('who')}), for another chat that was "
@@ -251,7 +271,7 @@ def result_words(state: "dict[str, Any]", *, finished: bool, phone: bool,
             + (card["dropped_words"] + " " if card["dropped_words"] else "")
             + f"Saved as {card['notes']}.")
     elif status == J.STATUS_ASK and card["offer"] and phone:
-        lines.append(phone_notes_words(card["offer"]["name"], name))
+        lines.append(phone_notes_words(card["offer"]["name"], name, run=run))
     elif status == J.STATUS_ASK and card["offer"]:
         lines.append(
             f"The notes are not written yet: no model on this PC or your network is set up, and writing them "
@@ -518,7 +538,11 @@ class TranscribeRecordingTool(Tool):
 
         env = self._env(ctx)
         local_only = current_scope().on
-        phone = _answers_the_phone()
+        # 33-c: a run (a rule's, say, for a recording dropped in its folder)
+        # draws no card either: it is answered as the phone is.
+        run = in_a_run(ctx)
+        phone = _answers_the_phone() or run
+        thread_id = "" if run else (getattr(ctx, "thread_id", "") or "")
         workspace = Path(ctx.workspace).resolve()
         sha = await asyncio.to_thread(J.file_sha256, path)
         earlier = await asyncio.to_thread(find_earlier, env.home, sha, workspace)
@@ -530,11 +554,11 @@ class TranscribeRecordingTool(Tool):
                 finished = await J.wait_inline(job, _wait_s(phone))
                 earlier = job.state
             other = _chat_key(earlier.get("thread_id"), earlier.get("turn_id")) != _chat_key(
-                getattr(ctx, "thread_id", ""), _turn_of(ctx))
+                thread_id, _turn_of(ctx))
             outlook = await pending_outlook(env, earlier) if not finished and (phone or not other) else None
             words = ("This recording was already handed to this chat's folder, so nothing new was made. "
                      + await asyncio.to_thread(lambda: result_words(earlier, finished=finished, phone=phone,
-                                                                    outlook=outlook, other_chat=other)))
+                                                                    outlook=outlook, other_chat=other, run=run)))
             if finished and earlier.get("ended_by") == R.ENDED_YOU:
                 words += ("\nThe user stopped it part way. To turn all of it into text, they can take back that "
                           "transcript with its Undo and hand the recording again.")
@@ -549,7 +573,7 @@ class TranscribeRecordingTool(Tool):
         except OSError as exc:
             return ToolResult(ok=False, error=f"No new file can be made in {workspace}: {exc}")
         state = J.new_state(source=path.resolve(), sha256=sha, workspace=workspace,
-                            thread_id=getattr(ctx, "thread_id", "") or "", turn_id=_turn_of(ctx),
+                            thread_id=thread_id, turn_id=_turn_of(ctx),
                             local_only=local_only, transcriber=tr, transcript=transcript, notes=notes,
                             chat_model=_chat_model_of(ctx))
         await asyncio.to_thread(J.save_state, env.home, state)
@@ -573,7 +597,7 @@ class TranscribeRecordingTool(Tool):
                 outlook = await pending_outlook(env, st) if not finished else None
                 # Off the loop: the words read the two files back.
                 words = await asyncio.to_thread(
-                    lambda: result_words(st, finished=finished, phone=phone, outlook=outlook))
+                    lambda: result_words(st, finished=finished, phone=phone, outlook=outlook, run=run))
         except asyncio.CancelledError:
             # No reply carries it now: a Stop stops it, anything else lets it
             # carry on, and either way its end comes home (``reply_stopped``).
