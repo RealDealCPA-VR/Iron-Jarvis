@@ -594,3 +594,38 @@ async def test_a_task_given_a_model_never_starts_on_a_local_model_whatever_the_p
     assert _setup(app, now["thread_id"]).get("model") == "claude-sonnet-4-5"
     assert starting.paid == [("claude-cli", "claude-sonnet-4-5")]
     assert starting.turns[0]["line"] is None
+
+
+async def test_every_door_where_any_model_cannot_stand_refuses_it_or_leaves_it_off(tonight):
+    """Close the kind: each door that adds or edits a night task and cannot
+    hold "Any model" says so in words, or stores it off — never placed."""
+    app = tonight.app
+    d = app.state.d
+    engine = app.state.platform.engine
+    repo = make_repo(tonight.tmp / "repo")
+    # A board card's work, added: refused before the card is even read.
+    status, body = await asgi(app, "POST", "/build/night", {"from": {"kind": "code", "id": "t-1"}, "words": "w",
+                                                           "any_model": True})
+    assert status == 400 and body["detail"] == night_routes.ANY_MODEL_FROM_CARD, body
+    # A board card's work, edited.
+    card = _add(app, repo, "carry on", from_card="code:t-1")
+    status, body = await asgi(app, "PATCH", f"/build/night/{card['id']}", {"any_model": True})
+    assert status == 400 and body["detail"] == night_routes.ANY_MODEL_FROM_CARD, body
+    assert N.get_task(engine, card["id"])["any_model"] is False
+    # A task that carries on a session, edited past the route.
+    carry = _add(app, repo, "carry on", continue_thread="thread-9")
+    with pytest.raises(N.NightRefused) as refused:
+        N.edit_task(engine, carry["id"], {"any_model": True})
+    assert str(refused.value) == N.CONTINUE_MODEL
+    assert N.get_task(engine, carry["id"])["any_model"] is False
+    # A fix to Iron Jarvis itself runs on one model.
+    fix = _add(app, repo, "fix it", source="self_fix")
+    status, body = await asgi(app, "PATCH", f"/build/night/{fix['id']}", {"any_model": True})
+    assert status == 400 and body["detail"] == night_routes.SELF_FIX_ONE_MODEL, body
+    assert N.get_task(engine, fix["id"])["any_model"] is False
+    # Local only work runs as it is set: added or edited, it is stored off.
+    added = await night_routes.add_night_task(
+        d, night_routes.NightTaskBody(folder=str(repo), words="tidy", any_model=True), local_only=True)
+    assert added["local_only"] is True and added["any_model"] is False
+    status, body = await asgi(app, "PATCH", f"/build/night/{added['id']}", {"any_model": True})
+    assert status == 200 and body["any_model"] is False, body
