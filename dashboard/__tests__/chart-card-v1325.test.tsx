@@ -44,9 +44,9 @@ function spec(over: Record<string, unknown> = {}): string {
 }
 
 describe("chart vocabulary (the agreement with CHART_BLOCK)", () => {
-  it("names the fence and the three types", () => {
+  it("names the fence and the types (next leaps 34-c added four)", () => {
     expect(CHART_FENCE).toBe("chart");
-    expect([...CHART_TYPES]).toEqual(["bar", "line", "pie"]);
+    expect([...CHART_TYPES]).toEqual(["bar", "line", "pie", "area", "scatter", "stacked", "bar_line"]);
   });
 });
 
@@ -80,7 +80,8 @@ describe("parseChartSpec — strict", () => {
     ["half-written (still streaming)", spec().slice(0, 60)],
     ["an array", "[1,2,3]"],
     ["null", "null"],
-    ["unknown type", spec({ type: "scatter" })],
+    ["unknown type", spec({ type: "donut" })],
+    ["a scatter without where its points sit", spec({ type: "scatter" })],
     ["missing type", JSON.stringify({ labels: ["a"], series: [{ name: "x", values: [1] }] })],
     ["unknown top-level key", spec({ colors: ["red"] })],
     ["unknown series key", spec({ series: [{ name: "x", values: [1, 2, 3], color: "red" }] })],

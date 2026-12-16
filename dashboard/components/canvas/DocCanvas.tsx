@@ -71,6 +71,8 @@ import {
   blocksBetween,
   canType,
   clearCanvasSelection,
+  isChartFile,
+  isSheetFile,
   samePath,
   selectionWords,
   setCanvasSelection,
@@ -79,6 +81,8 @@ import {
 import { ErrorNote, LoaderInline } from "@/components/ui";
 import { DocPreview } from "@/components/chat/DocPreview";
 import { VERSIONS_LABEL, VersionCompare, VersionList, compareTitle } from "./CanvasVersions";
+import { ChartCanvas } from "./ChartCanvas";
+import { SheetCanvas } from "./SheetCanvas";
 
 export type CanvasTree = {
   kind: "docx" | "md";
@@ -207,7 +211,7 @@ function typingAttrs(t: TypingProps) {
   };
 }
 
-function errorWords(e: unknown): string {
+export function errorWords(e: unknown): string {
   return e instanceof Error && e.message ? e.message : "That file could not be read.";
 }
 
@@ -344,7 +348,16 @@ function blockOf(node: Node | null, root: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** The canvas beside the chat: a Word document or a markdown file as blocks
+ *  (below), a workbook as cells (SheetCanvas, 34-c) or a saved chart
+ *  (ChartCanvas, 34-c). The chat page opens this one for all of them. */
 export function DocCanvas({ path, onClose }: { path: string; onClose: () => void }) {
+  if (isSheetFile(path)) return <SheetCanvas path={path} onClose={onClose} />;
+  if (isChartFile(path)) return <ChartCanvas path={path} onClose={onClose} />;
+  return <BlockCanvas path={path} onClose={onClose} />;
+}
+
+function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   const [tree, setTree] = useState<CanvasTree | null>(null);
   const [listing, setListing] = useState<CanvasListing | null>(null);
   const [error, setError] = useState("");

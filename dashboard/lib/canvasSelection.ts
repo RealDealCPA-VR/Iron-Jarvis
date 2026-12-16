@@ -17,6 +17,11 @@ export type CanvasSelection = {
   block_ids: string[];
   text: string;
   sha256: string;
+  /** 34-c: cells selected on the sheet canvas: the sheet and the range ("B2:D5"). */
+  sheet?: string;
+  range?: string;
+  /** 34-c: the chart on the canvas was selected. */
+  chart?: boolean;
 };
 
 /** The daemon's bounds (daemon/schemas.CanvasSelection): cut, never refused. */
@@ -25,10 +30,30 @@ export const CANVAS_MAX_TEXT = 4_000;
 
 /** A block id the daemon accepts (documents/blocks.BLOCK_ID_RX). */
 export const BLOCK_ID = /^(?:[ptx]:[1-9]\d{0,5}|l:[1-9]\d{0,6}-[1-9]\d{0,6})$/;
+/** 34-c: a range the daemon accepts (chat_turn._SHEET_RANGE_RX), and its bounds. */
+export const RANGE = /^[A-Z]{1,3}[1-9]\d{0,6}(?::[A-Z]{1,3}[1-9]\d{0,6})?$/;
+export const CANVAS_MAX_SHEET = 100;
 
 let current: CanvasSelection | null = null;
 
 export function setCanvasSelection(sel: CanvasSelection | null): void {
+  if (sel && sel.path && sel.range && RANGE.test(sel.range)) {
+    // 34-c: cells of a workbook.
+    current = {
+      path: sel.path,
+      block_ids: [],
+      text: sel.text.slice(0, CANVAS_MAX_TEXT),
+      sha256: sel.sha256,
+      sheet: (sel.sheet ?? "").slice(0, CANVAS_MAX_SHEET),
+      range: sel.range,
+    };
+    return;
+  }
+  if (sel && sel.path && sel.chart === true) {
+    // 34-c: the chart on the canvas.
+    current = { path: sel.path, block_ids: [], text: "", sha256: sel.sha256, chart: true };
+    return;
+  }
   if (!sel || !sel.path || !sel.block_ids.length) {
     current = null;
     return;
@@ -119,7 +144,64 @@ export function samePath(a: string, b: string): boolean {
   return !!a && !!b && n(a) === n(b);
 }
 
-/** The canvas opens Word documents and markdown files (34-a; sheets in 34-c). */
+/** 34-c: a workbook the sheet canvas opens. */
+export function isSheetFile(path: string): boolean {
+  return /\.(xlsx|xlsm)$/i.test(path);
+}
+
+/** 34-c: a chart saved as a file (`<name>.chart.json`). */
+export function isChartFile(path: string): boolean {
+  return /\.chart\.json$/i.test(path);
+}
+
+/** The canvas opens Word documents and markdown files (34-a), workbooks and
+ *  saved charts (34-c). */
 export function isCanvasFile(path: string): boolean {
-  return /\.(docx|md|markdown)$/i.test(path);
+  return /\.(docx|md|markdown)$/i.test(path) || isSheetFile(path) || isChartFile(path);
+}
+
+/** 34-c: a column's letters from its number (1 → A, 27 → AA). */
+export function columnLetters(n: number): string {
+  let out = "";
+  let k = Math.max(1, Math.floor(n));
+  while (k > 0) {
+    const r = (k - 1) % 26;
+    out = String.fromCharCode(65 + r) + out;
+    k = Math.floor((k - 1) / 26);
+  }
+  return out;
+}
+
+/** 34-c: a cell's name from its row and column (both from 1): "B3". */
+export function cellName(row: number, col: number): string {
+  return `${columnLetters(col)}${row}`;
+}
+
+export type CellAt = { row: number; col: number };
+
+/** 34-c: the range two cells span, corners in order ("B2:D5"; one cell, "B2"). */
+export function rangeOf(a: CellAt, b: CellAt): string {
+  const r1 = Math.min(a.row, b.row);
+  const r2 = Math.max(a.row, b.row);
+  const c1 = Math.min(a.col, b.col);
+  const c2 = Math.max(a.col, b.col);
+  const first = cellName(r1, c1);
+  const last = cellName(r2, c2);
+  return first === last ? first : `${first}:${last}`;
+}
+
+/** 34-c: whether a cell is inside the range two cells span. */
+export function inRange(cell: CellAt, a: CellAt, b: CellAt): boolean {
+  return (
+    cell.row >= Math.min(a.row, b.row) &&
+    cell.row <= Math.max(a.row, b.row) &&
+    cell.col >= Math.min(a.col, b.col) &&
+    cell.col <= Math.max(a.col, b.col)
+  );
+}
+
+/** 34-c: "1 cell (B3)", "6 cells (B2:C4)". */
+export function cellsWords(a: CellAt, b: CellAt): string {
+  const n = (Math.abs(a.row - b.row) + 1) * (Math.abs(a.col - b.col) + 1);
+  return `${n.toLocaleString("en-US")} ${n === 1 ? "cell" : "cells"} (${rangeOf(a, b)})`;
 }

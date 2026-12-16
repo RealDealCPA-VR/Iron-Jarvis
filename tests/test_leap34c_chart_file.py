@@ -1,0 +1,232 @@
+"""Next leaps 34-c: a chart kept as a ``.chart.json`` file, with versions, and
+put into a document.
+
+* ``chart_file.clean_chart`` is the daemon's ONE strict reader of a chart,
+  and it agrees with the dashboard's (``dashboard/lib/chartSpec.ts``) on the
+  shapes and bounds, read from that file here.
+* ``write_document`` with a ``.chart.json`` path saves a chart (refusing what
+  is not one), under the file's one lock, keeping versions; one selected on
+  the canvas is not written over when it changed since (``base_sha256``).
+* ``write_document`` with a line ``![title](x.chart.json)`` places the chart:
+  a picture in a Word document or a web page, its numbers as a table in any
+  other file; a chart that cannot be read writes nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+
+import docx
+import pytest
+from fastapi.testclient import TestClient
+
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.documents import chart_file as CF
+from iron_jarvis.documents import versions as V
+from iron_jarvis.documents.sheet_canvas import file_sha256
+from iron_jarvis.tools.base import ToolContext
+
+_ROOT = Path(__file__).resolve().parents[1]
+SALES = {"type": "bar", "title": "Sales", "unit": "$", "labels": ["Q1", "Q2", "Q3"],
+         "series": [{"name": "North", "values": [10, 12, 9]}, {"name": "South", "values": [4, 6, 7]}]}
+
+
+def _spec() -> str:
+    return (_ROOT / "dashboard" / "lib" / "chartSpec.ts").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def test_both_readers_name_the_same_shapes_and_bounds():
+    src = _spec()
+    m = re.search(r"CHART_TYPES\s*=\s*\[(.*?)\]", src, re.S)
+    assert m and set(re.findall(r"[\"']([^\"']+)[\"']", m.group(1))) == set(CF.CHART_TYPES)
+    for name, value in (("LABELS", CF.MAX_LABELS), ("SERIES", CF.MAX_SERIES), ("TITLE", CF.MAX_TITLE),
+                        ("UNIT", CF.MAX_UNIT), ("NAME", CF.MAX_NAME)):
+        assert re.search(rf"CHART_MAX_{name}\s*=\s*{value};", src), name
+
+
+@pytest.mark.parametrize("bad,words", [
+    ({**SALES, "colour": "red"}, "no 'colour'"),
+    ({**SALES, "type": "donut"}, "type is one of"),
+    ({**SALES, "series": [{"name": "N", "values": ["10", 12, 9]}]}, "one plain number per label"),
+    ({**SALES, "series": [{"name": "N", "values": [10, 12]}]}, "one plain number per label"),
+    ({**SALES, "series": [{"name": "N", "values": [10, float("nan"), 9]}]}, "one plain number per label"),
+    ({**SALES, "type": "pie"}, "pie chart has one series"),
+    ({**SALES, "type": "scatter"}, "scatter chart needs x"),
+    ({**SALES, "x": [1, 2, 3]}, "only a scatter chart takes x"),
+    ({**SALES, "type": "bar_line", "series": SALES["series"][:1]}, "two series at least"),
+    ("not json", "not JSON"),
+])
+def test_what_is_not_a_chart_is_refused_in_words(bad, words):
+    with pytest.raises(CF.ChartRefused, match=re.escape(words)):
+        CF.clean_chart(bad)
+
+
+@pytest.mark.parametrize("kind", CF.CHART_TYPES)
+def test_every_shape_is_drawn_as_a_picture_on_this_pc(kind):
+    chart = {**SALES, "type": kind}
+    if kind == "pie":
+        chart["series"] = SALES["series"][:1]
+    if kind == "scatter":
+        chart["x"] = [1.5, 3, 4.25]
+    png = CF.render_png(chart, 600, 360)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    from PIL import Image
+    import io
+
+    img = Image.open(io.BytesIO(png))
+    assert img.size == (600, 360)
+    # Something was drawn in the series' colour, not a blank page.
+    assert any(px[:3] == CF._COLOURS[0] for px in img.getdata())
+
+
+@pytest.fixture()
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("IRONJARVIS_OFFICE_SEEN", "0")
+    a = create_app(str(tmp_path / "home"))
+    ws = tmp_path / "work"
+    ws.mkdir()
+    platform = a.state.platform
+    ctx = ToolContext(
+        workspace=ws, session_id="chat", agent_run_id="chat", config=platform.config,
+        event_bus=platform.event_bus, engine=platform.engine, turn_id="turn-34c",
+    )
+    return a, platform, ctx, ws
+
+
+def write(platform, ctx, args: dict):
+    return asyncio.run(platform.registry.invoke(
+        "write_document", args, ctx, platform.permissions, session_allow=["write_document"],
+    ))
+
+
+def test_a_chart_is_saved_as_a_file_with_versions(app):
+    _a, platform, ctx, ws = app
+    p = ws / "sales.chart.json"
+    res = write(platform, ctx, {"path": "sales.chart.json", "content": SALES})
+    assert res.ok, res.error
+    assert "saved the bar chart “Sales”" in res.output and "![Sales](sales.chart.json)" in res.output
+    assert json.loads(p.read_text(encoding="utf-8")) == SALES
+    res = write(platform, ctx, {"path": "sales.chart.json", "base_sha256": file_sha256(p),
+                                "content": json.dumps({**SALES, "type": "stacked"})})
+    assert res.ok and "changed the stacked bar chart" in res.output
+    rows = V.versions_of(platform.engine, p)
+    assert [(r.n, r.made_by, r.words) for r in rows] == [(1, "jarvis", "made the chart"), (2, "jarvis", "changed the chart")]
+    diff = V.compare(platform.engine, p, 2)
+    assert ("-", "Shape: bar chart") in diff["lines"] and ("+", "Shape: stacked bar chart") in diff["lines"]
+
+
+def test_a_chart_that_changed_since_it_was_selected_or_is_not_a_chart_is_not_written(app):
+    _a, platform, ctx, ws = app
+    p = ws / "sales.chart.json"
+    assert write(platform, ctx, {"path": str(p), "content": SALES}).ok
+    raw = p.read_bytes()
+    stale = write(platform, ctx, {"path": str(p), "base_sha256": "0" * 64, "content": {**SALES, "type": "line"}})
+    assert not stale.ok and "changed after it was selected" in stale.error
+    bad = write(platform, ctx, {"path": str(p), "content": {**SALES, "type": "donut"}})
+    assert not bad.ok and "nothing was written" in bad.error
+    gone = write(platform, ctx, {"path": "other.chart.json", "base_sha256": "0" * 64, "content": SALES})
+    assert not gone.ok and not (ws / "other.chart.json").exists()
+    assert p.read_bytes() == raw and len(V.versions_of(platform.engine, p)) == 1
+
+
+def test_a_chart_save_checks_and_writes_under_the_files_lock(app, monkeypatch):
+    _a, platform, ctx, ws = app
+    p = ws / "sales.chart.json"
+    assert write(platform, ctx, {"path": str(p), "content": SALES}).ok
+    seen = []
+    real = V.keep_current
+
+    def spy(engine, home, path):
+        seen.append(V.file_lock(p)._is_owned())  # type: ignore[attr-defined]
+        return real(engine, home, path)
+
+    monkeypatch.setattr(V, "keep_current", spy)
+    assert write(platform, ctx, {"path": str(p), "base_sha256": file_sha256(p), "content": {**SALES, "type": "line"}}).ok
+    assert seen == [True]
+
+
+def test_the_chats_undo_of_a_new_chart_takes_it_away(app):
+    from types import SimpleNamespace
+
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ToolInvocation
+    from iron_jarvis.daemon.routes import undo as undo_routes
+
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    with session_scope(platform.engine) as s:
+        inv = s.exec(select(ToolInvocation).where(ToolInvocation.tool == "write_document")).one()
+    asyncio.run(undo_routes.perform_undo(SimpleNamespace(platform=platform), inv.id))
+    assert not (ws / "sales.chart.json").exists()
+
+
+def test_a_chart_is_put_into_a_word_document_as_a_picture(app):
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": "report.docx", "content": (
+        "# Quarterly report\n\nSales rose.\n\n![Sales by quarter](sales.chart.json)\n\nThat is all."
+    )})
+    assert res.ok, res.error
+    assert "placed 1 chart(s) from sales.chart.json" in res.output
+    d = docx.Document(str(ws / "report.docx"))
+    assert len(d.inline_shapes) == 1
+    texts = [p.text for p in d.paragraphs]
+    assert "Sales rose." in texts and "That is all." in texts
+    assert not any("IJCHART" in t for t in texts), "the placeholder never stays"
+    xml = d.element.xml
+    assert 'descr="Sales by quarter"' in xml
+
+
+@pytest.mark.parametrize("name,expect", [
+    ("notes.md", "| Q1 | 10 | 4 |"),
+    ("page.html", "data:image/png;base64,"),
+    ("notes.txt", "Q1"),
+])
+def test_any_other_file_gets_the_chart_as_its_numbers_or_a_picture(app, name, expect):
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": name, "content": "Before.\n\n![Sales](sales.chart.json)\n\nAfter."})
+    assert res.ok, res.error
+    text = (ws / name).read_text(encoding="utf-8")
+    assert expect in text and "sales.chart.json" not in text
+
+
+def test_a_chart_that_cannot_be_read_writes_nothing(app, monkeypatch):
+    _a, platform, ctx, ws = app
+    res = write(platform, ctx, {"path": "report.docx", "content": "![Sales](missing.chart.json)"})
+    assert not res.ok and "there is no chart missing.chart.json" in res.error and "nothing was written" in res.error
+    assert not (ws / "report.docx").exists()
+    (ws / "broken.chart.json").write_text("{\"type\": \"donut\"}", encoding="utf-8")
+    res = write(platform, ctx, {"path": "report.docx", "content": "![x](broken.chart.json)"})
+    assert not res.ok and "could not be read" in res.error and not (ws / "report.docx").exists()
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    from iron_jarvis.core import fs_policy
+
+    monkeypatch.setattr(fs_policy, "fs_read_ok", lambda path: (False, "that folder is private"))
+    from iron_jarvis.documents import tools as T
+
+    monkeypatch.setattr(T, "fs_read_ok", lambda path: (False, "that folder is private"))
+    res = write(platform, ctx, {"path": "report.docx", "content": "![Sales](sales.chart.json)"})
+    assert not res.ok and "that folder is private" in res.error and not (ws / "report.docx").exists()
+
+
+def test_the_canvas_reads_a_chart_and_its_versions(app):
+    a, platform, ctx, ws = app
+    client = TestClient(a)
+    p = ws / "sales.chart.json"
+    assert write(platform, ctx, {"path": str(p), "content": SALES}).ok
+    got = client.get("/documents/chart", params={"path": str(p)})
+    assert got.status_code == 200 and got.json()["chart"] == SALES and got.json()["sha256"] == file_sha256(p)
+    assert write(platform, ctx, {"path": str(p), "content": {**SALES, "title": "Sales, again"}}).ok
+    first = V.versions_of(platform.engine, p)[0]
+    old = client.get(f"/documents/versions/{first.id}/chart").json()
+    assert old["version"] == 1 and old["chart"]["title"] == "Sales"
+    lines = client.get("/documents/lines", params={"path": str(p)}).json()["lines"]
+    assert "Title: Sales, again" in lines and "Q1: North 10, South 4" in lines
+    (ws / "bad.chart.json").write_text("[]", encoding="utf-8")
+    assert client.get("/documents/chart", params={"path": str(ws / "bad.chart.json")}).status_code == 422

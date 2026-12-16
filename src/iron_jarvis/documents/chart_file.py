@@ -187,7 +187,7 @@ def chart_compare(path: "str | Path") -> "tuple[list[str], str]":
         nums = ", ".join(
             f"{s['name'] or f'Series {j + 1}'} {_fmt(s['values'][i])}" for j, s in enumerate(c["series"])
         )
-        at = f" (x {_fmt(c['x'][i])})" if c["type"] == "scatter" else ""
+        at = f" (at {_fmt(c['x'][i])})" if c["type"] == "scatter" else ""
         lines.append(f"{label}{at}: {nums}")
     return lines, "chart"
 
@@ -199,7 +199,7 @@ def chart_table(chart: "dict[str, Any]") -> str:
     def cell(v: Any) -> str:
         return str(v).replace("|", "\\|").replace("\n", " ")
 
-    head = ["Label"] + (["x"] if chart["type"] == "scatter" else []) + [
+    head = ["Label"] + (["Position"] if chart["type"] == "scatter" else []) + [
         s["name"] or f"Series {i + 1}" for i, s in enumerate(chart["series"])
     ]
     rows = []

@@ -44,6 +44,8 @@ export function seriesColor(i: number, alpha = 1): string {
 }
 
 const NUM = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+/** 34-c: a scatter's column of where each point sits across (table and CSV). */
+export const POSITION_WORD = "Position";
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 const CURRENCY_UNIT = /^[$€£¥]$/;
 
@@ -65,7 +67,62 @@ function formatTick(n: number, unit?: string): string {
   return unit && (CURRENCY_UNIT.test(unit) || unit === "%") ? withUnit(s, unit) : s;
 }
 
-const TYPE_WORD: Record<ChartSpec["type"], string> = { bar: "Bar", line: "Line", pie: "Pie" };
+const TYPE_WORD: Record<ChartSpec["type"], string> = {
+  bar: "Bar",
+  line: "Line",
+  pie: "Pie",
+  area: "Area",
+  scatter: "Scatter",
+  stacked: "Stacked bar",
+  bar_line: "Bar and line",
+};
+
+/** 34-c: the lowest and highest a chart's axis must reach: a stacked chart
+ *  its stacks (what is below zero stacks down), bars and areas from zero. */
+export function valueRange(spec: ChartSpec): [number, number] {
+  if (spec.type === "stacked") {
+    const n = spec.labels.length;
+    let lo = 0;
+    let hi = 0;
+    for (let i = 0; i < n; i += 1) {
+      let up = 0;
+      let down = 0;
+      for (const s of spec.series) {
+        if (s.values[i] >= 0) up += s.values[i];
+        else down += s.values[i];
+      }
+      hi = Math.max(hi, up);
+      lo = Math.min(lo, down);
+    }
+    return [lo, hi];
+  }
+  const all = spec.series.flatMap((s) => s.values);
+  let lo = Math.min(...all);
+  let hi = Math.max(...all);
+  if (spec.type === "bar" || spec.type === "area" || spec.type === "bar_line") {
+    lo = Math.min(0, lo);
+    hi = Math.max(0, hi);
+  }
+  return [lo, hi];
+}
+
+/** 34-c: each stacked segment of label `i`, bottom and top, series by series
+ *  (what is below zero stacks downwards from zero). */
+export function stackSegments(spec: ChartSpec, i: number): { j: number; from: number; to: number }[] {
+  let up = 0;
+  let down = 0;
+  return spec.series.map((s, j) => {
+    const v = s.values[i];
+    if (v >= 0) {
+      const seg = { j, from: up, to: up + v };
+      up += v;
+      return seg;
+    }
+    const seg = { j, from: down, to: down + v };
+    down += v;
+    return seg;
+  });
+}
 
 /** The plain-words summary a screen reader hears for the chart. */
 export function chartSummary(spec: ChartSpec): string {
@@ -86,7 +143,11 @@ export function chartSummary(spec: ChartSpec): string {
   const span = n === 1 ? spec.labels[0] : `${spec.labels[0]} to ${spec.labels[n - 1]}`;
   const names = spec.series.map((s) => s.name).filter(Boolean);
   const who = names.length ? `${names.join(", ")} ` : "";
-  return `${head} ${who}across ${n} ${n === 1 ? "point" : "points"} (${span}), from ${formatValue(
+  const across =
+    spec.type === "scatter" && spec.x
+      ? `, placed across from ${NUM.format(Math.min(...spec.x))} to ${NUM.format(Math.max(...spec.x))}`
+      : "";
+  return `${head} ${who}across ${n} ${n === 1 ? "point" : "points"} (${span})${across}, from ${formatValue(
     min,
     spec.unit,
   )} to ${formatValue(max, spec.unit)}.`;
@@ -137,14 +198,16 @@ function AxisChart({
 }) {
   const H = 240;
   const n = spec.labels.length;
-  const k = spec.series.length;
-  const all = spec.series.flatMap((s) => s.values);
-  let lo = Math.min(...all);
-  let hi = Math.max(...all);
-  if (spec.type === "bar") {
-    lo = Math.min(0, lo);
-    hi = Math.max(0, hi);
-  }
+  const [lo, hi] = valueRange(spec);
+  // 34-c: a bar with a line draws every series but the last as bars.
+  const barSeries = spec.type === "bar" ? spec.series : spec.type === "bar_line" ? spec.series.slice(0, -1) : [];
+  const lineSeries =
+    spec.type === "line" || spec.type === "area"
+      ? spec.series.map((s, j) => ({ s, j }))
+      : spec.type === "bar_line"
+        ? [{ s: spec.series[spec.series.length - 1], j: spec.series.length - 1 }]
+        : [];
+  const k = Math.max(1, barSeries.length);
   const ticks = niceTicks(lo, hi, 5);
   const t0 = ticks[0];
   const t1 = ticks[ticks.length - 1];
@@ -161,6 +224,12 @@ function AxisChart({
   const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(plotW / 58))));
   const labelChars = Math.max(4, Math.floor((slot * every) / 6.6));
   const baseY = y(Math.min(Math.max(0, t0), t1));
+  // 34-c: a scatter's points sit across at `x`, on an axis of its own.
+  const scatter = spec.type === "scatter" && !!spec.x;
+  const xTicks = scatter ? niceTicks(Math.min(...spec.x!), Math.max(...spec.x!), Math.max(2, Math.floor(plotW / 80))) : [];
+  const sx = (v: number) =>
+    left + ((v - xTicks[0]) / (xTicks[xTicks.length - 1] - xTicks[0] || 1)) * plotW;
+  const pointX = (i: number) => (scatter ? sx(spec.x![i]) : cx(i));
 
   return (
     <svg
@@ -195,8 +264,16 @@ function AxisChart({
           </text>
         </g>
       ))}
-      {active && <rect x={left + active.label * slot} y={top} width={slot} height={plotH} style={{ fill: BAND }} />}
-      {spec.labels.map((label, i) =>
+      {active && !scatter && (
+        <rect x={left + active.label * slot} y={top} width={slot} height={plotH} style={{ fill: BAND }} />
+      )}
+      {scatter &&
+        xTicks.map((t, i) => (
+          <text key={`sx${i}`} x={sx(t)} y={H - 8} textAnchor="middle" fontSize={11} style={{ fill: TICK_TEXT }}>
+            {formatTick(t)}
+          </text>
+        ))}
+      {!scatter && spec.labels.map((label, i) =>
         i % every === 0 ? (
           <text
             key={`x${i}`}
@@ -210,8 +287,8 @@ function AxisChart({
           </text>
         ) : null,
       )}
-      {spec.type === "bar" &&
-        spec.series.map((s, j) => {
+      {barSeries.length > 0 &&
+        barSeries.map((s, j) => {
           const inner = slot * 0.78;
           const barW = Math.max(1, inner / k);
           return (
@@ -238,10 +315,66 @@ function AxisChart({
             </g>
           );
         })}
-      {spec.type === "line" &&
+      {spec.type === "stacked" &&
+        spec.labels.map((label, i) => {
+          const inner = slot * 0.6;
+          const x = left + i * slot + (slot - inner) / 2;
+          return (
+            <g key={`st${i}`}>
+              {stackSegments(spec, i).map(({ j, from, to }) => (
+                <rect
+                  key={j}
+                  data-testid="chart-bar"
+                  data-stack={j}
+                  x={x}
+                  y={Math.min(y(from), y(to))}
+                  width={Math.max(1, inner)}
+                  height={Math.max(0, Math.abs(y(from) - y(to)))}
+                  style={{ fill: seriesColor(j, active && active.label !== i ? 0.55 : 1) }}
+                  onMouseEnter={() => setActive({ label: i, series: j })}
+                >
+                  <title>{`${label} · ${spec.series[j].name ? `${spec.series[j].name}: ` : ""}${formatValue(
+                    spec.series[j].values[i],
+                    spec.unit,
+                  )}`}</title>
+                </rect>
+              ))}
+            </g>
+          );
+        })}
+      {spec.type === "area" &&
         spec.series.map((s, j) => (
+          <polygon
+            key={`a${j}`}
+            data-testid="chart-area"
+            points={[`${cx(0)},${baseY}`, ...s.values.map((v, i) => `${cx(i)},${y(v)}`), `${cx(s.values.length - 1)},${baseY}`].join(" ")}
+            style={{ fill: seriesColor(j, 0.22) }}
+          />
+        ))}
+      {scatter &&
+        spec.series.map((s, j) => (
+          <g key={`sc${j}`} data-series={j}>
+            {s.values.map((v, i) => (
+              <circle
+                key={i}
+                data-testid="chart-point"
+                cx={pointX(i)}
+                cy={y(v)}
+                r={active?.label === i ? 6 : 4.5}
+                style={{ fill: seriesColor(j, 0.85), stroke: "rgb(var(--ink-900))" }}
+                strokeWidth={1}
+                onMouseEnter={() => setActive({ label: i, series: j })}
+              >
+                <title>{`${spec.labels[i]} (${NUM.format(spec.x![i])}) · ${s.name ? `${s.name}: ` : ""}${formatValue(v, spec.unit)}`}</title>
+              </circle>
+            ))}
+          </g>
+        ))}
+      {lineSeries.length > 0 &&
+        lineSeries.map(({ s, j }) => (
           <g key={`s${j}`} data-series={j}>
             <polyline
+              data-testid="chart-line"
               points={s.values.map((v, i) => `${cx(i)},${y(v)}`).join(" ")}
               fill="none"
               style={{ stroke: seriesColor(j) }}
@@ -266,7 +399,7 @@ function AxisChart({
           </g>
         ))}
       {/* Whole-column hover targets for a line: a point is a 6 px target. */}
-      {spec.type === "line" &&
+      {(spec.type === "line" || spec.type === "area") &&
         spec.labels.map((_, i) => (
           <rect
             key={`h${i}`}
@@ -458,6 +591,11 @@ export function ChartCard({ spec }: { spec: ChartSpec }) {
                 <th className="border-b border-white/[0.16] py-1.5 pr-3 text-left font-medium text-zinc-400">
                   Label
                 </th>
+                {spec.type === "scatter" && spec.x && (
+                  <th className="border-b border-white/[0.16] py-1.5 pl-3 text-right font-medium text-zinc-400">
+                    {POSITION_WORD}
+                  </th>
+                )}
                 {spec.series.map((s, j) => (
                   <th
                     key={j}
@@ -477,6 +615,11 @@ export function ChartCard({ spec }: { spec: ChartSpec }) {
               {spec.labels.map((label, i) => (
                 <tr key={i}>
                   <td className="border-b border-white/[0.08] py-1.5 pr-3 text-zinc-300">{label}</td>
+                  {spec.type === "scatter" && spec.x && (
+                    <td className="border-b border-white/[0.08] py-1.5 pl-3 text-right tabular-nums text-zinc-300">
+                      {NUM.format(spec.x[i])}
+                    </td>
+                  )}
                   {spec.series.map((s, j) => (
                     <td key={j} className="border-b border-white/[0.08] py-1.5 pl-3 text-right tabular-nums text-zinc-300">
                       {formatValue(s.values[i], spec.unit)}

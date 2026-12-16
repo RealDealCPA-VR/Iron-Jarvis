@@ -25,7 +25,11 @@
 import { rowsToCsv } from "@/lib/tableData";
 
 export const CHART_FENCE = "chart";
-export const CHART_TYPES = ["bar", "line", "pie"] as const;
+/** Next leaps 34-c added area, scatter, stacked (stacked bars) and bar_line
+ *  (bars with the LAST series drawn as a line). A scatter carries `x`: one
+ *  number per label, where that point sits across. The daemon's reader of a
+ *  saved chart (documents/chart_file.clean_chart) keeps the same rules. */
+export const CHART_TYPES = ["bar", "line", "pie", "area", "scatter", "stacked", "bar_line"] as const;
 export type ChartType = (typeof CHART_TYPES)[number];
 
 export interface ChartSeries {
@@ -39,6 +43,8 @@ export interface ChartSpec {
   unit?: string;
   labels: string[];
   series: ChartSeries[];
+  /** A scatter chart only: where each labelled point sits across. */
+  x?: number[];
 }
 
 export const CHART_MAX_LABELS = 50;
@@ -47,7 +53,7 @@ export const CHART_MAX_TITLE = 120;
 export const CHART_MAX_UNIT = 24;
 export const CHART_MAX_NAME = 120;
 
-const TOP_KEYS = new Set(["type", "title", "unit", "labels", "series"]);
+const TOP_KEYS = new Set(["type", "title", "unit", "labels", "series", "x"]);
 const SERIES_KEYS = new Set(["name", "values"]);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -103,10 +109,21 @@ export function parseChartSpec(raw: string): ChartSpec | null {
     if (vals.some((v) => v < 0)) return null;
     if (!vals.some((v) => v > 0)) return null; // all zero: nothing to divide
   }
+  // 34-c: a scatter's points sit at `x`; no other shape takes it. A bar with
+  // a line needs a series for the bars and one for the line.
+  const x = data.x;
+  if (type === "scatter") {
+    if (!Array.isArray(x) || x.length !== labels.length) return null;
+    if (!x.every((v) => typeof v === "number" && Number.isFinite(v))) return null;
+  } else if (x !== undefined) {
+    return null;
+  }
+  if (type === "bar_line" && out.length < 2) return null;
 
   const spec: ChartSpec = { type: type as ChartType, labels: labels as string[], series: out };
   if (title) spec.title = title;
   if (unit) spec.unit = unit;
+  if (type === "scatter") spec.x = [...(x as number[])];
   return spec;
 }
 
@@ -116,9 +133,11 @@ export function parseChartSpec(raw: string): ChartSpec | null {
  * no thousands separators) so a spreadsheet reads them as numbers.
  */
 export function chartToCsv(spec: ChartSpec): string {
-  const header: string[] = ["Label", ...spec.series.map((s, i) => s.name || `Series ${i + 1}`)];
+  const xs = spec.type === "scatter" && spec.x ? spec.x : null;
+  const header: string[] = ["Label", ...(xs ? ["Position"] : []), ...spec.series.map((s, i) => s.name || `Series ${i + 1}`)];
   const rows: (string | number)[][] = spec.labels.map((label, r) => [
     label,
+    ...(xs ? [xs[r]] : []),
     ...spec.series.map((s) => s.values[r]),
   ]);
   return rowsToCsv([header, ...rows]);

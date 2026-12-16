@@ -1272,7 +1272,7 @@ type ChatRequestBody = {
   excel_now?: { workbook: string; sheet: string; selection: string }; // v1.468.0: "Use Excel in this chat"
   // idea 32-a: the document open in Word; idea 32-c: the deck open in PowerPoint, same switch
   office_now?: { word?: { document: string; selection: string }; powerpoint?: { document: string; selection: string } };
-  canvas?: { path: string; block_ids: string[]; text: string; sha256: string }; // next leaps 34-a: the part selected on the canvas
+  canvas?: { path: string; block_ids: string[]; text: string; sha256: string; sheet?: string; range?: string; chart?: boolean }; // next leaps 34-a: the part selected on the canvas (34-c: cells of a workbook, or a chart)
   thread_refs?: string[]; // v1.328.0: "@" → saved chats read as reference material (≤ 3 ids)
   local_only?: boolean; // v1.332.0: this chat is "local only" (sent every turn)
   account?: string; // v1.424.0 (D6): the Iron-Proxy account this chat runs on

@@ -1470,9 +1470,10 @@ DRAFT_BLOCK = (
 CHART_BLOCK = (
     "\n\n# Charts\n"
     "When numbers are clearer as a chart, put them in a fenced ```chart block "
-    'holding ONLY JSON: {"type": "bar"|"line"|"pie", "title": "...", '
-    '"labels": [...], "series": [{"name": "...", "values": [...]}]} '
-    "with plain numbers, one value per label (a pie has one series). "
+    'holding ONLY JSON: {"type": "bar"|"line"|"pie"|"area"|"scatter"|"stacked"|"bar_line", '
+    '"title": "...", "labels": [...], "series": [{"name": "...", "values": [...]}]} '
+    "with plain numbers, one value per label (a pie has one series; bar_line draws the "
+    'LAST series as a line; a scatter adds "x": [...], one number per label). '
     "It renders as a chart the user can flip to a table. "
     "Only chart numbers you actually have — never invented ones."
 )
