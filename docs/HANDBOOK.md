@@ -468,7 +468,7 @@ your list. Each one goes:
   (this PC, or a model server on your own network that you added). Never a
   model a paired computer shares, and never one whose calls leave your
   network. The tasks it puts on a local model all start on the same one (the
-  top of your local ladder, else the largest), and **Night tasks at once**
+  top of your **Local model ladder** in Settings, else the largest), and **Night tasks at once**
   still caps how many run together, so on a PC with little memory keep it low;
 - else it waits for its account's reset, with **Start anyway** and **Wait for
   the reset** as before.
@@ -485,7 +485,9 @@ task that had a model and an account and pick Any model (or the team, the
 council or your default model), its account is cleared with the model. A
 task queued from a board card runs on its own session's model, and a fix to
 Iron Jarvis itself runs on its own model, so neither can be marked Any
-model.
+model. Local only work runs on this PC as it is set, so it cannot be marked
+Any model either: the edit says so, and a Local only chat that asks for it
+says the task was queued without it.
 
 **From chat:** say that any model will do when you queue a task for tonight
 ("queue tidying the site for tonight, any model will do"), and it is marked

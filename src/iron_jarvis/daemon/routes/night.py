@@ -2477,8 +2477,10 @@ def register(app: FastAPI, d: Any) -> None:
                     raise N.NightRefused(ANY_MODEL_FROM_CARD)
                 if body.any_model and current.get("source") == "self_fix":
                     raise N.NightRefused(SELF_FIX_ANY_MODEL)
-                # A Local only task runs as it is set (never placed).
-                changes["any_model"] = body.any_model is True and current.get("local_only") is not True
+                # A Local only task runs as it is set (never placed): its
+                # Any model is refused in words by ``N.edit_task``, under the
+                # record lock.
+                changes["any_model"] = body.any_model is True
             task = await asyncio.to_thread(N.edit_task, engine, task_id, changes)
         except N.NightRefused as exc:
             raise _refused(exc) from None

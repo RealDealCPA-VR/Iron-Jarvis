@@ -674,9 +674,43 @@ async def test_every_door_where_any_model_cannot_stand_refuses_it_or_leaves_it_o
     status, body = await asgi(app, "PATCH", f"/build/night/{fix['id']}", {"any_model": True})
     assert status == 400 and body["detail"] == night_routes.SELF_FIX_ANY_MODEL, body
     assert N.get_task(engine, fix["id"])["any_model"] is False
-    # Local only work runs as it is set: added or edited, it is stored off.
+    # Local only work runs as it is set: added from a Local only chat, it is
+    # stored off (the chat's reply says so: the test below); edited, it is
+    # refused in words, at the route and under the record lock past it.
     added = await night_routes.add_night_task(
         d, night_routes.NightTaskBody(folder=str(repo), words="tidy", any_model=True), local_only=True)
     assert added["local_only"] is True and added["any_model"] is False
     status, body = await asgi(app, "PATCH", f"/build/night/{added['id']}", {"any_model": True})
-    assert status == 200 and body["any_model"] is False, body
+    assert status == 400 and body["detail"] == N.LOCAL_ONLY_ANY_MODEL, body
+    assert N.get_task(engine, added["id"])["any_model"] is False
+    with pytest.raises(N.NightRefused) as refused:
+        N.edit_task(engine, added["id"], {"any_model": True})
+    assert str(refused.value) == N.LOCAL_ONLY_ANY_MODEL
+    assert N.get_task(engine, added["id"])["any_model"] is False
+    # Its other edits still save (the form sends Any model off beside them).
+    status, body = await asgi(app, "PATCH", f"/build/night/{added['id']}", {"words": "tidy it", "any_model": False})
+    assert status == 200 and body["words"] == "tidy it" and body["any_model"] is False, body
+
+
+async def test_chat_says_when_local_only_work_is_not_marked_any_model(tonight, monkeypatch):
+    """46-c review: asked from a Local only chat, Any model is not kept, and
+    the reply says so instead of dropping it without a word."""
+    from iron_jarvis.providers import egress
+    from iron_jarvis.settings import records_build as RB
+
+    app = tonight.app
+    p = app.state.platform
+    repo = make_repo(tonight.tmp / "repo")
+    monkeypatch.setattr(RB, "_local_only_night_problem", lambda platform_, args: "")
+    add = next(t for t in RB.build_record_tools(p) if t.name == "night_task_add")
+    with egress.local_only_scope(True):
+        res = await add.execute({"words": "tidy the repo", "folder": str(repo), "any_model": True}, None)
+    assert res.ok, res.error
+    kept = N.get_task(p.engine, res.data["task_id"])
+    assert kept["local_only"] is True and kept["any_model"] is False
+    assert "It is Local only work, so it runs on this PC as it is set and is not marked Any model." in res.output
+    assert "Any model will do" not in res.output
+    # Not asked: not said.
+    with egress.local_only_scope(True):
+        plain = await add.execute({"words": "tidy the docs", "folder": str(repo)}, None)
+    assert plain.ok and "Any model" not in plain.output, plain.output

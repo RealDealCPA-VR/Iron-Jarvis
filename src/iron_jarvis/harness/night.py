@@ -557,6 +557,11 @@ CARD_ON_LIST = "That work is already on tonight's list."
 MAX_MODEL_NOTE = 16_000
 #: Next leaps 46-c (D-46.2): "any model" is the absence of a pick.
 ANY_MODEL_AND_PICK = "Pick a model, an account, the team or the council, or Any model, not both."
+#: 46-c review: Local only work is never placed by tonight's plan, so the
+#: mark is refused in words (never stored off without a word).
+LOCAL_ONLY_ANY_MODEL = (
+    "This task is Local only work: it runs on this PC as it is set, so it cannot be marked Any model."
+)
 
 
 def _picked_how(row: Any) -> bool:
@@ -808,6 +813,8 @@ def edit_task(engine: Any, task_id: str, changes: dict[str, Any]) -> dict[str, A
         if row.state != QUEUED:
             raise NightRefused(ENDED_EDIT, 409)
         _board_edit_refusal(row, changes)
+        if changes.get("any_model") is True and getattr(row, "local_only", False) is True:
+            raise NightRefused(LOCAL_ONLY_ANY_MODEL)  # 46-c review: checked under the lock
         if "words" in changes:
             text = str(changes["words"] or "").strip()
             if not text:

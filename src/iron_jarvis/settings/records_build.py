@@ -1646,6 +1646,10 @@ class NightTaskAddTool(_BuildTool):
             # 46-c: said, so the reply never claims more than the task keeps.
             soon += (" Any model will do, so tonight's plan may start it on another account of its group "
                      "or on one of your own local models.")
+        elif args.get("any_model") is True and task.get("local_only") is True:
+            # 46-c review: asked from Local only work, the mark is not kept
+            # (it runs as it is set): said, never dropped without a word.
+            soon += " It is Local only work, so it runs on this PC as it is set and is not marked Any model."
         # The card on screen names the task whole (this PC's own screen).
         new = f"{_tq(task)} in {task['folder']}, runs {when}"
         data: dict[str, Any] = {"task_id": task["id"]}
