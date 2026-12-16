@@ -220,6 +220,11 @@ def test_tonight_is_planned_from_the_seeded_reads_and_each_task_is_decided_by_it
     # its own yet (a held row keeps its own words and presses).
     shown = NF.plan_view(p, plan, tasks)
     assert shown["words"] == EXAMPLE and sorted(shown["tasks"]) == ["q4", "q5", "q6", "q7"]
+    # Review: a row on Tonight says its read as a clock time, as a held or
+    # moved row on the same list does; never as an age that goes stale.
+    for tid in ("q4", "q5", "q6", "q7"):
+        row = shown["tasks"][tid]["words"]
+        assert "Account A has 50% left (measured at 12:57 PM)" in row and "ago" not in row, row
     tasks[6]["forecast"] = held.keep
     assert sorted(NF.plan_view(p, plan, tasks)["tasks"]) == ["q4", "q5", "q6"]
 

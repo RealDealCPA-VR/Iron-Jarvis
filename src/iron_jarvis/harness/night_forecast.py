@@ -469,7 +469,12 @@ def plan_view(platform: Any, plan: "NightPlan | None", queued: "list[dict[str, A
             where = (str((look.move_to or {}).get("name") or "") if look.move_to is not None
                      else str((look.local_to or {}).get("name") or "") if look.local_to is not None
                      else look.account_name)
-            tasks[p.task_id] = {"place": p.place, "where": where, "words": look.sentence}
+            # 46-c review: a Tonight row says its read as the clock time it
+            # was made ("measured at 12:57 PM"), as a held or moved row on the
+            # same list does (forecast.shown), never as an age.
+            words = F.shown({"words": look.sentence, "read_at": look.read_at.isoformat() if look.read_at else ""},
+                            now=plan.now).get("words") or look.sentence
+            tasks[p.task_id] = {"place": p.place, "where": where, "words": str(words)}
         return {"words": plan.words, "tasks": tasks}
     except Exception:  # noqa: BLE001 — the list stands without it
         log.debug("tonight's plan could not be shown", exc_info=True)
