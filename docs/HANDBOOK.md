@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Search the public list of extensions (v1.741.0)
+## Search the public list of extensions (v1.746.0)
 
 When the extension you want is not in the **Directory**, you can look for it
 in the official public list of extensions, from the Directory's own search.
