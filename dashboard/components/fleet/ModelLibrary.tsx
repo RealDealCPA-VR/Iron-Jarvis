@@ -37,6 +37,9 @@
  *   card, with the one step that puts it there (and Open Connections when
  *   that step is on Connections), instead of hiding Try it with no reason.
  *
+ * - Speech model for recordings (idea 33-c, D-33.2): the large speech model,
+ *   one download from its publisher with no model server (SpeechModelCard).
+ *
  * At 390 px every row stacks: its words first, then its marks, then its
  * press; nothing sits side by side that cannot wrap (G11).
  */
@@ -47,6 +50,7 @@ import { Boxes, Download as DownloadIcon, HardDrive, Loader2, Search } from "luc
 import { Badge, Card, Empty, ErrorNote, SkeletonRows } from "@/components/ui";
 import { DownloadProgress } from "@/components/fleet/DownloadProgress";
 import { ModelTryCard, type TryCardStart } from "@/components/fleet/ModelTryCard";
+import { SpeechModelCard } from "@/components/fleet/SpeechModelCard";
 import { readRecentChats, startTry, type ChatChoice } from "@/lib/modelTry";
 import { useEvents } from "@/lib/useEvents";
 import {
@@ -739,6 +743,10 @@ export function ModelLibrary() {
           </Card>
         </>
       )}
+
+      {/* 33-c (D-33.2): the large speech model for recordings, which needs
+          no model server. */}
+      <SpeechModelCard />
     </div>
   );
 }

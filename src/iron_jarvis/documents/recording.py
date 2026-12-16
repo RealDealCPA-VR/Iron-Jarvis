@@ -83,6 +83,20 @@ SMALL_MODEL_WORDS = (
     "Made on this PC by the small offline speech model. It cannot tell voices apart "
     "and may mishear words."
 )
+#: 33-c (D-33.2): the same, once the large speech model from the model
+#: library hears recordings.
+LARGE_WHO = "the large offline speech model on this PC"
+LARGE_MODEL_WORDS = (
+    "Made on this PC by the large offline speech model. It cannot tell voices apart "
+    "and may mishear words."
+)
+
+
+def here_words(who: Any) -> str:
+    """Which model on this PC made the transcript, in words."""
+    return LARGE_MODEL_WORDS if str(who or "") == LARGE_WHO else SMALL_MODEL_WORDS
+
+
 #: Who owes what comes from the words, not from who spoke.
 WHO_OWES_WORDS = "Who owes what is read from the words: the speech model cannot tell voices apart."
 
@@ -310,6 +324,7 @@ PICK_STEP = ("choose \"The speech service chosen for voice\" for Recordings in S
 
 def choose_transcriber(
     pick: Any, backend: "tuple[str, str, Any] | None", vosk_dir: "str | None", *, local_only: bool,
+    large: bool = False,
 ) -> Transcriber:
     """Who turns the recording into text, from the user's pick. ``backend`` is
     the speech service chosen for voice (``_voice_backend``: label, address,
@@ -323,7 +338,10 @@ def choose_transcriber(
     # back to; it is not a speech service the user chose (``voice_capability``
     # prefers the offline model over it, and so does this).
     service = label in ("stt", "openai")
-    here = Transcriber(THIS_PC, "the offline speech model on this PC", model=str(vosk_dir or "")) if vosk_dir else None
+    # 33-c (D-33.2): ``large`` = ``vosk_dir`` is the large speech model the
+    # user downloaded from the model library.
+    who_here = LARGE_WHO if large else "the offline speech model on this PC"
+    here = Transcriber(THIS_PC, who_here, model=str(vosk_dir or "")) if vosk_dir else None
 
     if pick == PICK_THIS_PC:
         if here is None:
@@ -415,7 +433,7 @@ def transcript_markdown(
     a stall...), said in place of the plain "only the first" line."""
     long = duration >= 3600
     head = [f"# Transcript: {Path(source_name).stem}", ""]
-    made = SMALL_MODEL_WORDS if on_this_pc else (
+    made = here_words(who) if on_this_pc else (
         f"Turned into text by {who}, chosen in Settings. It cannot tell voices apart.")
     head.append(f"From {source_name} ({length_words(duration)}). {made}")
     if ended:
@@ -644,7 +662,7 @@ __all__ = [
     "MEDIA_TYPES", "NOTES_PART_S", "clean_segments", "media_kind",
     "ENDED_DEADLINE", "ENDED_FAILED", "ENDED_STALL", "ENDED_YOU", "ended_words",
     "NOTES_SYSTEM", "PICKS", "PICK_SAME_AS_VOICE", "PICK_THIS_PC", "PICK_VOICE_SERVICE", "PIECE_S",
-    "QUOTE_MIN_WORDS", "QUOTE_WINDOW_S", "RECORDING_SUFFIXES", "RecordingRefused", "SMALL_MODEL_WORDS",
+    "LARGE_MODEL_WORDS", "LARGE_WHO", "QUOTE_MIN_WORDS", "QUOTE_WINDOW_S", "RECORDING_SUFFIXES", "RecordingRefused", "SMALL_MODEL_WORDS",
     "SPEECH_SERVER", "THIS_PC", "Transcriber", "VIDEO_SUFFIXES", "VOICE_SERVICE", "WHO_OWES_WORDS",
     "check_item", "check_notes", "choose_transcriber", "clean_lines", "clean_pick", "counts_words",
     "dropped_words", "is_recording", "length_words", "minutes_words", "new_recording_id", "norm_words",

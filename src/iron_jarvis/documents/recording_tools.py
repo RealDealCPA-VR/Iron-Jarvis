@@ -374,6 +374,25 @@ async def _wait_or_stop(job: J.Job, timeout: float, handle: Any) -> "bool | None
     return None
 
 
+async def speech_model_offer(env: J.Env, state: "dict[str, Any]", tr: R.Transcriber, *, run: bool) -> str:
+    """33-c (D-33.2): the once-only offer of the large speech model, after a
+    recording longer than ``speech_model.LONG_SECONDS`` was heard by the small
+    model on this PC in a chat a person is in (never in a run nobody
+    watches). ``""`` every other time; the mark is taken under the speech
+    model's lock, so it is offered once."""
+    from ..fleet import speech_model as SM
+
+    if run or tr.kind != R.THIS_PC or tr.who == R.LARGE_WHO:
+        return ""
+    try:
+        seconds = float(state.get("duration") or state.get("total_s") or 0.0)
+    except (TypeError, ValueError):
+        return ""
+    if not await asyncio.to_thread(SM.take_offer, env.home, seconds):
+        return ""
+    return SM.offer_words(await asyncio.to_thread(SM.total_ram))
+
+
 def stopped_words(state: "dict[str, Any]", *, finished: bool) -> str:
     """What the call says when its reply was stopped while it waited for the
     recording (or read its end): the ledger's words; no reply carries them."""
@@ -618,10 +637,15 @@ class TranscribeRecordingTool(Tool):
                               data={"recording_id": st["id"]}, created_paths=made or None)
         if not finished:
             made = []
+        data = {"recording": J.card_of(st), "recording_id": st["id"]}
+        offer = await speech_model_offer(env, st, tr, run=run)
+        if offer:
+            words += "\nSay this to the user once, in your reply: " + offer
+            data["speech_model_offer"] = offer
         return ToolResult(
             ok=True,
             output=words,
-            data={"recording": J.card_of(st), "recording_id": st["id"]},
+            data=data,
             created_paths=made or None,
         )
 

@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging import get_logger
+from ..fleet import speech_model as SM
 from . import recording as R
 
 log = get_logger("documents.recording")
@@ -320,7 +321,7 @@ def card_of(state: "dict[str, Any]") -> "dict[str, Any]":
         "progress_words": R.minutes_words(heard, total),
         "who": str(tr.get("who") or ""),
         "on_this_pc": bool(on_pc),
-        "made_words": R.SMALL_MODEL_WORDS if on_pc else (
+        "made_words": R.here_words(tr.get("who")) if on_pc else (
             f"Turned into text by {tr.get('who') or 'the speech service'}, chosen in Settings."),
         "transcriber_note": str(tr.get("note") or ""),
         "transcript": str(state.get("transcript") or "") if state.get("transcript_written") else "",
@@ -798,6 +799,18 @@ def _places() -> asyncio.Semaphore:
     return places
 
 
+#: 33-c: the one place for a worker with the large speech model, per loop.
+_LARGE_PLACE: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _large_place() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    place = _LARGE_PLACE.get(loop)
+    if place is None:
+        place = _LARGE_PLACE[loop] = asyncio.Semaphore(1)
+    return place
+
+
 def _let_go(places: asyncio.Semaphore, take: "asyncio.Future") -> None:
     """A place taken (or being handed over) for a job that will not use it
     goes back: a cancelled ``acquire`` gives back one it was being handed."""
@@ -807,13 +820,14 @@ def _let_go(places: asyncio.Semaphore, take: "asyncio.Future") -> None:
         places.release()
 
 
-async def _take_place(job: Job) -> "asyncio.Semaphore | None":
+async def _take_place(job: Job, places: "asyncio.Semaphore | None" = None) -> "asyncio.Semaphore | None":
     """Wait, on the loop and in the order the jobs asked, for one of the
-    :data:`MAX_WORKERS` places; None when the job was stopped meanwhile (it
-    starts nothing). The caller gives back the place it got."""
+    :data:`MAX_WORKERS` places (or of ``places``); None when the job was
+    stopped meanwhile (it starts nothing). The caller gives back the place it
+    got."""
     if job.stopped or job.cut_short:
         return None
-    places = _places()
+    places = places if places is not None else _places()
     take = asyncio.ensure_future(places.acquire())
     job.waiting = True
     try:
@@ -837,17 +851,33 @@ def _worker_ended(places: asyncio.Semaphore, work: "asyncio.Future") -> None:
         work.exception()  # read: an end nobody awaits any more is not logged as lost
 
 
-async def _work(job: Job, request: dict, timeout: float) -> "dict | None":
+async def _work(job: Job, request: dict, timeout: float, *, large: bool = False) -> "dict | None":
     """One request to a fresh worker (:func:`_run_worker`) once one of the
     :data:`MAX_WORKERS` places is free; ``None`` on any failure, and for a
     job stopped while it waits. Only the running worker holds a thread; its
     place is given back when its process has ended, also when the job is
-    cancelled meanwhile (never a third worker at once)."""
-    places = await _take_place(job)
+    cancelled meanwhile (never a third worker at once). 33-c: a worker with
+    the large speech model first takes the ONE large place (its memory is
+    many times the small model's), so two never run at once."""
+    one = None
+    if large:
+        one = await _take_place(job, _large_place())
+        if one is None:
+            return None
+    try:
+        places = await _take_place(job)
+    except BaseException:
+        if one is not None:
+            one.release()
+        raise
     if places is None:
+        if one is not None:
+            one.release()
         return None
     work = asyncio.ensure_future(asyncio.to_thread(_run_worker, job, request, timeout))
     work.add_done_callback(lambda f: _worker_ended(places, f))
+    if one is not None:
+        work.add_done_callback(lambda f: one.release())
     return await asyncio.shield(work)
 
 
@@ -903,9 +933,11 @@ def _stop_hearing(job: Job, why: str) -> None:
         procs.kill_tree(proc)
 
 
-async def _watch(job: Job, fut: "asyncio.Future") -> None:
+async def _watch(job: Job, fut: "asyncio.Future", *, start_s: float = WORKER_START_S,
+                 rtf_cap: float = RTF_CAP) -> None:
     """While the worker runs: its progress into the state, and a stop when
-    it stalls or passes its deadline."""
+    it stalls or passes its deadline (33-c: the large speech model's own
+    ``start_s`` and ``rtf_cap``)."""
     home = job.env.home
     started = _clock()
     last_heard, last_move = -1.0, started
@@ -933,12 +965,12 @@ async def _watch(job: Job, fut: "asyncio.Future") -> None:
                 last_heard, last_move = heard, now
                 job.state["heard_s"] = heard
         total = float(job.state.get("total_s") or 0.0)
-        limit = WORKER_START_S + (total or R.MAX_AUDIO_S) * RTF_CAP + DEADLINE_SLACK_S
+        limit = start_s + (total or R.MAX_AUDIO_S) * rtf_cap + DEADLINE_SLACK_S
         # 33-b: the worker's own bounds end the HEARING; what it heard before
         # them is kept (``_part_heard``), as for the card's Stop.
         if now - started > limit:
             _stop_hearing(job, R.ENDED_DEADLINE)
-        elif now - last_move > STALL_S + (WORKER_START_S if last_heard < 0 else 0.0):
+        elif now - last_move > STALL_S + (start_s if last_heard < 0 else 0.0):
             _stop_hearing(job, R.ENDED_STALL)
 
 
@@ -1033,10 +1065,23 @@ async def _hear_here(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], float,
         "max_audio_s": R.MAX_AUDIO_S, "piece_s": R.PIECE_S, "progress": str(progress_path(home, job.id)),
         "partial": str(partial_path(home, job.id)),
     }
-    hard = WORKER_START_S + R.MAX_AUDIO_S * RTF_CAP + 60.0
-    fut = asyncio.ensure_future(_work(job, request, hard))
-    await _watch(job, fut)
-    out = await fut
+    # 33-c (D-33.2): the large speech model is held while it hears (Remove
+    # waits), with its own longer bounds; one removed since it was chosen is
+    # said, never swapped for the small one unasked.
+    large = SM.is_this(home, tr.model)
+    if large and not await asyncio.to_thread(SM.hold, home):
+        _fail(job, f"{SM.LABEL[:1].upper() + SM.LABEL[1:]} was removed before {job.state.get('source_name')} "
+                   "was heard. Hand it in again. Nothing was sent anywhere.")
+        return None
+    start_s, rtf_cap = (SM.START_S, SM.RTF_CAP) if large else (WORKER_START_S, RTF_CAP)
+    hard = start_s + R.MAX_AUDIO_S * rtf_cap + 60.0
+    try:
+        fut = asyncio.ensure_future(_work(job, request, hard, large=large))
+        await _watch(job, fut, start_s=start_s, rtf_cap=rtf_cap)
+        out = await fut
+    finally:
+        if large:
+            SM.let_go(home)
     # 33-b: ended part way (the card's Stop, a stall, the deadline, or a
     # worker that failed after hearing some of it): what it heard is kept.
     # Read before the files are tidied (a restart leaves them to the next
@@ -1977,16 +2022,21 @@ async def choose_now(env: Env, *, local_only: bool) -> R.Transcriber:
             backend = deps._voice_backend() if deps is not None else None
         except Exception:  # noqa: BLE001 — no service readable: none chosen
             backend = None
+        # 33-c (D-33.2): the large speech model, once it is here and checked,
+        # hears every recording turned into text on this PC.
+        large = SM.installed(env.home)
+        if large:
+            return backend, large, True
         try:
             from ..voice import vosk_model_path
 
             here = (deps._vosk_model_path() if deps is not None else vosk_model_path(env.config))
         except Exception:  # noqa: BLE001
             here = None
-        return backend, here
+        return backend, here, False
 
-    backend, here = await asyncio.to_thread(_read)
-    return R.choose_transcriber(pick, backend, here, local_only=local_only)
+    backend, here, large = await asyncio.to_thread(_read)
+    return R.choose_transcriber(pick, backend, here, local_only=local_only, large=large)
 
 
 def cancel_all() -> None:

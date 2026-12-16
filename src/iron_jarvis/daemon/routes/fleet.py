@@ -1637,6 +1637,54 @@ def register(app: FastAPI, d) -> None:
         except (_pulls.PullRefused, _lib.LibraryProblem) as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
 
+    # --- the model library's speech model (idea 33-c, D-33.2) --------------
+    # The large offline speech model for recordings: one pinned download from
+    # its publisher (size and checksum), checked whole before it is used.
+    # Every handler hands its disk and network work to a thread.
+
+    def _speech_home() -> Any:
+        return d.platform.config.home
+
+    @app.get("/fleet/library/speech")
+    async def fleet_library_speech() -> dict[str, Any]:
+        from ...fleet import speech_model as _sm
+
+        return await asyncio.to_thread(_sm.view, _speech_home())
+
+    @app.post("/fleet/library/speech/download")
+    async def fleet_library_speech_download() -> dict[str, Any]:
+        """Get it: refused in words when the drive would keep less than a
+        tenth free (D-43.2); a second press answers with the running one."""
+        from ...fleet import speech_model as _sm
+
+        home = _speech_home()
+        try:
+            await asyncio.to_thread(_sm.download_for(home).start)
+        except _sm.DownloadRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return await asyncio.to_thread(_sm.view, home)
+
+    @app.post("/fleet/library/speech/cancel")
+    async def fleet_library_speech_cancel() -> dict[str, Any]:
+        from ...fleet import speech_model as _sm
+
+        home = _speech_home()
+        await asyncio.to_thread(_sm.download_for(home).cancel)
+        return await asyncio.to_thread(_sm.view, home)
+
+    @app.delete("/fleet/library/speech")
+    async def fleet_library_speech_remove() -> dict[str, Any]:
+        """Remove: the folder is deleted (it can be downloaded again).
+        Refused while it downloads or a recording is heard with it."""
+        from ...fleet import speech_model as _sm
+
+        home = _speech_home()
+        try:
+            await asyncio.to_thread(_sm.download_for(home).remove)
+        except _sm.DownloadRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return await asyncio.to_thread(_sm.view, home)
+
     # --- the model library (next leaps 43-b): Load, Unload, Remove ---------
     # Each runs off the loop (a load can take minutes); one action per
     # server at a time (``library.server_action``). Remove is refused without

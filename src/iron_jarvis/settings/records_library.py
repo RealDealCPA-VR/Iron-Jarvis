@@ -143,6 +143,72 @@ async def _running_lines(d: Any) -> list[str]:
     ]
 
 
+# --------------------------------------------------------------------------- #
+# 33-c (D-33.2): the large speech model for recordings, the library's own kind
+# --------------------------------------------------------------------------- #
+def _home(platform: Any) -> Any:
+    return getattr(getattr(platform, "config", None), "home", None)
+
+
+def speech_line(platform: Any) -> str:
+    """The library's line for the large speech model (BLOCKING: reads the
+    disk and this PC's memory)."""
+    from ..fleet import speech_model as SM
+
+    home = _home(platform)
+    if not home:
+        return ""
+    v = SM.view(home)
+    if v["state"] == SM.READY:
+        return (f"Also on {PLACE}: {SM.LABEL} is on this PC and hears recordings turned into text here "
+                "(Remove is on that tab).")
+    if v["state"] in (SM.DOWNLOADING, SM.UNPACKING):
+        return f"Also on {PLACE}: {SM.LABEL} is downloading now ({v['percent']}%), not finished."
+    return (f"Also on {PLACE}: {SM.LABEL}, which hears recordings better than the small one that comes with the "
+            f"app: {v['cost']}. To download it, call model_download with model \"large speech model\".")
+
+
+async def _speech_download_card(platform: Any) -> SpendCheck:
+    from ..fleet import speech_model as SM
+
+    home = _home(platform)
+    if home and await asyncio.to_thread(SM.installed, home):
+        return SpendCheck(ask=False, cost_note="already on this PC")
+    ram = await asyncio.to_thread(SM.total_ram)
+    return SpendCheck(
+        ask=True,
+        words=f"Downloads {SM.LABEL} for recordings: {SM.cost_words(ram)}.",
+        cost_note=f"{SM.gb(SM.SOURCE['size'])} download",
+        once_only=True,
+        dont_ask_skips=False,
+        attended_only=True,
+        irreversible=True,
+    )
+
+
+async def _speech_download(platform: Any) -> ToolResult:
+    from ..fleet import speech_model as SM
+
+    home = _home(platform)
+    if not home:
+        return ToolResult(ok=False, error=NEEDS_THE_APP)
+    try:
+        v = await asyncio.to_thread(SM.download_for(home).start)
+    except SM.DownloadRefused as exc:
+        return ToolResult(ok=False, error=str(exc), data={"door": HREF})
+    if v["state"] == SM.READY:
+        return ToolResult(ok=True, output=f"{SM.LABEL[:1].upper() + SM.LABEL[1:]} is already on this PC; "
+                                          "recordings turned into text here are heard with it.",
+                          data={"speech_model": v, "door": HREF})
+    return ToolResult(
+        ok=True,
+        output=(f"Started downloading {SM.LABEL} ({v['size']}) from its publisher. It is downloading now, not "
+                f"finished: its progress and Cancel are on {PLACE}. Once it is there and checked, recordings "
+                "turned into text on this PC are heard with it."),
+        data={"speech_model": v, "door": HREF},
+    )
+
+
 class ModelLibraryTool(Tool):
     name = READER
     description = (
@@ -174,7 +240,8 @@ class ModelLibraryTool(Tool):
             # 43-c: a paired computer's server reads as that computer says.
             view = await LD.view(d, target.id, "")
         except L.LibraryProblem as exc:
-            return ToolResult(ok=False, error=exc.words, data={"door": HREF})
+            speech = await asyncio.to_thread(speech_line, self.platform)
+            return ToolResult(ok=False, error=f"{exc.words} {speech}".strip(), data={"door": HREF})
         except Exception:  # noqa: BLE001 — said in words, never a traceback
             return ToolResult(ok=False, error="The model library could not be read just now.", data={"door": HREF})
         running = await _running_lines(d)
@@ -190,6 +257,7 @@ class ModelLibraryTool(Tool):
         elif view.get("installed_why"):
             lines.append(f"What it has installed could not be read ({view['installed_why']}).")
         lines.append(f"The list was checked on {view.get('checked') or 'its release date'}; the size read just before a download is the one that counts.")
+        lines.append(await asyncio.to_thread(speech_line, self.platform))
         data = {
             "door": HREF,
             "server": server,
@@ -211,7 +279,8 @@ class ModelDownloadTool(Tool):
         "The user approves on a card that shows the name, where it comes from, its size and the free space "
         "after, every time. A download that would leave less than a tenth of the drive free is refused. It "
         "starts at once and the card under the reply shows its progress with Cancel; it is never finished "
-        "when this returns, so do not say it is."
+        "when this returns, so do not say it is. `model` \"large speech model\" downloads the large speech "
+        "model for recordings instead (no model server; its progress is on Model servers › Models)."
     )
     input_schema = {
         "type": "object",
@@ -244,6 +313,11 @@ class ModelDownloadTool(Tool):
         gets no card; anything else that could not be read still asks, so a
         download never starts without a card."""
         raw = str((args or {}).get("model") or "")
+        from ..fleet import speech_model as SM
+
+        if SM.is_name(raw):
+            # 33-c (D-33.2): the large speech model's own card, its cost in words.
+            return await _speech_download_card(self.platform)
         entry = L.entry_for(raw)
         name = entry.ollama if entry is not None else L.clean_model_name(raw)
         if not name or L.is_cloud_name(name):
@@ -272,7 +346,10 @@ class ModelDownloadTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..fleet import pulls as P
+        from ..fleet import speech_model as SM
 
+        if SM.is_name((args or {}).get("model")):
+            return await _speech_download(self.platform)
         d = _d(self.platform)
         if d is None:
             return ToolResult(ok=False, error=NEEDS_THE_APP)
