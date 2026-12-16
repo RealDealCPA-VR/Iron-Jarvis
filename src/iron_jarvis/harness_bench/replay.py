@@ -502,6 +502,22 @@ def _log_events(home: Any, sid: str) -> "list[dict[str, Any]] | None":
 #: ``patch``): the ``path`` such a step carries names its FIRST file at most
 #: (:func:`_step_files`).
 SEVERAL_FILES = frozenset({"apply_patch", "patch"})
+#: Every coding tool's file step known to change ONE file, the one its
+#: ``path`` names (lower case, as :func:`_step_files` reads a step's name):
+#: Claude Code's Edit, MultiEdit, NotebookEdit and Write; OpenCode's edit,
+#: multiedit and write; Pi's edit and write; Antigravity's edit_file and
+#: write_file; Grok's edit, edit_file, multi_edit, search_replace and write.
+#: Any other file step (an ACP tool's move or delete, a tool not listed
+#: here) may change a file its ``path`` does not name: its files are not
+#: known.
+ONE_FILE_STEPS = frozenset({
+    "edit", "multiedit", "notebookedit", "write",
+    "edit_file", "write_file", "multi_edit", "search_replace",
+})
+#: How a patch's text marks a move (``*** Move to: <new path>``): a step
+#: whose patch moves a file, or whose patch text was cut, is not read from
+#: its diff alone (the diff may name one place of the file only).
+_PATCH_MOVE = "*** Move to:"
 #: How a session's log marks a field it cut (``events.clip``) and a value it
 #: masked (``redact.mask``): a name holding either names no file.
 _CUT = "…"
@@ -547,25 +563,30 @@ def _step_files(ev: "dict[str, Any]") -> "list[str] | None":
     changes SEVERAL (:data:`SEVERAL_FILES`) names them all in Codex's
     ``input`` list (its first name being ``path``), else in its diff's file
     headers. No ``path`` for a one-file step, a name or list cut or masked,
-    a list that cannot be read: None. Pure."""
+    a list that cannot be read, a step not known to change one file alone
+    (:data:`ONE_FILE_STEPS`), a patch that moves a file or whose text was
+    cut, read from its diff: None. Pure."""
     name = str(ev.get("name") or "").strip().lower()
     path = str(ev.get("path") or "").strip()
     if path and not _named(path):
         return None
     diff = _diff_files(str(ev.get("diff") or ""))
     if name not in SEVERAL_FILES:
+        if name not in ONE_FILE_STEPS:
+            return None  # a move, a delete, a tool not known: it may change a file it does not name
         return [path, *(diff or [])] if path else None
     listed = str(ev.get("input") or "")
     if path and (listed == path or listed.startswith(path + ", ")):
-        # Codex: ``input`` names every file of the step, ``path`` first.
+        # Codex: ``input`` names every file of the step, ``path`` first, each
+        # move's new place right after its source (``hosted/codex._step_names``).
         names = [n.strip() for n in listed.split(", ")]
         if not all(_named(n) for n in names):
             return None
         if os.path.isabs(path) and not all(os.path.isabs(n) for n in names):
             return None  # a name holding ", " was split: the list cannot be read
         return names + (diff or [])
-    if diff is None:
-        return None
+    if diff is None or not listed or listed.endswith(_CUT) or _PATCH_MOVE in listed:
+        return None  # a patch's diff alone: only when its whole text is read and it moves no file
     return ([path] if path else []) + diff
 
 

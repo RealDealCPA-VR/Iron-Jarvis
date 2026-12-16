@@ -266,8 +266,25 @@ def _command_of(item: dict[str, Any]) -> str:
     return str(cmd or "")
 
 
-def _change_rows(changes: Any) -> list[tuple[str, str, str]]:
-    """``[(path, kind add|update|delete, unified diff)]``."""
+#: Where an update that MOVES its file names the new place: v2 puts it in the
+#: change's ``kind`` (``{type: update, move_path}``), the legacy
+#: ``applyPatchApproval`` beside ``type``; both spellings are read.
+_MOVE_KEYS = ("move_path", "movePath")
+
+
+def _moved_to(change: dict[str, Any]) -> str:
+    """The new place of a change that moves its file (Codex's patch
+    ``*** Move to:``), else ""."""
+    kind = change.get("kind")
+    for where in (kind if isinstance(kind, dict) else {}, change):
+        for key in _MOVE_KEYS:
+            if where.get(key):
+                return str(where[key])
+    return ""
+
+
+def _change_rows(changes: Any) -> list[tuple[str, str, str, str]]:
+    """``[(path, kind add|update|delete, unified diff, moved to or "")]``."""
     out = []
     if isinstance(changes, dict):  # legacy: path -> change
         changes = [{"path": p, **(c if isinstance(c, dict) else {})} for p, c in changes.items()]
@@ -275,6 +292,7 @@ def _change_rows(changes: Any) -> list[tuple[str, str, str]]:
         if not isinstance(c, dict):
             continue
         path = str(c.get("path") or "")
+        moved = _moved_to(c)
         kind = c.get("kind")
         kind = str((kind or {}).get("type") if isinstance(kind, dict) else (kind or c.get("type") or "update"))
         if kind == "add":
@@ -283,8 +301,15 @@ def _change_rows(changes: Any) -> list[tuple[str, str, str]]:
             diff = f"--- a/{path.replace(chr(92), '/')}\n+++ /dev/null"
         else:
             diff = str(c.get("diff") or c.get("unified_diff") or "")
-        out.append((path, kind, diff))
+        out.append((path, kind, diff, moved))
     return out
+
+
+def _step_names(rows: list[tuple[str, str, str, str]]) -> str:
+    """The step's ``input``: every file it changes, each move's new place
+    right after its source (the nightly test reads this list as the step's
+    files, ``harness_bench/replay._step_files``)."""
+    return ", ".join(n for r in rows for n in (r[0], r[3]) if n)
 
 
 def offers_session(params: dict[str, Any]) -> bool:
@@ -1531,7 +1556,7 @@ class CodexDriver(Driver):
             kind = "write" if kinds == {"add"} else "edit"
             title = (("Write " if kind == "write" else "Edit ") + _base(path)) if path else "Change files"
             ev = make("tool", item=iid, kind=kind, name="apply_patch", title=title,
-                      input=clip(", ".join(r[0] for r in rows), INPUT_CHARS), status=status)
+                      input=clip(_step_names(rows), INPUT_CHARS), status=status)
             if path:
                 ev["path"] = clip(path, 500)
             diff = "\n".join(r[2] for r in rows if r[2])

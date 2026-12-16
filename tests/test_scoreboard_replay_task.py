@@ -1571,12 +1571,51 @@ def _codex(repo: Path, names: list, *, cut: bool = False) -> list:
                  diff="@@ -1 +1 @@\n-x = 1\n+x = 2\n")
 
 
-def _patch(item: str, diff_of: str = "") -> list:
+def _codex_real(changes: list) -> list:
+    """Codex's step for one ``fileChange`` item as the REAL driver writes it
+    (``CodexDriver._tool_event``), started and done."""
+    from iron_jarvis.hosted import codex as CX
+
+    item = {"id": "i1", "type": "fileChange", "status": "completed", "changes": changes}
+    return [CX.CodexDriver._tool_event(None, item, "running"),  # noqa: SLF001
+            CX.CodexDriver._tool_event(None, item, "done")]  # noqa: SLF001
+
+
+def _codex_move(repo: Path, source: str, to: str, *, key: str = "move_path", beside: bool = False) -> list:
+    """A Codex step that MOVES ``source`` to ``to`` (its patch's ``*** Move
+    to:``): the new place in the change's ``kind`` (v2) or beside it."""
+    change = {"path": str(repo / source), "diff": "@@ -1 +1 @@\n-x = 1\n+x = 2\n"}
+    if beside:
+        change.update(kind="update", **{key: str(repo / to)})
+    else:
+        change["kind"] = {"type": "update", key: str(repo / to)}
+    return _codex_real([change])
+
+
+def _acp_move(repo: Path, source: str, to: str) -> list:
+    """An ACP tool's move (``kind: move``, which the Code view shows as an
+    edit) as the REAL ACP driver writes it: its ``path`` is the source."""
+    from iron_jarvis.hosted import opencode as OC
+
+    d = object.__new__(OC.OpenCodeDriver)
+    out: list = []
+    d._tools, d._updated, d.emit = {}, {}, out.append  # noqa: SLF001
+    args = {"path": str(repo / source), "destination": str(repo / to)}
+    d._tool_update({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "move_file", "kind": "move",  # noqa: SLF001
+                    "status": "pending", "rawInput": args}, first=True)
+    d._tool_update({"sessionUpdate": "tool_call_update", "toolCallId": "m1", "status": "completed"},  # noqa: SLF001
+                   first=False)
+    assert [(e["kind"], e["status"], e["path"]) for e in out] == [("edit", "running", str(repo / source)),
+                                                                   ("edit", "done", str(repo / source))]
+    return out
+
+
+def _patch(item: str, diff_of: str = "", text: str = "") -> list:
     """OpenCode's ``patch`` step (ACP): its input is the patch text, it has
     no ``path``; its diff, when the tool sent one, names each file."""
     from iron_jarvis.hosted.events import unified_replace
 
-    text = json.dumps({"patchText": "*** Begin Patch\n*** Update File: calc.py\n@@\n-a\n+b\n*** End Patch"})
+    text = json.dumps({"patchText": text or "*** Begin Patch\n*** Update File: calc.py\n@@\n-a\n+b\n*** End Patch"})
     fields = {"title": "Edit a file", "input": text[:299] + "…" if len(text) > 300 else text}
     if diff_of:
         fields["diff"] = unified_replace(diff_of, "a", "b")
@@ -1613,6 +1652,23 @@ TOOL_STEPS = {
     "path_cut": (lambda r: _step("i1", "write", kind="write", path=str(r / ("d" * 480)) + "…"), False),
     "edit_and_write_elsewhere": (lambda r: _step("i1", "edit", path="app.py")
                                  + _step("i2", "Write", kind="write", path=str(r / "docs" / "notes.md")), True),
+    # the last review: a Codex step that MOVES old_calc.py to calc.py (a file
+    # of the change) names its new place too, each way Codex spells it
+    "codex_moves_a_file_into_the_change": (lambda r: _codex_move(r, "old_calc.py", "calc.py"), False),
+    "codex_moves_a_file_into_the_change_movePath": (lambda r: _codex_move(r, "old_calc.py", "calc.py",
+                                                                          key="movePath"), False),
+    "codex_moves_a_file_into_the_change_beside_its_kind": (lambda r: _codex_move(r, "old_calc.py", "calc.py",
+                                                                                 beside=True), False),
+    "codex_moves_a_file_elsewhere": (lambda r: _codex_move(r, "app.py", "docs/app.py"), True),
+    # an ACP tool's move names its source alone: its files are not known
+    "acp_move_names_its_source_alone": (lambda r: _acp_move(r, "app.py", "calc.py"), False),
+    # a file step of a tool not known to change one file alone
+    "unknown_file_step_with_a_path": (lambda r: _step("i1", "rename_file", path=str(r / "app.py")), False),
+    # a patch that moves a file, or whose text was cut, is not read from its diff alone
+    "patch_moves_a_file": (lambda r: _patch("i2", str(r / "app.py"), text="*** Begin Patch\n*** Update File: app.py"
+                                            "\n*** Move to: calc.py\n@@\n-a\n+b\n*** End Patch"), False),
+    "patch_text_cut": (lambda r: _patch("i2", str(r / "app.py"), text="*** Begin Patch\n*** Update File: app.py\n@@\n"
+                                        + "-a\n+b\n" * 80 + "*** End Patch"), False),
 }
 
 
@@ -1634,6 +1690,24 @@ def test_a_coding_tools_reply_counts_every_file_each_of_its_steps_names(tmp_path
     assert [(t.ref, t.commit) for t in made] == ([("s1:t1", one)] if task else [])
     assert R._TASKS["s1:t1"][2] == ("" if task else R.SET_ASIDE_MIXED)  # noqa: SLF001
     assert _final("s1:t1")
+
+
+def test_a_codex_rename_kept_in_two_commits_is_never_graded_as_the_change(tmp_path, engine):
+    """The last review's probe: a Codex reply (09:30) renamed old.py to
+    new.py in one step, as the real driver writes it to the log. The user
+    committed old.py's deletion at 10:30 (``git commit -am`` leaves the new,
+    untracked file behind) and new.py with the change at 11:00. new.py is
+    Codex's work: the change is set aside, never a task."""
+    repo = _shop(tmp_path)
+    commit(repo, "2026-12-01T09:10:00Z", {"old.py": "x = 1\n"})
+    home = tmp_path / "home"
+    _steps_session(engine, home, repo, _codex_move(repo, "old.py", "new.py"))
+    git(repo, "rm", "-q", "old.py")
+    git(repo, "commit", "-q", "-m", "rm old", when="2026-12-01T10:30:00Z")
+    commit(repo, "2026-12-01T11:00:00Z", {"calc.py": CALC_MUL, "tests/test_mul.py": TEST_MUL, "new.py": "x = 2\n"})
+    two_reply_session(engine, repo, [("t1", REQUEST, ("calc.py", "tests/test_mul.py"), "2026-12-01T10:00:00")])
+    assert _made(engine, repo, home) == []
+    assert R._TASKS["s1:t1"][2] == R.SET_ASIDE_MIXED  # noqa: SLF001
 
 
 def _rewritten(repo: Path, written: str, committed: str, files: dict) -> str:

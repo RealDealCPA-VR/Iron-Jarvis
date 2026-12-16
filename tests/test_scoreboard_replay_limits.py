@@ -955,11 +955,15 @@ _LOCKED = SimpleNamespace(code=128, out="", err="fatal: Unable to create 'index.
                           stdout=b"")
 _NOT_A_REPO = SimpleNamespace(code=128, out="", err="fatal: not a git repository (or any of the parent "
                               "directories): .git", timed_out=False, stdout=b"")
+_DUBIOUS = SimpleNamespace(code=128, out="", err="fatal: detected dubious ownership in repository at 'shop'",
+                           timed_out=False, stdout=b"")
 GIT_FAILS = {
     "log_of_the_change": (lambda a: "--reverse" in a, _LOCKED, "unread"),
     "log_of_the_first_reply": (lambda a: "--reverse" in a and a[-1] == ":(literal)calc.py", _TIMED_OUT, "unread"),
     "top_of_the_folder": (lambda a: "--show-toplevel" in a, _TIMED_OUT, "unread"),
     "not_a_repository": (lambda a: "--show-toplevel" in a, _NOT_A_REPO, "none"),
+    # the last review: git refused the folder for ANOTHER reason (code 128 too)
+    "top_refused_for_another_reason": (lambda a: "--show-toplevel" in a, _DUBIOUS, "unread"),
 }
 
 
