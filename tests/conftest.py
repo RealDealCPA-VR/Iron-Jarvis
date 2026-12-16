@@ -24,7 +24,15 @@ _ij_config.LOOKUP_ON_BY_DEFAULT = False
 
 def pytest_collection_modifyitems(config, items):
     """Off Windows, skip the tests ``tests/windows_only.py`` lists (each is
-    about a Windows thing). On Windows nothing changes."""
+    about a Windows thing). On Windows nothing changes but 29-c's: off Linux
+    (Windows included), skip the tests its ``LINUX_ONLY`` lists."""
+    from tests.windows_only import is_linux_only
+
+    if not sys.platform.startswith("linux"):
+        not_linux = pytest.mark.skip(reason="about a Linux-only thing (tests/windows_only.py LINUX_ONLY)")
+        for item in items:
+            if is_linux_only(item.nodeid):
+                item.add_marker(not_linux)
     if os.name == "nt":
         return
     from tests.windows_only import is_windows_only
@@ -273,6 +281,24 @@ def _no_real_coding_tool():
         yield
     finally:
         hosted_service.binary_for = original
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_bubblewrap_room():
+    """29-c: on Linux with no working Docker or Podman, the sealed room is
+    made by bubblewrap (``sandbox/room_bwrap``). For the whole run it is NOT
+    looked for (``NAMES`` empty: as the suite points Docker at a dead port),
+    so a Linux runner that has bwrap judges every test as Windows does; the
+    room's own tests turn it back on for themselves
+    (``tests/test_sealed_room_bwrap.py``)."""
+    from iron_jarvis.sandbox import room_bwrap
+
+    prev = room_bwrap.NAMES
+    room_bwrap.NAMES = ()
+    try:
+        yield
+    finally:
+        room_bwrap.NAMES = prev
 
 
 @pytest.fixture(autouse=True, scope="session")

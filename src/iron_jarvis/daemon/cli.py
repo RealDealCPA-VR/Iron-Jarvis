@@ -363,12 +363,15 @@ def room_check(
     image: str = typer.Option("alpine:3.20", help="The image the check's room uses."),
     pull: bool = typer.Option(False, "--pull", help="Download the image when it is not on this PC "
                               "(removed again afterwards)."),
+    bubblewrap: bool = typer.Option(False, "--bubblewrap", help="Check bubblewrap's room (Linux) even when "
+                                    "Docker or Podman is there."),
 ) -> None:
     """Prove the SEALED ROOM works on this PC (29-a, internal — the RELEASE
-    CHECK for a packaged build with Docker or Podman): one room on a
-    throwaway folder; the home folder and a file beside the folder are not
-    visible inside, there is no network, a Stop kills a running command, and
-    nothing is left behind.
+    CHECK for a packaged build with Docker or Podman; 29-c: on Linux with
+    neither, or with ``--bubblewrap``, the room bubblewrap makes, with no
+    image): one room on a throwaway folder; the home folder and a file
+    beside the folder are not visible inside, there is no network, a Stop
+    kills a running command, and nothing is left behind.
 
     Prints one JSON object (``ok``, ``engine``, ``image``, ``proofs``, or
     ``error``); exits 0 only when all five proofs hold."""
@@ -376,7 +379,7 @@ def room_check(
 
     from ..sandbox.room import self_check
 
-    result = self_check(image=image, allow_pull=pull)
+    result = self_check(image=image, allow_pull=pull, bubblewrap=bubblewrap)
     sys.stdout.write(_json.dumps(result) + "\n")
     sys.stdout.flush()
     raise typer.Exit(code=0 if result.get("ok") else 1)

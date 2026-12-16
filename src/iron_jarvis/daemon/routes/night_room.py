@@ -12,7 +12,8 @@
   package volumes are removed).
 
 The Tonight list's own read (``GET /build/night``) carries ``room`` with ONE
-card per folder of a queued task that has no answer yet (:func:`list_part`).
+card per folder of a queued task that has no answer yet (:func:`list_part`);
+29-c: none when the room is bubblewrap's (nothing to download or set up).
 """
 
 from __future__ import annotations
@@ -51,7 +52,9 @@ def list_part(d: Any, tasks: list[dict[str, Any]]) -> dict[str, Any]:
         return {"on": on, "ready": None, "engine": "", "reason": "", "asks": []}
     st = R.status()
     asks: list[dict[str, Any]] = []
-    if st.ready:
+    # 29-c: bubblewrap's room downloads nothing and has no setup step, so
+    # there is nothing to ask a folder.
+    if st.ready and st.kind != R.KIND_BWRAP:
         seen: set[str] = set()
         from ...harness.sessions import folder_key
 

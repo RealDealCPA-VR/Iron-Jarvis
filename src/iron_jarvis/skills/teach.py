@@ -372,7 +372,7 @@ def room_note(image: str = "") -> str:
     try:
         from ..sandbox import room as R
 
-        ready = bool(R.status().ready)
+        ready = bool(R.container_status().ready)  # 29-c: a try's room runs an image
     except Exception:  # noqa: BLE001
         ready = False
     if ready:

@@ -118,7 +118,7 @@ class DockerSandbox(Sandbox):
         try:
             from . import room as R
 
-            return bool(R.status().ready)
+            return bool(R.container_status().ready)  # 29-c: an image needs Docker or Podman
         except Exception:  # noqa: BLE001 — unknown is "not available"
             return False
 
@@ -137,7 +137,7 @@ class DockerSandbox(Sandbox):
             return SandboxResult(stderr=f"{prefix}{why}", returncode=code, duration_s=time.monotonic() - start)
 
         try:
-            st = R.status()
+            st = R.container_status()  # 29-c: never bubblewrap (this room runs an image)
             if not st.ready or st.engine is None:
                 return _nothing(UNAVAILABLE, st.reason or R.NO_ENGINE, 127)
             eng = st.engine

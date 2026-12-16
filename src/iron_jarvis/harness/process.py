@@ -769,7 +769,9 @@ async def _sealed_program(args: dict[str, Any], ctx: ToolContext, spec: dict[str
                 room.start()
             token = secrets.token_hex(8)
             proc = procs.spawn(
-                room.program_argv(command, cwd=cwd, token=token), shell=False, env=R.engine_env(),
+                # 29-c: the room's own start (a room bubblewrap makes gets
+                # none of the app's environment).
+                room.program_argv(command, cwd=cwd, token=token), shell=False, env=room.program_env(),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
             return proc, room, token

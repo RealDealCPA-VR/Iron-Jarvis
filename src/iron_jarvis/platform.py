@@ -779,6 +779,11 @@ def build_platform(
 
     vault = BrowserVault(config.browser_dir)
 
+    # 29-c (review): the sealed room bubblewrap makes shows every system folder
+    # whole, so it is never used while this folder is inside one.
+    from .sandbox.room import note_app_home
+
+    note_app_home(config.home)
     # Never let an agent file tool (read_document/extract_pdf/file_search) read
     # the Fernet key material, regardless of the FS allowlist (security).
     register_protected_root(config.home / "secrets")

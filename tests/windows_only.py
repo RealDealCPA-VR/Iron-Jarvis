@@ -135,6 +135,18 @@ NOT_ON_MAC: dict[str, tuple[str, ...]] = {
 }
 
 
+#: 29-c: tests of a Linux-only thing (bubblewrap's sealed room), skipped
+#: everywhere but Linux — on Windows too (``conftest.pytest_collection_
+#: modifyitems``). A test goes here ONLY when the thing it checks does not
+#: exist off Linux; its pure parts stay in the same file and run everywhere.
+LINUX_ONLY: dict[str, tuple[str, ...]] = {
+    "test_sealed_room_bwrap.py": (
+        "test_the_five_proofs_of_room_check_hold_in_a_room_bubblewrap_makes",
+        "test_a_night_task_runs_sealed_with_bubblewrap_and_no_docker",
+    ),
+}
+
+
 def _listed(table: dict[str, tuple[str, ...]], nodeid: str) -> bool:
     path, _, rest = nodeid.partition("::")
     names = table.get(path.replace("\\", "/").rsplit("/", 1)[-1])
@@ -147,6 +159,10 @@ def _listed(table: dict[str, tuple[str, ...]], nodeid: str) -> bool:
 
 def is_not_on_mac(nodeid: str) -> bool:
     return _listed(NOT_ON_MAC, nodeid)
+
+
+def is_linux_only(nodeid: str) -> bool:
+    return _listed(LINUX_ONLY, nodeid)
 
 
 def is_windows_only(nodeid: str) -> bool:

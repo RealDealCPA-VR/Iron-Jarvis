@@ -177,6 +177,67 @@ describe("Settings › Night shift's sealed room line", () => {
     expect(screen.getByText(/no Docker or Podman/)).toBeTruthy();
   });
 
+  it("29-c: a room bubblewrap makes says so, and that it is weaker, with nothing to set up", async () => {
+    const note =
+      "Nothing to download or set up: it uses this PC's own programs, read-only. It hides your other files and " +
+      "the network, but it shares this PC's system core with your other programs, so it is weaker than a " +
+      "sealed room made by Docker or Podman.";
+    api.room = { ready: true, engine: "bubblewrap", kind: "bwrap", note, reason: "", on: true, folders: [] };
+    render(<SealedRoomLine />);
+    expect((await screen.findByTestId("sealed-room-status")).textContent).toBe("Sealed room: ready (bubblewrap)");
+    expect(screen.getByTestId("sealed-room-note").textContent).toBe(note);
+    expect(note).not.toMatch(/sandbox|container|kernel|bwrap/i);
+    cleanup();
+    // Review of 29-c: there is no card here, so nothing says "Ask again": a
+    // folder's "no" is taken back with "Use the sealed room", and a yes names
+    // no image and has nothing to take back.
+    api.room = {
+      ready: true, engine: "bubblewrap", kind: "bwrap", note, reason: "", on: true,
+      folders: [
+        { folder: "/home/me/shop", answer: "no", image: "", prepare: "", dep_paths: [] },
+        { folder: "/home/me/site", answer: "yes", image: "node:20-slim", prepare: "npm ci", dep_paths: [] },
+      ],
+    };
+    render(<SealedRoomLine />);
+    const rows = await screen.findAllByTestId("sealed-room-folder");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "shop: night tasks here run without the sealed roomUse the sealed room",
+      "site: uses the sealed room",
+    ]);
+    expect(screen.queryByText("Ask again")).toBeNull();
+    fireEvent.click(within(rows[0]).getByTestId("sealed-room-forget"));
+    await waitFor(() =>
+      expect(api.calls.find(([m, p]) => m === "POST" && p === "/build/night/room")?.[2]).toEqual({
+        folder: "/home/me/shop", answer: "forget",
+      }),
+    );
+    cleanup();
+    // Review of 29-c: a folder bubblewrap's room cannot hold (inside /opt)
+    // says why its night tasks run as before, whatever its answer, and has
+    // no press (nothing it could change).
+    const why = "its folder is inside /opt, which a sealed room made by bubblewrap shows whole to every command";
+    api.room = {
+      ready: true, engine: "bubblewrap", kind: "bwrap", note, reason: "", on: true,
+      folders: [
+        { folder: "/opt/work/app", answer: "yes", image: "", prepare: "", dep_paths: [], why },
+        { folder: "/opt/work/old", answer: "no", image: "", prepare: "", dep_paths: [], why },
+      ],
+    };
+    render(<SealedRoomLine />);
+    const held = await screen.findAllByTestId("sealed-room-folder");
+    expect(held.map((r) => r.textContent)).toEqual([
+      `app: night tasks here run without the sealed room: ${why}`,
+      `old: night tasks here run without the sealed room: ${why}`,
+    ]);
+    expect(screen.queryByTestId("sealed-room-forget")).toBeNull();
+    cleanup();
+    // A Docker room has no such line.
+    api.room = { ready: true, engine: "Docker", kind: "container", reason: "", on: true, folders: [] };
+    render(<SealedRoomLine />);
+    expect((await screen.findByTestId("sealed-room-status")).textContent).toBe("Sealed room: ready (Docker)");
+    expect(screen.queryByTestId("sealed-room-note")).toBeNull();
+  });
+
   it("words: the status line and the card never say sandbox or container", () => {
     expect(roomStatusLine({ ready: true, engine: "Podman", on: true })).toBe("Sealed room: ready (Podman)");
     expect(roomStatusLine({ ready: false, engine: "", on: false })).toMatch(/^Sealed room: turned off/);

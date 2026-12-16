@@ -25,6 +25,11 @@ itself is ``sandbox/room``.
   turn's and its helpers') says ``room`` — or ran nothing at all (a refusal
   before it ran). One row that ran anywhere else and the old sentence stays,
   with "Not sealed: …".
+* 29-c (R5.20): on Linux with no working Docker or Podman, the room is made
+  by bubblewrap (``sandbox/room_bwrap``): no image, no setup step, so NOTHING
+  is asked — a folder's "no" still holds. Its record says the sealed sentence
+  and, in the same breath, that this room shares the PC's system core and is
+  weaker than a Docker or Podman room (:data:`SEALED_BWRAP`).
 * The morning row lists the changed files that RUN BY THEMSELVES once the
   work is taken (hook folders, install scripts, CI files):
   :func:`self_running`. Short on purpose; never complete.
@@ -47,6 +52,15 @@ log = logging.getLogger(__name__)
 #: The record's sentence for a task whose every command ran in its room.
 SEALED = (
     "Its commands ran in a sealed room that held only this task's copy of the folder and had no network."
+)
+#: 29-c: the record's sentence when bubblewrap made the room (the truth about
+#: what such a room does not hide). Review of 29-c: its own first clause —
+#: that room also held the PC's own programs and the main folder's packages,
+#: read-only, so it never says "only this task's copy".
+SEALED_BWRAP = (
+    "Its commands ran in a sealed room that held this task's copy of the folder, with this PC's own programs and "
+    "your main folder's packages read-only, and had no network. The room was made by bubblewrap, which shares "
+    "this PC's system core with your other programs, so it is weaker than a sealed room made by Docker or Podman."
 )
 #: The start of the record's sentence for a task that was not sealed.
 NOT_SEALED = "Not sealed: {why}."
@@ -197,10 +211,26 @@ def card(folder: str, engine_label: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def decide(config: Any, engine: Any, task: dict[str, Any]) -> "tuple[dict[str, Any] | None, str]":
+def session_places(git: "dict[str, Any] | None") -> "tuple[tuple[str, str], ...]":
+    """Review of 29-c: a session's other folders as ``room_bwrap.misfit``
+    pairs — its copy of the folder and its repository — from its git facts.
+    The ONE list :func:`decide`'s callers pass for a session (``_seal_or_say``,
+    and the three doors that carry a session on tonight: the board's drop,
+    ``_start_continued`` and the phone's Carry on) and the switch's
+    ``check_on``. PURE."""
+    git = git or {}
+    return (("its copy of the folder", str(git.get("worktree") or "")), ("its folder", str(git.get("repo") or "")))
+
+
+def decide(config: Any, engine: Any, task: dict[str, Any],
+           places: "tuple[tuple[str, Any], ...]" = ()) -> "tuple[dict[str, Any] | None, str]":
     """``(recipe, "")`` when this night task runs sealed, else ``(None,
-    reason)`` — the reason in words for its record. BLOCKING (the engine's
-    answer, remembered a minute; one row read)."""
+    reason)`` — the reason in words for its record. ``places`` (29-c): the
+    task's other folders once they are known (its copy and the repository,
+    :func:`session_places`), as ``room_bwrap.misfit`` pairs. Iron Jarvis's
+    own folder is the room's own answer (``room.bwrap_status``: inside a
+    system folder, no room at all). BLOCKING (the engine's answer,
+    remembered a minute; one row read)."""
     from ..sandbox import room as R
     from . import folder_defaults as FD
 
@@ -212,6 +242,19 @@ def decide(config: Any, engine: Any, task: dict[str, Any]) -> "tuple[dict[str, A
     if not st.ready:
         return None, st.reason or R.NO_ENGINE
     kept = FD.read_room(engine, str(task.get("folder") or ""))
+    if st.kind == R.KIND_BWRAP:
+        # 29-c: bubblewrap's room needs nothing downloaded or set up, so
+        # nothing is asked; a folder's "no" still holds.
+        if kept is not None and kept.get("answer") != "yes":
+            return None, DECLINED
+        # Review of 29-c: a folder this room cannot hold (inside /opt, /usr,
+        # ...) runs as before, "Not sealed" and why (D-29.1), never refused.
+        from ..sandbox.room_bwrap import misfit
+
+        why = misfit(("its folder", str(task.get("folder") or "")), *places)
+        if why:
+            return None, why
+        return {"kind": R.KIND_BWRAP}, ""
     if kept is None:
         return None, NOT_SET_UP
     if kept.get("answer") != "yes":
@@ -247,6 +290,12 @@ def prepare(recipe: dict[str, Any], *, folder: str, git: dict[str, Any], home: A
     from ..sandbox import room as R
     from .sessions import folder_key
 
+    if recipe.get("kind") == R.KIND_BWRAP:
+        # 29-c: no image and no setup step; bubblewrap must still make a room.
+        from ..sandbox.room_bwrap import engine as bwrap_engine
+
+        bwrap_engine()
+        return {"kind": R.KIND_BWRAP, "image": "", "deps": [], "at": utcnow().isoformat()}
     image = R.check_image(recipe.get("image"))
     deps_paths = R.check_dep_paths(recipe.get("dep_paths") or [])
     key = folder_key(folder)
@@ -374,7 +423,7 @@ def record_words(engine: Any, thread: str, messages: Any, setup: Any) -> "tuple[
         return False, ""
     outside = ran_outside(engine, thread, messages)
     if outside == 0:
-        return True, SEALED
+        return True, (SEALED_BWRAP if spec.get("kind") == "bwrap" else SEALED)
     if outside is None:
         return False, not_sealed_words("its record of commands could not be read")
     return False, not_sealed_words(ROWS_OUTSIDE)
@@ -440,21 +489,28 @@ def view(config: Any, engine: Any, *, probe: bool = True) -> dict[str, Any]:
     from ..sandbox import room as R
     from . import folder_defaults as FD
 
+    from ..sandbox.room_bwrap import misfit
+
     st = R.status() if probe else R.Status(False, None, "")
+    bwrap = st.ready and st.kind == R.KIND_BWRAP
     return {
         **st.public(),
         "on": bool(getattr(config, "night_sealed", True)),
         "folders": [
             {"folder": r["folder"], "answer": r["room"].get("answer", ""),
              "image": r["room"].get("image", ""), "prepare": r["room"].get("prepare", ""),
-             "dep_paths": list(r["room"].get("dep_paths") or []), "ports": list(r["room"].get("ports") or [])}
+             "dep_paths": list(r["room"].get("dep_paths") or []), "ports": list(r["room"].get("ports") or []),
+             # 29-c (review): why bubblewrap's room cannot hold this folder
+             # (its night tasks run as before), or "".
+             "why": misfit(("its folder", r["folder"])) if bwrap else ""}
             for r in FD.rooms_kept(engine)
         ],
     }
 
 
 __all__ = [
-    "DECLINED", "KIND_NOT_SEALED", "KIND_RUNS_ITSELF", "KIND_SEALED", "NOT_SET_UP", "OFF", "SEALED", "TRY_ON",
+    "DECLINED", "KIND_NOT_SEALED", "KIND_RUNS_ITSELF", "KIND_SEALED", "NOT_SET_UP", "OFF", "SEALED", "SEALED_BWRAP",
+    "TRY_ON",
     "card", "decide", "forget", "guess", "not_sealed_words", "prepare", "ran_outside", "record_words",
-    "self_running", "self_running_words", "view",
+    "self_running", "self_running_words", "session_places", "view",
 ]

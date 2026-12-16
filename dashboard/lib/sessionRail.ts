@@ -230,6 +230,8 @@ export interface SessionRoom {
   door: RoomDoor[];
   /** The ports its page door leads to (none: the room has no page door). */
   ports: number[];
+  /** 29-c: "bwrap" when bubblewrap makes the room (no image, no page door). */
+  kind: string;
 }
 
 function decodeRoom(raw: unknown): SessionRoom | null {
@@ -258,6 +260,7 @@ function decodeRoom(raw: unknown): SessionRoom | null {
     ports: (Array.isArray(r.ports) ? r.ports : [])
       .filter((p): p is number => typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535)
       .slice(0, 4),
+    kind: r.kind === "bwrap" ? "bwrap" : "",
   };
 }
 
@@ -265,6 +268,10 @@ function decodeRoom(raw: unknown): SessionRoom | null {
  *  in it cannot be looked at); "" otherwise. */
 export function noDoorWords(room: SessionRoom): string {
   if (room.state !== "ready" || room.ports.length > 0) return "";
+  if (room.kind === "bwrap") {
+    // 29-c: the daemon's harness/sealed_session.NO_DOOR_BWRAP, word for word.
+    return "It has no page door: in a room bubblewrap makes, each command has a network of its own, so a page served in it cannot be seen here.";
+  }
   return "It has no page door: this folder's room names no port, so a page served in it cannot be seen here.";
 }
 
@@ -272,10 +279,16 @@ export function noDoorWords(room: SessionRoom): string {
 export function roomHeadline(room: SessionRoom): string {
   if (room.state === "getting_ready") return "Sealed room: getting ready";
   if (room.state === "not_ready") return `Sealed room: not ready (${room.why || "not set up"})`;
-  return `Sealed room: ${room.running ? "running" : "ready"}${room.image ? ` (${room.image})` : ""}`;
+  const named = room.image || (room.kind === "bwrap" ? "bubblewrap" : "");
+  return `Sealed room: ${room.running ? "running" : "ready"}${named ? ` (${named})` : ""}`;
 }
 
 export function roomHoldsWords(room: SessionRoom): string {
+  if (room.kind === "bwrap") {
+    // 29-c: no image: the PC's own programs and the main folder's packages, read-only.
+    const pk = room.packages.length ? `, your main folder's ${room.packages.join(" and ")}` : "";
+    return `It holds only this session's copy of the folder, with this PC's own programs${pk}, read-only. No network, none of your other files.`;
+  }
   const pk = room.packages.length ? `, its packages (${room.packages.join(", ")})` : "";
   return `It holds only this session's copy of the folder${pk}. No network, none of your other files.`;
 }

@@ -4395,10 +4395,11 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             model_text = (model_text + "\n\n" + model_note.strip()).strip()
         if resume is None and isinstance(setup, dict) and setup.get("sealed") is True:
             # 29-b: a session the USER sealed — where its commands run, for the
-            # model only (the question line keeps what was asked).
-            from ...harness.sealed_session import MODEL_NOTE as _SEALED_NOTE
+            # model only (the question line keeps what was asked); 29-c: by
+            # its room's kind.
+            from ...harness.sealed_session import model_note as _sealed_note
 
-            model_text = (model_text + "\n\n" + _SEALED_NOTE).strip()
+            model_text = (model_text + "\n\n" + _sealed_note(thread_id, setup)).strip()
         if noted and resume is None:
             # v1.544.0: what the MODEL reads for the comments — the user's
             # words outside the fence, the path and the quoted code masked,

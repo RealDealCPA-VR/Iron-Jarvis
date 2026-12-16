@@ -1510,7 +1510,8 @@ def _carry_facts(platform: Any, who: Asking, work: Work) -> tuple[str, dict[str,
     if problem:
         return f"This folder cannot be used: {problem}", {}
     checkout = S.checkout_of(row)
-    recipe, _why = NRoom.decide(platform.config, platform.engine, {"folder": checkout})
+    # Review of 29-c: its copy and repository too (``night_room.session_places``).
+    recipe, _why = NRoom.decide(platform.config, platform.engine, {"folder": checkout}, NRoom.session_places(git))
     if recipe is not None and R.spec_of_setup(setup) is None:
         return CARRY_SEALED, {}
     provider, model = NR._night_pair(  # noqa: SLF001 — the carry-on's own pair

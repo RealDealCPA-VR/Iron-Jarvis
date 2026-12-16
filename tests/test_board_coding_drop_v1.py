@@ -395,7 +395,7 @@ async def test_a_session_whose_folder_runs_night_work_sealed_is_carried_on_only_
     from iron_jarvis.sandbox import room as R
 
     s = await branch_work(app, repo, {"a.py": "A = 1\n"}, "Sealed", check="failed")
-    monkeypatch.setattr(NR, "decide", lambda config, engine, task: (object(), ""))
+    monkeypatch.setattr(NR, "decide", lambda config, engine, task, places=(): (object(), ""))
     status, out = await asgi(app, "POST", "/build/night", {"from": {"kind": "code", "id": s["sid"]}})
     assert status == 409 and out["detail"] == BA.CONTINUE_SEALED
     assert night_rows(app) == []

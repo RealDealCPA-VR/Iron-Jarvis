@@ -295,7 +295,10 @@ def _not_playwright_node(entry) -> bool:
 # with Docker Desktop or Podman (Linux containers):
 # `ironjarvis.exe room-check --pull` must print "ok": true (daemon/cli.py);
 # it starts one room `ij-room-<tag>-check-…` and removes all it made. (Its
-# modules ride `collect_submodules("iron_jarvis")` above.)
+# modules ride `collect_submodules("iron_jarvis")` above.) 29-c: on Linux the
+# room bubblewrap makes (the system's `bwrap`, nothing bundled) is proved from
+# the INSTALLED .deb's service by `scripts/linux_room_check.sh`
+# (`ironjarvis room-check --bubblewrap`), run by `scripts/linux_app_check.sh`.
 
 # --- Excludes: heavy OPTIONAL deps the daemon must boot WITHOUT --------------
 # All are imported lazily (only when a real key / opt-in feature is used), so

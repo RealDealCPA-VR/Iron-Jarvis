@@ -223,6 +223,36 @@ jobs:
           t=tests/test_sealed_room_live.py
           if [ ! -f "$t" ]; then echo "v${{ needs.plan.outputs.version }} has no $t - nothing to run"; exit 0; fi
           uv run pytest -q --no-header -p no:cacheprovider -rA "$t"
+      # 29-c: the sealed room on Linux WITHOUT a container program: bubblewrap
+      # from the system's own packages (what the .deb recommends), nothing
+      # else downloaded, Docker pointed at a dead port. The SAME five proofs as
+      # room-check, then a night task that runs sealed with no Docker. The
+      # app's own probe says first whether this runner lets bubblewrap make a
+      # room; when its user-namespace limit (Ubuntu's AppArmor setting) stops
+      # it, the limit is lifted on this throwaway runner only and the log says
+      # so. A room that still cannot start is a failure, never a skip.
+      - name: The sealed room with bubblewrap, and no Docker
+        if: matrix.shard == 1
+        env:
+          IJ_ROOM_BWRAP_REQUIRED: "1"
+          DOCKER_HOST: tcp://127.0.0.1:9
+        run: |
+          set -euo pipefail
+          t=tests/test_sealed_room_bwrap.py
+          if [ ! -f "$t" ]; then echo "v${{ needs.plan.outputs.version }} has no $t - nothing to run"; exit 0; fi
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
+          echo "user-namespace limit: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 'none on this kernel')"
+          probe='from iron_jarvis.sandbox import room_bwrap as RB; st = RB.probe(); print("probe:", st.ready, st.reason); raise SystemExit(0 if st.ready else 1)'
+          if ! uv run python -c "$probe"; then
+            echo "bubblewrap could not make a room here: lifting the runner's user-namespace limit for this step only"
+            # Put back when this step ends, passed or failed, so the rest of
+            # this shard's suite runs with the limit as a user's PC has it.
+            trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 > /dev/null && echo "user-namespace limit put back"' EXIT
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            uv run python -c "$probe"
+          fi
+          uv run pytest -q --no-header -p no:cacheprovider -rA "$t"
       - name: Run this part of the suite on Linux
         env:
           # GitHub's Linux machines have Docker running, which makes the shell

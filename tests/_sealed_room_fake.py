@@ -361,10 +361,18 @@ def _isolate(monkeypatch) -> None:
     puts the process's own back, so a fake engine's "ready" never leaks into
     another test in the same worker."""
     from iron_jarvis.sandbox import room as R
+    from iron_jarvis.sandbox import room_bwrap as RB
 
     monkeypatch.setattr(R, "_STATUS", {"at": -1e9, "value": None})
+    monkeypatch.setattr(R, "_BWRAP_STATUS", {"at": -1e9, "value": None})
     monkeypatch.setattr(R, "_SEALED", {})
     monkeypatch.setattr(R, "_ROOMS", {})
+    # 29-c: the fake engine is THIS test's only room: a real bubblewrap on a
+    # Linux runner never stands in when the fake says "not running".
+    monkeypatch.setattr(RB, "NAMES", ())
+    # Review of 29-c: Iron Jarvis's own folder as THIS test's app notes it
+    # (``build_platform`` after this line), put back at the test's end.
+    monkeypatch.setattr(R, "_APP_HOME", {"path": ""})
 
 
 def no_engine(monkeypatch, probe=None) -> None:

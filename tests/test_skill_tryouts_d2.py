@@ -7,7 +7,8 @@ rehearsal gate, the real shell tool, and Improvements. The sealed room itself
 is stood in for at its one door (``DockerSandbox.run``: it records each
 command, its folder, its image and whether the network was off, and acts out
 the work's script by writing the summary), and the engine is said to be
-running (``room.status``); no test needs Docker. Pinned, each with the way it
+running (``room.status``, and ``room.container_status``: 29-c, the image
+rooms' own door); no test needs Docker. Pinned, each with the way it
 would fail:
 
 * DONE WHEN: a taught Claude Code chat that ran ``python make_report.py`` is
@@ -81,7 +82,10 @@ def room(monkeypatch):
         raise R.RoomRefused("no network")
 
     monkeypatch.setattr(DockerSandbox, "run", run)
-    monkeypatch.setattr(R, "status", lambda **kw: R.Status(ready=state["ready"], reason="" if state["ready"] else "x"))
+    ready = lambda **kw: R.Status(ready=state["ready"], reason="" if state["ready"] else "x")  # noqa: E731
+    monkeypatch.setattr(R, "status", ready)
+    # 29-c: a room with an image asks Docker's or Podman's answer alone.
+    monkeypatch.setattr(R, "container_status", ready)
     monkeypatch.setattr(R, "image_present", lambda image: state["image"])
     monkeypatch.setattr(R, "pull", pull)
     return {"calls": calls, "state": state}

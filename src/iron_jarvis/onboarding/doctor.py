@@ -34,6 +34,8 @@ def _result(
 #: system, so a test can read both systems' words on any machine (never by
 #: changing ``os.name``, which breaks ``pathlib`` under the test).
 _ON_WINDOWS = os.name == "nt"
+#: 29-c: the same for "this is Linux" (the sealed room's fix names bubblewrap).
+_ON_LINUX = sys.platform.startswith("linux")
 
 
 def _which(*names: str) -> str | None:
@@ -1068,6 +1070,15 @@ def check_graphics_memory() -> dict:
                    level=RECOMMENDED)
 
 
+#: 29-c (review): the fix when bubblewrap is installed but this PC does not
+#: let it make a room (the row above says what the PC answered).
+BWRAP_BLOCKED_FIX = (
+    "bubblewrap is installed, but this PC does not let it make a room: some Linux versions limit what it may "
+    "do. Whoever looks after this PC can allow it, or install Docker or Podman (optional: only night tasks "
+    "use it)."
+)
+
+
 def check_sealed_room() -> dict:
     """29-a (R3.9): can night tasks run in a SEALED ROOM on this PC — Docker
     or Podman found on PATH and answering with Linux containers
@@ -1079,13 +1090,30 @@ def check_sealed_room() -> dict:
 
     st = status()
     if st.ready and st.engine is not None:
+        # 29-c: a room bubblewrap makes says, in the same row, what it is.
+        extra = f" {st.public().get('note', '')}" if st.kind == "bwrap" else ""
         return _result("sealed_room", True,
-                       f"Sealed room: ready ({st.engine.label}). Night tasks can run their commands in it.",
+                       f"Sealed room: ready ({st.engine.label}). Night tasks can run their commands in it.{extra}",
                        level=RECOMMENDED)
+    fix = "Install Docker Desktop or Podman with Linux containers (optional: only night tasks use it)."
+    if _ON_LINUX:
+        from ..sandbox.room import bwrap_status
+
+        bw = bwrap_status()
+        if bw.engine is not None and bw.engine.name == "bwrap":
+            from ..sandbox.room_bwrap import fix_words
+
+            # 29-c (review): installed, but this PC does not let it make a
+            # room; or Iron Jarvis runs as the administrator, or its own
+            # folder is inside a system folder (each said as what to do).
+            fix = fix_words(bw.reason) or BWRAP_BLOCKED_FIX
+        else:
+            fix = ("Install the package bubblewrap (nothing else to set up), or Docker or Podman (optional: "
+                   "only night tasks use it).")
     return _result(
         "sealed_room", False,
         f"Sealed room: not available on this PC: night tasks run as before. {st.reason}".strip(),
-        fix="Install Docker Desktop or Podman with Linux containers (optional: only night tasks use it).",
+        fix=fix,
         level=RECOMMENDED,
     )
 

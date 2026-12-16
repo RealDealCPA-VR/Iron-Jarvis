@@ -137,6 +137,11 @@ PORT_TAKEN_WORDS = (
 NOT_STARTED_WORDS = "No picture: the page did not start within {s} seconds."
 ENDED_WORDS = "No picture: the page's command ended before the page answered."
 NO_DOOR_WORDS = "No picture: the sealed room's page door could not open."
+#: 29-c: a room bubblewrap made has no page door (each command a network of
+#: its own), so its page is never started for a picture.
+BWRAP_NO_DOOR_WORDS = (
+    "No picture: its sealed room was made by bubblewrap, which has no page door, so the page was not started."
+)
 NOT_KEPT_WORDS = "No picture: it was taken but could not be kept on this PC."
 #: Show me (Build › Code) refused in words.
 SHOW_ME_NO_PAGE = (
@@ -1026,6 +1031,8 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
     from ..sandbox import room as R
     from ..sandbox.room_door import Door
 
+    if spec.get("kind") == R.KIND_BWRAP:
+        return BWRAP_NO_DOOR_WORDS  # 29-c: nothing starts: no door could show it
     address, start = page["address"], str(page.get("start") or "")
     port = page_port(address)
     try:

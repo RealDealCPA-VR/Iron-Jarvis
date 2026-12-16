@@ -1583,7 +1583,7 @@ def _room_for_try(ref: Any, prop: Any) -> tuple[str, str]:
     from ..skills import tryout as T
 
     try:
-        if not R.status().ready:
+        if not R.container_status().ready:  # 29-c: a try's room runs an image
             return "", "no_room"
         image = str(TT.taught_of(repeats.load_evidence(getattr(prop, "evidence_json", ""))).get("image") or "")
         if not image:

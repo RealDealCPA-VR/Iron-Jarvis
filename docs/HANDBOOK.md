@@ -129,6 +129,82 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## On Linux, the sealed room is ready with nothing to download (v1.746.0)
+
+On a Linux PC with no Docker or Podman, night tasks and any coding session you
+choose can now run in the **sealed room** too. The room is made by
+**bubblewrap**, a small program from your system's own packages: the Linux
+app's package asks for it, so it is usually there already. There is nothing to
+download and nothing to set up: no image, no install step, and Tonight asks
+nothing.
+
+**What the room holds.** This PC's own programs, read-only; the task's own copy
+of the folder; and, when your main folder has them, its `.venv` and
+`node_modules`, read-only, so tests run with the packages you already
+installed. Your home folder, your other projects and the network are not
+there, so nothing can be downloaded or installed inside it.
+
+**Programs in your home folder.** Most programs you installed in your home
+folder are not in the room either: `uv` in `~/.local/bin` and `cargo` in
+`~/.cargo/bin`, for example. A check that starts with one of them, like
+`uv run pytest`, cannot run there, and the task's row says its tests failed.
+Use a check that runs your `.venv`'s own programs instead (like
+`python -m pytest`), install the program for the whole PC, or turn off
+**Night tasks in a sealed room**. The model is told the same, so its own
+commands use the `.venv`'s programs.
+
+**What it does not hide.** Every command in this room shares your PC's system
+core with your other programs. A Docker or Podman room runs on a small machine
+of its own, so it is the stronger of the two, and when Docker or Podman works
+on the PC, Iron Jarvis uses it instead. Settings › Agents & automation › More
+options › Night shift says so under **Sealed room: ready (bubblewrap)**, and a
+sealed task's morning row says what the room held (the task's copy of the
+folder, with this PC's own programs and your main folder's packages
+read-only) and, in the same breath: *The room was made by bubblewrap, which
+shares this PC's system core with your other programs, so it is weaker than a
+sealed room made by Docker or Podman.*
+
+**How it differs from a Docker room.** Each command starts fresh: a program a
+command leaves running ends with it, and a program a session starts in the
+background runs in a room of its own, so the room has no page door and a page
+served in it cannot be seen from this PC (a night task's after picture says so
+instead of starting the page). A folder you once answered **Not for this
+folder** stays that way; in chat, "set up the sealed room for this folder"
+takes that back, with nothing downloaded and no card about a download.
+
+**When there is no room.** Settings and the doctor say why, for Docker and
+Podman and for bubblewrap: not installed, or "bubblewrap is installed, but
+this PC's settings do not let it make a sealed room" (some Ubuntu versions
+limit it; Iron Jarvis's log keeps what bubblewrap itself said, for whoever
+looks after the PC). With no room at all, installing the package
+**bubblewrap** gives one. Night tasks then run as before and say "Not
+sealed".
+
+**Running as the administrator.** A room bubblewrap makes for the PC's
+administrator (root) keeps the administrator's powers, so when Iron Jarvis
+itself runs as root, bubblewrap is not started at all: Settings says why, and
+the doctor says to start Iron Jarvis as an ordinary user (or to install Docker
+or Podman). A room whose network could not be checked is not used either.
+
+**A project inside a system folder.** This room shows the PC's system folders
+(`/usr`, `/etc`, `/opt` and the like) to every command, read-only, so it
+cannot hold a project that lives inside one. That project's night tasks run as
+before and their row says "Not sealed" and why; a session there cannot be
+sealed, and says so when you try. Chat says the same, and so does Settings
+for a folder you once answered. When Iron Jarvis's own folder is inside one
+(for example when it was started with its folder under `/opt`), there is no
+room of this kind on the PC at all, since every command would see that
+folder: Settings, the doctor and a night task's row say so.
+
+**Carrying a session on tonight.** Where a room works, a folder's night tasks
+are sealed, so carrying a Chat › Code session on tonight needs that session
+sealed first (its ⋯ menu, **Sealed room**), as on a PC with Docker. From chat,
+"turn on the sealed room for this session" does the same. A session whose copy
+of the folder the room cannot hold (inside a system folder) cannot be sealed,
+so it is carried on as before, not sealed.
+
+---
+
 ## Your day keeps each client's work apart, late answers from another computer are checked, and two works of one name are told apart (v1.745.1)
 
 **"What did you do today?" keeps the wall between your clients.** Asked in a

@@ -39,6 +39,9 @@ export interface RoomFolder {
   image: string;
   prepare: string;
   depPaths: string[];
+  /** 29-c (review): where bubblewrap makes the room, why it cannot hold this
+   *  folder (inside /opt, /usr, ...: its night tasks run as before); "" otherwise. */
+  why?: string;
 }
 
 export interface RoomStatus {
@@ -47,6 +50,12 @@ export interface RoomStatus {
   engine: string;
   reason: string;
   on: boolean;
+  /** 29-c: "bwrap" when bubblewrap makes the room (Linux, no Docker or
+   *  Podman); "" otherwise. */
+  kind?: string;
+  /** 29-c: the daemon's words beside a room bubblewrap makes (what it is,
+   *  and that it is weaker); "" otherwise. */
+  note?: string;
 }
 
 export interface RoomView extends RoomStatus {
@@ -85,6 +94,8 @@ function decodeStatus(r: Record<string, unknown> | null): RoomStatus {
     engine: str(r?.engine, 40),
     reason: str(r?.reason, 400),
     on: r?.on !== false,
+    kind: r?.kind === "bwrap" ? "bwrap" : "",
+    note: str(r?.note, 400),
   };
 }
 
@@ -120,7 +131,8 @@ export function decodeRoomView(raw: unknown): RoomView {
       const folder = str(x?.folder, 1000);
       if (!folder) return null;
       const answer = x?.answer === "yes" || x?.answer === "no" ? x.answer : "";
-      return { folder, answer, image: str(x?.image, 200), prepare: str(x?.prepare, 500), depPaths: strs(x?.dep_paths) };
+      return { folder, answer, image: str(x?.image, 200), prepare: str(x?.prepare, 500), depPaths: strs(x?.dep_paths),
+               why: str(x?.why, 400) };
     })
     .filter((f): f is RoomFolder => f !== null);
   return { ...decodeStatus(r), folders };
@@ -176,6 +188,27 @@ export const ASK_RISK =
 export const SET_UP_WORDS = "Set it up";
 export const NOT_HERE_WORDS = "Not for this folder";
 export const FORGET_WORDS = "Ask again";
+/** 29-c (review): where bubblewrap makes the room nothing is ever asked, so a
+ *  folder's "no" is taken back by this press (the daemon forgets the answer). */
+export const USE_ROOM_WORDS = "Use the sealed room";
+
+/** Settings' words for one folder's answer; 29-c: where bubblewrap makes the
+ *  room (`bwrap`), a yes uses no image. */
+export function folderAnswerWords(f: Pick<RoomFolder, "answer" | "image" | "why">, bwrap: boolean): string {
+  // 29-c (review): a folder bubblewrap's room cannot hold runs as before, whatever its answer.
+  if (bwrap && f.why) return `night tasks here run without the sealed room: ${f.why}`;
+  if (f.answer === "yes") return bwrap ? "uses the sealed room" : `set up (${f.image})`;
+  return "night tasks here run without the sealed room";
+}
+
+/** The folder row's press, or "" for none: "Ask again" brings a folder's card
+ *  back; where bubblewrap makes the room there is no card, so a "no" is taken
+ *  back and a yes has nothing to take back. */
+export function folderPressWords(f: Pick<RoomFolder, "answer" | "why">, bwrap: boolean): string {
+  if (!bwrap) return FORGET_WORDS;
+  if (f.why) return ""; // 29-c (review): nothing a press could change
+  return f.answer === "yes" ? "" : USE_ROOM_WORDS;
+}
 /** 29-b: a session's card's quiet press (nothing is saved for the folder). */
 export const NOT_NOW_WORDS = "Not now";
 

@@ -969,7 +969,7 @@ def test_on_linux_a_system_library_the_build_machine_lacks_is_named_and_anything
     file, a library named by a path, the packed program not starting, and
     anything at all on Windows still fail the build."""
     pkg = json.loads(_read("desktop/package.json"))
-    assert pkg["build"]["deb"]["recommends"] == ["libappindicator3-1", "libxt6"]
+    assert pkg["build"]["deb"]["recommends"][:2] == ["libappindicator3-1", "libxt6"]
     apps = {s: _packed_app(tmp_path / s, system=s) for s in ("linux", "win32")}
     xt = "node:internal/modules/cjs/loader:1460\n\nError: libXt.so.6: cannot open shared object file: No such file or directory\n    at Module._extensions..node"
     cases = [

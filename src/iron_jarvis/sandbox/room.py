@@ -153,6 +153,8 @@ class Engine:
 
     @property
     def label(self) -> str:
+        if self.name == "bwrap":
+            return "bubblewrap"  # 29-c: the room on Linux with no container program
         return "Podman" if self.name == "podman" else "Docker"
 
     @property
@@ -182,16 +184,43 @@ class Status:
     engine: "Engine | None" = None
     reason: str = ""
 
+    @property
+    def kind(self) -> str:
+        """29-c: the kind of room a ready answer makes: ``"bwrap"`` (made by
+        bubblewrap: ``sandbox/room_bwrap``), ``"container"`` (Docker's or
+        Podman's), or "" when there is none."""
+        if not self.ready or self.engine is None:
+            return ""
+        return "bwrap" if self.engine.name == "bwrap" else "container"
+
     def public(self) -> dict[str, Any]:
-        return {"ready": self.ready, "engine": self.engine.label if self.engine else "",
-                "reason": self.reason}
+        out: dict[str, Any] = {"ready": self.ready, "engine": self.engine.label if self.engine else "",
+                               "reason": self.reason, "kind": self.kind}
+        if self.kind == "bwrap":
+            from .room_bwrap import WEAKER
+
+            out["note"] = WEAKER  # 29-c: what this room is, and that it is weaker
+        return out
 
 
 _STATUS_LOCK = threading.Lock()
 _STATUS: dict[str, Any] = {"at": -1e9, "value": None}
+#: 29-c: bubblewrap's answer, remembered as long (``bwrap_status``).
+_BWRAP_STATUS: dict[str, Any] = {"at": -1e9, "value": None}
 #: The engines (by path) an ask of which has ended in this run of the app:
 #: they have had their first, longer limit.
 _ASK_ENDED: set[str] = set()
+#: Review of 29-c: Iron Jarvis's own folder in this run of the app, noted by
+#: ``platform.build_platform`` (:func:`note_app_home`). bubblewrap's room
+#: shows every system folder whole, so an own folder inside one (``--root
+#: /opt/ij``) means NO room of that kind here (:func:`bwrap_status`).
+_APP_HOME: dict[str, str] = {"path": ""}
+
+
+def note_app_home(home: Any) -> None:
+    """Note Iron Jarvis's own folder for this run (``build_platform``)."""
+    with _STATUS_LOCK:
+        _APP_HOME["path"] = str(home or "")
 
 
 def engine_env() -> dict[str, str]:
@@ -249,7 +278,67 @@ def _probe() -> Status:
 
 
 def status(*, refresh: bool = False) -> Status:
-    """Is a sealed room possible on this PC, and with what? Remembered
+    """Is a sealed room possible on this PC, and with what? Docker or Podman
+    first (:func:`container_status`); 29-c: on Linux with neither working,
+    bubblewrap (:func:`bwrap_status`: nothing to download or set up). When
+    neither makes a room, the answer says why for both. BLOCKING; never
+    raises."""
+    first = container_status(refresh=refresh)
+    if first.ready:
+        return first
+    from . import room_bwrap as RB
+
+    if not RB.on_linux() or not RB.NAMES:
+        return first
+    second = bwrap_status(refresh=refresh)
+    if second.ready:
+        return second
+    if first.engine is None and second.engine is None:
+        return Status(False, None, RB.NO_ROOM)
+    return Status(False, first.engine or second.engine, f"{first.reason} {second.reason}".strip())
+
+
+def bwrap_status(*, refresh: bool = False) -> Status:
+    """29-c: can bubblewrap make a room on this PC (``room_bwrap.probe``)?
+    Remembered :data:`PROBE_TTL_S`. Review of 29-c: a ready answer is NOT
+    ready while Iron Jarvis's own folder (:func:`note_app_home`) is inside a
+    system folder (``room_bwrap.HOME_IN_SYSTEM``) — read on every ask, after
+    the remembered answer, so every door, Settings and the doctor say the
+    same. BLOCKING (one bounded run); never raises."""
+    from . import room_bwrap as RB
+
+    now = time.monotonic()
+    with _STATUS_LOCK:
+        cached = _BWRAP_STATUS["value"]
+        fresh = cached is not None and not refresh and now - _BWRAP_STATUS["at"] < PROBE_TTL_S
+    if fresh:
+        return _home_holds(cached)  # outside the lock: it takes the lock itself
+    try:
+        value = RB.probe() or Status(False, None, RB.NOT_FOUND if RB.on_linux() else RB.NOT_LINUX)
+    except Exception:  # noqa: BLE001 — unknown is "not available", never a claim
+        log.warning("bubblewrap could not be asked", exc_info=True)
+        value = Status(False, None, RB.NOT_FOUND)
+    with _STATUS_LOCK:
+        _BWRAP_STATUS.update(at=time.monotonic(), value=value)
+    return _home_holds(value)
+
+
+def _home_holds(st: Status) -> Status:
+    """``st`` — or, when it is ready and Iron Jarvis's own folder is inside a
+    system folder, not ready and why. Never raises."""
+    if not st.ready:
+        return st
+    from . import room_bwrap as RB
+
+    with _STATUS_LOCK:
+        home = _APP_HOME["path"]
+    why = RB.home_misfit(home) if home else ""  # never raises
+    return Status(False, st.engine, why) if why else st
+
+
+def container_status(*, refresh: bool = False) -> Status:
+    """Is a room of Docker's or Podman's possible on this PC? (A room with an
+    image: the try room, a folder's own room.) Remembered
     :data:`PROBE_TTL_S`. BLOCKING (up to :data:`PROBE_TIMEOUT_S` per engine
     found; :data:`FIRST_PROBE_TIMEOUT_S` the first time an engine is asked);
     never raises."""
@@ -273,6 +362,7 @@ def forget_status() -> None:
     next ask of each engine is a first ask again."""
     with _STATUS_LOCK:
         _STATUS.update(at=-1e9, value=None)
+        _BWRAP_STATUS.update(at=-1e9, value=None)
         _ASK_ENDED.clear()
 
 
@@ -492,7 +582,8 @@ def prepare_argv(
 
 
 def _engine() -> Engine:
-    st = status()
+    """Docker or Podman (a room with an image; 29-c: never bubblewrap)."""
+    st = container_status()
     if not st.ready or st.engine is None:
         raise RoomRefused(st.reason or NO_ENGINE)
     return st.engine
@@ -871,7 +962,12 @@ def no_hooks_dir() -> str:
 
 
 class Room:
-    """One sealed session's room."""
+    """One sealed session's room (Docker's or Podman's; 29-c: bubblewrap's is
+    ``room_bwrap.BwrapRoom``)."""
+
+    #: 29-c: the kind of room (``Status.kind``), and whether it has a page door.
+    kind = "container"
+    has_door = True
 
     def __init__(self, thread_id: str, *, home: Any, worktree: str, branch: str, image: str,
                  deps: "list[tuple[str, str]]", ports: "list[int] | tuple[int, ...]" = ()) -> None:
@@ -1042,6 +1138,10 @@ class Room:
             return False
         return r.returncode == 0 and procs.text(r.stdout).strip().lower() == "true"
 
+    def program_env(self) -> dict[str, str]:
+        """29-c: the environment a background program's line starts with."""
+        return engine_env()
+
     def kill_command(self, token: str) -> None:
         try:
             eng = _engine()
@@ -1094,10 +1194,18 @@ _ROOMS: dict[str, Room] = {}
 _MAX_REMEMBERED = 4096
 
 
+#: 29-c: a spec's ``kind`` when bubblewrap makes the room.
+KIND_BWRAP = "bwrap"
+
+
 def clean_spec(raw: Any) -> "dict[str, Any] | None":
-    """A stored spec, checked: ``{image, deps: [[volume, path], ...], at}``."""
+    """A stored spec, checked: ``{image, deps: [[volume, path], ...], at}``;
+    29-c: or ``{kind: "bwrap", image: "", deps: [], at}`` (no image, no
+    package volume, no page door: bubblewrap's room)."""
     if not isinstance(raw, dict):
         return None
+    if raw.get("kind") == KIND_BWRAP:
+        return {"kind": KIND_BWRAP, "image": "", "deps": [], "at": str(raw.get("at") or "")[:40]}
     try:
         image = check_image(raw.get("image"))
         deps: list[list[str]] = []
@@ -1296,6 +1404,7 @@ def room_for(thread_id: str, spec: dict[str, Any], *, home: Any, engine: Any = N
     from ..harness import sessions as S
 
     worktree, branch = "", ""
+    facts: Any = None
     if engine is not None:
         row = S.get_row(engine, thread)
         facts = B.facts_of(S._setup(row)) if row is not None else None
@@ -1303,8 +1412,24 @@ def room_for(thread_id: str, spec: dict[str, Any], *, home: Any, engine: Any = N
             worktree, branch = facts.get("worktree", ""), facts.get("branch", "")
     if not worktree:
         raise RoomRefused("its copy of the folder could not be found")
-    room = Room(thread, home=home, worktree=worktree, branch=branch, image=spec["image"],
-                deps=[(v, p) for v, p in spec.get("deps") or []], ports=spec.get("ports") or [])
+    if spec.get("kind") == KIND_BWRAP:
+        # 29-c: bubblewrap's room, which borrows the MAIN folder's .venv and
+        # node_modules read-only (``room_bwrap.borrowed``).
+        from .room_bwrap import BwrapRoom
+
+        checkout, repo = str(facts.get("checkout") or ""), str(facts.get("repo") or "")
+        folder = worktree
+        try:
+            rel = os.path.relpath(checkout, repo) if checkout and repo else "."
+            if not rel.startswith("..") and rel not in ("", "."):
+                folder = os.path.join(worktree, rel)
+        except ValueError:
+            pass
+        room: Room = BwrapRoom(thread, home=home, worktree=worktree, branch=branch, checkout=checkout,
+                               repo=repo, folder=folder)
+    else:
+        room = Room(thread, home=home, worktree=worktree, branch=branch, image=spec["image"],
+                    deps=[(v, p) for v, p in spec.get("deps") or []], ports=spec.get("ports") or [])
     with _LOCK:
         return _ROOMS.setdefault(thread, room)
 
@@ -1374,7 +1499,7 @@ def sweep(home: Any) -> int:
         return 0
     gone = 0
     try:
-        st = status()
+        st = container_status()  # 29-c: bubblewrap's rooms leave nothing running
         if st.ready and st.engine is not None:
             prefix = f"{ROOM_PREFIX}{home_tag(home)}-"
             r = _call([*st.engine.cmd, "ps", "-a", "--filter", f"name={prefix}", "--format", "{{.Names}}"], 30.0)
@@ -1397,18 +1522,25 @@ def sweep(home: Any) -> int:
 CHECK_IMAGE = "alpine:3.20"
 
 
-def self_check(*, image: str = CHECK_IMAGE, allow_pull: bool = False) -> dict[str, Any]:
+def self_check(*, image: str = CHECK_IMAGE, allow_pull: bool = False, bubblewrap: bool = False) -> dict[str, Any]:
     """``ironjarvis room-check``: the release check for the frozen build on a
     PC with Docker or Podman. Starts ONE room (``ij-room-<tag>-check-…``) on
     a throwaway folder and proves five things from inside it: the home
     folder is not there, a file beside the folder is not there, there is no
     network, a Stop kills a running command, and nothing is left behind.
     Removes everything it made (the room, its folders, and the image when it
-    downloaded it). BLOCKING; never raises."""
+    downloaded it). 29-c: the same five for bubblewrap's room when it is the
+    room this PC has, or when ``bubblewrap`` asks for it
+    (``room_bwrap.self_check``). BLOCKING; never raises."""
     import tempfile
 
+    first = status(refresh=True)
+    if bubblewrap or first.kind == KIND_BWRAP:
+        from .room_bwrap import self_check as bwrap_check
+
+        return bwrap_check()
     out: dict[str, Any] = {"ok": False, "image": image, "proofs": {}}
-    st = status(refresh=True)
+    st = container_status()
     out["engine"] = st.engine.label if st.engine else ""
     if not st.ready:
         out["error"] = st.reason
@@ -1519,5 +1651,6 @@ __all__ = [
     "end_room", "git_link_problem", "guard_host_git", "home_tag", "host_git_args", "image_present",
     "image_source", "mark_sealed", "nested_git", "prepare_argv", "prepare_name", "pull", "sealed_copy",
     "remove_container", "remove_volumes", "room_argv", "room_for", "room_name", "run_sealed", "seal",
-    "sealed_spec", "status", "sweep", "volume_name",
+    "sealed_spec", "status", "sweep", "volume_name", "KIND_BWRAP", "bwrap_status", "container_status",
+    "note_app_home",
 ]

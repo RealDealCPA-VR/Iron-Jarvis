@@ -173,7 +173,10 @@ async def plan_from_card(d: Any, kind: str, cid: str, *, handoff: bool = True) -
                 raise N.NightRefused(f"This folder cannot be used: {problem}", 409)
             # 29-b: a session the user sealed carries on in its own room.
             sealed = R.spec_of_setup(setup) is not None
-            recipe, _why = await asyncio.to_thread(NR.decide, platform.config, engine, {"folder": checkout})
+            # Review of 29-c: its copy and repository too, as the night's own
+            # choice reads them (one bubblewrap's room cannot hold runs as before).
+            recipe, _why = await asyncio.to_thread(NR.decide, platform.config, engine, {"folder": checkout},
+                                                   NR.session_places(git))
             if recipe is not None and not sealed:
                 raise N.NightRefused(CONTINUE_SEALED, 409)
             branch = str(git.get("branch") or "")

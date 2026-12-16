@@ -87,7 +87,7 @@ import {
   sessionAskWords,
   type SessionSealed,
 } from "@/lib/sealedRoom";
-import { decodePrograms, doorWords, noDoorWords, programWords, roomHeadline } from "@/lib/sessionRail";
+import { decodePrograms, doorWords, noDoorWords, programWords, roomHeadline, roomHoldsWords } from "@/lib/sessionRail";
 import { SessionRail } from "@/components/harness/HarnessSessionRail";
 import { showInBrowserPane } from "@/components/harness/BrowserPreview";
 
@@ -301,6 +301,31 @@ describe("the words and the reads", () => {
     render(<SessionRail view={view} messages={[]} modelWords="Opus 5.5" refreshKey={0} onOpenChanges={() => {}} />);
     expect(await screen.findByTestId("session-rail-room-no-door")).toHaveTextContent("It has no page door");
     expect(noDoorWords({ ...decodePrograms({ room }).room!, state: "getting_ready", ports: [] })).toBe("");
+  });
+
+  it("29-c: a room bubblewrap makes is named, holds the main folder's packages read-only, and has no page door", () => {
+    const got = decodePrograms({
+      programs: [], others: 0,
+      room: { on: true, state: "ready", image: "", kind: "bwrap", copy: "/w/ij/s1", packages: [".venv", "node_modules"],
+              running: false, door: [], ports: [] },
+    });
+    const room = got.room!;
+    expect(roomHeadline(room)).toBe("Sealed room: ready (bubblewrap)");
+    expect(roomHoldsWords(room)).toBe(
+      "It holds only this session's copy of the folder, with this PC's own programs, your main folder's .venv and " +
+        "node_modules, read-only. No network, none of your other files.",
+    );
+    expect(noDoorWords(room)).toBe(
+      "It has no page door: in a room bubblewrap makes, each command has a network of its own, so a page served in " +
+        "it cannot be seen here.",
+    );
+    for (const w of [roomHeadline(room), roomHoldsWords(room), noDoorWords(room)]) {
+      expect(w).not.toMatch(/sandbox|container|kernel|bwrap/i);
+    }
+    // a room with an image is unchanged
+    const dk = decodePrograms({ programs: [], others: 0, room: { on: true, state: "ready", image: "node:22", packages: [] } }).room!;
+    expect(dk.kind).toBe("");
+    expect(roomHeadline(dk)).toBe("Sealed room: ready (node:22)");
   });
 
   it("the Browser pane takes only a page on this PC or the user's network from the Session tab", () => {

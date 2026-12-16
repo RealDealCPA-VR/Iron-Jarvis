@@ -9,7 +9,9 @@
 # current Ubuntu (it needed libfuse2, which Ubuntu no longer installs).
 #
 # It passes only when the service answers on 8787, the pages answer 200 on
-# 8788, and nothing of the app is left running after a polite stop. Used by
+# 8788, and nothing of the app is left running after a polite stop; for a
+# .deb, also when the INSTALLED service makes the sealed room with bubblewrap
+# (scripts/linux_room_check.sh, run last). Used by
 # .github/workflows/linux-release.yml on GitHub's machine; it installs xvfb
 # (a virtual screen) and, for a .deb, the package itself.
 set -uo pipefail
@@ -30,6 +32,10 @@ case "$kind" in
     ;;
   deb)
     sudo apt-get install -y -qq "./$file" > deb-install.log 2>&1 || { tail -20 deb-install.log; echo "FAIL: the package did not install"; exit 1; }
+    # 29-c: the package asks for bubblewrap, which makes the sealed room on a
+    # PC with no Docker or Podman (nothing else to download or set up).
+    dpkg-deb -f "./$file" Recommends | grep -qw bubblewrap || { echo "FAIL: the package does not recommend bubblewrap"; exit 1; }
+    echo "bubblewrap after the install: $(command -v bwrap || echo 'not installed (recommends were off here)')"
     bin="$(ls -d "/opt/Iron Jarvis/"* | grep -E "/iron-jarvis[^/]*$" | head -1)"
     [ -x "$bin" ] || { echo "FAIL: no program under /opt/Iron Jarvis"; exit 1; }
     [ "$(cat "/opt/Iron Jarvis/resources/package-type" 2>/dev/null)" = "deb" ] || { echo "FAIL: the package does not say it is a package (no update would install)"; exit 1; }
@@ -75,5 +81,9 @@ echo "linux $kind: service answered after ${ok:-NEVER}s; pages $page; left runni
 if [ "$kind" = "deb" ]; then
   # The package runs with the browser engine's inner safety box ON.
   case "$flags" in *--no-sandbox*) echo "FAIL: the installed package runs with the safety box off"; exit 1 ;; esac
+  # 29-c: the INSTALLED package's own service makes the sealed room with
+  # bubblewrap (the five proofs of room-check). Run last, after the app's own
+  # start was checked, so nothing this check needs can change that result.
+  bash "$(dirname "$0")/linux_room_check.sh" "/opt/Iron Jarvis/resources/daemon/ironjarvis" || exit 1
 fi
 exit 0

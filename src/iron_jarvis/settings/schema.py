@@ -965,10 +965,11 @@ SETTINGS: tuple[SettingDef, ...] = (
     # only takes effect on a PC where a room works and for a folder whose room
     # the user set up on its card); turning it OFF from chat asks every time.
     S("night_sealed", "Night tasks in a sealed room", "automation", "bool",
-      "On a PC with Docker or Podman, each night task runs its commands in a sealed room that holds "
-      "only its own copy of the folder, with no network and none of your other files. The first night "
-      "task in a folder asks once to set its room up. Off, or where no sealed room is available: night "
-      "tasks run as before and their record says not sealed.",
+      "On a PC with Docker or Podman, or on Linux with bubblewrap, each night task runs its commands in a "
+      "sealed room that holds only its own copy of the folder, with no network and none of your other "
+      "files. With Docker or Podman the first night task in a folder asks once to set its room up; with "
+      "bubblewrap there is nothing to set up and nothing is asked. Off, or where no sealed room is "
+      "available: night tasks run as before and their record says not sealed.",
       tier="allow", floor_when=(False,), section="Night shift", advanced=True,
       aliases=("sealed room", "night sealed room", "seal night tasks", "night tasks sealed")),
     # v1.350.0: an agent's plan, shown before any step runs. Turning it OFF

@@ -814,7 +814,6 @@ async def settle_running(d: Any) -> list[str]:
     from ...core.turns import TURNS
     from ...harness import branches as B
     from ...harness.main_env import find as find_main_env
-    from ...harness.main_env import tests_line
     from .build import _STARTING, _running_turn, _setup_of, may_move_in_group
 
     platform = d.platform
@@ -962,7 +961,10 @@ async def settle_running(d: Any) -> list[str]:
         from ...sandbox.room import clean_spec as _room_spec
 
         was_sealed = _room_spec(setup.get(_ROOM_KEY)) is not None
-        if git and not was_sealed:
+        # 29-c: bubblewrap's room DID borrow the main folder's environment
+        # (read-only), so its record says so like an unsealed task's.
+        borrowed_in_room = was_sealed and (_room_spec(setup.get(_ROOM_KEY)) or {}).get("kind") == "bwrap"
+        if git and (not was_sealed or borrowed_in_room):
             borrowed = await asyncio.to_thread(
                 find_main_env, git.get("checkout", ""), S.folder_of(row), git.get("repo", ""),
                 git.get("worktree", ""),
@@ -976,18 +978,10 @@ async def settle_running(d: Any) -> list[str]:
         # first run alone (``night.finish_tests``).
         last_tests = N.finish_tests(fin)
         if last_tests:
-            words = "Its tests passed." if last_tests == "passed" else "Its tests failed."
-            if git and borrowed and tests_line(borrowed):
-                words += " They ran with your main folder's environment."
-                if borrowed.untrusted:
-                    # v1.398.0 review: an editable install of the main
-                    # folder's code that could not be pointed at the branch.
-                    from ...harness.main_env import untrusted_words
-
-                    words += " " + untrusted_words(borrowed)
-                    tests_trusted = False
-                    if last_tests == "passed" and state == N.DONE:
-                        state = N.NEEDS_YOU  # a pass nobody can rely on
+            words, tests_trusted = tests_record_words(last_tests, borrowed if git else None,
+                                                      in_room=borrowed_in_room)
+            if not tests_trusted and last_tests == "passed" and state == N.DONE:
+                state = N.NEEDS_YOU  # a pass nobody can rely on
             notes.append(("tests", words))
         if git:
             # v1.398.0 review: the user's MAIN folder, compared with what it
@@ -1112,6 +1106,55 @@ SEALED_MODEL_NOTE = (
     "cannot be kept running in the background there: run each command with your shell tool and wait for it. "
     "git may not be installed there; you do not need it, because Iron Jarvis commits your work afterwards."
 )
+#: 29-c: the same for a room bubblewrap made (no image: the PC's own
+#: programs, read-only; each command is a room of its own).
+SEALED_MODEL_NOTE_BWRAP = (
+    "Your commands run in a sealed room: this Linux PC's own programs, read-only, with only this task's copy "
+    "of the folder at /workspace, no network and none of the PC's other files. The main folder's .venv and "
+    "node_modules are there read-only when it has them, and nothing can be downloaded or installed now. "
+    "Most programs installed in the user's home folder are NOT there (uv in ~/.local/bin, cargo in ~/.cargo/bin): "
+    "run the .venv's own programs instead (python -m pytest, not uv run pytest). Every command starts fresh "
+    "and nothing it leaves running outlives it: run each command with your shell tool and wait for it. Iron "
+    "Jarvis commits your work afterwards."
+)
+
+
+#: 29-c (review): said on a bubblewrap night task's tests where an unsealed
+#: task's would say NOT TRUSTED (an editable install of the main folder's code
+#: that could not be pointed at the branch): that code was never in the room.
+MAIN_CODE_NOT_IN_ROOM = "Your main folder's own code was not in the sealed room, only its packages."
+
+
+def tests_record_words(last_tests: str, borrowed: Any, *, in_room: bool) -> "tuple[str, bool]":
+    """A night task's tests sentence for its record, and whether the result
+    can be relied on. ``borrowed`` is the main folder's environment its
+    tests ran with (``harness/main_env.find``; None: none); ``in_room``:
+    29-c's bubblewrap room borrowed it read-only. PURE."""
+    from ...harness.main_env import tests_line, untrusted_words
+
+    words = "Its tests passed." if last_tests == "passed" else "Its tests failed."
+    if not borrowed or not tests_line(borrowed):
+        return words, True
+    words += " They ran with your main folder's environment."
+    if borrowed.untrusted and in_room:
+        # 29-c (review): bubblewrap's room holds the main folder's .venv and
+        # node_modules only, never the folder itself, so its code never ran.
+        return f"{words} {MAIN_CODE_NOT_IN_ROOM}", True
+    if borrowed.untrusted:
+        # v1.398.0 review: an editable install of the main folder's code that
+        # could not be pointed at the branch.
+        return f"{words} {untrusted_words(borrowed)}", False
+    return words, True
+
+
+def sealed_model_note(kind: str) -> str:
+    """29-c: what a sealed night task's model is told, by its room's kind
+    ("" when it is not sealed)."""
+    if not kind:
+        return ""
+    return SEALED_MODEL_NOTE_BWRAP if kind == "bwrap" else SEALED_MODEL_NOTE
+
+
 #: 29-a: why each task this process started was not sealed, said at its end.
 _NOT_SEALED_WHY: dict[str, str] = {}
 #: 29-a: a night task whose sealed room could not be set up or started fails
@@ -1119,8 +1162,9 @@ _NOT_SEALED_WHY: dict[str, str] = {}
 ROOM_FAILED = "Its sealed room could not be set up ({why}), so it did not start. Nothing ran on your PC."
 
 
-async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[str, Any]) -> bool:
-    """True when sealed. 29-a (R3.9, D-29.1): seal the night task's session when a room works on
+async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[str, Any]) -> str:
+    """The room's kind when sealed ("container", or 29-c's "bwrap"); "" when
+    not. 29-a (R3.9, D-29.1): seal the night task's session when a room works on
     this PC and its folder's room is set up — the setup step (the image, then
     the install on the base commit, the ONE step with the network) runs now,
     stoppable by the task's Cancel and by Emergency stop, then the session is
@@ -1141,7 +1185,11 @@ async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[s
         # Nothing starts under Emergency stop (the turn's start refuses the
         # same way): no setup step, no note.
         raise CreateRefused(UNATTENDED_REFUSAL)
-    recipe, why = await asyncio.to_thread(NR.decide, platform.config, engine, task)
+    # 29-c (review): the task's other folders, now known, for bubblewrap's
+    # room (one it cannot hold runs as before, "Not sealed" and why).
+    places = (*NR.session_places(git), ("its folder", str(git.get("checkout") or "")),
+              ("Iron Jarvis's own folder", str(platform.config.home)))
+    recipe, why = await asyncio.to_thread(NR.decide, platform.config, engine, task, places)
     if recipe is None:
         # Said at the task's end, beside what its commands could reach
         # (``settle_running``); remembered here (bounded: a task whose turn
@@ -1149,7 +1197,7 @@ async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[s
         while len(_NOT_SEALED_WHY) >= 1000:
             _NOT_SEALED_WHY.pop(next(iter(_NOT_SEALED_WHY)))
         _NOT_SEALED_WHY[tid] = why
-        return False
+        return ""
     home = platform.config.home
     box: dict[str, Any] = {"proc": None, "stop": False}
     lock = threading.Lock()
@@ -1208,7 +1256,7 @@ async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[s
         raise CreateRefused(ROOM_FAILED.format(why=NR._why(str(exc)))) from None
     except OSError as exc:
         raise CreateRefused(ROOM_FAILED.format(why=f"its engine could not start ({type(exc).__name__})")) from None
-    return True
+    return str(getattr(room, "kind", "") or "container")
 
 
 def night_setup(task: dict[str, Any]) -> dict[str, Any]:
@@ -1400,7 +1448,7 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                     forecast_line=plan.line if moved else None,
                     model_note="\n\n".join(n for n in (
                         TEAM_NOTE if task.get("team") else "",
-                        SEALED_MODEL_NOTE if sealed else "",  # 29-a: where its commands run
+                        sealed_model_note(sealed),  # 29-a, 29-c: where its commands run
                         issue_note,
                         # 24-b: Release C's hand-off of the board card's session
                         # (fenced as data when it was written).
@@ -1545,7 +1593,8 @@ async def _start_continued(d: Any, task: dict[str, Any]) -> str:
     # 29-b: a session the user sealed runs every command in its own room
     # (or refuses it while the room is not ready), whoever started its turn.
     sealed_session = R.spec_of_setup(setup) is not None
-    recipe, _why = await asyncio.to_thread(NR.decide, platform.config, engine, task)
+    # Review of 29-c: its copy and repository too (``NR.session_places``).
+    recipe, _why = await asyncio.to_thread(NR.decide, platform.config, engine, task, NR.session_places(git))
     if recipe is not None and not sealed_session:
         from .board_act import CONTINUE_SEALED
 

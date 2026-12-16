@@ -25,43 +25,43 @@ How to use this file: read the contents list, then read only the entries your ch
 - L382: **The gate collects what CI collects, runs on CI's Python, and a hang fails BY NAME** (v1.286.0)
 - L403: **v1.420.1 (test-only; v1.420.0's Tests gate went red on four pins, nothing shipped).** (v1.420.1)
 - L421: **First steps off Windows: the suite runs on Linux and Mac as a TRIAL, and tests about Windows-only things are LISTED, not scattered** (v1.472.1)
-- L448: **Linux and Mac, round two: four real faults, each invisible on Windows** (v1.472.2)
-- L485: **The Linux preview is its OWN workflow, after the release, and can only ADD one file** (v1.472.3)
-- L514: **A window learned from a "too long" refusal never outlives its test** (v1.498.0)
-- L524: **A test that scans the bytes of a scratch home skips SQLite's `-shm`** (v1.499.0)
-- L533: **`docs/DEPENDENCIES.md` is generated from the code; rerun the script after an import that links two packages** (v1.499.1)
-- L544: **No test starts a real coding tool, and a stand-in is never undone before its service has stopped** (v1.507.0)
-- L556: **Linux, round three: the suite is GREEN on Linux, a real gap is fixed in the product, and a Windows spelling goes on the list or gets a twin** (v1.516.1)
-- L594: **The Linux RELEASE is its own workflow with its own gate, files, branch and update rehearsal; release.yml and everything Windows reads stay untouched** (v1.517.0)
-- L650: **A test never leaves "the coming question is about this app tool" behind** (v1.520.0)
-- L663: **The dashboard's side panel test runs the BUILT add-on: rebuild it before trusting a local run** (v1.522.0)
-- L675: **The Linux release decides with `scripts/linux_release_plan.py`, run from the workflow's own commit; it reads every page of releases and judges a file by its bytes** (v1.540.0)
-- L678: **A real-Edge test that fails on CI says what the machine was doing, and an open of the agent's browser that runs out of time logs how far the page got** (v1.548.2)
-- L681: **A test that writes a Windows spelling goes on `tests/windows_only.py` WITH a twin that checks the same rule in each system's own spelling and runs everywhere; a page's waiting timer is cleared when the page goes away** (v1.550.1)
-- L684: **A test that shows calls ran side by side makes them wait for one another until all have begun, never a real sleep that has to outlast the others' start** (v1.556.1)
-- L687: **A pin of a helper that answers "no" when psutil cannot read a process reads again until it gets its "yes"; one "no" is not psutil's answer** (v1.558.0)
-- L690: **A golden replay pins every clock-driven redraw limit it passes through, so a slow runner never draws one more row** (v1.558.1)
-- L693: **A test that fails an attempt and passes on its retry leaves that attempt's words in the job log: read the block "tests that failed an attempt and were run again: what that attempt said" at the end of the shard's test run** (v1.559.1)
-- L696: **A release is not done until its "Linux release" run is read, and a new test writes a folder in the system's own spelling (`os.path.join`), never `C:\...`** (v1.571.1)
-- L699: **A product rule that judges a command or a path by its SPELLING makes every older test that writes the other system's spelling red on Linux: search the tests for that spelling in the same change** (v1.578.1)
-- L701: **Re-measure `scripts/ci_test_durations.json` on GitHub, never on this PC, before fewer than 90% of the test files have a timing** (v1.603.1)
-- L702: **A test that WRITES a file whose text is then compared names the line ending (`newline="\n"`): `Path.write_text` on Windows turns every \n into \r\n** (v1.605.1)
-- L703: **A test that turns a service on proves WHICH one answered; a limit a test shortens counts from the moment the thing it limits has begun; a pin of a real program's answer never rides the product's own short limit; a test that reads a row right after a reply waits for that row's save** (v1.607.1)
-- L711: **A stand-in that answers on several threads changes nothing on itself while it answers; a test never sleeps the product's own random backoff inside a helper's limit; a float that is "deadline minus now" is compared give or take one rounding** (v1.608.1)
-- L719: **A reader of a file another thread REPLACES reads again on "Permission denied"; a cost is read from many calls, both sizes turn about, and read again before it is called slow; a process is known by its number AND its start time; a retried test whose cause is not found gets words for next time, never a longer limit** (v1.609.1)
-- L729: **The report check never writes an issue's text into a shell line, and its token can only touch issues**
-- L735: **A test that passed only on its retry is a losing ORDER: name it, make it happen every time, then fix it; four kinds were found: a read before the write it reads, a stop that lands after the step it stops, an effect React runs in a later task than the drawing, and a program still starting under the product's own short limit**
-- L742: **The Python suite runs as TWENTY shards in both workflows, and a re-measure that plans any shard past `ci_shards.SHARD_BUDGET_S` (1,650 measured s, about 15 min of pytest) adds shards, never budget**
-- L743: **A test that waits for a line a chat lane adds under a reply gives the lane's wall-clock wait room a busy runner never reaches, and the wait itself is pinned by one test whose check runs only once the deadline has passed** (v1.690.1)
-- L744: **A guard's class is pinned BY NAME with its reason, so a reclass is red; and a benchmark test reaches no server, not even one on this machine** (v1.693.1)
-- L745: **A test that compares the page's numbers with its own hands the endpoint its own clock; a waitFor waits for the note it asserts; and every line under a reply gets the wait room the repeat line got** (v1.695.1)
-- L746: **A canvas test waits for the shared selection it asserts, never reads it on the line after the text it waited for; and a "linear" test counts the scan's steps, never the wall clock** (v1.696.1)
-- L747: **The Linux release's `next build` gets `NODE_OPTIONS=--max-old-space-size=4096`: on GitHub's Linux runner Node's own heap cap was about 2 GB, and the type check outgrew it** (v1.714.1)
-- L748: **A test that passed only on its retry was racing one of the product's own short waits or a second actor on its clock: the test takes that wait out of the race, and a forced variant loses every time on the old code; a cause not found gets words that say where the run stood, never a longer limit**
-- L749: **A desk that runs a chat reply with a stand-in understanding step gives every route head start room only a broken run reaches; the slow runner is a forced variant, never a longer product limit**
-- L750: **Every `tsc --noEmit` step in a workflow gets `NODE_OPTIONS=--max-old-space-size=4096` on the step: the dashboard's type check keeps about 2,040 MB live, right at Node 20's own ~2 GB cap, so it passed or died by chance** (v1.738.2)
-- L755: **A Linux release run is started only when there is something to build, by `linux-release-start.yml`, which waits in no queue; `linux-release.yml` runs only by workflow_dispatch** (v1.738.0)
-- L756: **A test that passed only on its retry is fixed at what it waited on: a bound starts where the claim starts, a pass of hundreds of turns runs on one event loop, a press waits until its button is pressable, and a real browser is never asked to wait for an animation frame**
+- L451: **Linux and Mac, round two: four real faults, each invisible on Windows** (v1.472.2)
+- L488: **The Linux preview is its OWN workflow, after the release, and can only ADD one file** (v1.472.3)
+- L517: **A window learned from a "too long" refusal never outlives its test** (v1.498.0)
+- L527: **A test that scans the bytes of a scratch home skips SQLite's `-shm`** (v1.499.0)
+- L536: **`docs/DEPENDENCIES.md` is generated from the code; rerun the script after an import that links two packages** (v1.499.1)
+- L547: **No test starts a real coding tool, and a stand-in is never undone before its service has stopped** (v1.507.0)
+- L559: **Linux, round three: the suite is GREEN on Linux, a real gap is fixed in the product, and a Windows spelling goes on the list or gets a twin** (v1.516.1)
+- L597: **The Linux RELEASE is its own workflow with its own gate, files, branch and update rehearsal; release.yml and everything Windows reads stay untouched** (v1.517.0)
+- L653: **A test never leaves "the coming question is about this app tool" behind** (v1.520.0)
+- L666: **The dashboard's side panel test runs the BUILT add-on: rebuild it before trusting a local run** (v1.522.0)
+- L678: **The Linux release decides with `scripts/linux_release_plan.py`, run from the workflow's own commit; it reads every page of releases and judges a file by its bytes** (v1.540.0)
+- L681: **A real-Edge test that fails on CI says what the machine was doing, and an open of the agent's browser that runs out of time logs how far the page got** (v1.548.2)
+- L684: **A test that writes a Windows spelling goes on `tests/windows_only.py` WITH a twin that checks the same rule in each system's own spelling and runs everywhere; a page's waiting timer is cleared when the page goes away** (v1.550.1)
+- L687: **A test that shows calls ran side by side makes them wait for one another until all have begun, never a real sleep that has to outlast the others' start** (v1.556.1)
+- L690: **A pin of a helper that answers "no" when psutil cannot read a process reads again until it gets its "yes"; one "no" is not psutil's answer** (v1.558.0)
+- L693: **A golden replay pins every clock-driven redraw limit it passes through, so a slow runner never draws one more row** (v1.558.1)
+- L696: **A test that fails an attempt and passes on its retry leaves that attempt's words in the job log: read the block "tests that failed an attempt and were run again: what that attempt said" at the end of the shard's test run** (v1.559.1)
+- L699: **A release is not done until its "Linux release" run is read, and a new test writes a folder in the system's own spelling (`os.path.join`), never `C:\...`** (v1.571.1)
+- L702: **A product rule that judges a command or a path by its SPELLING makes every older test that writes the other system's spelling red on Linux: search the tests for that spelling in the same change** (v1.578.1)
+- L704: **Re-measure `scripts/ci_test_durations.json` on GitHub, never on this PC, before fewer than 90% of the test files have a timing** (v1.603.1)
+- L705: **A test that WRITES a file whose text is then compared names the line ending (`newline="\n"`): `Path.write_text` on Windows turns every \n into \r\n** (v1.605.1)
+- L706: **A test that turns a service on proves WHICH one answered; a limit a test shortens counts from the moment the thing it limits has begun; a pin of a real program's answer never rides the product's own short limit; a test that reads a row right after a reply waits for that row's save** (v1.607.1)
+- L714: **A stand-in that answers on several threads changes nothing on itself while it answers; a test never sleeps the product's own random backoff inside a helper's limit; a float that is "deadline minus now" is compared give or take one rounding** (v1.608.1)
+- L722: **A reader of a file another thread REPLACES reads again on "Permission denied"; a cost is read from many calls, both sizes turn about, and read again before it is called slow; a process is known by its number AND its start time; a retried test whose cause is not found gets words for next time, never a longer limit** (v1.609.1)
+- L732: **The report check never writes an issue's text into a shell line, and its token can only touch issues**
+- L738: **A test that passed only on its retry is a losing ORDER: name it, make it happen every time, then fix it; four kinds were found: a read before the write it reads, a stop that lands after the step it stops, an effect React runs in a later task than the drawing, and a program still starting under the product's own short limit**
+- L745: **The Python suite runs as TWENTY shards in both workflows, and a re-measure that plans any shard past `ci_shards.SHARD_BUDGET_S` (1,650 measured s, about 15 min of pytest) adds shards, never budget**
+- L746: **A test that waits for a line a chat lane adds under a reply gives the lane's wall-clock wait room a busy runner never reaches, and the wait itself is pinned by one test whose check runs only once the deadline has passed** (v1.690.1)
+- L747: **A guard's class is pinned BY NAME with its reason, so a reclass is red; and a benchmark test reaches no server, not even one on this machine** (v1.693.1)
+- L748: **A test that compares the page's numbers with its own hands the endpoint its own clock; a waitFor waits for the note it asserts; and every line under a reply gets the wait room the repeat line got** (v1.695.1)
+- L749: **A canvas test waits for the shared selection it asserts, never reads it on the line after the text it waited for; and a "linear" test counts the scan's steps, never the wall clock** (v1.696.1)
+- L750: **The Linux release's `next build` gets `NODE_OPTIONS=--max-old-space-size=4096`: on GitHub's Linux runner Node's own heap cap was about 2 GB, and the type check outgrew it** (v1.714.1)
+- L751: **A test that passed only on its retry was racing one of the product's own short waits or a second actor on its clock: the test takes that wait out of the race, and a forced variant loses every time on the old code; a cause not found gets words that say where the run stood, never a longer limit**
+- L752: **A desk that runs a chat reply with a stand-in understanding step gives every route head start room only a broken run reaches; the slow runner is a forced variant, never a longer product limit**
+- L753: **Every `tsc --noEmit` step in a workflow gets `NODE_OPTIONS=--max-old-space-size=4096` on the step: the dashboard's type check keeps about 2,040 MB live, right at Node 20's own ~2 GB cap, so it passed or died by chance** (v1.738.2)
+- L758: **A Linux release run is started only when there is something to build, by `linux-release-start.yml`, which waits in no queue; `linux-release.yml` runs only by workflow_dispatch** (v1.738.0)
+- L759: **A test that passed only on its retry is fixed at what it waited on: a bound starts where the claim starts, a pass of hundreds of turns runs on one event loop, a press waits until its button is pressable, and a real browser is never asked to wait for an animation frame**
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -422,8 +422,11 @@ does not need a bump, stop and bump it.
   tests about Windows-only things are LISTED, not scattered** (v1.472.1).
   `tests/windows_only.py` `WINDOWS_ONLY` (file → test names; `"*"` = the whole
   file) is skipped off Windows by `conftest.pytest_collection_modifyitems`;
-  on Windows nothing changes (`tests/test_windows_only_list.py` pins that
-  every listed name exists). A test goes there ONLY when the thing it checks
+  on Windows that list changes nothing (`tests/test_windows_only_list.py` pins that
+  every listed name exists). Its `LINUX_ONLY` (29-c, bubblewrap's real room)
+  is the other way round: skipped everywhere but Linux, Windows and macOS
+  included (`test_the_linux_list_reads_a_node_id_and_skips_off_linux_only`).
+  A test goes there ONLY when the thing it checks
   does not exist off Windows; a real Linux gap stays red. Two test-setup
   faults that hid behind ~370 Linux failures: `test_build_git_v1375.
   _path_without_gh` dropped gh's whole folder from PATH, which on Linux is

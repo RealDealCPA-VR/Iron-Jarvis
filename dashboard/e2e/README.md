@@ -116,6 +116,15 @@ that writes). No sideways pan, the folder list, each Remove, the box and Add
 inside the window, and the page threw nothing. `IJ_PEER_CODE_FIT_OUT=<folder>`
 writes the measurements, a screenshot per size and the console errors.
 
+`e2e/sealed-room-bwrap-fit.spec.ts` (29-c) opens, at 390 × 844 and
+1280 × 800, Settings › Night shift and a sealed session's Session tab with
+the room bubblewrap makes (only `GET /build/night/room` and the session's
+`GET /build/sessions/{id}/programs` are stubbed, in the browser, with the
+daemon's own shapes): "Sealed room: ready (bubblewrap)", its note, a folder
+that said no with "Use the sealed room", one that said yes, what the room
+holds and that it has no page door. No sideways pan, every line inside the
+window or the pane. `IJ_29C_FIT_OUT=<folder>` writes a screenshot per case.
+
 `e2e/ready-to-rehearse-fit.spec.ts` (leap 06-c) opens "Ready to rehearse"
 at 390 × 844 and 1440 × 900: the card under a reply that made a rule in
 chat (a saved chat stubbed with the daemon's card), and the row line on

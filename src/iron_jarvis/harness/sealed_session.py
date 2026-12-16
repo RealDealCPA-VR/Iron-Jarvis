@@ -28,6 +28,10 @@ and what the screen says about it.
   The hold check and the write are ONE transaction under the conversation
   write lock. Off removes the room (its programs end with it; its history
   copy moves to the trash) and the session's next commands run as before.
+* 29-c (R5.20): on Linux with no working Docker or Podman the room is made
+  by bubblewrap (``sandbox/room_bwrap``): no image and no setup step, so ON
+  asks nothing more of the folder; the model is told what that room is
+  (:func:`model_note`), and it has no page door.
 * "SEALED" ON THE SCREEN is what the session's setup says (``view``); "sealed"
   on a record is still read from the ledger (``night_room.record_words``).
 
@@ -74,6 +78,22 @@ MODEL_NOTE = (
     "packages were installed there when the room was set up, and nothing can be downloaded now. A program "
     "you start in the background (a dev server) runs in the room too; when it serves a port the room's page "
     "door opens, process_start says the address on this PC where its page can be seen."
+)
+#: 29-c: the same for a room bubblewrap made (no image, each command a room
+#: of its own, so nothing it leaves running outlives it and it has no page door).
+MODEL_NOTE_BWRAP = (
+    "Your commands run in a sealed room: this Linux PC's own programs, read-only, with only this session's "
+    "copy of the folder at /workspace, no network and none of the PC's other files. The main folder's .venv "
+    "and node_modules are there read-only when it has them, and nothing can be downloaded or installed now. "
+    "Most programs installed in the user's home folder are NOT there (uv in ~/.local/bin, cargo in ~/.cargo/bin): "
+    "run the .venv's own programs instead (python -m pytest, not uv run pytest). Every command starts fresh: a "
+    "program you start in the background runs on a network of its own, so no page it serves can be seen from "
+    "this PC and your other commands cannot reach it either: start it and test it in one command."
+)
+#: 29-c: the words beside a ready room bubblewrap made, where a page door would be.
+NO_DOOR_BWRAP = (
+    "It has no page door: in a room bubblewrap makes, each command has a network of its own, so a page "
+    "served in it cannot be seen here."
 )
 #: The codes a refusal carries, for the page.
 CODE_CONFIRM = "confirm"
@@ -148,7 +168,20 @@ def view(thread_id: str, setup: Any) -> "dict[str, Any] | None":
         "why": why,
         "image": (spec or {}).get("image", ""),
         "ports": list((spec or {}).get("ports") or []),
+        # 29-c: "bwrap" when bubblewrap makes (or is making) the room.
+        "kind": str((spec or {}).get("kind") or job.get("kind") or ""),
     }
+
+
+def model_note(thread_id: str, setup: Any) -> str:
+    """29-c: what the MODEL of a session the user sealed is told about where
+    its commands run, by its room's kind — the spec once set up, else the
+    kind its setup is getting ready. PURE but for the in-memory job."""
+    from ..sandbox import room as R
+
+    spec = R.clean_spec(setup.get(R.SETUP_KEY)) if isinstance(setup, dict) else None
+    kind = (spec or {}).get("kind") or (_JOBS.get(str(thread_id)) or {}).get("kind") or ""
+    return MODEL_NOTE_BWRAP if kind == R.KIND_BWRAP else MODEL_NOTE
 
 
 def list_mark(setup: Any) -> bool:
@@ -170,11 +203,13 @@ def _folder_of(setup: dict[str, Any], git: "dict[str, Any] | None") -> str:
     return str((git or {}).get("checkout") or setup.get("workspace_dir") or "")
 
 
-def folder_ready(platform: Any, folder: str) -> "dict[str, Any]":
+def folder_ready(platform: Any, folder: str, places: "tuple[tuple[str, Any], ...]" = ()) -> "dict[str, Any]":
     """For a NEW session in ``folder`` (the start box): the folder's room
     recipe when it may start sealed. Raises :class:`SealRefused` — the room is
     not available here (``not_available``), or the folder's room is not set
-    up (``room_setup``, with the card the page shows). BLOCKING."""
+    up (``room_setup``, with the card the page shows). ``places`` (29-c): the
+    session's other folders when known (``room_bwrap.misfit`` pairs).
+    BLOCKING."""
     from ..sandbox import room as R
     from . import folder_defaults as FD
     from . import night_room as NR
@@ -182,6 +217,16 @@ def folder_ready(platform: Any, folder: str) -> "dict[str, Any]":
     st = R.status()
     if not st.ready:
         raise SealRefused(f"{_sentence(st.reason or R.NO_ENGINE)}", code=CODE_NOT_AVAILABLE)
+    if st.kind == R.KIND_BWRAP:
+        # 29-c: nothing to download or set up; review of 29-c: a folder this
+        # room cannot hold (inside /opt, /usr, ...) is refused in words now,
+        # never after a setup that fails.
+        from ..sandbox.room_bwrap import misfit
+
+        why = misfit(("its folder", folder), *places, ("Iron Jarvis's own folder", str(_home_of(platform) or "")))
+        if why:
+            raise SealRefused(_sentence(why[:1].upper() + why[1:]), code=CODE_NOT_AVAILABLE)
+        return {"kind": R.KIND_BWRAP}
     kept = FD.read_room(_engine_of(platform), folder)
     if kept is None or kept.get("answer") != "yes":
         raise SealRefused(SET_UP_FIRST, code=CODE_SETUP,
@@ -209,8 +254,10 @@ def check_on(platform: Any, thread_id: str) -> "tuple[dict[str, Any], dict[str, 
     git = facts_of(setup)
     if not git or not git.get("worktree") or git.get("removed_at"):
         raise SealRefused(NEEDS_COPY, code=CODE_NEEDS_COPY)
+    from .night_room import session_places
+
     folder = _folder_of(setup, git)
-    recipe = folder_ready(platform, folder)
+    recipe = folder_ready(platform, folder, session_places(git))
     return recipe, git, folder
 
 
@@ -275,7 +322,8 @@ def turn_on(platform: Any, thread_id: str) -> "dict[str, Any] | None":
                     R._SEALED[thread] = before  # noqa: SLF001
             raise
         if already.get("spec") is None:
-            _JOBS[thread] = {"state": GETTING_READY_STATE, "why": "", "box": {"proc": None, "stop": False}}
+            _JOBS[thread] = {"state": GETTING_READY_STATE, "why": "", "box": {"proc": None, "stop": False},
+                             "kind": str(recipe.get("kind") or "")}
         else:
             R.seal(thread, already["spec"])
     # Its programs on the PC end now (review 1 of 29-b): from here the
@@ -523,6 +571,11 @@ def room_view(platform: Any, thread_id: str, setup: Any) -> "dict[str, Any] | No
         room = R._ROOMS.get(str(thread_id))  # noqa: SLF001
     if room is None or not room.started:
         return out
+    if not getattr(room, "has_door", True):
+        # 29-c: bubblewrap's room: what it borrows read-only is its package
+        # folders; it is ready (each command is its own room), never "running".
+        out["packages"] = list(getattr(room, "packages", []) or [])[:6]
+        return out
     out["running"] = True
     try:
         if room.ports:
@@ -565,7 +618,7 @@ def reset_for_tests() -> None:
 
 __all__ = [
     "CODE_CONFIRM", "CODE_HELD", "CODE_NEEDS_COPY", "CODE_NOT_AVAILABLE", "CODE_SETUP", "GETTING_READY",
-    "HELD", "NEEDS_COPY", "OFF_ASK", "OFF_ASK_NAMED", "SET_UP_FIRST", "SealRefused", "check_on", "door_ports", "end_pc_work",
-    "folder_ready",
+    "HELD", "MODEL_NOTE", "MODEL_NOTE_BWRAP", "NEEDS_COPY", "NO_DOOR_BWRAP", "OFF_ASK", "OFF_ASK_NAMED",
+    "SET_UP_FIRST", "SealRefused", "check_on", "door_ports", "end_pc_work", "folder_ready", "model_note",
     "list_mark", "room_view", "run_setup", "turn_off", "turn_on", "view",
 ]

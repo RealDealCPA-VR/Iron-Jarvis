@@ -780,7 +780,7 @@ def test_a_refused_check_shows_no_card_and_keeps_nothing(work, monkeypatch, case
         S.update(engine, sid, setup={"local_only": True, "provider": "anthropic", "model": "claude-sonnet-4-5"})
         expect = PC.LOCAL_ONLY_SESSION.format(model="anthropic · claude-sonnet-4-5")
     else:
-        monkeypatch.setattr(NRoom, "decide", lambda config, engine_, task: (object(), ""))
+        monkeypatch.setattr(NRoom, "decide", lambda config, engine_, task, places=(): (object(), ""))
         expect = PC.CARRY_SEALED
     assert _sync_say(poll, fake, "/code")["status"] == "code_list"
     res = _sync_say(poll, fake, words)
@@ -952,7 +952,7 @@ def test_a_phone_carry_on_in_a_folder_that_became_sealed_is_refused_at_its_start
     report = {"channel": "tg", "sender_id": str(ME), "thread_id": "", "reply_to": str(ME), "name": "projA"}
     task = N.add_task(engine, folder=str(repo), words="add a test for it", start_now=True, asked_from="comm:tg",
                       report_json=json.dumps(report), continue_thread=sid)
-    monkeypatch.setattr(NRoom, "decide", lambda config, engine_, task_: (object(), ""))
+    monkeypatch.setattr(NRoom, "decide", lambda config, engine_, task_, places=(): (object(), ""))
     monkeypatch.setattr(night_routes, "pay_problem", lambda platform, provider, model: "")
     started = asyncio.run(night_routes.start_task(app.state.d, N.get_task(engine, task["id"])))
     assert started is False
