@@ -74,7 +74,7 @@ SOURCE: dict[str, Any] = {
 }
 #: From the zip's own table of contents (read 2026-12-16): what it unpacks to.
 UNPACKED_BYTES = 2865977882
-FILE_COUNT = 42
+FILE_COUNT = 34  # files; the zip also holds 8 folder entries (42 in all)
 #: The publisher's own words for models of this size: "Big models require up
 #: to 16Gb in memory".
 MEMORY_BYTES = 16 * 1024 ** 3

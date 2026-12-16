@@ -54,7 +54,7 @@ def test_the_pins_are_the_publisher_s_own():
         "size": 1913365522,
         "md5": "228741ed058893e403dce60bdd659f42",
     }
-    assert (SM.UNPACKED_BYTES, SM.FILE_COUNT) == (2865977882, 42)
+    assert (SM.UNPACKED_BYTES, SM.FILE_COUNT) == (2865977882, 34)
     words = SM.cost_words(8 * 1024 ** 3)
     assert "1.9 GB to download" in words and "2.9 GB of disk once unpacked" in words
     assert "up to 16 GB of memory" in words and "this PC has 8 GB, so it may not fit" in words
@@ -71,6 +71,10 @@ def _zip(files: "dict[str, bytes] | None" = None) -> bytes:
     }
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
+        # The publisher's zip holds folder entries too (8 of its 42): they
+        # are not files and are not counted.
+        for folder in sorted({n.rsplit("/", 1)[0] + "/" for n in files if "/" in n}):
+            zf.writestr(folder, b"")
         for name, data in files.items():
             zf.writestr(name, data)
     return buf.getvalue()
