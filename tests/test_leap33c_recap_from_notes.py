@@ -319,6 +319,33 @@ def test_an_edited_notes_file_is_no_longer_the_record(scene):
         "the rewritten recap no longer lists the notes' item"
 
 
+def test_notes_removed_by_hand_end_the_recap_and_settle_its_items_at_the_next_pass(scene):
+    ref = _chat(scene, minutes_ago=30.0)
+    job = _notes(scene, ref)
+    _pass(scene)
+    assert any(status == "open" for _t, status in _open_items(scene, ref))
+    Path(job.state["notes"]).unlink()
+    assert "From the meeting" not in _block(scene)
+    _pass(scene)
+    row = _recap(scene, ref)
+    assert row.state == RECAP_NONE and row.reason == R.WHY_SHORT
+    assert all(status != "open" for _t, status in _open_items(scene, ref)), \
+        "the recap that carried them is gone: its items are settled in the same write"
+
+
+def test_notes_written_soon_after_a_recap_are_asked_about_without_the_hour(scene):
+    ref = _chat(scene, talk=HANDED + [("user", "Thanks, what did Maria take on?"),
+                                      ("assistant", "Maria will check the numbers.")], minutes_ago=30.0)
+    scene.answer = "DONE: Maria will check the numbers"
+    _pass(scene)
+    assert _recap(scene, ref).state == RECAP_KEPT and len(scene.calls) == 1
+    scene.answer = RECAP_ANSWER
+    _notes(scene, ref)
+    _pass(scene)
+    assert len(scene.calls) == 2, "the early try is not held back by the hour since the last recap"
+    assert "From the meeting" in _block(scene)
+
+
 def test_a_new_chats_first_turn_counts_its_notes_once_the_page_links_it(scene):
     job = _heard(scene, "", turn_id="turn_new")
     asyncio.run(J._notes(job))
