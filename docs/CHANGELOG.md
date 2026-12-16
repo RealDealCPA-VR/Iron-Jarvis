@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.747.0
+
+**Search the public list of extensions.** When the extension you want is not in the **Directory**, you can look for it in the official public list of extensions, from the Directory's own search.
+
 ## v1.746.0
 
 **On Linux, the sealed room is ready with nothing to download.** On a Linux PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
@@ -77,7 +81,3 @@
 ## v1.731.0
 
 **Type into a document beside the chat, and look back through its versions.** The canvas beside the chat (a Word document or a markdown file, see "Change one part of a document, beside the chat") now takes your own typing too, and keeps every change as a **version** you can look back through.
-
-## v1.730.0
-
-**Hold to talk, and "Hey Jarvis" if you want it.** Two more ways to talk to Iron Jarvis from any program.

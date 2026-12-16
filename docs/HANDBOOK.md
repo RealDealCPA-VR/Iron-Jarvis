@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.746.0 (2026-11-19).*
+holds itself to. Current as of v1.747.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Search the public list of extensions (v1.746.0)
+## Search the public list of extensions (v1.747.0)
 
 When the extension you want is not in the **Directory**, you can look for it
 in the official public list of extensions, from the Directory's own search.
