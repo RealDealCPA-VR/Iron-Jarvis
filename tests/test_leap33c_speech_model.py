@@ -333,3 +333,50 @@ def test_the_models_tab_reads_it_and_refuses_in_words(tmp_path, monkeypatch):
         assert "of disk once unpacked" in v["cost"] and "this PC has 32 GB" in v["cost"]
         r = c.post("/fleet/library/speech/download")
         assert r.status_code == 409 and "less than a tenth of the drive free" in r.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# light on the PC: one worker with the large model at a time
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+@pytest.mark.parametrize("large", [True, False])
+async def test_only_one_worker_hears_with_the_large_model_at_a_time(monkeypatch, large):
+    import threading
+
+    loop = asyncio.get_running_loop()
+    started: list[str] = []
+    go = {"a": threading.Event(), "b": threading.Event()}
+    seen = asyncio.Event()
+
+    def worker(job, request, timeout):
+        started.append(job.state["id"])
+        loop.call_soon_threadsafe(seen.set)
+        go[job.state["id"]].wait(30)
+        return {"ok": job.state["id"]}
+
+    monkeypatch.setattr(J, "_run_worker", worker)
+    a, b = J.Job(state={"id": "a"}, env=None), J.Job(state={"id": "b"}, env=None)
+    first = asyncio.ensure_future(J._work(a, {}, 10.0, large=large))  # noqa: SLF001
+    await asyncio.wait_for(seen.wait(), 10)
+    seen.clear()
+    second = asyncio.ensure_future(J._work(b, {}, 10.0, large=large))  # noqa: SLF001
+    if large:
+        # A free place is taken within a turn or two of the loop; after fifty
+        # the second is still waiting, and one of the two places is free.
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert b.waiting, "the second waits for the one large place"
+        assert J._places()._value == 1, "a small model's place is still free"  # noqa: SLF001
+        assert started == ["a"]
+        go["a"].set()
+        assert await first == {"ok": "a"}
+        await asyncio.wait_for(seen.wait(), 10)
+        assert started == ["a", "b"]
+        go["b"].set()
+    else:
+        await asyncio.wait_for(seen.wait(), 10)
+        assert started == ["a", "b"], "the small model's two places"
+        go["a"].set()
+        go["b"].set()
+        await first
+    assert await second == {"ok": "b"}
