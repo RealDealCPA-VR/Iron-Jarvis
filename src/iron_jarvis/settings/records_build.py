@@ -121,6 +121,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 from typing import Any
 
@@ -917,35 +918,53 @@ ROOM_BWRAP_WORDS = (
 )
 
 
-def _bwrap_room_now() -> bool:
-    """29-c: is the room this PC has the one bubblewrap makes? BLOCKING (the
+#: 29-d: the same where the room is Iron Jarvis's own small Linux (Windows
+#: with no Docker or Podman): set up once for the PC, nothing asked of a folder.
+ROOM_WSL_WORDS = (
+    "on this PC the room is Iron Jarvis's own small Linux, set up once for the whole PC, so nothing is "
+    "downloaded or set up for a folder and nothing is asked"
+)
+
+
+def room_free_words(kind: Any) -> str:
+    """29-d: what a folder's room is where nothing is asked of a folder, by
+    the room's kind (bubblewrap's, or Iron Jarvis's own small Linux)."""
+    return ROOM_WSL_WORDS if kind == "wsl" else ROOM_BWRAP_WORDS
+
+
+def _bwrap_room_now() -> str:
+    """29-c: the kind of this PC's room when it is one that asks nothing of a
+    folder (``room.IMAGELESS``: "bwrap", 29-d "wsl"), else "". BLOCKING (the
     room's answer, remembered a minute); never raises."""
     from ..sandbox import room as RM
 
     try:
-        return RM.status().kind == RM.KIND_BWRAP
+        kind = RM.status().kind
+        return kind if RM.imageless(kind) else ""
     except Exception:  # noqa: BLE001 — unknown: the words of a room with an image
-        return False
+        return ""
 
 
-def _bwrap_misfit(folder: str) -> str:
-    """29-c (review): why bubblewrap's room cannot hold ``folder`` (inside
-    /opt, /usr, ...: ``room_bwrap.misfit``), or "". Never raises."""
+def _bwrap_misfit(folder: str, kind: Any = "bwrap") -> str:
+    """29-c (review): why this PC's room cannot hold ``folder`` (bubblewrap's:
+    inside /opt, /usr, ...; 29-d's: not on a drive with a letter), or "".
+    Never raises."""
     try:
-        from ..sandbox.room_bwrap import misfit
+        from ..sandbox.room import misfit_for
 
-        return misfit(("its folder", folder))
+        return misfit_for(kind or "bwrap", ("its folder", folder))
     except Exception:  # noqa: BLE001 — unknown: the folder's ordinary words
         return ""
 
 
-def room_answer_words(kept: "dict[str, Any] | None", *, bwrap: bool = False, misfit: str = "") -> str:
+def room_answer_words(kept: "dict[str, Any] | None", *, bwrap: Any = False, misfit: str = "") -> str:
     """A folder's sealed-room answer in words; 29-c: ``bwrap`` (this PC's
-    room is bubblewrap's) says a folder with no "no" runs sealed, with
-    nothing to set up — or, for a folder that room cannot hold (``misfit``),
-    not sealed and why."""
+    room asks nothing of a folder: True or "bwrap" for bubblewrap's, 29-d
+    "wsl" for Iron Jarvis's own small Linux) says a folder with no "no" runs
+    sealed, with nothing to set up — or, for a folder that room cannot hold
+    (``misfit``), not sealed and why."""
     if bwrap and (not kept or kept.get("answer") == "yes"):
-        return f"not sealed: {misfit}" if misfit else f"sealed: {ROOM_BWRAP_WORDS}"
+        return f"not sealed: {misfit}" if misfit else f"sealed: {room_free_words(bwrap)}"
     if not kept:
         return "not answered yet (the Tonight list asks once)"
     if kept.get("answer") != "yes":
@@ -2235,7 +2254,7 @@ class BuildFolderShowTool(Tool):
         room = await asyncio.to_thread(snap_night_room, self.platform, folder)
         # 29-c: where bubblewrap makes the room, nothing is asked of a folder.
         bwrap = (room or {}).get("answer") != "no" and await asyncio.to_thread(_bwrap_room_now)
-        misfit = await asyncio.to_thread(_bwrap_misfit, folder) if bwrap else ""
+        misfit = await asyncio.to_thread(_bwrap_misfit, folder, bwrap) if bwrap else ""
         lines.append(f"- Sealed room for night tasks: {room_answer_words(room, bwrap=bwrap, misfit=misfit)}")
         # 27-c (R5.18): the folder's page for before and after pictures.
         lines.append(f"- Page for before and after pictures: "
@@ -2904,7 +2923,10 @@ class NightRoomSetTool(_FolderTool):
         "user's other files; on Linux with bubblewrap it holds the task's own copy of the folder and shows, "
         "read-only, the PC's system folders (/usr, /etc, /opt), the main folder's .venv and node_modules, and "
         "the folder of the Python or Node its commands use when that is installed elsewhere, such as the "
-        "user's home folder; it needs Docker or Podman, or on Linux bubblewrap). `answer` \"yes\" = use it: with Docker or Podman, "
+        "user's home folder; on Windows with no Docker or Podman it is Iron Jarvis's own small Linux, set up once "
+        "for the whole PC, which holds the task's own copy of the folder and only its own programs, a shell and "
+        "git, with no Python or Node; it needs Docker or Podman, on Linux bubblewrap, or on Windows that small "
+        "Linux). `answer` \"yes\" = use it: with Docker or Podman, "
         "Iron Jarvis keeps its own first guess from the folder's files (the image it downloads and the install "
         "step that fetches the project's packages once before each task, with the internet on); the user's "
         "approval card shows both, so never name an image or a command yourself. Where bubblewrap makes the "
@@ -2913,16 +2935,65 @@ class NightRoomSetTool(_FolderTool):
         "sealed. \"forget\" = forget the folder's answer (where an image is used, the Tonight list asks again). "
         "`folder` is a full location; leave it out for the folder of the project this chat is in — if there is "
         "none, ASK which folder, never guess. Turning the sealed room on or off for ALL night tasks is the "
-        "setting night_sealed. Undo puts back what the folder had."
+        "setting night_sealed. Undo puts back what the folder had. "
+        "\"set_up\" (no `folder`): on a Windows PC with no Docker or Podman, set up the sealed room for the whole PC "
+        "(Settings › Night shift's Set up the sealed room): Iron Jarvis downloads a small Linux and the room's two "
+        "programs from Alpine Linux's own download site after the user's yes on a card that names it, then checks "
+        "that the room sees one folder alone, starts no Windows program and has no network. It needs Windows' "
+        "own Linux layer turned on; Iron Jarvis never turns a Windows feature on itself. It runs in the "
+        "background: Settings › Night shift shows its steps and its answer."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "folder": {"type": "string"},
-            "answer": {"type": "string", "enum": ["yes", "no", "forget"]},
+            "answer": {"type": "string", "enum": ["yes", "no", "forget", "set_up"]},
         },
         "required": ["answer"],
     }
+
+    def missing_details(self, args: dict[str, Any], ctx: Any = None) -> dict[str, dict[str, Any]]:
+        """29-d: setting the room up is for the whole PC: no folder question."""
+        if isinstance(args, dict) and str(args.get("answer") or "").strip().lower() == "set_up":
+            return {}
+        return super().missing_details(args, ctx)
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        """29-d: a setup changes no folder's answer: no Undo row for it (the
+        small Linux it makes is said on Settings, beside the room)."""
+        if str(args.get("answer") or "").strip().lower() == "set_up":
+            return None
+        return await super().capture_undo(args, ctx)
+
+    async def _set_up(self) -> ToolResult:
+        """29-d: start the setup of Iron Jarvis's own small Linux (the card
+        named the download, D-29.3). BLOCKING parts in a worker."""
+        from ..sandbox import room as RM
+        from ..sandbox import room_wsl as RW
+
+        st = await asyncio.to_thread(RM.status)
+        if st.ready:
+            return ToolResult(ok=True, output=(
+                f"Nothing was changed: this PC already has a sealed room, ready ({st.engine.label if st.engine else ''})."))
+        if not RW.on_windows():
+            return ToolResult(ok=False, error=(
+                "Setting up Iron Jarvis's own small Linux is for Windows only. "
+                + ("On Linux, installing the package bubblewrap gives the sealed room, with nothing else to set up."
+                   if sys.platform.startswith("linux") else "On this PC the sealed room needs Docker or Podman.")))
+        home = getattr(getattr(self.platform, "config", None), "home", "")
+        try:
+            got = await asyncio.to_thread(RW.setup_for(home).start)
+        except RW.SetupRefused as exc:
+            words = str(exc)
+            if words == RW.NO_WSL:
+                words += f" Microsoft's page: {RW.PAGE}"
+            return ToolResult(ok=False, error=words)
+        return ToolResult(ok=True, output=(
+            "Iron Jarvis is setting up the sealed room on this PC: it downloads a small Linux and the room's two "
+            f"programs from {RW.SOURCE}, then checks that the room sees one folder alone, starts no Windows "
+            "program and has no network. It takes a few minutes; Settings › Agents & automation › Night shift "
+            "shows its steps and its answer. Night tasks use it by themselves only once every check has passed."),
+            data={"setup": got})
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """A ``yes`` is the consent to download the image and to run the
@@ -2931,6 +3002,14 @@ class NightRoomSetTool(_FolderTool):
         bubblewrap makes the room nothing is downloaded or run, so a yes has
         the ordinary card."""
         try:
+            if str(args.get("answer") or "").strip().lower() == "set_up":
+                # 29-d (D-29.3): the setup downloads: its card names what and
+                # where it comes from.
+                from ..sandbox import room_wsl as RW
+
+                # Asked in every posture, "Don't ask" too (D-29.3: once per
+                # download), and only where someone can answer.
+                return SpendCheck(ask=True, words=RW.SETUP_WORDS, attended_only=True)
             if str(args.get("answer") or "").strip().lower() != "yes":
                 return None
             folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
@@ -2952,6 +3031,8 @@ class NightRoomSetTool(_FolderTool):
         from ..sandbox import room as RM
 
         answer = str(args.get("answer") or "").strip().lower()
+        if answer == "set_up":
+            return await self._set_up()
         if answer not in ("yes", "no", "forget"):
             return ToolResult(ok=False, error="Say yes (set the sealed room up), no (run without it) or forget "
                                               "(ask again) for the folder.")
@@ -2965,7 +3046,7 @@ class NightRoomSetTool(_FolderTool):
         # (an image is kept, and named on a card, only where one is used).
         bwrap = await asyncio.to_thread(_bwrap_room_now)
         # Review of 29-c: a folder bubblewrap's room cannot hold runs as before.
-        misfit = await asyncio.to_thread(_bwrap_misfit, folder) if bwrap else ""
+        misfit = await asyncio.to_thread(_bwrap_misfit, folder, bwrap) if bwrap else ""
         if answer == "yes" and misfit:
             return ToolResult(ok=False, error=(
                 f"Night tasks in {folder} cannot run in a sealed room on this PC: {misfit}. They run as before, and "
@@ -2975,19 +3056,19 @@ class NightRoomSetTool(_FolderTool):
                 _note(after=before)
                 return ToolResult(ok=True, output=(
                     f"Nothing was changed: night tasks in {folder} already run their commands in a sealed room: "
-                    f"{ROOM_BWRAP_WORDS}."))
+                    f"{room_free_words(bwrap)}."))
             try:
                 saved = await asyncio.to_thread(FD.save_room, engine, folder, None)
             except FD.DefaultsRefused as exc:
                 return ToolResult(ok=False, error=_refusal_words(exc))
-            out = f"Night tasks in {folder} will run their commands in a sealed room again: {ROOM_BWRAP_WORDS}."
+            out = f"Night tasks in {folder} will run their commands in a sealed room again: {room_free_words(bwrap)}."
         elif answer == "forget":
             home = getattr(getattr(self.platform, "config", None), "home", "")
             await asyncio.to_thread(NR.forget, engine, folder, home)
             saved = None
             out = (f"Iron Jarvis forgot the sealed room's answer for {folder}: "
                    + (f"its night tasks run as before, not sealed: {misfit}." if misfit else
-                      f"its night tasks run in the sealed room: {ROOM_BWRAP_WORDS}." if bwrap else
+                      f"its night tasks run in the sealed room: {room_free_words(bwrap)}." if bwrap else
                       "the Tonight list asks again when a night task there is queued."))
         else:
             value: dict[str, Any] = {"answer": answer, "at": utcnow().isoformat()}

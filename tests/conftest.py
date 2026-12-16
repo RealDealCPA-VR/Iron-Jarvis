@@ -302,6 +302,24 @@ def _no_real_bubblewrap_room():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_real_small_linux_room():
+    """29-d: on Windows with no working Docker or Podman, the sealed room is
+    Iron Jarvis's own small Linux in Windows' Linux layer
+    (``sandbox/room_wsl``). For the whole run ``wsl.exe`` is NOT looked for
+    (``NAMES`` empty), so no test ever asks this PC's real Linux layer and a
+    Windows runner judges every test as Linux does; the room's own tests put
+    a fake in its place (``tests/test_sealed_room_wsl_plan.py``)."""
+    from iron_jarvis.sandbox import room_wsl
+
+    prev = room_wsl.NAMES
+    room_wsl.NAMES = ()
+    try:
+        yield
+    finally:
+        room_wsl.NAMES = prev
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _saved_conversations_written_before_the_test():
     """v1.530.0: Build › Code will not continue a tool's saved conversation
     written to in the last ten minutes (``hosted.service.LIVE_ELSEWHERE_S``:

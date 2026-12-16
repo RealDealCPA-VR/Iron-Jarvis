@@ -1079,6 +1079,19 @@ BWRAP_BLOCKED_FIX = (
 )
 
 
+#: 29-d: the fixes on Windows (Iron Jarvis's own small Linux; it never turns
+#: a Windows feature on itself).
+WSL_FIX = (
+    "In Settings › Agents & automation › Night shift, press Set up the sealed room (it downloads a small Linux "
+    "after your yes), or install Docker Desktop or Podman (optional: only night tasks use it)."
+)
+WSL_FIX_OFF = (
+    "Turn on Windows' own Linux layer as Microsoft's page says (https://learn.microsoft.com/windows/wsl/install), "
+    "then press Set up the sealed room in Settings › Agents & automation › Night shift; or install Docker "
+    "Desktop or Podman (optional: only night tasks use it)."
+)
+
+
 def check_sealed_room() -> dict:
     """29-a (R3.9): can night tasks run in a SEALED ROOM on this PC — Docker
     or Podman found on PATH and answering with Linux containers
@@ -1090,13 +1103,18 @@ def check_sealed_room() -> dict:
 
     st = status()
     if st.ready and st.engine is not None:
-        # 29-c: a room bubblewrap makes says, in the same row, what it is.
-        extra = f" {st.public().get('note', '')}" if st.kind == "bwrap" else ""
+        # 29-c / 29-d: a room with no image says, in the same row, what it is.
+        extra = f" {st.public().get('note', '')}" if st.public().get("note") else ""
         return _result("sealed_room", True,
                        f"Sealed room: ready ({st.engine.label}). Night tasks can run their commands in it.{extra}",
                        level=RECOMMENDED)
     fix = "Install Docker Desktop or Podman with Linux containers (optional: only night tasks use it)."
-    if _ON_LINUX:
+    if sys.platform == "win32":
+        from ..sandbox import room_wsl as RW
+
+        # 29-d: on Windows, Iron Jarvis's own small Linux is the other way.
+        fix = WSL_FIX_OFF if RW.NO_WSL in st.reason else WSL_FIX
+    elif _ON_LINUX:
         from ..sandbox.room import bwrap_status
 
         bw = bwrap_status()

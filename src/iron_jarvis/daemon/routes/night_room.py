@@ -11,6 +11,13 @@
   night tasks run as before ("not sealed"); ``forget`` = ask again (and its
   package volumes are removed).
 
+* ``POST /build/night/room/setup {confirm: true}`` — 29-d (R5.21): set up
+  the sealed room on a Windows PC with no Docker or Podman (Iron Jarvis's
+  own small Linux, ``sandbox/room_wsl``). Refused without ``confirm``: the
+  page's card names the download and where it comes from first (D-29.3).
+  Runs in the background; the view's ``setup`` says its step, then its
+  answer. It never turns a Windows feature on.
+
 The Tonight list's own read (``GET /build/night``) carries ``room`` with ONE
 card per folder of a queued task that has no answer yet (:func:`list_part`);
 29-c: none when the room is bubblewrap's (nothing to download or set up).
@@ -23,6 +30,11 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
+
+class RoomSetup(BaseModel):
+    #: The card's yes (it named the download and where it comes from).
+    confirm: bool = False
 
 
 class RoomAnswer(BaseModel):
@@ -52,9 +64,10 @@ def list_part(d: Any, tasks: list[dict[str, Any]]) -> dict[str, Any]:
         return {"on": on, "ready": None, "engine": "", "reason": "", "asks": []}
     st = R.status()
     asks: list[dict[str, Any]] = []
-    # 29-c: bubblewrap's room downloads nothing and has no setup step, so
-    # there is nothing to ask a folder.
-    if st.ready and st.kind != R.KIND_BWRAP:
+    # 29-c / 29-d: bubblewrap's room (on Linux, or in Iron Jarvis's own small
+    # Linux) downloads nothing for a folder and has no setup step, so there
+    # is nothing to ask a folder.
+    if st.ready and not R.imageless(st.kind):
         seen: set[str] = set()
         from ...harness.sessions import folder_key
 
@@ -74,6 +87,21 @@ def register(app: FastAPI, d: Any) -> None:
     async def night_room_view() -> dict[str, Any]:
         from ...harness import night_room as NR
 
+        return await asyncio.to_thread(NR.view, d.platform.config, d.platform.engine)
+
+    @app.post("/build/night/room/setup")
+    async def night_room_setup(body: RoomSetup) -> dict[str, Any]:
+        """29-d: set up Iron Jarvis's own small Linux as the sealed room (the
+        card's yes). Answers with the view (its ``setup`` part)."""
+        from ...harness import night_room as NR
+        from ...sandbox import room_wsl as RW
+
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail=RW.SETUP_WORDS)
+        try:
+            await asyncio.to_thread(RW.setup_for(d.platform.config.home).start)
+        except RW.SetupRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         return await asyncio.to_thread(NR.view, d.platform.config, d.platform.engine)
 
     @app.post("/build/night/room")
@@ -101,4 +129,4 @@ def register(app: FastAPI, d: Any) -> None:
         return await asyncio.to_thread(NR.view, d.platform.config, engine)
 
 
-__all__ = ["RoomAnswer", "list_part", "register"]
+__all__ = ["RoomAnswer", "RoomSetup", "list_part", "register"]

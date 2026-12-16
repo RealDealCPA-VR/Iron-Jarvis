@@ -365,6 +365,11 @@ def room_check(
                               "(removed again afterwards)."),
     bubblewrap: bool = typer.Option(False, "--bubblewrap", help="Check bubblewrap's room (Linux) even when "
                                     "Docker or Podman is there."),
+    wsl: bool = typer.Option(False, "--wsl", help="Check Iron Jarvis's own small Linux (Windows) even when "
+                             "Docker or Podman is there."),
+    set_up: bool = typer.Option(False, "--set-up", help="With --wsl: set the small Linux up first (downloads "
+                                "Alpine Linux and its two programs from dl-cdn.alpinelinux.org)."),
+    root: str = typer.Option(".", help="Project root (whose Iron Jarvis home names the small Linux)."),
 ) -> None:
     """Prove the SEALED ROOM works on this PC (29-a, internal — the RELEASE
     CHECK for a packaged build with Docker or Podman; 29-c: on Linux with
@@ -374,12 +379,32 @@ def room_check(
     kills a running command, and nothing is left behind.
 
     Prints one JSON object (``ok``, ``engine``, ``image``, ``proofs``, or
-    ``error``); exits 0 only when all five proofs hold."""
+    ``error``); exits 0 only when all five proofs hold. 29-d: ``--wsl`` runs
+    the three measurements in Iron Jarvis's own small Linux (one Windows
+    folder alone; no other Windows file and no Windows program; no network;
+    then a Stop kills and nothing is left), ``--set-up`` first sets it up.
+    Exits 0 only when every proof holds."""
     import json as _json
 
-    from ..sandbox.room import self_check
+    from ..core.config import resolve_home
+    from ..sandbox.room import forget_status, note_app_home, self_check
 
-    result = self_check(image=image, allow_pull=pull, bubblewrap=bubblewrap)
+    if wsl or set_up:
+        home = resolve_home(root)
+        note_app_home(home)
+        if set_up:
+            from ..sandbox import room_wsl as RW
+
+            job = RW.setup_for(home)
+            try:
+                job.start()
+            except RW.SetupRefused as exc:
+                sys.stdout.write(_json.dumps({"ok": False, "engine": RW.LABEL, "error": str(exc)}) + "\n")
+                raise typer.Exit(code=1) from None
+            while job.running():
+                job.wait(5.0)
+            forget_status()
+    result = self_check(image=image, allow_pull=pull, bubblewrap=bubblewrap, wsl=wsl or set_up)
     sys.stdout.write(_json.dumps(result) + "\n")
     sys.stdout.flush()
     raise typer.Exit(code=0 if result.get("ok") else 1)

@@ -30,6 +30,13 @@ itself is ``sandbox/room``.
   is asked — a folder's "no" still holds. Its record says the sealed sentence
   and, in the same breath, that this room shares the PC's system core and is
   weaker than a Docker or Podman room (:data:`SEALED_BWRAP`).
+* 29-d (R5.21): on Windows with no working Docker or Podman, the room is
+  Iron Jarvis's own small Linux (``sandbox/room_wsl``), set up ONCE for the
+  PC on the user's press (the yes that names the download, D-29.3). Like
+  bubblewrap's it has no image and no setup step per folder, so nothing is
+  asked of a folder; its record says the sealed sentence of that room
+  (``room_wsl.SEALED``). Which kinds work this way is ONE list,
+  ``room.IMAGELESS``.
 * The morning row lists the changed files that RUN BY THEMSELVES once the
   work is taken (hook folders, install scripts, CI files):
   :func:`self_running`. Short on purpose; never complete.
@@ -242,19 +249,19 @@ def decide(config: Any, engine: Any, task: dict[str, Any],
     if not st.ready:
         return None, st.reason or R.NO_ENGINE
     kept = FD.read_room(engine, str(task.get("folder") or ""))
-    if st.kind == R.KIND_BWRAP:
-        # 29-c: bubblewrap's room needs nothing downloaded or set up, so
-        # nothing is asked; a folder's "no" still holds.
+    if R.imageless(st.kind):
+        # 29-c / 29-d: bubblewrap's room (on Linux, or in Iron Jarvis's own
+        # small Linux on Windows) needs nothing downloaded or set up for a
+        # folder, so nothing is asked; a folder's "no" still holds.
         if kept is not None and kept.get("answer") != "yes":
             return None, DECLINED
         # Review of 29-c: a folder this room cannot hold (inside /opt, /usr,
-        # ...) runs as before, "Not sealed" and why (D-29.1), never refused.
-        from ..sandbox.room_bwrap import misfit
-
-        why = misfit(("its folder", str(task.get("folder") or "")), *places)
+        # ...; 29-d: not on a drive with a letter) runs as before, "Not
+        # sealed" and why (D-29.1), never refused.
+        why = R.misfit_for(st.kind, ("its folder", str(task.get("folder") or "")), *places)
         if why:
             return None, why
-        return {"kind": R.KIND_BWRAP}, ""
+        return {"kind": st.kind}, ""
     if kept is None:
         return None, NOT_SET_UP
     if kept.get("answer") != "yes":
@@ -290,12 +297,11 @@ def prepare(recipe: dict[str, Any], *, folder: str, git: dict[str, Any], home: A
     from ..sandbox import room as R
     from .sessions import folder_key
 
-    if recipe.get("kind") == R.KIND_BWRAP:
-        # 29-c: no image and no setup step; bubblewrap must still make a room.
-        from ..sandbox.room_bwrap import engine as bwrap_engine
-
-        bwrap_engine()
-        return {"kind": R.KIND_BWRAP, "image": "", "deps": [], "at": utcnow().isoformat()}
+    if R.imageless(recipe.get("kind")):
+        # 29-c / 29-d: no image and no setup step; the room must still be
+        # one this PC makes now.
+        R.imageless_engine(recipe.get("kind"))
+        return {"kind": str(recipe.get("kind")), "image": "", "deps": [], "at": utcnow().isoformat()}
     image = R.check_image(recipe.get("image"))
     deps_paths = R.check_dep_paths(recipe.get("dep_paths") or [])
     key = folder_key(folder)
@@ -411,6 +417,19 @@ def ran_outside(engine: Any, thread: str, messages: Any) -> "int | None":
     return outside
 
 
+def sealed_words(kind: Any) -> str:
+    """The record's sealed sentence for a room of ``kind``: Docker's or
+    Podman's (:data:`SEALED`), bubblewrap's (:data:`SEALED_BWRAP`), Iron
+    Jarvis's own small Linux's (29-d: ``room_wsl.SEALED``). PURE."""
+    if kind == "bwrap":
+        return SEALED_BWRAP
+    if kind == "wsl":
+        from ..sandbox.room_wsl import SEALED as SEALED_WSL
+
+        return SEALED_WSL
+    return SEALED
+
+
 def record_words(engine: Any, thread: str, messages: Any, setup: Any) -> "tuple[bool, str]":
     """``(True, SEALED)`` only for a sealed session whose every command row
     says ``room``; else ``(False, why)`` — "" for a session that was never
@@ -423,7 +442,7 @@ def record_words(engine: Any, thread: str, messages: Any, setup: Any) -> "tuple[
         return False, ""
     outside = ran_outside(engine, thread, messages)
     if outside == 0:
-        return True, (SEALED_BWRAP if spec.get("kind") == "bwrap" else SEALED)
+        return True, sealed_words(spec.get("kind"))
     if outside is None:
         return False, not_sealed_words("its record of commands could not be read")
     return False, not_sealed_words(ROWS_OUTSIDE)
@@ -489,11 +508,9 @@ def view(config: Any, engine: Any, *, probe: bool = True) -> dict[str, Any]:
     from ..sandbox import room as R
     from . import folder_defaults as FD
 
-    from ..sandbox.room_bwrap import misfit
-
     st = R.status() if probe else R.Status(False, None, "")
-    bwrap = st.ready and st.kind == R.KIND_BWRAP
-    return {
+    bare = st.ready and R.imageless(st.kind)
+    out = {
         **st.public(),
         "on": bool(getattr(config, "night_sealed", True)),
         "folders": [
@@ -501,16 +518,27 @@ def view(config: Any, engine: Any, *, probe: bool = True) -> dict[str, Any]:
              "image": r["room"].get("image", ""), "prepare": r["room"].get("prepare", ""),
              "dep_paths": list(r["room"].get("dep_paths") or []), "ports": list(r["room"].get("ports") or []),
              # 29-c (review): why bubblewrap's room cannot hold this folder
-             # (its night tasks run as before), or "".
-             "why": misfit(("its folder", r["folder"])) if bwrap else ""}
+             # (its night tasks run as before), or ""; 29-d: the same for
+             # Iron Jarvis's own small Linux.
+             "why": R.misfit_for(st.kind, ("its folder", r["folder"])) if bare else ""}
             for r in FD.rooms_kept(engine)
         ],
     }
+    # 29-d: on Windows, the setup of Iron Jarvis's own small Linux (offered
+    # while there is no room; Windows' Linux layer off: Microsoft's page).
+    from ..sandbox import room_wsl as RW
+
+    home = getattr(config, "home", None)
+    # Docker or Podman ready: nothing to set up (that room is used first).
+    setup = RW.setup_view(home, None) if (home and probe and not (st.ready and st.kind == "container")) else None
+    if setup is not None:
+        out["setup"] = setup
+    return out
 
 
 __all__ = [
     "DECLINED", "KIND_NOT_SEALED", "KIND_RUNS_ITSELF", "KIND_SEALED", "NOT_SET_UP", "OFF", "SEALED", "SEALED_BWRAP",
     "TRY_ON",
-    "card", "decide", "forget", "guess", "not_sealed_words", "prepare", "ran_outside", "record_words",
+    "card", "decide", "forget", "sealed_words", "guess", "not_sealed_words", "prepare", "ran_outside", "record_words",
     "self_running", "self_running_words", "session_places", "view",
 ]

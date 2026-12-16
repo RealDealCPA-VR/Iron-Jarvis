@@ -32,6 +32,10 @@ and what the screen says about it.
   by bubblewrap (``sandbox/room_bwrap``): no image and no setup step, so ON
   asks nothing more of the folder; the model is told what that room is
   (:func:`model_note`), and it has no page door.
+* 29-d (R5.21): on Windows with no working Docker or Podman, the room is Iron
+  Jarvis's own small Linux (``sandbox/room_wsl``), set up once for the PC;
+  like bubblewrap's (``room.IMAGELESS``) ON asks nothing of the folder, and
+  its model is told what that room holds (``room_wsl.MODEL_NOTE``).
 * "SEALED" ON THE SCREEN is what the session's setup says (``view``); "sealed"
   on a record is still read from the ledger (``night_room.record_words``).
 
@@ -170,7 +174,8 @@ def view(thread_id: str, setup: Any) -> "dict[str, Any] | None":
         "why": why,
         "image": (spec or {}).get("image", ""),
         "ports": list((spec or {}).get("ports") or []),
-        # 29-c: "bwrap" when bubblewrap makes (or is making) the room.
+        # 29-c: "bwrap" when bubblewrap makes (or is making) the room; 29-d:
+        # "wsl" in Iron Jarvis's own small Linux.
         "kind": str((spec or {}).get("kind") or job.get("kind") or ""),
     }
 
@@ -183,6 +188,10 @@ def model_note(thread_id: str, setup: Any) -> str:
 
     spec = R.clean_spec(setup.get(R.SETUP_KEY)) if isinstance(setup, dict) else None
     kind = (spec or {}).get("kind") or (_JOBS.get(str(thread_id)) or {}).get("kind") or ""
+    if kind == R.KIND_WSL:
+        from ..sandbox.room_wsl import MODEL_NOTE as MODEL_NOTE_WSL
+
+        return MODEL_NOTE_WSL
     return MODEL_NOTE_BWRAP if kind == R.KIND_BWRAP else MODEL_NOTE
 
 
@@ -219,16 +228,16 @@ def folder_ready(platform: Any, folder: str, places: "tuple[tuple[str, Any], ...
     st = R.status()
     if not st.ready:
         raise SealRefused(f"{_sentence(st.reason or R.NO_ENGINE)}", code=CODE_NOT_AVAILABLE)
-    if st.kind == R.KIND_BWRAP:
-        # 29-c: nothing to download or set up; review of 29-c: a folder this
-        # room cannot hold (inside /opt, /usr, ...) is refused in words now,
-        # never after a setup that fails.
-        from ..sandbox.room_bwrap import misfit
-
-        why = misfit(("its folder", folder), *places, ("Iron Jarvis's own folder", str(_home_of(platform) or "")))
+    if R.imageless(st.kind):
+        # 29-c / 29-d: nothing to download or set up for the folder; review of
+        # 29-c: a folder this room cannot hold (inside /opt, /usr, ...; 29-d:
+        # not on a drive with a letter) is refused in words now, never after
+        # a setup that fails.
+        why = R.misfit_for(st.kind, ("its folder", folder), *places,
+                           ("Iron Jarvis's own folder", str(_home_of(platform) or "")))
         if why:
             raise SealRefused(_sentence(why[:1].upper() + why[1:]), code=CODE_NOT_AVAILABLE)
-        return {"kind": R.KIND_BWRAP}
+        return {"kind": st.kind}
     kept = FD.read_room(_engine_of(platform), folder)
     if kept is None or kept.get("answer") != "yes":
         raise SealRefused(SET_UP_FIRST, code=CODE_SETUP,

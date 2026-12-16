@@ -155,6 +155,10 @@ class Engine:
     def label(self) -> str:
         if self.name == "bwrap":
             return "bubblewrap"  # 29-c: the room on Linux with no container program
+        if self.name == "wsl":
+            from .room_wsl import LABEL
+
+            return LABEL  # 29-d: the room on Windows with no container program
         return "Podman" if self.name == "podman" else "Docker"
 
     @property
@@ -191,22 +195,88 @@ class Status:
         Podman's), or "" when there is none."""
         if not self.ready or self.engine is None:
             return ""
-        return "bwrap" if self.engine.name == "bwrap" else "container"
+        if self.engine.name in IMAGELESS:
+            return self.engine.name  # 29-c "bwrap"; 29-d "wsl"
+        return "container"
 
     def public(self) -> dict[str, Any]:
         out: dict[str, Any] = {"ready": self.ready, "engine": self.engine.label if self.engine else "",
                                "reason": self.reason, "kind": self.kind}
-        if self.kind == "bwrap":
-            from .room_bwrap import WEAKER
-
-            out["note"] = WEAKER  # 29-c: what this room is, and that it is weaker
+        if imageless(self.kind):
+            # 29-c / 29-d: what this room is, and that it is weaker.
+            out["note"] = note_for(self.kind)
         return out
+
+
+#: 29-c: a spec's ``kind`` when bubblewrap makes the room on Linux.
+KIND_BWRAP = "bwrap"
+#: 29-d: a spec's ``kind`` when the room is in Iron Jarvis's own small Linux
+#: on Windows (``sandbox/room_wsl``: bubblewrap inside it).
+KIND_WSL = "wsl"
+#: The kinds of room with NO image, NO setup step per folder and NO page door
+#: (each command its own bubblewrap room). The ONE list every door reads
+#: (:func:`imageless`).
+IMAGELESS: tuple[str, ...] = (KIND_BWRAP, KIND_WSL)
+
+
+def imageless(kind: Any) -> bool:
+    """29-d: is ``kind`` a room with no image, no setup step per folder and no
+    page door (bubblewrap's, on Linux or in Iron Jarvis's own small Linux)?"""
+    return str(kind or "") in IMAGELESS
+
+
+def note_for(kind: Any) -> str:
+    """What Settings and the doctor say beside a ready room of ``kind`` ("" for
+    a room with an image)."""
+    if kind == KIND_BWRAP:
+        from .room_bwrap import WEAKER
+
+        return WEAKER
+    if kind == KIND_WSL:
+        from .room_wsl import NOTE
+
+        return NOTE
+    return ""
+
+
+def misfit_for(kind: Any, *places: "tuple[str, Any]") -> str:
+    """29-d: why a room of ``kind`` cannot hold these folders (``(what,
+    path)`` pairs), or "": bubblewrap's on Linux (a folder inside a system
+    folder, ``room_bwrap.misfit``), Iron Jarvis's own small Linux on Windows
+    (a folder not on a drive with a letter, ``room_wsl.misfit``). Never
+    raises."""
+    try:
+        if kind == KIND_BWRAP:
+            from .room_bwrap import misfit
+
+            return misfit(*places)
+        if kind == KIND_WSL:
+            from .room_wsl import misfit as wsl_misfit
+
+            return wsl_misfit(*places)
+    except Exception:  # noqa: BLE001 — unknown is the room's own refusal at start
+        log.warning("whether the sealed room can hold a folder could not be read", exc_info=True)
+    return ""
+
+
+def imageless_engine(kind: Any) -> "Engine":
+    """The engine of an imageless room of ``kind`` when it makes a room here.
+    Raises ``RoomRefused`` in words."""
+    if kind == KIND_WSL:
+        from .room_wsl import engine as wsl_engine
+
+        return wsl_engine()
+    from .room_bwrap import engine as bwrap_engine
+
+    return bwrap_engine()
 
 
 _STATUS_LOCK = threading.Lock()
 _STATUS: dict[str, Any] = {"at": -1e9, "value": None}
 #: 29-c: bubblewrap's answer, remembered as long (``bwrap_status``).
 _BWRAP_STATUS: dict[str, Any] = {"at": -1e9, "value": None}
+#: 29-d: Iron Jarvis's own small Linux's answer, remembered as long (``wsl_status``).
+_WSL_STATUS: dict[str, Any] = {"at": -1e9, "value": None}
 #: The engines (by path) an ask of which has ended in this run of the app:
 #: they have had their first, longer limit.
 _ASK_ENDED: set[str] = set()
@@ -287,7 +357,17 @@ def status(*, refresh: bool = False) -> Status:
     if first.ready:
         return first
     from . import room_bwrap as RB
+    from . import room_wsl as RW
 
+    if RW.on_windows() and RW.NAMES:
+        # 29-d: on Windows with neither working, Iron Jarvis's own small Linux
+        # (set up once, after a yes that names the download).
+        third = wsl_status(refresh=refresh)
+        if third.ready:
+            return third
+        if first.engine is None:
+            return third
+        return Status(False, first.engine, f"{first.reason} {third.reason}".strip())
     if not RB.on_linux() or not RB.NAMES:
         return first
     second = bwrap_status(refresh=refresh)
@@ -321,6 +401,28 @@ def bwrap_status(*, refresh: bool = False) -> Status:
     with _STATUS_LOCK:
         _BWRAP_STATUS.update(at=time.monotonic(), value=value)
     return _home_holds(value)
+
+
+def wsl_status(*, refresh: bool = False) -> Status:
+    """29-d: is Iron Jarvis's own small Linux a sealed room on this PC
+    (``room_wsl.probe``: Windows' Linux layer on, this home's small Linux in
+    it, every measurement passed)? Remembered :data:`PROBE_TTL_S`. BLOCKING
+    (two bounded asks of ``wsl.exe``); never raises."""
+    from . import room_wsl as RW
+
+    now = time.monotonic()
+    with _STATUS_LOCK:
+        cached = _WSL_STATUS["value"]
+        if cached is not None and not refresh and now - _WSL_STATUS["at"] < PROBE_TTL_S:
+            return cached
+    try:
+        value = RW.probe() or Status(False, None, RW.NO_WSL if RW.on_windows() else RW.NOT_WINDOWS)
+    except Exception:  # noqa: BLE001 — unknown is "not available", never a claim
+        log.warning("Iron Jarvis's own small Linux could not be asked", exc_info=True)
+        value = Status(False, None, RW.NO_WSL)
+    with _STATUS_LOCK:
+        _WSL_STATUS.update(at=time.monotonic(), value=value)
+    return value
 
 
 def _home_holds(st: Status) -> Status:
@@ -363,6 +465,7 @@ def forget_status() -> None:
     with _STATUS_LOCK:
         _STATUS.update(at=-1e9, value=None)
         _BWRAP_STATUS.update(at=-1e9, value=None)
+        _WSL_STATUS.update(at=-1e9, value=None)
         _ASK_ENDED.clear()
 
 
@@ -1194,18 +1297,15 @@ _ROOMS: dict[str, Room] = {}
 _MAX_REMEMBERED = 4096
 
 
-#: 29-c: a spec's ``kind`` when bubblewrap makes the room.
-KIND_BWRAP = "bwrap"
-
-
 def clean_spec(raw: Any) -> "dict[str, Any] | None":
     """A stored spec, checked: ``{image, deps: [[volume, path], ...], at}``;
     29-c: or ``{kind: "bwrap", image: "", deps: [], at}`` (no image, no
     package volume, no page door: bubblewrap's room)."""
     if not isinstance(raw, dict):
         return None
-    if raw.get("kind") == KIND_BWRAP:
-        return {"kind": KIND_BWRAP, "image": "", "deps": [], "at": str(raw.get("at") or "")[:40]}
+    if imageless(raw.get("kind")):
+        # 29-c bubblewrap's room; 29-d Iron Jarvis's own small Linux.
+        return {"kind": str(raw.get("kind")), "image": "", "deps": [], "at": str(raw.get("at") or "")[:40]}
     try:
         image = check_image(raw.get("image"))
         deps: list[list[str]] = []
@@ -1412,7 +1512,13 @@ def room_for(thread_id: str, spec: dict[str, Any], *, home: Any, engine: Any = N
             worktree, branch = facts.get("worktree", ""), facts.get("branch", "")
     if not worktree:
         raise RoomRefused("its copy of the folder could not be found")
-    if spec.get("kind") == KIND_BWRAP:
+    if spec.get("kind") == KIND_WSL:
+        # 29-d: a room in Iron Jarvis's own small Linux (Windows): it borrows
+        # nothing of the PC's (its programs are the small Linux's own).
+        from .room_wsl import WslRoom
+
+        room: Room = WslRoom(thread, home=home, worktree=worktree, branch=branch)
+    elif spec.get("kind") == KIND_BWRAP:
         # 29-c: bubblewrap's room, which borrows the MAIN folder's .venv and
         # node_modules read-only (``room_bwrap.borrowed``).
         from .room_bwrap import BwrapRoom
@@ -1425,7 +1531,7 @@ def room_for(thread_id: str, spec: dict[str, Any], *, home: Any, engine: Any = N
                 folder = os.path.join(worktree, rel)
         except ValueError:
             pass
-        room: Room = BwrapRoom(thread, home=home, worktree=worktree, branch=branch, checkout=checkout,
+        room = BwrapRoom(thread, home=home, worktree=worktree, branch=branch, checkout=checkout,
                                repo=repo, folder=folder)
     else:
         room = Room(thread, home=home, worktree=worktree, branch=branch, image=spec["image"],
@@ -1522,7 +1628,8 @@ def sweep(home: Any) -> int:
 CHECK_IMAGE = "alpine:3.20"
 
 
-def self_check(*, image: str = CHECK_IMAGE, allow_pull: bool = False, bubblewrap: bool = False) -> dict[str, Any]:
+def self_check(*, image: str = CHECK_IMAGE, allow_pull: bool = False, bubblewrap: bool = False,
+               wsl: bool = False) -> dict[str, Any]:
     """``ironjarvis room-check``: the release check for the frozen build on a
     PC with Docker or Podman. Starts ONE room (``ij-room-<tag>-check-…``) on
     a throwaway folder and proves five things from inside it: the home
@@ -1535,6 +1642,11 @@ def self_check(*, image: str = CHECK_IMAGE, allow_pull: bool = False, bubblewrap
     import tempfile
 
     first = status(refresh=True)
+    if wsl or first.kind == KIND_WSL:
+        # 29-d: the three measurements in Iron Jarvis's own small Linux.
+        from .room_wsl import self_check as wsl_check
+
+        return wsl_check()
     if bubblewrap or first.kind == KIND_BWRAP:
         from .room_bwrap import self_check as bwrap_check
 
@@ -1639,6 +1751,9 @@ def reset_for_tests() -> None:
         _GETTING_READY.clear()
         _PC_RUNNING.clear()
     forget_status()
+    from . import room_wsl
+
+    room_wsl.reset_for_tests()
 
 
 __all__ = [
@@ -1652,5 +1767,6 @@ __all__ = [
     "image_source", "mark_sealed", "nested_git", "prepare_argv", "prepare_name", "pull", "sealed_copy",
     "remove_container", "remove_volumes", "room_argv", "room_for", "room_name", "run_sealed", "seal",
     "sealed_spec", "status", "sweep", "volume_name", "KIND_BWRAP", "bwrap_status", "container_status",
-    "note_app_home",
+    "note_app_home", "KIND_WSL", "IMAGELESS", "imageless", "imageless_engine", "misfit_for", "note_for",
+    "wsl_status",
 ]

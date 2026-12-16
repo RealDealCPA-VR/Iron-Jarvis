@@ -142,6 +142,11 @@ NO_DOOR_WORDS = "No picture: the sealed room's page door could not open."
 BWRAP_NO_DOOR_WORDS = (
     "No picture: its sealed room was made by bubblewrap, which has no page door, so the page was not started."
 )
+#: 29-d: the same for a room in Iron Jarvis's own small Linux.
+WSL_NO_DOOR_WORDS = (
+    "No picture: its sealed room was Iron Jarvis's own small Linux, which has no page door, so the page was not "
+    "started."
+)
 NOT_KEPT_WORDS = "No picture: it was taken but could not be kept on this PC."
 #: Show me (Build › Code) refused in words.
 SHOW_ME_NO_PAGE = (
@@ -1031,7 +1036,9 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
     from ..sandbox import room as R
     from ..sandbox.room_door import Door
 
-    if spec.get("kind") == R.KIND_BWRAP:
+    if spec.get("kind") == R.KIND_WSL:
+        return WSL_NO_DOOR_WORDS  # 29-d: nothing starts: no door could show it
+    if R.imageless(spec.get("kind")):
         return BWRAP_NO_DOOR_WORDS  # 29-c: nothing starts: no door could show it
     address, start = page["address"], str(page.get("start") or "")
     port = page_port(address)

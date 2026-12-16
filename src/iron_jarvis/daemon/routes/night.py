@@ -1180,6 +1180,11 @@ def sealed_model_note(kind: str) -> str:
     ("" when it is not sealed)."""
     if not kind:
         return ""
+    if kind == "wsl":
+        # 29-d: Iron Jarvis's own small Linux (its own programs only).
+        from ...sandbox.room_wsl import MODEL_NOTE as SEALED_MODEL_NOTE_WSL
+
+        return SEALED_MODEL_NOTE_WSL
     return SEALED_MODEL_NOTE_BWRAP if kind == "bwrap" else SEALED_MODEL_NOTE
 
 
@@ -1191,7 +1196,7 @@ ROOM_FAILED = "Its sealed room could not be set up ({why}), so it did not start.
 
 
 async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[str, Any]) -> str:
-    """The room's kind when sealed ("container", or 29-c's "bwrap"); "" when
+    """The room's kind when sealed ("container", 29-c's "bwrap" or 29-d's "wsl"); "" when
     not. 29-a (R3.9, D-29.1): seal the night task's session when a room works on
     this PC and its folder's room is set up — the setup step (the image, then
     the install on the base commit, the ONE step with the network) runs now,
