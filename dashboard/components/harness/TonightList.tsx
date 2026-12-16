@@ -42,10 +42,12 @@ import { useModels } from "@/lib/useModels";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import type { ModelOption } from "@/lib/types";
 import {
+  ANY_MODEL_WORDS,
   EMERGENCY_LINE,
   FROM_PHONE_WORDS,
   fromComputerWords,
   NIGHT_POLL_MS,
+  PLAN_FROM_WORDS,
   START_ANYWAY,
   WAIT_FOR_RESET,
   addNight,
@@ -70,6 +72,7 @@ import {
   type NightDraft,
   type NightList,
   type NightPick,
+  type NightPlanTask,
   type NightTask,
 } from "@/lib/nightShift";
 
@@ -90,6 +93,11 @@ function pickKey(p: NightPick): string {
  *  in its own copy, and what it asks for besides changing files there is
  *  declined. */
 export const COUNCIL_LEGEND = `Pick 2 or ${MAX_ATTEMPTS}: your coding tools or models. Each works in its own copy of the folder; in the morning you keep one.`;
+/** Next leaps 46-c: what "Any model" lets tonight's plan do (D-46.1, D-46.2). */
+export const ANY_MODEL_LINE =
+  "Tonight's plan may start it on another account of its group, or on one of your own local models when none has room.";
+/** 46-c: the lead of the plan's line. */
+export const PLAN_LEAD = "Tonight's plan:";
 export const COUNCIL_NIGHT_LINE =
   "At night a coding tool starts only if Iron Jarvis can tell it is on your plan. It changes files in its own copy without asking; anything else it asks for is declined, and its attempt waits for you.";
 
@@ -99,7 +107,8 @@ function pickName(p: NightPick, models: readonly ModelOption[], tools?: readonly
   return modelPickWords(p, models);
 }
 
-type How = "default" | "team" | "try" | `model:${string}`;
+// Next leaps 46-c (D-46.2): "any" = Any model (tonight's plan may place it).
+type How = "default" | "any" | "team" | "try" | `model:${string}`;
 
 /** v1.449.0 (Wave D item 36): how long the form waits after the folder
  *  changes before it asks whether it is a repository. */
@@ -132,6 +141,7 @@ function howOf(d: NightDraft): How {
   if ((d.tryOn ?? []).length) return "try";
   if (d.team) return "team";
   if (d.provider) return `model:${pickKey({ provider: d.provider, model: d.model ?? "" })}`;
+  if (d.anyModel) return "any";
   return "default";
 }
 
@@ -231,6 +241,9 @@ function TaskForm({
   async function submit() {
     if (busy) return;
     const draft: NightDraft = { folder: folder.trim(), words: words.trim() };
+    // 46-c: an edit always says whether it is "Any model" (a cleared choice
+    // is sent as false); a new task sends it only when chosen.
+    if (how === "any" || initial.anyModel !== undefined) draft.anyModel = how === "any";
     if (how === "team") draft.team = true;
     else if (how === "try") draft.tryOn = tryOn;
     else if (how.startsWith("model:")) {
@@ -342,6 +355,9 @@ function TaskForm({
           className="field w-full py-1.5 text-[13px]"
         >
           <option value="default">Your default model</option>
+          {/* 46-c: tonight's plan may start it on another account of its
+              group or on one of your own local models. */}
+          <option value="any">{ANY_MODEL_WORDS}</option>
           {models.map((m) => (
             <option key={pickKey(m)} value={`model:${pickKey(m)}`} title={`${m.provider} · ${m.model}`}>
               {modelPickWords(m, models)}
@@ -351,6 +367,11 @@ function TaskForm({
           {oneModel && how !== "try" ? null : <option value="try">Ask the council</option>}
         </select>
       </label>
+      {how === "any" ? (
+        <p data-testid="tonight-any-model" className="text-[12px] text-zinc-500">
+          {ANY_MODEL_LINE}
+        </p>
+      ) : null}
       {how.startsWith("model:") ? (
         <AccountChoice
           provider={how.slice("model:".length).split("::")[0]}
@@ -456,6 +477,9 @@ function TaskRow({
   last: boolean;
   folders: readonly string[];
   models: readonly ModelOption[];
+  /** 46-c: what tonight's plan does with this task (moves it, puts it on a
+   *  local model, or holds it for its account's reset); null = as it is set. */
+  planned?: NightPlanTask | null;
   onChanged: () => void;
   onOpenSession: (threadId: string) => void;
 }) {
@@ -486,6 +510,7 @@ function TaskRow({
             team: task.team,
             tryOn: task.tryOn,
             account: task.account,
+            anyModel: task.anyModel,
           }}
           oneModel={Boolean(task.issue)}
           folders={folders}
@@ -554,6 +579,12 @@ function TaskRow({
       {forecastWords(task.forecast) ? (
         <p data-testid={`tonight-forecast-${task.id}`} className="break-words text-[12px] text-zinc-400">
           {forecastWords(task.forecast)}
+        </p>
+      ) : task.state === "queued" && planned ? (
+        // 46-c: tonight's plan for it, before it starts (said once it starts
+        // or is held by the line above instead).
+        <p data-testid={`tonight-plan-${task.id}`} className="break-words text-[12px] text-zinc-400">
+          {planned.words}
         </p>
       ) : null}
       {/* 29-a: the sealed sentence (read from the record), and the changed
@@ -726,6 +757,15 @@ export function TonightList({
             {EMERGENCY_LINE}
           </p>
         ) : null}
+        {/* Next leaps 46-c (R5.39): tonight's plan, before the window opens. */}
+        {list?.plan && queued.length ? (
+          <div data-testid="tonight-plan" className="space-y-0.5">
+            <p className="break-words text-[13px] text-zinc-300">
+              <span className="text-zinc-400">{PLAN_LEAD}</span> {list.plan.words}
+            </p>
+            <p className="text-[12px] text-zinc-500">{PLAN_FROM_WORDS}</p>
+          </div>
+        ) : null}
       </header>
 
       {adding ? (
@@ -790,6 +830,7 @@ export function TonightList({
               last={queued[queued.length - 1]?.id === t.id}
               folders={folders}
               models={usable}
+              planned={list.plan?.tasks[t.id] ?? null}
               onChanged={() => void refresh()}
               onOpenSession={onOpenSession}
             />

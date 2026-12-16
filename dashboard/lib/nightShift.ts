@@ -71,6 +71,48 @@ export interface NightTask {
   /** Next leaps 46-b: the look ahead kept on the task (null = nothing to
    *  say; an older Iron Jarvis sends none). */
   forecast: NightForecast | null;
+  /** Next leaps 46-c (D-46.2): marked "Any model": tonight's plan may start
+   *  it on another account of its group or on one of the user's own local
+   *  models (false on an older Iron Jarvis). */
+  anyModel: boolean;
+}
+
+/** Next leaps 46-c: tonight's plan for one queued task the plan moves, puts
+ *  on a local model or holds for its account's reset (the daemon's own
+ *  sentence: every number measured or estimated). */
+export interface NightPlanTask {
+  place: "account" | "local" | "wait";
+  where: string;
+  words: string;
+}
+
+/** Next leaps 46-c (R5.39): tonight's plan — the one line ("3 tasks on
+ *  Account A, 2 on Account B, …") and the tasks it places elsewhere. */
+export interface NightPlan {
+  words: string;
+  tasks: Record<string, NightPlanTask>;
+}
+
+/** 46-c: the name of the runs-on choice that lets the plan place a task. */
+export const ANY_MODEL_WORDS = "Any model";
+/** 46-c: said once under the plan's line. */
+export const PLAN_FROM_WORDS =
+  "Planned from each account's last reads (measured) and the size of earlier tasks in each folder (estimated).";
+
+export function decodePlan(raw: unknown): NightPlan | null {
+  const r = rec(raw);
+  const words = str(r?.words, 600).trim();
+  if (!r || !words) return null;
+  const tasks: Record<string, NightPlanTask> = {};
+  const given = rec(r.tasks);
+  for (const [id, value] of Object.entries(given ?? {})) {
+    const t = rec(value);
+    const place = t?.place;
+    const sentence = str(t?.words, 600).trim();
+    if (!t || !sentence || (place !== "account" && place !== "local" && place !== "wait")) continue;
+    tasks[id.slice(0, 120)] = { place, where: str(t.where, 200).trim(), words: sentence };
+  }
+  return { words, tasks };
 }
 
 /** Next leaps 46-b: what the look ahead said about a task's account
@@ -172,6 +214,9 @@ export interface NightList {
   /** 26-c: each folder's "Queue issues labelled jarvis" switch and the
    *  issues labelled by someone else (lib/nightIssues). */
   issues: IssuesPart;
+  /** 46-c: tonight's plan (null: nothing about it is known yet, Emergency
+   *  stop is on, or an older Iron Jarvis). */
+  plan: NightPlan | null;
 }
 
 function rec(v: unknown): Record<string, unknown> | null {
@@ -237,6 +282,7 @@ export function decodeTask(raw: unknown): NightTask | null {
     startedAt: typeof r.started_at === "string" ? r.started_at : null,
     endedAt: typeof r.ended_at === "string" ? r.ended_at : null,
     forecast: decodeForecast(r.forecast),
+    anyModel: r.any_model === true,
   };
 }
 
@@ -259,6 +305,7 @@ export function decodeList(raw: unknown): NightList {
     emergencyStop: r?.emergency_stop === true,
     room: decodeRoomPart(r?.room),
     issues: decodeIssuesPart(r?.issues),
+    plan: decodePlan(r?.plan),
   };
 }
 
@@ -312,6 +359,9 @@ export interface NightDraft {
   /** v1.424.0 (D6): the Iron-Proxy account its session runs on ("" / absent
    *  = its vendor's Default). */
   account?: string;
+  /** 46-c (D-46.2): "Any model" (only with no model, account, team or
+   *  council: the daemon refuses it beside one). */
+  anyModel?: boolean;
 }
 
 function draftBody(d: NightDraft, edit = false): Record<string, unknown> {
@@ -326,6 +376,9 @@ function draftBody(d: NightDraft, edit = false): Record<string, unknown> {
     // "" (a cleared choice), a new task none at all (the body an older Iron
     // Jarvis already took).
     ...(d.account || (edit && d.account !== undefined) ? { account: d.account } : {}),
+    // 46-c: sent when chosen; an edit also sends false (a cleared choice), a
+    // new task none at all (the body an older Iron Jarvis already took).
+    ...(d.anyModel || (edit && d.anyModel !== undefined) ? { any_model: !!d.anyModel } : {}),
   };
 }
 
@@ -389,12 +442,13 @@ export const EMERGENCY_LINE =
 
 /** How a task runs, in words ("Your default model" / a model / the team /
  *  "Try on 2 models"). `nameOf` names a model pick the way the model menu does. */
-export function howItRunsWords(t: Pick<NightTask, "provider" | "model" | "team" | "tryOn">,
+export function howItRunsWords(t: Pick<NightTask, "provider" | "model" | "team" | "tryOn"> & { anyModel?: boolean },
                                nameOf: (p: NightPick) => string): string {
   // Next leaps 23-e (D-23.1): trying it on several is the council.
   if (t.tryOn.length) return `Ask the council: ${t.tryOn.map(nameOf).join(", ")}`;
   if (t.team) return "Your model team";
   if (t.provider) return nameOf({ provider: t.provider, model: t.model });
+  if (t.anyModel) return ANY_MODEL_WORDS;
   return "Your default model";
 }
 

@@ -443,6 +443,55 @@ your works share a shortened name.
 
 ---
 
+## Tonight's plan, across your accounts and your own models (v1.741.0)
+
+**Coding sessions › Tonight** now shows a plan for the night before it
+starts, in one line:
+
+> Tonight's plan: 3 tasks on Account A, 2 on Account B, 1 on the local model
+> qwen3-coder:30b on this PC, 1 waits for Account A's reset at 2:10 AM.
+
+It is worked out from each account's last usage reads (measured) and how big
+earlier night tasks in each folder were (estimated), and it is made again
+through the night with the newest reads, so when a task ends or a read shows
+more room, the tasks after it are placed again. The tasks keep the order of
+your list. Each one goes:
+
+- on the account it would run on anyway, while that account has room after
+  the tasks before it;
+- else, if you did not pick its account, on another account of the same
+  account group that has room (the row says why: "…, and tonight's tasks
+  before it need about 48% of it. Starting on Account B.");
+- else, only if you marked it **Any model**, on one of your own local models
+  (this PC, or a model server on your own network that you added). Never a
+  model a paired computer shares, and never one whose calls leave your
+  network;
+- else it waits for its account's reset, with **Start anyway** and **Wait for
+  the reset** as before.
+
+A task you gave a model or an account keeps it. Local only tasks and tasks
+asked of the council run exactly as you set them. Nothing is planned while
+Emergency stop is on, and with nothing known yet (fewer than three earlier
+tasks in a folder, or no usage read) there is no plan line and nothing moves.
+
+**Any model** is a new choice under **Runs on** when you add or edit a task.
+It cannot be picked together with a model, an account, the team or the
+council. A task queued from a board card runs on its own session's model, so
+it cannot be marked Any model.
+
+**From chat:** say that any model will do when you queue a task for tonight
+("queue tidying the site for tonight, any model will do"), and it is marked
+Any model. Chat's list of tonight's tasks gives the plan line before the
+tasks, and each task the plan moves or holds says why.
+
+For you: the night now counts the tasks before each one, so a task that
+would run its account out partway through because of them waits for the
+reset (or, with an account group, starts on another account of it) instead
+of stopping halfway. No task goes to a local model unless you mark it Any
+model.
+
+---
+
 ## Tidier coding sessions list (v1.745.0)
 In **Chat › Code**, each folder in the list folds away: press its name. A folded
 folder says how many sessions it holds, or how many are working or need you, and

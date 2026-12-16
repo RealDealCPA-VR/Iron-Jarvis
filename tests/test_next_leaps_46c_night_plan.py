@@ -216,6 +216,12 @@ def test_tonight_is_planned_from_the_seeded_reads_and_each_task_is_decided_by_it
     assert moved.keep["words"].endswith(
         "Account A has 50% left (measured 3 minutes ago), and tonight's tasks before it need about 48% of it. "
         "Starting on Account B.")
+    # The list shows the plan's sentence only on a row that says nothing of
+    # its own yet (a held row keeps its own words and presses).
+    shown = NF.plan_view(p, plan, tasks)
+    assert shown["words"] == EXAMPLE and sorted(shown["tasks"]) == ["q4", "q5", "q6", "q7"]
+    tasks[6]["forecast"] = held.keep
+    assert sorted(NF.plan_view(p, plan, tasks)["tasks"]) == ["q4", "q5", "q6"]
 
 
 def test_a_running_tasks_tokens_so_far_are_taken_off_what_it_holds(engine, tmp_path):
@@ -474,3 +480,90 @@ async def test_chat_queues_an_any_model_task_and_lists_tonights_plan(tonight):
             "this PC, 1 waits for Account A's reset at 3:40 PM (from each account's last reads, measured, and the "
             "size of earlier tasks in each folder, estimated)." in got.output), got.output
     assert "measured" in got.output and "estimated" in got.output
+
+
+# --------------------------------------------------------------------------- #
+# the real start of a task the plan put on a local model
+# --------------------------------------------------------------------------- #
+
+
+def _local_plan(keep_words: str = "planned on the local model") -> F.Decision:
+    to = {"provider": "ollama", "model": "qwen3-coder:30b", "name": LOCAL.name}
+    return F.Decision(kind=NF.LOCAL, move_to=to,
+                      line={"words": keep_words, "from": "acct-a", "fromName": "Account A", "toName": LOCAL.name,
+                            "local": True},
+                      keep={"words": keep_words, "moved": True, "account": "acct-a", "account_name": "Account A",
+                            "to_name": LOCAL.name})
+
+
+@pytest.fixture()
+def starting(tmp_path, monkeypatch):
+    """The real ``start_task`` up to its first turn: the turn and the pay
+    check are recorded, the sealed room is off, no model is called."""
+    from iron_jarvis.daemon.routes import build as build_routes
+
+    monkeypatch.setattr(N, "CLOCK", lambda: NOW)
+    app = create_app(str(tmp_path / "home"))
+    cfg = app.state.platform.config
+    cfg.default_provider, cfg.default_model = "claude-cli", "claude-sonnet-4-5"
+    cfg.night_sealed = False
+    turns: list[dict] = []
+    paid: list[tuple[str, str]] = []
+
+    async def fake_turn(d, thread, text, turn_id, *, started_by="", forecast_line=None, **kw):
+        turns.append({"thread": thread, "line": forecast_line})
+
+    monkeypatch.setattr(build_routes, "start_build_turn", fake_turn)
+
+    def pay(platform_, provider, model):
+        paid.append((provider, model))
+        return ""
+
+    monkeypatch.setattr(night_routes, "pay_problem", pay)
+    return SimpleNamespace(app=app, turns=turns, paid=paid, repo=make_repo(tmp_path / "repo"))
+
+
+def _setup(app, thread_id: str) -> dict:
+    from tests.test_build_sessions_v1367 import setup_of
+
+    return setup_of(app, thread_id)
+
+
+async def test_a_task_placed_on_a_local_model_starts_its_session_there_and_says_so(starting, monkeypatch):
+    app = starting.app
+    engine = app.state.platform.engine
+    monkeypatch.setattr(NF, "still_local", lambda platform_, provider, model: True)
+    task = _add(app, starting.repo, "tidy the repo", any_model=True)
+    plan = _local_plan()
+    assert await night_routes.start_task(app.state.d, task, plan) is True
+    now = N.get_task(engine, task["id"])
+    setup = _setup(app, now["thread_id"])
+    assert (setup.get("provider"), setup.get("model")) == ("ollama", "qwen3-coder:30b"), setup
+    assert not setup.get("account"), "a local model runs on no account"
+    assert starting.paid == [("ollama", "qwen3-coder:30b")], "the pay check reads the model it starts on"
+    assert starting.turns == [{"thread": now["thread_id"], "line": plan.line}]
+    assert now["forecast"]["to_name"] == LOCAL.name and now["forecast"]["moved"] is True
+
+
+async def test_a_local_model_that_went_since_the_plan_starts_it_as_it_is_set(starting, monkeypatch):
+    app = starting.app
+    engine = app.state.platform.engine
+    monkeypatch.setattr(NF, "still_local", lambda platform_, provider, model: False)
+    task = _add(app, starting.repo, "tidy the repo", any_model=True)
+    assert await night_routes.start_task(app.state.d, task, _local_plan()) is True
+    now = N.get_task(engine, task["id"])
+    assert _setup(app, now["thread_id"]).get("provider") != "ollama"
+    assert starting.paid == [("claude-cli", "claude-sonnet-4-5")]
+    assert starting.turns[0]["line"] is None and now["forecast"] == {}
+
+
+async def test_a_task_given_a_model_never_starts_on_a_local_model_whatever_the_plan_says(starting, monkeypatch):
+    app = starting.app
+    engine = app.state.platform.engine
+    monkeypatch.setattr(NF, "still_local", lambda platform_, provider, model: True)
+    task = _add(app, starting.repo, "tidy the repo", provider="claude-cli", model="claude-sonnet-4-5")
+    assert await night_routes.start_task(app.state.d, task, _local_plan()) is True
+    now = N.get_task(engine, task["id"])
+    assert _setup(app, now["thread_id"]).get("model") == "claude-sonnet-4-5"
+    assert starting.paid == [("claude-cli", "claude-sonnet-4-5")]
+    assert starting.turns[0]["line"] is None
