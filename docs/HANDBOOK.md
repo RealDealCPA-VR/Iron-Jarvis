@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Later chats in the folder know what a recording decided, and recordings can arrive by themselves (v1.746.0)
+## Later chats in the folder know what a recording decided, and recordings can arrive by themselves (v1.749.0)
 
 A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches
 later work in that folder: a week later, a new chat there asked "what did we
@@ -170,8 +170,9 @@ was said.
 - **A long voice note from your phone** (more than 10 minutes) is no longer
   cut to its first 10 minutes and read as a message. The phone says it is
   handed to the chat as a recording, and the chat makes its transcript and
-  notes as for a recording you hand it. A shorter voice note is read as your
-  words, as before.
+  notes as for a recording you hand it. This holds also for a voice note
+  whose file does not say how long it is. A shorter voice note is read as
+  your words, as before.
 - **A recording dropped in a folder a rule watches** can be turned into a
   transcript and notes by that rule's task: say so when you make the rule
   ("when a recording lands in Calls, make its transcript and notes"). A task
@@ -180,7 +181,27 @@ was said.
   report says to hand the recording to a chat in that folder and press
   **Write the notes** on its card.
 
-Not yet: a bigger speech model to download for long recordings.
+**A bigger speech model for long recordings.**
+
+- **The first time a recording longer than 10 minutes is heard by the small
+  speech model that comes with the app** (in a chat, not by a task that runs
+  by itself), the reply offers a larger one once, with what it costs: about
+  1.9 GB to download from its publisher, 2.9 GB of disk once unpacked, and
+  up to 16 GB of memory while it hears a recording (its publisher's words),
+  beside how much memory this PC has.
+- **Get it** on Model servers › Models (the card **Speech model for
+  recordings**), or say "download the large speech model" and say yes on the
+  card. It needs no model server. A download that would leave less than a
+  tenth of the drive free does not start.
+- **It is checked before it is used.** The download must have exactly the
+  size and checksum its publisher lists, and exactly the files the publisher
+  packed. A file that differs is not kept and nothing of it is used; the
+  card says why.
+- **Once it is here,** every recording turned into text on this PC is heard
+  with it, one recording at a time, and its transcript says **Made on this PC
+  by the large offline speech model.** Voice typing and phone voice notes
+  keep the small model. **Remove** deletes it (you can download it again);
+  it is refused while a recording is being heard with it.
 
 ---
 

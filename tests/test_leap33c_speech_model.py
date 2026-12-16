@@ -380,3 +380,20 @@ async def test_only_one_worker_hears_with_the_large_model_at_a_time(monkeypatch,
         go["b"].set()
         await first
     assert await second == {"ok": "b"}
+
+
+def test_voice_typing_and_phone_notes_keep_the_small_model(tmp_path, monkeypatch):
+    """The large model hears recordings only: the locator voice typing and
+    phone voice notes use (``voice.vosk_model_path``) never names it."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.voice import vosk_model_path
+
+    monkeypatch.delenv("IRONJARVIS_VOSK_MODEL", raising=False)
+    blob = _zip()
+    _pin(monkeypatch, blob)
+    assert _finish(_download(tmp_path, blob))["state"] == SM.READY
+    cfg = SimpleNamespace(home=str(tmp_path), voice_vosk_model_path="")
+    assert vosk_model_path(cfg) is None, "no small model here, and the large one is not offered in its place"
+    (tmp_path / "vosk-model" / "am").mkdir(parents=True)
+    assert vosk_model_path(cfg) == str(tmp_path / "vosk-model")

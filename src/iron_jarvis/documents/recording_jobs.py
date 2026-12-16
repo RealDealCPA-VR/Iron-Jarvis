@@ -1076,7 +1076,7 @@ async def _hear_here(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], float,
     start_s, rtf_cap = (SM.START_S, SM.RTF_CAP) if large else (WORKER_START_S, RTF_CAP)
     hard = start_s + R.MAX_AUDIO_S * rtf_cap + 60.0
     try:
-        fut = asyncio.ensure_future(_work(job, request, hard, large=large))
+        fut = asyncio.ensure_future(_work(job, request, hard, large=True) if large else _work(job, request, hard))
         await _watch(job, fut, start_s=start_s, rtf_cap=rtf_cap)
         out = await fut
     finally:
