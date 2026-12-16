@@ -24,10 +24,12 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { AudioLines, FileText, TriangleAlert } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { Button } from "@/components/ui";
 import { openPlace } from "@/lib/sourceLink";
+import { LIBRARY_HREF } from "@/lib/modelLibrary";
 import {
   KIND_HEADINGS,
   RECORDING_KINDS,
@@ -48,6 +50,8 @@ import {
 
 /** How often a card that is still working reads the job again. */
 export const RECORDING_POLL_MS = 3000;
+/** 33-c: where the large speech model's offer sends you to get it. */
+export const SPEECH_OFFER_LINK = "Get it on Model servers › Models";
 
 function errorWords(err: unknown, fallback: string): string {
   const msg = (err as { message?: string })?.message;
@@ -340,6 +344,20 @@ export function RecordingCard({
           {card.made_words}
           {card.notes ? ` ${card.who_owes_words}` : ""}
         </p>
+      )}
+      {card.speech_model_offer && (
+        // 33-c (D-33.2): the large speech model, offered once, with its cost
+        // (G10); its Get it is on Model servers › Models.
+        <div data-testid="recording-speech-offer" className="space-y-1 rounded-md border border-white/10 p-2">
+          <p className="text-[12px] text-zinc-300 [overflow-wrap:anywhere]">{card.speech_model_offer}</p>
+          <Link
+            href={LIBRARY_HREF}
+            data-testid="recording-speech-offer-open"
+            className="inline-flex items-center gap-1 text-[12px] text-accent-soft underline-offset-2 hover:underline"
+          >
+            {SPEECH_OFFER_LINK}
+          </Link>
+        </div>
       )}
       {note && <p className="text-[12px] text-zinc-300 [overflow-wrap:anywhere]">{note}</p>}
       {error && (

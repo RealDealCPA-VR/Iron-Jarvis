@@ -107,6 +107,10 @@ export interface RecordingCard {
   stopping: boolean;
   /** 33-b: how the panel beside the chat plays it when a time is pressed. */
   media: RecordingMedia;
+  /** 33-c (D-33.2): the once-only offer of the large speech model, with its
+   *  cost, from the job's record ("" on every other card). Drawn by the card,
+   *  never left to the reply's wording. */
+  speech_model_offer: string;
 }
 
 export type RecordingMedia = "audio" | "video" | "";
@@ -184,6 +188,7 @@ export function decodeRecordingCard(raw: unknown): RecordingCard | null {
     stoppable: r.stoppable === true && (status === "hearing" || status === "notes"),
     stopping: r.stopping === true && (status === "hearing" || status === "notes"),
     media: r.media === "audio" || r.media === "video" ? r.media : "",
+    speech_model_offer: str(r.speech_model_offer, 800),
   };
 }
 

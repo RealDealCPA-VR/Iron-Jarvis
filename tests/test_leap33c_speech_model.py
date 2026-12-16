@@ -4,9 +4,12 @@ once the first time a long recording is handed in, through the model library
 
 * THE OFFER: after a recording longer than ``speech_model.LONG_SECONDS`` was
   heard by the small model that comes with the app, in a chat a person is in,
-  the call's answer carries the offer once, with its cost in words (G10): the
-  download's size, the disk it takes and the memory it can use. A shorter
-  recording, a second long one, and a run nobody watches carry none.
+  the recording's CARD carries the offer once (from the job's record, kept on
+  disk), with its cost in words (G10): the download's size, the disk it takes
+  and the memory it can use. A recording whose length was not known when the
+  call answered is offered in the report that brings it home. A shorter
+  recording, a second long one, a phone's answer and a run nobody watches
+  carry none.
 * THE DOWNLOAD is pinned to the publisher's own list (size and MD5) and to the
   zip's own table of contents (file count and unpacked bytes, every file
   under the model's folder). A file that differs in any of these is refused
@@ -220,14 +223,35 @@ def _rig(tmp_path: Path, monkeypatch):
         return real(job, request, timeout)
 
     monkeypatch.setattr(J, "_run_worker", worker)
+    # Which place each worker was asked for, through the REAL ``_hear_here``
+    # (the large model takes the ONE large place: ``_work(large=True)``).
+    real_work = J._work  # noqa: SLF001
+
+    async def work(job, request, timeout, *, large=False):
+        asked.append({"large": large})
+        return await real_work(job, request, timeout, large=large)
+
+    monkeypatch.setattr(J, "_work", work)
     ws = tmp_path / "Calls"
     ws.mkdir()
     return app, p, ws, asked
 
 
+def _models(asked: list) -> list:
+    return [a["model"] for a in asked if "model" in a]
+
+
+def _larges(asked: list) -> list:
+    return [a["large"] for a in asked if "large" in a]
+
+
+def _ctx(p, ws: Path, *, session_id: str = "chat", thread_id: str = "") -> ToolContext:
+    return ToolContext(workspace=ws, session_id=session_id, agent_run_id="run_1", config=p.config,
+                       event_bus=p.event_bus, engine=p.engine, thread_id=thread_id)
+
+
 def _hand_in(p, ws: Path, clip: Path, *, session_id: str = "chat"):
-    ctx = ToolContext(workspace=ws, session_id=session_id, agent_run_id="run_1", config=p.config,
-                      event_bus=p.event_bus, engine=p.engine, thread_id="")
+    ctx = _ctx(p, ws, session_id=session_id)
     return asyncio.run(p.registry.invoke("transcribe_recording", {"path": str(clip)}, ctx, p.permissions, None,
                                          allowed_names={"transcribe_recording"}))
 
@@ -243,14 +267,98 @@ def test_the_offer_is_made_once_after_a_long_recording_and_never_after_a_short_o
     first = _hand_in(p, ws, wav(ws / "long call.wav", SM.LONG_SECONDS + 30))
     assert first.ok, first.error
     offer = first.data["speech_model_offer"]
-    assert offer in first.output and "Say this to the user once" in first.output
+    assert offer in first.output and "The card under the reply shows this offer" in first.output
     assert "1.9 GB to download" in offer and "2.9 GB of disk" in offer and "up to 16 GB of memory" in offer
     assert "this PC has 32 GB" in offer and "download the large speech model" in offer
     assert SM.offered(home)
+    # Review: the CARD draws it, from the job's record, so it never rests on
+    # the reply's wording; the card read again (GET) keeps it.
+    rid = first.data["recording_id"]
+    assert first.data["recording"]["speech_model_offer"] == offer
+    with TestClient(app) as c:
+        again = c.get(f"/documents/recording/{rid}").json()
+    assert again["speech_model_offer"] == offer, "the card read again keeps the offer"
+    saved = J.load_state(home, rid)
+    assert J.card_of(saved)["speech_model_offer"] == offer, "kept on disk: a reopened chat's card still shows it"
+    assert short.data["recording"]["speech_model_offer"] == ""
 
     second = _hand_in(p, ws, wav(ws / "another call.wav", SM.LONG_SECONDS + 60))
     assert second.ok, second.error
     assert "speech_model_offer" not in second.data and "larger speech model" not in second.output
+    assert second.data["recording"]["speech_model_offer"] == ""
+    assert _larges(_asked) == [False, False, False], "the small model takes a regular place"
+
+
+def test_a_phone_answer_draws_no_card_so_it_takes_no_offer(tmp_path, monkeypatch):
+    from iron_jarvis.documents import recording_tools as RT
+
+    app, p, ws, _asked = _rig(tmp_path, monkeypatch)
+    monkeypatch.setattr(RT, "_answers_the_phone", lambda: True)
+    monkeypatch.setattr(RT, "_wait_s", lambda phone: 200.0)
+    out = _hand_in(p, ws, wav(ws / "long call.wav", SM.LONG_SECONDS + 30))
+    assert out.ok, out.error
+    assert "speech_model_offer" not in out.data and "larger speech model" not in out.output
+    assert not SM.offered(Path(p.config.home)), "left for a chat whose card shows it"
+
+
+@pytest.mark.parametrize("reached", [True, False])
+def test_a_long_recording_whose_length_was_not_known_at_the_answer_is_offered_in_its_report(
+        tmp_path, monkeypatch, reached):
+    """Review: the call answers within ``INLINE_WAIT_S``; a recording still
+    waiting for its worker then has no length yet, so its card has no offer.
+    The report that brings it home makes it, once (second, so the report's
+    cut never reaches it); a report nobody read gives the mark back."""
+    import threading
+
+    from iron_jarvis.agents import chat_delivery
+
+    app, p, ws, _asked = _rig(tmp_path, monkeypatch)
+    home = Path(p.config.home)
+    monkeypatch.setattr(J, "INLINE_WAIT_S", 0.2)
+    from iron_jarvis.documents import recording_tools as RT
+
+    monkeypatch.setattr(RT, "_wait_s", lambda phone: 0.2)
+    go = threading.Event()
+    real = J._run_worker  # noqa: SLF001
+
+    def held_worker(job, request, timeout):
+        go.wait(60)
+        return real(job, request, timeout)
+
+    monkeypatch.setattr(J, "_run_worker", held_worker)
+    reports: list = []
+
+    def report_to_chat(platform, tid, report, **_kw):
+        reports.append((tid, dict(report)))
+        return {"ok": reached}
+
+    monkeypatch.setattr(chat_delivery, "report_to_chat", report_to_chat)
+
+    async def main():
+        ctx = _ctx(p, ws, thread_id="thr_offer")
+        out = await p.registry.invoke("transcribe_recording", {"path": str(wav(ws / "long call.wav",
+                                                                                SM.LONG_SECONDS + 30))},
+                                      ctx, p.permissions, None, allowed_names={"transcribe_recording"})
+        assert out.ok, out.error
+        assert "speech_model_offer" not in out.data and out.data["recording"]["speech_model_offer"] == ""
+        assert not SM.offered(home), "no length yet: nothing taken"
+        job = J.live(out.data["recording_id"])
+        go.set()
+        await asyncio.wait_for(job.task, 60)
+        return job
+
+    job = asyncio.run(main())
+    assert reports, "the job came home as a report"
+    body = reports[0][1]["words"].split("\n")
+    assert body[0].startswith("The transcript is ready")
+    assert "A larger speech model would hear long recordings" in body[1] and "1.9 GB to download" in body[1]
+    assert sum("larger speech model" in r[1]["words"] for r in reports) == 1, "said once"
+    assert J.card_of(job.state)["speech_model_offer"] == "", "the report said it; the card does not again"
+    if reached:
+        assert SM.offered(home) and job.state["speech_model_offer_at"] == J.OFFER_IN_REPORT
+    else:
+        assert not SM.offered(home), "nobody read it: the next long recording offers it"
+        assert "speech_model_offer" not in job.state
 
 
 def test_a_run_nobody_watches_takes_no_offer(tmp_path, monkeypatch):
@@ -268,7 +376,8 @@ def test_once_it_is_here_recordings_are_heard_with_it_and_no_offer_is_made(tmp_p
     assert _finish(_download(home, blob))["state"] == SM.READY
     out = _hand_in(p, ws, wav(ws / "long call.wav", SM.LONG_SECONDS + 30))
     assert out.ok, out.error
-    assert [a["model"] for a in asked] == [str(SM.model_dir(home))], "the worker is handed the large model"
+    assert _models(asked) == [str(SM.model_dir(home))], "the worker is handed the large model"
+    assert _larges(asked) == [True], "through the real _hear_here: the ONE large place"
     assert "speech_model_offer" not in out.data
     assert out.data["recording"]["made_words"] == R.LARGE_MODEL_WORDS
     transcript = (ws / "long call transcript.md").read_text(encoding="utf-8")
@@ -294,7 +403,7 @@ def test_a_large_model_removed_before_its_recording_is_heard_is_said_never_swapp
     out = _hand_in(p, ws, wav(ws / "call.wav", 130.0))
     assert not out.ok
     assert "was removed before call.wav was heard" in out.error
-    assert asked == [], "no worker was started with the small model in its place"
+    assert _models(asked) == [] and _larges(asked) == [], "no worker was started with the small model in its place"
 
 
 # --------------------------------------------------------------------------- #

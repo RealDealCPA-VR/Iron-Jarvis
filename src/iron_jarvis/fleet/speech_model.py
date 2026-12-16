@@ -276,6 +276,17 @@ def take_offer(home: "str | os.PathLike[str]", seconds: Any) -> bool:
         return True
 
 
+def give_back_offer(home: "str | os.PathLike[str]") -> None:
+    """The offer taken by :func:`take_offer` never reached anyone (the chat
+    its report was written to is gone): the mark is removed, under the same
+    lock, so the next long recording offers it. Never raises."""
+    with _LOCK:
+        try:
+            (folder(home) / OFFERED).unlink()
+        except OSError:
+            pass
+
+
 # --------------------------------------------------------------------------- #
 # checking the download
 # --------------------------------------------------------------------------- #
@@ -556,6 +567,7 @@ def view(home: "str | os.PathLike[str]") -> dict[str, Any]:
 __all__ = [
     "CANCELLED", "DOWNLOADING", "Download", "DownloadRefused", "FAILED", "FILE_COUNT", "LABEL", "LONG_SECONDS",
     "MARK", "MEMORY_BYTES", "Mismatch", "NAME", "NOT_STARTED", "READY", "RTF_CAP", "SOURCE", "START_S", "TITLE",
-    "UNPACKED_BYTES", "UNPACKING", "check_zip", "cost_words", "download_for", "held", "hold", "installed",
-    "is_name", "is_this", "let_go", "model_dir", "offer_words", "offered", "take_offer", "total_ram", "view",
+    "UNPACKED_BYTES", "UNPACKING", "check_zip", "cost_words", "download_for", "give_back_offer", "held", "hold",
+    "installed", "is_name", "is_this", "let_go", "model_dir", "offer_words", "offered", "take_offer", "total_ram",
+    "view",
 ]

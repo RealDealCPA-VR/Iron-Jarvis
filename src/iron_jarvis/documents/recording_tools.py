@@ -374,23 +374,17 @@ async def _wait_or_stop(job: J.Job, timeout: float, handle: Any) -> "bool | None
     return None
 
 
-async def speech_model_offer(env: J.Env, state: "dict[str, Any]", tr: R.Transcriber, *, run: bool) -> str:
-    """33-c (D-33.2): the once-only offer of the large speech model, after a
-    recording longer than ``speech_model.LONG_SECONDS`` was heard by the small
-    model on this PC in a chat a person is in (never in a run nobody
-    watches). ``""`` every other time; the mark is taken under the speech
-    model's lock, so it is offered once."""
-    from ..fleet import speech_model as SM
-
-    if run or tr.kind != R.THIS_PC or tr.who == R.LARGE_WHO:
-        return ""
-    try:
-        seconds = float(state.get("duration") or state.get("total_s") or 0.0)
-    except (TypeError, ValueError):
-        return ""
-    if not await asyncio.to_thread(SM.take_offer, env.home, seconds):
-        return ""
-    return SM.offer_words(await asyncio.to_thread(SM.total_ram))
+async def speech_model_offer(env: J.Env, job: J.Job) -> str:
+    """33-c (D-33.2): the once-only offer of the large speech model, taken
+    for the card this call draws (``J.take_speech_offer``: a long recording
+    heard by the small model on this PC, in a chat a person is in). The card
+    shows it from the job's record, so it never rests on the reply's
+    wording; the record is saved with it, so the card read again keeps it.
+    ``""`` every other time."""
+    offer = await J.take_speech_offer(env, job.state, at=J.OFFER_ON_CARD)
+    if offer:
+        await J._save(job)  # noqa: SLF001 — one save at a time, the job's own lock
+    return offer
 
 
 def stopped_words(state: "dict[str, Any]", *, finished: bool) -> str:
@@ -595,6 +589,9 @@ class TranscribeRecordingTool(Tool):
                             thread_id=thread_id, turn_id=_turn_of(ctx),
                             local_only=local_only, transcriber=tr, transcript=transcript, notes=notes,
                             chat_model=_chat_model_of(ctx))
+        # 33-c (D-33.2): a card is drawn for it (no phone's answer, no run
+        # nobody watches), so the large speech model may be offered on it.
+        state["speech_offer_ok"] = not phone
         await asyncio.to_thread(J.save_state, env.home, state)
         if desc is not None:
             desc["pre_inline"] = json.dumps({
@@ -637,10 +634,10 @@ class TranscribeRecordingTool(Tool):
                               data={"recording_id": st["id"]}, created_paths=made or None)
         if not finished:
             made = []
+        offer = await speech_model_offer(env, job)
         data = {"recording": J.card_of(st), "recording_id": st["id"]}
-        offer = await speech_model_offer(env, st, tr, run=run)
         if offer:
-            words += "\nSay this to the user once, in your reply: " + offer
+            words += "\nThe card under the reply shows this offer, once (it is not made again): " + offer
             data["speech_model_offer"] = offer
         return ToolResult(
             ok=True,

@@ -33,6 +33,8 @@ const hooks = vi.hoisted(() => {
 });
 
 vi.mock("@/lib/api", () => ({
+  API_BASE: "http://api.test",
+  ijToken: () => "tok",
   ApiError: hooks.FakeApiError,
   get: vi.fn(() => Promise.resolve(hooks.view)),
   post: vi.fn((path: string) => {
@@ -48,6 +50,9 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { SpeechModelCard, speechModelLine, type SpeechModelView } from "@/components/fleet/SpeechModelCard";
+import { RecordingCard, SPEECH_OFFER_LINK } from "@/components/chat/RecordingCard";
+import { decodeRecordingCard, type RecordingCard as RecCard } from "@/lib/recording";
+import { LIBRARY_HREF } from "@/lib/modelLibrary";
 
 const COST =
   "1.9 GB to download from alphacephei.com, the publisher of the small speech model that comes with the app; " +
@@ -118,5 +123,45 @@ describe("the large speech model on the Models tab", () => {
     expect(speechModelLine(view({ state: "failed", words: "The download stopped: it did not match." }))).toBe(
       "The download stopped: it did not match.",
     );
+  });
+});
+
+// Review: the once-only offer is drawn by the recording's card itself, from
+// the job's record, never left to the reply's wording.
+const OFFER =
+  "A larger speech model would hear long recordings like this one better than the small one that comes with " +
+  `the app: ${COST}. To get it, say "download the large speech model", or press Get it on Model servers › ` +
+  "Models. It is heard on this PC like the small one; nothing you record is sent anywhere. This is offered once.";
+
+function recording(extra: Record<string, unknown> = {}): RecCard {
+  return decodeRecordingCard({
+    kind: "recording",
+    recording_id: "rec_0123456789abcdef",
+    source_name: "long call.wav",
+    status: "done",
+    heard_s: 630,
+    total_s: 630,
+    on_this_pc: true,
+    made_words: "Made on this PC by the small offline speech model.",
+    transcript: "C:\\Calls\\long call transcript.md",
+    ...extra,
+  }) as RecCard;
+}
+
+describe("the large speech model's offer on a recording's card", () => {
+  it("is drawn with its cost and a way to get it", () => {
+    render(<RecordingCard card={recording({ speech_model_offer: OFFER })} onSettle={() => {}} />);
+    const box = screen.getByTestId("recording-speech-offer");
+    expect(box.textContent).toContain("1.9 GB to download");
+    expect(box.textContent).toContain("up to 16 GB of memory");
+    const open = screen.getByTestId("recording-speech-offer-open");
+    expect(open.textContent).toBe(SPEECH_OFFER_LINK);
+    expect(open.getAttribute("href")).toBe(LIBRARY_HREF);
+  });
+
+  it("is absent from every other card", () => {
+    render(<RecordingCard card={recording()} onSettle={() => {}} />);
+    expect(screen.queryByTestId("recording-speech-offer")).toBeNull();
+    expect(recording({ speech_model_offer: 7 }).speech_model_offer).toBe("");
   });
 });

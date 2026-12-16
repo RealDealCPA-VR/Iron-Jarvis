@@ -184,11 +184,15 @@ was said.
 **A bigger speech model for long recordings.**
 
 - **The first time a recording longer than 10 minutes is heard by the small
-  speech model that comes with the app** (in a chat, not by a task that runs
-  by itself), the reply offers a larger one once, with what it costs: about
-  1.9 GB to download from its publisher, 2.9 GB of disk once unpacked, and
-  up to 16 GB of memory while it hears a recording (its publisher's words),
-  beside how much memory this PC has.
+  speech model that comes with the app** (in a chat on this PC, not from
+  your phone and not by a task that runs by itself), the recording's card
+  offers a larger one once, with what it costs: about 1.9 GB to download
+  from its publisher, 2.9 GB of disk once unpacked, and up to 16 GB of
+  memory while it hears a recording (its publisher's words), beside how much
+  memory this PC has. The card links to where you get it. A recording still
+  being heard when the reply ends carries the offer in the message that
+  brings it home instead; if that chat is gone, the next long recording
+  offers it.
 - **Get it** on Model servers › Models (the card **Speech model for
   recordings**), or say "download the large speech model" and say yes on the
   card. It needs no model server. A download that would leave less than a

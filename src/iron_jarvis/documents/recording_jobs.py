@@ -346,7 +346,45 @@ def card_of(state: "dict[str, Any]") -> "dict[str, Any]":
                   if offer else None),
         "notes_why": str(state.get("notes_why") or ""),
         "error": str(state.get("error") or ""),
+        # 33-c (D-33.2): the once-only offer of the large speech model, drawn
+        # by the card itself (never left to the reply's wording); only on the
+        # card it was taken for (a late one rides the report instead).
+        "speech_model_offer": (str(state.get("speech_model_offer") or "")
+                               if state.get("speech_model_offer_at") == OFFER_ON_CARD else ""),
     }
+
+
+#: 33-c (D-33.2): where the once-only offer of the large speech model was
+#: shown: on the card the call drew, or in the report that brought a job
+#: still working at the call's end home.
+OFFER_ON_CARD = "card"
+OFFER_IN_REPORT = "report"
+
+
+async def take_speech_offer(env: "Env", state: "dict[str, Any]", *, at: str) -> str:
+    """33-c (D-33.2): the once-only offer of the large speech model, for a
+    recording longer than ``SM.LONG_SECONDS`` heard by the SMALL model on
+    this PC, in a chat a person is in (``speech_offer_ok``: a card is drawn
+    there; never a phone's answer or a run nobody watches). The offer's mark
+    is taken under the speech model's lock (``SM.take_offer``), so between
+    the call's card and the job's report it is shown exactly once; the words
+    are kept on the record with where they were shown (``at``). ``""`` every
+    other time."""
+    if not state.get("speech_offer_ok") or state.get("speech_model_offer") or state.get("status") == STATUS_FAILED:
+        return ""
+    tr = state.get("transcriber") if isinstance(state.get("transcriber"), dict) else {}
+    if tr.get("kind") != R.THIS_PC or tr.get("who") == R.LARGE_WHO:
+        return ""
+    try:
+        seconds = float(state.get("duration") or state.get("total_s") or 0.0)
+    except (TypeError, ValueError):
+        return ""
+    if not await asyncio.to_thread(SM.take_offer, env.home, seconds):
+        return ""
+    words = SM.offer_words(await asyncio.to_thread(SM.total_ram))
+    state["speech_model_offer"] = words
+    state["speech_model_offer_at"] = at
+    return words
 
 
 # --------------------------------------------------------------------------- #
@@ -1593,15 +1631,19 @@ async def _notes_task(job: Job, choice: "dict[str, Any]", local_only: bool) -> N
 
 
 # -- coming home ---------------------------------------------------------------
-def report_words(state: "dict[str, Any]") -> str:
+def report_words(state: "dict[str, Any]", *, offer: str = "") -> str:
     """The report's body, from the job's record (bounded well under the
-    report's own cut)."""
+    report's own cut). ``offer`` (33-c): the large speech model's once-only
+    offer taken for THIS report, said second so the report's cut never
+    reaches it."""
     name = state.get("source_name")
     status = state.get("status")
     if status == STATUS_FAILED:
         return str(state.get("error") or f"{name} could not be turned into text.")
     words = int(state.get("words") or 0)
     lines = [f"The transcript is ready ({words} words): {state.get('transcript')}"]
+    if offer:
+        lines.append(offer)
     if state.get("cut"):
         card = card_of(state)
         lines.append(card["cut_words"])
@@ -1652,11 +1694,21 @@ async def _report(job: Job) -> None:
     stage = "notes" if st.get("notes_written") else str(st.get("status") or "")
     docs = [p for p in (st.get("transcript") if st.get("transcript_written") else "",
                         st.get("notes") if st.get("notes_written") else "") if p]
+    # 33-c (D-33.2): a long recording whose length was not known when its
+    # call answered (it waited for a worker, or its file states no length)
+    # is offered the large speech model here, in the report that brings it
+    # home, unless the call's card already showed it (the mark says so).
+    offer = await take_speech_offer(job.env, st, at=OFFER_IN_REPORT) if st.get("transcript_written") else ""
     report = {"kind": "recording", "name": st.get("source_name"), "id": job.id,
-              "words": report_words(st), "documents": docs, "key": f"recording:{job.id}:{stage}"}
+              "words": report_words(st, offer=offer), "documents": docs, "key": f"recording:{job.id}:{stage}"}
     platform = _PlatformView(job.env.engine, job.env.event_bus)
     out = await asyncio.to_thread(report_to_chat, platform, tid, report)
     st["homed"] = bool(out.get("ok"))
+    if offer and not out.get("ok"):
+        # Nobody read it (the chat is gone): the next long recording offers it.
+        await asyncio.to_thread(SM.give_back_offer, job.env.home)
+        st.pop("speech_model_offer", None)
+        st.pop("speech_model_offer_at", None)
     await _save(job)
 
 
@@ -2064,7 +2116,7 @@ __all__ = [
     "STATUS_UNDONE", "STOP_REPLY", "cancel_all", "card_of", "chat_model_of", "choose_now", "consent_given",
     "home_turn", "keep_consent", "keep_minutes", "lend_voice_deps", "live", "live_ids", "load_lines", "load_state",
     "new_state", "nobody_words", "notes_after_yes", "notes_choice", "notes_outlook", "reconcile_at_boot",
-    "reply_stopped", "report_words",
+    "reply_stopped", "report_words", "take_speech_offer",
     "save_state", "start", "stop", "undo_refused", "voice_deps", "wait_inline", "write_new", "write_notes",
     "STOP_USER", "STOPPED_NOTES_WORDS", "part_words", "partial_path", "read_partial", "running_for",
     "stop_by_user",
