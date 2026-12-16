@@ -363,7 +363,8 @@ def test_notes_removed_by_hand_end_the_recap_and_settle_its_items_at_the_next_pa
         "the recap that carried them is gone: its items are settled in the same write"
 
 
-def test_an_old_chats_notes_edited_by_hand_settle_its_items_at_the_sweep(scene):
+@pytest.mark.parametrize("limit_reached", [False, True], ids=["a pass", "a pass at the daily limit"])
+def test_an_old_chats_notes_edited_by_hand_settle_its_items_at_the_sweep(scene, monkeypatch, limit_reached):
     ref = _chat(scene)
     job = _notes(scene, ref)
     _pass(scene)
@@ -381,6 +382,8 @@ def test_an_old_chats_notes_edited_by_hand_settle_its_items_at_the_sweep(scene):
     notes.write_text(notes.read_text(encoding="utf-8").replace("March", "April"), encoding="utf-8")
     assert "From the meeting" not in _block(scene)
     R.reset_calls()
+    if limit_reached:
+        monkeypatch.setattr(R, "calls_today", lambda home: R.RECAPS_PER_DAY)
     _pass(scene)
     row = _recap(scene, ref)
     assert row.state == RECAP_NONE and row.reason == R.WHY_NOTES_GONE and row.text == ""

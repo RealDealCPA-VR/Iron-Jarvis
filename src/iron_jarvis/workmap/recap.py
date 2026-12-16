@@ -2822,6 +2822,9 @@ async def pass_once(platform: Any) -> "dict[str, Any] | None":
         return {"skipped": "emergency stop"}
     if not await asyncio.to_thread(back_on, home):
         return {"skipped": "the marker could not be kept"}
+    # 33-c: recaps whose recording's notes are gone are taken away first
+    # (a local write, no model: the daily limit does not hold it back).
+    await asyncio.to_thread(sweep_notes, getattr(platform, "engine", None))
     if await asyncio.to_thread(calls_today, home) >= RECAPS_PER_DAY:
         return {"skipped": "daily limit"}
 
@@ -2831,8 +2834,6 @@ async def pass_once(platform: Any) -> "dict[str, Any] | None":
         wm = work_map(getattr(platform, "engine", None), home)
         if wm is not None:
             wm.refresh()
-        # 33-c: recaps whose recording's notes are gone are taken away first.
-        sweep_notes(getattr(platform, "engine", None))
         return next_job(platform)
 
     job, stats = await asyncio.to_thread(find)
