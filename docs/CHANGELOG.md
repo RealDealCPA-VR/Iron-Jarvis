@@ -81,7 +81,3 @@
 ## v1.730.0
 
 **Hold to talk, and "Hey Jarvis" if you want it.** Two more ways to talk to Iron Jarvis from any program.
-
-## v1.729.0
-
-**Press a time on a recording's card and it plays from there.** A recording you hand to a chat (see *Hand Jarvis a recording*) now plays beside the chat, from the moment that matters.
