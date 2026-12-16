@@ -205,9 +205,9 @@ describe("Any model", () => {
 
   it("an edit away from a model clears the account the form no longer shows", async () => {
     // 46-c review: the account choice shows only beside a model, so an edit
-    // to Any model, your default model or the team sends account "" (never
-    // a hidden account kept, nor refused beside Any model).
-    for (const choice of ["any", "default", "team"]) {
+    // to Any model, your default model, the team or the council sends
+    // account "" (never a hidden account kept, nor refused beside Any model).
+    for (const choice of ["any", "default", "team", "try"]) {
       cleanup();
       api.calls = [];
       api.gets["/build/night"] = listOf([
@@ -218,14 +218,16 @@ describe("Any model", () => {
       fireEvent.click(screen.getByTestId("tonight-edit-q1"));
       const how = screen.getByTestId("tonight-how") as HTMLSelectElement;
       expect(how.value).toBe("model:claude-cli::claude-opus-4-8");
+      expect(screen.queryByTestId("tonight-account")).not.toBeNull();
       fireEvent.change(how, { target: { value: choice } });
       expect(screen.queryByTestId("tonight-account")).toBeNull();
       fireEvent.click(screen.getByTestId("tonight-submit"));
       await waitFor(() => expect(api.calls.some((c) => c.method === "PATCH")).toBe(true));
       const body = api.calls.find((c) => c.method === "PATCH")!.body as Record<string, unknown>;
-      expect(body.account).toBe("");
+      expect([choice, body]).toEqual([choice, expect.objectContaining({ account: "" })]);
       expect(body.any_model).toBe(choice === "any");
       expect(body.model).toBe("");
+      expect(body.team).toBe(choice === "team");
     }
   });
 });

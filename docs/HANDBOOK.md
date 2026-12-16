@@ -478,8 +478,12 @@ tasks in a folder, or no usage read) there is no plan line and nothing moves.
 
 **Any model** is a new choice under **Runs on** when you add or edit a task.
 It cannot be picked together with a model, an account, the team or the
-council. A task queued from a board card runs on its own session's model, so
-it cannot be marked Any model.
+council. The account choice shows only beside a model, so when you edit a
+task that had a model and an account and pick Any model (or the team, the
+council or your default model), its account is cleared with the model. A
+task queued from a board card runs on its own session's model, and a fix to
+Iron Jarvis itself runs on its own model, so neither can be marked Any
+model.
 
 **From chat:** say that any model will do when you queue a task for tonight
 ("queue tidying the site for tonight, any model will do"), and it is marked
