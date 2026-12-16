@@ -469,6 +469,7 @@ function TaskRow({
   last,
   folders,
   models,
+  planned = null,
   onChanged,
   onOpenSession,
 }: {
