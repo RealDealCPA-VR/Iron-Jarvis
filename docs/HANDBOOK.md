@@ -443,7 +443,7 @@ your works share a shortened name.
 
 ---
 
-## Tonight's plan, across your accounts and your own models (v1.741.0)
+## Tonight's plan, across your accounts and your own models (v1.746.0)
 
 **Coding sessions › Tonight** now shows a plan for the night before it
 starts, in one line:

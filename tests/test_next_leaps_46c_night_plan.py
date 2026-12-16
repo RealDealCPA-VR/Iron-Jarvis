@@ -249,14 +249,23 @@ def test_a_task_given_a_model_or_an_account_is_never_put_on_a_local_model(engine
     monkeypatch.setattr(NF, "_local_places", lambda p: [LOCAL])
     t_model = queued_task(tmp_path, 1, provider="claude-cli", model="claude-opus-4-1", any_model=True)
     t_account = queued_task(tmp_path, 2, account="acct-a", any_model=True)
-    for t in (t_model, t_account):
+    # A row that names only the model's maker (its default model) is given a
+    # model too (an older row, or one written by hand: never stored so now).
+    t_maker = queued_task(tmp_path, 3, provider="claude-cli", any_model=True)
+    t_team = queued_task(tmp_path, 4, team=True, any_model=True)
+    given = (t_model, t_account, t_maker, t_team)
+    for t in given:
         seed_night_tasks(engine, [8_000] * 3, folder=t["folder"])
     seed_rate(engine, "acct-a", 2.0)
     seed_rate(engine, "acct-b", 2.0)
     p = night_platform(engine, Svc(*two(a_used=95.0, b_used=95.0)), {"Work": ["acct-a", "acct-b"]})
-    plan = NF.plan_tonight(p, [t_model, t_account], (), NOW)
-    assert [plan.placements[t["id"]].place for t in (t_model, t_account)] == [N.PLACE_WAIT, N.PLACE_WAIT]
-    assert [NF.decide(p, t, NOW, plan).kind for t in (t_model, t_account)] == [NF.HOLD, NF.HOLD]
+    plan = NF.plan_tonight(p, list(given), (), NOW)
+    assert [plan.placements[t["id"]].place for t in given] == [N.PLACE_WAIT] * 4
+    assert [NF.decide(p, t, NOW, plan).kind for t in given] == [NF.HOLD] * 4
+    # The same row with nothing given goes on the local model.
+    bare = queued_task(tmp_path, 5, any_model=True)
+    seed_night_tasks(engine, [8_000] * 3, folder=bare["folder"])
+    assert NF.plan_tonight(p, [bare], (), NOW).placements[bare["id"]].place == N.PLACE_LOCAL
 
 
 def test_local_only_and_the_council_are_never_planned(engine, tmp_path, monkeypatch):
@@ -286,10 +295,28 @@ def test_the_local_models_are_the_users_own_never_a_paired_computers_or_one_off_
     monkeypatch.setattr(L, "local_ladder", lambda manager, config: list(ladder))
     config = SimpleNamespace(ollama_base_url="http://127.0.0.1:11434", custom_base_url="https://api.example.com/v1",
                              routing_local_ladder=[])
-    manager = SimpleNamespace(available=lambda name: True)
+    # The paired computer's server is on the user's own network, as a real
+    # one is: only 42-a's rule keeps it out, never its address.
+    peer = SimpleNamespace(node=SimpleNamespace(base_url="http://192.168.1.20:11434"))
+    manager = SimpleNamespace(available=lambda name: True,
+                              get=lambda name: peer if name.startswith("fleet-peer-") else None)
+    from iron_jarvis.providers import egress
+
+    assert egress.model_place("fleet-peer-0123456789", manager, config, "big-coder:70b") == egress.PLACE_NETWORK
+    assert egress.stays_on_this_network("fleet-peer-0123456789", manager, config, "big-coder:70b") is True
     got = NF._local_places(SimpleNamespace(providers=manager, config=config))
     assert [(m.provider, m.model) for m in got] == [("ollama", "qwen3-coder:30b"), ("ollama", "small:7b")]
     assert got[0].name == "the local model qwen3-coder:30b on this PC"
+    # A ladder the user set is read from its top rung (it is written smallest
+    # first), whatever the sizes.
+    users = [ladder[3], ladder[2]]
+    monkeypatch.setattr(L, "local_ladder", lambda manager, config: list(users))
+    mine = SimpleNamespace(**{**vars(config), "routing_local_ladder": ["ollama:small:7b", "ollama:qwen3-coder:30b"]})
+    got = NF._local_places(SimpleNamespace(providers=manager, config=mine))
+    assert [m.model for m in got] == ["qwen3-coder:30b", "small:7b"]
+    users = [ladder[2], ladder[3]]
+    got = NF._local_places(SimpleNamespace(providers=manager, config=mine))
+    assert [m.model for m in got] == ["small:7b", "qwen3-coder:30b"]
     # Right before the start it is asked again, by the same rules.
     platform_ = SimpleNamespace(providers=manager, config=config)
     assert NF.still_local(platform_, "ollama", "qwen3-coder:30b") is True
