@@ -85,19 +85,21 @@ def validate(raw: Any) -> "tuple[dict[str, Any] | None, str]":
 
 def _drop(engine: Any, task_id: str) -> bool:
     """Remove a task this door just added, while it is still queued (the
-    switch went off between). BLOCKING."""
-    from sqlalchemy import delete
-
+    switch went off between). The check and the delete are one transaction,
+    through the one way a night task leaves the store (``night.forget_tasks``,
+    25-c review 12). BLOCKING."""
     from ..core.db import session_scope
     from ..harness import night as N
 
     with session_scope(engine) as db:
-        res = db.exec(
-            delete(N.NightTaskRecord)  # type: ignore[call-overload]
-            .where(N.NightTaskRecord.id == str(task_id), N.NightTaskRecord.state == N.QUEUED)
-        )
+        row = db.get(N.NightTaskRecord, str(task_id))
+        if row is None or row.state != N.QUEUED:
+            return False
+        if not N.forget_tasks(db, [row], only_state=N.QUEUED):
+            db.rollback()
+            return False
         db.commit()
-        return bool(getattr(res, "rowcount", 0))
+        return True
 
 
 def _stop_one(d: Any, task_id: str) -> None:

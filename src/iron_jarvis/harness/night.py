@@ -263,6 +263,70 @@ class NightTaskRecord(SQLModel, table=True):
     ended_at: datetime | None = None
 
 
+class LocalOnlyWorkRecord(SQLModel, table=True):
+    """25-c review 12: the fact that Local only work ran in a Chat › Code
+    session (``id`` "session:<id>") or a night task held it (``id``
+    "task:<id>"), kept apart from the rows it was learned from so it
+    outlives them: a night task removed from Tonight's list, pruned past
+    :data:`MAX_TASKS` or dropped, and a session deleted, leave it here
+    (:func:`forget_tasks`, ``routes.chat.delete_thread``). Nothing deletes
+    it. ``board.local_only_held`` (the one judgement) reads it."""
+
+    __tablename__ = "localonlyworkrecord"
+
+    id: str = Field(primary_key=True)
+    at: datetime = Field(default_factory=utcnow)
+
+
+def keep_local_only(db: Any, *, sessions: "Any" = (), tasks: "Any" = ()) -> None:
+    """Write :class:`LocalOnlyWorkRecord` marks for these session and task
+    ids, inside the caller's transaction (the caller commits). A mark
+    already kept stays as it is."""
+    keys = {f"session:{s}" for s in sessions if s} | {f"task:{t}" for t in tasks if t}
+    for key in sorted(keys):
+        if db.get(LocalOnlyWorkRecord, key) is None:
+            db.add(LocalOnlyWorkRecord(id=key))
+            db.flush()
+
+
+def forget_tasks(db: Any, rows: "list[Any]", *, only_state: str = "") -> int:
+    """THE one way a night task's row leaves the store (Remove, the prune,
+    a door's drop: 25-c review 12). Before the rows go, the one judgement
+    (``board.local_only_held``) reads them in THIS transaction, and a task
+    that holds Local only work leaves its mark and the mark of every session
+    it ran in or carries on (``board._ran_in``), so those sessions stay
+    Local only work after the row is gone. When the judgement cannot be
+    read it fails closed (every task counts). When a mark cannot be written
+    this raises and nothing is deleted. ``only_state``: each row goes only
+    while it is still in that state (one compare-and-delete). Answers how
+    many went. The caller commits (or rolls back when fewer went than it
+    meant)."""
+    from sqlalchemy import delete
+
+    from . import board as BD
+
+    rows = [r for r in rows if r is not None]
+    if not rows:
+        return 0
+    views = [view(r) for r in rows]
+    held = BD.local_only_held(None, (), views, db=db)[1]
+    for t in views:
+        if str(t.get("id") or "") in held:
+            keep_local_only(db, sessions=BD._ran_in(t), tasks=[t.get("id")])
+    if not only_state:
+        for r in rows:
+            db.delete(r)
+        return len(rows)
+    gone = 0
+    for t in views:
+        res = db.exec(
+            delete(NightTaskRecord)  # type: ignore[call-overload]
+            .where(NightTaskRecord.id == str(t.get("id") or ""), NightTaskRecord.state == str(only_state))
+        )
+        gone += int(getattr(res, "rowcount", 0) or 0)
+    return gone
+
+
 def _naive(moment: Any) -> "datetime | None":
     if not isinstance(moment, datetime):
         return None
@@ -654,14 +718,23 @@ def _prune_ended(db: Any, *, keep: int) -> None:
         .order_by(NightTaskRecord.ended_at)  # type: ignore[arg-type]
     ).all())
     total = len(db.exec(select(NightTaskRecord.id)).all())
+    gone: list[Any] = []
     for row in rows:
         if total <= keep:
             break
         if peer_ending_owed(row):
             # 12-c: an ending another computer has not had yet stays.
             continue
-        db.delete(row)
+        gone.append(row)
         total -= 1
+    # 25-c review 12: through the one way out, so a pruned task's Local only
+    # work stays on the sessions it ran in. A mark that cannot be written
+    # prunes nothing (the list's FULL refusal then applies).
+    try:
+        with db.begin_nested():
+            forget_tasks(db, gone)
+    except Exception:  # noqa: BLE001
+        log.warning("old night tasks could not be pruned", exc_info=True)
     db.commit()
 
 
@@ -793,7 +866,9 @@ def remove_task(engine: Any, task_id: str) -> None:
             # it was let go after seven days): the ending and its key go
             # with the row.
             raise NightRefused(PEER_ENDING_OWED_REMOVE, 409)
-        db.delete(row)
+        # 25-c review 12: through the one way out (its Local only work stays
+        # on the sessions it ran in), in this same transaction.
+        forget_tasks(db, [row])
         db.commit()
 
 
@@ -855,7 +930,29 @@ def set_session(engine: Any, task_id: str, *, thread_id: str = "", turn_id: str 
             row.branch = branch
         row.updated_at = utcnow()
         db.add(row)
+        if thread_id:
+            _mark_when_it_starts(db, row)
         db.commit()
+
+
+def _mark_when_it_starts(db: Any, row: Any) -> None:
+    """25-c review 12: a night task that holds Local only work, as it starts
+    in a session, leaves the mark that the session holds it
+    (:class:`LocalOnlyWorkRecord`), in the transaction that names the
+    session. Only a judgement that was READ writes it (an unreadable one
+    leaves it to the task's row, still on the list, and to
+    :func:`forget_tasks` when the row goes); a mark that cannot be written
+    never stops the task."""
+    from . import board as BD
+
+    try:
+        task = view(row)
+        with db.begin_nested():
+            if str(task.get("id") or "") in BD._held_closure(None, set(), [task], db=db)[1]:
+                keep_local_only(db, sessions=BD._ran_in(task), tasks=[task.get("id")])
+    except Exception:  # noqa: BLE001
+        log.warning("the Local only mark of night task %s could not be kept", getattr(row, "id", ""),
+                    exc_info=True)
 
 
 def model_note_of(engine: Any, task_id: str) -> str:

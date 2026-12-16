@@ -362,6 +362,15 @@ def delete_thread(engine: Any, thread_id: str) -> bool:
         if r is None:
             return False
         build = is_build_thread(r)
+        # 25-c review 12: a session that holds Local only work (the one
+        # judgement, read in this transaction) leaves its mark first, so the
+        # night tasks that name it, and the sessions they ran in, stay Local
+        # only work. A mark that cannot be written deletes nothing.
+        from ...harness import board as _board
+        from ...harness import night as _night
+
+        if _board.local_only_held(None, [thread_id], db=db)[0]:
+            _night.keep_local_only(db, sessions=[thread_id])
         db.delete(r)
         # v1.499.3: its older messages go with it — "delete" means all of it.
         if older_ok:

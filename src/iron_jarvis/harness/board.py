@@ -651,8 +651,17 @@ def _again_of(task: dict[str, Any]) -> str:
     return rest if kind == "night" and rest else ""
 
 
-def _held_closure(engine: Any, sessions: "set[str]", listed: "list[dict[str, Any]]") -> "tuple[set[str], set[str]]":
-    """:func:`local_only_held`'s reads and its fixed point. Raises when the
+def _reading(engine: Any, db: Any) -> Any:
+    """The caller's own transaction (``db``) or a new one."""
+    import contextlib
+
+    return contextlib.nullcontext(db) if db is not None else session_scope(engine)
+
+
+def _held_closure(engine: Any, sessions: "set[str]", listed: "list[dict[str, Any]]",
+                  db: Any = None) -> "tuple[set[str], set[str]]":
+    """:func:`local_only_held`'s reads and its fixed point. ``db``: read in
+    the caller's transaction (``night.forget_tasks``). Raises when the
     records cannot be read (the caller fails closed). BLOCKING."""
     from ..core.models import ChatThreadRecord
     from ..providers.egress import setup_local_only_or_unread
@@ -676,16 +685,16 @@ def _held_closure(engine: Any, sessions: "set[str]", listed: "list[dict[str, Any
         read_s |= want_s
         asked_t |= want_t
         found: list[Any] = []
-        with session_scope(engine) as db:
+        with _reading(engine, db) as rdb:
             ids = sorted(want_s)
             for i in range(0, len(ids), _IDS_PER_READ):
                 chunk = ids[i:i + _IDS_PER_READ]
-                for sid, raw in db.exec(select(T.id, T.setup_json).where(col(T.id).in_(chunk))).all():
+                for sid, raw in rdb.exec(select(T.id, T.setup_json).where(col(T.id).in_(chunk))).all():
                     setups[str(sid)] = raw
-                found += db.exec(select(R).where(col(R.thread_id).in_(chunk) | col(R.continue_thread).in_(chunk))).all()
+                found += rdb.exec(select(R).where(col(R.thread_id).in_(chunk) | col(R.continue_thread).in_(chunk))).all()
             ids = sorted(want_t)
             for i in range(0, len(ids), _IDS_PER_READ):
-                found += db.exec(select(R).where(col(R.id).in_(ids[i:i + _IDS_PER_READ]))).all()
+                found += rdb.exec(select(R).where(col(R.id).in_(ids[i:i + _IDS_PER_READ]))).all()
             fresh = [N.view(r) for r in found]
         want_s, want_t = set(), set()
         for t in fresh:
@@ -697,8 +706,19 @@ def _held_closure(engine: Any, sessions: "set[str]", listed: "list[dict[str, Any
             want_s |= _named_sessions(t)
             if _again_of(t):
                 want_t.add(_again_of(t))
+    # 25-c review 12: the marks kept apart from the rows (``night.
+    # LocalOnlyWorkRecord``): a session where Local only work ran, and a
+    # night task that held it, after its row or the session's row is gone.
+    keys = sorted({f"session:{s}" for s in read_s} | {f"task:{t}" for t in asked_t})
+    marked: set[str] = set()
+    Mk = N.LocalOnlyWorkRecord
+    with _reading(engine, db) as rdb:
+        for i in range(0, len(keys), _IDS_PER_READ):
+            marked |= {str(k) for k in rdb.exec(select(Mk.id).where(col(Mk.id).in_(keys[i:i + _IDS_PER_READ]))).all()}
     private_s = {s for s, raw in setups.items() if setup_local_only_or_unread(raw)}
+    private_s |= {k.partition(":")[2] for k in marked if k.startswith("session:")}
     private_t = {tid for tid, t in known.items() if _task_local_only(t)}
+    private_t |= {k.partition(":")[2] for k in marked if k.startswith("task:")}
     changed = True
     while changed:
         changed = False
@@ -706,8 +726,8 @@ def _held_closure(engine: Any, sessions: "set[str]", listed: "list[dict[str, Any
             if tid not in private_t and (_named_sessions(t) & private_s or _again_of(t) in private_t):
                 private_t.add(tid)
                 changed = True
-        for tid in private_t:
-            grown = _ran_in(known[tid]) - private_s
+        for tid in list(private_t):
+            grown = _ran_in(known.get(tid, {})) - private_s
             if grown:
                 private_s |= grown
                 changed = True
@@ -718,7 +738,7 @@ def _held_closure(engine: Any, sessions: "set[str]", listed: "list[dict[str, Any
 
 
 def local_only_held(engine: Any, sessions: "Iterable[Any]",
-                    tasks: "Iterable[Any]" = ()) -> "tuple[set[str], set[str]]":
+                    tasks: "Iterable[Any]" = (), *, db: Any = None) -> "tuple[set[str], set[str]]":
     """THE ONE judgement of which Chat › Code sessions and night tasks hold
     Local only work (H-1; reviews 9 and 11 of 25-c), read straight from the
     records, never from the board's newest rows: ``(the ids of ``sessions``
@@ -734,16 +754,25 @@ def local_only_held(engine: Any, sessions: "Iterable[Any]",
       its own, the one it carries on, the one whose card it was queued from)
       that holds it, or by the task it was queued again from.
 
+    * Review 12: a session or a task whose mark is kept apart from the rows
+      (``night.LocalOnlyWorkRecord``) holds it: a night task that held it
+      leaves that mark, and the mark of every session it ran in, when it
+      starts in a session and when its row leaves the store
+      (``night.forget_tasks``: Remove, the prune, a door's drop); a session
+      that held it leaves its own mark when it is deleted
+      (``routes.chat.delete_thread``). So the judgement outlives the rows.
+
     Links are followed at most :data:`_LINK_DEPTH` from what was asked. A
-    session that is gone says nothing (a task's own mark decides, as
-    ``records_merge._step_local_only``). FAILS CLOSED: when the records
-    cannot be read, every session and every task asked counts. BLOCKING."""
+    session that is gone and left no mark says nothing (a task's own mark
+    decides, as ``records_merge._step_local_only``). ``db``: read in the
+    caller's transaction. FAILS CLOSED: when the records cannot be read,
+    every session and every task asked counts. BLOCKING."""
     asked = {str(s) for s in sessions if s}
     listed = [t for t in tasks if isinstance(t, dict)]
     if not asked and not listed:
         return set(), set()
     try:
-        return _held_closure(engine, asked, listed)
+        return _held_closure(engine, asked, listed, db=db)
     except Exception:  # noqa: BLE001 — unsure: everything asked kept home (fail closed)
         log.warning("which coding work holds Local only work could not be read", exc_info=True)
         return asked, {str(t.get("id") or "") for t in listed}
