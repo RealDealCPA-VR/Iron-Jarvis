@@ -30,7 +30,7 @@ export interface SpeechModelView {
   offered: boolean;
 }
 
-export const SPEECH_MODEL_PATH = "/fleet/library/speech";
+export const SPEECH_MODEL_PATH = "/fleet/speech-model";
 /** While it downloads, the card is read again this often (on screen only). */
 export const SPEECH_POLL_MS = 2000;
 

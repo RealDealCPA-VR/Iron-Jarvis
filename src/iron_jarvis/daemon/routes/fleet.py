@@ -1645,13 +1645,13 @@ def register(app: FastAPI, d) -> None:
     def _speech_home() -> Any:
         return d.platform.config.home
 
-    @app.get("/fleet/library/speech")
+    @app.get("/fleet/speech-model")
     async def fleet_library_speech() -> dict[str, Any]:
         from ...fleet import speech_model as _sm
 
         return await asyncio.to_thread(_sm.view, _speech_home())
 
-    @app.post("/fleet/library/speech/download")
+    @app.post("/fleet/speech-model/download")
     async def fleet_library_speech_download() -> dict[str, Any]:
         """Get it: refused in words when the drive would keep less than a
         tenth free (D-43.2); a second press answers with the running one."""
@@ -1664,7 +1664,7 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return await asyncio.to_thread(_sm.view, home)
 
-    @app.post("/fleet/library/speech/cancel")
+    @app.post("/fleet/speech-model/cancel")
     async def fleet_library_speech_cancel() -> dict[str, Any]:
         from ...fleet import speech_model as _sm
 
@@ -1672,7 +1672,7 @@ def register(app: FastAPI, d) -> None:
         await asyncio.to_thread(_sm.download_for(home).cancel)
         return await asyncio.to_thread(_sm.view, home)
 
-    @app.delete("/fleet/library/speech")
+    @app.delete("/fleet/speech-model")
     async def fleet_library_speech_remove() -> dict[str, Any]:
         """Remove: the folder is deleted (it can be downloaded again).
         Refused while it downloads or a recording is heard with it."""

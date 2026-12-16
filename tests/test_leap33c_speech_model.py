@@ -328,10 +328,10 @@ def test_the_models_tab_reads_it_and_refuses_in_words(tmp_path, monkeypatch):
     SM._DOWNLOADS[SM._key(home)] = SM.Download(  # noqa: SLF001
         home, opener=_opener(blob), disk_usage=lambda path: Usage(1000, 950, 50))
     with TestClient(app) as c:
-        v = c.get("/fleet/library/speech").json()
+        v = c.get("/fleet/speech-model").json()
         assert v["state"] == SM.NOT_STARTED and v["title"] == SM.TITLE
         assert "of disk once unpacked" in v["cost"] and "this PC has 32 GB" in v["cost"]
-        r = c.post("/fleet/library/speech/download")
+        r = c.post("/fleet/speech-model/download")
         assert r.status_code == 409 and "less than a tenth of the drive free" in r.json()["detail"]
 
 
