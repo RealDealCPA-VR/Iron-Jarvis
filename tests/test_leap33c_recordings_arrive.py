@@ -156,6 +156,39 @@ def test_the_worker_reads_only_the_length_of_a_recording_too_long_for_a_message(
     assert got == {"long": True, "duration": 3.0}
 
 
+# 33-c review: a container that states no length (a browser's WebM). Before,
+# the worker heard its first MAX_AUDIO_S as the message and the rest was lost
+# without a word; now it decodes (never hears) just past the limit, and sound
+# still there makes it a recording whose length is not known.
+def test_a_long_recording_whose_container_states_no_length_is_spotted_and_not_heard(tmp_path, monkeypatch):
+    clip = _wav(tmp_path / "memo.wav", 3.0)
+    monkeypatch.setattr(audio_worker, "_duration", lambda path: 0.0)
+    got = audio_worker.answer({"op": "transcribe", "path": str(clip), "model": str(tmp_path / "no-model"),
+                               "max_audio_s": 1, "long_s": 1})
+    assert got == {"long": True, "duration": None}
+
+
+def test_a_recording_of_no_stated_length_within_the_limit_is_not_long(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio_worker, "_duration", lambda path: 0.0)
+    assert audio_worker._sound_after(str(_wav(tmp_path / "short.wav", 1.2)), 1.0) is False
+    assert audio_worker._sound_after(str(_wav(tmp_path / "long.wav", 1.8)), 1.0) is True
+
+
+def test_the_phone_is_told_a_voice_note_of_no_stated_length_is_a_recording(platform, tmp_path, monkeypatch):
+    def worker(request: dict, timeout: float) -> dict:
+        return {"long": True, "duration": None}
+
+    fixed_time(monkeypatch)
+    root, fake, poll, turn = _rig(platform, tmp_path, monkeypatch, worker)
+    run(poll)
+    kept = files_under(root)
+    said = fake.texts[0]
+    assert f"Your voice note {VOICE} is more than 10 min long, more than a message" in said
+    assert "handed to the chat as a recording" in said and "I heard" not in said
+    assert turn.calls[0].attachments == [str(kept[0])]
+    assert _Speech.calls == [], "no speech service is asked about a recording"
+
+
 # --------------------------------------------------------------------------- #
 # a recording dropped in a watched folder (05-a): the rule's run hands it on
 # --------------------------------------------------------------------------- #

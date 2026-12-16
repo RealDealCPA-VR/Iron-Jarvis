@@ -18,7 +18,9 @@ Protocol: stdin = one JSON object, stdout = one JSON object (ASCII).
 * ``{"op": "transcribe", "path": p, "model": dir, "max_audio_s": n}`` →
   ``{"text": str, "seconds": s}``; with ``"long_s": n`` (idea 33-c, a phone
   voice note) a recording whose container says it is longer than ``n``
-  seconds is not heard at all: ``{"long": true, "duration": s}``;
+  seconds is not heard at all: ``{"long": true, "duration": s}``; one whose
+  container states no length is decoded (never heard) to just past ``n``,
+  and sound still there gives ``{"long": true, "duration": null}``;
 * ``{"op": "check"}`` → decode the one-second clip that ships with the app
   with PyAV only: ``{"seconds": s, "decoder": "pyav"}``.
 * ``{"op": "transcribe_timed", "path": p, "model": dir, "max_audio_s": n,
@@ -197,6 +199,25 @@ def _decode(req: dict) -> dict[str, Any]:
     return {"seconds": round(total / RATE, 3), "decoder": decoder}
 
 
+#: How far past ``long_s`` a voice note of no stated length is decoded to
+#: tell a recording from a message (33-c review), in seconds.
+LONG_PEEK_S = 1.0
+
+
+def _sound_after(path: str, long_s: float) -> bool:
+    """True when the recording at ``path`` still has sound more than half a
+    second past ``long_s`` (decoded only, never heard). A file that cannot be
+    decoded is left to the hearing that follows, which says so."""
+    try:
+        chunks, _decoder = _pcm(path, long_s + LONG_PEEK_S)
+        total = 0
+        for chunk in chunks:
+            total += len(chunk) // 2
+    except Exception:  # noqa: BLE001 — the hearing reports what is wrong
+        return False
+    return total > int((long_s + 0.5) * RATE)
+
+
 def _transcribe(req: dict) -> dict[str, Any]:
     path = str(req.get("path") or "")
     max_s = float(req.get("max_audio_s") or 600)
@@ -207,6 +228,11 @@ def _transcribe(req: dict) -> dict[str, Any]:
         whole = _duration(path)
         if whole > long_s + 0.5:
             return {"long": True, "duration": round(whole, 3)}
+        if whole <= 0.0 and _sound_after(path, long_s):
+            # 33-c review: a container that states no length (a browser's
+            # WebM) is decoded, never heard, just past ``long_s``: sound
+            # still there is a recording too, its length not known.
+            return {"long": True, "duration": None}
     import vosk  # noqa: PLC0415 — native, only in this child
 
     vosk.SetLogLevel(-1)

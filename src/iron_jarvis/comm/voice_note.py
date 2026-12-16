@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -178,6 +179,12 @@ def hear_offline(path: str, model: str) -> "tuple[str, float]":
         timeout=WORK_TIMEOUT_S + WORKER_START_S,
     )
     if out and out.get("long") is True:
+        if out.get("duration") is None:
+            # 33-c review: its container states no length, and the worker
+            # found sound past MAX_AUDIO_S: longer than a message, by how
+            # much not known (``math.inf``; :func:`long_words` says "more
+            # than").
+            return "", math.inf
         try:
             length = float(out.get("duration") or 0.0)
         except (TypeError, ValueError):
@@ -403,6 +410,10 @@ def long_words(name: str, seconds: float) -> str:
     handed to the chat, whose reply says what became of it."""
     from ..documents.recording import length_words
 
+    if not math.isfinite(seconds):
+        # 33-c review: its length is not stated in the file.
+        return (f"Your voice note {name} is more than {length_words(MAX_AUDIO_S)} long, more than a "
+                "message: it is handed to the chat as a recording, to be turned into a transcript and notes.")
     return (f"Your voice note {name} is {length_words(seconds)} long, more than a message of "
             f"{length_words(MAX_AUDIO_S)}: it is handed to the chat as a recording, to be turned into a "
             "transcript and notes.")
