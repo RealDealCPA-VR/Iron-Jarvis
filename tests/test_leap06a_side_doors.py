@@ -533,9 +533,13 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "Notion and custom memory bases' clients (read through the memory tools; a write is "
            "held)"),
     ("platform.py", "sandbox"): (
-        2, "imports the sandboxed shell tool and registers it (registry.register("
+        4, "imports the sandboxed shell tool and registers it (registry.register("
            "SandboxedShellTool())): each call of it then goes through registry.invoke, which "
-           "holds a rehearsal's (test_leap06a_gate); nothing here runs a command"),
+           "holds a rehearsal's (test_leap06a_gate); and 29-c's import and call of "
+           "sandbox.room.note_app_home(config.home) at start-up, which only stores Iron "
+           "Jarvis's own folder's path under the room's status lock (so bubblewrap's room is "
+           "refused while that folder sits in a system folder): it starts no process, sends "
+           "nothing and no run or rehearsal reaches it; nothing here runs a command"),
     ("reflex/commands.py", "remote_agent"): (
         2, "the phone's /agents and /ask commands, typed by the person; no run reaches them"),
     ("reflex/router.py", "remote_agent"): (
