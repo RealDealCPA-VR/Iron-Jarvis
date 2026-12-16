@@ -541,3 +541,11 @@ async def test_the_offered_page_is_escaped_where_it_is_written(pc):
         assert 'href="/chat?thread=a&quot;onmouseover=&quot;x&lt;b&gt;"' in page.text, page.text
         assert 'onmouseover="x' not in page.text
     await door._http.aclose()
+
+
+@pytest.fixture(autouse=True)
+def _remote_on(monkeypatch):
+    """Remote on (the composer's switch, ``config.remote_asks``): these tests
+    pin what an ask says and where it goes once it is sent; the off side, and
+    work started from a destination, are pinned in tests/test_remote_asks.py."""
+    monkeypatch.setattr("iron_jarvis.comm.notifier.remote_asks_on", lambda _notifier: True)

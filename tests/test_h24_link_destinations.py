@@ -1236,3 +1236,11 @@ def test_a_copy_a_forced_line_break_puts_in_order_reaches_no_destination_as_a_li
         rest = text.replace(own, "")
         assert not (L._copy_spans(rest) and "://" in rest), (name, ascii(text))  # noqa: SLF001
         assert "Checks passed" in text, (name, text)
+
+
+@pytest.fixture(autouse=True)
+def _remote_on(monkeypatch):
+    """Remote on (the composer's switch, ``config.remote_asks``): these tests
+    pin what an ask says and where it goes once it is sent; the off side, and
+    work started from a destination, are pinned in tests/test_remote_asks.py."""
+    monkeypatch.setattr("iron_jarvis.comm.notifier.remote_asks_on", lambda _notifier: True)

@@ -318,6 +318,9 @@ export const CONTROLLED_IN_SECTION: Record<string, string> = {
   night_review_notice: "connections-notifications",
   // 17-b: and its phone message, on the same card's "On your phone".
   night_review_phone: "connections-notifications",
+  // Remote: asks for your OK to your phone, on the same card (the composer's
+  // Remote chip changes the same setting).
+  remote_asks: "connections-notifications",
   // 36-c: Quick Ask's notice and taskbar flash, on the card's "On this PC".
   quick_ask_notice: "connections-notifications",
   // Next leaps 16-a: search by meaning's value is a search model, chosen

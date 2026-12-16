@@ -59,6 +59,7 @@ import { CONTINUE_SENTENCE, continuedTitle } from "@/lib/pickUp";
 import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
 import { ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker } from "@/components/buildCode/ModelPicker";
+import { RemoteChip } from "@/components/RemoteChip";
 import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
 import { slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
 import { SLASH_ROWS, pickCommand, slashAt } from "@/lib/buildAppHistory";
@@ -897,6 +898,8 @@ export function StartComposer({
               />
               <ChipProblem field="tool" problem={chipProblem} />
             </div>
+            {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
+            <RemoteChip testId="code-start-remote" />
 
             {showAccount ? (
               <div className="relative">

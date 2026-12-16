@@ -725,3 +725,11 @@ async def test_emergency_stop_stops_every_kind_iron_jarvis_starts_by_itself(tmp_
     hold_auto.gate.set()
     hold_person.gate.set()
     await asyncio.wait_for(person, 60)
+
+
+@pytest.fixture(autouse=True)
+def _remote_on(monkeypatch):
+    """Remote on (the composer's switch, ``config.remote_asks``): these tests
+    pin what an ask says and where it goes once it is sent; the off side, and
+    work started from a destination, are pinned in tests/test_remote_asks.py."""
+    monkeypatch.setattr("iron_jarvis.comm.notifier.remote_asks_on", lambda _notifier: True)

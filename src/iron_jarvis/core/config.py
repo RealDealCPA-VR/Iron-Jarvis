@@ -974,6 +974,12 @@ class Config(BaseModel):
     #: the owner turns it on under Notifications; turning it on from chat
     #: asks every time.
     night_review_phone: bool = False
+    #: Remote (the composer's switch beside the model): while it is ON, an
+    #: ask for your OK (``approval.requested``) also goes to your destinations
+    #: (Slack, Telegram, email...) and can be answered there. OFF (the
+    #: default): asks wait in Iron Jarvis only; nothing is sent and no phone
+    #: answer is taken (``comm/notifier`` and ``comm/prompts`` read it).
+    remote_asks: bool = False
     #: Next leaps 36-c (R4.42): a Quick Ask answer that finished while its
     #: window was closed always gets a small dot (the tray icon, the main
     #: window's taskbar button); this row ADDS a notice ("Your quick answer

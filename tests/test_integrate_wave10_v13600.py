@@ -492,3 +492,11 @@ def test_plug_in_is_retired_in_the_list_every_scan_reads():
     planted = 'def f():\n    raise ValueError("the plug-in did not start")\n'
     found = {w for _line, text in answer_strings(planted) for w in _hits(text)}
     assert found == {"plug-in"}, found
+
+
+@pytest.fixture(autouse=True)
+def _remote_on(monkeypatch):
+    """Remote on (the composer's switch, ``config.remote_asks``): these tests
+    pin what an ask says and where it goes once it is sent; the off side, and
+    work started from a destination, are pinned in tests/test_remote_asks.py."""
+    monkeypatch.setattr("iron_jarvis.comm.notifier.remote_asks_on", lambda _notifier: True)

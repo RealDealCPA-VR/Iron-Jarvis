@@ -273,6 +273,7 @@ export const CODE_WAIT_REREAD_MS = 15_000;
 // too); its two-press timings are re-exported here, where tests read them.
 export { FULL_ARM_GUARD_MS, FULL_DISARM_MS, ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker, type PickerControl, type PickerField } from "@/components/buildCode/ModelPicker";
+import { RemoteChip } from "@/components/RemoteChip";
 import { HandoffWaiting, SwitchConfirm } from "@/components/buildCode/ToolSwitch";
 import {
   SWITCH_ANSWER_LOST,
@@ -2823,6 +2824,8 @@ function SessionPane({
                   testId="code-ask-mode"
                   onChange={(mode, confirm) => void change(confirm ? { mode, confirm: true } : { mode })}
                 />
+                {/* Remote, while the card waits: turn it on to answer from your phone. */}
+                <RemoteChip testId="code-ask-remote" />
               </div>
             </>
           ) : null}
@@ -2983,6 +2986,8 @@ function SessionPane({
                 value={session.mode}
                 onChange={(mode, confirm) => void change(confirm ? { mode, confirm: true } : { mode })}
               />
+              {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
+              <RemoteChip testId="code-remote" />
               <span
                 data-testid="code-account-chip"
                 title={

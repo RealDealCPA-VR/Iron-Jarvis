@@ -66,6 +66,18 @@ export const BELL_SWITCHES: readonly BellSwitch[] = [
     where: "phone",
   },
   {
+    key: "remote_asks",
+    label: "Remote: send asks for my OK to my phone",
+    hint:
+      "On: when a chat, a coding session or any other work needs your OK, the ask also goes to your " +
+      "destinations (Slack, Telegram, email), and you can answer it there. Off: asks wait in Iron " +
+      "Jarvis only, and nothing about them is sent. Asks that must be read where they are answered " +
+      "(a push, a spend, a page click that pays or sends) never go, on or off. Off until you turn it on. " +
+      "The Remote switch beside the model name changes the same setting.",
+    defaultOn: false,
+    where: "phone",
+  },
+  {
     key: "quick_ask_notice",
     label: "Tell me when a quick answer is ready",
     hint:
@@ -232,7 +244,7 @@ export function BellNotices() {
                   <span className="min-w-0">
                     <span className="block text-[13px] text-zinc-200">{sw.label}</span>
                     <span className="block text-[12px] leading-relaxed text-zinc-500">{sw.hint}</span>
-                    {sw.where === "phone" && targets && (
+                    {sw.key === "night_review_phone" && targets && (
                       <span className="block break-words text-[12px] leading-relaxed text-zinc-400" data-testid="phone-targets">
                         {phoneTargetsLine(targets)}
                         {phoneLeftOutLine(targets) && ` ${phoneLeftOutLine(targets)}`}

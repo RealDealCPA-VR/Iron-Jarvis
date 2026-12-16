@@ -971,6 +971,16 @@ def handle_approval_requested(
             # Next leaps 11-a (sixth review): a card for a tool held for the
             # PC waits for the PC; no destination is given an answer for it.
             return []
+        from .notifier import phone_home, remote_asks_on
+
+        #: Remote OFF (``config.remote_asks``, the default): the ask went to
+        #: no destination, so none may answer it, except the one the work
+        #: was started from (``notifier.phone_home``), which it went back to.
+        only: "str | None" = None
+        if not remote_asks_on(notifier):
+            only = phone_home(_event_field(event, "session_id"), getattr(store, "engine", None))
+            if not only:
+                return []
         tool = str(payload.get("tool") or "").strip() or "a tool"
         question = approval_question(tool)
         thread_line = approval_prompt_line(tool)
@@ -988,6 +998,8 @@ def handle_approval_requested(
 
         out: list[dict[str, Any]] = []
         for name in notifier.channels():
+            if only is not None and name != only:
+                continue
             ch = notifier.get(name)
             if ch is None:
                 continue

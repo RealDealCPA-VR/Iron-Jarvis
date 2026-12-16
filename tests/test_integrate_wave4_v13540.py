@@ -403,3 +403,11 @@ def test_the_failure_headlines_name_providers_like_the_model_menu():
     extra = {k: v for k, v in PLAIN_NAMES.items() if k not in ts}
     assert {k: PLAIN_NAMES[k] for k in ts} == ts
     assert extra == {"mock": "the demo model", "auto": "Auto"}
+
+
+@pytest.fixture(autouse=True)
+def _remote_on(monkeypatch):
+    """Remote on (the composer's switch, ``config.remote_asks``): these tests
+    pin what an ask says and where it goes once it is sent; the off side, and
+    work started from a destination, are pinned in tests/test_remote_asks.py."""
+    monkeypatch.setattr("iron_jarvis.comm.notifier.remote_asks_on", lambda _notifier: True)

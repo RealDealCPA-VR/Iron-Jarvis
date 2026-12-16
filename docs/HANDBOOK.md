@@ -129,6 +129,22 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Asks for your OK go to your phone only when Remote is on (v1.749.0)
+
+When a chat or a coding session needs your OK, the ask now waits in Iron
+Jarvis unless you turn on **Remote**: the switch beside the model name, in
+chat, in a coding session's message box, on its waiting card and in the new
+session box. With Remote on, the ask also goes to your destinations (Slack,
+Telegram, email) and you can answer it there; with Remote off, nothing about
+it is sent. If you have no destination yet, pressing **Remote** opens
+**Settings › Notifications** so you can add one. The same switch is the row
+**Remote: send asks for my OK to my phone** on that page, off until you turn
+it on. Work you started from your phone still asks you there, on that
+destination only. Night tasks' asks follow Remote too: turn it on before
+bed if you want to answer them from your phone.
+
+---
+
 ## Merge any coding branch the way Merge all merges, and merge from chat (v1.748.0)
 
 **From a session's Branch view.** A Chat › Code or Build › Code session that

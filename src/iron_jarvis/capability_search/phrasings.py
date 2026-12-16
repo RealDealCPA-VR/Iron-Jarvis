@@ -3034,6 +3034,11 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'quiet the nightly review alert',
         'turn off the review bell',
     ),
+    'remote_asks': (
+        'send permission requests to slack',
+        'let me approve from my phone',
+        'stop sending approvals to my phone',
+    ),
     'night_review_phone': (
         'text me the night review count',
         'send the morning suggestions to my phone',

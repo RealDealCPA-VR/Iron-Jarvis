@@ -1312,6 +1312,18 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Notifications card names them. Off until you turn it on.",
       tier="allow", floor_when=(True,), section="Notifications",
       aliases=("night review on my phone", "night review phone message", "text me the night review")),
+    # Remote: the composer's switch beside the model name. OFF until turned
+    # on; while it is off an ask for your OK waits in Iron Jarvis and goes to
+    # no destination. Turning it on from chat asks every time.
+    S("remote_asks", "Remote: send asks for my OK to my phone", "connections", "bool",
+      "On: when a chat, a coding session or any other work needs your OK, the ask also goes to your "
+      "destinations (Slack, Telegram, email), and you can answer it there. Off: asks wait in Iron "
+      "Jarvis only, and nothing about them is sent. Asks that must be read where they are answered "
+      "(a push, a spend, a page click that pays or sends) never go, on or off. Off until you turn it on. "
+      "The Remote switch beside the model name changes the same setting.",
+      tier="allow", floor_when=(True,), section="Notifications",
+      aliases=("remote", "remote approvals", "send approvals to slack", "approve from my phone",
+               "permission requests to my phone")),
     # Next leaps 36-c (R4.42, the master plan's table of notices: "Quick Ask
     # is ready", once per unseen answer, dot only; this row for the notice
     # and the flash). The DOT is the default and needs no row; this adds a

@@ -2023,6 +2023,9 @@ def build_platform(
     from .phone.links import page_link as _page_link
 
     notifier.page_link = lambda event: _page_link(platform, event)
+    # Remote (the composer's switch): an ask for the user's OK reaches a
+    # destination only while ``config.remote_asks`` is on, read live.
+    notifier.remote_asks = lambda: bool(getattr(platform.config, "remote_asks", False))
     # Iron-Proxy (v1.301.0): constructed always (cheap: no disk, no network,
     # no process); it does nothing until the switch is on and the daemon's
     # lifespan watch loop (or POST /iron-proxy/enable) starts it.

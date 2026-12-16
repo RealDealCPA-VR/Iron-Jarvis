@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.749.0
+
+**Asks for your OK go to your phone only when Remote is on.** When a chat or a coding session needs your OK, the ask now waits in Iron Jarvis unless you turn on **Remote**: the switch beside the model name, in chat, in a coding session's message box, on its waiting card and in the new session box.
+
 ## v1.748.0
 
 **Merge any coding branch the way Merge all merges, and merge from chat.** **From a session's Branch view.** A Chat › Code or Build › Code session that works on a branch of its own now merges the same way **Merge all that passed** merges the night's work.
@@ -77,7 +81,3 @@
 ## v1.733.0
 
 **Figures in a document Iron Jarvis wrote link to where they were read.** When Iron Jarvis writes a document from files it read, the figures it copied into the document are links in the file beside the chat, the same as a figure in a reply (v1.549.0).
-
-## v1.732.0
-
-**A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears.

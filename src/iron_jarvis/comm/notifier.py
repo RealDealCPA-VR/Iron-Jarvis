@@ -1299,6 +1299,41 @@ def _title_only(event: Any) -> Any:
         return event
 
 
+def remote_asks_on(notifier: Any) -> bool:
+    """Is Remote on (``config.remote_asks``): may an ask for the user's OK
+    reach a destination? A notifier with no reader bound keeps asks as they
+    were (True); a reader that fails reads as OFF, so a fault never sends an
+    ask out. Never raises."""
+    reader = getattr(notifier, "remote_asks", None)
+    if reader is None:
+        return True
+    try:
+        return bool(reader())
+    except Exception:  # noqa: BLE001 — an unreadable switch sends nothing
+        return False
+
+
+def phone_home(session_id: Any, engine: Any) -> str:
+    """The destination a session's work was started from (its origin
+    ``comm:<name>``: a message on Slack, Telegram, email), or "". An ask of
+    such work goes back there even while Remote is off. BLOCKING (one read
+    of the session row; the bus runs alert handlers off the loop). Never
+    raises: a session that cannot be read is no phone's work."""
+    sid = str(session_id or "").strip()
+    if not sid or engine is None:
+        return ""
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            row = db.get(Session, sid)
+            origin = str(getattr(row, "origin", "") or "") if row is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+    return origin[len("comm:"):].strip() if origin.startswith("comm:") else ""
+
+
 class Notifier:
     def __init__(
         self,
@@ -1323,6 +1358,11 @@ class Notifier:
         #: ``build_platform``): event -> link, "" for none. None (a notifier
         #: no platform built) adds no link.
         self.page_link: Callable[[Any], str] | None = None
+        #: Remote (the composer's switch, ``config.remote_asks``): whether an
+        #: ask for the user's OK may reach a destination at all. Bound by
+        #: ``build_platform`` to read the live setting at alert time; None (a
+        #: notifier no platform built) keeps every ask as before.
+        self.remote_asks: Callable[[], bool] | None = None
         #: v1.455.0 review: turn id -> the newest provider failure inside that
         #: chat turn, held until the turn ends (:meth:`_said_at_turn_end`).
         self._turn_failures: dict[str, tuple[Any, dict]] = {}
@@ -1676,6 +1716,15 @@ class Notifier:
             # already lists it (``core/approvals.SAFETY_REASONS``).
             from .prompts import _held_card, _safety_card
 
+            # Remote OFF (the default): an ask waits in Iron Jarvis and goes
+            # to NO destination; only the user's own switch sends it out. Work
+            # the user started FROM a destination asks back there alone (they
+            # are away, and that is where the work came from).
+            if not remote_asks_on(self):
+                home = phone_home(_event_field(event, "session_id"), self.engine)
+                if not home or home not in targets:
+                    return {}
+                targets = [home]
             _ask_payload = _event_field(event, "payload", {}) or {}
             if isinstance(_ask_payload, dict) and _safety_card(_ask_payload):
                 return {}

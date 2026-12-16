@@ -483,7 +483,12 @@ def register(app: FastAPI, d) -> None:
                     "listening": listening_status(name, stype, spec) if spec else None,
                 }
             )
-        return {"channels": out}
+        # Remote (the composer's switch beside the model): whether asks for
+        # the user's OK go to these destinations (``config.remote_asks``).
+        return {
+            "channels": out,
+            "remote_asks": bool(getattr(d.platform.config, "remote_asks", False)),
+        }
 
     @app.get("/comm/channel-types")
     def comm_channel_types() -> dict[str, Any]:
