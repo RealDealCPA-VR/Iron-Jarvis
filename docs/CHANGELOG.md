@@ -20,7 +20,7 @@
 
 ## v1.746.0
 
-**Later chats in the folder know what a recording decided.** A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches later work in that folder: a week later, a new chat there asked "what did we agree with them?" answers from the meeting's notes, with the time each thing was said. **On Linux, the sealed room is ready with nothing to download.** On a Linux PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
+**Later chats in the folder know what a recording decided, and recordings can arrive by themselves.** A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches later work in that folder: a week later, a new chat there asked "what did we agree with them?" answers from the meeting's notes, with the time each thing was said. **On Linux, the sealed room is ready with nothing to download.** On a Linux PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
 
 ## v1.745.1
 

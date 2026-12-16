@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Later chats in the folder know what a recording decided (v1.746.0)
+## Later chats in the folder know what a recording decided, and recordings can arrive by themselves (v1.746.0)
 
 A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches
 later work in that folder: a week later, a new chat there asked "what did we
@@ -146,23 +146,41 @@ was said.
 - **A later chat in the same folder is told it under the meeting's title,**
   such as **From the meeting "Weekly sync" (recorded in Weekly sync.m4a; its
   notes: Weekly sync notes.md)**, followed by what was decided and what is
-  still open, each with its time (**[23:05]**). Press that time on the
-  recording's card, in the chat it was handed to, to play it from there.
-  What was still open joins the folder's open items.
+  still open, each with its time (**[23:05]**). Only the lines that carry a
+  time from the notes go under that title; what was decided in the chat
+  itself is told as the chat's own, above it. What was still open joins the
+  folder's open items.
+- **Press the time in the reply** to play the recording from that moment
+  beside the chat. A time two recordings both give stays plain words, since
+  it is not known which one to play.
 - **Notes you take back or change are not used.** Undo the recording's files
   and the recap built from its notes is no longer told, and what it said was
   still open stops showing, at once. Delete or edit the notes file and the
-  same happens within a quarter of an hour. The recap is then written again
-  without those notes, if the chat was used in the last two weeks.
+  same happens within a quarter of an hour, also while Work recaps is off or
+  during Emergency stop. The recap is then written again without those
+  notes, if the chat was used in the last two weeks.
 - **The usual limits hold.** The recap is written by the chat's own model on
   its own account, and never by a model that bills per use, by the demo
   model, or by a model off your network in a Local only chat. It waits while
   a reply is running, counts toward the 30 recaps a day, and is not written
   with Work recaps off (Settings › Memory & you) or during Emergency stop.
 
-Not yet: recordings that arrive by themselves (dropped in a watched folder,
-or a voice note from your phone) and a bigger speech model to download for
-long recordings. Today a recording is handed to a chat.
+**Recordings that arrive by themselves.**
+
+- **A long voice note from your phone** (more than 10 minutes) is no longer
+  cut to its first 10 minutes and read as a message. The phone says it is
+  handed to the chat as a recording, and the chat makes its transcript and
+  notes as for a recording you hand it. A shorter voice note is read as your
+  words, as before.
+- **A recording dropped in a folder a rule watches** can be turned into a
+  transcript and notes by that rule's task: say so when you make the rule
+  ("when a recording lands in Calls, make its transcript and notes"). A task
+  that runs by itself shows no card, so it never sends the transcript to a
+  cloud model for the notes: with no model on this PC or your network, its
+  report says to hand the recording to a chat in that folder and press
+  **Write the notes** on its card.
+
+Not yet: a bigger speech model to download for long recordings.
 
 ---
 
