@@ -230,7 +230,8 @@ export interface SessionRoom {
   door: RoomDoor[];
   /** The ports its page door leads to (none: the room has no page door). */
   ports: number[];
-  /** 29-c: "bwrap" when bubblewrap makes the room (no image, no page door). */
+  /** 29-c: "bwrap" when bubblewrap makes the room (no image, no page door);
+   *  29-d: "wsl" when it is Iron Jarvis's own small Linux on Windows. */
   kind: string;
 }
 
@@ -260,7 +261,7 @@ function decodeRoom(raw: unknown): SessionRoom | null {
     ports: (Array.isArray(r.ports) ? r.ports : [])
       .filter((p): p is number => typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535)
       .slice(0, 4),
-    kind: r.kind === "bwrap" ? "bwrap" : "",
+    kind: r.kind === "bwrap" || r.kind === "wsl" ? r.kind : "",
   };
 }
 
@@ -272,6 +273,10 @@ export function noDoorWords(room: SessionRoom): string {
     // 29-c: the daemon's harness/sealed_session.NO_DOOR_BWRAP, word for word.
     return "It has no page door: in a room bubblewrap makes, each command has a network of its own, so a page served in it cannot be seen here.";
   }
+  if (room.kind === "wsl") {
+    // 29-d: the daemon's sandbox/room_wsl.NO_DOOR, word for word.
+    return "It has no page door: in Iron Jarvis's own small Linux each command has a network of its own, so a page served in it cannot be seen here.";
+  }
   return "It has no page door: this folder's room names no port, so a page served in it cannot be seen here.";
 }
 
@@ -279,7 +284,8 @@ export function noDoorWords(room: SessionRoom): string {
 export function roomHeadline(room: SessionRoom): string {
   if (room.state === "getting_ready") return "Sealed room: getting ready";
   if (room.state === "not_ready") return `Sealed room: not ready (${room.why || "not set up"})`;
-  const named = room.image || (room.kind === "bwrap" ? "bubblewrap" : "");
+  const named =
+    room.image || (room.kind === "bwrap" ? "bubblewrap" : room.kind === "wsl" ? "Iron Jarvis's own small Linux" : "");
   return `Sealed room: ${room.running ? "running" : "ready"}${named ? ` (${named})` : ""}`;
 }
 
@@ -288,6 +294,10 @@ export function roomHoldsWords(room: SessionRoom): string {
     // 29-c: no image: the PC's own programs and the main folder's packages, read-only.
     const pk = room.packages.length ? `, your main folder's ${room.packages.join(" and ")}` : "";
     return `It holds this session's copy of the folder, and shows this PC's system folders and programs${pk}, read-only. No network.`;
+  }
+  if (room.kind === "wsl") {
+    // 29-d: the small Linux's own programs (a shell and git), never Windows' files or programs.
+    return "It holds only this session's copy of the folder and the small Linux's own programs (a shell and git). No network, none of your other files, no Windows programs.";
   }
   const pk = room.packages.length ? `, its packages (${room.packages.join(", ")})` : "";
   return `It holds only this session's copy of the folder${pk}. No network, none of your other files.`;

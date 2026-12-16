@@ -51,15 +51,35 @@ export interface RoomStatus {
   reason: string;
   on: boolean;
   /** 29-c: "bwrap" when bubblewrap makes the room (Linux, no Docker or
-   *  Podman); "" otherwise. */
+   *  Podman); 29-d: "wsl" when it is Iron Jarvis's own small Linux (Windows,
+   *  no Docker or Podman); "" otherwise. */
   kind?: string;
   /** 29-c: the daemon's words beside a room bubblewrap makes (what it is,
    *  and that it is weaker); "" otherwise. */
   note?: string;
 }
 
+/** 29-d: the setup of Iron Jarvis's own small Linux (Windows only; absent
+ *  elsewhere). */
+export interface RoomSetup {
+  /** Windows' own Linux layer is on and the room is not ready: offer the setup. */
+  offer: boolean;
+  /** Windows' own Linux layer is off: say so and open Microsoft's page. */
+  layerOff: boolean;
+  /** Microsoft's page about turning the layer on (only ever learn.microsoft.com). */
+  page: string;
+  /** The card's words: what is downloaded and from where (D-29.3). */
+  card: string;
+  state: "idle" | "running" | "done" | "failed";
+  /** The running step's words. */
+  step: string;
+  /** The last setup's answer (why it failed, or what it found). */
+  words: string;
+}
+
 export interface RoomView extends RoomStatus {
   folders: RoomFolder[];
+  setup?: RoomSetup | null;
 }
 
 export interface RoomPart extends RoomStatus {
@@ -94,7 +114,7 @@ function decodeStatus(r: Record<string, unknown> | null): RoomStatus {
     engine: str(r?.engine, 40),
     reason: str(r?.reason, 400),
     on: r?.on !== false,
-    kind: r?.kind === "bwrap" ? "bwrap" : "",
+    kind: r?.kind === "bwrap" || r?.kind === "wsl" ? r.kind : "",
     note: str(r?.note, 400),
   };
 }
@@ -135,7 +155,31 @@ export function decodeRoomView(raw: unknown): RoomView {
                why: str(x?.why, 400) };
     })
     .filter((f): f is RoomFolder => f !== null);
-  return { ...decodeStatus(r), folders };
+  return { ...decodeStatus(r), folders, setup: decodeSetup(r?.setup) };
+}
+
+/** 29-d: Microsoft's own page only (the app never changes Windows features itself). */
+const MICROSOFT_PAGE = /^https:\/\/learn\.microsoft\.com\/[A-Za-z0-9/_.#-]*$/;
+
+export function decodeSetup(raw: unknown): RoomSetup | null {
+  const x = rec(raw);
+  if (!x) return null;
+  const state = x.state === "running" || x.state === "done" || x.state === "failed" ? x.state : "idle";
+  const page = str(x.page, 300);
+  return {
+    offer: x.offer === true,
+    layerOff: x.layer_off === true,
+    page: MICROSOFT_PAGE.test(page) ? page : "",
+    card: str(x.card, 1500),
+    state,
+    step: str(x.step, 200),
+    words: str(x.words, 600),
+  };
+}
+
+/** 29-d: Settings' press, after the card's yes (the daemon refuses without it). */
+export async function startRoomSetup(): Promise<RoomView> {
+  return decodeRoomView(await post<unknown>("/build/night/room/setup", { confirm: true }));
 }
 
 export async function fetchRoom(): Promise<RoomView> {
@@ -158,6 +202,23 @@ export async function answerRoom(folder: string, answer: "yes" | "no" | "forget"
 
 /** The one name (VOCABULARY.md). */
 export const ROOM_NAME = "Sealed room";
+
+/** 29-d: the setup's words on screen. */
+export const SETUP_PRESS = "Set up the sealed room";
+export const SETUP_YES = "Download and set up";
+export const SETUP_NOT_NOW = "Not now";
+export const LAYER_OFF_WORDS =
+  "The sealed room needs Windows' own Linux layer, which is off on this PC. Iron Jarvis never turns Windows features on itself; Microsoft's page shows how.";
+export const LAYER_OFF_PAGE = "Open Microsoft's page";
+export function setupStepWords(s: Pick<RoomSetup, "step">): string {
+  return `Setting up the sealed room: ${s.step || "starting"}…`;
+}
+
+/** Imageless rooms (29-c bubblewrap, 29-d the small Linux): nothing is
+ *  downloaded per folder, so there is no folder card. */
+export function imageless(kind: string | undefined): boolean {
+  return kind === "bwrap" || kind === "wsl";
+}
 
 /** Settings' line: how the room stands on this PC. */
 export function roomStatusLine(s: Pick<RoomStatus, "ready" | "engine" | "on">): string {
