@@ -32,6 +32,7 @@
  */
 
 import { clientPrefPath, isClientPrefId } from "@/lib/clients";
+import { decodeMinutes } from "@/lib/meetingMinutes";
 
 /** How long the pop-up stays when nothing holds it (about eight seconds). */
 export const SHOW_MS = 8000;
@@ -78,6 +79,9 @@ export interface MemoryUsedItem {
   /** A recap: its lines as the reply was told them (15-b: That's wrong
    *  withdraws the ONE line the owner picks, never the whole recap). */
   lines?: string[];
+  /** Idea 33-c: a recap's times told under a meeting's title, each with the
+   *  one recording it was said in (lib/meetingMinutes). */
+  minutes?: { recording: string; seconds: number }[];
 }
 
 const KINDS: readonly MemoryKind[] = [
@@ -206,6 +210,10 @@ export function decodeMemoryUsed(raw: unknown): MemoryUsedItem[] {
         .filter(Boolean)
         .slice(0, RECAP_LINES);
       if (lines.length) item.lines = lines;
+    }
+    if (kind === "recap") {
+      const minutes = decodeMinutes(o.minutes);
+      if (minutes.length) item.minutes = minutes;
     }
     if (kind === "client_preference") {
       const client = str(o.client, 40);

@@ -34,6 +34,8 @@ import { MediaGroup, ZoomableImage } from "@/components/MediaLightbox";
 import { ExcelCellLink } from "@/components/ExcelCellLink";
 import { parseExcelCellHref } from "@/lib/excelCellLink";
 import { SourceLink } from "@/components/SourceLink";
+import { MinuteLink } from "@/components/chat/MinuteLink";
+import { parseMinuteHref } from "@/lib/meetingMinutes";
 import { parseSourceHref } from "@/lib/sourceLink";
 import { isLocalMediaRef, localMediaSrc, localPathOf } from "@/lib/mediaLightbox";
 import { blankDraftFence, DraftCard, draftFromFence, fenceLang } from "@/components/chat/DraftCard";
@@ -278,6 +280,10 @@ function MarkdownLink({ children, href }: { children?: ReactNode; href?: string 
   // ("#source/<id>"), or one with no record ("#source/none").
   const place = parseSourceHref(href);
   if (place) return <SourceLink target={place}>{children}</SourceLink>;
+  // Idea 33-c: a meeting's minute in a later chat ("#minute/<id>/<seconds>",
+  // drawn by lib/meetingMinutes from the reply's own record) plays it.
+  const minute = parseMinuteHref(href);
+  if (minute) return <MinuteLink recording={minute.recording} seconds={minute.seconds}>{children}</MinuteLink>;
   return (
     <a
       href={href}

@@ -240,6 +240,7 @@ import { canvasForSend, isCanvasFile } from "@/lib/canvasSelection";
 import { PreferenceSuggestion } from "@/components/chat/PreferenceSuggestion";
 // Next leaps 15-a: "From memory" — what the reply was given from memory.
 import { MemoryUsed, MemoryUsedHidden } from "@/components/chat/MemoryUsed";
+import { linkMinutes, minutesOf } from "@/lib/meetingMinutes";
 import { CheckedWithDoubleCheck } from "@/components/chat/DoubleCheck";
 import { checkedForSave, decodeChecked } from "@/lib/checked";
 import { decodeDoubleCheck, doubleCheckForSave } from "@/lib/doubleCheck";
@@ -3925,6 +3926,9 @@ const MessageRow = memo(function MessageRow({
   // (a reopened thread hands back whatever the disk held).
   const memoryUsed = decodeMemoryUsed(m.used);
   const memoryMore = memoryUsed.length ? decodeUsedMore(m.usedMore) : 0;
+  // Idea 33-c: a time in brackets the reply repeats from a meeting's notes
+  // it was told plays that recording (the same string when there is none).
+  const withMinutes = linkMinutes(m.content, minutesOf(memoryUsed));
   // The intelligence plan, release 5: what Iron Jarvis checked on the files
   // this reply made, decoded again (a reopened thread hands back whatever
   // the disk held); null draws nothing.
@@ -3977,7 +3981,7 @@ const MessageRow = memo(function MessageRow({
       <Bubble role="assistant">
         {/* v1.325.0: a selection in here offers "Quote". */}
         <div data-quote-source>
-          <MemoMarkdown content={m.content} />
+          <MemoMarkdown content={withMinutes} />
         </div>
       </Bubble>
       {/* v1.324.0: an app resource the user attached that could not be read
