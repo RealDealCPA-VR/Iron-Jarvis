@@ -2094,7 +2094,7 @@ def _next_run_job(platform: Any, *, now: datetime, start: datetime,
             none(WHY_REPEAT)
             continue
         # From here on the answer is "later", never "never".
-        if not early and prior is not None and prior.asked and prior.created_at is not None and \
+        if prior is not None and prior.asked and prior.created_at is not None and \
                 (now - prior.created_at).total_seconds() < REWRITE_GAP_S:
             stats["waiting"].append(WAIT_RECENT)
             _wait(wid, REWRITE_GAP_S - (now - prior.created_at).total_seconds())
@@ -2418,7 +2418,7 @@ def _next_tool_job(platform: Any, *, now: datetime, start: datetime,
             none(WHY_PAY)
             continue
         # From here on the answer is "later", never "never".
-        if not early and prior is not None and prior.asked and prior.created_at is not None and \
+        if prior is not None and prior.asked and prior.created_at is not None and \
                 (now - prior.created_at).total_seconds() < REWRITE_GAP_S:
             stats["waiting"].append(WAIT_RECENT)
             _wait(wid, REWRITE_GAP_S - (now - prior.created_at).total_seconds())
