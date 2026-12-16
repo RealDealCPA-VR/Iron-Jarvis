@@ -365,6 +365,11 @@ def _isolate(monkeypatch) -> None:
 
     monkeypatch.setattr(R, "_STATUS", {"at": -1e9, "value": None})
     monkeypatch.setattr(R, "_BWRAP_STATUS", {"at": -1e9, "value": None})
+    # 29-d: Iron Jarvis's own small Linux is never this test's room either.
+    from iron_jarvis.sandbox import room_wsl as RW
+
+    monkeypatch.setattr(R, "_WSL_STATUS", {"at": -1e9, "value": None})
+    monkeypatch.setattr(RW, "NAMES", ())
     monkeypatch.setattr(R, "_SEALED", {})
     monkeypatch.setattr(R, "_ROOMS", {})
     # 29-c: the fake engine is THIS test's only room: a real bubblewrap on a

@@ -14,9 +14,10 @@ yes that names where the download comes from, D-29.3):
 
 1. Windows' own Linux layer must already be on (``wsl.exe --status``). If it
    is not, the app says so and opens Microsoft's page (:data:`PAGE`). It NEVER
-   turns a Windows feature on itself: no line this module builds holds
-   ``--install``, ``--update``, ``--set-default…`` or a feature switch
-   (:data:`NEVER_WSL_ARGS`, pinned by ``tests/test_sealed_room_wsl_plan``).
+   turns a Windows feature on itself: no line this module builds holds a
+   switch that installs, updates or turns on anything of Windows, or changes
+   its Linux layer's defaults (:data:`NEVER_WSL_ARGS`, pinned by
+   ``tests/test_sealed_room_wsl_plan``).
 2. A PINNED, CHECKSUMMED base is downloaded (:data:`BASES`: Alpine Linux's
    mini root file system, its size and SHA-256 written here) and refused
    unless both match.
@@ -1258,7 +1259,7 @@ def setup_view(home: Any, st: "R.Status | None" = None) -> "dict[str, Any] | Non
         "offer": not st.ready and not layer_off and st.reason != NO_HOME,
         "layer_off": layer_off,
         "page": PAGE,
-        "words": SETUP_WORDS,
+        "card": SETUP_WORDS,
         "source": SOURCE,
         **job,
     }

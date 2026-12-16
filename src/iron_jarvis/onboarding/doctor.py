@@ -1109,9 +1109,9 @@ def check_sealed_room() -> dict:
                        f"Sealed room: ready ({st.engine.label}). Night tasks can run their commands in it.{extra}",
                        level=RECOMMENDED)
     fix = "Install Docker Desktop or Podman with Linux containers (optional: only night tasks use it)."
-    if sys.platform == "win32":
-        from ..sandbox import room_wsl as RW
+    from ..sandbox import room_wsl as RW
 
+    if RW.on_windows():
         # 29-d: on Windows, Iron Jarvis's own small Linux is the other way.
         fix = WSL_FIX_OFF if RW.NO_WSL in st.reason else WSL_FIX
     elif _ON_LINUX:

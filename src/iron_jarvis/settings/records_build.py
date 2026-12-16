@@ -2925,7 +2925,7 @@ class NightRoomSetTool(_FolderTool):
         "the folder of the Python or Node its commands use when that is installed elsewhere, such as the "
         "user's home folder; on Windows with no Docker or Podman it is Iron Jarvis's own small Linux, set up once "
         "for the whole PC, which holds the task's own copy of the folder and only its own programs, a shell and "
-        "git, with no Python or Node; it needs Docker or Podman, on Linux bubblewrap, or on Windows that small "
+        "git, with no Python or Node; it needs Docker or Podman, or on Linux bubblewrap, or on Windows that small "
         "Linux). `answer` \"yes\" = use it: with Docker or Podman, "
         "Iron Jarvis keeps its own first guess from the folder's files (the image it downloads and the install "
         "step that fetches the project's packages once before each task, with the internet on); the user's "
