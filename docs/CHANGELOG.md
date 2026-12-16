@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.748.0
+
+**Merge any coding branch the way Merge all merges, and merge from chat.** **From a session's Branch view.** A Chat › Code or Build › Code session that works on a branch of its own now merges the same way **Merge all that passed** merges the night's work.
+
 ## v1.747.0
 
 **Search the public list of extensions.** When the extension you want is not in the **Directory**, you can look for it in the official public list of extensions, from the Directory's own search.
@@ -52,7 +56,7 @@
 
 ## v1.738.0
 
-**Merge any coding branch the way Merge all merges, and merge from chat.** **From a session's Branch view.** A Chat › Code or Build › Code session that works on a branch of its own now merges the same way **Merge all that passed** merges the night's work. **Point at a row or card, and ask about it.** In **Chat beside**, press **Point** (beside the send button), then click a row or a card on the page: a schedule, a watcher, a rule, a setting.
+**Point at a row or card, and ask about it.** In **Chat beside**, press **Point** (beside the send button), then click a row or a card on the page: a schedule, a watcher, a rule, a setting.
 
 ## v1.737.0
 
@@ -77,7 +81,3 @@
 ## v1.732.0
 
 **A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears.
-
-## v1.731.0
-
-**Type into a document beside the chat, and look back through its versions.** The canvas beside the chat (a Word document or a markdown file, see "Change one part of a document, beside the chat") now takes your own typing too, and keeps every change as a **version** you can look back through.
