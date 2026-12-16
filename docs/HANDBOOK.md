@@ -445,8 +445,10 @@ your works share a shortened name.
 
 ## Tonight's plan, across your accounts and your own models (v1.746.0)
 
-**Coding sessions › Tonight** now shows a plan for the night before it
-starts, in one line:
+Before the night starts, **Tonight** (the moon beside **New session** in
+**Chat › Code**) now shows where each queued task will run: on which of your
+accounts, on one of your own local models, or after an account's reset. It
+says so in one line:
 
 > Tonight's plan: 3 tasks on Account A, 2 on Account B, 1 on the local model
 > qwen3-coder:30b on this PC, 1 waits for Account A's reset at 2:10 AM.
