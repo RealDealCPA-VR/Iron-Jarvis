@@ -467,7 +467,9 @@ your list. Each one goes:
 - else, only if you marked it **Any model**, on one of your own local models
   (this PC, or a model server on your own network that you added). Never a
   model a paired computer shares, and never one whose calls leave your
-  network;
+  network. The tasks it puts on a local model all start on the same one (the
+  top of your local ladder, else the largest), and **Night tasks at once**
+  still caps how many run together, so on a PC with little memory keep it low;
 - else it waits for its account's reset, with **Start anyway** and **Wait for
   the reset** as before.
 
