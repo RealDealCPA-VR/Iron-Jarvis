@@ -129,6 +129,43 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Later chats in the folder know what a recording decided (v1.746.0)
+
+A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches
+later work in that folder: a week later, a new chat there asked "what did we
+agree with them?" answers from the meeting's notes, with the time each thing
+was said.
+
+- **Soon after the notes are written,** that chat's short recap (see *Jarvis
+  writes a short recap of finished work*) is written at Iron Jarvis's next
+  look, within a few minutes, without waiting for the chat to go quiet. It
+  is asked for once; after that the chat's recap follows the usual rules.
+  Its model reads the recording's notes as well as the chat, and Iron Jarvis
+  checks every line against both: a time, a number, a quoted phrase or a
+  file name that is in neither is left out.
+- **A later chat in the same folder is told it under the meeting's title,**
+  such as **From the meeting "Weekly sync" (recorded in Weekly sync.m4a; its
+  notes: Weekly sync notes.md)**, followed by what was decided and what is
+  still open, each with its time (**[23:05]**). Press that time on the
+  recording's card, in the chat it was handed to, to play it from there.
+  What was still open joins the folder's open items.
+- **Notes you take back or change are not used.** Undo the recording's files
+  and the recap built from its notes is no longer told, and what it said was
+  still open stops showing, at once. Delete or edit the notes file and the
+  same happens within a quarter of an hour. The recap is then written again
+  without those notes, if the chat was used in the last two weeks.
+- **The usual limits hold.** The recap is written by the chat's own model on
+  its own account, and never by a model that bills per use, by the demo
+  model, or by a model off your network in a Local only chat. It waits while
+  a reply is running, counts toward the 30 recaps a day, and is not written
+  with Work recaps off (Settings › Memory & you) or during Emergency stop.
+
+Not yet: recordings that arrive by themselves (dropped in a watched folder,
+or a voice note from your phone) and a bigger speech model to download for
+long recordings. Today a recording is handed to a chat.
+
+---
+
 ## Tonight's plan, across your accounts and your own models (v1.750.0)
 
 Before the night starts, **Tonight** (the moon beside **New session** in
