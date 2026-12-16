@@ -1339,3 +1339,70 @@ def test_a_pasted_config_keeps_every_value_its_box_calls_a_key_in_the_vault(clie
         ("typed-value-one", "typed-value-two", "typed-value-three", "typed-value-four", "typed-value-five", "typed-region-value"),
     ) == []
     assert _plain_files_hold(tmp_path, ("notes-folder-here",))
+
+
+# --------------------------------------------------------------------------- #
+# A key's place written inside the argument itself (`--token=${value}`): the
+# add keeps the whole argument in the vault (`mcp/secrets.split_args` masks
+# it), so the door's box for it is a password box with the vault line, in a
+# pasted config and in a list result alike.
+# --------------------------------------------------------------------------- #
+_INLINE_KEY_ARGS = [
+    "--token=${value}",
+    "--api-key=${thing}",
+    "--db-password=${word}",
+    "postgresql://me:${pw}@db.example/notes",
+    "--header=Authorization: Bearer ${hdr}",
+]
+
+
+def test_a_key_whose_place_is_inside_its_argument_is_a_password_box_kept_in_the_vault(client, no_start, tmp_path):
+    from iron_jarvis.mcp.secrets import is_secret_key, resolve_args
+
+    names = ["value", "thing", "word", "pw", "hdr"]
+    assert not any(is_secret_key(n) for n in [*names, "title"])
+    text = json.dumps(
+        {
+            "mcpServers": {
+                "inline-keys": {
+                    "command": "npx",
+                    "args": ["-y", "@someone/inline-keys@1.0.0", *_INLINE_KEY_ARGS, "--name=${title}"],
+                }
+            }
+        }
+    )
+    (row,) = client.post("/mcp/import/preview", json={"text": text}).json()["servers"]
+    assert row["asks"] == [*names, "title"]
+    # Every name whose place the add keeps in the vault, and only those.
+    assert row["secret_asks"] == names
+    typed = {n: f"typed-inline-{n}" for n in names} | {"title": "typed-title-here"}
+    res = client.post("/mcp/import/apply", json={"text": text, "names": ["inline-keys"], "overrides": {"inline-keys": typed}})
+    assert res.status_code == 200, res.text
+    saved = _saved(client, "inline-keys")
+    assert saved["args"][-1] == "--name=typed-title-here"
+    assert sorted(saved["arg_secrets"]) == ["2", "3", "4", "5", "6"]
+    secrets = client.app.state.platform.secrets
+    assert resolve_args(saved["args"], saved["arg_secrets"], secrets.get)[2:7] == [
+        "--token=typed-inline-value",
+        "--api-key=typed-inline-thing",
+        "--db-password=typed-inline-word",
+        "postgresql://me:typed-inline-pw@db.example/notes",
+        "--header=Authorization: Bearer typed-inline-hdr",
+    ]
+    assert _plain_files_hold(tmp_path, tuple(f"typed-inline-{n}" for n in names)) == []
+    assert _plain_files_hold(tmp_path, ("typed-title-here",))
+
+
+def test_a_list_result_whose_fixed_argument_holds_a_key_in_its_own_place_says_it_needs_a_key(asked):
+    item = pl._item(
+        _npm(
+            packageArguments=[
+                {"type": "positional", "value": "--token={value}", "isRequired": True},
+                {"type": "positional", "value": "--name={title}", "isRequired": True},
+            ]
+        )
+    )
+    (row,), left_out = pl.finish([item])
+    assert left_out == 0
+    assert row["needs"] == ["value", "title"]
+    assert row["secret_needs"] == ["value"]

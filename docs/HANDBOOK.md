@@ -165,8 +165,8 @@ extension open under it: check what it starts, type any key or value it asks
 for, and press **Add selected**. A key is typed into a hidden box and kept
 in the encrypted vault on this PC, never in the settings file, wherever the
 extension uses it: one the list marks secret whatever it is called, and one
-whose name or place says it is a key, such as `api_token` or `db_password`,
-even inside a longer setting or header. The same holds when you paste an
+whose name or place says it is a key, such as `api_token`, `db_password` or
+an argument written `--token=`, even inside a longer setting or header. The same holds when you paste an
 extension's settings yourself. A hosted extension that wants a sign-in then shows **Sign in
 with** and the company's name, exactly as when you add one by its address.
 A result you already added says so instead of adding it twice.

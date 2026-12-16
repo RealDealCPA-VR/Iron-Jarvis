@@ -471,8 +471,9 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
     :func:`mcp.secrets.is_secret_key`, the rule the dashboard's
     ``looksSecretName`` copies), a place the add keeps in the vault by its
     own name (a secret-named setting or header, the argument after a
-    secret-named flag), or a name another secret fill asks for. Never
-    raises."""
+    secret-named flag, an argument that is a key's place by itself such as
+    ``--token=${value}``: :func:`_arg_kept_by_place`), or a name another
+    secret fill asks for. Never raises."""
     try:
         fills: list[dict[str, Any]] = []
         marked = spec.secret_inputs
@@ -524,14 +525,14 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
             found = _open_placeholders(text)
             if found:
                 names = {ph: name for ph, name in found}
-                after_flag = i > 0 and _secret_flag(spec.args[i - 1])
+                kept = (i > 0 and _secret_flag(spec.args[i - 1])) or _arg_kept_by_place(text, found)
                 fills.append(
                     {
                         "where": "arg",
                         "key": i,
                         "template": text,
                         "names": names,
-                        **_secret(found, after_flag),
+                        **_secret(found, kept),
                     }
                 )
         _spread_secret(fills)
@@ -541,10 +542,35 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
     return spec
 
 
+#: What :func:`_arg_kept_by_place` writes in for each placeholder: a plain
+#: word that no rule of ``detections.redact.mask`` hides by its own shape, so
+#: only the place around it can make the argument hidden.
+_PLAIN_FILL = "plainword"
+
+
+def _arg_kept_by_place(text: str, found: list[tuple[str, str]]) -> bool:
+    """Next leaps 45-b: True when the add keeps argument ``text`` in the vault
+    by its own place, whatever is typed: ``mcp.secrets.split_args`` hides an
+    argument that ``detections.redact.mask`` changes (``--token=${value}``,
+    ``--api-key=${x}``, ``postgresql://me:${pw}@host/db``, ``Authorization:
+    Bearer ${t}``), so with a plain word filled in for every placeholder the
+    argument is masked by its place alone. Never raises (False)."""
+    try:
+        from ..detections.redact import mask
+
+        sample = text
+        for ph, _name in found:
+            sample = sample.replace(ph, _PLAIN_FILL)
+        return mask(sample) != sample
+    except Exception:  # noqa: BLE001 — a parser never raises into a route
+        return False
+
+
 def _is_secret_fill(found: list[tuple[str, str]], place: bool, marked: frozenset[str]) -> bool:
     """Next leaps 45-b: one fill's value is a key when its ``place`` is one
     the add keeps in the vault by its own name (a secret-named setting or
-    header, the argument after a secret-named flag), when one of its
+    header, the argument after a secret-named flag, an argument the add
+    masks by its own place), when one of its
     placeholders is a name the config marks as a password (``marked``), or
     when a placeholder's own name reads as a key (``api_token``,
     ``db_password``; :func:`mcp.secrets.is_secret_key`).
