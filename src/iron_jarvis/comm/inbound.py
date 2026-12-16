@@ -1190,7 +1190,15 @@ class InboundPoller:
             out.voice_path = voice.path
             kept_in = await asyncio.to_thread(media.folder_words, voice.folder, cfg)
             heard = await self._hear(name, msg, voice, tid=tid, kept_in=kept_in)
-            if heard.text:
+            if heard.long_s:
+                # Idea 33-c: too long to be a message: the recording itself
+                # rides the turn as an attached file, so the chat hands it to
+                # ``transcribe_recording`` (armed by its type) and its
+                # transcript and checked notes are made as for a recording
+                # handed to a chat; nothing of it is read as words.
+                out.voice_path = ""
+                lines.append(VN.long_words(voice.name, heard.long_s))
+            elif heard.text:
                 out.heard = heard.text
                 lines.append(VN.heard_line(heard))
             elif heard.ask:

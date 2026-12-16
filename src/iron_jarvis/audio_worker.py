@@ -16,7 +16,9 @@ Protocol: stdin = one JSON object, stdout = one JSON object (ASCII).
   ``{"seconds": s, "decoder": "pyav" | "wave"}`` (the doctor's check, and a
   test of the child itself);
 * ``{"op": "transcribe", "path": p, "model": dir, "max_audio_s": n}`` →
-  ``{"text": str, "seconds": s}``;
+  ``{"text": str, "seconds": s}``; with ``"long_s": n`` (idea 33-c, a phone
+  voice note) a recording whose container says it is longer than ``n``
+  seconds is not heard at all: ``{"long": true, "duration": s}``;
 * ``{"op": "check"}`` → decode the one-second clip that ships with the app
   with PyAV only: ``{"seconds": s, "decoder": "pyav"}``.
 * ``{"op": "transcribe_timed", "path": p, "model": dir, "max_audio_s": n,
@@ -196,10 +198,17 @@ def _decode(req: dict) -> dict[str, Any]:
 
 
 def _transcribe(req: dict) -> dict[str, Any]:
-    import vosk  # noqa: PLC0415 — native, only in this child
-
     path = str(req.get("path") or "")
     max_s = float(req.get("max_audio_s") or 600)
+    long_s = float(req.get("long_s") or 0)
+    if long_s > 0:
+        # 33-c: a voice note too long to be a message is handed on as a
+        # recording, so nothing of it is heard here (one length read).
+        whole = _duration(path)
+        if whole > long_s + 0.5:
+            return {"long": True, "duration": round(whole, 3)}
+    import vosk  # noqa: PLC0415 — native, only in this child
+
     vosk.SetLogLevel(-1)
     model = vosk.Model(str(req.get("model") or ""))
     rec = vosk.KaldiRecognizer(model, RATE)

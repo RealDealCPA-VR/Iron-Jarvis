@@ -116,6 +116,10 @@ class Heard:
     #: The kind of service asked about (``_voice_backend``'s label: "openai",
     #: "stt" or "custom"), for the question's words.
     ask_label: str = ""
+    #: Idea 33-c: the voice note is longer than :data:`MAX_AUDIO_S` (its
+    #: length in seconds): it is not a message, it is a recording, handed to
+    #: the chat as one (a transcript and notes, ``transcribe_recording``).
+    long_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -163,18 +167,28 @@ def _ask_worker(request: dict, timeout: float) -> "dict | None":
     return out if isinstance(out, dict) else None
 
 
-def hear_offline(path: str, model: str) -> str:
-    """The words the offline model hears in the recording at ``path`` ("" when
-    none, or when the worker failed or stalled). BLOCKING."""
+def hear_offline(path: str, model: str) -> "tuple[str, float]":
+    """``(the words the offline model hears in the recording at path, 0.0)``
+    ("" when none, or when the worker failed or stalled), or, idea 33-c,
+    ``("", its length)`` for a recording longer than :data:`MAX_AUDIO_S`,
+    which is not heard here at all. BLOCKING."""
     out = _ask_worker(
-        {"op": "transcribe", "path": str(path), "model": str(model), "max_audio_s": MAX_AUDIO_S},
+        {"op": "transcribe", "path": str(path), "model": str(model), "max_audio_s": MAX_AUDIO_S,
+         "long_s": MAX_AUDIO_S},
         timeout=WORK_TIMEOUT_S + WORKER_START_S,
     )
+    if out and out.get("long") is True:
+        try:
+            length = float(out.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            length = 0.0
+        if length > MAX_AUDIO_S:
+            return "", length
     if not out or out.get("error"):
         if out and out.get("error"):
             log.info("voice note: the offline model could not read it: %s", str(out["error"])[:200])
-        return ""
-    return " ".join(str(out.get("text") or "").split())
+        return "", 0.0
+    return " ".join(str(out.get("text") or "").split()), 0.0
 
 
 def service_name(label: str, url: str) -> str:
@@ -254,7 +268,11 @@ async def transcribe_note(
     offline_tried = False
     if model:
         offline_tried = True
-        text = await asyncio.to_thread(hear_offline, path, str(model))
+        text, long_s = await asyncio.to_thread(hear_offline, path, str(model))
+        if long_s:
+            # 33-c: a recording, not a message: nothing of it is heard as
+            # words, and no speech service is asked.
+            return Heard(long_s=long_s)
         if text:
             return Heard(text=text)
     svc = await current_service(deps)
@@ -377,6 +395,17 @@ def changed_words(who: str, label: str = "", *, waiting: int = 1) -> str:
     and the yes: the yes was for the other one, so the phone asks again."""
     return ("The speech service in Settings changed since I asked. "
             f"{ask_words(who, label, waiting=waiting)}")
+
+
+def long_words(name: str, seconds: float) -> str:
+    """Idea 33-c: the phone's receipt for a voice note too long to be a
+    message. It promises nothing the turn may not do: the recording is
+    handed to the chat, whose reply says what became of it."""
+    from ..documents.recording import length_words
+
+    return (f"Your voice note {name} is {length_words(seconds)} long, more than a message of "
+            f"{length_words(MAX_AUDIO_S)}: it is handed to the chat as a recording, to be turned into a "
+            "transcript and notes.")
 
 
 def heard_line(heard: Heard) -> str:
