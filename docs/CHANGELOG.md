@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.750.0
+
+**Tonight's plan, across your accounts and your own models.** Before the night starts, **Tonight** (the moon beside **New session** in **Chat › Code**) now shows where each queued task will run: on which of your accounts, on one of your own local models, or after an account's reset.
+
 ## v1.749.0
 
 **Asks for your OK go to your phone only when Remote is on.** When a chat or a coding session needs your OK, the ask now waits in Iron Jarvis unless you turn on **Remote**: the switch beside the model name, in chat, in a coding session's message box, on its waiting card and in the new session box.
@@ -77,7 +81,3 @@
 ## v1.734.0
 
 **Start coding work on another of your computers.** Coding work you start from your phone can now run on another computer you paired with this one.
-
-## v1.733.0
-
-**Figures in a document Iron Jarvis wrote link to where they were read.** When Iron Jarvis writes a document from files it read, the figures it copied into the document are links in the file beside the chat, the same as a figure in a reply (v1.549.0).

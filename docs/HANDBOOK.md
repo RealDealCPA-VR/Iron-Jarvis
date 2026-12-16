@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.749.0 (2026-11-19).*
+holds itself to. Current as of v1.750.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,65 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Tonight's plan, across your accounts and your own models (v1.750.0)
+
+Before the night starts, **Tonight** (the moon beside **New session** in
+**Chat › Code**) now shows where each queued task will run: on which of your
+accounts, on one of your own local models, or after an account's reset. It
+says so in one line:
+
+> Tonight's plan: 3 tasks on Account A, 2 on Account B, 1 on the local model
+> qwen3-coder:30b on this PC, 1 waits for Account A's reset at 2:10 AM.
+
+It is worked out from each account's last usage reads (measured) and how big
+earlier night tasks in each folder were (estimated), and it is made again
+through the night with the newest reads, so when a task ends or a read shows
+more room, the tasks after it are placed again. The tasks keep the order of
+your list. Each one goes:
+
+- on the account it would run on anyway, while that account has room after
+  the tasks before it;
+- else, if you did not pick its account, on another account of the same
+  account group that has room (the row says why: "…, and tonight's tasks
+  before it need about 48% of it. Starting on Account B.");
+- else, only if you marked it **Any model**, on one of your own local models
+  (this PC, or a model server on your own network that you added). Never a
+  model a paired computer shares, and never one whose calls leave your
+  network. The tasks it puts on a local model all start on the same one (the
+  top of your **Local model ladder** in Settings, else the largest), and **Night tasks at once**
+  still caps how many run together, so on a PC with little memory keep it low;
+- else it waits for its account's reset, with **Start anyway** and **Wait for
+  the reset** as before.
+
+A task you gave a model or an account keeps it. Local only tasks and tasks
+asked of the council run exactly as you set them. Nothing is planned while
+Emergency stop is on, and with nothing known yet (fewer than three earlier
+tasks in a folder, or no usage read) there is no plan line and nothing moves.
+
+**Any model** is a new choice under **Runs on** when you add or edit a task.
+It cannot be picked together with a model, an account, the team or the
+council. The account choice shows only beside a model, so when you edit a
+task that had a model and an account and pick Any model (or the team, the
+council or your default model), its account is cleared with the model. A
+task queued from a board card runs on its own session's model, and a fix to
+Iron Jarvis itself runs on its own model, so neither can be marked Any
+model. Local only work runs on this PC as it is set, so it cannot be marked
+Any model either: the edit says so, and a Local only chat that asks for it
+says the task was queued without it.
+
+**From chat:** say that any model will do when you queue a task for tonight
+("queue tidying the site for tonight, any model will do"), and it is marked
+Any model. Chat's list of tonight's tasks gives the plan line before the
+tasks, and each task the plan moves or holds says why.
+
+For you: the night now counts the tasks before each one, so a task that
+would run its account out partway through because of them waits for the
+reset (or, with an account group, starts on another account of it) instead
+of stopping halfway. No task goes to a local model unless you mark it Any
+model.
 
 ---
 
@@ -440,65 +499,6 @@ the reply still asks you which you mean.
 For you, nothing changes unless you have clients and ask about your day
 (in any chat, a client's or not), an answer reads like an order, or two of
 your works share a shortened name.
-
----
-
-## Tonight's plan, across your accounts and your own models (v1.746.0)
-
-Before the night starts, **Tonight** (the moon beside **New session** in
-**Chat › Code**) now shows where each queued task will run: on which of your
-accounts, on one of your own local models, or after an account's reset. It
-says so in one line:
-
-> Tonight's plan: 3 tasks on Account A, 2 on Account B, 1 on the local model
-> qwen3-coder:30b on this PC, 1 waits for Account A's reset at 2:10 AM.
-
-It is worked out from each account's last usage reads (measured) and how big
-earlier night tasks in each folder were (estimated), and it is made again
-through the night with the newest reads, so when a task ends or a read shows
-more room, the tasks after it are placed again. The tasks keep the order of
-your list. Each one goes:
-
-- on the account it would run on anyway, while that account has room after
-  the tasks before it;
-- else, if you did not pick its account, on another account of the same
-  account group that has room (the row says why: "…, and tonight's tasks
-  before it need about 48% of it. Starting on Account B.");
-- else, only if you marked it **Any model**, on one of your own local models
-  (this PC, or a model server on your own network that you added). Never a
-  model a paired computer shares, and never one whose calls leave your
-  network. The tasks it puts on a local model all start on the same one (the
-  top of your **Local model ladder** in Settings, else the largest), and **Night tasks at once**
-  still caps how many run together, so on a PC with little memory keep it low;
-- else it waits for its account's reset, with **Start anyway** and **Wait for
-  the reset** as before.
-
-A task you gave a model or an account keeps it. Local only tasks and tasks
-asked of the council run exactly as you set them. Nothing is planned while
-Emergency stop is on, and with nothing known yet (fewer than three earlier
-tasks in a folder, or no usage read) there is no plan line and nothing moves.
-
-**Any model** is a new choice under **Runs on** when you add or edit a task.
-It cannot be picked together with a model, an account, the team or the
-council. The account choice shows only beside a model, so when you edit a
-task that had a model and an account and pick Any model (or the team, the
-council or your default model), its account is cleared with the model. A
-task queued from a board card runs on its own session's model, and a fix to
-Iron Jarvis itself runs on its own model, so neither can be marked Any
-model. Local only work runs on this PC as it is set, so it cannot be marked
-Any model either: the edit says so, and a Local only chat that asks for it
-says the task was queued without it.
-
-**From chat:** say that any model will do when you queue a task for tonight
-("queue tidying the site for tonight, any model will do"), and it is marked
-Any model. Chat's list of tonight's tasks gives the plan line before the
-tasks, and each task the plan moves or holds says why.
-
-For you: the night now counts the tasks before each one, so a task that
-would run its account out partway through because of them waits for the
-reset (or, with an account group, starts on another account of it) instead
-of stopping halfway. No task goes to a local model unless you mark it Any
-model.
 
 ---
 
