@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.744.0
+
+**A chat can read a PDF on the web.** When a chat looked something up, it could read a web page but not a PDF at a web address: official forms and instructions were refused, and the reply had to work from search snippets or try other addresses.
+
 ## v1.743.0
 
 **Your own models are under one row in the model menu.** The chat's model menu gave every place a model of yours runs its own row: your model server, the same server a second time as **Custom endpoint**, each other computer's server, and **OpenCode**, which answers with those same models.
@@ -77,7 +81,3 @@
 ## v1.727.0
 
 **Before and after pictures under every coding tool, and at night.** The **before and after pictures** you know from Chat › Code (v1.553.0) now also come under a reply of your own coding tool in **Build › Code** (Claude Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in **Last night**.
-
-## v1.726.0
-
-**Iron Jarvis on your phone's home screen, with alerts that open the right page.** With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert that reaches only you now ends with a link that opens the page it is about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's home screen with its own icon.
