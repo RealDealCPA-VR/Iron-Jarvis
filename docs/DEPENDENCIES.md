@@ -279,7 +279,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | playwright | `playwright>=1.60.0` | browser, computeruse, harness_bench |
 | psutil | `psutil>=7.2.2` | browser, daemon, desktop, documents, filesearch, fleet, harness, harness_bench, hosted, iron_proxy, mcpserver, meaning_model, memory, phone, terminals |
 | pydantic | `pydantic>=2.7` | core, daemon, fleet, settings |
-| pypdf | `pypdf>=6.14.2` | checks, documents |
+| pypdf | `pypdf>=6.14.2` | checks, documents, tools |
 | python-docx | `python-docx>=1.2.0` | checks, documents, skills |
 | python-pptx | `python-pptx>=1.0.2` | documents |
 | pywin32 | `pywin32>=306` | excel_worker, office_worker |
