@@ -52,7 +52,7 @@
 
 ## v1.738.0
 
-**Point at a row or card, and ask about it.** In **Chat beside**, press **Point** (beside the send button), then click a row or a card on the page: a schedule, a watcher, a rule, a setting.
+**Merge any coding branch the way Merge all merges, and merge from chat.** **From a session's Branch view.** A Chat › Code or Build › Code session that works on a branch of its own now merges the same way **Merge all that passed** merges the night's work. **Point at a row or card, and ask about it.** In **Chat beside**, press **Point** (beside the send button), then click a row or a card on the page: a schedule, a watcher, a rule, a setting.
 
 ## v1.737.0
 

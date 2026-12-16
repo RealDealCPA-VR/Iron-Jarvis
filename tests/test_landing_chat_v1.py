@@ -1520,6 +1520,26 @@ async def test_a_session_that_ran_a_local_only_cards_night_task_is_named_only_as
         home(said)
         assert f"{RM.LOCAL_ONLY_NAME} — queued (id {queued['id']})" in said, said
 
+    # Review 12 of 25-c: Remove on Tonight's list (the press's own door)
+    # takes away both task rows that tied the session to the Local only
+    # card. The session is still Local only work: the board and the preview
+    # still name it only as one, through both lanes
+    # (``night.LocalOnlyWorkRecord``, kept by ``night.forget_tasks``).
+    for gone in (tid, queued["id"]):
+        status, said = await asgi(app, "DELETE", f"/build/night/{gone}")
+        assert status == 200, said
+        assert N.get_task(engine, gone) is None
+    BD.forget_cache()
+    for said in await heard_in_both_lanes(app, monkeypatch, BOARD_ASK, [(RM.BOARD, {})], "chat_board_removed"):
+        home(said)
+        assert f"A Local only task (card {ran['card']})" in said, said
+        assert '"Add b" (barn): Its tests passed' in said, said
+    BD.forget_cache()
+    for said in await heard_in_both_lanes(app, monkeypatch, "What would be merged from last night?",
+                                          [(RM.PREVIEW, both)], "chat_preview_removed"):
+        home(said)
+        assert RM.LOCAL_ONLY_NAME in said and "'Add b'" in said, said
+
 
 # --------------------------------------------------------------------------- #
 # review 10: Tonight's writers name Local only work only as one

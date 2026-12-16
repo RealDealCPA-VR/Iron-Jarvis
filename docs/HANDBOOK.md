@@ -186,7 +186,12 @@ Local only, chat names it the same way, and the night's message on your
 phone leaves its words out, also when it was put there before this update.
 A coding session where such work ran is Local only work too: chat names it
 the same way when it merges it, puts it on Tonight's list, turns its sealed
-room off or reads its pull request's comments.
+room off or reads its pull request's comments. It stays so after that task
+leaves Tonight's list (you press Remove, or a full list of 200 drops its
+oldest ended tasks), after you delete or archive the session whose card it came
+from, and in a backup you restore. One case is not covered: if you remove
+the task first and only later make its card's session Local only, the
+session it ran in is named whole.
 That holds when a merge or an Undo of Local only work cannot run, too (a
 session is still answering, your checkout has changes that are not
 committed, its folder cannot be read, or something fails): chat's model

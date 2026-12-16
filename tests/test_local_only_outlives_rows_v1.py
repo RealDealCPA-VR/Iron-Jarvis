@@ -183,20 +183,25 @@ async def test_archived_sessions_stay_local_only(world):
 
 
 def test_a_backup_restored_after_the_remove_keeps_it(world):
+    """A backup taken before the Remove holds the row; one taken after it
+    holds the mark."""
     from iron_jarvis.maintenance import create_backup, extract_backup
 
     engine = world["engine"]
+    before, _count = create_backup(world["home"], world["tmp"] / "out" / "before.tar.gz", engine=engine)
     N.remove_task(engine, "night_ran")
-    out, _count = create_backup(world["home"], world["tmp"] / "out" / "b.tar.gz", engine=engine)
-    dest = world["tmp"] / "restored"
-    extract_backup(out, dest)
-    restored = make_engine(dest / ".ironjarvis" / "ironjarvis.db")
-    init_db(restored)
-    try:
-        assert N.get_task(restored, "night_ran") is None
-        _held_after(restored)
-    finally:
-        restored.dispose()
+    after, _count = create_backup(world["home"], world["tmp"] / "out" / "after.tar.gz", engine=engine)
+    for name, archive, row in (("before", before, True), ("after", after, False)):
+        dest = world["tmp"] / f"restored-{name}"
+        extract_backup(archive, dest)
+        restored = make_engine(dest / ".ironjarvis" / "ironjarvis.db")
+        init_db(restored)
+        try:
+            # Taken before the Remove: the row itself; after: the mark.
+            assert (N.get_task(restored, "night_ran") is not None) is row, name
+            _held_after(restored)
+        finally:
+            restored.dispose()
 
 
 def test_a_task_that_starts_in_a_session_leaves_its_mark(world):
