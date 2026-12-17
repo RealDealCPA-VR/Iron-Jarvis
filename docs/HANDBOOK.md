@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own (v1.751.0)
+## On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own (v1.752.0)
 
 On a Windows PC with no Docker or Podman, night tasks and any coding session
 you choose can now run in the **sealed room** too. The room lives in a small
@@ -151,11 +151,20 @@ and prints every check.
 
 **Ready only when it is proven sealed.** At the end of the setup Iron Jarvis
 measures the room itself, on your PC: it sees one folder alone (and none of
-your other files), starts no Windows program, and has no network. Only when
-all of them pass does the line say **Sealed room: ready (Iron Jarvis's own
-small Linux)**; if one fails, it says "not available on this PC" with the
+your other files), starts no Windows program, has no network, can open no
+connection to Windows outside its network (its commands may open only local
+and Internet connections, and the Internet ones reach nothing but the room
+itself), and still holds its folder after the small Linux was stopped. Only
+when all of them pass does the line say **Sealed room: ready (Iron Jarvis's
+own small Linux)**; if one fails, it says "not available on this PC" with the
 reason, and night tasks run as before. Each session's room checks again
 before its first command, and refuses rather than run unsealed.
+
+**Between two commands.** Windows stops a small Linux that is not in use
+after a few seconds, and a room's folders go with it. Before every command
+the room puts its folders back where they are gone, checks itself again, and
+only then runs the command; if it cannot, the command is refused, never run
+outside the room.
 
 **Windows' Linux layer off.** The room needs Windows' own Linux layer. When
 it is off, Settings says so and **Open Microsoft's page** shows how to turn it
@@ -174,6 +183,24 @@ always uses first when it works.
 **Night tasks.** Once the room is ready, night tasks use it by themselves,
 with nothing asked per folder; a task's morning row says what the room held,
 and a task that ran without it says "Not sealed" and why.
+
+**What it adds to Windows, and removing it.** The setup adds one small Linux
+to Windows' own list of Linux; its name starts with IronJarvisRoom, and
+Windows Terminal and File Explorer list it too (on a PC with no other Linux,
+it is the one a plain `wsl` opens). Iron Jarvis never removes it, and it
+stays after Iron Jarvis is uninstalled. To remove it: let any night task or
+sealed session finish, open Windows Terminal, type `wsl --list` to see its
+full name, then `wsl --unregister IronJarvisRoom-` followed by the rest of
+that name. This deletes only that small Linux (Alpine, the room's two
+programs and nothing of yours: your folders were only lent to it while a
+task ran). Then delete the folder `sealed-room` in Iron Jarvis's own folder,
+so Settings offers the setup again.
+
+**Known gaps.** Before this release the room was built and checked against
+a stand-in for Windows' own Linux layer, not on a real one: the checks at
+the end of the setup, on your PC, are what decide, and the room is used only
+when every one of them passes. A folder whose checks need Python or Node
+gets worse once the room is ready, until you say no for that folder.
 
 ---
 

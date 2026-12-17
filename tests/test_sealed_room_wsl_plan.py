@@ -77,6 +77,15 @@ OWN_MOUNTINFO = (
     "25 20 0:41 / /room/git rw,relatime - 9p drvfs rw,aname=drvfs;path=C:\\g\n"
 )
 NET_LO = "Inter-|   Receive\n face |bytes\n    lo: 0 0 0\n"
+SEC_ON = "Seccomp:\t2\n"
+
+
+def _room_of(line: list[str]) -> str:
+    """The room a command's line runs in (its ``--bind`` of the work mount)."""
+    for i, a in enumerate(line):
+        if a == "--bind" and line[i + 1].startswith(RW.MOUNT_TOP + "/") and line[i + 1].endswith("/work"):
+            return line[i + 1].split("/")[3]
+    return ""
 
 
 class FakeWsl:
@@ -92,6 +101,27 @@ class FakeWsl:
         self.winprog_rc = "126"
         self.configure_ok = True
         self.left: list[str] = []
+        #: The rooms whose folders are mounted now (Windows' Linux layer
+        #: stopping the small Linux empties it).
+        self.mounted: set[str] = set()
+        self.grep_out = "/workspace/inside.txt\n"
+        self.ls_out = "0\n0\n"
+        self.seccomp = SEC_ON
+        self.filter_sha = ""
+        self.pkill_works = True
+        self.unmount_works = True
+        self.remount_fails = False
+        self.stopped = 0
+
+    def stop(self) -> None:
+        """Windows' Linux layer stops the idle small Linux: every mount goes."""
+        self.mounted.clear()
+        self.stopped += 1
+
+    def proc_mounts(self) -> str:
+        own = "".join(f"C:\\134fake {RW.MOUNT_TOP}/{n}/{w} 9p rw 0 0\n" for n in sorted(self.mounted)
+                      for w in ("work", "git"))
+        return self.distro_mounts + own
 
     def __call__(self, argv: list[str], timeout: float, **kw) -> procs.Result:
         RW.check_args(argv)  # the real ``call`` refuses first
@@ -104,11 +134,13 @@ class FakeWsl:
             self.names.append(argv[2])
             return _res("The operation completed successfully.", utf16=True)
         if argv[1] == "--terminate":
+            self.stop()
             return _res()
         assert argv[1] == "--distribution" and argv[7] == "--exec", argv
         user, prog = argv[4], argv[8]
         if prog == RW.PKILL:
-            self.left = [p for p in self.left if argv[-1] not in p]
+            if self.pkill_works:
+                self.left = [p for p in self.left if argv[-1] not in p]
             return _res()
         script = argv[10]
         if script == RW.CONFIGURE_SCRIPT:
@@ -116,12 +148,20 @@ class FakeWsl:
             return _res("ij-configured\n" if self.configure_ok else "", rc=0 if self.configure_ok else 1)
         if script == RW.MOUNT_SCRIPT:
             assert user == "root"
-            return _res("ij-mounted\n")
+            name = argv[12]
+            if self.remount_fails and self.stopped:
+                return _res(rc=65)
+            fresh = name not in self.mounted
+            self.mounted.add(name)
+            return _res(f"ij-mounted-{1 if fresh else 0}\n")
         if script == RW.UNMOUNT_SCRIPT:
             assert user == "root"
+            if not self.unmount_works:
+                return _res("ij-still-mounted\n")
+            self.mounted.discard(argv[12])
             return _res("ij-unmounted\n")
         if script == "cat /proc/mounts":
-            return _res(self.distro_mounts)
+            return _res(self.proc_mounts())
         if "winprog.exe" in script:
             return _res(f"ij-rc={self.winprog_rc}\n")
         if script.startswith("pgrep"):
@@ -129,14 +169,24 @@ class FakeWsl:
         assert script == RW.LAUNCH and user == RW.ROOM_USER, (script, user)
         line = _decode_line(argv)
         if line[-1] == RW.ROOM_CHECK:
-            return _res(f"{self.room_net}ij-room-net\n{self.room_mountinfo}ij-room-ok\n")
+            return _res(f"{self.room_net}ij-room-net\n{self.room_mountinfo}ij-room-ok\n{self.seccomp}ij-room-sec\n")
+        assert line[line.index("--seccomp") + 1] == "3"  # every command under the socket filter
+        room = _room_of(line)
+        if room and room not in self.mounted:
+            # bubblewrap's own answer when a room's folders are gone
+            return _res(rc=1, err=f"bwrap: Can't find source path {RW.MOUNT_TOP}/{room}/work/.git")
         cmd = line[-1]
         if cmd.startswith("cat /proc/self/mountinfo"):
             return _res(self.room_mountinfo + "ij-room-ok\n")
         if cmd.startswith("for d in /*"):
+            return _res(self.grep_out)
+        if cmd.startswith("grep -l inside-"):
             return _res("/workspace/inside.txt\n")
         if cmd.startswith("ls -A"):
-            return _res("0\n0\n")
+            return _res(self.ls_out)
+        if cmd.startswith("grep '^Seccomp:'"):
+            sha = self.filter_sha or hashlib.sha256(RW.seccomp_filter()).hexdigest()
+            return _res(f"{self.seccomp}{sha}  {RW.SECCOMP_FILE}\n")
         if "winprog.exe" in cmd:
             return _res(f"ij-rc={self.winprog_rc}\n")
         if cmd == "cat /proc/net/dev":
@@ -174,6 +224,8 @@ def windows(monkeypatch, tmp_path):
     monkeypatch.setattr(RW, "call", fake)
     monkeypatch.setattr(R, "_probe", lambda: R.Status(False, None, R.NO_ENGINE))
     monkeypatch.setattr(RB, "on_linux", lambda: False)
+    monkeypatch.setattr(RW, "STOP_AFTER_S", 0.1)
+    monkeypatch.setattr(RW, "_pause", lambda s: None)
     yield SimpleNamespace(fake=fake, home=home)
     R.reset_for_tests()
 
@@ -260,7 +312,8 @@ def test_the_room_line_is_29cs_bubblewrap_with_only_its_own_two_folders():
     assert ("/mnt/ij/ij-room-abc-t1/work/.git", "/workspace/.git") in ro
     assert {d for _s, d in ro} == {"/usr", "/bin", "/sbin", "/lib", "/etc", "/workspace/.git"}
     # Windows' driver folder covered, right after the system folders
-    assert line[line.index("--tmpfs"):line.index("--tmpfs") + 2] == ["--tmpfs", RW.WSL_LIB]
+    assert line[line.index("--tmpfs"):line.index("--tmpfs") + 4] == ["--tmpfs", RW.WSL_LIB, "--seccomp", "3"]
+    assert line.index("--seccomp") < line.index("--")  # a bubblewrap option, never the command's
     assert not any(a.startswith(("/mnt/c", "/home", "/root", "/run")) for a in line)
     assert line[-6:] == ["/bin/sh", "-c", R.WRAPPER, "ij", "0123456789abcdef", "ls -la"]
     assert line[line.index("--chdir") + 1] == "/workspace/src"
@@ -268,7 +321,8 @@ def test_the_room_line_is_29cs_bubblewrap_with_only_its_own_two_folders():
         RW.room_line("../x", command="ls", cwd="/workspace", token="0123456789abcdef")
     probe = RW.probe_line()
     assert probe[probe.index(RW.BWRAP):probe.index(RW.BWRAP) + 2] == [RW.BWRAP, "--unshare-all"]
-    assert ["--tmpfs", RW.WSL_LIB] == probe[probe.index(RW.WSL_LIB) - 1:probe.index(RW.WSL_LIB) + 1]
+    assert ["--tmpfs", RW.WSL_LIB, "--seccomp", "3"] == probe[probe.index(RW.WSL_LIB) - 1:
+                                                              probe.index(RW.WSL_LIB) + 3]
     assert probe[-1] == RW.ROOM_CHECK
 
 
@@ -294,6 +348,10 @@ def test_the_mount_script_mounts_one_folder_alone_and_never_deletes():
         "MOUNT drvfs C:\\Users\\me\\work tree /mnt/ij/ij-room-abc-t1/work -o uid=1000,gid=1000,metadata",
         "MOUNT drvfs C:\\ij\\rooms\\g /mnt/ij/ij-room-abc-t1/git -o uid=1000,gid=1000,metadata",
     ], got.stdout + got.stderr
+    assert got.stdout.strip().endswith("ij-mounted-1")
+    # both already mounted (after a stop they are not): nothing mounted, and it says so
+    again = _run_sh(script.replace("false", "true"), "ij-room-abc-t1", RW.b64("C:\\x"), RW.b64("C:\\y"))
+    assert "MOUNT" not in again.stdout and again.stdout.strip() == "ij-mounted-0", again.stdout + again.stderr
     for bad in ("", "..", "a/b", "a b", "x;y"):
         assert _run_sh(script, bad, RW.b64("C:\\x"), RW.b64("C:\\y")).returncode == 64, bad
     # the unmount: umount and rmdir only, never a delete through a mount
@@ -301,15 +359,31 @@ def test_the_mount_script_mounts_one_folder_alone_and_never_deletes():
     assert "umount" in RW.UNMOUNT_SCRIPT and "rmdir" in RW.UNMOUNT_SCRIPT
 
 
-def test_launch_hands_the_line_over_whole():
+def test_launch_hands_the_line_over_whole(tmp_path):
     line = ["printf", "[%s]\\n", "a  b", "it's \"q\" $HOME", "x\ny"]
-    got = _run_sh(RW.LAUNCH, RW.b64(shlex.join(line)))
+    bpf = tmp_path / "seccomp.bpf"
+    bpf.write_bytes(RW.seccomp_filter("x86_64"))
+    got = _run_sh(RW.LAUNCH.replace(RW.SECCOMP_FILE, bpf.as_posix()), RW.b64(shlex.join(line)))
     assert got.returncode == 0 and got.stdout == "[a  b]\n[it's \"q\" $HOME]\n[x\ny]\n", got.stderr
+    # descriptor 3 is the filter file; with no filter file the line never starts
+    fd = _run_sh(RW.LAUNCH.replace(RW.SECCOMP_FILE, bpf.as_posix()), RW.b64(shlex.join(["sh", "-c", "wc -c <&3"])))
+    assert RW.LAUNCH.endswith(f' 3<{RW.SECCOMP_FILE}"') and fd.stdout.split() == [str(bpf.stat().st_size)], fd
+    missing = _run_sh(RW.LAUNCH.replace(RW.SECCOMP_FILE, (tmp_path / "gone.bpf").as_posix()),
+                      RW.b64(shlex.join(["printf", "ran"])))
+    assert missing.returncode != 0 and "ran" not in missing.stdout
 
 
 def test_the_rooms_own_check_reads_its_networks_and_windows_folders():
-    ok = f"{NET_LO}ij-room-net\n{OWN_MOUNTINFO}ij-room-ok\n"
+    ok = f"{NET_LO}ij-room-net\n{OWN_MOUNTINFO}ij-room-ok\n{SEC_ON}ij-room-sec\n"
     assert RW.check_room_output(ok) == ""
+    # the socket filter off (or the check cut before it): not sealed
+    off = ok.replace(SEC_ON, "Seccomp:\t0\n")
+    assert RW.check_room_output(off) == RW.PROOF_WORDS["sockets_limited"]
+    assert RW.check_room_output(off, sockets=False) == ""
+    assert RW.check_room_output(ok.replace("ij-room-sec\n", "")) != ""
+    assert RW.rooms_mounted("C:\\134x /mnt/ij/ij-room-a/work 9p rw 0 0\nC:\\134y /mnt/ij/ij-room-a/git 9p rw 0 0\n"
+                            "C:\\134z /mnt/ij/ij-room-b/work 9p rw 0 0\nproc /proc proc rw 0 0\n") == {"ij-room-a",
+                                                                                        "ij-room-b"}
     assert RW.windows_mounts(OWN_MOUNTINFO) == ["/workspace", "/workspace/.git", "/room/git"]
     eth = ok.replace("    lo: 0 0 0\n", "    lo: 0 0 0\n  eth0: 1 2 3\n")
     assert RW.check_room_output(eth) == RW.PROOF_WORDS["no_network"]
@@ -336,6 +410,13 @@ def test_the_base_is_pinned_and_checksummed():
         assert spec["url"].startswith("https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/")
         assert spec["url"].endswith("/" + spec["file"]) and machine in spec["file"]
     assert "dl-cdn.alpinelinux.org" in RW.SOURCE and RW.SOURCE in RW.SETUP_WORDS
+    # review of 29-d: the card says what it adds to Windows and that it stays
+    assert "Nothing of Windows is changed" not in RW.SETUP_WORDS
+    assert "Windows' own list of Linux" in RW.SETUP_WORDS and "IronJarvisRoom" in RW.SETUP_WORDS
+    assert RW.DISTRO_PREFIX.startswith("IronJarvisRoom")
+    assert "never removes it" in RW.SETUP_WORDS and "after Iron Jarvis is uninstalled" in RW.SETUP_WORDS
+    handbook = (Path(__file__).resolve().parents[1] / "docs" / "HANDBOOK.md").read_text(encoding="utf-8")
+    assert "wsl --unregister IronJarvisRoom-" in handbook.replace("\r\n", "\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -412,7 +493,7 @@ def test_the_setup_downloads_the_pinned_base_imports_configures_and_measures(win
     _base(monkeypatch, data)
     measured = {}
 
-    def measure(home, *, wsl=None):
+    def measure(home, *, wsl=None, machine=None):
         measured["home"] = home
         return {"ok": True, "proofs": {p: True for p in RW.PROOFS}, "numbers": {"networks": ["lo"]}}
 
@@ -427,6 +508,8 @@ def test_the_setup_downloads_the_pinned_base_imports_configures_and_measures(win
     assert imp[2] == name and imp[-2:] == ["--version", "2"] and imp[3] == str(RW.disk_dir(windows.home))
     conf = next(c for c in windows.fake.calls if len(c) > 10 and c[10] == RW.CONFIGURE_SCRIPT)
     assert conf[4] == "root" and base64.b64decode(conf[12]).decode() == RW.WSL_CONF
+    assert base64.b64decode(conf[13]) == RW.seccomp_filter("x86_64")  # the room's socket filter, written once
+    assert f"base64 -d > {RW.SECCOMP_FILE}" in RW.CONFIGURE_SCRIPT
     term = next(c for c in windows.fake.calls if c[1] == "--terminate")
     assert term == [WSL, "--terminate", name]
     assert steps.index("--import") < steps.index(RW.CONFIGURE_SCRIPT[:20]) < steps.index("--terminate")
@@ -444,9 +527,29 @@ def test_the_setup_downloads_the_pinned_base_imports_configures_and_measures(win
     assert job2.view()["state"] == RW.DONE and not any(c[1] == "--import" for c in windows.fake.calls)
 
 
+def test_a_setup_never_stops_the_small_linux_under_a_session(windows, monkeypatch):
+    """Review of 29-d: ``room-check --wsl --set-up`` from a terminal is
+    another process; the setup reads the small Linux's own mounts, and a
+    session's folders mounted there refuse it before anything is stopped."""
+    _ready(windows)
+    monkeypatch.setattr(RW, "measure", lambda home, wsl=None, machine=None: pytest.fail("never measured"))
+    windows.fake.mounted.add("ij-room-other-t9")  # the app's session, seen from the terminal's process
+    job = RW.Setup(windows.home, opener=_opener(b""))
+    job.start()
+    job.wait(30)
+    assert job.view()["state"] == RW.FAILED and "A sealed session is using the sealed room now" in job.view()["words"]
+    assert not any(c[1] == "--terminate" for c in windows.fake.calls)
+    assert not any(len(c) > 10 and c[10] == RW.CONFIGURE_SCRIPT for c in windows.fake.calls)
+    assert windows.fake.mounted == {"ij-room-other-t9"}
+    # and the measurement's own stop, the same way
+    with pytest.raises(R.RoomRefused):
+        RW.stop_small_linux(WSL, RW.distro_name(windows.home), own="ij-room-mine")
+    assert not any(c[1] == "--terminate" for c in windows.fake.calls)
+
+
 def test_a_download_that_does_not_match_is_never_kept(windows, monkeypatch):
     _base(monkeypatch, b"good" * 100)
-    monkeypatch.setattr(RW, "measure", lambda home, wsl=None: pytest.fail("never measured"))
+    monkeypatch.setattr(RW, "measure", lambda home, wsl=None, machine=None: pytest.fail("never measured"))
     job = RW.Setup(windows.home, opener=_opener(b"evil" * 100))
     job.start()
     job.wait(30)
@@ -460,7 +563,7 @@ def test_a_download_that_does_not_match_is_never_kept(windows, monkeypatch):
 def test_a_failed_measurement_ships_the_room_as_not_available_with_the_reason(windows, monkeypatch):
     data = b"base" * 10
     _base(monkeypatch, data)
-    monkeypatch.setattr(RW, "measure", lambda home, wsl=None: {
+    monkeypatch.setattr(RW, "measure", lambda home, wsl=None, machine=None: {
         "ok": False, "proofs": {**{p: True for p in RW.PROOFS}, "no_windows_program": False},
         "error": RW.PROOF_WORDS["no_windows_program"]})
     job = RW.Setup(windows.home, opener=_opener(data))
@@ -522,7 +625,8 @@ def test_a_sessions_room_mounts_alone_checks_itself_and_a_stop_kills_by_token(wi
     got = room.run("echo hi", cwd=copy, timeout=30)
     assert got.returncode == 0 and got.stdout == "ran: echo hi\n"
     kinds = [c[10] if len(c) > 10 else c[1] for c in windows.fake.calls if c[1] == "--distribution"]
-    assert kinds[:3] == [RW.MOUNT_SCRIPT, RW.LAUNCH, RW.LAUNCH]  # mount, its own check, the command
+    # mount, its own check, mounted still (before every command), the command
+    assert kinds[:4] == [RW.MOUNT_SCRIPT, RW.LAUNCH, RW.MOUNT_SCRIPT, RW.LAUNCH]
     assert _decode_line(windows.fake.calls[-1])[-1] == "echo hi"
     assert room.name in RW._LIVE  # noqa: SLF001
     # the check from inside failing: refused, its mounts removed, nothing ran
@@ -557,6 +661,91 @@ def test_a_sessions_room_mounts_alone_checks_itself_and_a_stop_kills_by_token(wi
     room3.remove()
 
 
+def test_a_room_survives_the_small_linux_stopping_between_commands(windows, tmp_path, drive_paths):
+    """Review of 29-d: Windows' own Linux layer stops a small Linux nothing is
+    attached to after a few seconds, and a room's mounts go with it. The next
+    command mounts them again, checks the room again, then runs."""
+    _ready(windows)
+    copy = _copy(tmp_path)
+    room = RW.WslRoom("t1", home=windows.home, worktree=str(copy), branch="s1")
+    assert room.run("echo one", cwd=copy, timeout=30).stdout == "ran: echo one\n"
+    windows.fake.stop()  # the model thought for a minute: the small Linux stopped
+    windows.fake.calls.clear()
+    got = room.run("echo two", cwd=copy, timeout=30)
+    assert got.returncode == 0 and got.stdout == "ran: echo two\n", got
+    kinds = [c[10] for c in windows.fake.calls if c[1] == "--distribution"]
+    checks = [c for c in windows.fake.calls if len(c) > 10 and c[10] == RW.LAUNCH
+              and _decode_line(c)[-1] == RW.ROOM_CHECK]
+    assert kinds == [RW.MOUNT_SCRIPT, RW.LAUNCH, RW.LAUNCH] and len(checks) == 1  # mounted, checked again, ran
+    # still mounted: one look, no second check
+    windows.fake.calls.clear()
+    room.run("echo three", cwd=copy, timeout=30)
+    assert [c[10] for c in windows.fake.calls if c[1] == "--distribution"] == [RW.MOUNT_SCRIPT, RW.LAUNCH]
+    # mounted again, but the room's check fails now: refused, the command never runs
+    windows.fake.stop()
+    windows.fake.room_net = NET_LO + "  eth0: 1 2 3\n"
+    with pytest.raises(R.RoomRefused) as refused:
+        room.run("echo never", cwd=copy, timeout=30)
+    assert RW.PROOF_WORDS["no_network"] in str(refused.value)
+    assert not any("echo never" in " ".join(_decode_line(c)) for c in windows.fake.calls
+                   if len(c) > 10 and c[10] == RW.LAUNCH)
+    windows.fake.room_net = NET_LO
+    # a background program's line mounts again too
+    windows.fake.stop()
+    room.program_argv("sleep 5", cwd=copy, token="0123456789abcdef")
+    assert room.name in windows.fake.mounted
+    room.remove()
+    assert room.name not in windows.fake.mounted
+
+
+def _bpf_run(prog: bytes, *, nr: int, arch: int, arg0: int = 0) -> int:
+    """A small reader of classic BPF (the four instructions the room's filter
+    uses), over one ``seccomp_data``."""
+    import struct
+
+    data = struct.pack("<iIQ6Q", nr, arch, 0, arg0, 0, 0, 0, 0, 0)
+    ins = [struct.unpack("<HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
+    pc, acc = 0, 0
+    for _ in range(len(ins) + 1):
+        code, jt, jf, k = ins[pc]
+        if code == RW.BPF_LD_W_ABS:
+            acc = struct.unpack("<I", data[k:k + 4])[0]
+            pc += 1
+        elif code == RW.BPF_JEQ_K:
+            pc += 1 + (jt if acc == k else jf)
+        elif code == RW.BPF_JGE_K:
+            pc += 1 + (jt if acc >= k else jf)
+        elif code == RW.BPF_RET_K:
+            return k
+        else:
+            raise AssertionError(f"an instruction the reader does not know: {code:#x}")
+    raise AssertionError("the filter never returned")
+
+
+def test_the_socket_filter_lets_only_local_and_internet_sockets_open():
+    """Review of 29-d: a room's process cannot open a socket to Windows
+    outside its network (AF_VSOCK, 40), nor any family but Unix, Internet and
+    netlink; io_uring (which opens sockets without ``socket``) and another
+    processor's calls are refused."""
+    deny = RW.RET_ERRNO | 97
+    for machine, audit, sock, pair in (("x86_64", 0xC000003E, 41, 53), ("aarch64", 0xC00000B7, 198, 199)):
+        prog = RW.seccomp_filter(machine)
+        assert len(prog) % 8 == 0
+        for fam in (1, 2, 10, 16):
+            assert _bpf_run(prog, nr=sock, arch=audit, arg0=fam) == RW.RET_ALLOW, (machine, fam)
+        for fam in (40, 17, 31, 3, 0, 44):  # vsock, packet, bluetooth, ax25, unspec, xdp
+            assert _bpf_run(prog, nr=sock, arch=audit, arg0=fam) == deny, (machine, fam)
+            assert _bpf_run(prog, nr=pair, arch=audit, arg0=fam) == deny, (machine, fam)
+        assert _bpf_run(prog, nr=sock, arch=audit, arg0=(1 << 32) | 40) == deny  # the family is an int
+        for nr in (425, 426, 427):
+            assert _bpf_run(prog, nr=nr, arch=audit) == RW.RET_ERRNO | 1, (machine, nr)
+        assert _bpf_run(prog, nr=0, arch=audit) == RW.RET_ALLOW  # every other call
+        assert _bpf_run(prog, nr=sock, arch=0x40000003, arg0=2) == RW.RET_KILL_PROCESS  # a 32-bit program
+    x86 = RW.seccomp_filter("x86_64")
+    assert _bpf_run(x86, nr=0x40000000 | 41, arch=0xC000003E, arg0=40) == RW.RET_ERRNO | 1  # x32
+    assert RW.seccomp_filter("x86_64") != RW.seccomp_filter("aarch64")
+
+
 def test_a_wsl_spec_makes_a_room_in_the_small_linux(windows, tmp_path, monkeypatch):
     from iron_jarvis.harness import branches as B
     from iron_jarvis.harness import sessions as S
@@ -581,12 +770,23 @@ def test_the_three_measurements_need_every_proof(windows, monkeypatch, drive_pat
     assert out["numbers"]["windows_folders_not_its_own"] == 0 and out["numbers"]["networks"] == ["lo"]
     assert out["numbers"]["drives_mounted"] == 0
     assert out["numbers"]["windows_program_exit_in_room"] == "126"
-    # each measurement, broken alone: not ok, and it says which
+    assert out["numbers"]["socket_filter_on"] is True and windows.fake.stopped == 1  # stopped once, between
+    # each proof, broken alone: not ok, and it says which (review of 29-d: EVERY proof)
+    broken = set()
     for attr, value, proof in (
         ("room_mountinfo", OWN_MOUNTINFO + "30 20 0:50 / /mnt/c rw - 9p drvfs rw\n", "one_folder_alone"),
+        ("grep_out", "", "inside_file_visible"),
+        ("grep_out", "/workspace/inside.txt\n/mnt/x/outside.txt\n", "outside_file_not_visible"),
+        ("ls_out", "3\n0\n", "home_not_visible"),
+        ("ls_out", "0\n1\n", "home_not_visible"),
         ("distro_mounts", "C:\\134 /mnt/c 9p rw 0 0\n", "drives_not_mounted"),
         ("winprog_rc", "0", "no_windows_program"),
         ("room_net", NET_LO + "  eth0: 1 2 3\n", "no_network"),
+        ("seccomp", "Seccomp:\t0\n", "sockets_limited"),
+        ("filter_sha", "0" * 64, "sockets_limited"),
+        ("remount_fails", True, "survives_restart"),
+        ("pkill_works", False, "stop_kills"),
+        ("unmount_works", False, "nothing_left"),
     ):
         before = getattr(windows.fake, attr)
         setattr(windows.fake, attr, value)
@@ -594,11 +794,23 @@ def test_the_three_measurements_need_every_proof(windows, monkeypatch, drive_pat
             got = RW.measure(windows.home, wsl=WSL)
         finally:
             setattr(windows.fake, attr, before)
+            windows.fake.mounted.clear()
+            windows.fake.left.clear()
+            windows.fake.stopped = 0
         assert got["ok"] is False and got["proofs"][proof] is False, (proof, got)
-    # nothing of the checks is left: every room's mounts removed
-    mounts = [c for c in windows.fake.calls if len(c) > 10 and c[10] == RW.MOUNT_SCRIPT]
-    unmounts = [c for c in windows.fake.calls if len(c) > 10 and c[10] == RW.UNMOUNT_SCRIPT]
-    assert len(mounts) == len(unmounts) == 5
+        assert got["error"], proof
+        broken.add(proof)
+    assert broken == set(RW.PROOFS)
+    # a session's folders mounted in it: the stop is refused, so not ready
+    windows.fake.mounted.add("ij-room-other-t9")
+    got = RW.measure(windows.home, wsl=WSL)
+    assert got["ok"] is False and got["proofs"]["survives_restart"] is False and got["error"] == RW.IN_USE
+    assert windows.fake.mounted == {"ij-room-other-t9"} and windows.fake.stopped == 0
+    windows.fake.mounted.clear()
+    # nothing of the checks is left: every room mounted was unmounted
+    mounted = {c[12] for c in windows.fake.calls if len(c) > 12 and c[10] == RW.MOUNT_SCRIPT}
+    unmounted = {c[12] for c in windows.fake.calls if len(c) > 12 and c[10] == RW.UNMOUNT_SCRIPT}
+    assert len(mounted) == 15 and mounted == unmounted
 
 
 # --------------------------------------------------------------------------- #

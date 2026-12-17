@@ -148,6 +148,12 @@ BWRAP = "/usr/bin/bwrap"
 ENV_CMD = "/usr/bin/env"
 SHELL = "/bin/sh"
 PKILL = "/usr/bin/pkill"
+#: Review of 29-d: the room's socket filter (bubblewrap's ``--seccomp``),
+#: written by the setup step, read-only in every room (``/etc``).
+SECCOMP_DIR = "/etc/ij-room"
+SECCOMP_FILE = f"{SECCOMP_DIR}/seccomp.bpf"
+#: How long the measurement's Stop waits before it presses Stop.
+STOP_AFTER_S = 2.0
 
 #: ``/etc/wsl.conf`` of the small Linux: drive mounting off (and the fstab),
 #: Windows-program launching off and the Windows PATH left out, the non-root
@@ -167,6 +173,80 @@ NEVER_WSL_ARGS: tuple[str, ...] = (
     "--install", "--update", "--set-default", "--set-default-version", "--set-version", "--enable",
     "--mount", "--manage", "--shutdown", "dism", "Enable-WindowsOptionalFeature", "--unregister",
 )
+
+# --------------------------------------------------------------------------- #
+# the room's socket filter (review of 29-d)
+# --------------------------------------------------------------------------- #
+
+#: A process in Windows' own Linux layer can reach Windows itself over a
+#: socket family no network namespace cuts (``AF_VSOCK``: Windows' file
+#: sharing and program-launch services listen there). Every room's command
+#: runs under a filter that lets ``socket()`` / ``socketpair()`` open ONLY
+#: these families: Unix (local, 1), Internet (2 and 10: inside the room's own
+#: network, which holds only the loopback) and the kernel's own netlink (16).
+#: Any other is refused ("family not supported").
+ALLOWED_FAMILIES: tuple[int, ...] = (1, 2, 10, 16)
+#: The kernel's architecture numbers (``AUDIT_ARCH_*``): a call made in
+#: another one (a 32-bit program) ends the process.
+_AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
+#: ``socket`` and ``socketpair`` per processor.
+_SOCKET_NRS = {"x86_64": (41, 53), "aarch64": (198, 199)}
+#: ``io_uring_setup``, ``_enter``, ``_register`` (the same on both): io_uring
+#: can open a socket without the ``socket`` call, so it is refused whole.
+_IO_URING_NRS: tuple[int, ...] = (425, 426, 427)
+#: The x32 calls of an x86_64 kernel (numbers from this bit up): refused.
+_X32_BIT = 0x40000000
+_EPERM, _EAFNOSUPPORT = 1, 97
+RET_ALLOW, RET_ERRNO, RET_KILL_PROCESS = 0x7FFF0000, 0x00050000, 0x80000000
+#: Classic BPF: load a word of ``seccomp_data``, jump if equal / greater or
+#: equal, return.
+BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x06
+
+
+def seccomp_filter(machine: "str | None" = None) -> bytes:
+    """The room's socket filter for ``machine`` (default this PC's), as
+    bubblewrap's ``--seccomp`` reads it: ``struct sock_filter`` records,
+    little-endian. PURE (and pinned: ``tests/test_sealed_room_wsl_plan``
+    runs it through a small BPF reader)."""
+    import struct
+
+    m = machine or arch()
+    sock, pair = _SOCKET_NRS[m]
+    prog: list[list[Any]] = []
+    labels: dict[str, int] = {}
+
+    def op(code: int, k: int, jt: "int | str" = 0, jf: "int | str" = 0) -> None:
+        prog.append([code, jt, jf, k])
+
+    def here(name: str) -> None:
+        labels[name] = len(prog)
+
+    op(BPF_LD_W_ABS, 4)                          # seccomp_data.arch
+    op(BPF_JEQ_K, _AUDIT_ARCH[m], "nr", 0)
+    op(BPF_RET_K, RET_KILL_PROCESS)
+    here("nr")
+    op(BPF_LD_W_ABS, 0)                          # seccomp_data.nr
+    op(BPF_JGE_K, _X32_BIT, "eperm", 0)
+    for nr in _IO_URING_NRS:
+        op(BPF_JEQ_K, nr, "eperm", 0)
+    op(BPF_JEQ_K, sock, "family", 0)
+    op(BPF_JEQ_K, pair, "family", 0)
+    op(BPF_RET_K, RET_ALLOW)
+    here("family")
+    op(BPF_LD_W_ABS, 16)                         # args[0], its low 32 bits (the family is an int)
+    for fam in ALLOWED_FAMILIES:
+        op(BPF_JEQ_K, fam, "allow", 0)
+    op(BPF_RET_K, RET_ERRNO | _EAFNOSUPPORT)
+    here("allow")
+    op(BPF_RET_K, RET_ALLOW)
+    here("eperm")
+    op(BPF_RET_K, RET_ERRNO | _EPERM)
+    out = b""
+    for i, (code, jt, jf, k) in enumerate(prog):
+        jt = labels[jt] - i - 1 if isinstance(jt, str) else jt
+        jf = labels[jf] - i - 1 if isinstance(jf, str) else jf
+        out += struct.pack("<HBBI", code, jt, jf, k)
+    return out
 
 #: An in-Linux path Iron Jarvis makes (a room's mount points): plain only.
 _SAFE_PATH = re.compile(r"^/[A-Za-z0-9_./-]{1,200}$")
@@ -222,9 +302,11 @@ SETUP_WORDS = (
     "Set up the sealed room on this PC: Iron Jarvis downloads a small Linux (Alpine Linux 3.21, about 4 MB) "
     "and the room's two programs, bubblewrap and git (about 10 MB), from " + SOURCE + ", checks the small "
     "Linux against its published checksum, and keeps it in Windows' own Linux layer under Iron Jarvis's own "
-    "folder. Nothing of Windows is changed. Then it checks that the room sees one folder alone, starts no "
-    "Windows program and has no network; only then are night tasks sealed in it, by themselves (a folder you "
-    "say no for runs as before). It has no Python or Node of its own."
+    "folder. It adds one small Linux to Windows' own list of Linux (its name starts with IronJarvisRoom; "
+    "Windows Terminal and File Explorer list it too). Iron Jarvis never removes it: it stays until you remove "
+    "it, also after Iron Jarvis is uninstalled, and the Handbook says how. Then it checks that the room sees "
+    "one folder alone, starts no Windows program and has no network; only then are night tasks sealed in it, "
+    "by themselves (a folder you say no for runs as before). It has no Python or Node of its own."
 )
 #: Why a folder cannot be held by this room.
 NOT_ON_A_DRIVE = "{what} is not on a drive of this PC with a letter, so Iron Jarvis's own small Linux cannot hold it"
@@ -233,13 +315,15 @@ NOT_ON_A_DRIVE = "{what} is not on a drive of this PC with a letter, so Iron Jar
 #: and 29-c's own five: ``room_bwrap.PROOFS``).
 PROOFS: tuple[str, ...] = (
     "one_folder_alone", "inside_file_visible", "outside_file_not_visible", "home_not_visible",
-    "drives_not_mounted", "no_windows_program", "no_network", "stop_kills", "nothing_left",
+    "drives_not_mounted", "no_windows_program", "no_network", "sockets_limited", "survives_restart",
+    "stop_kills", "nothing_left",
 )
 #: Which of the plan's three measurements each proof belongs to.
 MEASUREMENTS: dict[str, tuple[str, ...]] = {
     "one Windows folder is mounted alone": ("one_folder_alone", "inside_file_visible", "outside_file_not_visible"),
     "no other Windows file and no Windows program": ("drives_not_mounted", "home_not_visible", "no_windows_program"),
-    "no network": ("no_network",),
+    "no network": ("no_network", "sockets_limited"),
+    "the room holds when the small Linux stops": ("survives_restart",),
 }
 PROOF_WORDS: dict[str, str] = {
     "one_folder_alone": "the room saw a Windows folder other than its own",
@@ -249,6 +333,8 @@ PROOF_WORDS: dict[str, str] = {
     "drives_not_mounted": "a drive of this PC was still mounted in the small Linux",
     "no_windows_program": "a Windows program could be started from the small Linux",
     "no_network": "the room could still reach a network",
+    "sockets_limited": "the room could open a connection to Windows outside its network",
+    "survives_restart": "the room lost its folder when the small Linux stopped",
     "stop_kills": "a stopped command kept running",
     "nothing_left": "something of the check was left behind",
 }
@@ -259,12 +345,16 @@ PROOF_WORDS: dict[str, str] = {
 
 #: Runs ONE line (base64 of a shell-quoted argv) as itself: ``exec``, so the
 #: line's own program (bubblewrap) is what the Stop's token finds.
-LAUNCH = 'eval "exec $(printf %s "$1" | base64 -d)"'
+#: Review of 29-d: the room's socket filter is handed to bubblewrap on
+#: descriptor 3 (``--seccomp 3``); with no filter file the line never starts.
+LAUNCH = 'eval "exec $(printf %s "$1" | base64 -d) 3<' + SECCOMP_FILE + '"'
 
 #: The setup step (the small Linux's administrator, network on, before any
-#: folder of the user's is in it). ``$1`` = base64 of :data:`WSL_CONF`.
+#: folder of the user's is in it). ``$1`` = base64 of :data:`WSL_CONF`,
+#: ``$2`` = base64 of the room's socket filter (:func:`seccomp_filter`).
 CONFIGURE_SCRIPT = (
     "set -e; printf %s \"$1\" | base64 -d > /etc/wsl.conf; "
+    f"mkdir -p {SECCOMP_DIR}; printf %s \"$2\" | base64 -d > {SECCOMP_FILE}; chmod 644 {SECCOMP_FILE}; "
     f"id -u {ROOM_USER} >/dev/null 2>&1 || adduser -D -u {ROOM_UID} -s /bin/sh {ROOM_USER}; "
     "passwd -l root >/dev/null 2>&1 || true; "
     f"apk add --no-cache {' '.join(PACKAGES)}; "
@@ -273,16 +363,19 @@ CONFIGURE_SCRIPT = (
 )
 
 #: Mount ONE room's two Windows folders alone (the administrator; ``$1`` the
-#: room's name, ``$2`` / ``$3`` base64 of the Windows folders).
+#: room's name, ``$2`` / ``$3`` base64 of the Windows folders). A folder
+#: already mounted is left as it is; ``ij-mounted-1`` says one HAD to be
+#: mounted (review of 29-d: Windows' Linux layer stops an idle small Linux,
+#: and a room's mounts go with it, so this runs before EVERY command).
 MOUNT_SCRIPT = (
     "set -e; n=$1; case $n in ''|.|..|*[!A-Za-z0-9_.-]*) exit 64;; esac; "
     "w=$(printf %s \"$2\" | base64 -d); g=$(printf %s \"$3\" | base64 -d); "
-    f"d={MOUNT_TOP}/$n; mkdir -p \"$d/work\" \"$d/git\"; "
-    "grep -q \" $d/work \" /proc/mounts || "
-    f"mount -t drvfs \"$w\" \"$d/work\" -o uid={ROOM_UID},gid={ROOM_UID},metadata; "
-    "grep -q \" $d/git \" /proc/mounts || "
-    f"mount -t drvfs \"$g\" \"$d/git\" -o uid={ROOM_UID},gid={ROOM_UID},metadata; "
-    "echo ij-mounted"
+    f"d={MOUNT_TOP}/$n; mkdir -p \"$d/work\" \"$d/git\"; f=0; "
+    "grep -q \" $d/work \" /proc/mounts || { "
+    f"mount -t drvfs \"$w\" \"$d/work\" -o uid={ROOM_UID},gid={ROOM_UID},metadata || exit 65; f=1; }}; "
+    "grep -q \" $d/git \" /proc/mounts || { "
+    f"mount -t drvfs \"$g\" \"$d/git\" -o uid={ROOM_UID},gid={ROOM_UID},metadata || exit 65; f=1; }}; "
+    "echo ij-mounted-$f"
 )
 
 #: Remove ONE room's mounts: ``umount`` and ``rmdir`` only (never a delete
@@ -294,9 +387,12 @@ UNMOUNT_SCRIPT = (
     "if grep -q \" $d/\" /proc/mounts; then echo ij-still-mounted; else echo ij-unmounted; fi"
 )
 
-#: Inside a room, before its first command (and in :func:`measure`): every
-#: network it sees, then every mount it has (``/proc/self/mountinfo``).
-ROOM_CHECK = "cat /proc/net/dev; echo ij-room-net; cat /proc/self/mountinfo; echo ij-room-ok"
+#: Inside a room, before its first command, again whenever its folders had
+#: to be mounted again (and in :func:`measure`): every network it sees, every
+#: mount it has (``/proc/self/mountinfo``), and that its socket filter is on
+#: (``Seccomp: 2``).
+ROOM_CHECK = ("cat /proc/net/dev; echo ij-room-net; cat /proc/self/mountinfo; echo ij-room-ok; "
+              "grep '^Seccomp:' /proc/self/status; echo ij-room-sec")
 
 #: The file systems that are Windows' own folders seen from the small Linux.
 WINDOWS_FS = ("9p", "drvfs", "virtiofs", "v9fs", "fuse.drvfs")
@@ -420,9 +516,10 @@ def room_line(name: str, *, command: str, cwd: str, token: str) -> "list[str]":
     argv = RB.room_argv(BWRAP, env_cmd=ENV_CMD, system=list(SYSTEM), workspace=work, git_dir=git,
                         git_link=f"{work}/.git", binds=[], env=env, cwd=cwd, command=command, token=token)
     # Windows' driver folder (a Windows folder Windows' Linux layer puts in
-    # /usr) is covered by an empty one: right after the system folders.
+    # /usr) is covered by an empty one, right after the system folders; the
+    # socket filter is read from descriptor 3 (:data:`LAUNCH`).
     at = argv.index("--proc")
-    return [*argv[:at], "--tmpfs", WSL_LIB, *argv[at:]]
+    return [*argv[:at], "--tmpfs", WSL_LIB, "--seccomp", "3", *argv[at:]]
 
 
 def probe_line() -> "list[str]":
@@ -433,7 +530,8 @@ def probe_line() -> "list[str]":
     env = {"PATH": RB.BASE_PATH, "HOME": R.ROOM_HOME}
     head = [*RB.env_args(ENV_CMD, env), *RB.base_args(BWRAP, list(SYSTEM))]
     at = head.index("--proc")
-    return [*head[:at], "--tmpfs", WSL_LIB, *head[at:], "--chdir", "/", "--", SHELL, "-c", ROOM_CHECK]
+    return [*head[:at], "--tmpfs", WSL_LIB, "--seccomp", "3", *head[at:], "--chdir", "/", "--", SHELL, "-c",
+            ROOM_CHECK]
 
 
 def launch_argv(wsl: str, distro: str, line: "list[str]") -> "list[str]":
@@ -471,22 +569,44 @@ def drive_mounts(proc_mounts: str, own: "tuple[str, ...]" = ()) -> "list[str]":
     return out
 
 
-def check_room_output(text: str) -> str:
+def seccomp_on(text: str) -> bool:
+    """Does ``/proc/self/status`` text say a seccomp filter is on? PURE."""
+    return bool(re.search(r"^Seccomp:\s*2\s*$", str(text or ""), re.M))
+
+
+def check_room_output(text: str, *, sockets: bool = True) -> str:
     """Why a room's own check (:data:`ROOM_CHECK`) says it is not sealed, or
-    "" when it is: only the loopback, and no Windows folder but the room's
-    own. PURE."""
+    "" when it is: only the loopback, no Windows folder but the room's own,
+    and (``sockets``) its socket filter on. PURE."""
     from . import room_bwrap as RB
 
-    if "ij-room-ok" not in text or "ij-room-net" not in text:
+    if "ij-room-ok" not in text or "ij-room-net" not in text or (sockets and "ij-room-sec" not in text):
         return "its own check did not finish"
-    net, _, mounts = text.partition("ij-room-net")
+    net, _, rest = text.partition("ij-room-net")
+    mounts, _, sec = rest.partition("ij-room-ok")
     names = RB.interfaces(net)
     if names != ["lo"]:
         return PROOF_WORDS["no_network"]
-    others = [m for m in windows_mounts(mounts.split("ij-room-ok", 1)[0]) if m not in ROOM_OWN]
+    others = [m for m in windows_mounts(mounts) if m not in ROOM_OWN]
     if others:
         return PROOF_WORDS["one_folder_alone"]
+    if sockets and not seccomp_on(sec.split("ij-room-sec", 1)[0]):
+        return PROOF_WORDS["sockets_limited"]
     return ""
+
+
+def rooms_mounted(proc_mounts: str) -> "set[str]":
+    """The rooms whose folders are mounted in the small Linux, from its
+    ``/proc/mounts`` text (every mount under :data:`MOUNT_TOP`). PURE."""
+    out: set[str] = set()
+    top = MOUNT_TOP.rstrip("/") + "/"
+    for line in str(proc_mounts or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].startswith(top):
+            name = parts[1][len(top):].split("/", 1)[0]
+            if name:
+                out.add(name)
+    return out
 
 
 def utf16(data: "bytes | None") -> str:
@@ -707,9 +827,10 @@ def engine() -> "R.Engine":
 # --------------------------------------------------------------------------- #
 
 
-def mount(wsl: str, distro: str, name: str, worktree: str, git_copy: str) -> None:
-    """Mount ONE room's copy of the folder and its history copy, alone.
-    Raises ``RoomRefused``."""
+def mount(wsl: str, distro: str, name: str, worktree: str, git_copy: str) -> bool:
+    """Mount ONE room's copy of the folder and its history copy, alone (a
+    folder already mounted is left as it is). True when one HAD to be
+    mounted. Raises ``RoomRefused``."""
     w, g = wsl_path_of(worktree), wsl_path_of(git_copy)
     if not w or not g:
         raise R.RoomRefused(NOT_ON_A_DRIVE.format(what="its copy of the folder"))
@@ -720,6 +841,32 @@ def mount(wsl: str, distro: str, name: str, worktree: str, git_copy: str) -> Non
         log.warning("a sealed room's folders could not be mounted: %s",
                     R._first_line(procs.text(r.stderr) or out) or f"exit {r.returncode}")  # noqa: SLF001
         raise R.RoomRefused("its copy of the folder could not be put in Iron Jarvis's own small Linux")
+    return "ij-mounted-1" in out
+
+
+def rooms_in_use(wsl: str, distro: str, *, own: str = "") -> "set[str]":
+    """The rooms (other than ``own``) whose folders are mounted in the small
+    Linux NOW: the sealed sessions using it, also another process's (``room
+    -check`` from a terminal cannot see the app's own list). Raises
+    ``RoomRefused`` when it cannot be read."""
+    # As the administrator: a small Linux whose setup stopped before its
+    # room's user was made is read too.
+    r = call(as_user_argv(wsl, distro, "root", "cat /proc/mounts"), MOUNT_TIMEOUT_S)
+    if r.timed_out or r.returncode != 0:
+        raise R.RoomRefused("it could not be read whether a sealed session is using the sealed room")
+    return rooms_mounted(procs.text(r.stdout)) - ({own} if own else set())
+
+
+IN_USE = "A sealed session is using the sealed room now: set it up again when it ends."
+
+
+def stop_small_linux(wsl: str, distro: str, *, own: str = "") -> None:
+    """Stop this home's small Linux (``--terminate`` of its one name), only
+    while no sealed session other than ``own`` has its folders mounted in it.
+    Raises ``RoomRefused`` (:data:`IN_USE`)."""
+    if rooms_in_use(wsl, distro, own=own):
+        raise R.RoomRefused(IN_USE)
+    call([wsl, "--terminate", distro], PROBE_TIMEOUT_S * 4)
 
 
 def unmount(wsl: str, distro: str, name: str) -> bool:
@@ -809,13 +956,28 @@ class WslRoom(R.Room):
                 raise
             self.started = True
 
+    def _ready(self) -> None:
+        """Started, AND its two folders mounted now. Windows' own Linux layer
+        stops a small Linux that nothing is attached to after a few seconds,
+        and a room's mounts go with it (review of 29-d): before EVERY
+        command they are mounted again where they are gone, and the room is
+        then checked again from inside before the command runs. Raises
+        ``RoomRefused``."""
+        self.start()
+        with self._lock:
+            if not self.started or not self._wsl:
+                raise R.RoomRefused("the sealed room was closed")
+            if mount(self._wsl, self.distro, self.name, self.worktree, str(self.git_copy)):
+                self._mounted = True
+                check_room(self._wsl, self.distro)
+
     def _line(self, command: str, *, cwd: Any, token: str) -> "list[str]":
         return launch_argv(self._wsl, self.distro,
                            room_line(self.name, command=str(command), cwd=self.in_room(cwd), token=token))
 
     def program_argv(self, command: str, *, cwd: Any, token: str) -> "list[str]":
         """A BACKGROUND program's line (its own room: its own network)."""
-        self.start()
+        self._ready()
         argv = self._line(command, cwd=cwd, token=token)
         return [*_cmd(argv[0]), *argv[1:]]
 
@@ -827,7 +989,7 @@ class WslRoom(R.Room):
         """Run one command in its own room. BLOCKING. A time-out or a Stop
         kills its tree on Windows, then every process in the small Linux that
         carries its token."""
-        self.start()
+        self._ready()
         token = secrets.token_hex(8)
         argv = self._line(command, cwd=cwd, token=token)
         extra: dict[str, Any] = {}
@@ -901,7 +1063,11 @@ def _windows_program() -> str:
     return ""
 
 
-def measure(home: Any, *, wsl: "str | None" = None) -> dict[str, Any]:
+#: The measurement's pause between two looks for a stopped command.
+_pause = time.sleep
+
+
+def measure(home: Any, *, wsl: "str | None" = None, machine: "str | None" = None) -> dict[str, Any]:
     """THE THREE MEASUREMENTS, on a throwaway folder, in this home's small
     Linux: ``{ok, proofs, numbers, error?}``. Each proof is required
     (:data:`PROOFS`). Removes everything it made. BLOCKING; never raises."""
@@ -944,6 +1110,8 @@ def measure(home: Any, *, wsl: "str | None" = None) -> dict[str, Any]:
         room.started = True
         proofs: dict[str, Any] = {}
         numbers: dict[str, Any] = {}
+        # Kept as they are found: a check cut short still says which passed.
+        out["proofs"], out["numbers"] = proofs, numbers
 
         def sh(cmd: str, timeout: float = 60.0, **kw: Any) -> SandboxResult:
             assert room is not None
@@ -956,7 +1124,7 @@ def measure(home: Any, *, wsl: "str | None" = None) -> dict[str, Any]:
         numbers["windows_folders_in_room"] = len(win)
         numbers["windows_folders_not_its_own"] = len([m for m in win if m not in ROOM_OWN])
         proofs["one_folder_alone"] = ("ij-room-ok" in looked.stdout and numbers["windows_folders_not_its_own"] == 0
-                                      and not check_room_output(procs.text(chk.stdout)))
+                                      and not check_room_output(procs.text(chk.stdout), sockets=False))
         seen = sh(f'for d in /*; do case "$d" in /proc|/sys|/dev) ;; *) grep -rl -e inside-{token} '
                   f'-e outside-{token} "$d" 2>/dev/null;; esac; done; true', 120.0)
         proofs["inside_file_visible"] = f"{R.WORKSPACE}/inside.txt" in seen.stdout
@@ -989,9 +1157,28 @@ def measure(home: Any, *, wsl: "str | None" = None) -> dict[str, Any]:
         nets = RB.interfaces(sh("cat /proc/net/dev").stdout)
         numbers["networks"] = nets
         proofs["no_network"] = nets == ["lo"]
+        # (3b) the socket filter is on in the room, and it is this version's
+        # own (its families are pinned by the tests: no program in the room
+        # can open a socket of another family to try it).
+        sec = sh(f"grep '^Seccomp:' /proc/self/status; sha256sum {SECCOMP_FILE}")
+        want = hashlib.sha256(seccomp_filter(machine)).hexdigest()
+        numbers["socket_filter_on"] = seccomp_on(sec.stdout)
+        proofs["sockets_limited"] = (sec.returncode == 0 and seccomp_on(sec.stdout)
+                                     and bool(re.search(rf"^{want}\s", sec.stdout, re.M))
+                                     and seccomp_on(procs.text(chk.stdout).partition("ij-room-ok")[2]))
+        # (4) the small Linux stopped between two commands (Windows' Linux
+        # layer stops an idle one by itself): the next command still sees
+        # its own copy, its folders mounted again and the room checked again.
+        try:
+            stop_small_linux(path, distro, own=room.name)
+            again = sh(f"grep -l inside-{token} {R.WORKSPACE}/inside.txt")
+            proofs["survives_restart"] = again.returncode == 0 and f"{R.WORKSPACE}/inside.txt" in again.stdout
+        except R.RoomRefused as exc:
+            proofs["survives_restart"] = False
+            out["error"] = str(exc)
         marker = f"ij-stop-{token}"
         flag = {"stop": False}
-        timer = threading.Timer(2.0, lambda: flag.update(stop=True))
+        timer = threading.Timer(STOP_AFTER_S, lambda: flag.update(stop=True))
         timer.start()
         try:
             stopped = sh(f"sleep 120 # {marker}", 30.0, cancelled=lambda: flag["stop"])
@@ -1003,7 +1190,7 @@ def measure(home: Any, *, wsl: "str | None" = None) -> dict[str, Any]:
             left = procs.text(r.stdout).strip()
             if not left:
                 break
-            time.sleep(0.5)
+            _pause(0.5)
         proofs["stop_kills"] = not stopped.timed_out and stopped.duration_s < 25.0 and not left
         name = room.name
         room.remove()
@@ -1160,6 +1347,15 @@ class Setup:
             there = registered(wsl, name)
             if there is None:
                 raise SetupRefused(SLOW.format(s=int(PROBE_TIMEOUT_S)))
+            if there:
+                # Review of 29-d: a room-check from a terminal is another
+                # process; the mounts themselves say a session is using it.
+                try:
+                    busy = rooms_in_use(wsl, name)
+                except R.RoomRefused as exc:
+                    raise SetupRefused(str(exc)) from None
+                if busy:
+                    raise SetupRefused(IN_USE.rstrip("."))
             if not there:
                 self._set(step="download")
                 tar = self._download(spec)
@@ -1176,16 +1372,22 @@ class Setup:
                 except OSError:
                     pass
             self._set(step="configure")
-            r = call(as_user_argv(wsl, name, "root", CONFIGURE_SCRIPT, b64(WSL_CONF)), CONFIGURE_TIMEOUT_S)
+            r = call(as_user_argv(wsl, name, "root", CONFIGURE_SCRIPT, b64(WSL_CONF),
+                                  base64.b64encode(seccomp_filter(self.machine)).decode("ascii")),
+                     CONFIGURE_TIMEOUT_S)
             if r.timed_out or r.returncode != 0 or "ij-configured" not in procs.text(r.stdout):
                 log.warning("the small Linux could not be set up: %s",
                             R._first_line(procs.text(r.stderr) or procs.text(r.stdout)))  # noqa: SLF001
                 raise SetupRefused("the room's two programs could not be installed in the small Linux "
                                    "(it needs the internet once, for this step)")
-            # Stopped, so its next start reads the new wsl.conf (this one name only).
-            call([wsl, "--terminate", name], PROBE_TIMEOUT_S * 4)
+            # Stopped, so its next start reads the new wsl.conf (this one name
+            # only, and only while no session's folders are mounted in it).
+            try:
+                stop_small_linux(wsl, name)
+            except R.RoomRefused as exc:
+                raise SetupRefused(str(exc).rstrip(".")) from None
             self._set(step="measure")
-            result = measure(self.home, wsl=wsl)
+            result = measure(self.home, wsl=wsl, machine=self.machine)
             from .. import __version__
 
             imported = read_imported(self.home) or {}
@@ -1293,7 +1495,8 @@ def reset_for_tests() -> None:
 
 __all__ = [
     "BASES", "BEING_SET_UP", "CONFIGURE_SCRIPT", "KIND", "LABEL", "LAUNCH", "MEASUREMENTS", "MODEL_NOTE", "MOUNT_SCRIPT", "NAMES",
-    "NEVER_WSL_ARGS", "NOTE", "NOT_MEASURED", "NOT_SET_UP", "NO_DOOR", "NO_WSL", "PAGE", "PROOFS", "SEALED",
+    "ALLOWED_FAMILIES", "IN_USE", "SECCOMP_FILE", "rooms_in_use", "rooms_mounted", "seccomp_filter", "seccomp_on",
+    "stop_small_linux", "NEVER_WSL_ARGS", "NOTE", "NOT_MEASURED", "NOT_SET_UP", "NO_DOOR", "NO_WSL", "PAGE", "PROOFS", "SEALED",
     "SETUP_WORDS", "SOURCE", "UNMOUNT_SCRIPT", "WSL_CONF", "Setup", "SetupRefused", "WslRoom",
     "as_user_argv", "b64", "base_spec", "check_args", "check_room_output", "distro_name", "drive_mounts", "engine",
     "find", "import_argv", "read_imported", "write_imported", "launch_argv", "measure", "misfit", "mount", "probe", "probe_line", "read_record",
