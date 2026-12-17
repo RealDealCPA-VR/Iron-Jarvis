@@ -244,6 +244,42 @@ def redirect_for(name: str, port: int) -> str:
     return f"http://127.0.0.1:{int(port)}/oauth/mcp-{name}/callback"
 
 
+#: Next leaps 45-c: the port this Iron Jarvis was last reached on, on this
+#: PC's loopback (the chat routes and the sign-in routes note it from their
+#: request's own socket). A sign-in started from chat has no request of its
+#: own: its return address names this port.
+_SERVED_PORT: list[int] = []
+_DEFAULT_PORT = 8787
+
+
+def note_served_port(scope_server: Any) -> None:
+    """Keep the port of a request's own socket (ASGI ``scope["server"]``)
+    when that socket is this PC's loopback. Never raises."""
+    try:
+        if isinstance(scope_server, (tuple, list)) and len(scope_server) == 2:
+            host, port = str(scope_server[0] or ""), scope_server[1]
+            if isinstance(port, int) and 0 < port < 65536 and (
+                host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.")
+            ):
+                with _LOCK:
+                    _SERVED_PORT[:] = [port]
+    except Exception:  # noqa: BLE001
+        return
+
+
+def served_port() -> int:
+    """The port for a sign-in's return address when no request names one:
+    the loopback socket last noted (:func:`note_served_port`), else
+    ``IJ_DAEMON_PORT`` (``desktop/main.js``), else 8787."""
+    import os
+
+    with _LOCK:
+        if _SERVED_PORT:
+            return _SERVED_PORT[0]
+    env = (os.environ.get("IJ_DAEMON_PORT") or "").strip()
+    return int(env) if env.isdigit() and 0 < int(env) < 65536 else _DEFAULT_PORT
+
+
 def document_redirect(port: int) -> str:
     """The return address of a sign-in made with the public description."""
     return f"http://127.0.0.1:{int(port)}{DOCUMENT_CALLBACK_PATH}"
@@ -891,6 +927,7 @@ def _reset_for_tests() -> None:
         _PENDING.clear()
         _STATUS.clear()
         _REFRESH_LOCKS.clear()
+        _SERVED_PORT.clear()
 
 
 def _b64url(raw: bytes) -> str:
@@ -1524,11 +1561,13 @@ __all__ = [
     "forget",
     "is_sign_in_row",
     "mark_row",
+    "note_served_port",
     "offer_on_add",
     "parse_challenge",
     "redirect_for",
     "resource_of",
     "row_company",
+    "served_port",
     "sign_in_words",
     "signed_in",
     "status",

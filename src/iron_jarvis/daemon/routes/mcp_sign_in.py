@@ -53,6 +53,10 @@ def own_port(request: Request) -> int:
     import os
 
     server = request.scope.get("server")
+    from ...mcp.sign_in import note_served_port
+
+    # 45-c: a sign-in started from chat (no request of its own) names this port.
+    note_served_port(server)
     if isinstance(server, (tuple, list)) and len(server) == 2 and isinstance(server[1], int):
         host = str(server[0] or "")
         if host in ("127.0.0.1", "::1", "localhost") or host.startswith("127."):
@@ -95,7 +99,38 @@ def where(d: Any, name: str) -> dict[str, Any]:
     row = _row(d, name)
     if row is None:
         raise HTTPException(status_code=404, detail="no such server")
-    return sign_in.status(_vault(d), row)
+    out = sign_in.status(_vault(d), row)
+    if out.get("state") == "signed_in":
+        # Next leaps 45-c: which tools are ready, for the chat's card (each
+        # name as the Tools row says it, at most TOOL_NAMES_MAX; the rest are
+        # counted). Shown on screen only, never handed to a model.
+        names = tool_names(d, name)
+        out["tool_names"] = names[:TOOL_NAMES_MAX]
+        out["tools_ready"] = len(names)
+    return out
+
+
+#: How many tool names the sign-in's answer lists (the rest are counted).
+TOOL_NAMES_MAX = 8
+#: One tool name as the answer may carry it.
+TOOL_NAME_CHARS = 64
+
+
+def tool_names(d: Any, name: str) -> list[str]:
+    """Extension *name*'s registered tools, by the names its Tools row shows
+    (``mcp__<name>__<tool>`` -> ``<tool>``), in name order, each cut to
+    :data:`TOOL_NAME_CHARS` and kept to plain one-line text. Never raises."""
+    try:
+        full = sorted(d.platform.registry.mcp_names(name))
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[str] = []
+    for n in full:
+        short = " ".join(str(n).split("__", 2)[-1].split())[:TOOL_NAME_CHARS]
+        short = "".join(ch for ch in short if ch.isprintable())
+        if short:
+            out.append(short)
+    return out
 
 
 def finish(d: Any, name: str, *, code: str, state: str, error: str = "") -> dict[str, Any]:

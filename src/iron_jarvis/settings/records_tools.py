@@ -134,6 +134,26 @@ NOT_WAITING = (
 #: is NOT kept — an orphan vault row the user cannot see is worse than a
 #: second paste.
 NOT_WAITING_DROPPED = NOT_WAITING + " The value you pasted was not kept."
+#: Next leaps 45-c: ``address`` is an extension's web address or the name of
+#: one its company hosts, never a command line or a config block.
+ADDRESS_ONLY = (
+    "`address` takes an extension's web address (https://…) or the name of one its company hosts "
+    "({hosted}). A command line or a config block goes in `config`."
+)
+BOTH_GIVEN = "Give the extension's `config` or its `address`, not both."
+#: The once-only card of an extension its company hosts (45-c): the plan's
+#: own sentence, then where it connects.
+HOSTED_CARD = (
+    "Add {name}'s extension (hosted by {name}). You will sign in on {name}'s own page. "
+    "It connects to {url}."
+)
+#: The add's answer when the company's sign-in page was started (45-c): the
+#: page opens it; the address itself never reaches the model.
+SIGN_IN_OPENING = (
+    "Added the extension {name!r}. {company}'s own sign-in page is opening in the user's browser: "
+    "they press Allow there, and this chat then lists the tools that are ready. The sign-in never "
+    "passes through the chat; nothing else is needed from the user here."
+)
 WAITING_ALREADY = (
     "An extension called {name!r} is already waiting for its key on a secure card: paste it there, or "
     "press Undo on that card first."
@@ -424,9 +444,46 @@ def parse_server_config(text: Any) -> list[Any]:
         cat = _catalog_specs().get(raw.lower()) or _catalog_specs().get(_fold(raw))
         if cat is not None:
             specs = [copy.deepcopy(cat)]
+    if not specs:
+        # Next leaps 45-c: an extension its company hosts, by its name
+        # ("notion"): its documented address, signed in to on its own page.
+        hosted = _hosted_spec(raw)
+        if hosted is not None:
+            specs = [hosted]
     for spec in specs:
         mark_placeholders(spec)
     return specs
+
+
+def _hosted_spec(text: Any) -> Any:
+    """The ``PackSpec`` of the hosted extension *text* names
+    (``connectors.catalog.hosted_entry``), else None. Never raises."""
+    try:
+        from ..connectors.catalog import hosted_entry
+        from ..mcp.import_config import PackSpec
+
+        c = hosted_entry(str(text or ""))
+        if c is None:
+            return None
+        return PackSpec(name=c.id, transport=c.transport, url=c.url, source="catalog", origin="catalog")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def hosted_names() -> str:
+    """The hosted extensions' ids, for the words: "notion, linear, sentry"."""
+    try:
+        from ..connectors.catalog import HOSTED
+
+        return ", ".join(c.id for c in HOSTED)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_address(text: str) -> bool:
+    """One web address and nothing else (``address``'s only shape besides a
+    hosted extension's name)."""
+    return bool(re.fullmatch(r"https?://[^\s\"'<>]+", text, re.IGNORECASE))
 
 
 def _slot(where: str, key: Any = "") -> str:
@@ -484,7 +541,21 @@ class Plan:
         #: Arg indexes the card fills (vaulted at the add).
         self.vaulted_args: list[int] = []
         self.values: dict[str, str] = {}
+        #: Next leaps 45-c: the HOSTED entry this add is (its company's own
+        #: address, signed in to on its page), else None.
+        self.hosted: Any = None
         config = str((args or {}).get("config") or "")
+        address = str((args or {}).get("address") or "").strip().strip("`")
+        if address:
+            # 45-c: an address, or a hosted extension's name; never a
+            # command line or a config block (those are `config`'s).
+            if config.strip().strip("`") and config.strip().strip("`") != address:
+                self.problem = BOTH_GIVEN
+                return
+            if not _is_address(address) and _hosted_spec(address) is None:
+                self.problem = ADDRESS_ONLY.format(hosted=hosted_names())
+                return
+            config = address
         specs = parse_server_config(config)
         if not specs:
             self.problem = NO_CONFIG
@@ -497,6 +568,15 @@ class Plan:
                 return
             specs = pick
         spec = copy.deepcopy(specs[0])
+        if spec.transport != "stdio" and spec.url:
+            from ..connectors.catalog import hosted_entry
+
+            # 45-c: its company's own address, however it was given (the
+            # name, the address, a config block naming it): the stored name
+            # is the entry's, unless the user named it.
+            self.hosted = hosted_entry(spec.url)
+            if self.hosted is not None and not wanted:
+                spec.name = self.hosted.id
         name = safe_name(wanted) if wanted else (spec.name if NAME_RX.match(spec.name or "") else safe_name(spec.name))
         if not NAME_RX.match(name or ""):
             self.problem = BAD_NAME
@@ -639,6 +719,11 @@ class Plan:
         from ..mcp.secrets import split_args, split_url
 
         spec = self.spec
+        if self.hosted is not None and not self.slots:
+            # Next leaps 45-c: its company hosts it and it signs in on that
+            # company's own page; the catalog's name, never the server's words.
+            shown_url, _ = split_url(spec.url)
+            return HOSTED_CARD.format(name=self.hosted.name, url=shown_url)
         if spec.transport in ("http", "sse") or spec.url:
             shown_url, _ = split_url(spec.url)
             what = f"it connects to {shown_url}"
@@ -1048,7 +1133,11 @@ class McpServerAddTool(R._RecordTool):
         "(\"npx -y @modelcontextprotocol/server-filesystem C:\\Clients\"), its address (https://…/sse or "
         "…/mcp), a pasted config block (Claude Desktop / Claude Code / Codex / VS Code shape), or a "
         "prebuilt name (filesystem, fetch, memory, git, playwright, box, github); `name` what to call "
-        "it. A `<folder>`-style blank is filled from `values` ({\"folder\": \"C:\\\\Clients\"}). NEVER "
+        "it. An extension its company hosts on the web (\"add Notion\", \"add Linear\", \"add Sentry\": "
+        "notion, linear, sentry) is added with `address` (its name or its https address, no `config`): "
+        "after the card the user signs in on that company's own page, which opens by itself, and the "
+        "chat lists its tools once they are ready. A `<folder>`-style blank is filled from `values` "
+        "({\"folder\": \"C:\\\\Clients\"}). NEVER "
         "pass a key, token or password — leave it out: the user pastes it on a secure card, and the "
         "server is added once it is saved. To bring over a server another program on this PC already "
         "has, use app_import instead. The user approves on a card that shows what will start; Undo "
@@ -1058,6 +1147,11 @@ class McpServerAddTool(R._RecordTool):
         "type": "object",
         "properties": {
             "config": {"type": "string", "description": "the command line, address, config block or prebuilt name"},
+            "address": {
+                "type": "string",
+                "description": "an extension's web address (https://…), or the name of one its company hosts "
+                "(notion, linear, sentry); never a key or token",
+            },
             "name": {"type": "string", "description": "what to call it (letters, digits, - or _)"},
             "values": {
                 "type": "object",
@@ -1066,7 +1160,6 @@ class McpServerAddTool(R._RecordTool):
             },
             "cwd": {"type": "string", "description": "the folder it starts in (optional)"},
         },
-        "required": ["config"],
     }
     # v1.489.0: an extension the user named only by what it does ("one for
     # spreadsheets") is asked for on a card (tools/details). A key in the
@@ -1079,7 +1172,7 @@ class McpServerAddTool(R._RecordTool):
         },
     }
     user_details_lead = "To add this extension, Iron Jarvis needs to know how it starts."
-    _DECLARED = frozenset({"config", "name", "values", "cwd"})
+    _DECLARED = frozenset({"config", "address", "name", "values", "cwd"})
 
     def redact_args(self, args: dict[str, Any]) -> dict[str, Any]:
         drop = set(_secret_args(args, self._DECLARED)) | set(_KEY_ARGS)
@@ -1101,7 +1194,18 @@ class McpServerAddTool(R._RecordTool):
             }
         if isinstance(out.get("cwd"), str):
             out["cwd"] = _mask_text(out["cwd"])
+        if isinstance(out.get("address"), str):
+            out["address"] = _mask_text(out["address"])
         return R.masked_args(out)
+
+    def missing_details(self, args: dict[str, Any], ctx: "ToolContext | None" = None) -> dict[str, dict[str, Any]]:
+        """Next leaps 45-c: a call that gives the `address` leaves nothing
+        to ask (the card asks for `config` only when neither is given)."""
+        given = args if isinstance(args, dict) else {}
+        address = given.get("address")
+        if isinstance(address, str) and address.strip():
+            return {}
+        return super().missing_details(args, ctx)
 
     def _target(self, args: dict[str, Any]) -> str:
         return ""
@@ -1177,25 +1281,61 @@ class McpServerAddTool(R._RecordTool):
         entry = result["added"]
         loaded = int(entry.get("tools_loaded") or 0)
         sign = entry.get("sign_in") if isinstance(entry.get("sign_in"), dict) else None
+        sign_card: dict[str, Any] | None = None
         if sign and sign.get("needed"):
             # Next leaps 45-a: it signs in on its company's own page, which
-            # only the user can do; the press is on its row in Tools.
+            # only the user can do. 45-c: after this card that page is
+            # started here, and the chat's card opens it (its address goes
+            # to the page alone, never to the model: ``output`` never holds it).
             from ..mcp.sign_in import chat_press_words
 
             state = "needs a sign-in"
-            output = f"Added the extension {name!r}. {chat_press_words(str(sign.get('company') or ''))}"
+            company = str(sign.get("company") or "")
+            started = await asyncio.to_thread(_start_sign_in, self.platform, name)
+            if started.get("address"):
+                company = str(started.get("company") or company)
+                output = SIGN_IN_OPENING.format(name=name, company=company or "The company")
+            else:
+                output = f"Added the extension {name!r}. {chat_press_words(company)}"
+                if started.get("words"):
+                    output += f" Starting the sign-in here said: {started['words']}"
+            sign_card = {"name": name, "company": company, "address": str(started.get("address") or "")}
         elif loaded:
             state = f"{loaded} tool{'s' if loaded != 1 else ''}"
             output = f"Added the extension {name!r} ({state}). Jarvis can use its tools now."
         else:
             state = R.NOT_STARTED_STATE
             output = f"Added the extension {name!r}, but it did not start{await asyncio.to_thread(R._why_not_started, name)}"
-        data = {"tool_server": name, "tools_loaded": loaded}
+        data: dict[str, Any] = {"tool_server": name, "tools_loaded": loaded}
+        if sign_card is not None:
+            data["sign_in"] = sign_card
         card = R.create_card(TOOL_SERVER, name, state, label=f"Extension {_q(name)}")
         if card:
             card["title"] = "Extension added"
             data["record_change"] = card
         return ToolResult(ok=True, output=output, data=data)
+
+
+def _start_sign_in(platform: Any, name: str) -> dict[str, str]:
+    """Next leaps 45-c: start extension *name*'s sign-in right after the add
+    (the card was the consent): 45-a's ``sign_in.begin`` on the stored row,
+    with the return address on the port this Iron Jarvis serves
+    (``sign_in.served_port``). ``{address, company}``, or ``{words}`` when it
+    could not start (the chat's card then offers the press, which asks
+    again). BLOCKING (bounded); never raises, never a token."""
+    from ..mcp import sign_in
+
+    try:
+        row = R.snap_app(platform, name)
+        if not isinstance(row, dict):
+            return {"words": ""}
+        out = sign_in.begin(platform.secrets, row, port=sign_in.served_port())
+        return {"address": str(out.get("address") or ""), "company": str(out.get("company") or "")}
+    except sign_in.SignInError as exc:
+        return {"words": str(exc.words or "")}
+    except Exception as exc:  # noqa: BLE001 — names only; the press asks again
+        log.warning("extension %r: its sign-in could not be started from chat (%s)", name, type(exc).__name__)
+        return {"words": ""}
 
 
 # =========================================================================== #
@@ -1583,9 +1723,34 @@ def _tools_tools_for(t: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _hosted_brands() -> str:
+    """The hosted extensions' names as one alternation ("notion|linear|…")."""
+    try:
+        from ..connectors.catalog import HOSTED
+
+        return "|".join(re.escape(c.name.lower()) for c in HOSTED) or r"(?!x)x"
+    except Exception:  # noqa: BLE001
+        return r"(?!x)x"
+
+
+#: Next leaps 45-c: "add Notion", "connect the Linear extension", "set up
+#: Sentry for Jarvis": an add verb whose OBJECT is a hosted extension's name
+#: (then the end, an extension word, or "to/for/in Jarvis/you/me"). "add
+#: this to Notion", "add a page in Notion", "add linear regression" are not.
+_HOSTED_ADD = re.compile(
+    r"\b(?:add|install|connect|set\s+up|setup|hook\s+up|plug\s+in|enable|bring\s+in|link)\s+"
+    r"(?:the\s+|my\s+|our\s+)?(?:" + _hosted_brands() + r")(?:['’]s)?"
+    r"(?:\s+(?:extension|app|connector|integration|mcp(?:\s+server)?|server|tools))?"
+    r"(?=\s*(?:[.!?,;]|$|(?:to|for|in|into|with)\s+(?:you|iron\s+jarvis|jarvis|me|this\s+chat)\b|please\b))",
+    re.IGNORECASE,
+)
+
+
 def _wants_tool_server(t: str) -> bool:
     if _MCP_OF_SOMETHING.search(t):
         return False
+    if _HOSTED_ADD.search(t):
+        return not re.search(r"\b(?:remove|delete|disconnect|uninstall)\b", t, re.IGNORECASE)
     config = bool(_COMMAND_LINE.search(t) or _SERVER_ADDRESS.search(t) or _CONFIG_BLOCK.search(t))
     if _MCP_ADD.search(t):
         if _FROM_OTHER_PROGRAM.search(t) and not config:

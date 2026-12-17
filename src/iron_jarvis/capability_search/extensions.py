@@ -409,6 +409,13 @@ DIRECTORY_LINE = (
 )
 
 
+#: Next leaps 45-c: a Directory card whose company also hosts the extension.
+HOSTED_TWIN_LINE = (
+    "{name} also hosts it on the web: mcp_server_add with `address` \"{id}\" adds that one from "
+    "this chat, and the user signs in on {name}'s own page (no key or token)."
+)
+
+
 def tool_line(platform: Any, entry: Any) -> "tuple[str, dict[str, Any]]":
     """The answer line and data row of an ``extension_tool`` entry."""
     name = str(entry.tool or entry.id)
@@ -432,7 +439,18 @@ def directory_line(entry: Any) -> "tuple[str, dict[str, Any]]":
     row = {"kind": KIND_DIRECTORY, "id": entry.id, "title": entry.title, "href": entry.href,
            "app": str(getattr(entry, "app", "") or "")}
     blurb = str(entry.line or "").rstrip(".")
-    return DIRECTORY_LINE.format(name=entry.title, blurb=blurb, href=entry.href), row
+    line = DIRECTORY_LINE.format(name=entry.title, blurb=blurb, href=entry.href)
+    try:
+        from ..connectors.catalog import hosted_entry
+
+        hosted = hosted_entry(str(getattr(entry, "app", "") or ""))
+    except Exception:  # noqa: BLE001
+        hosted = None
+    if hosted is not None:
+        # Next leaps 45-c: the same company also hosts it, signed in to on its
+        # own page: the chat can add that one itself.
+        line += " " + HOSTED_TWIN_LINE.format(name=hosted.name, id=hosted.id)
+    return line, row
 
 
 # --------------------------------------------------------------------------- #

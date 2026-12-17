@@ -151,6 +151,10 @@ class Connector:
     # beside the apps as if the thing were missing until connected.
     built_in: str = ""
     built_in_note: str = ""
+    # -- next leaps 45-c: an extension its company HOSTS, signed in to on that
+    # company's own page (45-a's ``mcp/sign_in``), never with a pasted token.
+    # Only :data:`HOSTED` entries set it.
+    sign_in: bool = False
 
 
 #: v1.358.0 (lane 8D): what works with nothing to connect, in the words the
@@ -762,6 +766,93 @@ CATEGORY_ORDER = [
     "Payments",
     "AI & Media",
 ]
+
+
+#: Next leaps 45-c ("add Notion" from chat): well-known extensions their
+#: company HOSTS on the web, added by their address and signed in to on that
+#: company's own page (``sign_in``: 45-a's dynamic registration, nothing to
+#: register and no token to paste). Each address is the one its company
+#: documents for remote MCP clients (``docs_url``). Kept OUT of
+#: :data:`CATALOG` on purpose, like :data:`TOOLS_ONLY`: the Directory's
+#: Connect, ``app_connect`` and the lookup's Directory entries still see only
+#: their own cards. Chat's ``mcp_server_add`` reads them by name
+#: (:func:`hosted_entry`), and the lookup's Directory line for a card of the
+#: same id says the chat can add this one instead
+#: (``capability_search.extensions.directory_line``).
+HOSTED: list[Connector] = [
+    Connector(
+        id="notion",
+        name="Notion",
+        category="Productivity",
+        glyph="📝",
+        blurb="Search and edit your Notion, hosted by Notion.",
+        unlocks="Search, read, create, and update Notion pages and databases, "
+        "through the extension Notion runs itself.",
+        connect_via="mcp",
+        docs_url="https://developers.notion.com/docs/mcp",
+        transport="http",
+        url="https://mcp.notion.com/mcp",
+        sign_in=True,
+    ),
+    Connector(
+        id="linear",
+        name="Linear",
+        category="Productivity",
+        glyph="📐",
+        blurb="Issues and projects in Linear, hosted by Linear.",
+        unlocks="Find, create, and update Linear issues, projects, and comments, "
+        "through the extension Linear runs itself.",
+        connect_via="mcp",
+        docs_url="https://linear.app/docs/mcp",
+        transport="http",
+        url="https://mcp.linear.app/mcp",
+        sign_in=True,
+    ),
+    Connector(
+        id="sentry",
+        name="Sentry",
+        category="Developer",
+        glyph="🛡️",
+        blurb="Triage errors and issues, hosted by Sentry.",
+        unlocks="List and inspect Sentry issues, see stack traces, and understand "
+        "what's breaking, through the extension Sentry runs itself.",
+        connect_via="mcp",
+        docs_url="https://docs.sentry.io/product/sentry-mcp/",
+        transport="http",
+        url="https://mcp.sentry.dev/mcp",
+        sign_in=True,
+    ),
+]
+
+
+def _hosted_key(text: str) -> str:
+    """*text* folded for :func:`hosted_entry`: lower case, letters and digits
+    only, a trailing "'s", "extension", "app", "mcp" or "server" dropped
+    ("Notion's extension" -> "notion")."""
+    import re
+
+    words = re.findall(r"[a-z0-9]+", str(text or "").lower().replace("’", "'").replace("'s", ""))
+    while words and words[-1] in ("extension", "app", "mcp", "server", "connector", "integration"):
+        words.pop()
+    while words and words[0] in ("the", "my", "our", "a", "an"):
+        words.pop(0)
+    return "".join(words)
+
+
+def hosted_entry(text: str) -> Connector | None:
+    """The :data:`HOSTED` entry *text* names: its id or name ("notion",
+    "Notion", "the Notion extension"), or its exact address (a trailing "/"
+    aside). None for anything else, never a guess."""
+    raw = str(text or "").strip()
+    if not raw or len(raw) > 200:
+        return None
+    if raw.lower().startswith(("http://", "https://")):
+        want = raw.rstrip("/").lower()
+        return next((c for c in HOSTED if c.url.rstrip("/").lower() == want), None)
+    key = _hosted_key(raw)
+    if not key:
+        return None
+    return next((c for c in HOSTED if key in (c.id.replace("_", ""), _hosted_key(c.name))), None)
 
 
 def get_connector(connector_id: str) -> Connector | None:

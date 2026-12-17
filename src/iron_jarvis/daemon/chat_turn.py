@@ -9384,6 +9384,37 @@ def remembered_from_result(name: str, result: Any) -> str:
         return ""
 
 
+def sign_in_card(si: dict[str, Any]) -> dict[str, Any]:
+    """Next leaps 45-c: the chat's sign-in card from ``mcp_server_add``'s
+    ``data.sign_in``: the extension's name, the company, and the company's
+    page to open, kept only when it is an ``https`` address (or this PC's
+    loopback, the tests' stand-in) with no name or password in it. Never a
+    token: the tool's data has none."""
+    from urllib.parse import urlsplit
+
+    from ..mcp.sign_in import is_loopback_url
+
+    address = str(si.get("address") or "").strip()
+    try:
+        parts = urlsplit(address)
+        fits = (
+            len(address) <= 4096
+            and not any(ch.isspace() for ch in address)
+            and parts.netloc
+            and not parts.username
+            and not parts.password
+            and (parts.scheme == "https" or (parts.scheme == "http" and is_loopback_url(address)))
+        )
+    except ValueError:
+        fits = False
+    return {
+        "kind": "sign_in",
+        "name": " ".join(str(si.get("name") or "").split())[:40],
+        "company": " ".join(str(si.get("company") or "").split())[:60],
+        "address": address if fits else "",
+    }
+
+
 def config_cards_from_result(name: str, result: Any) -> list[dict[str, Any]]:
     """Every card a successful tool asks the page to show (redesign S3-S5):
     the settings change or credential card of :func:`config_card_from_result`,
@@ -9460,6 +9491,14 @@ def config_cards_from_result(name: str, result: Any) -> list[dict[str, Any]]:
             out.append({"kind": "try", **{k: mt.get(k) for k in (
                 "id", "thread_id", "model", "name", "server", "choice", "total",
             )}})
+        # Next leaps 45-c: an extension added from chat that signs in on its
+        # company's own page: the card opens that page (``address``, started
+        # by the tool after its card; "" when it could not start, and the
+        # card's press asks again) and lists the tools once they are ready.
+        # Both lanes carry it through this one helper.
+        si = data.get("sign_in") if name == "mcp_server_add" else None
+        if isinstance(si, dict) and str(si.get("name") or "").strip():
+            out.append(sign_in_card(si))
         reqs = data.get("secret_requests") if name in RECORD_CARD_TOOLS else None
         for r in reqs if isinstance(reqs, list) else []:
             if isinstance(r, dict) and r.get("name") and r.get("request_id"):

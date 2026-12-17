@@ -1978,6 +1978,18 @@ def _kept_local_only(new_setup: str) -> str:
     return json.dumps(data)
 
 
+
+def _note_served_port(request: Request) -> None:
+    """Next leaps 45-c: keep the loopback port this chat request came in on
+    (``mcp/sign_in.served_port``), so a sign-in a chat tool starts returns
+    to this Iron Jarvis. Never raises."""
+    try:
+        from ...mcp.sign_in import note_served_port
+
+        note_served_port(request.scope.get("server"))
+    except Exception:  # noqa: BLE001
+        return
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -3634,7 +3646,7 @@ def register(app: FastAPI, d) -> None:
         }
 
     @app.post("/chat")
-    async def chat_complete(body: ChatBody) -> dict[str, Any]:
+    async def chat_complete(body: ChatBody, request: Request) -> dict[str, Any]:
         """One conversational turn: full history in -> one reply out.
 
         Thin wrapper over :func:`iron_jarvis.daemon.chat_turn.run_chat_turn`
@@ -3646,6 +3658,10 @@ def register(app: FastAPI, d) -> None:
         messages, 502 router/tool failure) and FastAPI surfaces it here
         unchanged -- exactly the responses this route always returned.
         """
+        # Next leaps 45-c: a sign-in started by this turn's tool returns to
+        # the port this request came in on. MIRROR NOTE (lock-step): the
+        # stream route below notes it too.
+        _note_served_port(request)
         # v1.249.0 (R-02): a reply being written is work an update must warn
         # about, and it has no Session row to be counted by (it runs as
         # session id "chat") — so /system/activity counts it through here.
@@ -3691,6 +3707,9 @@ def register(app: FastAPI, d) -> None:
         # sidebar (browser/panel.py) and other callers never do, and neither
         # does a Build pane's turn (no line renders there — see POST /chat).
         suggest = not (body.pane_id or "").strip()
+        # Next leaps 45-c: lock-step with POST /chat (a sign-in started by
+        # this turn's tool returns to the port this request came in on).
+        _note_served_port(request)
         turn_id = str(getattr(body, "turn_id", "") or "").strip()
         if turn_id:
             logs = _turn_logs(d)

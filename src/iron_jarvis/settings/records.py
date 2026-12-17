@@ -4072,7 +4072,9 @@ class AppConnectTool(_RecordTool):
         "`app` is the connector id (notion, github, sentry, slack, stripe, brave_search, "
         "google_maps, postgres, filesystem, fetch, memory, …). Non-secret settings go in "
         "`values`; a token is pasted into the secure card this shows — never ask for it in "
-        "chat. The user approves on a card; Undo disconnects it. Apps that sign in through "
+        "chat. The user approves on a card; Undo disconnects it. To add the extension Notion, "
+        "Linear or Sentry hosts itself (\"add Notion\"; signed in to on its own page, no token), use "
+        "mcp_server_add with `address` instead. Apps that sign in through "
         "the browser (google_drive, onedrive, dropbox) and the browser itself are set up on "
         "their own pages: the call says whether one is connected, and where to connect it "
         "when it is not. A calendar (Google, Outlook, iCloud) is connected here too: `app` "
@@ -4317,8 +4319,15 @@ class AppConnectTool(_RecordTool):
                 # v1.351.0 integrate: an app with a token says how to replace
                 # an expired one (`app.<id>` resolves to its first token field,
                 # credentials._resolve_app); an app with none says nothing.
+                from ..mcp.sign_in import is_sign_in_row
+
                 _renew = (
-                    f" If its token stopped working, config_secret with name app.{conn.id} "
+                    # Next leaps 45-c: the extension its company hosts,
+                    # added from chat under this card's id, signs in on its
+                    # own page: it has no token to replace.
+                    ""
+                    if is_sign_in_row(have)
+                    else f" If its token stopped working, config_secret with name app.{conn.id} "
                     "shows a secure card to replace it."
                     if any(f.kind == "secret" for f in conn.fields)
                     # v1.433.0 (Wave 1, A4): a connection string comes the same way.
