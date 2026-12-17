@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.759.0
+
+**Archive a session with one press, or drag it away, and see where it went.** **Every session has its own Archive button.** In **Chat › Code**'s list, point at a session and an Archive button appears beside it; it lights up softly as you point at it.
+
 ## v1.758.1
 
 **No night task starts on an account at 95%, and the work tools keep each client's work apart.** **Tonight never puts work on an account at 95%.** Iron Jarvis has always started no new work on an account at 95% or more of a usage window.
@@ -77,7 +81,3 @@
 ## v1.743.0
 
 **Your own models are under one row in the model menu.** The chat's model menu gave every place a model of yours runs its own row: your model server, the same server a second time as **Custom endpoint**, each other computer's server, and **OpenCode**, which answers with those same models.
-
-## v1.742.0
-
-**Choose how hard your model server's model thinks, from the chat box.** Some model servers run one model three ways, as three models: for example `glm-5.3-flash`, `glm-5.3-flash-think` and `glm-5.3-flash-fast`.

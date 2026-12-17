@@ -31,7 +31,7 @@
  *    (lib/harnessKeys HARNESS_LIST_ATTR), and ↑/↓ move between session rows.
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -74,6 +74,19 @@ import OtherToolChats from "@/components/chat/OtherToolChats";
 import { useSidebarFold } from "@/lib/sidebarFolds";
 // 2026-12-16 (the owner): folders fold away, old sessions are easy to manage.
 import { FOLDER_SHOWS, NO_FOLDER_KEY, foldedFolderNote, sessionsShown, useFolderFolds } from "@/lib/harnessFolderFolds";
+// 2026-12-17 (the owner): archiving is one glowing press, or a drag to the
+// foot of the list, and the list then says where the session went.
+import {
+  ARCHIVED_NOTE_MS,
+  FOLDER_DRAG_TYPE,
+  archivePlan,
+  archivedNoteWords,
+  dropWords,
+  folderArchiveWords,
+  rowArchiveTitle,
+  type ArchiveDrag,
+  type ArchiveRow,
+} from "@/lib/harnessArchive";
 
 /** v1.420.0 (fix plan C2.9): the attribute that marks a session row (↑/↓
  *  move between them) and the one that marks the list as the harness's. */
@@ -103,6 +116,21 @@ const ROW =
   "flex w-full min-w-0 items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60";
 const GHOST =
   "grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-40";
+/** 2026-12-17: the Archive button: it glows on hover (globals.css
+ *  `archive-glow`, a transition that stops when it arrives). */
+const ARCHIVE_BUTTON =
+  "archive-glow grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 focus-visible:outline-none disabled:opacity-40";
+/** The drop-target handlers the list gives its two targets (the one at the
+ *  foot that shows while dragging, and the Archived heading). */
+interface DropTarget {
+  onDragEnter: (e: DragEvent<HTMLElement>) => void;
+  onDragOver: (e: DragEvent<HTMLElement>) => void;
+  onDragLeave: (e: DragEvent<HTMLElement>) => void;
+  onDrop: (e: DragEvent<HTMLElement>) => void;
+}
+/** A row's right padding for 0-3 hover buttons. */
+const ROW_PAD = ["", "pr-8", "pr-14", "pr-20"];
+const asRow = (s: { id: string; title: string; running: boolean }): ArchiveRow => ({ id: s.id, title: s.title, running: s.running });
 
 /** A session row's dot: working (accent), waiting on you (warn), quiet. */
 function SessionDot({ running, waiting }: { running: boolean; waiting: boolean }) {
@@ -118,7 +146,9 @@ function FolderGroup({
   onOpenBeside,
   onNew,
   onRename,
-  onArchive,
+  onArchiveRows,
+  onDragBegin,
+  onDragFinish,
   onDelete,
   settingsOf,
   describeDefaults,
@@ -148,9 +178,16 @@ function FolderGroup({
   onOpenBeside?: (id: string) => void;
   onNew: (folder: string) => void;
   onRename: (path: string, name: string) => Promise<string | null>;
-  /** v1.500.1: the row's ⋯ menu: archive (stopping a working session
-   *  first) and delete; each resolves to the refusal in words, or null. */
-  onArchive?: (id: string, stopFirst: boolean) => Promise<string | null>;
+  /** v1.500.1: the row's ⋯ menu: archive and delete. 2026-12-17: archive
+   *  goes through the list (`onArchiveRows`, which then says where the
+   *  sessions went): a row's Archive stops a working one first; a folder's
+   *  leaves its working ones where they are. Delete resolves to the refusal
+   *  in words, or null. */
+  onArchiveRows?: (rows: ArchiveRow[], stopWorking: boolean, bulk: boolean) => void;
+  /** 2026-12-17: a row or the heading is being dragged (the list shows its
+   *  drop target), and the drag ended. */
+  onDragBegin?: (drag: ArchiveDrag) => void;
+  onDragFinish?: () => void;
   onDelete?: (id: string) => Promise<string | null>;
   /** v1.426.0 (E5): a session's settings as a folder's defaults (null: not
    *  known). Absent: no defaults button on the heading. */
@@ -175,7 +212,7 @@ function FolderGroup({
     return () => document.removeEventListener("pointerdown", away);
   }, [menuFor]);
   const choosing = selected !== null;
-  const hasMenu = !choosing && !!(onArchive || onDelete || onRenameSession);
+  const hasMenu = !choosing && !!(onArchiveRows || onDelete || onRenameSession);
   async function rowAction(run: () => Promise<string | null>) {
     setMenuFor(null);
     setProblem(null);
@@ -257,6 +294,42 @@ function FolderGroup({
       </button>
     ) : null;
 
+  // 2026-12-17: the folder's own Archive (its quiet sessions; the working
+  // ones stay), and the heading can be dragged to the foot of the list.
+  const folderRows = folder.sessions.map(asRow);
+  const folderWords = folderArchiveWords(folder.name, folderRows);
+  const folderPlan = archivePlan({ kind: "folder", name: folder.name, rows: folderRows });
+  const folderArchive =
+    onArchiveRows && !choosing && folder.sessions.length > 0 ? (
+      <button
+        type="button"
+        data-testid="harness-folder-archive"
+        aria-label={folderWords.label}
+        title={folderWords.title}
+        disabled={folderPlan.rows.length === 0}
+        onClick={() => onArchiveRows(folderPlan.rows, false, true)}
+        className={`${ARCHIVE_BUTTON} [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/head:opacity-100 focus-visible:opacity-100`}
+      >
+        <Archive size={12} aria-hidden />
+      </button>
+    ) : null;
+  const headDrag =
+    onDragBegin && !choosing && renaming === null && folder.sessions.length > 0
+      ? {
+          draggable: true,
+          onDragStart: (e: DragEvent<HTMLDivElement>) => {
+            try {
+              e.dataTransfer.setData(FOLDER_DRAG_TYPE, folder.path);
+              e.dataTransfer.effectAllowed = "move";
+            } catch {
+              /* a browser that will not carry it: the drop still knows from the list */
+            }
+            onDragBegin({ kind: "folder", name: folder.name, rows: folderRows });
+          },
+          onDragEnd: () => onDragFinish?.(),
+        }
+      : {};
+
   async function save() {
     const name = (renaming ?? "").trim();
     setRenaming(null);
@@ -272,7 +345,7 @@ function FolderGroup({
       data-no-folder={folder.noFolder ? "true" : undefined}
       className="space-y-0.5"
     >
-      <div className="group/head flex min-w-0 items-center gap-1 px-1">
+      <div data-testid="harness-folder-head" {...headDrag} className="group/head flex min-w-0 items-center gap-1 px-1">
         {folder.noFolder ? (
           // v1.379.0: the sessions started with no folder — one plain group,
           // nothing to rename, and its "+" starts another one.
@@ -282,6 +355,7 @@ function FolderGroup({
               "Sessions with no folder: each keeps its files in a folder of its own",
             )}
             {chooseAll}
+            {folderArchive}
             <button
               type="button"
               data-testid="harness-folder-new"
@@ -342,6 +416,7 @@ function FolderGroup({
                 className={defaultsOpen ? "" : "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/head:opacity-100 focus-visible:opacity-100"}
               />
             ) : null}
+            {folderArchive}
             <button
               type="button"
               data-testid="harness-folder-new"
@@ -376,6 +451,10 @@ function FolderGroup({
           // v1.406.0 part 7: the session open in the OTHER column of a split.
           const beside = !current && !!besideId && s.id === besideId;
           const chosen = choosing && selected.has(s.id);
+          // The row's hover buttons, from the right: ⋯, Archive, Open beside.
+          const rowArchive = !!onArchiveRows && !choosing;
+          const rowBeside = !!onOpenBeside && !choosing && !current && !beside;
+          const slot = (n: number) => ["right-1", "right-7", "right-[52px]"][n];
           if (rowRename?.id === s.id) {
             return (
               <li key={s.id} className="px-1">
@@ -418,20 +497,23 @@ function FolderGroup({
                   e.preventDefault();
                   onOpenBeside(s.id);
                 }}
-                draggable={onOpenBeside ? true : undefined}
+                // 2026-12-17: a row dragged to the foot of the list archives it.
+                draggable={onOpenBeside || (onDragBegin && !choosing) ? true : undefined}
                 onDragStart={
-                  onOpenBeside
+                  onOpenBeside || (onDragBegin && !choosing)
                     ? (e) => {
                         try {
                           e.dataTransfer.setData(SESSION_DRAG_TYPE, s.id);
                           e.dataTransfer.effectAllowed = "move";
                         } catch {
-                          /* a browser that will not carry it: the button still opens beside */
+                          /* a browser that will not carry it: the buttons still open beside and archive */
                         }
+                        if (!choosing) onDragBegin?.({ kind: "session", row: asRow(s) });
                       }
                     : undefined
                 }
-                className={`${ROW} ${onOpenBeside && hasMenu ? "pr-14" : onOpenBeside || hasMenu ? "pr-8" : ""} ${
+                onDragEnd={onDragBegin ? () => onDragFinish?.() : undefined}
+                className={`${ROW} ${ROW_PAD[[hasMenu, rowArchive, rowBeside].filter(Boolean).length]} ${
                   current
                     ? "bg-white/[0.07] text-zinc-100"
                     : beside
@@ -461,16 +543,30 @@ function FolderGroup({
                   {s.waiting ? "needs you" : s.running ? "working" : formatAge(s.updatedAt)}
                 </span>
               </button>
-              {onOpenBeside && !choosing && !current && !beside ? (
+              {rowBeside && onOpenBeside ? (
                 <button
                   type="button"
                   data-testid={`harness-open-beside-${s.id}`}
                   aria-label={`Open ${s.title} beside`}
                   title={OPEN_BESIDE_TITLE}
                   onClick={() => onOpenBeside(s.id)}
-                  className={`${GHOST} absolute ${hasMenu ? "right-7" : "right-1"} top-1/2 -translate-y-1/2 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100`}
+                  className={`${GHOST} absolute ${slot(Number(hasMenu) + Number(rowArchive))} top-1/2 -translate-y-1/2 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100`}
                 >
                   <Columns2 size={13} aria-hidden />
+                </button>
+              ) : null}
+              {/* 2026-12-17 (the owner: "a simple archive button that glows
+                  when you hover over it"). */}
+              {rowArchive && onArchiveRows ? (
+                <button
+                  type="button"
+                  data-testid={`harness-row-archive-button-${s.id}`}
+                  aria-label={s.running ? `Stop and archive ${s.title}` : `Archive ${s.title}`}
+                  title={rowArchiveTitle(s.running)}
+                  onClick={() => onArchiveRows([asRow(s)], true, false)}
+                  className={`${ARCHIVE_BUTTON} absolute ${slot(Number(hasMenu))} top-1/2 -translate-y-1/2 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100`}
+                >
+                  <Archive size={13} aria-hidden />
                 </button>
               ) : null}
               {hasMenu ? (
@@ -517,7 +613,7 @@ function FolderGroup({
                       Rename
                     </button>
                   ) : null}
-                  {onArchive ? (
+                  {onArchiveRows ? (
                     <button
                       type="button"
                       role="menuitem"
@@ -527,7 +623,11 @@ function FolderGroup({
                           ? "Stop what it is doing, then move it to Archived at the foot of the list"
                           : "Move it to Archived at the foot of the list (Bring back puts it back)"
                       }
-                      onClick={() => void rowAction(() => onArchive(s.id, s.running))}
+                      onClick={() => {
+                        setMenuFor(null);
+                        setProblem(null);
+                        onArchiveRows([asRow(s)], true, false);
+                      }}
                       className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06]"
                     >
                       {s.running ? "Stop and archive" : "Archive"}
@@ -589,9 +689,18 @@ function ArchivedFold({
   onBringBack,
   onDelete,
   forceOpen = false,
+  openRequest = 0,
+  drop,
+  dropOver = false,
 }: {
   /** A search is typed: the fold holds only the matches, and opens. */
   forceOpen?: boolean;
+  /** 2026-12-17: each change opens the fold, brings it into view and makes
+   *  its heading glow once (the note's Show). */
+  openRequest?: number;
+  /** 2026-12-17: the heading takes a dragged row or folder too. */
+  drop?: DropTarget | null;
+  dropOver?: boolean;
   folders: BuildFolder[];
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -604,6 +713,24 @@ function ArchivedFold({
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const n = archivedCount(folders);
+  // 2026-12-17: the heading glows once when a session lands here (from the
+  // list or from the session's own menu) and when Show is pressed. A
+  // finite CSS animation of a ring element (key = the count of glows), so
+  // nothing runs once it has played.
+  const [landed, setLanded] = useState(0);
+  const lastN = useRef(n);
+  useEffect(() => {
+    if (n > lastN.current) setLanded((k) => k + 1);
+    lastN.current = n;
+  }, [n]);
+  const headRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (openRequest <= 0) return;
+    setOpen(true);
+    setLanded((k) => k + 1);
+    headRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    headRef.current?.focus({ preventScroll: true });
+  }, [openRequest]);
   if (!n) return null;
   async function bringBack(id: string) {
     setBusy(id);
@@ -621,19 +748,28 @@ function ArchivedFold({
   return (
     <section data-testid="harness-archived" className="space-y-0.5 pt-1">
       <button
+        ref={headRef}
         type="button"
         data-testid="harness-archived-toggle"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] font-medium text-zinc-500 transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+        title={open ? "Fold the archived sessions away" : "Show the archived sessions (Bring back puts one back)"}
+        {...(drop ?? {})}
+        data-over={drop && dropOver ? "true" : undefined}
+        className={`relative flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] font-medium transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+          drop ? "archive-drop border border-dashed border-white/15 py-1.5 text-zinc-300" : "text-zinc-500"
+        }`}
       >
         <ChevronRight
           size={12}
           aria-hidden
           className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
         />
-        <Archive size={12} aria-hidden className="shrink-0" />
+        <span key={`i${landed}`} className={`shrink-0 ${landed ? "archive-bounce" : "inline-flex"}`}>
+          <Archive size={12} aria-hidden />
+        </span>
         <span className="min-w-0 flex-1 truncate">Archived ({n})</span>
+        {landed ? <span key={`r${landed}`} data-testid="harness-archived-glow" aria-hidden className="archive-ring" /> : null}
       </button>
       {open ? (
         <ul data-testid="harness-archived-list" className="space-y-0.5">
@@ -836,20 +972,96 @@ export function HarnessSidebar({
   async function archiveChosen() {
     if (!onArchive || chosenRows.length === 0) return;
     setArchiving(true);
-    setGroupProblem(null);
-    const refused: string[] = [];
-    for (const s of chosenRows) {
-      const err = await onArchive(s.id, s.running);
-      if (err) refused.push(`${s.title}: ${err}`);
-    }
+    await archiveRows(chosenRows.map(asRow), true, true);
     setArchiving(false);
     setChosen(null);
+  }
+
+  // 2026-12-17 (the owner: archiving "dead simple and understood"): every
+  // archive from the list (a row's button or ⋯ menu, a folder's button, a
+  // drop, Choose) comes through here, and then a short note says what moved
+  // and where it is, with Show and Bring back. A refusal is said in words.
+  const [note, setNote] = useState<{ rows: ArchiveRow[]; at: number } | null>(null);
+  const [showArchived, setShowArchived] = useState(0);
+  useEffect(() => {
+    if (!note) return;
+    const t = setTimeout(() => setNote(null), ARCHIVED_NOTE_MS);
+    return () => clearTimeout(t);
+  }, [note]);
+  async function archiveRows(rows: ArchiveRow[], stopWorking: boolean, bulk: boolean) {
+    if (!onArchive || rows.length === 0) return;
+    setGroupProblem(null);
+    const done: ArchiveRow[] = [];
+    const refused: string[] = [];
+    for (const r of rows) {
+      const err = await onArchive(r.id, stopWorking && r.running);
+      if (err) refused.push(bulk ? `${r.title}: ${err}` : err);
+      else done.push(r);
+    }
+    if (done.length) setNote({ rows: done, at: Date.now() });
     if (refused.length) {
-      setGroupProblem(
-        `Archived ${chosenRows.length - refused.length} of ${chosenRows.length}. Not archived: ${refused.join(" ")}`,
-      );
+      setGroupProblem(bulk ? `Archived ${done.length} of ${rows.length}. Not archived: ${refused.join(" ")}` : refused[0]);
     }
   }
+  async function bringBackNoted() {
+    if (!note || !onBringBack) return;
+    const rows = note.rows;
+    setNote(null);
+    const refused: string[] = [];
+    for (const r of rows) {
+      const err = await onBringBack(r.id);
+      if (err) refused.push(rows.length > 1 ? `${r.title}: ${err}` : err);
+    }
+    if (refused.length) setGroupProblem(refused.join(" "));
+  }
+
+  // 2026-12-17: drag a row or a folder heading to the foot of the list (or
+  // onto the Archived heading) to archive it. The target shows only while
+  // something of the list's is dragged; a drag from anywhere else (a file)
+  // is not taken.
+  const [drag, setDrag] = useState<ArchiveDrag | null>(null);
+  const [dropOver, setDropOver] = useState(false);
+  useEffect(() => {
+    if (!drag) return;
+    const end = () => {
+      setDrag(null);
+      setDropOver(false);
+    };
+    document.addEventListener("dragend", end);
+    document.addEventListener("drop", end);
+    return () => {
+      document.removeEventListener("dragend", end);
+      document.removeEventListener("drop", end);
+    };
+  }, [drag]);
+  const dropTarget: DropTarget | null =
+    onArchive && drag
+      ? {
+          onDragEnter: (e) => {
+            e.preventDefault();
+            setDropOver(true);
+          },
+          onDragOver: (e) => {
+            e.preventDefault();
+            try {
+              e.dataTransfer.dropEffect = "move";
+            } catch {
+              /* nothing to say */
+            }
+            if (!dropOver) setDropOver(true);
+          },
+          onDragLeave: () => setDropOver(false),
+          onDrop: (e) => {
+            e.preventDefault();
+            const plan = archivePlan(drag);
+            const bulk = drag.kind === "folder";
+            setDrag(null);
+            setDropOver(false);
+            void archiveRows(plan.rows, plan.stopWorking, bulk);
+          },
+        }
+      : null;
+  const noteWords = note ? archivedNoteWords(note.rows.map((r) => r.title)) : null;
   const total = folders ? folders.reduce((n, f) => n + f.sessions.length, 0) : 0;
 
   async function startIn(folder: string) {
@@ -1022,7 +1234,12 @@ export function HarnessSidebar({
               onOpenBeside={onOpenBeside}
               onNew={(path) => void startIn(path)}
               onRename={onRename}
-              onArchive={onArchive}
+              onArchiveRows={onArchive ? (rows, stopWorking, bulk) => void archiveRows(rows, stopWorking, bulk) : undefined}
+              onDragBegin={onArchive ? setDrag : undefined}
+              onDragFinish={() => {
+                setDrag(null);
+                setDropOver(false);
+              }}
               onDelete={onDelete}
               settingsOf={settingsOf}
               describeDefaults={describeDefaults}
@@ -1047,9 +1264,77 @@ export function HarnessSidebar({
             onSelect={onSelect}
             onBringBack={onBringBack}
             onDelete={onDelete}
+            openRequest={showArchived}
+            drop={dropTarget}
+            dropOver={dropOver}
           />
         ) : null}
       </div>
+
+      {/* 2026-12-17: while a row or folder is dragged, the one place to drop
+          it to archive it; after an archive, the note that says where it
+          went. Both sit under the list, so neither is ever scrolled away. */}
+      {drag && dropTarget ? (
+        <div
+          data-testid="harness-archive-drop"
+          data-over={dropOver ? "true" : "false"}
+          {...dropTarget}
+          className="archive-drop archive-in flex shrink-0 items-center gap-2 rounded-[10px] border border-dashed border-white/15 px-3 py-2.5 text-[12px] text-zinc-300 [&>*]:pointer-events-none"
+        >
+          <Archive size={14} aria-hidden className="shrink-0 text-accent-soft" />
+          <span className="min-w-0 flex-1">{dropWords(drag)}</span>
+        </div>
+      ) : note && noteWords ? (
+        <div
+          role="status"
+          key={note.at}
+          data-testid="harness-archived-note"
+          className="archive-in shrink-0 space-y-1 rounded-[10px] border hairline px-2.5 py-2 text-[12px]"
+        >
+          <p className="flex min-w-0 items-center gap-1.5 text-zinc-200">
+            <Check size={12} aria-hidden className="shrink-0 text-tone-success" />
+            <span className="min-w-0 flex-1 truncate">{noteWords.said}</span>
+            <button
+              type="button"
+              data-testid="harness-archived-note-close"
+              aria-label="Close this note"
+              title="Close"
+              onClick={() => setNote(null)}
+              className={GHOST}
+            >
+              <X size={11} aria-hidden />
+            </button>
+          </p>
+          <p className="text-zinc-500">{noteWords.where}</p>
+          <div className="flex items-center gap-1">
+            {archived && onBringBack ? (
+              <button
+                type="button"
+                data-testid="harness-archived-note-show"
+                onClick={() => {
+                  setNote(null);
+                  setShowArchived((k) => k + 1);
+                }}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+              >
+                <Archive size={11} aria-hidden />
+                Show
+              </button>
+            ) : null}
+            {onBringBack ? (
+              <button
+                type="button"
+                data-testid="harness-archived-note-bring-back"
+                onClick={() => void bringBackNoted()}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+              >
+                <ArchiveRestore size={11} aria-hidden />
+                {BRING_BACK_WORDS}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {/* v1.530.0: the coding tools running elsewhere (Claude Code, Codex),
           to watch beside the IJ harness; absent when there are none. */}

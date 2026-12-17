@@ -129,6 +129,36 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Archive a session with one press, or drag it away, and see where it went (v1.759.0)
+
+**Every session has its own Archive button.** In **Chat › Code**'s list, point
+at a session and an Archive button appears beside it; it lights up softly as
+you point at it. Press it and the session moves to **Archived** at the foot
+of the list. A session that is still working says **Stop and archive** on the
+button, so you know before you press. Each folder heading has the same
+button: it archives every session in that folder, and any that are still
+working stay where they are.
+
+**Or drag it.** Drag a session, or a whole folder by its heading, and a box
+appears under the list: **Drop here to archive**. It lights up when what you
+are dragging is over it. Before you let go it says what will happen, for
+example "Drop here to archive 2 sessions (1 working stays)". You can drop on
+the **Archived** heading too.
+
+**You always see where it went.** After an archive, a short note appears under
+the list for a few seconds: "Archived “Fix the footer”. It is in Archived, at
+the foot of this list." Its **Show** opens Archived and brings it into view,
+and its **Bring back** puts back what you just archived. The **Archived**
+heading also glows once whenever a session lands there, including one you
+archived from the session's own menu.
+
+The light and movement are brief and then stop, so they cost nothing while
+you work. With your computer set to reduce motion, nothing moves: the
+button simply lights up and the note simply appears. Archive still moves a
+session and never deletes it.
+
+---
+
 ## No night task starts on an account at 95%, and the work tools keep each client's work apart (v1.758.1)
 
 **Tonight never puts work on an account at 95%.** Iron Jarvis has always
