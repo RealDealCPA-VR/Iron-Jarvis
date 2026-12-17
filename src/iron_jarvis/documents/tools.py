@@ -756,7 +756,9 @@ def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "t
         return content, []
     wanted: list[dict[str, Any]] = []
     # The same test as writers._write_html: a whole page is written untouched.
-    page = fmt in ("html", "htm") and content.lstrip().lower().startswith(("<!doctype", "<html"))
+    from .writers import is_whole_page
+
+    page = fmt in ("html", "htm") and is_whole_page(content)
 
     def one(m: "re.Match[str]") -> str:
         if len(wanted) >= _MAX_PLACED:
@@ -857,34 +859,158 @@ def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]
     return done
 
 
-#: Parts of a web page a browser never draws an <img> in.
-_HTML_UNDRAWN_RX = re.compile(
-    r"<!--.*?(?:-->|\Z)|<(script|style|textarea|title|template|noscript|xmp|iframe|noembed|noframes)\b.*?(?:</\1\s*>|\Z)",
-    re.I | re.S,
+#: Elements whose content a browser never draws as the page's own pictures:
+#: text (script, style, a text box, a title, raw-text elements), a template,
+#: another document (iframe), what shows only when the thing itself cannot
+#: (a video's, an audio's, a canvas's, an object's fallback), and SVG or
+#: MathML, where an ``<img>`` is not an HTML picture.
+_HTML_UNDRAWN = frozenset({
+    "script", "style", "textarea", "title", "template", "noscript", "xmp", "iframe", "noembed",
+    "noframes", "video", "audio", "canvas", "object", "svg", "math", "select", "head",
+})
+#: Elements that never have content (no end tag to wait for).
+_HTML_VOID = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+})
+#: A style that hides what it is on (inline, or anywhere in a style sheet).
+_HTML_HIDES = re.compile(
+    r"(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden"
+    r"|opacity\s*:\s*0*(?:\.0*)?\s*(?:[;!}]|$))",
+    re.I,
 )
+_CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
+
+
+def _css_hides(css: str) -> "str | None":
+    """Why the CSS *css* may hide a picture ("" when it plainly hides it),
+    or None when it hides nothing this reads. An escape (``\\64isplay``)
+    or an ``@import`` cannot be read: it may hide."""
+    text = _CSS_COMMENT.sub("", css or "")
+    if "\\" in text or "@import" in text.lower():
+        return "a style on the page that cannot be read could hide it"
+    return "" if _HTML_HIDES.search(text) else None
+
+
+def _html_drawn_srcs(text: str) -> "tuple[list[str], str]":
+    """H-37 (34-c validator): ``(srcs, unsure)``: the ``src`` of every
+    ``<img>`` a browser DRAWS in the web page *text*, parsed
+    (``html.parser``), never by a pattern: not inside an attribute value, a
+    comment or any :data:`_HTML_UNDRAWN` element; not under ``hidden``,
+    ``popover``, a style that hides it (``_css_hides``), a closed
+    ``<dialog>`` or a closed ``<details>`` (outside its ``<summary>``);
+    nothing after ``<plaintext>``. Where the page could change or hide what
+    it shows in ways this does not read, it counts NOTHING and ``unsure``
+    says why (any script or ``on…`` handler: it could change the page, and
+    a script holding ``<!--`` keeps a later ``</script>`` in the script for
+    a browser but not for this parser; a style sheet that hides anything;
+    another style sheet it links; an end tag that closes a hidden part out
+    of order, which a browser may not do): the write is refused in words,
+    never said "placed"."""
+    from html.parser import HTMLParser
+
+    class _Pictures(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            #: (tag, its children hidden, its <summary> hidden)
+            self.stack: list[tuple[str, bool, bool]] = []
+            self.srcs: list[str] = []
+            self.stopped = False
+            self.unsure = ""
+
+        def _doubt(self, why: str) -> None:
+            self.unsure = self.unsure or why
+
+        def handle_starttag(self, tag: str, attrs: "list[tuple[str, str | None]]") -> None:
+            if self.stopped:
+                return
+            if tag == "plaintext":
+                self.stopped = True
+                return
+            names = {k.lower(): (v or "") for k, v in attrs}
+            if any(k.startswith("on") for k in names):
+                self._doubt("a script on the page could change what it shows")
+            if tag == "script":
+                self._doubt("a script on the page could change what it shows")
+            if tag == "link" and "stylesheet" in names.get("rel", "").lower():
+                self._doubt("a style sheet the page links to could hide it")
+            style = _css_hides(names.get("style", "")) if "style" in names else None
+            if style:
+                self._doubt(style)
+            own = (
+                tag in _HTML_UNDRAWN or "hidden" in names or "popover" in names or style is not None
+                or (tag == "dialog" and "open" not in names)
+            )
+            if self.stack:
+                parent = self.stack[-1]
+                above = parent[2] if tag == "summary" and parent[0] == "details" else parent[1]
+            else:
+                above = False
+            hidden = above or own
+            if tag == "img":
+                src = next((v for k, v in attrs if k.lower() == "src"), None)
+                if src is not None and not hidden:
+                    self.srcs.append(src)
+                return
+            if tag in _HTML_VOID:
+                return
+            closed = tag == "details" and "open" not in names
+            self.stack.append((tag, hidden or closed, hidden))
+
+        def handle_startendtag(self, tag: str, attrs: "list[tuple[str, str | None]]") -> None:
+            self.handle_starttag(tag, attrs)
+            if tag not in _HTML_VOID and self.stack and self.stack[-1][0] == tag:
+                self.stack.pop()
+
+        def handle_endtag(self, tag: str) -> None:
+            if self.stopped:
+                return
+            for i in range(len(self.stack) - 1, -1, -1):
+                if self.stack[i][0] == tag:
+                    if i < len(self.stack) - 1 and any(h for _t, h, _s in self.stack[i:]):
+                        self._doubt("the page closes a hidden part out of order")
+                    del self.stack[i:]
+                    return
+
+        def handle_data(self, data: str) -> None:
+            last = self.stack[-1][0] if self.stack else ""
+            if last == "style":
+                why = _css_hides(data)
+                if why is not None:
+                    self._doubt(why or "a style sheet on the page hides parts of it")
+
+    parser = _Pictures()
+    try:
+        parser.feed(text)
+        parser.close()
+    except Exception:  # noqa: BLE001 — a page that cannot be read shows nothing we can count
+        return [], "the page could not be read back"
+    return ([], parser.unsure) if parser.unsure else (parser.srcs, "")
 
 
 def _html_pictures_drawn(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]":
     """Idea 34-c: the web page *path* read back after the write: each chart
     placed in it must be there as a real ``<img>`` element a browser draws
-    (not its markdown text, nor inside a comment, a script, a code block's
-    words). Returns the charts found; one missing raises
+    (:func:`_html_drawn_srcs`: parsed, not its markdown text, nor inside a
+    comment, a script, a code block's words, an attribute, a hidden part or
+    a fallback). Returns the charts found; one missing raises
     :class:`ChartPlaceRefused`, so "placed" is said only of a picture the page
     shows. BLOCKING."""
     todo = [w for w in wanted if w["how"] == "html"]
     if not todo:
         return set()
-    drawn = _HTML_UNDRAWN_RX.sub(" ", path.read_text(encoding="utf-8", errors="replace"))
+    srcs, unsure = _html_drawn_srcs(path.read_text(encoding="utf-8", errors="replace"))
     done: set[str] = set()
     left: list[dict[str, Any]] = []
     for src in dict.fromkeys(w["src"] for w in todo):
         same = [w for w in todo if w["src"] == src]
-        found = len(re.findall(r'<img\s[^>]*\bsrc="' + re.escape(src) + '"', drawn))
+        found = srcs.count(src)
         done.update(w["token"] for w in same[:found])
         left += same[found:]
     if left:
         names = ", ".join(sorted({w["name"] for w in left}))
-        raise ChartPlaceRefused(f"the chart {names} could not be put in the page as a picture")
+        why = f" ({unsure})" if unsure else ""
+        raise ChartPlaceRefused(f"the chart {names} could not be put in the page as a picture{why}")
     return done
 
 

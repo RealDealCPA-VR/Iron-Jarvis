@@ -1750,10 +1750,36 @@ def html_page(markdown_text: str, title: str = "") -> str:
     return head + body + _HTML_FOOT
 
 
+def is_whole_page(content: Any) -> bool:
+    """Is *content* a whole web page (written as it is, never through the
+    markdown step)? Its first tag is ``<!doctype`` or ``<html``, after any
+    byte-order mark, white space, ``<?xml …?>`` declaration and comments
+    (H-37: a page that starts with one of those had its own HTML shown as
+    text). THE test, shared with ``tools._place_charts``."""
+    if not isinstance(content, str):
+        return False
+    rest = content
+    for _ in range(1000):  # bounded: each pass removes something
+        rest = rest.lstrip().lstrip("\ufeff").lstrip()
+        if rest.startswith("<!--"):
+            end = rest.find("-->", 4)
+            if end < 0:
+                return False
+            rest = rest[end + 3:]
+        elif rest.startswith("<?"):
+            end = rest.find(">", 2)
+            if end < 0:
+                return False
+            rest = rest[end + 1:]
+        else:
+            break
+    head = rest[:9].lower()
+    return head.startswith("<!doctype") or head.startswith("<html")
+
+
 def _write_html(p: Path, content: Any) -> None:
     if isinstance(content, str):
-        sniff = content.lstrip().lower()
-        if sniff.startswith("<!doctype") or sniff.startswith("<html"):
+        if is_whole_page(content):
             _atomic_text(p, content)  # already a full page
             return
         body = _html_render(parse_markdown(content))
