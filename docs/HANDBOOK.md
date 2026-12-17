@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## What your own coding tool says about its protection (v1.755.0)
+## What your own coding tool says about its protection (v1.758.0)
 
 A Build › Code session's **Session** tab now says, under **Where it works**,
 what your own coding tool itself reported about its own protection: which
