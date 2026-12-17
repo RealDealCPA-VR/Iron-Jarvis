@@ -10,6 +10,7 @@
  *   { kind: "stack", plan_id, documents, … }  (v1.564.0: lib/stackPlan)
  *   { kind: "folder_sort", plan_id, rows, … }  (idea 31-b: lib/folderSort)
  *   { kind: "recording", recording_id, status, … }  (idea 33-a: lib/recording)
+ *   { kind: "sign_in", name, company, address }  (next leaps 45-c)
  * A secret card never carries a value — the model never had one.
  */
 
@@ -159,8 +160,40 @@ export interface RehearsalCard {
   name: string;
 }
 
+/** Next leaps 45-c: an extension added from chat that signs in on its
+ *  company's own page. `address` is that page, started by the chat's tool
+ *  after its card ("" when it could not start: the press asks again); the
+ *  card opens it once by itself (`opened` is set then, so a reload never
+ *  opens it again) and says which tools are ready once signed in. Never a
+ *  token: the daemon keeps it in its vault. */
+export interface SignInConfigCard {
+  kind: "sign_in";
+  name: string;
+  company: string;
+  address: string;
+  /** Set on the message once its page was opened. */
+  opened?: boolean;
+}
+
+/** The company's page, kept only when it is an https address (or this PC's
+ *  own loopback) with no name or password in it; "" otherwise. */
+export function signInPage(raw: unknown): string {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text || text.length > 4096 || /\s/.test(text)) return "";
+  try {
+    const u = new URL(text);
+    if (u.username || u.password) return "";
+    if (u.protocol === "https:") return text;
+    if (u.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)) return text;
+  } catch {
+    return "";
+  }
+  return "";
+}
+
 export type ConfigCard =
   | ConfigChangeCard
+  | SignInConfigCard
   | SecretRequestCard
   | ModelDownloadCard
   | ModelTryConfigCard
@@ -259,6 +292,16 @@ export function decodeConfigCards(raw: unknown): ConfigCard[] {
       // Idea 33-a: a recording's card, whitelisted by its own decoder.
       const rec = decodeRecordingCard(r);
       if (rec) out.push(rec);
+    } else if (r.kind === "sign_in" && /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(str(r.name))) {
+      // Next leaps 45-c: an extension added from chat that signs in on its
+      // company's own page.
+      out.push({
+        kind: "sign_in",
+        name: str(r.name),
+        company: str(r.company).replace(/\s+/g, " ").trim().slice(0, 60),
+        address: signInPage(r.address),
+        ...(r.opened === true ? { opened: true } : {}),
+      });
     }
   }
   return out;
@@ -354,6 +397,7 @@ export function cardId(c: ConfigCard): string {
   if (c.kind === "stack") return `stack:${c.plan_id}`;
   if (c.kind === "folder_sort") return `folder_sort:${c.plan_id}`;
   if (c.kind === "recording") return `recording:${c.recording_id}`;
+  if (c.kind === "sign_in") return `sign_in:${c.name}:${c.address}`;
   return c.kind === "change" ? `change:${c.change_id}` : `secret:${c.request_id}`;
 }
 

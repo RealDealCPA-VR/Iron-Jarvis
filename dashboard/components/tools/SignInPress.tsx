@@ -19,6 +19,14 @@
  *
  * No token ever reaches the page: the daemon keeps it in its vault and
  * answers only the address to open.
+ *
+ * Next leaps 45-c: the chat's card for an extension added from chat draws
+ * this same press. The chat's tool already started the sign-in after its
+ * card (`startAddress`): the card opens that page ONCE by itself
+ * (`autoOpen`, then `onOpened` so it is never opened again, also after a
+ * reload) and waits; a card read again later asks first where the sign-in
+ * stands (`checkFirst`) and says "signed in" with the tools that are ready
+ * instead of offering the press.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -33,6 +41,7 @@ import {
   openAgainLabel,
   signInLabel,
   signedInWords,
+  toolsReadyWords,
   waitingWords,
   type SignInStart,
   type SignInWhere,
@@ -49,6 +58,10 @@ export function SignInPress({
   company,
   onSignedIn,
   quiet = false,
+  startAddress = "",
+  autoOpen = false,
+  onOpened,
+  checkFirst = false,
 }: {
   name: string;
   company: string;
@@ -56,15 +69,70 @@ export function SignInPress({
   onSignedIn?: () => void;
   /** The row's small press (the add door's is the main button). */
   quiet?: boolean;
+  /** 45-c: the company's page a sign-in ALREADY started (the chat's tool). */
+  startAddress?: string;
+  /** 45-c: open `startAddress` once, by itself, and wait. */
+  autoOpen?: boolean;
+  /** 45-c: called once that page was opened (the card remembers it). */
+  onOpened?: () => void;
+  /** 45-c: ask where the sign-in stands once before offering the press. */
+  checkFirst?: boolean;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [words, setWords] = useState("");
   const [address, setAddress] = useState("");
   const [who, setWho] = useState(company);
   const [tools, setTools] = useState<number | undefined>(undefined);
+  const [names, setNames] = useState<string[]>([]);
   const signedIn = useRef(onSignedIn);
   signedIn.current = onSignedIn;
+  const opened = useRef(onOpened);
+  opened.current = onOpened;
+  const openedOnce = useRef(false);
   const path = `/mcp/servers/${encodeURIComponent(name)}/sign-in`;
+
+  function takeDone(st: SignInWhere) {
+    setTools(
+      typeof st.tools_ready === "number"
+        ? st.tools_ready
+        : typeof st.tools_loaded === "number"
+          ? st.tools_loaded
+          : undefined,
+    );
+    setNames(Array.isArray(st.tool_names) ? st.tool_names.filter((n) => typeof n === "string").slice(0, 8) : []);
+    setPhase("done");
+  }
+
+  // 45-c: the chat's card. A page the tool already started is opened once,
+  // by itself; a card read again first asks where the sign-in stands.
+  useEffect(() => {
+    let live = true;
+    if (autoOpen && startAddress && !openedOnce.current) {
+      openedOnce.current = true;
+      setAddress(startAddress);
+      window.open(startAddress, "_blank", "noopener,noreferrer");
+      setPhase("waiting");
+      opened.current?.();
+      return () => {
+        live = false;
+      };
+    }
+    if (checkFirst) {
+      void (async () => {
+        try {
+          const st = await get<SignInWhere>(path);
+          if (live && st.state === "signed_in") takeDone(st);
+        } catch {
+          // Not known: the press stays offered.
+        }
+      })();
+    }
+    return () => {
+      live = false;
+    };
+    // Read once per card: a new address is a new card.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, startAddress]);
 
   async function press() {
     if (phase === "starting") return;
@@ -100,8 +168,7 @@ export function SignInPress({
         const st = await get<SignInWhere>(path);
         if (!live) return;
         if (st.state === "signed_in") {
-          setTools(typeof st.tools_loaded === "number" ? st.tools_loaded : undefined);
-          setPhase("done");
+          takeDone(st);
           signedIn.current?.();
         } else if (st.state !== "waiting") {
           setWords(st.words || notFinishedWords(who));
@@ -128,7 +195,7 @@ export function SignInPress({
   if (phase === "done") {
     return (
       <span role="status" data-testid={`sign-in-done-${name}`} className="text-[12px] text-tone-success">
-        {signedInWords(who, tools)}
+        {names.length ? toolsReadyWords(who, tools, names) : signedInWords(who, tools)}
       </span>
     );
   }

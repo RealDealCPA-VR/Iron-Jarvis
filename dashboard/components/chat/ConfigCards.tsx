@@ -27,6 +27,8 @@ import { RehearsalReport } from "@/components/RehearsalReport";
 import { StackPlanCard } from "@/components/chat/StackPlanCard";
 import { FolderSortCard } from "@/components/chat/FolderSortCard";
 import { RecordingCard } from "@/components/chat/RecordingCard";
+import { SignInPress } from "@/components/tools/SignInPress";
+import { chatSignInTitle } from "@/lib/signInWords";
 import type { StackScope } from "@/lib/stackPlan";
 import { RuleLines } from "@/components/RuleLines";
 import { emitRecordChanged } from "@/lib/recordChanged";
@@ -39,6 +41,7 @@ import {
   type ConfigChangeCard,
   type ModelDownloadCard,
   type SecretRequestCard,
+  type SignInConfigCard,
 } from "@/lib/configCards";
 import { DownloadProgress } from "@/components/fleet/DownloadProgress";
 import { ModelTryCard, type ChatModelNow } from "@/components/fleet/ModelTryCard";
@@ -669,6 +672,33 @@ function AppOutcome({
   );
 }
 
+/** Next leaps 45-c: an extension added from chat that signs in on its
+ *  company's own page. The press, the waiting line and the "signed in"
+ *  words are SignInPress's own (the same press the add door and the
+ *  extension's row in Tools draw); this card opens the page the tool already
+ *  started ONCE (never again after a reload: `opened` is kept on the
+ *  message), and once signed in it says which tools are ready. */
+function SignInCard({ card, onSettle }: { card: SignInConfigCard; onSettle: (next: ConfigCard) => void }) {
+  const settle = useRef(onSettle);
+  settle.current = onSettle;
+  return (
+    <div
+      data-testid={`chat-sign-in-${card.name}`}
+      className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-[13px] text-zinc-200"
+    >
+      <p className="mb-1.5 break-words font-medium">{chatSignInTitle(card.name, card.company)}</p>
+      <SignInPress
+        name={card.name}
+        company={card.company}
+        startAddress={card.opened ? "" : card.address}
+        autoOpen={!card.opened && Boolean(card.address)}
+        onOpened={() => settle.current({ ...card, opened: true })}
+        checkFirst
+      />
+    </div>
+  );
+}
+
 export function ConfigCards({
   cards,
   onSettle,
@@ -730,6 +760,9 @@ export function ConfigCards({
           <RecordingCard key={`recording:${c.recording_id}`} card={c} onSettle={(n) => onSettle(i, n)} scope={stackScope} />
         ) : c.kind === "change" ? (
           <ChangeCard key={c.change_id} card={c} onSettle={(n) => onSettle(i, n)} />
+        ) : c.kind === "sign_in" ? (
+          // Next leaps 45-c: "add Notion" from chat: the company's own page.
+          <SignInCard key={`sign_in:${c.name}:${c.address}`} card={c} onSettle={(n) => onSettle(i, n)} />
         ) : (
           <CredentialCard
             key={c.request_id}

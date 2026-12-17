@@ -24,6 +24,10 @@ export interface SignInWhere {
   company?: string;
   words?: string;
   tools_loaded?: number;
+  /** Next leaps 45-c: once signed in, the tools that are ready (by the
+   *  names the Tools row shows, at most 8) and how many there are. */
+  tool_names?: string[];
+  tools_ready?: number;
 }
 
 /** POST /mcp/servers/{name}/sign-in. */
@@ -65,6 +69,25 @@ export function signedInWords(company: string, tools?: number): string {
   if (typeof tools !== "number") return head;
   if (tools <= 0) return `${head} Its tools did not load yet: see its row below.`;
   return `${head} ${tools} tool${tools === 1 ? "" : "s"} ready.`;
+}
+
+/** Next leaps 45-c: the chat's card once signed in: which tools are ready,
+ *  by name (the first few; the rest are counted). Falls back to
+ *  `signedInWords` when the daemon named none. */
+export function toolsReadyWords(company: string, total?: number, names?: string[]): string {
+  const shown = (names ?? []).filter((n) => typeof n === "string" && n.trim()).map((n) => n.trim());
+  if (typeof total !== "number" || total <= 0 || !shown.length) return signedInWords(company, total);
+  const head = `Signed in to ${company || "the extension"}.`;
+  const more = total - shown.length;
+  const list = shown.join(", ") + (more > 0 ? `, and ${more} more` : "");
+  return `${head} ${total === 1 ? "Its tool is" : `Its ${total} tools are`} ready: ${list}.`;
+}
+
+/** Next leaps 45-c: the chat's card for an extension added from chat that
+ *  signs in on its company's own page (the press and the waiting line are
+ *  SignInPress's own). */
+export function chatSignInTitle(name: string, company: string): string {
+  return `${name}: sign in on ${company || "its company"}'s own page`;
 }
 
 /** The add door's line after an extension that signs in through the
