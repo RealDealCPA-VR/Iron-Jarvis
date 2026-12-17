@@ -2,9 +2,13 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.754.0
+
+**OpenAI's voice reads replies, only if you pick it.** Replies read aloud can use OpenAI's voice in place of the natural voice on this PC.
+
 ## v1.753.0
 
-**OpenAI's voice reads replies, only if you pick it.** Replies read aloud can use OpenAI's voice in place of the natural voice on this PC. **On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own.** On a Windows PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
+**On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own.** On a Windows PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
 
 ## v1.752.0
 
@@ -77,7 +81,3 @@
 ## v1.739.0
 
 **A task Jarvis did in a program's window can run on a schedule while you are away.** When Jarvis has done something in a program's window in a chat while you watched (pressed a button, typed in a box, chose an item, pressed a key), you can keep it as a **recorded task** and put it on a schedule.
-
-## v1.738.0
-
-**Point at a row or card, and ask about it.** In **Chat beside**, press **Point** (beside the send button), then click a row or a card on the page: a schedule, a watcher, a rule, a setting.

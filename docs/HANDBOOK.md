@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## OpenAI's voice reads replies, only if you pick it (v1.753.0)
+## OpenAI's voice reads replies, only if you pick it (v1.754.0)
 
 Replies read aloud can use OpenAI's voice in place of the natural voice on
 this PC. It starts off, and it is never used unless you pick it.
