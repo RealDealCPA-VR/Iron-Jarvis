@@ -145,13 +145,36 @@ def previous_linux_version(releases: list[dict], version: str) -> str | None:
     return best[1] if best else None
 
 
-def plan_previous(releases: list[dict], version: str, branch: str | None) -> tuple[str | None, bool]:
-    """``(previous, first)``. Raises PlanError when the rehearsal would be
-    skipped although Linux was published before."""
+def _caught_up(releases: list[dict], version: str, release: dict | None) -> list[dict]:
+    """``releases`` with ``version``'s own row. H-35 (part F): GitHub's LIST of
+    releases can lag the release just published (run 49805246035: v1.745.0,
+    read by its tag, was published; the list read seconds later lacked it).
+    The list is newest first, so a list cut short loses the OLDEST releases:
+    a version NEWER than every release listed is a list that has not caught
+    up, and ``release`` (that version read by its own tag: published, not a
+    prerelease) stands in for its row. Anything else missing is a list cut
+    short (PlanError)."""
+    tag = f"v{version}"
+    if any(str(r.get("tag_name")) == tag for r in releases):
+        return releases
     want = _must(version)
-    if not any(str(r.get("tag_name")) == f"v{version}" for r in releases):
-        raise PlanError(f"The list of releases did not include v{version} itself, so it was cut short. "
-                        "Run this again.")
+    listed = [parse_version(str(r.get("tag_name") or "").lstrip("v")) for r in releases]
+    newest = all(v is None or v < want for v in listed)
+    own = (isinstance(release, dict) and str(release.get("tag_name")) == tag
+           and release.get("draft") is False and not release.get("prerelease"))
+    if newest and own:
+        return [release, *releases]
+    raise PlanError(f"The list of releases did not include v{version} itself, so it was cut short. "
+                    "Run this again.")
+
+
+def plan_previous(releases: list[dict], version: str, branch: str | None,
+                  release: dict | None = None) -> tuple[str | None, bool]:
+    """``(previous, first)``. Raises PlanError when the rehearsal would be
+    skipped although Linux was published before. ``release``: ``version``
+    read by its own tag (:func:`_caught_up`)."""
+    want = _must(version)
+    releases = _caught_up(releases, version, release)
     previous = previous_linux_version(releases, version)
     if previous:
         return previous, False
@@ -320,7 +343,7 @@ def cmd_plan(a: argparse.Namespace) -> int:
                                "state": state.kind, "previous": "", "first": "false"})
         print(f"v{version} already has all three Linux files and updates-linux names {branch} - nothing to do")
         return 0
-    previous, first = plan_previous(releases, version, branch)
+    previous, first = plan_previous(releases, version, branch, release=release)
     _write_outputs(a.out, {"build": "true", "version": version, "attach": a.attach, "state": state.kind,
                            "previous": previous or "", "first": "true" if first else "false"})
     start = previous if previous else "nothing, this is the first version with the Linux files"
