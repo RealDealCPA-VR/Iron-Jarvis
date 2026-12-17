@@ -13,6 +13,7 @@ import { providerDisplay, providerHeading } from "@/lib/onboarding";
 import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/FolderChip";
 import { DefaultModelPicker } from "./DefaultModelPicker";
 import { RESTART_WORDS } from "@/lib/restartWords";
+import { VOICE_BACKEND_KEY, useOpenAIKeySaved, voiceBackendChoices } from "@/lib/cloudVoiceOffer";
 
 /** Next leaps 21-a: settings that hold ONE folder and are picked with the
  *  folder picker (Windows' own in the desktop app, the app's folder tree in a
@@ -172,6 +173,8 @@ export function SettingRow({
   const id = `setting-${def.key}`;
   const [draft, setDraft] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
+  // 37-d: "OpenAI voice" is offered only once an OpenAI key is on Connections.
+  const openaiKeySaved = useOpenAIKeySaved(def.key === VOICE_BACKEND_KEY);
   const textValue = draft ?? toText(def, value);
 
   let control: React.ReactNode;
@@ -195,9 +198,12 @@ export function SettingRow({
       </button>
     );
   } else if (def.type === "enum" || (def.key === "default_provider" && providerOptions?.length)) {
+    const enumOpts = (def.options ?? []).map((o) => ({ value: String(o.value), label: o.label || String(o.value) }));
     const opts =
       def.type === "enum"
-        ? (def.options ?? []).map((o) => ({ value: String(o.value), label: o.label || String(o.value) }))
+        ? def.key === VOICE_BACKEND_KEY
+          ? voiceBackendChoices(enumOpts, openaiKeySaved, value)
+          : enumOpts
         : Array.from(new Set([...(providerOptions ?? []), String(value ?? "")]))
             .filter(Boolean)
             // v1.353.0 (G57): names, not ids ("Claude Code", not "claude-cli");

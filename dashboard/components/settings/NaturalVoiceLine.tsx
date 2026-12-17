@@ -26,8 +26,10 @@ export interface DownloadView {
 
 export interface SpeakStatus {
   available: boolean;
-  engine: "this_pc" | "system";
-  backend: "this_pc" | "system";
+  engine: "this_pc" | "system" | "openai";
+  backend: "this_pc" | "system" | "openai";
+  /** 37-d: an OpenAI key is on Connections (OpenAI's voice is offered). */
+  openai_key?: boolean;
   why: string;
   words: string;
   last_problem?: string;
@@ -48,6 +50,17 @@ export function downloadWords(size: string): string {
 export function naturalVoiceLine(st: SpeakStatus): string {
   const dl = st.download;
   if (dl.state === "downloading") return `Downloading the natural voice: ${dl.percent}%`;
+  // 37-d: OpenAI's voice chosen. With no key the daemon's words say why
+  // replies stay on this PC; with one, the line says what OpenAI reads and
+  // what stays here.
+  if (st.backend === "openai" && (dl.state === "ready" || dl.state === "none")) {
+    if (st.engine !== "openai") return st.words;
+    return dl.state === "ready"
+      ? "OpenAI's voice reads replies, billed per use by OpenAI. The natural voice on this PC reads a Local only " +
+          "chat's replies, and any OpenAI cannot read."
+      : "OpenAI's voice reads replies, billed per use by OpenAI. This computer's own voice reads a Local only " +
+          "chat's replies, and any OpenAI cannot read; the natural voice can, once it is downloaded.";
+  }
   if (dl.state === "ready") {
     return st.backend === "system"
       ? "The natural voice is on this PC. This computer's own voice reads replies (Voice: how replies are read)."

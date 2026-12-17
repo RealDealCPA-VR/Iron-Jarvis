@@ -111,9 +111,30 @@ export function speakableText(md: string): string {
 /** `GET /voice/speak/status`, as much as the page reads of it. */
 export interface NaturalVoiceStatus {
   available?: boolean;
-  engine?: "this_pc" | "system";
+  engine?: "this_pc" | "system" | "openai";
   why?: string;
   words?: string;
+  /** 37-d: what reads when OpenAI's voice does not (a Local only chat, a
+   *  failure): the natural voice once downloaded, else this computer's own. */
+  fallback?: "this_pc" | "system";
+  /** 37-d: the line a Local only chat's reading shows with OpenAI's voice
+   *  chosen (the daemon's `voice_speak.KEPT_HERE`). */
+  kept_here?: string;
+}
+
+/** Which voice reads: the natural voice on this PC, this computer's own, or
+ *  (37-d, only when chosen with a key on Connections) OpenAI's. */
+export type ReadingEngine = "this_pc" | "system" | "openai";
+
+/** 37-d: what the page that reads aloud tells the daemon about its chat or
+ *  run, so OpenAI's voice is never used for Local only work. */
+export interface TTSContext {
+  /** The saved chat's id (the daemon reads its switch too, fail closed). */
+  threadId?: string | null;
+  /** The chat's Local only switch, as the page holds it. */
+  localOnly?: boolean;
+  /** A run's id (a run's page): a Local only run is read on this PC. */
+  sessionId?: string | null;
 }
 
 /** Settings' presses (the download, Remove, the two rows) send this so every
@@ -125,26 +146,46 @@ export const STATUS_STALE_MS = 15_000;
 /** The words the daemon puts on a sentence its voice could not read (the
  *  start of `voice_speak.FELL_BACK`): only these are shown as the one line. */
 export const COULD_NOT_START = "The natural voice could not start";
+/** 37-d: the start of the daemon's words when OpenAI's voice could not read a
+ *  sentence (`voice_speak.CLOUD_COULD_NOT`): shown as the one line too. */
+export const CLOUD_COULD_NOT = "OpenAI's voice could not read it";
+/** 37-d: the line when an older daemon gave no `kept_here`. */
+export const KEPT_HERE_PLAIN =
+  "This chat is local only, so nothing was sent to OpenAI to be read aloud; this PC's voice read it.";
 
-async function fetchWav(text: string, signal: AbortSignal, reply: string): Promise<ArrayBuffer> {
-  const tok = ijToken();
-  const res = await fetch(`${API_BASE}/voice/speak`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
-    body: JSON.stringify({ text, reply }),
-    signal,
-  });
-  if (!res.ok) {
-    let words = "";
-    try {
-      const body = (await res.json()) as { detail?: unknown };
-      words = typeof body?.detail === "string" ? body.detail : "";
-    } catch {
-      /* no words */
+/** One sentence from `POST /voice/speak`, asking for `engine` by name and
+ *  carrying the chat's or run's Local only facts (37-d). */
+function wavFetcher(engine: "this_pc" | "openai", context: () => TTSContext) {
+  return async (text: string, signal: AbortSignal, reply: string): Promise<ArrayBuffer> => {
+    const tok = ijToken();
+    const ctx = context();
+    const res = await fetch(`${API_BASE}/voice/speak`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+      body: JSON.stringify({
+        text,
+        reply,
+        engine,
+        thread_id: ctx.threadId || "",
+        local_only: ctx.localOnly === true,
+        session_id: ctx.sessionId || "",
+      }),
+      signal,
+    });
+    if (!res.ok) {
+      let words = "";
+      let code = "";
+      try {
+        const body = (await res.json()) as { detail?: unknown; code?: unknown };
+        words = typeof body?.detail === "string" ? body.detail : "";
+        code = typeof body?.code === "string" ? body.code : "";
+      } catch {
+        /* no words */
+      }
+      throw new SpeakError(res.status, words, code);
     }
-    throw new SpeakError(res.status, words);
-  }
-  return res.arrayBuffer();
+    return res.arrayBuffer();
+  };
 }
 
 function postStop(reply: string): void {
@@ -196,8 +237,9 @@ export interface UseTTS {
    *  the natural voice on this PC). */
   supported: boolean;
   /** 37-a: which voice reads now: the natural voice on this PC, or this
-   *  computer's own (the browser's speech). */
-  engine: "this_pc" | "system";
+   *  computer's own (the browser's speech). 37-d: or OpenAI's, when it is
+   *  chosen; for a Local only chat or run, the voice that reads it instead. */
+  engine: ReadingEngine;
   /** 37-a: one line when the natural voice could not read a reply and this
    *  computer's own voice read it instead (D-37.4); null otherwise. */
   note: string | null;
@@ -254,18 +296,37 @@ export interface UseTTS {
  * whose preference is remembered. Everything degrades to a no-op when the API is
  * missing or voice is off, so callers just call `speak()` with the latest text.
  */
-export function useTTS(): UseTTS {
+export function useTTS(context?: TTSContext): UseTTS {
   const [browserSpeech, setBrowserSpeech] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [speaking, setSystemSpeaking] = useState(false);
   // 37-a: the natural voice. `engineRef` is the truth for a call (a speak
   // must not wait for a render); the state draws the page.
-  const [engine, setEngine] = useState<"this_pc" | "system">("system");
-  const engineRef = useRef<"this_pc" | "system">("system");
+  const [engine, setEngine] = useState<ReadingEngine>("system");
+  const engineRef = useRef<ReadingEngine>("system");
   const statusAtRef = useRef(0);
   const [naturalSpeaking, setNaturalSpeaking] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const playerRef = useRef<NaturalVoicePlayer | null>(null);
+  // 37-d: OpenAI's voice, only when the daemon says it reads replies (chosen,
+  // with a key on Connections). Its own player asks for it by name; what it
+  // does not read (a Local only chat or run, a failure) goes to this PC's
+  // voice: the natural voice once downloaded (`fallbackRef`), else this
+  // computer's own.
+  const cloudRef = useRef<NaturalVoicePlayer | null>(null);
+  const [cloudSpeaking, setCloudSpeaking] = useState(false);
+  const [fallback, setFallback] = useState<"this_pc" | "system">("system");
+  const fallbackRef = useRef<"this_pc" | "system">("system");
+  const keptHereRef = useRef(KEPT_HERE_PLAIN);
+  // The chat or run this page reads for, as of the last render (a call made
+  // from a stale closure still reads the newest).
+  const contextRef = useRef<TTSContext>({});
+  contextRef.current = context ?? {};
+  // A reading that left OpenAI's voice (Local only, a failure, or another
+  // voice was still reading) stays off it until the next reading starts.
+  const cloudOffRef = useRef(false);
+  // The Local only line is shown once per chat or run, not on every reply.
+  const keptShownRef = useRef<string | null>(null);
   // v1.323.0: the reply being read aloud. The ref is the truth for the
   // toggle (a press must not wait for a render); the token retires the
   // callbacks of a read that was cancelled or replaced, so its late
@@ -300,22 +361,30 @@ export function useTTS(): UseTTS {
   // is old). Never throws: no answer = this computer's own voice.
   const refreshStatus = useCallback(async () => {
     statusAtRef.current = Date.now();
-    let next: "this_pc" | "system" = "system";
+    let next: ReadingEngine = "system";
+    let back: "this_pc" | "system" = "system";
     try {
       const st = await get<NaturalVoiceStatus>("/voice/speak/status");
-      if (st && st.available === true && st.engine === "this_pc") next = "this_pc";
+      if (st && st.available === true && (st.engine === "this_pc" || st.engine === "openai")) next = st.engine;
+      if (st?.fallback === "this_pc") back = "this_pc";
+      if (st && typeof st.kept_here === "string" && st.kept_here) keptHereRef.current = st.kept_here;
     } catch {
       /* an older daemon, or none: this computer's own voice */
     }
-    if (next !== "this_pc") playerRef.current?.cancel();
+    // A voice no longer chosen stops now (the natural voice also reads for
+    // OpenAI's what it does not read, while it is downloaded).
+    if (next !== "openai") cloudRef.current?.cancel();
+    if (next === "system" || (next === "openai" && back !== "this_pc")) playerRef.current?.cancel();
     engineRef.current = next;
+    fallbackRef.current = back;
     setEngine(next);
+    setFallback(back);
   }, []);
 
   const player = useCallback((): NaturalVoicePlayer => {
     if (!playerRef.current) {
       playerRef.current = new NaturalVoicePlayer(
-        { fetchWav, stop: postStop, audio: audioContext },
+        { fetchWav: wavFetcher("this_pc", () => contextRef.current), stop: postStop, audio: audioContext },
         {
           onSpeaking: (on) => setNaturalSpeaking(on),
           onFailed: (items, words) => fallBackRef.current(items, words),
@@ -326,6 +395,21 @@ export function useTTS(): UseTTS {
   }, []);
   // Set below, once the system voice's queue exists.
   const fallBackRef = useRef<(items: Handed[], words: string) => void>(() => undefined);
+
+  const cloud = useCallback((): NaturalVoicePlayer => {
+    if (!cloudRef.current) {
+      cloudRef.current = new NaturalVoicePlayer(
+        { fetchWav: wavFetcher("openai", () => contextRef.current), stop: postStop, audio: audioContext },
+        {
+          onSpeaking: (on) => setCloudSpeaking(on),
+          onFailed: (items, words, status) => cloudBackRef.current(items, words, status),
+        },
+      );
+    }
+    return cloudRef.current;
+  }, []);
+  // Set below, once the other voices' queue exists.
+  const cloudBackRef = useRef<(items: Handed[], words: string, status: number) => void>(() => undefined);
 
   useEffect(() => {
     void refreshStatus();
@@ -339,6 +423,7 @@ export function useTTS(): UseTTS {
       window.removeEventListener(NATURAL_VOICE_CHANGED, again);
       window.removeEventListener("focus", onFocus);
       playerRef.current?.cancel();
+      cloudRef.current?.cancel();
     };
   }, [refreshStatus]);
 
@@ -387,8 +472,9 @@ export function useTTS(): UseTTS {
 
   const cancel = useCallback(() => {
     // 37-a: the natural voice stops at once too (the sound, the fetches still
-    // out, and what the daemon holds).
+    // out, and what the daemon holds). 37-d: and OpenAI's.
     playerRef.current?.cancel();
+    cloudRef.current?.cancel();
     const s = synth();
     if (s) {
       try {
@@ -410,7 +496,7 @@ export function useTTS(): UseTTS {
   // that reads owns the key, so no page can read aloud without it. Only
   // while something is being read; a menu that keeps its own Escape
   // (`stopPropagation`) closes first.
-  const speakingNow = speaking || naturalSpeaking;
+  const speakingNow = speaking || naturalSpeaking || cloudSpeaking;
   useEffect(() => {
     if (!speakingNow) return;
     const onKey = (e: KeyboardEvent) => {
@@ -429,7 +515,7 @@ export function useTTS(): UseTTS {
   }, []);
 
   const enable = useCallback(() => {
-    if (!synth() && engineRef.current !== "this_pc") return;
+    if (!synth() && engineRef.current === "system") return;
     enabledRef.current = true;
     setEnabled(true);
     persist(true);
@@ -452,7 +538,7 @@ export function useTTS(): UseTTS {
   useEffect(
     () =>
       onDeviceSetting(DEVICE_READ_ALOUD_KEY, (on) => {
-        if (on && !synth() && engineRef.current !== "this_pc") return;
+        if (on && !synth() && engineRef.current === "system") return;
         enabledRef.current = on;
         setEnabled(on);
         if (!on) cancel();
@@ -506,6 +592,27 @@ export function useTTS(): UseTTS {
     items.forEach((it) => enqueueSystem(it.text, it.onDone));
   };
 
+  // 37-d: OpenAI's voice did not read: this PC's voice reads the rest of the
+  // reading (the natural voice once downloaded, else this computer's own),
+  // and the one line says why when it is a failure or a Local only refusal.
+  // It is never sent anywhere else.
+  cloudBackRef.current = (items: Handed[], words: string, status: number) => {
+    cloudOffRef.current = true;
+    if (words.startsWith(CLOUD_COULD_NOT)) setNote(words);
+    else if (status === 409 && words) showKept(words);
+    void refreshStatus();
+    items.forEach((it) => enqueueUtterance(it.text, it.onDone));
+  };
+
+  /** The Local only line, once per chat or run. */
+  function showKept(words: string) {
+    const ctx = contextRef.current;
+    const where = `${ctx.threadId || ""}|${ctx.sessionId || ""}`;
+    if (keptShownRef.current === where) return;
+    keptShownRef.current = where;
+    setNote(words);
+  }
+
   // One sentence, by whichever voice reads now. Never two voices at once,
   // whatever made the page choose the natural voice meanwhile (a fall back,
   // or the voice found ready after this computer's own voice began a reply:
@@ -516,7 +623,26 @@ export function useTTS(): UseTTS {
   // readAloud): it starts with the natural voice.
   const enqueueUtterance = useCallback(
     (sentence: string, onDone?: () => void, replaced = false) => {
-      if (engineRef.current === "this_pc" && !fellBackRef.current) {
+      // 37-d: OpenAI's voice, while this reading has not left it. A Local
+      // only chat or run is never sent to it: this PC's voice reads it and
+      // the line says why (the daemon refuses it too, should the page not
+      // know). A reading another voice has begun stays with that voice.
+      if (engineRef.current === "openai" && !cloudOffRef.current && !fellBackRef.current) {
+        if (contextRef.current.localOnly === true) {
+          cloudOffRef.current = true;
+          showKept(keptHereRef.current);
+        } else {
+          const s = synth();
+          if (replaced || !(s?.speaking || s?.pending || playerRef.current?.busy)) {
+            cloud().enqueue(sentence, onDone);
+            return;
+          }
+          cloudOffRef.current = true;
+        }
+      }
+      const natural =
+        engineRef.current === "this_pc" || (engineRef.current === "openai" && fallbackRef.current === "this_pc");
+      if (natural && !fellBackRef.current) {
         const s = synth();
         if (replaced || !(s?.speaking || s?.pending)) {
           player().enqueue(sentence, onDone);
@@ -526,7 +652,9 @@ export function useTTS(): UseTTS {
       }
       enqueueSystem(sentence, onDone);
     },
-    [enqueueSystem, player],
+    // showKept reads only refs and a state setter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [enqueueSystem, player, cloud],
   );
 
   /** A new reply starts reading: an old answer about the voice is asked again. */
@@ -537,7 +665,7 @@ export function useTTS(): UseTTS {
   const speak = useCallback(
     (text: string, force = false) => {
       const s = synth();
-      if ((!s && engineRef.current !== "this_pc") || (!enabledRef.current && !force)) return;
+      if ((!s && engineRef.current === "system") || (!enabledRef.current && !force)) return;
       // Idea 30-a: a figure's link is never read out (its words are).
       const clean = withoutPlaceLinks(text || "").trim();
       if (!clean || clean === lastSpokenRef.current) return;
@@ -549,7 +677,9 @@ export function useTTS(): UseTTS {
         /* ignore */
       }
       playerRef.current?.cancel();
+      cloudRef.current?.cancel();
       fellBackRef.current = false;
+      cloudOffRef.current = false;
       freshen();
       // v1.323.0: that cancel ended any read-aloud too — its key goes with it.
       if (readingKeyRef.current !== null) {
@@ -573,13 +703,15 @@ export function useTTS(): UseTTS {
     // never two voices at once.
     const s = synth();
     if (!(s?.speaking || s?.pending)) fellBackRef.current = false;
+    // 37-d: back to OpenAI's voice only once no other voice still reads.
+    if (!(s?.speaking || s?.pending || playerRef.current?.busy)) cloudOffRef.current = false;
     freshen();
   }, [freshen]);
 
   const speakMore = useCallback(
     (fullText: string, flush = false, force = false) => {
       const s = synth();
-      if ((!s && engineRef.current !== "this_pc") || (!enabledRef.current && !force)) return;
+      if ((!s && engineRef.current === "system") || (!enabledRef.current && !force)) return;
       // Idea 30-a: the stream carries the model's plain words and the end of
       // the turn its words with the figures linked. The counter counts the
       // words, so both are fed without the links: the last flush starts where
@@ -601,7 +733,7 @@ export function useTTS(): UseTTS {
   const readAloud = useCallback(
     (text: string, key: string) => {
       const s = synth();
-      if (!s && engineRef.current !== "this_pc") return;
+      if (!s && engineRef.current === "system") return;
       // The same reply pressed again while it is being read: stop (toggle).
       if (readingKeyRef.current !== null && readingKeyRef.current === key) {
         cancel();
@@ -615,7 +747,9 @@ export function useTTS(): UseTTS {
         /* ignore */
       }
       playerRef.current?.cancel();
+      cloudRef.current?.cancel();
       fellBackRef.current = false;
+      cloudOffRef.current = false;
       freshen();
       // A later auto-speak of the same reply is not a duplicate of this.
       lastSpokenRef.current = "";
@@ -642,9 +776,12 @@ export function useTTS(): UseTTS {
 
   const clearNote = useCallback(() => setNote(null), []);
 
+  // 37-d: a Local only chat or run is read by this PC's voice, so that is
+  // the voice this page reads with (Voice Chat's talk-over follows it).
+  const shownEngine: ReadingEngine = engine === "openai" && context?.localOnly === true ? fallback : engine;
   return {
-    supported: browserSpeech || engine === "this_pc",
-    engine,
+    supported: browserSpeech || engine !== "system",
+    engine: shownEngine,
     note,
     clearNote,
     enabled,

@@ -292,7 +292,9 @@ export default function SessionDetailPage({
   }, [runStream.active]);
 
   /* ---- Voice: speak the assistant's summary aloud (behind a toggle) ------- */
-  const tts = useTTS();
+  // 37-d: the run's id goes with each sentence, so a Local only run is never
+  // read by OpenAI's voice (the daemon reads the run's own row).
+  const tts = useTTS({ sessionId: id });
   const summary = session?.summary ?? "";
   useEffect(() => {
     if (tts.enabled && summary) tts.speak(summary);

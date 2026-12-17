@@ -5522,7 +5522,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // v1.502.0: dictation is the chat's words, so it carries the chat's Local
   // only switch (a speech service off this network is then refused by name).
   const dictation = useDictation("en-US", { localOnly, threadId });
-  const tts = useTTS();
+  // 37-d: reading aloud carries the chat's Local only switch too: OpenAI's
+  // voice (only when chosen) never reads a Local only chat; this PC's does,
+  // and says why. A switch the page could not read counts as on.
+  const tts = useTTS({ threadId, localOnly: localOnly || localOnlyUnread });
   // Token streaming: `stream` drives the live CHAT bubble (deltas + tool cards);
   // `runStream` drives the AGENT working bubble. Both are additive — the
   // non-streaming /chat POST and the session finalize path remain the fallback.

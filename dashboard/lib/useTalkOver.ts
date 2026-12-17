@@ -8,7 +8,8 @@
  *   COMPUTER'S OWN voice reads (that voice plays outside the page, so the
  *   microphone's echo cancelling cannot hear it and the mic would take the
  *   reply's own words): as before 37-a.
- * - While the NATURAL voice reads, the mic stays open (it plays in the page,
+ * - While the NATURAL voice reads (or, 37-d, OpenAI's voice, which plays in
+ *   the page the same way), the mic stays open (it plays in the page,
  *   where `echoCancellation: true` hears it), so the user can talk over it:
  *   a live guess of two or more words (`isBargeIn`) stops it at once
  *   (`tts.cancel()`), and what they go on to say is kept and sent on the
@@ -23,7 +24,8 @@ import { isBargeIn } from "@/lib/naturalVoice";
 
 export interface TalkOverTTS {
   speaking: boolean;
-  engine: "this_pc" | "system";
+  /** 37-d: "openai" plays in the page too, like the natural voice. */
+  engine: "this_pc" | "system" | "openai";
   cancel: () => void;
 }
 
@@ -51,7 +53,9 @@ export function useTalkOver(opts: {
   onHeardReset: () => void;
 }): TalkOver {
   const { voiceMode, busy, tts, dictation, onHeardReset } = opts;
-  const bargeInOn = voiceMode && tts.engine === "this_pc";
+  // 37-d: OpenAI's voice plays through the page's audio as the natural
+  // voice does, so echo cancelling hears it and talking over it works too.
+  const bargeInOn = voiceMode && (tts.engine === "this_pc" || tts.engine === "openai");
   const bargedRef = useRef(false);
 
   // A new reading, or a new turn (the words said over the last one were

@@ -13,7 +13,12 @@
  * When a sentence cannot be read (the voice could not start), the player
  * hands that sentence and every one after it back (`onFailed`), with the
  * daemon's words: the hook reads them with this computer's own voice and
- * shows the one line (D-37.4). A cloud voice is never used.
+ * shows the one line (D-37.4). A cloud voice is never used for that.
+ *
+ * 37-d: the same player reads OpenAI's voice when it is chosen (the hook
+ * makes a second one whose fetch asks for it by name). A 409 with the code
+ * `local_only` (a Local only chat: nothing was sent) is handed back like a
+ * failure, never taken for a stop; the hook then reads with this PC's voice.
  *
  * Pure of React and of the page: the fetch, the stop and the AudioContext are
  * passed in, so the tests drive it with stand-ins.
@@ -76,12 +81,16 @@ export function otherScript(text: string): boolean {
   return latin * 2 < letters.length;
 }
 
-/** A refusal from `POST /voice/speak`, with the daemon's words. */
+/** A refusal from `POST /voice/speak`, with the daemon's words. `code` is
+ *  the daemon's own (37-d: `"local_only"` when OpenAI's voice was refused for
+ *  a Local only chat: a 409 that is NOT a stop). */
 export class SpeakError extends Error {
   status: number;
-  constructor(status: number, words: string) {
+  code: string;
+  constructor(status: number, words: string, code = "") {
     super(words);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -284,7 +293,8 @@ export class NaturalVoicePlayer {
       if (gen !== this.gen) return;
       this.pumping = false;
       const status = err instanceof SpeakError ? err.status : 0;
-      if (status === 409 || (err as { name?: string })?.name === "AbortError") {
+      const kept = err instanceof SpeakError && err.code === "local_only";
+      if ((status === 409 && !kept) || (err as { name?: string })?.name === "AbortError") {
         // Stopped by the daemon (another window's Stop): nothing is read.
         this.cancel();
         return;
