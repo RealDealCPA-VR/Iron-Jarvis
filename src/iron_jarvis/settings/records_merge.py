@@ -365,17 +365,57 @@ class NightLandPreviewTool(Tool):
         return await _kept_home(self._run(args), "the merge's list")
 
     async def _run(self, args: dict[str, Any]) -> ToolResult:
+        from .records_build import _turn_wall
+
+        turn_wall = _turn_wall()
         out, why = await _look(self.platform, args)
         if out is None:
             return ToolResult(ok=False, error=why)
+        # H-38 part A: each landing passes the TURN's client wall (the folder
+        # it merges into, and its steps' titles for named attribution); what
+        # it refuses is left out of the words and the ids, and counted.
+        out, left, n_left = await asyncio.to_thread(_landings_told, self.platform, turn_wall, out)
         ids = _ready(out)
         tail = (" To merge exactly this, call night_land with the same night and cards: the user says yes on "
                 "its card." if ids and not out.get("emergency_stop") else "")
-        return ToolResult(ok=True, output=preview_words(out, hide=_withhold()) + ("\n" + PUSH_LINE + tail if ids else ""),
+        said = preview_words(out, hide=_withhold()) + ("\n" + PUSH_LINE + tail if ids else "")
+        return ToolResult(ok=True, output=f"{said}\n{left}" if left else said,
                           data={"night": out.get("night") or "", "landings": len(out.get("landings") or []),
-                                "ids": ids,
+                                "ids": ids, "left_out": n_left,
                                 "ready": sum(int(x.get("ready") or 0) for x in out.get("landings") or []
                                              if x.get("id") and not x.get("blocked"))})
+
+
+def _landings_told(platform: Any, turn_wall: "tuple[Any, bool]",
+                   out: dict[str, Any]) -> "tuple[dict[str, Any], str, int]":
+    """H-38 part A: the preview with only the landings the turn's client wall
+    allows (``records_day_wall.DayWall``: the folder each merges into, and
+    the titles of its steps, left-out and merged pieces for named
+    attribution), the one sentence that counts the rest ("" for none) and how
+    many. BLOCKING (the client map); never raises (unsure: none told)."""
+    from . import records_day_wall as DW
+    from .records_build import _engine
+
+    lands = [x for x in out.get("landings") or [] if isinstance(x, dict)]
+    if not lands:
+        return out, "", 0
+    turn, phone = turn_wall
+
+    def text(land: dict[str, Any]) -> str:
+        return " \n ".join(str(x.get("title") or "") for k in ("steps", "left", "merged")
+                           for x in land.get(k) or [] if isinstance(x, dict))
+
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        verdicts = walled.told([DW.Place(folders=(str(x.get("folder") or ""),), text=text(x)) for x in lands])
+        kept = [x for x, ok in zip(lands, verdicts) if ok]
+        n = len(lands) - len(kept)
+        left = walled.left(n, "merge")
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("the merge's list could not be checked against the client wall", exc_info=True)
+        kept, n = [], len(lands)
+        left = DW.left_out_words(n, "merge", in_client=False, wall_ok=False)
+    return {**out, "landings": kept}, left, n
 
 
 class NightLandTool(Tool):

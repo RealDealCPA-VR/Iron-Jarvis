@@ -1749,12 +1749,15 @@ def list_changes(
     return out, total
 
 
-def find_change(engine: Any, action_id: str = "", kind: str = "any", *, home: Any = None) -> dict[str, Any] | None:
+def find_change(engine: Any, action_id: str = "", kind: str = "any", *, home: Any = None,
+                told: Any = None, passed: "list[int] | None" = None) -> dict[str, Any] | None:
     """The change ``change_undo`` reverses. With an id: that ledger row
     whatever its state (None when there is no such action, or it is itself
     an undo). Without: the NEWEST change that can still be undone, of *kind*
     (next leaps 40-a: with ``home``, one whose before-copy is gone is passed
-    over, as it cannot be undone). Blocking."""
+    over, as it cannot be undone). H-38 part A: ``told`` (a row -> bool, the
+    turn's client wall) passes over, without an id, a change the wall
+    refuses, and counts it in ``passed[0]``. Blocking."""
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -1786,8 +1789,48 @@ def find_change(engine: Any, action_id: str = "", kind: str = "any", *, home: An
                 continue
             if not copy_kept(j, home):
                 continue
-            return change_row(inv, j, local_work=inv.id in local_only_rows(db, engine, [inv]), home=home)
+            row = change_row(inv, j, local_work=inv.id in local_only_rows(db, engine, [inv]), home=home)
+            if told is not None and not told(row):
+                if passed is not None:
+                    passed[0] = passed[0] + 1
+                continue
+            return row
     return None
+
+
+#: H-38 part A: what ``change_undo``'s target is when the turn's client wall
+#: refuses the change it names (or every change "the last change" could be).
+WALLED = "walled"
+
+
+def find_change_told(engine: Any, action_id: str = "", kind: str = "any", *, home: Any = None,
+                     wall: Any = None) -> dict[str, Any] | None:
+    """:func:`find_change` THROUGH the turn's client wall (``wall``: a
+    ``records_day_wall.DayWall``; none, or the owner's own screen: as
+    :func:`find_change`). A change named by its id that the wall refuses, or
+    no change left when "the last change" passed over refused ones, is
+    ``{"state": WALLED, "id": "", "held": n, "held_words": <the count,
+    naming nobody>}``. Blocking; never raises past :func:`find_change`."""
+    from . import records_day as RD
+
+    if wall is None or getattr(wall, "open", False):
+        return find_change(engine, action_id, kind, home=home)
+
+    def held(n: int) -> dict[str, Any]:
+        return {"state": WALLED, "id": "", "held": n, "held_words": wall.left(n, "change")}
+
+    if action_id:
+        row = find_change(engine, action_id, kind, home=home)
+        if row is None:
+            return None
+        kept, n = RD.changes_told(engine, wall, [row])
+        return kept[0] if kept else held(n)
+    passed = [0]
+    row = find_change(engine, "", kind, home=home, told=lambda r: bool(RD.changes_told(engine, wall, [r])[0]),
+                      passed=passed)
+    if row is None and passed[0]:
+        return held(passed[0])
+    return row
 
 
 def _kind_arg(args: dict[str, Any]) -> str:
@@ -2186,10 +2229,24 @@ class ChangeUndoTool(Tool):
         return json.dumps(key)
 
     async def _target(self, args: dict[str, Any]) -> dict[str, Any] | None:
-        return await asyncio.to_thread(
-            find_change, self.platform.engine, str(args.get("action_id") or "").strip(), _kind_arg(args),
-            home=self.platform.config.home,
-        )
+        from ..providers.failure_words import answers_the_phone
+        from ..workmap.clients import wall as _wall
+        from . import records_day_wall as DW
+
+        # H-38 part A: one change (by its id, or "the last change") passes
+        # THE TURN's client wall too, read here in the turn's own context
+        # (as ``_many_targets`` reads it); the wall is built off the loop.
+        turn = _wall.current()
+        phone = answers_the_phone()
+        engine = self.platform.engine
+
+        def _read() -> dict[str, Any] | None:
+            return find_change_told(
+                engine, str(args.get("action_id") or "").strip(), _kind_arg(args),
+                home=self.platform.config.home, wall=DW.DayWall.of(engine, turn, phone=phone),
+            )
+
+        return await asyncio.to_thread(_read)
 
     @staticmethod
     def _many_problem(args: dict[str, Any]) -> str:
@@ -2343,7 +2400,7 @@ class ChangeUndoTool(Tool):
         found, target = self._pick_held(key)
         if not found:
             target = await self._target(args)
-        elif target is not None:
+        elif target is not None and target.get("state") != WALLED:
             # Exactly the change the card named, as it stands NOW (undone on
             # a page while the card waited → refused in words below).
             now_row = await asyncio.to_thread(
@@ -2360,6 +2417,9 @@ class ChangeUndoTool(Tool):
                     else "There is no recent change that can still be undone."
                 ),
             )
+        if target.get("state") == WALLED:
+            # H-38 part A: the count alone, naming nobody.
+            return ToolResult(ok=False, error=f"{target.get('held_words')} Nothing was undone.")
         from ..providers import egress as _egress
 
         said = _for_model(target, _egress.may_recall_local_only_chats())["what"]
@@ -2423,6 +2483,8 @@ class ChangeUndoTool(Tool):
                 why = why if why.endswith(".") else why + "."
                 tails = RD.not_put_back_words(others, safe=not recall_local)
                 why += (f" {tails}" if tails else "") + already
+            if held.get("held_words") and str(held["held_words"]) not in why:
+                why += f" {held['held_words']}"
             return ToolResult(ok=False, error=why)
         can = list(held.get("can") or [])
         by_id = {r["id"]: r for r in can}
@@ -2430,6 +2492,9 @@ class ChangeUndoTool(Tool):
         reverted = [{**by_id.get(x["id"], {}), **x} for x in out["reverted"]]
         skipped = [{**by_id.get(x["id"], {}), **x} for x in out["skipped"]]
         words = RD.put_back_words(reverted, skipped + others, safe=not recall_local) + already
+        if held.get("held_words"):
+            # H-38 part A: what the client wall kept off the card, counted.
+            words += f" {held['held_words']}"
         gone = held.get("cannot") or []
         if gone:
             words += " Left as they are (they can't be undone): " + "; ".join(

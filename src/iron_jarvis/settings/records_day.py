@@ -963,6 +963,17 @@ def many_targets(
                 continue
             rows.append(row)
         rows.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
+        # H-38 part A (H-35's OPEN line): by ids too, a change passes the
+        # turn's client wall (its call's chat or run, the paths its journal
+        # names, its words) before the card names it; what the wall refuses
+        # is never on the card nor undone, and is counted naming nobody.
+        rows, held = changes_told(engine, wall, rows)
+        if held:
+            out["held"] = held
+            out["held_words"] = wall.left(held, "change")
+            if not rows:
+                out["problem"] = out["held_words"] + " Nothing was undone."
+                return out
     for r in rows:
         if r["state"] == "can":
             out["can"].append(r)
@@ -973,6 +984,29 @@ def many_targets(
         else:
             out["other"].append(r)
     return out
+
+
+def changes_told(engine: Any, wall: Any, rows: list[dict[str, Any]]) -> "tuple[list[dict[str, Any]], int]":
+    """H-38 part A: the changes (``records_history.change_row`` dicts) the
+    turn's client wall (``records_day_wall.DayWall``) allows, and how many it
+    refused. No wall, or the owner's own screen: every row. Each row is
+    attributed as ``changes_list`` attributes it (``change_places``: its
+    call's chat or run, the paths its journal names, its words, its source's
+    name). BLOCKING; never raises (unsure: none told)."""
+    if wall is None or getattr(wall, "open", False) or not rows:
+        return list(rows), 0
+    try:
+        from ..core.db import session_scope
+        from . import records_day_wall as DW
+
+        with session_scope(engine) as db:
+            sources = sources_for(db, {str(r.get("session_id") or "") for r in rows}, engine=engine)
+        verdicts = wall.told(DW.change_places(engine, rows, sources))
+        kept = [r for r, ok in zip(rows, verdicts) if ok]
+        return kept, len(rows) - len(kept)
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("changes could not be checked against the client wall", exc_info=True)
+        return [], len(rows)
 
 
 # --------------------------------------------------------------------------

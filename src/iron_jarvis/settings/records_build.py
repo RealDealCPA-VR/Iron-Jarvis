@@ -1730,16 +1730,24 @@ class NightTaskListTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..harness import night as N
 
+        turn_wall = _turn_wall()
         try:
-            tasks = await asyncio.to_thread(N.list_tasks, _engine(self.platform))
+            every = await asyncio.to_thread(N.list_tasks, _engine(self.platform))
             window = await asyncio.to_thread(N.window_view, self.platform.config)
         except Exception:  # noqa: BLE001 — said, never an empty list
             return ToolResult(ok=False, error="The Tonight list could not be read right now.")
+        # H-38 part A: each task passes the TURN's client wall (its folder,
+        # and its words for named attribution) before it is numbered or
+        # named; what it refuses is counted in one sentence naming nobody.
+        # Tonight's plan still places every task (the accounts are shared):
+        # its sentence counts tasks per account and names none.
+        tasks, left, n_left = await asyncio.to_thread(_tasks_told, self.platform, turn_wall, every)
         lines = [str(window.get("words") or "").strip()]
         if _emergency_on(self.platform):
             lines.append("Emergency stop is on: no night task starts until it is turned off.")
         if not tasks:
-            lines.append("Nothing is queued for the night shift.")
+            lines.append("Nothing is queued for the night shift." if not n_left
+                         else "Nothing this chat may be told is queued for the night shift.")
         # H-1 (25-c review, the board reader's kind): in a turn that may not
         # hear Local only work, a task that holds it is named only as one,
         # with its id: its words and its folder stay on this PC. Review 9: by
@@ -1760,7 +1768,7 @@ class NightTaskListTool(Tool):
             return f"{_tq(t)} — {state}, in {t.get('folder')} (id {t.get('id')})"
 
         queued = [t for t in tasks if t.get("state") == N.QUEUED]
-        plan = await asyncio.to_thread(_tonight_plan, self.platform, tasks) if queued else None
+        plan = await asyncio.to_thread(_tonight_plan, self.platform, every) if queued else None
         if plan:
             lines.append(f"Tonight's plan: {str(plan['words']).rstrip('.')} (from each account's last reads, "
                          "measured, and the size of earlier tasks in each folder, estimated).")
@@ -1773,18 +1781,74 @@ class NightTaskListTool(Tool):
             lines.append(f"{line}. {why}" if why else line)
         # 26-c: which folders queue their labelled GitHub issues, and the
         # issues labelled by someone else that wait for the user's Queue it.
-        lines.extend(await asyncio.to_thread(_issue_lines, self.platform))
+        issues, n_issues = await asyncio.to_thread(_issue_lines, self.platform, turn_wall)
+        lines.extend(issues)
         for t in tasks:
             if t.get("state") == N.QUEUED:
                 continue
             lines.append(f"- {named(t, _STATE_WORDS.get(str(t.get('state')), str(t.get('state'))))}")
         if withheld:
             lines.append(LOCAL_ONLY_TONIGHT)
+        if n_left:
+            lines.append(left)
+        if n_issues:
+            lines.append(_walled_words(turn_wall, n_issues, "folder", self.platform))
         return ToolResult(
             ok=True,
             output="\n".join(x for x in lines if x),
-            data={"count": len(tasks), "queued": [t.get("id") for t in queued]},
+            data={"count": len(tasks), "queued": [t.get("id") for t in queued], "left_out": n_left},
         )
+
+
+def _tasks_told(platform: Any, turn_wall: "tuple[Any, bool]",
+                tasks: list[dict[str, Any]]) -> "tuple[list[dict[str, Any]], str, int]":
+    """H-38 part A: the night tasks the turn's client wall allows
+    (``records_day_wall.DayWall``: a task's folder, and its words for named
+    attribution), the one sentence that counts the rest ("" for none) and how
+    many. BLOCKING (the client map); never raises (unsure: none told)."""
+    from . import records_day_wall as DW
+
+    if not tasks:
+        return [], "", 0
+    turn, phone = turn_wall
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        places = [DW.Place(folders=(str(t.get("folder") or ""),), text=str(t.get("words") or "")) for t in tasks]
+        kept = [t for t, ok in zip(tasks, walled.told(places)) if ok]
+        n = len(tasks) - len(kept)
+        return kept, walled.left(n, "night task"), n
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("night tasks could not be checked against the client wall", exc_info=True)
+        return [], DW.left_out_words(len(tasks), "night task", in_client=False, wall_ok=False), len(tasks)
+
+
+def _folders_told(platform: Any, turn_wall: "tuple[Any, bool] | None", folders: list[str]) -> list[bool]:
+    """H-38 part A: one verdict per folder (the turn's client wall). No wall
+    given: every folder told (the owner's own screen). BLOCKING; never
+    raises (unsure: none told)."""
+    from . import records_day_wall as DW
+
+    if turn_wall is None or not folders:
+        return [True] * len(folders)
+    turn, phone = turn_wall
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        return walled.told([DW.Place(folders=(str(f or ""),)) for f in folders])
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("folders could not be checked against the client wall", exc_info=True)
+        return [False] * len(folders)
+
+
+def _walled_words(turn_wall: "tuple[Any, bool]", n: int, noun: str, platform: Any) -> str:
+    """The one sentence for ``n`` walled things (``DayWall.left``). BLOCKING
+    (the client map); never raises."""
+    from . import records_day_wall as DW
+
+    turn, phone = turn_wall
+    try:
+        return DW.DayWall.of(_engine(platform), turn, phone=phone).left(n, noun)
+    except Exception:  # noqa: BLE001 — the plain count
+        return DW.left_out_words(n, noun, in_client=False, wall_ok=False)
 
 
 def _tonight_plan(platform: Any, tasks: list[dict[str, Any]]) -> "dict[str, Any] | None":
@@ -1819,19 +1883,26 @@ def _queued_state(task: dict[str, Any]) -> "tuple[str, str]":
     return "held", f"{kept.get('words')} {waits}"
 
 
-def _issue_lines(platform: Any) -> list[str]:
+def _issue_lines(platform: Any, turn_wall: "tuple[Any, bool] | None" = None) -> "tuple[list[str], int]":
     """26-c: the Tonight list's GitHub issue part, in words — numbers and
     logins only: an issue's title is GitHub's words and is never put in a
-    tool result unfenced. Blocking; never raises."""
+    tool result unfenced. H-38 part A: ``turn_wall`` given, a folder (and
+    an issue offered from it) the turn's client wall refuses is left out;
+    the second value counts those folders. Blocking; never raises."""
     try:
         from ..harness import github_issues as GI
 
         engine = _engine(platform)
         watches = GI.watches(engine)
-        on = [w for w in watches if w.get("on")]
         waiting = GI.offers(engine)
+        named = list(dict.fromkeys([str(w.get("folder") or "") for w in watches]
+                                   + [str(o.get("folder") or "") for o in waiting]))
+        refused = {f for f, ok in zip(named, _folders_told(platform, turn_wall, named)) if not ok}
+        watches = [w for w in watches if str(w.get("folder") or "") not in refused]
+        waiting = [o for o in waiting if str(o.get("folder") or "") not in refused]
+        on = [w for w in watches if w.get("on")]
     except Exception:  # noqa: BLE001 — the list stands without it
-        return []
+        return [], 0
     lines: list[str] = []
     if on:
         lines.append(f"Issues labelled {GI.LABEL} are queued from: " + "; ".join(
@@ -1846,7 +1917,7 @@ def _issue_lines(platform: Any) -> list[str]:
                      f"{o.get('labelled_by')}: waits for the user's Queue it on the Tonight list (or chat can "
                      f"queue issue {o['number']} with night_task_add, or set it aside with night_issues_set's "
                      "set_aside)")
-    return lines
+    return lines, len(refused)
 
 
 def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]") -> tuple[str, str]:
@@ -3502,19 +3573,64 @@ class CodingToolProtectionTool(Tool):
         self.platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        got = await asyncio.to_thread(protection_answer, self.platform, str(args.get("session") or ""))
+        # H-38 part A (the 29-e validator's probe): the sessions pass the
+        # TURN's client wall BEFORE one is picked (as H-36 F's terminal
+        # check does), so "my Codex session" in one client's chat is the
+        # newest session the wall allows, never another client's; what it
+        # refuses is counted in one sentence that names nobody.
+        turn, phone = _turn_wall()
+        ref = str(args.get("session") or "")
+        rows, left, n_left = await asyncio.to_thread(walled_session_rows, self.platform, ref, (turn, phone))
+        if not rows:
+            if n_left:
+                return ToolResult(ok=True, output=left, data={"left_out": n_left})
+            return ToolResult(ok=False, error="There is no Build › Code session that matches.")
+        # By the picked row's own id (``matching_rows`` reads an id first).
+        got = await asyncio.to_thread(protection_answer, self.platform, str(rows[0].id))
         if got is None:
             return ToolResult(ok=False, error="There is no Build › Code session that matches.")
         row, view = got
         title = (getattr(row, "title", "") or "").strip() or "untitled"
+        # The row read back passes the wall too (fails closed), so nothing a
+        # reader hands back is told past it.
+        held = await asyncio.to_thread(_session_held, self.platform, turn, phone, row, title)
+        if held:
+            return ToolResult(ok=True, output=held, data={"left_out": max(1, n_left)})
         tool = _tool_label(str(getattr(row, "harness", "") or ""))
         head = f"Coding session ({tool}) \"{title[:80]}\" in {getattr(row, 'folder', '') or 'no folder'}:"
         # Review of 29-e: where the line was read from goes with it (the
         # Session tab shows it as the line's title).
-        said = " ".join(x for x in (head, view.get("line"), view.get("source"), view.get("sealed_room")) if x)
+        said = " ".join(x for x in (head, view.get("line"), view.get("source"), view.get("sealed_room"), left)
+                        if x)
         data = {"session": row.id, "known": bool(view.get("known")), "kind": view.get("kind") or "",
-                "in_room": bool(view.get("in_room"))}
+                "in_room": bool(view.get("in_room")), "left_out": n_left}
         return ToolResult(ok=True, output=said, data=data)
+
+
+def walled_session_rows(platform: Any, ref: str, turn_wall: "tuple[Any, bool]") -> "tuple[list[Any], str, int]":
+    """H-38 part A: the Build › Code session rows ``ref`` names
+    (:func:`matching_rows`, newest first) that the turn's client wall allows
+    (``records_day_wall.DayWall``: a session's folder, and its title for
+    named attribution), the one sentence that counts the rest ("" for none)
+    and how many those are. BLOCKING (the store, the client map); never
+    raises (unsure: none told)."""
+    from ..hosted import store
+    from . import records_day_wall as DW
+
+    rows = matching_rows(store.list_rows(_engine(platform)), ref)
+    if not rows:
+        return [], "", 0
+    turn, phone = turn_wall
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        places = [DW.Place(folders=(str(getattr(r, "folder", "") or ""),), text=str(getattr(r, "title", "") or ""))
+                  for r in rows]
+        kept = [r for r, ok in zip(rows, walled.told(places)) if ok]
+        n = len(rows) - len(kept)
+        return kept, walled.left(n, "session"), n
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("coding sessions could not be checked against the client wall", exc_info=True)
+        return [], DW.left_out_words(len(rows), "session", in_client=False, wall_ok=False), len(rows)
 
 
 def _turn_wall() -> "tuple[Any, bool]":
@@ -4641,19 +4757,69 @@ class CodingBoardTool(Tool):
             from ..harness.sessions import resolved_folder
 
             folder = resolved_folder(raw)
+        turn_wall = _turn_wall()
         view = await asyncio.to_thread(coding_board_view, self.platform, folder)
         from ..harness import board as BD
+
+        # H-38 part A: every card passes the TURN's client wall (its folder,
+        # and its title for named attribution) before it is named or
+        # counted; a team's helper goes with its lead. What the wall refuses
+        # is counted in one sentence that names nobody.
+        view, left, n_left = await asyncio.to_thread(_board_told, self.platform, turn_wall, view)
 
         # H-1 (25-c review): in a turn that may not hear Local only work, its
         # words AND its data name a Local only session or night task only as
         # one, with its card's id (``board.told``), as night_land_preview does.
         hide = _withhold_local_only()
         keys = ("id", "lane", "title", "folder", "why", "check", "local_only")
-        return ToolResult(ok=True, output=BD.words(view, folder=folder, hide=hide),
-                          data={"counts": view.get("counts"), "folder": folder,
+        said = BD.words(view, folder=folder, hide=hide)
+        return ToolResult(ok=True, output=f"{said} {left}" if left else said,
+                          data={"counts": view.get("counts"), "folder": folder, "left_out": n_left,
                                 "cards": [{k: t[k] for k in keys if k in t}
                                           for t in (BD.told(c, hide=hide) for c in view.get("cards") or []
                                                     if c.get("id") not in (view.get("parents") or {}))][:50]})
+
+
+def _board_told(platform: Any, turn_wall: "tuple[Any, bool]",
+                view: dict[str, Any]) -> "tuple[dict[str, Any], str, int]":
+    """H-38 part A: the board's Coding view with only the cards the turn's
+    client wall allows (``records_day_wall.DayWall``: a card's folder, and
+    its title for named attribution; a nested card is told only with its
+    lead), its counts made again from them as ``board.cards`` makes them,
+    the one sentence that counts the top-level cards left out ("" for none)
+    and how many. BLOCKING (the client map); never raises (unsure: no card
+    told)."""
+    from ..harness import board as BD
+    from . import records_day_wall as DW
+
+    cards = [c for c in view.get("cards") or [] if isinstance(c, dict)]
+    parents = dict(view.get("parents") or {})
+    if not cards:
+        return view, "", 0
+    turn, phone = turn_wall
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        verdicts = walled.told([DW.Place(folders=(str(c.get("folder") or ""),), text=str(c.get("title") or ""))
+                                for c in cards])
+        ok_ids = {str(c.get("id")) for c, ok in zip(cards, verdicts) if ok}
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("the board's cards could not be checked against the client wall", exc_info=True)
+        walled, ok_ids = None, set()
+    kept_ids = {i for i in ok_ids if i not in parents or parents[i] in ok_ids}
+    kept = [c for c in cards if str(c.get("id")) in kept_ids]
+    kept_parents = {c: pa for c, pa in parents.items() if c in kept_ids and pa in kept_ids}
+    counts = {lane: 0 for lane in BD.LANES}
+    for c in kept:
+        if c.get("id") not in kept_parents:
+            counts[c.get("lane")] = counts.get(c.get("lane"), 0) + 1
+    n = sum(1 for c in cards if c.get("id") not in parents and str(c.get("id")) not in kept_ids)
+    if not n:
+        left = ""
+    elif walled is None:
+        left = DW.left_out_words(n, "card", in_client=False, wall_ok=False)
+    else:
+        left = walled.left(n, "card")
+    return {**view, "cards": kept, "parents": kept_parents, "counts": counts}, left, n
 
 
 def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
