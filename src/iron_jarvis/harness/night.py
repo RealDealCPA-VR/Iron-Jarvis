@@ -107,7 +107,10 @@ NOTE_KINDS = ("declined", "unanswered", "low_trust", "limit", "env", "error", "s
               # 29-a (R3.9, ``harness/night_room``): the sealed sentence (read
               # from the ledger), why a task was not sealed, and the changed
               # files that run by themselves once the work is taken.
-              "sealed", "not_sealed", "runs_itself")
+              "sealed", "not_sealed", "runs_itself",
+              # 29-f (R5.23, ``harness/night_fence``): the fenced sentence
+              # (read from the ledger) and why a task was not fenced.
+              "fenced", "not_fenced")
 
 #: The command tools the night posture grants for the turn (decision 4):
 #: "runs commands inside its own branch folder without asking" — the model's

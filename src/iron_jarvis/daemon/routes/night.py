@@ -1030,16 +1030,30 @@ async def settle_running(d: Any) -> list[str]:
             from ...harness import night_room as NR
 
             sealed_now, room_words = await asyncio.to_thread(NR.record_words, engine, thread, messages, setup)
+            # 29-f (R5.23): "fenced" is read from the ledger the same way, and
+            # a fenced task's record never holds the word "sealed".
+            from ...harness import night_fence as NF
+
+            fenced_now, fence_words = await asyncio.to_thread(NF.record_words, engine, thread, messages, setup)
+            not_fenced_why = _NOT_FENCED_WHY.pop(tid, "")
             if sealed_now:
                 notes.append((NR.KIND_SEALED, room_words))
+            elif fenced_now:
+                _NOT_SEALED_WHY.pop(tid, "")
+                notes.append((NF.KIND_FENCED, fence_words))
             else:
                 notes.append(("info", G.NOT_CONFINED))
+                if fence_words:
+                    notes.append((NF.KIND_NOT_FENCED, fence_words))
                 if not room_words and not was_sealed:
                     # Never sealed: why, as its start found it (D-29.1).
                     why = _NOT_SEALED_WHY.pop(tid, "")
                     room_words = NR.not_sealed_words(why or NR.STARTED_BEFORE)
                 if room_words:
                     notes.append((NR.KIND_NOT_SEALED, room_words))
+                if not_fenced_why and not fence_words:
+                    # 29-f: its folder's own check did not pass fenced.
+                    notes.append((NF.KIND_NOT_FENCED, NF.not_fenced_words(not_fenced_why)))
             # The changed files that run by themselves once the work is taken.
             runs = await asyncio.to_thread(NR.self_running, git.get("worktree", ""), git.get("base_commit", ""))
             if runs:
@@ -1177,9 +1191,13 @@ def tests_record_words(last_tests: str, borrowed: Any, *, in_room: bool) -> "tup
 
 def sealed_model_note(kind: str) -> str:
     """29-c: what a sealed night task's model is told, by its room's kind
-    ("" when it is not sealed)."""
+    ("" when it is not sealed); 29-f: "fenced", the fence's own note."""
     if not kind:
         return ""
+    if kind == "fenced":
+        from ...sandbox.fence import MODEL_NOTE as FENCED_MODEL_NOTE
+
+        return FENCED_MODEL_NOTE
     if kind == "wsl":
         # 29-d: Iron Jarvis's own small Linux (its own programs only).
         from ...sandbox.room_wsl import MODEL_NOTE as SEALED_MODEL_NOTE_WSL
@@ -1190,6 +1208,9 @@ def sealed_model_note(kind: str) -> str:
 
 #: 29-a: why each task this process started was not sealed, said at its end.
 _NOT_SEALED_WHY: dict[str, str] = {}
+#: 29-f: why a task's folder was not fenced when its check was tried and did
+#: not pass fenced (nothing is said when there was nothing to try).
+_NOT_FENCED_WHY: dict[str, str] = {}
 #: 29-a: a night task whose sealed room could not be set up or started fails
 #: with these words; nothing ran on the PC instead.
 ROOM_FAILED = "Its sealed room could not be set up ({why}), so it did not start. Nothing ran on your PC."
@@ -1230,7 +1251,9 @@ async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[s
         while len(_NOT_SEALED_WHY) >= 1000:
             _NOT_SEALED_WHY.pop(next(iter(_NOT_SEALED_WHY)))
         _NOT_SEALED_WHY[tid] = why
-        return ""
+        # 29-f (R5.23): on Windows, the fence, when this PC's trial and the
+        # folder's own check fenced both pass ("fenced"), else "".
+        return await _fence_or_say(d, task, thread_id, git)
     home = platform.config.home
     box: dict[str, Any] = {"proc": None, "stop": False}
     lock = threading.Lock()
@@ -1290,6 +1313,122 @@ async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[s
     except OSError as exc:
         raise CreateRefused(ROOM_FAILED.format(why=f"its engine could not start ({type(exc).__name__})")) from None
     return str(getattr(room, "kind", "") or "container")
+
+
+async def _fence_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[str, Any]) -> str:
+    """29-f (R5.23): "fenced" when this night task's commands will run fenced,
+    else "". Only a candidate task (``night_fence.candidate``: Windows, the
+    setting on, not a council), only when the fence's trial passed on this PC
+    (``fence.status``) and the folder has a check the user said yes to; then
+    the session's copy and its own temporary folder are labelled for the
+    fence and the folder's own check runs FENCED in that copy, at its base,
+    before any model wrote a line (``fence.try_folder``; kept per folder and
+    command), stoppable by the task's Cancel and by Emergency stop. Passed:
+    the copy is marked fenced (Iron Jarvis's own git there is guarded), the
+    session's setup and memory say so. Not passed: the copy's label is put
+    back, the record will say "Not fenced: …", and the task runs as before."""
+    import threading
+
+    from ...harness import night_fence as NF
+    from ...sandbox import fence as F
+    from .build import UNATTENDED_REFUSAL, CreateRefused
+
+    platform = d.platform
+    engine = platform.engine
+    tid = task["id"]
+    if not NF.candidate(platform.config, task):
+        return ""
+    st = await asyncio.to_thread(F.status)
+    if not st.get("ready"):
+        return ""
+    folder = str(task.get("folder") or "")
+    check = await asyncio.to_thread(NF.check_for, engine, folder, str(git.get("checkout") or folder))
+    worktree = str(git.get("worktree") or "")
+    if check is None or not worktree:
+        return ""
+    row = await asyncio.to_thread(S.get_row, engine, thread_id)
+    work = (S.folder_of(row) if row is not None else "") or worktree
+    home = platform.config.home
+
+    def remember(why: str) -> None:
+        while len(_NOT_FENCED_WHY) >= 1000:
+            _NOT_FENCED_WHY.pop(next(iter(_NOT_FENCED_WHY)))
+        _NOT_FENCED_WHY[tid] = why
+
+    def env_for() -> "dict[str, str]":
+        from ...harness.main_env import find
+        from ...sandbox.native import build_env
+
+        env = build_env()
+        checkout = str(git.get("checkout") or "")
+        found = find(checkout, work) if checkout else None
+        return found.apply(env) if found else env
+
+    try:
+        spec = await asyncio.to_thread(F.prepare_session, home, thread_id, worktree)
+    except F.FenceRefused as exc:
+        remember(str(exc))
+        return ""
+    box: dict[str, Any] = {"proc": None, "stop": False}
+    lock = threading.Lock()
+
+    def on_spawn(proc: Any) -> bool:
+        with lock:
+            box["proc"] = proc
+            return bool(box["stop"])
+
+    def kill() -> None:
+        from ...core import procs
+
+        with lock:
+            box["stop"] = True
+            proc = box["proc"]
+        if proc is not None:
+            with contextlib.suppress(Exception):
+                procs.kill_tree(proc)
+
+    env = await asyncio.to_thread(env_for)
+    job = asyncio.ensure_future(asyncio.to_thread(
+        F.try_folder, home, folder, command=check["command"], copy=work, spec=spec, env=env,
+        timeout_s=float(check["timeout_s"]), on_spawn=on_spawn,
+    ))
+    try:
+        while True:
+            finished, _ = await asyncio.wait({job}, timeout=1.0)
+            if finished:
+                break
+            if not box["stop"] and (_emergency(d) or await _has_stop(engine, tid)):
+                await asyncio.to_thread(kill)
+    except asyncio.CancelledError:
+        await asyncio.shield(asyncio.to_thread(kill))
+        raise
+    try:
+        trial = job.result()
+    except F.FenceRefused as exc:
+        trial = None
+        why = str(exc)
+    else:
+        why = NF.trial_words(trial)
+    if box["stop"]:
+        await asyncio.to_thread(F.unlabel_quietly, worktree)
+        if _emergency(d):
+            raise CreateRefused(UNATTENDED_REFUSAL)
+        raise _StoppedWhileStarting()
+    if why:
+        remember(why)
+        await asyncio.to_thread(F.unlabel_quietly, worktree)
+        return ""
+    try:
+        from ...sandbox import room as R
+
+        await asyncio.to_thread(R.mark_fenced, worktree, home)
+        await asyncio.to_thread(S.update, engine, thread_id, setup={F.SETUP_KEY: spec})
+        F.fence_session(thread_id, spec)
+    except (R.RoomRefused, F.FenceRefused) as exc:
+        remember(str(exc))
+        await asyncio.to_thread(F.unlabel_quietly, worktree)
+        return ""
+    return "fenced"
 
 
 def night_setup(task: dict[str, Any]) -> dict[str, Any]:

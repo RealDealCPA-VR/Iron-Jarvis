@@ -471,7 +471,7 @@ def self_running(worktree: str, base_commit: str) -> list[str]:
     themselves once the work is taken. BLOCKING; never raises."""
     if not worktree or not base_commit or not os.path.isdir(worktree):
         return []
-    from ..sandbox.room import git_link_problem, nested_git, sealed_copy
+    from ..sandbox.room import git_link_problem, guarded_copy, nested_git
 
     if git_link_problem(worktree):
         # Its .git link is not git's own any more: no git runs in it, and
@@ -483,7 +483,8 @@ def self_running(worktree: str, base_commit: str) -> list[str]:
     # (git lists such a folder as ``N/``, or not at all once it is a submodule
     # entry). A task that ran on the PC made nothing the room could plant: a
     # submodule it fetched is no alarm.
-    out: list[str] = list(nested_git(worktree)) if sealed_copy(worktree) else []
+    # 29-f: a FENCED copy's commands could plant one too (``guarded_copy``).
+    out: list[str] = list(nested_git(worktree)) if guarded_copy(worktree) else []
     names: list[str] = []
     try:
         changed = _git(["-c", "core.quotepath=off", "diff", "--name-only", base_commit], worktree, 60.0)

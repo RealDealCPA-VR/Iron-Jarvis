@@ -10542,13 +10542,21 @@ async def _build_harness(
     )
 
     build_call = bool(session_id) and is_build_call(session_id)
+    # 29-f: a FENCED session's commands run in cmd.exe (Git's bash cannot run
+    # behind the fence), so its words are cmd's, as on a PC with no bash.
+    no_bash = False
+    if build_call:
+        from ..harness.command_env import fenced_session
+
+        no_bash = await asyncio.to_thread(fenced_session, session_id, getattr(d.platform, "engine", None))
     # v1.386.0: a dialect whose command tool's model writes BASH (Claude
     # Code's `Bash`) is told what really runs it on Windows — Git for
     # Windows' bash, or cmd.exe and what differs ("" on another OS, where the
     # shell words below apply as before). Worked out off the loop; every
     # other dialect does no extra work and keeps its words byte for byte.
     if _mode.speaks_bash(requested, prov, mod):
-        bash_words = await asyncio.to_thread(bash_shell_description, build_call)
+        bash_words = await asyncio.to_thread(functools.partial(bash_shell_description, build_call,
+                                                               no_bash=no_bash))
     own_syntax = ""
     start_note = ""
     if build_call and not bash_words:
@@ -10559,7 +10567,7 @@ async def _build_harness(
             # v1.421.0: one source for the words and the shell that runs them
             # (``helper_command_facts``). No bash, or another OS: the Build
             # cmd words, byte for byte.
-            _own = await asyncio.to_thread(helper_command_facts)
+            _own = await asyncio.to_thread(functools.partial(helper_command_facts, no_bash=no_bash))
             shell_words, own_syntax, start_note = _own.shell_words, _own.syntax, _own.start_note
         else:
             shell_words = await asyncio.to_thread(build_shell_description)

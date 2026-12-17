@@ -911,6 +911,108 @@ def sealed_copy(cwd: Any) -> bool:
         return False
 
 
+#: 29-f: the mark of a FENCED copy (``sandbox/fence``), beside the sealed one,
+#: in the same folder of git's records the fenced commands cannot write.
+FENCED_MARK = "ironjarvis-fenced"
+#: 29-f: every fenced copy this home made, kept OUTSIDE the copies
+#: (``<home>/fence/copies.json``): a fenced command can delete and rewrite its
+#: copy's ``.git`` link (its folder is Low), and a forged link would hide the
+#: records' mark — the list still knows the copy, so Iron Jarvis's own git
+#: there checks the link and refuses (:func:`guard_host_git`).
+FENCED_COPIES_FILE = "copies.json"
+FENCED_COPIES_MAX = 2000
+_FENCED_LOCK = threading.Lock()
+_FENCED_COPIES: dict[str, Any] = {"home": None, "paths": set()}
+
+
+def _fenced_file(home: str) -> Path:
+    return Path(home) / "fence" / FENCED_COPIES_FILE
+
+
+def _fenced_paths() -> "set[str]":
+    """The fenced copies known to this run (loaded once per noted home).
+    Call under ``_FENCED_LOCK``."""
+    home = _APP_HOME.get("path") or ""
+    if home and _FENCED_COPIES["home"] != home:
+        _FENCED_COPIES["home"] = home
+        try:
+            import json as _json
+
+            data = _json.loads(_fenced_file(home).read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                _FENCED_COPIES["paths"].update(str(x) for x in data if isinstance(x, str))
+        except (OSError, ValueError):
+            pass
+    return _FENCED_COPIES["paths"]
+
+
+def mark_fenced(worktree: Any, home: Any = None) -> None:
+    """29-f: mark ``worktree`` as a fenced copy: the mark in its folder of
+    git's records (:data:`FENCED_MARK`) and the copy in this home's list
+    (:data:`FENCED_COPIES_FILE`). Raises :class:`RoomRefused` in words when
+    it cannot be."""
+    import json as _json
+
+    records = _records_of(worktree)
+    if records is None:
+        raise RoomRefused(LINK_CHANGED)
+    try:
+        mark = records / FENCED_MARK
+        if not mark.is_file():
+            mark.write_text("This copy of the folder is a fenced night task's.\n", encoding="utf-8")
+    except OSError:
+        raise RoomRefused("Iron Jarvis could not mark its copy of the folder as fenced") from None
+    where = str(home or _APP_HOME.get("path") or "")
+    with _FENCED_LOCK:
+        paths = _fenced_paths()
+        paths.add(_norm(worktree))
+        if where:
+            try:
+                f = _fenced_file(where)
+                f.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    kept = _json.loads(f.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    kept = []
+                kept = [x for x in (kept if isinstance(kept, list) else []) if isinstance(x, str)]
+                if _norm(worktree) not in kept:
+                    kept.append(_norm(worktree))
+                tmp = f.with_suffix(".tmp")
+                tmp.write_text(_json.dumps(kept[-FENCED_COPIES_MAX:]), encoding="utf-8")
+                os.replace(tmp, f)
+            except OSError:
+                raise RoomRefused("Iron Jarvis could not note its copy of the folder as fenced") from None
+
+
+def fenced_copy(cwd: Any) -> bool:
+    """29-f: is ``cwd`` a fenced copy or a folder inside one? By the home's
+    list first (a forged ``.git`` link cannot hide it), then by the records'
+    mark. Never raises."""
+    try:
+        here = _norm(cwd)
+        with _FENCED_LOCK:
+            paths = set(_fenced_paths())
+        p = Path(here)
+        if any(str(q) in paths for q in (p, *p.parents)):
+            return True
+        if not (Path(str(cwd)) / ".git").is_file():
+            return False
+        records = _records_of(cwd)
+        return records is not None and (records / FENCED_MARK).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def guarded_copy(cwd: Any) -> bool:
+    """29-f: is ``cwd`` a copy whose files something unattended wrote — a
+    SEALED copy (:func:`sealed_copy`) or a FENCED one (:func:`fenced_copy`)?
+    Iron Jarvis's own git in either is the guarded one (:func:`host_git_args`,
+    :func:`guard_host_git`, :func:`add_all_plan`): a fenced command can
+    rewrite the copy's ``.git`` link and plant a repository in it as a room
+    can. The ONE reading every host-git door uses. Never raises."""
+    return sealed_copy(cwd) or fenced_copy(cwd)
+
+
 def in_sealed_copy(path: Any) -> bool:
     """29-e: is ``path`` a sealed copy (:func:`sealed_copy`) or a folder
     inside one? Walks up from ``path`` (two small reads per folder that has
@@ -1821,6 +1923,9 @@ def reset_for_tests() -> None:
         _ROOMS.clear()
         _GETTING_READY.clear()
         _PC_RUNNING.clear()
+    with _FENCED_LOCK:
+        _FENCED_COPIES["home"] = None
+        _FENCED_COPIES["paths"] = set()
     forget_status()
     from . import room_wsl
 
@@ -1839,5 +1944,5 @@ __all__ = [
     "remove_container", "remove_volumes", "room_argv", "room_for", "room_name", "run_sealed", "seal",
     "sealed_spec", "status", "sweep", "volume_name", "KIND_BWRAP", "bwrap_status", "container_status",
     "note_app_home", "KIND_WSL", "IMAGELESS", "imageless", "imageless_engine", "misfit_for", "note_for",
-    "wsl_status",
+    "wsl_status", "FENCED_MARK", "fenced_copy", "guarded_copy", "mark_fenced",
 ]

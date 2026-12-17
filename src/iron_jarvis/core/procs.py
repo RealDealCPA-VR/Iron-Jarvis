@@ -227,6 +227,27 @@ class _Kernel:
         ]
         nt.NtResumeProcess.restype = ctypes.c_long
         nt.NtResumeProcess.argtypes = [H]
+        # 29-f (the fence): a suspended child's token is lowered to Low
+        # integrity before its first instruction (:func:`_lower_integrity`),
+        # and read back (:func:`integrity_of`).
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        adv.OpenProcessToken.restype = w.BOOL
+        adv.OpenProcessToken.argtypes = [H, w.DWORD, ctypes.POINTER(H)]
+        adv.SetTokenInformation.restype = w.BOOL
+        adv.SetTokenInformation.argtypes = [H, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+        adv.GetTokenInformation.restype = w.BOOL
+        adv.GetTokenInformation.argtypes = [H, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)]
+        adv.ConvertStringSidToSidW.restype = w.BOOL
+        adv.ConvertStringSidToSidW.argtypes = [w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        adv.GetLengthSid.restype = w.DWORD
+        adv.GetLengthSid.argtypes = [ctypes.c_void_p]
+        adv.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+        adv.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+        adv.GetSidSubAuthority.restype = ctypes.POINTER(w.DWORD)
+        adv.GetSidSubAuthority.argtypes = [ctypes.c_void_p, w.DWORD]
+        k32.LocalFree.restype = H
+        k32.LocalFree.argtypes = [H]
+        self.adv = adv
         self.enum_proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
         u32.EnumWindows.restype = w.BOOL
         u32.EnumWindows.argtypes = [self.enum_proc, w.LPARAM]
@@ -408,6 +429,121 @@ def _resume(process_handle: int) -> bool:
         return int(k.nt.NtResumeProcess(process_handle)) >= 0
     except Exception:  # noqa: BLE001
         return False
+
+
+# --------------------------------------------------------------------------- #
+# 29-f: the fence (Low integrity)                                             #
+# --------------------------------------------------------------------------- #
+
+#: Windows' Low mandatory level (``S-1-16-4096``): a process at it cannot
+#: write to anything labelled higher (every folder that has no label of its
+#: own is Medium), and what it starts is Low too.
+LOW_INTEGRITY_SID = "S-1-16-4096"
+#: The level's number (``SECURITY_MANDATORY_LOW_RID``); Medium is 0x2000.
+LOW_INTEGRITY_RID = 0x1000
+_TOKEN_QUERY = 0x0008
+_TOKEN_ADJUST_DEFAULT = 0x0080
+_TOKEN_INTEGRITY_LEVEL = 25  # TOKEN_INFORMATION_CLASS.TokenIntegrityLevel
+_SE_GROUP_INTEGRITY = 0x00000020
+
+
+class FenceRefused(OSError):
+    """29-f: a FENCED start (``low_integrity``) could not be made exactly as
+    asked — off Windows, no Job, the token could not be lowered or read back,
+    the child could not be put in its Job or resumed. Nothing ran: the child
+    (made suspended) was killed before its first instruction. A fenced start
+    is NEVER retried plainly (:func:`spawn`'s ordinary fallback)."""
+
+
+def _lower_integrity(process_handle: int) -> bool:
+    """Lower a SUSPENDED child's own token to Low integrity, then read it back.
+    True only when the token now reads Low. Measured on Windows 11 (29-f):
+    lowering is allowed on one's own child's token; what the child starts
+    inherits it. Never raises."""
+    k = _kernel()
+    if k is None:
+        return False
+    ctypes = k.ctypes
+    token = ctypes.c_void_p()
+    sid = ctypes.c_void_p()
+    try:
+        if not k.adv.OpenProcessToken(process_handle, _TOKEN_QUERY | _TOKEN_ADJUST_DEFAULT, ctypes.byref(token)):
+            return False
+        if not k.adv.ConvertStringSidToSidW(LOW_INTEGRITY_SID, ctypes.byref(sid)):
+            return False
+
+        class _SA(ctypes.Structure):
+            _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", ctypes.c_uint32)]
+
+        label = _SA(sid, _SE_GROUP_INTEGRITY)
+        size = ctypes.sizeof(label) + int(k.adv.GetLengthSid(sid))
+        if not k.adv.SetTokenInformation(token, _TOKEN_INTEGRITY_LEVEL, ctypes.byref(label), size):
+            return False
+        return _token_rid(k, token) == LOW_INTEGRITY_RID
+    except Exception:  # noqa: BLE001 — not lowered is a refusal, never a raise
+        return False
+    finally:
+        if sid:
+            try:
+                k.k32.LocalFree(sid)
+            except Exception:  # noqa: BLE001
+                pass
+        if token:
+            try:
+                k.k32.CloseHandle(token)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _token_rid(k: _Kernel, token: Any) -> "int | None":
+    """The integrity level's number of an open token, or None."""
+    ctypes = k.ctypes
+    need = k.w.DWORD(0)
+    k.adv.GetTokenInformation(token, _TOKEN_INTEGRITY_LEVEL, None, 0, ctypes.byref(need))
+    if not need.value:
+        return None
+    buf = ctypes.create_string_buffer(int(need.value))
+    if not k.adv.GetTokenInformation(token, _TOKEN_INTEGRITY_LEVEL, buf, need, ctypes.byref(need)):
+        return None
+    sid = ctypes.c_void_p.from_buffer(buf).value
+    if not sid:
+        return None
+    count = int(k.adv.GetSidSubAuthorityCount(sid)[0])
+    if count < 1:
+        return None
+    return int(k.adv.GetSidSubAuthority(sid, count - 1)[0])
+
+
+def integrity_of(pid: int) -> "int | None":
+    """29-f: the integrity level's number of a running process (0x1000 Low,
+    0x2000 Medium), or None off Windows or when it cannot be read. For the
+    fence's own check and its tests. Never raises."""
+    k = _kernel()
+    if k is None or not pid:
+        return None
+    ctypes = k.ctypes
+    handle = None
+    token = ctypes.c_void_p()
+    try:
+        handle = k.k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        if not k.adv.OpenProcessToken(handle, _TOKEN_QUERY, ctypes.byref(token)):
+            return None
+        return _token_rid(k, token)
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        if token:
+            try:
+                k.k32.CloseHandle(token)
+            except Exception:  # noqa: BLE001
+                pass
+        if handle:
+            try:
+                k.k32.CloseHandle(handle)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _pids_with_visible_windows() -> set[int]:
@@ -829,9 +965,19 @@ def spawn(
     keep_windows: bool = False,
     breakaway_ok: bool = True,
     outlives_daemon: bool = False,
+    low_integrity: bool = False,
     **popen_kw: Any,
 ) -> subprocess.Popen:
     """Start a child for a caller that streams its pipes itself.
+
+    ``low_integrity`` (29-f, THE FENCE): the child's token is lowered to Low
+    integrity while it is still suspended (:func:`_lower_integrity`, read
+    back), it goes into a Job that lets NO member leave (``breakaway_ok``
+    forced False), and only then does it run; everything it starts is Low and
+    in that Job too. Every step must hold: anything that does not raises
+    :class:`FenceRefused` with the child killed before its first instruction
+    — never the plain retry below, never a start outside the fence. Off
+    Windows it always refuses.
 
     ``outlives_daemon`` (H-23, Iron-Proxy's child): a job WITHOUT
     kill-on-close, so a daemon that dies leaves it running for the next
@@ -856,6 +1002,8 @@ def spawn(
     a bash command starts that ASKS to leave its job fails to start."""
     bg = in_background_lane() if background is None else bool(background)
     windows = sys.platform == "win32"
+    if low_integrity:
+        return _spawn_fenced(argv, bg=bg, no_window=no_window, keep_windows=keep_windows, popen_kw=popen_kw)
     if not windows:
         popen_kw.setdefault("start_new_session", True)
         return subprocess.Popen(argv, **popen_kw)  # noqa: S603 — callers own argv
@@ -896,6 +1044,54 @@ def spawn(
     proc._ij_job = job  # type: ignore[attr-defined]
     proc._ij_owner = _OWNER.get()  # type: ignore[attr-defined]
     proc._ij_job_release = weakref.finalize(proc, job.close)  # type: ignore[attr-defined]
+    return proc
+
+
+def _spawn_fenced(argv: Sequence[str] | str, *, bg: bool, no_window: bool, keep_windows: bool,
+                  popen_kw: dict[str, Any]) -> subprocess.Popen:
+    """:func:`spawn` with ``low_integrity`` (29-f). Raises
+    :class:`FenceRefused`; never starts anything outside the fence."""
+    if sys.platform != "win32":
+        raise FenceRefused("the fence exists only on Windows")
+    flags = int(popen_kw.pop("creationflags", 0) or 0) | priority_flags(bg)
+    if no_window:
+        flags |= CREATE_NO_WINDOW
+    # A job that lets no member leave: a program that asks to leave fails to
+    # start instead of running outside the fence's Job (it is still Low).
+    job = _Job.create(kill_on_close=not keep_windows, below_normal=bg, breakaway_ok=False)
+    if job is None:
+        raise FenceRefused("Windows did not give the fence its Job")
+    try:
+        proc = subprocess.Popen(  # noqa: S603 — callers own argv
+            argv, creationflags=flags | CREATE_SUSPENDED, **popen_kw
+        )
+    except BaseException:
+        job.close()
+        raise
+    handle = getattr(proc, "_handle", None)
+
+    def _refuse(why: str) -> FenceRefused:
+        # It never ran an instruction: killing it is free and loses nothing.
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+        job.close()
+        return FenceRefused(why)
+
+    if handle is None:
+        raise _refuse("the program was not started suspended, so it could not be fenced")
+    if not _lower_integrity(int(handle)):
+        raise _refuse("Windows did not lower the program to the fence's level")
+    if not job.assign(int(handle)):
+        raise _refuse("Windows did not put the program in the fence's Job")
+    if not _resume(int(handle)):
+        raise _refuse("the fenced program could not be started")
+    proc._ij_job = job  # type: ignore[attr-defined]
+    proc._ij_owner = _OWNER.get()  # type: ignore[attr-defined]
+    proc._ij_job_release = weakref.finalize(proc, job.close)  # type: ignore[attr-defined]
+    proc._ij_fenced = True  # type: ignore[attr-defined]
     return proc
 
 
@@ -1002,6 +1198,7 @@ def run(
     startupinfo: Any = None,
     breakaway_ok: bool = True,
     wait_tree: bool = False,
+    low_integrity: bool = False,
 ) -> Result:
     """Blocking: run a child to completion with a REAL bound, output as bytes.
 
@@ -1035,6 +1232,8 @@ def run(
         no_window=no_window,
         keep_windows=keep_windows,
         **({} if breakaway_ok else {"breakaway_ok": False}),
+        # 29-f: the fence (raises FenceRefused; nothing runs outside it).
+        **({"low_integrity": True} if low_integrity else {}),
         shell=shell,
         cwd=None if cwd is None else str(cwd),
         env=env,
@@ -1257,6 +1456,7 @@ def run_to_files(
     cancelled: Callable[[], bool] | None = None,
     startupinfo: Any = None,
     breakaway_ok: bool = True,
+    low_integrity: bool = False,
 ) -> Result:
     """:func:`run`, with the child's output written to private temporary
     FILES and the call waiting for the CHILD to exit — not for its output to
@@ -1294,6 +1494,7 @@ def run_to_files(
                 no_window=no_window,
                 keep_windows=keep_windows,
                 **({} if breakaway_ok else {"breakaway_ok": False}),
+                **({"low_integrity": True} if low_integrity else {}),
                 cwd=None if cwd is None else str(cwd),
                 env=env,
                 stdin=subprocess.DEVNULL,

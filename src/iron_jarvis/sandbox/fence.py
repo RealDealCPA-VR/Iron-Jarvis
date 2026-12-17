@@ -1,0 +1,634 @@
+"""THE FENCE: WINDOWS-ONLY PROJECTS, A FENCE NAMED AS A FENCE (next leaps
+29-f, master plan R5.23, idea 29).
+
+A night task the sealed room cannot hold (a Windows PC with no room; a folder
+the user said no to, the way a Windows-only project answers the room's card;
+a folder the room cannot take) used to run "as you". On Windows it now runs
+FENCED when the fence works on this PC and the folder's own check passes
+under it:
+
+    Fenced: its commands cannot change other folders, except the few left
+    open to fenced programs. They can still read them and use the network.
+
+It is never called sealed (``VOCABULARY.md``: "sealed room, Sealed,
+Fenced"), and its record never holds the word.
+
+WHAT IT IS (``core/procs`` ``low_integrity``): every command of a fenced
+session starts SUSPENDED, its token is lowered to Windows' Low integrity
+level and read back, it goes into a Job that lets no member leave, and only
+then does it run. A Low process cannot write to anything labelled higher, and
+every folder with no label of its own is Medium; what it starts is Low too.
+The session's copy of the folder is labelled Low (:func:`label_low`, with
+inheritance, so files the task makes there are Low too) and so is a temporary
+folder of its own (TEMP, TMP and the package caches point there,
+:func:`fenced_env`). Nothing starts outside the fence: a step that does not
+hold refuses the command in words (``procs.FenceRefused``).
+
+WHAT IT IS NOT. Windows' Low level stops WRITES, not reads, and not the
+network; the few folders Windows keeps open to Low programs (its
+``AppData\\LocalLow``) and other fenced copies can still be written. The
+words say exactly that, and :func:`self_check` measures each part on this PC
+(``local_low`` is a number, never hidden).
+
+THE MEASURED TRIAL. The fence is READY on a PC only when :func:`self_check`
+passed there (a fenced program and what it starts read Low; a write in a
+fenced folder works; a write to a plain folder beside it fails, from the
+program and from what it starts; a Stop ends the tree; nothing is left), and
+a FOLDER is fenced only when its own check — the command the user said yes
+to in Chat › Code or Build › Code (``hosted/proof.decide``, state "run"), run
+exactly as kept — passes under the fence in the task's own copy, at its base,
+BEFORE any model has written a line (:func:`try_folder`; kept per folder and
+command, :data:`TRIALS_FILE`). A folder with no such command, or whose check
+does not pass fenced, runs as before.
+
+"FENCED" IS READ FROM THE LEDGER (``harness/night_fence.record_words``): the
+record says the fenced sentence only when every command row of the task says
+``fenced`` (or ran nothing). Iron Jarvis's own git in a fenced copy is the
+sealed copy's guarded git (``sandbox/room.guarded_copy``): hooks off, no file
+system monitor, never into a repository made inside it, and its ``.git`` link
+checked first.
+
+Every function here BLOCKS (child processes, files): callers on the event
+loop use ``asyncio.to_thread``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from ..core import procs
+
+log = logging.getLogger(__name__)
+
+#: The line Settings shows for a fenced folder, and the start of the record's.
+LINE = (
+    "Fenced: its commands cannot change other folders, except the few left open to fenced programs. "
+    "They can still read them and use the network."
+)
+#: The record's sentence for a task whose every command ran fenced.
+RECORD = (
+    "Fenced: its commands could not change other folders, except the few left open to fenced programs. "
+    "They could still read them and use the network."
+)
+#: The record's sentence for a task that was fenced and is not now.
+NOT_FENCED = "Not fenced: {why}."
+#: Why a fenced session's command did not run fenced (the ledger row says so).
+ROWS_OUTSIDE = "some of its commands did not run fenced"
+#: Why a folder is not fenced: its check failed fenced.
+CHECK_FAILED = "its own check did not pass under the fence ({detail})"
+#: Settings' line when the fence works on this PC.
+READY_LINE = (
+    "Night tasks the sealed room cannot hold are fenced on this PC once their folder's own check passes "
+    "fenced."
+)
+#: Settings' line when it does not.
+NOT_READY_LINE = "The fence does not work on this PC: {why}."
+#: Why there is none off Windows.
+ONLY_WINDOWS = "the fence exists only on Windows"
+#: A fenced command that could not start fenced (nothing ran).
+REFUSED = "Nothing was run: this task's commands run only fenced, and {why}."
+#: The model's own note (never a rule it can lift: the fence holds anyway).
+MODEL_NOTE = (
+    "Your commands run fenced on this Windows PC: they can change files only inside this folder's copy and "
+    "the temporary folder in TEMP; writing anywhere else (another folder, your user folder, a global package "
+    "cache, the main folder's .venv) is refused by Windows. Reading and the network work as usual."
+)
+
+#: ``data["confinement"]`` of a command that ran fenced, and of one refused
+#: before it ran (nothing ran anywhere).
+CONFINEMENT = "fenced"
+CONFINEMENT_REFUSED = "fenced-refused"
+
+#: Where a session's fence is kept in its setup.
+SETUP_KEY = "fenced"
+#: The per-folder trials, in the app's home (``<home>/fence/``).
+FENCE_DIR = "fence"
+TRIALS_FILE = "trials.json"
+#: How many folders' trials are kept (the oldest go first).
+MAX_TRIALS = 200
+#: A trial that FAILED is tried again after this long (the command may need a
+#: package the PC got since); one that passed stays until its command changes.
+RETRY_FAILED_S = 7 * 24 * 3600.0
+#: The longest a label (``icacls``) may take on a large copy.
+LABEL_TIMEOUT_S = 600.0
+#: The self check's own commands.
+CHECK_TIMEOUT_S = 20.0
+
+#: Package caches that would otherwise write under the user's own folder.
+CACHE_VARS = ("npm_config_cache", "PIP_CACHE_DIR", "YARN_CACHE_FOLDER", "UV_CACHE_DIR")
+
+
+class FenceRefused(RuntimeError):
+    """The fence cannot be made for this command or folder; the words say why."""
+
+
+def _windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _system32(name: str) -> str:
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    path = os.path.join(root, "System32", name)
+    return path if os.path.exists(path) else name
+
+
+# --------------------------------------------------------------------------- #
+# labels
+# --------------------------------------------------------------------------- #
+
+
+def label_low(path: Any, *, timeout: float = LABEL_TIMEOUT_S) -> None:
+    """Label ``path`` (a folder) Low, with inheritance: its files now, and the
+    ones made in it later, can be written by a fenced program. ``icacls``
+    through ``core/procs``, bounded. Raises :class:`FenceRefused`. The fence's
+    promise does not rest on this label (the PROGRAM is Low): a label that did
+    not take only makes the folder's own commands fail, never reach further."""
+    if not _windows():
+        raise FenceRefused(ONLY_WINDOWS)
+    target = str(path or "")
+    if not target or not os.path.isdir(target):
+        raise FenceRefused("its copy of the folder could not be found")
+    try:
+        r = procs.run([_system32("icacls.exe"), target, "/setintegritylevel", "(OI)(CI)L", "/q"],
+                      timeout=timeout)
+    except OSError as exc:
+        raise FenceRefused(f"Windows' icacls could not be started ({type(exc).__name__})") from None
+    if r.timed_out:
+        raise FenceRefused(f"its copy of the folder could not be labelled within {int(timeout)} seconds")
+    if r.returncode != 0:
+        raise FenceRefused("Windows did not label its copy of the folder for the fence")
+
+
+# --------------------------------------------------------------------------- #
+# the environment of a fenced command
+# --------------------------------------------------------------------------- #
+
+
+def fenced_env(env: "dict[str, str] | None", tmp: str) -> dict[str, str]:
+    """``env`` (None: this process's own) with TEMP, TMP, TMPDIR and the
+    package caches pointed at the session's own Low folder ``tmp``, and git's
+    optional locks off (a fenced git cannot write the history's records).
+    PURE."""
+    out = dict(os.environ if env is None else env)
+    for key in [k for k in out if k.upper() in ("TEMP", "TMP", "TMPDIR")]:
+        out.pop(key, None)
+    out["TEMP"] = out["TMP"] = out["TMPDIR"] = tmp
+    for var in CACHE_VARS:
+        out[var] = os.path.join(tmp, "cache", var.lower())
+    out["GIT_OPTIONAL_LOCKS"] = "0"
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# the session
+# --------------------------------------------------------------------------- #
+
+_LOCK = threading.Lock()
+#: thread id -> its fence ({tmp, copy, at}) or None (known NOT fenced).
+_FENCED: dict[str, "dict[str, Any] | None"] = {}
+_MAX_REMEMBERED = 4096
+
+
+def clean_spec(raw: Any) -> "dict[str, Any] | None":
+    """A stored fence, checked: ``{tmp, copy, at}`` with both folders given."""
+    if not isinstance(raw, dict):
+        return None
+    tmp, copy = str(raw.get("tmp") or ""), str(raw.get("copy") or "")
+    if not tmp or not copy or not os.path.isabs(tmp) or not os.path.isabs(copy):
+        return None
+    return {"tmp": tmp, "copy": copy, "at": str(raw.get("at") or "")[:40]}
+
+
+def fence_session(thread_id: str, spec: dict[str, Any]) -> None:
+    """Mark a session fenced in memory (its setup holds the same spec)."""
+    clean = clean_spec(spec)
+    if clean is None:
+        raise FenceRefused("the fence's settings for this session are not ones it can use")
+    with _LOCK:
+        _FENCED[str(thread_id)] = clean
+
+
+def _thread_of(session_id: Any) -> str:
+    from ..harness.command_env import build_session_of
+
+    return build_session_of(session_id)
+
+
+def fenced_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
+    """The fence of the session a call of ``session_id`` belongs to (its own
+    ``build:<id>`` or a helper of it), or None. From memory; after a restart
+    from the session's stored setup (one read, then remembered). Keyed on
+    the session, never on a model argument. BLOCKING when it reads; never
+    raises."""
+    thread = _thread_of(session_id)
+    if not thread:
+        return None
+    with _LOCK:
+        if thread in _FENCED:
+            return _FENCED[thread]
+    if engine is None:
+        return None
+    try:
+        from ..harness import sessions as S
+
+        row = S.get_row(engine, thread)
+        spec = clean_spec(S._setup(row).get(SETUP_KEY)) if row is not None else None
+    except Exception:  # noqa: BLE001 — unread is not remembered
+        log.warning("whether session %s is fenced could not be read", thread, exc_info=True)
+        return None
+    with _LOCK:
+        if len(_FENCED) >= _MAX_REMEMBERED:
+            for key in [k for k, v in _FENCED.items() if v is None]:
+                _FENCED.pop(key, None)
+        _FENCED.setdefault(thread, spec)
+        return _FENCED[thread]
+
+
+def tmp_for(home: Any, thread_id: str) -> Path:
+    """The session's own temporary folder (under ``<home>/fence/``)."""
+    from .room import _SAFE
+
+    return Path(str(home)) / FENCE_DIR / "tmp" / _SAFE.sub("_", str(thread_id))[:80]
+
+
+def prepare_session(home: Any, thread_id: str, copy: Any) -> dict[str, Any]:
+    """Make the session's fence: its copy of the folder and its own temporary
+    folder labelled Low. Returns the spec to keep in the session's setup once
+    the folder's check passed fenced in that copy (``try_folder``); the copy
+    is MARKED fenced only then (``room.mark_fenced``, by the caller). BLOCKING;
+    raises :class:`FenceRefused`."""
+    from ..core.ids import utcnow
+
+    copy_path = str(copy or "")
+    if not copy_path or not os.path.isdir(copy_path):
+        raise FenceRefused("its copy of the folder could not be found")
+    tmp = tmp_for(home, thread_id)
+    tmp.mkdir(parents=True, exist_ok=True)
+    label_low(tmp)
+    label_low(copy_path)
+    return {"tmp": str(tmp), "copy": copy_path, "at": utcnow().isoformat()}
+
+
+def unlabel_quietly(path: Any) -> bool:
+    """Put a copy's label back to Windows' ordinary level (its folder was
+    labelled for a trial that did not let it be fenced): no fenced program
+    can write it any more. Never raises; True when it took."""
+    if not _windows() or not path or not os.path.isdir(str(path)):
+        return False
+    try:
+        r = procs.run([_system32("icacls.exe"), str(path), "/setintegritylevel", "(OI)(CI)M", "/q"],
+                      timeout=LABEL_TIMEOUT_S)
+        return r.returncode == 0 and not r.timed_out
+    except Exception:  # noqa: BLE001
+        log.warning("a copy's label could not be put back", exc_info=True)
+        return False
+
+
+def forget_tmp(spec: "dict[str, Any] | None") -> None:
+    """The session's programs ended: its temporary folder goes (it is the
+    fence's own scratch, never the user's files; made again if a command
+    comes after). Never raises."""
+    tmp = str((spec or {}).get("tmp") or "")
+    if tmp and os.path.basename(os.path.dirname(tmp)) == "tmp":
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _end_hook(session_id: "str | None") -> list[int]:
+    from ..harness.helpers import build_thread_of
+
+    with _LOCK:
+        if session_id is None:
+            specs = [v for v in _FENCED.values() if v]
+        else:
+            thread = build_thread_of(session_id)
+            specs = [_FENCED.get(thread)] if thread else []
+    for spec in specs:
+        forget_tmp(spec)
+    return []
+
+
+procs.add_end_hook(_end_hook)
+
+
+def reset_for_tests() -> None:
+    with _LOCK:
+        _FENCED.clear()
+    with _STATUS_LOCK:
+        _STATUS.clear()
+    with _TRIALS_LOCK:
+        _FOLDER_LOCKS.clear()
+
+
+# --------------------------------------------------------------------------- #
+# running one command fenced
+# --------------------------------------------------------------------------- #
+
+
+def run_args(spec: dict[str, Any], env: "dict[str, str] | None") -> dict[str, Any]:
+    """What ``procs.run`` / ``spawn`` / ``NativeSandbox.run`` get for a fenced
+    command: ``low_integrity`` and the session's environment. Its temporary
+    folder is made again when it is missing (labelled Low). BLOCKING."""
+    tmp = str(spec.get("tmp") or "")
+    if not tmp:
+        raise FenceRefused("its temporary folder is not known")
+    if not os.path.isdir(tmp):
+        os.makedirs(tmp, exist_ok=True)
+        label_low(tmp)
+    return {"low_integrity": True, "env": fenced_env(env, tmp)}
+
+
+# --------------------------------------------------------------------------- #
+# the measured trial on this PC
+# --------------------------------------------------------------------------- #
+
+_STATUS_LOCK = threading.Lock()
+_STATUS: dict[str, Any] = {}
+
+#: The self check's steps, in order (each must hold for the fence to be ready).
+STEPS = ("low", "child_low", "write_inside", "write_outside_refused", "child_write_outside_refused",
+         "stop_kills", "nothing_left")
+
+
+def _cmd(line: str) -> str:
+    """One cmd.exe line, handed to Windows as written (a list would have its
+    quotes escaped for C programs, which cmd.exe does not read)."""
+    return f'"{_system32("cmd.exe")}" /d /c {line}'
+
+
+def self_check(*, keep: bool = True) -> dict[str, Any]:
+    """Measure the fence on THIS PC (29-f's trial): a fenced program and what
+    it starts read Low; a write in a fenced folder works; a write to a plain
+    folder beside it fails, from the program and from what it starts; a Stop
+    ends the fenced tree; nothing is left. ``local_low``: whether Windows'
+    own folder for Low programs could be written (said, never a failure).
+    Returns ``{ok, steps: {name: {ok, ms}}, local_low, reason}``.
+    ``keep``: remember the answer for this process (:func:`status`).
+    BLOCKING; never raises."""
+    out: dict[str, Any] = {"ok": False, "steps": {}, "local_low": None, "reason": ""}
+    if not _windows():
+        out["reason"] = ONLY_WINDOWS
+        return out
+    base = Path(tempfile.mkdtemp(prefix="ij-fence-check-"))
+    inside, outside = base / "inside", base / "outside"
+    steps: dict[str, dict[str, Any]] = {}
+
+    def step(name: str, fn: Callable[[], bool]) -> bool:
+        t0 = time.monotonic()
+        try:
+            ok = bool(fn())
+        except Exception as exc:  # noqa: BLE001 — a step that raises is a failed step
+            log.warning("the fence's check step %s raised", name, exc_info=True)
+            steps[name] = {"ok": False, "ms": int((time.monotonic() - t0) * 1000), "error": type(exc).__name__}
+            return False
+        steps[name] = {"ok": ok, "ms": int((time.monotonic() - t0) * 1000)}
+        return ok
+
+    try:
+        inside.mkdir()
+        outside.mkdir()
+        label_low(inside, timeout=60.0)
+        env = fenced_env(None, str(inside))
+
+        def low() -> bool:
+            p = procs.spawn(_cmd("ping -n 3 127.0.0.1 >nul"), low_integrity=True, env=env,
+                            stdout=subprocess_devnull(), stderr=subprocess_devnull(), stdin=subprocess_devnull())
+            try:
+                return procs.integrity_of(p.pid) == procs.LOW_INTEGRITY_RID
+            finally:
+                procs.kill_tree(p)
+                procs.release(p)
+
+        def child_low() -> bool:
+            r = procs.run(_cmd(f'"{_system32("whoami.exe")}" /groups'), timeout=CHECK_TIMEOUT_S, env=env,
+                          cwd=str(inside), low_integrity=True)
+            return r.returncode == 0 and procs.LOW_INTEGRITY_SID in procs.text(r.stdout)
+
+        def write_inside() -> bool:
+            r = procs.run(_cmd('echo in>"a.txt"'), timeout=CHECK_TIMEOUT_S, env=env, cwd=str(inside),
+                          low_integrity=True)
+            return r.returncode == 0 and (inside / "a.txt").is_file()
+
+        def write_outside_refused() -> bool:
+            target = outside / "b.txt"
+            procs.run(_cmd(f'echo out>"{target}"'), timeout=CHECK_TIMEOUT_S, env=env, cwd=str(inside),
+                      low_integrity=True)
+            return not target.exists()
+
+        def child_write_outside_refused() -> bool:
+            # A program the fenced one STARTS (a second cmd.exe running a
+            # script) tries the same write.
+            target = outside / "c.txt"
+            script = inside / "child.cmd"
+            script.write_text(f'@echo out>"{target}"\r\n', encoding="ascii")
+            r = procs.run(_cmd("cmd /d /c child.cmd & echo started"),
+                          timeout=CHECK_TIMEOUT_S, env=env, cwd=str(inside), low_integrity=True)
+            return "started" in procs.text(r.stdout) and not target.exists()
+
+        def stop_kills() -> bool:
+            p = procs.spawn(_cmd("ping -n 60 127.0.0.1 >nul"), low_integrity=True, env=env, cwd=str(inside),
+                            stdout=subprocess_devnull(), stderr=subprocess_devnull(), stdin=subprocess_devnull())
+            members_before = len(procs._job_of(p).member_pids()) if procs._job_of(p) else 0  # noqa: SLF001
+            t0 = time.monotonic()
+            procs.kill_tree(p)
+            try:
+                p.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                return False
+            left = procs._job_of(p).member_pids() if procs._job_of(p) else []  # noqa: SLF001
+            procs.release(p)
+            return members_before >= 1 and not left and time.monotonic() - t0 < 10
+
+        def local_low() -> "bool | None":
+            low_dir = Path(os.environ.get("USERPROFILE", "")) / "AppData" / "LocalLow"
+            if not low_dir.is_dir():
+                return None
+            name = f"ij-fence-check-{os.getpid()}.txt"
+            procs.run(_cmd(f'echo low>"{low_dir / name}"'), timeout=CHECK_TIMEOUT_S, env=env, cwd=str(inside),
+                      low_integrity=True)
+            wrote = (low_dir / name).exists()
+            try:
+                (low_dir / name).unlink()
+            except OSError:
+                pass
+            return wrote
+
+        all_ok = True
+        for name, fn in (("low", low), ("child_low", child_low), ("write_inside", write_inside),
+                         ("write_outside_refused", write_outside_refused),
+                         ("child_write_outside_refused", child_write_outside_refused),
+                         ("stop_kills", stop_kills)):
+            all_ok = step(name, fn) and all_ok
+        try:
+            out["local_low"] = local_low()
+        except Exception:  # noqa: BLE001
+            out["local_low"] = None
+    except FenceRefused as exc:
+        out["reason"] = str(exc)
+        all_ok = False
+    except Exception as exc:  # noqa: BLE001 — a check that raises is a failed check
+        log.warning("the fence's check did not finish", exc_info=True)
+        out["reason"] = f"its check did not finish ({type(exc).__name__})"
+        all_ok = False
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    left = base.exists()
+    steps["nothing_left"] = {"ok": not left, "ms": 0}
+    out["steps"] = steps
+    out["ok"] = bool(all_ok and not left and all(steps.get(s, {}).get("ok") for s in STEPS))
+    if not out["ok"] and not out["reason"]:
+        failed = [s for s in STEPS if not steps.get(s, {}).get("ok")]
+        out["reason"] = f"its check on this PC did not hold ({', '.join(failed)})"
+    if keep:
+        with _STATUS_LOCK:
+            _STATUS["value"] = out
+    return out
+
+
+def subprocess_devnull() -> int:
+    import subprocess
+
+    return subprocess.DEVNULL
+
+
+def status(*, refresh: bool = False) -> dict[str, Any]:
+    """``{ready, reason}`` for this PC: the measured trial
+    (:func:`self_check`), run once per process and remembered. BLOCKING the
+    first time (a few small programs, about a second)."""
+    if not _windows():
+        return {"ready": False, "reason": ONLY_WINDOWS}
+    with _STATUS_LOCK:
+        value = None if refresh else _STATUS.get("value")
+    if value is None:
+        value = self_check()
+    return {"ready": bool(value.get("ok")), "reason": str(value.get("reason") or "")}
+
+
+# --------------------------------------------------------------------------- #
+# the folder's own check, fenced (the per-folder trial)
+# --------------------------------------------------------------------------- #
+
+_TRIALS_LOCK = threading.Lock()
+_FOLDER_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _trials_path(home: Any) -> Path:
+    return Path(str(home)) / FENCE_DIR / TRIALS_FILE
+
+
+def _read_trials(home: Any) -> dict[str, Any]:
+    try:
+        data = json.loads(_trials_path(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_trials(home: Any, data: dict[str, Any]) -> None:
+    path = _trials_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if len(data) > MAX_TRIALS:
+        for key in sorted(data, key=lambda k: str((data[k] or {}).get("at") or ""))[: len(data) - MAX_TRIALS]:
+            data.pop(key, None)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _key(folder: Any) -> str:
+    from ..harness.sessions import folder_key
+
+    return folder_key(str(folder or ""))
+
+
+def trial_of(home: Any, folder: Any) -> "dict[str, Any] | None":
+    """The folder's kept trial ``{command, ok, seconds, exit, detail, at,
+    when}`` or None. BLOCKING; never raises."""
+    with _TRIALS_LOCK:
+        got = _read_trials(home).get(_key(folder))
+    return got if isinstance(got, dict) else None
+
+
+def trials(home: Any) -> dict[str, Any]:
+    """Every kept trial, by folder key. BLOCKING; never raises."""
+    with _TRIALS_LOCK:
+        return {k: v for k, v in _read_trials(home).items() if isinstance(v, dict)}
+
+
+def _folder_lock(key: str) -> threading.Lock:
+    with _TRIALS_LOCK:
+        return _FOLDER_LOCKS.setdefault(key, threading.Lock())
+
+
+def _fresh(kept: "dict[str, Any] | None", command: str, now: float) -> bool:
+    if not kept or kept.get("command") != command:
+        return False
+    if kept.get("ok"):
+        return True
+    return now - float(kept.get("when") or 0.0) < RETRY_FAILED_S
+
+
+def try_folder(home: Any, folder: Any, *, command: str, copy: Any, spec: dict[str, Any],
+               env: "dict[str, str] | None", timeout_s: float, on_spawn: Any = None,
+               clock: Callable[[], float] = time.time) -> dict[str, Any]:
+    """The folder's own check, run FENCED in the task's copy ``copy`` (at its
+    base, before any model wrote a line), unless a trial of THIS command is
+    kept (a pass stays; a failure is tried again after :data:`RETRY_FAILED_S`).
+    The read, the run and the write are under the folder's one lock, so two
+    tasks in one folder never run it twice nor write over each other. Returns
+    the trial. BLOCKING; never raises but :class:`FenceRefused` (the fence
+    itself could not be made)."""
+    from .native import _as_text
+
+    key = _key(folder)
+    with _folder_lock(key):
+        kept = trial_of(home, folder)
+        if _fresh(kept, command, clock()):
+            return dict(kept or {})
+        args = run_args(spec, env)
+        t0 = time.monotonic()
+        try:
+            r = procs.run(command, shell=True, cwd=str(copy), timeout=timeout_s, no_window=True,
+                          **args, **({"on_spawn": on_spawn} if on_spawn is not None else {}))
+        except procs.FenceRefused as exc:
+            raise FenceRefused(str(exc)) from None
+        seconds = round(time.monotonic() - t0, 1)
+        if r.cancelled:
+            # Stopped (the task's Cancel, Emergency stop): nothing is kept.
+            return {"command": command, "ok": False, "cancelled": True, "seconds": seconds}
+        if r.timed_out:
+            detail = f"it did not finish within {int(timeout_s)} seconds"
+        elif r.returncode != 0:
+            tail = [ln for ln in _as_text(r.stderr or r.stdout).splitlines() if ln.strip()]
+            detail = f"it ended with exit {r.returncode}" + (f": {tail[-1].strip()[:160]}" if tail else "")
+        else:
+            detail = ""
+        from ..core.ids import utcnow
+
+        trial = {"command": command, "ok": not detail, "seconds": seconds, "exit": r.returncode,
+                 "detail": detail, "at": utcnow().isoformat(), "when": clock(), "folder": str(folder)}
+        with _TRIALS_LOCK:
+            data = _read_trials(home)
+            data[key] = trial
+            try:
+                _write_trials(home, data)
+            except OSError:
+                log.warning("the fence's trial for a folder could not be kept", exc_info=True)
+        return trial
+
+
+__all__ = [
+    "CHECK_FAILED", "CONFINEMENT", "CONFINEMENT_REFUSED", "FenceRefused", "LINE", "MODEL_NOTE", "NOT_FENCED",
+    "NOT_READY_LINE", "ONLY_WINDOWS", "READY_LINE", "RECORD", "REFUSED", "ROWS_OUTSIDE", "SETUP_KEY",
+    "clean_spec", "fence_session", "fenced_env", "fenced_spec", "forget_tmp", "label_low", "prepare_session",
+    "unlabel_quietly",
+    "run_args", "self_check", "status", "trial_of", "trials", "try_folder",
+]

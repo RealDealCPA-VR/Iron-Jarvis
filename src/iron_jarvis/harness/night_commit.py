@@ -222,9 +222,10 @@ def _old_blobs(wt: Path, paths: list[str], rev: str = "HEAD") -> dict[str, bytes
 
 
 def _sealed(wt: Path) -> bool:
-    from ..sandbox.room import sealed_copy
+    # 29-f: a fenced copy's files were written by unattended commands too.
+    from ..sandbox.room import guarded_copy
 
-    return sealed_copy(wt)
+    return guarded_copy(wt)
 
 
 def _text(data: bytes) -> "str | None":

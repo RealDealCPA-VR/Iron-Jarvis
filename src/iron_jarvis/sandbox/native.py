@@ -855,6 +855,7 @@ class NativeSandbox(Sandbox):
         self, command: str, *, cwd: Path, timeout: float | None = None,
         on_spawn: Any = None, cancelled: Any = None, build: bool = False,
         bash: Any = None, env: "dict[str, str] | None" = None, keep_windows: bool = True,
+        fence: "dict[str, Any] | None" = None,
     ) -> SandboxResult:
         """``on_spawn`` / ``cancelled`` (v1.372.0): ``procs.run``'s seams,
         passed by the shell tool so a STOPPED call kills its command's tree
@@ -873,7 +874,11 @@ class NativeSandbox(Sandbox):
         main-folder environment in front), used as given. ``keep_windows``
         (22-a): False for a run that must leave NOTHING behind (the check's
         job is closed with the run, so whatever it started ends with it).
-        Both omitted: exactly as before."""
+        Both omitted: exactly as before.
+        ``fence`` (29-f): the session's fence (``sandbox/fence``): the command
+        starts at Low integrity in a Job no member leaves, with the fence's
+        own temporary folder; ``procs.FenceRefused`` (nothing ran) propagates.
+        Omitted: exactly as before."""
         limit = timeout if timeout is not None else self.policy.timeout_s
         # NOT child_env (review): a shell line pipes and redirects, and
         # PYTHONIOENCODING=utf-8 would make `type x.csv | python ...` fail on
@@ -902,6 +907,12 @@ class NativeSandbox(Sandbox):
             # when the Job allows it, which put `python`/`node` OUTSIDE the
             # tree kill (measured): bash's Job lets nothing leave.
             extra["breakaway_ok"] = False
+        if fence is not None:
+            from .fence import run_args
+
+            fenced = run_args(fence, env)
+            env = fenced["env"]
+            extra["low_integrity"] = True
         start = time.monotonic()
         # `procs.run` (v1.333.0; Popen + communicate(timeout) since v1.228.0,
         # RT3): on a timeout the WHOLE tree is killed and the pipes are then

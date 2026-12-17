@@ -20,6 +20,7 @@ from ..core.trust import LOW_TRUST_SHELL_REFUSAL
 from ..tools.base import Tool, ToolContext, ToolResult
 from .base import Sandbox, SandboxResult
 from .cmd_guard import semicolon_refusal
+from .fence import FenceRefused as _FenceRefused
 from .manager import SandboxManager
 from .native import (
     NativeSandbox,
@@ -72,6 +73,18 @@ _MAX_ADVISED_SESSIONS = 512
 _POSIX_ONLY_ON_WINDOWS = frozenset(
     {"mv", "cp", "ls", "rm", "cat", "grep", "chmod", "touch", "which"}
 )
+
+
+#: 29-f: the fence's ledger words (``sandbox/fence``): a command that ran
+#: fenced, and one refused before it ran (nothing ran anywhere).
+_CONFINEMENT_FENCED = "fenced"
+_CONFINEMENT_FENCED_REFUSED = "fenced-refused"
+
+
+def _fence_refusal(why: str) -> str:
+    from .fence import REFUSED
+
+    return REFUSED.format(why=str(why or "").strip().rstrip("."))
 
 
 #: 29-b (review 2): a command of a coding session was running on the PC when
@@ -373,12 +386,20 @@ class SandboxedShellTool(Tool):
             return await self._run_try_room(args, ctx, image)
         from ..harness.command_env import is_build_call
 
+        fence: "dict[str, Any] | None" = None
         if is_build_call(ctx.session_id):
             from . import room as R
 
             spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
             if spec is not None:
                 return await self._run_sealed(args, ctx, spec)
+            # 29-f (R5.23): a FENCED session's commands run only fenced (Low
+            # integrity, a Job no member leaves) — keyed on the session, never
+            # on a model argument; one that cannot start fenced is refused in
+            # words and never runs plainly.
+            from . import fence as _fence
+
+            fence = await asyncio.to_thread(_fence.fenced_spec, ctx.session_id, getattr(ctx, "engine", None))
         # v1.375.0: git the plan rules out on a session's branch (a force
         # push, deleting a branch, a history rewrite — harness/git_guard) is
         # refused before anything runs, whatever the posture.
@@ -473,7 +494,9 @@ class SandboxedShellTool(Tool):
             if bash_written:
                 from .git_bash import bash_refusal, find
 
-                bash = find()
+                # 29-f: Git's bash cannot run fenced (``command_env.
+                # fenced_session``): a fenced session's command runs in cmd.
+                bash = None if fence is not None else find()
                 # v1.386.0 review: `start /b x` in bash hands `start` the path
                 # B:/ and Windows opens an error window that stays on the
                 # user's screen — refused before anything runs. v1.508.0:
@@ -492,6 +515,10 @@ class SandboxedShellTool(Tool):
                 if refused:
                     ran["refused"] = refused
                     return None
+            if fence is not None and type(sandbox).run is not NativeSandbox.run:
+                # 29-f: only the real native run can start a command fenced.
+                ran["refused"], ran["fence_refused"] = _fence_refusal("its runner cannot fence it"), True
+                return None
             if type(sandbox).run is NativeSandbox.run:
                 ran["bash"] = bash
                 if bash is None and os.name == "nt":
@@ -504,7 +531,12 @@ class SandboxedShellTool(Tool):
                         on_spawn=_published, cancelled=_was_cancelled,
                         **({"build": True} if build else {}),
                         **({"bash": bash} if bash is not None else {}),
+                        **({"fence": fence} if fence is not None else {}),
                     )
+                except (procs.FenceRefused, _FenceRefused) as exc:
+                    # 29-f: nothing ran (the child was killed suspended).
+                    ran["refused"], ran["fence_refused"] = _fence_refusal(str(exc)), True
+                    return None
                 except ValueError as exc:
                     if bash is None:
                         raise
@@ -517,7 +549,9 @@ class SandboxedShellTool(Tool):
         def _select_and_run() -> tuple[Sandbox, SandboxResult | None]:
             # Resolve the concrete runtime once so we can tell whether
             # confinement actually held (and warn the operator when it didn't).
-            sandbox = manager.get()
+            # 29-f: a fenced session's command runs natively, fenced (low
+            # trust keeps its own rule below: Docker, or nothing).
+            sandbox = NativeSandbox(policy) if (fence is not None and not must_isolate) else manager.get()
             # Low trust + no Docker: NOTHING runs. The refusal is decided in
             # the same hop, before any process exists (v1.298.0).
             if must_isolate and isinstance(sandbox, NativeSandbox):
@@ -620,6 +654,11 @@ class SandboxedShellTool(Tool):
                 data={"confinement": "native", "stopped_by_room": True},
                 error=ROOM_TURNED_ON,
             )
+        if result is None and ran.get("fence_refused"):
+            # 29-f: a fenced session's command that could not start fenced.
+            logger.warning("a fenced session's command was refused: %s", ran["refused"])
+            return ToolResult(ok=False, output="", data={"confinement": _CONFINEMENT_FENCED_REFUSED},
+                              error=ran["refused"])
         if result is None and ran["refused"]:
             # The `;` guard (v1.386.0) — or, in bash, a `start /switch` or a
             # command bash cannot be handed (review): an ordinary failed
@@ -653,7 +692,9 @@ class SandboxedShellTool(Tool):
             "timed_out": result.timed_out,
             "duration_s": result.duration_s,
             "confinement": (
-                CONFINEMENT_SANDBOX
+                _CONFINEMENT_FENCED
+                if native_fallback and fence is not None
+                else CONFINEMENT_SANDBOX
                 if not native_fallback
                 else CONFINEMENT_NATIVE_UNCONFINED
                 if isolating

@@ -877,6 +877,13 @@ class ProcessStartTool(Tool):
             spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
             if spec is not None:
                 return await _sealed_start(args, ctx, spec)
+        # 29-f (R5.23): a FENCED session's program starts only fenced (Low
+        # integrity, a Job no member leaves), keyed on the session.
+        fence = None
+        if is_build_call(ctx.session_id):
+            from ..sandbox import fence as _fence
+
+            fence = await asyncio.to_thread(_fence.fenced_spec, ctx.session_id, getattr(ctx, "engine", None))
         command = str(args.get("command") or "").strip()
         if not command:
             return ToolResult(ok=False, error="`command` is empty")
@@ -895,7 +902,8 @@ class ProcessStartTool(Tool):
         # when one is found; anything cmd.exe starts first meets the `;`
         # guard (`sandbox/cmd_guard`).
         bash = None
-        if getattr(ctx, "shell_syntax", "") == "bash" and os.name == "nt":
+        # 29-f: Git's bash cannot run fenced (``command_env.fenced_session``).
+        if getattr(ctx, "shell_syntax", "") == "bash" and os.name == "nt" and fence is None:
             from ..sandbox.git_bash import find
 
             bash = await asyncio.to_thread(find)
@@ -935,7 +943,7 @@ class ProcessStartTool(Tool):
                 TABLE.release_slot(session)
 
         try:
-            return await self._start(command, wait_ms, session, args, ctx, _release, bash=bash)
+            return await self._start(command, wait_ms, session, args, ctx, _release, bash=bash, fence=fence)
         finally:
             _release()  # a start that failed (or was cancelled) hands its slot back
 
@@ -949,6 +957,7 @@ class ProcessStartTool(Tool):
         release: Any,
         *,
         bash: Any = None,
+        fence: "dict[str, Any] | None" = None,
     ) -> ToolResult:
         """The start itself, run while :meth:`ProcessTable.reserve` holds a
         slot; ``release`` hands it back the moment the program is in the
@@ -990,7 +999,18 @@ class ProcessStartTool(Tool):
                 ),
             )
 
+        # 29-f: a fenced session's program: Low integrity, the fence's Job and
+        # its own temporary folder (``sandbox/fence.run_args``).
+        fenced: dict[str, Any] = {}
+
         def _spawn() -> Any:
+            nonlocal env
+            if fence is not None:
+                from ..sandbox.fence import run_args
+
+                got = run_args(fence, env)
+                env = got["env"]
+                fenced["low_integrity"] = True
             if bash is not None:
                 from ..sandbox.git_bash import hidden_console, invocation
 
@@ -1001,6 +1021,7 @@ class ProcessStartTool(Tool):
                     shell=False,
                     cwd=str(cwd),
                     env=bash_env,
+                    **fenced,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -1017,10 +1038,19 @@ class ProcessStartTool(Tool):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                **fenced,
             )
+
+        from ..sandbox.fence import CONFINEMENT_REFUSED as _FENCE_REFUSED
+        from ..sandbox.fence import REFUSED as _FENCE_WORDS
+        from ..sandbox.fence import FenceRefused as _FenceRefused
 
         try:
             proc = await asyncio.to_thread(_spawn)
+        except (procs.FenceRefused, _FenceRefused) as exc:
+            # 29-f: nothing started (the child was killed suspended).
+            return ToolResult(ok=False, error=_FENCE_WORDS.format(why=str(exc).strip().rstrip(".")),
+                              data={"confinement": _FENCE_REFUSED})
         except OSError as exc:
             return ToolResult(ok=False, error=f"could not start the program: {exc}")
         except ValueError as exc:
@@ -1082,7 +1112,11 @@ class ProcessStartTool(Tool):
 
         isolating = _is_isolating(policy)
         data["confinement"] = CONFINEMENT_NATIVE_UNCONFINED if isolating else CONFINEMENT_NATIVE
-        if isolating:
+        if fenced:
+            from ..sandbox.fence import CONFINEMENT as _FENCED
+
+            data["confinement"] = _FENCED  # 29-f: it runs fenced
+        elif isolating:
             lead += "\n[runs on this PC directly - the sandbox's limits are advisory for it]"
         return ToolResult(ok=True, output=_render(mp, text, dropped, more, lead), data=data)
 

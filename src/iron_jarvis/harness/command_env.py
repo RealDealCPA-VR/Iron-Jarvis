@@ -86,7 +86,7 @@ def build_shell_description(os_name: "str | None" = None) -> str:
     return runtime_description(os_name, build_tools=build_env_tools())
 
 
-def bash_shell_description(build: bool, *, background: str = "") -> str:
+def bash_shell_description(build: bool, *, background: str = "", no_bash: bool = False) -> str:
     """The shell facts a BASH-WRITTEN command tool (the IJ harness's Claude
     dialect, ``Bash``) carries on Windows (v1.386.0) — what really runs its
     commands: Git for Windows' bash when ``sandbox/git_bash.find`` finds one,
@@ -97,14 +97,16 @@ def bash_shell_description(build: bool, *, background: str = "") -> str:
     (the first look runs ``bash --version``; tools are looked up on PATH):
     async callers use ``asyncio.to_thread``. ``background`` (v1.421.0): how
     the tool keeps a program running (a helper's ``process_start``); "" =
-    Claude Code's ``run_in_background``, byte for byte."""
+    Claude Code's ``run_in_background``, byte for byte. ``no_bash`` (29-f):
+    the session is FENCED (:func:`fenced_session`), where Git's bash cannot
+    run, so the words are cmd.exe's, as on a PC with no bash."""
     if os.name != "nt":
         return ""
     from ..sandbox.git_bash import bash_path_for, find
     from ..sandbox.native import build_env, build_env_tools
     from ..sandbox.shell_tool import bash_runtime_description
 
-    found = find()
+    found = None if no_bash else find()
     tools = None
     if build:
         env = build_env()
@@ -148,7 +150,7 @@ class HelperCommands:
     start_note: str = ""
 
 
-def helper_command_facts(os_name: "str | None" = None) -> HelperCommands:
+def helper_command_facts(os_name: "str | None" = None, *, no_bash: bool = False) -> HelperCommands:
     """The command facts of a Build session's HELPER run (v1.421.0, A1):
     Windows with a Git for Windows bash found → ``syntax "bash"``, ``shell``
     described as that bash with the user's PATH (``background`` names the
@@ -158,13 +160,14 @@ def helper_command_facts(os_name: "str | None" = None) -> HelperCommands:
     (:func:`build_shell_description`). BLOCKING (the first look runs
     ``bash --version``): the runtime calls it through ``asyncio.to_thread``,
     once per run. Never raises (any fault reads as "no bash": cmd, as
-    before)."""
+    before). ``no_bash`` (29-f): a FENCED session's helper — cmd, as with no
+    bash (:func:`fenced_session`)."""
     try:
         if (os_name or os.name) == "nt":
             from ..sandbox.git_bash import find
             from ..sandbox.native import HELPER_BACKGROUND_WORDS, _bash_version_words
 
-            found = find()
+            found = None if no_bash else find()
             if found is not None:
                 return HelperCommands(
                     syntax="bash",
@@ -178,6 +181,25 @@ def helper_command_facts(os_name: "str | None" = None) -> HelperCommands:
         return HelperCommands(shell_words=build_shell_description(os_name))
     except Exception:  # noqa: BLE001 — unknown is cmd, exactly as before
         return HelperCommands(shell_words=build_shell_description(os_name))
+
+
+def fenced_session(session_id: Any, engine: Any = None) -> bool:
+    """29-f: does a command of ``session_id`` run FENCED (``sandbox/fence``)?
+    There Git for Windows' bash cannot run at all (measured on Windows 11:
+    its runtime's ``NtCreateDirectoryObject`` in ``\\BaseNamedObjects`` is
+    refused at the fence's level, 0xC0000022), so every door that would run
+    a command in bash — the shell tool, ``process_start``, the bash words of
+    a coding session's turn, of its own command tools and of its helpers —
+    asks this and uses cmd.exe and its words instead, as on a PC with no
+    bash. BLOCKING when it reads the session's setup; never raises."""
+    if not is_build_call(session_id):
+        return False
+    try:
+        from ..sandbox.fence import fenced_spec
+
+        return fenced_spec(session_id, engine) is not None
+    except Exception:  # noqa: BLE001 — unknown is not fenced here (the shell tool still decides)
+        return False
 
 
 def bash_identity() -> str:
@@ -194,5 +216,5 @@ def bash_identity() -> str:
 
 __all__ = [
     "HelperCommands", "bash_identity", "bash_shell_description", "build_session_of",
-    "build_shell_description", "command_env", "helper_command_facts", "is_build_call",
+    "build_shell_description", "command_env", "fenced_session", "helper_command_facts", "is_build_call",
 ]

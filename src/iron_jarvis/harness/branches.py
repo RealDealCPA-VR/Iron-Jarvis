@@ -184,9 +184,10 @@ def _g(args: list[str], cwd: Any, *, timeout: float = QUICK_S, reads: bool = Fal
 
 
 def _sealed_args(cwd: Any) -> list[str]:
-    from ..sandbox.room import host_git_args, sealed_copy
+    # 29-f: a FENCED copy's git is guarded the same way (``room.guarded_copy``).
+    from ..sandbox.room import guarded_copy, host_git_args
 
-    return host_git_args() if sealed_copy(cwd) else []
+    return host_git_args() if guarded_copy(cwd) else []
 
 
 def _timed_out_words(what: str, seconds: float) -> str:
@@ -1378,9 +1379,9 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
     safe: list[str] = []
     add_args = ["add", "-A"]
     repos: list[str] = []
-    from ..sandbox.room import sealed_copy
+    from ..sandbox.room import guarded_copy
 
-    if hooks_off or sealed_copy(wt):
+    if hooks_off or guarded_copy(wt):  # 29-f: a fenced copy too
         hooks_off = True
         from ..sandbox.room import RoomRefused, add_all_plan, guard_host_git, host_git_args
 
