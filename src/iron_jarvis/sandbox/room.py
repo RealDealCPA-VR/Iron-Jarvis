@@ -259,6 +259,10 @@ def misfit_for(kind: Any, *places: "tuple[str, Any]") -> str:
     return ""
 
 
+#: How the doors name Iron Jarvis's own folder among a task's places.
+OWN_FOLDER = "Iron Jarvis's own folder"
+
+
 def sign_in_misfit(*places: "tuple[str, Any]") -> str:
     """Review of 29-e: why a room of ANY kind cannot be made for these
     folders (``(what, path)`` pairs: the session's or task's folder, its
@@ -267,11 +271,13 @@ def sign_in_misfit(*places: "tuple[str, Any]") -> str:
     "" when none does. The early check of the night's choice
     (``night_room.decide``) and a session's switch
     (``sealed_session.folder_ready``); every room's start checks again
-    (:func:`check_workspace`). Never raises."""
+    (:func:`check_workspace`). Iron Jarvis's own folder (:data:`OWN_FOLDER`,
+    named beside them for bubblewrap's system-folder check) is never put in a
+    room, so it is not one of them here. Never raises."""
     try:
         from .room_signin import misfit
 
-        return misfit(*places)
+        return misfit(*(p for p in places if p[0] != OWN_FOLDER))
     except Exception:  # noqa: BLE001 — unknown is the room's own refusal at start
         log.warning("whether a folder holds a sign-in could not be read", exc_info=True)
         return ""

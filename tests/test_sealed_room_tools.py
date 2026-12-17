@@ -416,7 +416,11 @@ def test_a_copy_made_from_a_folder_that_is_or_holds_a_sign_in_is_never_put_in_a_
     monkeypatch.setattr(FD, "read_room", lambda *_a, **_k: {"answer": "yes", "image": "alpine:3.20"})
     platform = SimpleNamespace(engine=None, config=SimpleNamespace(home=str(home)))
     config = SimpleNamespace(night_sealed=True)
-    places = NR.session_places({"worktree": str(wt), "repo": str(repo)})
+    # as the doors pass them: Iron Jarvis's own folder beside the others (it
+    # holds its own keys, and is never put in a room, so it never refuses)
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setitem(R._APP_HOME, "path", str(home))
+    places = (*NR.session_places({"worktree": str(wt), "repo": str(repo)}), (R.OWN_FOLDER, str(home)))
     # the control: nothing held, so the switch and the night's choice go on
     assert SS.folder_ready(platform, str(repo), places)["answer"] == "yes"
     assert NR.decide(config, None, {"folder": str(repo)}, places)[0] is not None
