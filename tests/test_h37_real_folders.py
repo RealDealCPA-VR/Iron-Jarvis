@@ -491,3 +491,137 @@ def test_an_app_runs_own_lookups_read_the_client_list_where_it_really_is(scene, 
     # The owner's own walls stay text only (never the disk).
     inside = TurnWall(ok=True)
     assert wall.map_for(inside, cmap) is cmap
+
+
+# --------------------------------------------------------------------------- #
+# H-37 review round 2: the OWNER's own walls (text) still see a client's
+# work an app spelled the way the client list does; a spelling that cannot be
+# resolved is never told to another app; every wall of an app's run reads the
+# client list where it really is
+# --------------------------------------------------------------------------- #
+B_ID = "client_0000000000b2"
+
+
+def _two_clients(tmp_path, monkeypatch, spelling: str):
+    """Hartleys, kept on the client list by ``spelling`` (a junction or its
+    8.3 name), and Bensons at a plain folder. ``(c, recorded, b)``."""
+    holder: dict = {}
+    kept_as = _kept_by(spelling, _plain(tmp_path), holder)
+    c = tmp_path / "Clients Folder Longname" / "Hartleys Holdings Longname"
+    c.mkdir(parents=True)
+    recorded = kept_as(c)
+    b = tmp_path / "Other Folder Longname" / "Bensons Place"
+    b.mkdir(parents=True)
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(
+        confirmed=[(H_ID, "Hartleys", [recorded]), (B_ID, "Bensons", [str(b)])]))
+    return c, recorded, b
+
+
+def _owner_found(scene, turn, cmap, query: str):
+    from iron_jarvis.workmap import lookup
+
+    got = lookup.lookup(scene.platform, turn=turn, cmap=cmap, query=query)
+    return [r.get("title") for r in got.rows], got.held_back
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_an_owner_turn_in_another_clients_folder_is_never_told_a_chat_the_app_spelled_as_the_client_list_does(
+        scene, tmp_path, monkeypatch, spelling):
+    c, recorded, b = _two_clients(tmp_path, monkeypatch, spelling)
+    kept = _record_chat(scene, [recorded], "Quarterly follow-up notes")
+    assert kept["folder"] == recorded, "kept as written: the owner's own walls read that spelling"
+    _record_chat(scene, [str(_plain(tmp_path, "Elsewhere"))], "Weekly garden plan")
+    turn, cmap = wall.turn_and_map(scene.engine, str(b), "")
+    assert turn.ok and turn.owner == f"client:{B_ID}", turn
+    titles, _held = _owner_found(scene, turn, cmap, "Weekly garden plan")
+    assert "Weekly garden plan" in titles, "the control"
+    titles, held = _owner_found(scene, turn, cmap, "Quarterly follow-up notes")
+    assert "Quarterly follow-up notes" not in titles and held >= 1, (spelling, titles, held)
+    # Another app is still never told it either.
+    assert "Quarterly follow-up" not in _searched(scene, {"query": "Quarterly follow-up notes"}), spelling
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_a_task_the_app_starts_in_a_client_folder_spelled_as_the_client_list_does_keeps_that_spelling(
+        scene, tmp_path, monkeypatch, spelling):
+    c, recorded, b = _two_clients(tmp_path, monkeypatch, spelling)
+    assert app_work.task_folder(recorded, scene.engine) == (recorded, ""), "kept as the client list spells it"
+    other = _plain(tmp_path, "Elsewhere")
+    assert _same(app_work.task_folder(str(other), scene.engine)[0], other), "the control"
+    _on(scene, monkeypatch)
+    tid, text = _ask(scene, recorded)
+    assert SENT not in text, text
+    kept = _workspace(scene, tid)
+    owners = wall.owners_of(store.load_map(scene.engine), folder=kept)
+    assert owners == frozenset({f"client:{H_ID}"}), (spelling, kept, owners)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a share or a network drive is a Windows spelling")
+@pytest.mark.parametrize("how", ["this PC's own share", "a network drive"])
+def test_a_chat_recorded_by_a_spelling_that_cannot_be_resolved_is_never_told_to_another_app(
+        scene, tmp_path, monkeypatch, how):
+    c = _client(tmp_path, monkeypatch)
+    if how == "this PC's own share":
+        spelled = "\\\\localhost\\" + str(c)[0].lower() + "$" + str(c)[2:]
+    else:
+        monkeypatch.setattr(real, "_remote_drive", lambda p: str(p).upper().startswith("Z:"))
+        spelled = "Z:" + str(c)[2:]
+    _record_chat(scene, [str(_plain(tmp_path, "Elsewhere"))], "Weekly garden plan")
+    kept = _record_chat(scene, [spelled], "Quarterly follow-up notes")
+    assert kept["folder"] == spelled, "another computer's spelling: kept as written, never looked up"
+    assert "Weekly garden plan" in _searched(scene, {"query": "Weekly garden plan"}), "the control"
+    for args in ({"query": "Quarterly follow-up notes"}, {"folder": spelled}):
+        assert "Quarterly follow-up" not in _searched(scene, args), (how, args)
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_an_app_runs_notes_memories_and_file_passages_read_the_client_list_where_it_really_is(
+        scene, tmp_path, monkeypatch, spelling):
+    """``agents/files`` (notebook notes), ``memory/origin`` (memories) and
+    ``memory/fabric`` (file passages) under another app's wall read the
+    client list where it really is (``wall.map_for``), like ``lookup``."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.agents import files as notebook
+    from iron_jarvis.memory import origin
+    from iron_jarvis.memory.fabric import FabricHit, MemoryFabric
+    from iron_jarvis.workmap.clients import TurnWall
+
+    holder: dict = {}
+    _client(tmp_path, monkeypatch, recorded=_kept_by(spelling, _plain(tmp_path), holder))
+    where = os.path.realpath(holder["c"])
+    other = str(_plain(tmp_path, "Elsewhere"))
+
+    def memory(folder):
+        return SimpleNamespace(origin_session="s1", origin_folder=folder, text="a note", layer="", scope_id=None)
+
+    fabric = object.__new__(MemoryFabric)
+    fabric.engine = scene.engine
+    hits = [FabricHit(source="files", ref=p, snippet="a line", score=1.0, extra={"path": p})
+            for p in (os.path.join(other, "a.md"), os.path.join(where, "notes.md"))]
+    with wall.turn_scope(TurnWall(ok=True, outside=True)):
+        verdicts = notebook._told_verdicts([(other, ["a"], ["a"]), (where, ["b"], ["b"])], engine=scene.engine)
+        assert verdicts == [True, False], (spelling, "notebook notes", verdicts)
+        told = origin.told(scene.engine, [memory(other), memory(where)])
+        assert told == [True, False], (spelling, "memories", told)
+        kept = [h.ref for h in fabric._walled_files(hits)]
+        assert kept == [hits[0].ref], (spelling, "file passages", kept)
+
+
+def test_a_report_kept_where_its_folder_really_is_still_finds_the_coding_tools_chat_in_a_junction(tmp_path):
+    """A coding tool's own files keep the folder it ran in as it was spelled
+    (a junction); its report is kept where that folder really is: the two
+    are one folder (``reported.folder_keys``), so the summary still goes
+    beside its chat."""
+    from datetime import datetime
+
+    c = tmp_path / "Clients Folder Longname" / "Hartleys Holdings Longname"
+    c.mkdir(parents=True)
+    link = _plain(tmp_path) / "work"
+    _junction(link, c)
+    chat = {"id": "x1", "folder": str(link), "started": "2026-11-11T09:00:00+00:00",
+            "ended": "2026-11-11T09:20:00+00:00"}
+    rep = {"folder": os.path.realpath(c), "ended": datetime(2026, 11, 11, 9, 15).isoformat()}
+    assert reported.match_codex([rep], [chat]) == {"x1": rep}
+    elsewhere = {**rep, "folder": str(_plain(tmp_path, "Elsewhere"))}
+    assert reported.match_codex([elsewhere], [chat]) == {}, "the control"

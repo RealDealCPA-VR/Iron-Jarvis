@@ -531,10 +531,12 @@ def _title(words: str) -> str:
     return first if len(first) <= 80 else first[:79].rstrip() + "…"
 
 
-def task_folder(raw: str) -> tuple[str, str]:
+def task_folder(raw: str, engine: Any = None) -> tuple[str, str]:
     """``(folder, problem)`` for a folder the app named: a path to a FILE
     works in that file's folder; the folder must pass
-    ``fs_policy.root_problem``. ``("", "")`` for none. BLOCKING."""
+    ``fs_policy.root_problem``. ``("", "")`` for none. ``engine``: whose
+    client list AS RECORDED picks the spelling kept (``real.kept_spelling``,
+    H-37 review). BLOCKING."""
     text = str(raw or "").strip()
     if not text:
         return "", ""
@@ -545,9 +547,19 @@ def task_folder(raw: str) -> tuple[str, str]:
         return "", fs_policy.root_problem(text) or "folder must be an absolute path"
     # H-37: the task works where the folder REALLY is (a short 8.3 name, a
     # junction or a link resolved), so its record, and the wall that reads
-    # it, see the folder itself. Another computer's folder is never looked
-    # up (nor is one that cannot be resolved): refused.
-    where = real.real_path(text)
+    # it, see the folder itself; H-37 review: unless the spelling as written
+    # is a client's on the client list as recorded and the real one is not
+    # (the owner's own walls compare that text). Another computer's folder
+    # is never looked up (nor is one that cannot be resolved): refused.
+    cmap = None
+    if engine is not None:
+        try:
+            from ..workmap.clients import store as client_store
+
+            cmap = client_store.load_map(engine)
+        except Exception:  # noqa: BLE001 — unreadable: where it really is
+            cmap = None
+    where = real.kept_spelling(text, cmap)
     if not where:
         return "", FOLDER_ELSEWHERE
     path = Path(where)
@@ -574,7 +586,7 @@ async def start(platform: Any, app: str, words: str, folder: str = "", context: 
         return {"ok": False, "words": TOO_LONG.format(n=len(context), max=CONTEXT_CHARS)}
     if not await asyncio.to_thread(switch_on, platform, app):
         return {"ok": False, "words": SWITCH_OFF.format(label=label)}
-    where, problem = await asyncio.to_thread(task_folder, folder)
+    where, problem = await asyncio.to_thread(task_folder, folder, getattr(platform, "engine", None))
     if problem:
         return {"ok": False, "words": FOLDER_REFUSED.format(why=problem)}
     home = _home(platform)

@@ -811,17 +811,17 @@ def _own_report(tool: str, chat: dict[str, Any], reports: list[dict[str, Any]],
     later chat's."""
     from datetime import timedelta
 
-    from .reported import CODEX_MATCH_AFTER, CODEX_MATCH_BEFORE, _at, match_reports
+    from .reported import CODEX_MATCH_AFTER, CODEX_MATCH_BEFORE, _at, folder_keys, match_reports
 
-    fkey = keys.folder_key(chat.get("folder") or "")
+    fkeys = folder_keys(chat.get("folder"))
     start, end = _at(chat.get("started") or ""), _at(chat.get("ended") or "")
-    if not fkey or start is None or end is None:
+    if not fkeys or start is None or end is None:
         return None
     mine: list[dict[str, Any]] = []
     for rep in reports:
         when = _at(rep.get("ended") or "")
-        if (when is not None and keys.folder_key(rep.get("folder") or "") == fkey
-                and start - CODEX_MATCH_BEFORE <= when <= end + CODEX_MATCH_AFTER):
+        if (when is not None and start - CODEX_MATCH_BEFORE <= when <= end + CODEX_MATCH_AFTER
+                and folder_keys(rep.get("folder")) & fkeys):
             mine.append(rep)
     if not mine:
         return None

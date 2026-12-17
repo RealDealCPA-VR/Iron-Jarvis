@@ -408,6 +408,8 @@ class Reader:
         files = [f["path"] for f in r.get("files") or []]
         ok = wall.may_tell(self.turn, self.cmap, folder=r.get("folder") or "",
                            title=r.get("title") or "", files=files)
+        if ok and (self.outside or getattr(self.turn, "outside", False)):
+            ok = self._placed_told(r, files)
         if not ok or not self.phone:
             return ok
         owners = wall.owners_of(self.cmap, folder=r.get("folder") or "", title=r.get("title") or "",
@@ -417,6 +419,46 @@ class Reader:
             return False
         mine = {_CLIENT + str(i) for i in self.turn.named}
         return owners <= mine and said <= mine
+
+    def _forms(self, path: str, base: str = "") -> "list[str] | None":
+        """``real.told_forms`` of one path, kept for this read."""
+        from .clients import real
+
+        cache = self.__dict__.setdefault("_forms_seen", {})
+        key = (path, base)
+        if key not in cache:
+            cache[key] = real.told_forms(path, base=base)
+        return cache[key]
+
+    def _placed_told(self, r: dict[str, Any], files: list[str]) -> bool:
+        """H-37 review: for ANOTHER APP's wall, the row as told by EVERY
+        spelling of its folder and files (``real.told_forms``: where each
+        really is; the map is the client list where it really is too), so a
+        folder an app spelled by a junction, an 8.3 name or this PC's own
+        share is the client's whatever the record keeps. A folder or file
+        that names a place that cannot be resolved (another computer's, a
+        network drive) is held back: fail closed. BLOCKING; never raises."""
+        from .clients import wall
+
+        try:
+            folder = str(r.get("folder") or "")
+            spelled = self._forms(folder)
+            if spelled is None:
+                return False
+            base = spelled[-1] if spelled else ""
+            every: list[str] = []
+            for f in files:
+                got = self._forms(str(f or ""), base)
+                if got is None:
+                    return False
+                every += got
+            for form in spelled or [""]:
+                if not wall.may_tell(self.turn, self.cmap, folder=form, title=r.get("title") or "", files=every):
+                    return False
+            return True
+        except Exception:  # noqa: BLE001 — unsure: held back
+            log.debug("work lookup: a row's folders could not be placed; held back", exc_info=True)
+            return False
 
     def live(self, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """``{id: row as it is now}`` for ``rows`` whose source still exists.

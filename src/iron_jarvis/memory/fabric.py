@@ -626,7 +626,9 @@ class MemoryFabric:
             turn = wall.current()
             if not turn.ok:
                 return []
-            cmap = client_store.load_map(self.engine)
+            # H-37 review: another app's run reads the client list where it
+            # really is (``wall.map_for``); every other turn as recorded.
+            cmap = wall.map_for(turn, client_store.load_map(self.engine))
             out: list[FabricHit] = []
             for h in hits:
                 path = str((h.extra or {}).get("path") or "")

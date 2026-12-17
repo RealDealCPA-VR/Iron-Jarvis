@@ -896,7 +896,9 @@ _HTML_VOID = frozenset({
 #: A style that hides what it is on (inline, or anywhere in a style sheet).
 _HTML_HIDES = re.compile(
     r"(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden"
-    r"|opacity\s*:\s*0*(?:\.0*)?\s*(?:[;!}]|$))",
+    r"|opacity\s*:\s*0*(?:\.0*)?\s*%?\s*(?:[;!}]|$)"
+    # H-37 review: ``filter: opacity(0)`` (or 0%) hides it too.
+    r"|filter\s*:[^;}]*\bopacity\(\s*0*(?:\.0*)?\s*%?\s*\))",
     re.I,
 )
 _CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
@@ -989,6 +991,10 @@ def _html_drawn_srcs(text: str) -> "tuple[list[str], str]":
             else:
                 above = False
             hidden = above or own
+            if tag == "source" and any(t == "picture" for t, _h, _s in self.stack):
+                # H-37 review: a <picture> with a <source> shows the source's
+                # image, not its <img>'s, where the browser picks it.
+                self._doubt("the page lets the browser choose another image")
             if tag == "img":
                 src = next((v for k, v in attrs if k.lower() == "src"), None)
                 if src is not None and not hidden:

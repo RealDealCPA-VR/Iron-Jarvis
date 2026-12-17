@@ -130,7 +130,9 @@ def told(
         turn = wall.current()
         folder = str(turn.folder_key or "")
         try:
-            cmap = client_store.load_map(engine) if engine is not None else None
+            # H-37 review: another app's run reads the client list where
+            # it really is (``wall.map_for``); every other turn as recorded.
+            cmap = wall.map_for(turn, client_store.load_map(engine)) if engine is not None else None
             if not isinstance(cmap, client_store.ClientMap):
                 cmap = None
         except Exception:  # noqa: BLE001 — unreadable: no stamped row (fail closed)

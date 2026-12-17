@@ -169,6 +169,65 @@ def forms(path: object, *, base: object = "") -> list[str] | None:
     return list(out.values())
 
 
+def kept_spelling(path: object, cmap: Any = None) -> str | None:
+    """The ONE spelling of ``path`` (a folder or file another app wrote) the
+    record keeps (H-37 review): where it really is (the last of
+    :func:`forms`), UNLESS a spelling as written has an owner on the client
+    list AS RECORDED (``cmap``, text: what the owner's own walls compare)
+    that the real one lacks. Then that spelling is kept, so the owner's own
+    walls still see the client's work (a client folder the owner added by a
+    junction or an 8.3 name, written the same way by the app). The walls of
+    another app resolve whatever is kept (:func:`told_forms`). ``""`` for no
+    path; None when it cannot be resolved. BLOCKING; never raises."""
+    got = forms(path)
+    if not got:
+        return got
+    where = got[-1]
+    if cmap is None or len(got) < 2:
+        return where
+    try:
+        from . import wall
+
+        real_owners = wall.owners_of(cmap, folder=where)
+        if real_owners is None:
+            return where
+        for spelled in got[:-1]:
+            owners = wall.owners_of(cmap, folder=spelled)
+            if owners is None or owners - real_owners:
+                return spelled
+    except Exception:  # noqa: BLE001 — unsure: where it really is
+        log.debug("clients: the spelling to keep could not be chosen", exc_info=True)
+    return where
+
+
+def told_forms(path: object, *, base: object = "") -> list[str] | None:
+    """For the wall ANOTHER APP meets, every spelling of a path already in
+    the record (a row's folder or file: :func:`forms`, a relative file read
+    in ``base``, the row's folder). A path that names no place on THIS
+    system (``C:\\…`` read on Linux, a bare file name with no folder) is
+    compared as text, as before: ``[path]``. None when it names a place that
+    cannot be resolved (another computer's, an error): the row is held back
+    (fail closed). ``[]`` for no path. BLOCKING; never raises."""
+    text = str(path or "").strip()
+    if not text:
+        return []
+    try:
+        where = str(base or "").strip()
+        placed = (
+            os.path.isabs(text) or text.startswith("~")
+            or (_windows() and text.startswith(("\\\\", "//")))
+            or bool(where and os.path.isabs(where))
+        )
+        if not placed:
+            return [text]
+        got = forms(text, base=where if where and os.path.isabs(where) else "")
+    except Exception:  # noqa: BLE001 — unsure: held back
+        return None
+    if got is None:
+        return None
+    return list(dict.fromkeys([text, *got]))
+
+
 #: The most entries :func:`links_in` reads in one folder; past it, unsure.
 LINKS_SCAN_MAX = 20_000
 
@@ -268,4 +327,5 @@ def outside_and_map(engine: Any) -> tuple[Any, Any]:
     return wall.outside_and_map(engine)
 
 
-__all__ = ["LINKS_SCAN_MAX", "forms", "links_in", "outside_and_map", "real_map", "real_path"]
+__all__ = ["LINKS_SCAN_MAX", "forms", "kept_spelling", "links_in", "outside_and_map", "real_map", "real_path",
+           "told_forms"]

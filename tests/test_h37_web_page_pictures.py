@@ -172,3 +172,33 @@ def test_a_chart_after_a_part_the_browser_closes_itself_is_placed(app, name, con
     assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
     res = write(platform, ctx, {"path": name, "content": content})
     assert res.ok and "placed 1 chart(s) from sales.chart.json" in res.output, (name, res.error)
+
+
+# --------------------------------------------------------------------------- #
+# H-37 review round 2: opacity written as a percentage or a filter, and a
+# <picture> whose <source> the browser may show instead of its <img>
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("name,content", [
+    ("opacity-percent.html", _page(f'<div style="opacity:0%">{CHART}</div>')),
+    ("filter-opacity.html", _page(f'<div style="filter: opacity(0)">{CHART}</div>')),
+    ("filter-opacity-percent.html", _page(f'<div style="filter:blur(1px) opacity(0%)">{CHART}</div>')),
+])
+def test_a_chart_made_invisible_by_opacity_however_written_is_refused(app, name, content):
+    _refused(app, name, content)
+
+
+def test_a_chart_a_picture_may_swap_for_its_sources_image_is_refused_and_says_why(app):
+    content = _page(f'<picture><source srcset="other.png">{CHART}</picture>')
+    _refused(app, "picture-source.html", content)
+    _a, platform, ctx, _ws = app
+    res = write(platform, ctx, {"path": "picture-source.html", "content": content})
+    assert "the page lets the browser choose another image" in res.error, res.error
+
+
+def test_a_chart_half_faded_is_still_placed(app):
+    """The control: ``opacity:0.5`` and ``filter: opacity(50%)`` show it."""
+    _a, platform, ctx, _ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    for name, style in (("half.html", "opacity:0.5"), ("half-filter.html", "filter: opacity(50%)")):
+        res = write(platform, ctx, {"path": name, "content": _page(f'<div style="{style}">{CHART}</div>')})
+        assert res.ok and "placed 1 chart(s) from sales.chart.json" in res.output, (name, res.error)

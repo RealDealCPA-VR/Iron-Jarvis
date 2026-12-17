@@ -17,8 +17,9 @@ THE RULES THIS MODULE KEEPS
   scans; it reaches the screen only as text.
 * Paths are kept only when absolute, never opened, and kept where they REALLY
   are on this PC (H-37: an 8.3 name, a junction or a link resolved, so the
-  wall's text compare sees the folder itself); another computer's path is
-  never looked up.
+  wall's text compare sees the folder itself), unless the spelling as
+  written is a client's on the client list as recorded and the real one is
+  not (H-37 review: ``_paths``); another computer's path is never looked up.
 * A second report of the same chat updates its row (the app's own chat id
   when given, else the title's key on the same day), so a chat reported at
   each pause is one row.
@@ -33,6 +34,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -42,6 +44,8 @@ from ..core.db import session_scope, storable_text
 from ..core.ids import new_id, utcnow
 from . import keys
 from .models import ReportedChat
+
+log = logging.getLogger(__name__)
 
 APP_CLAUDE = "claude-desktop"
 APP_CODEX = "codex"
@@ -106,13 +110,16 @@ def _lines(text: Any, cap: int) -> str:
     return storable_text(out)[:cap]
 
 
-def _paths(value: Any, most: int) -> list[str]:
+def _paths(value: Any, most: int, cmap: Any = None) -> list[str]:
     """The folders or files a report names, each kept where it REALLY is
-    (H-37, ``clients.real.real_path``: an app on this PC may name a client's
-    folder by its 8.3 short name, a junction or a link, and the work record
-    and the wall read the kept spelling by text). A path of another computer
-    is never looked up: kept as written. A relative path is dropped ("~/…"
-    is the home folder's)."""
+    (H-37, ``clients.real.kept_spelling``: an app on this PC may name a
+    client's folder by its 8.3 short name, a junction or a link), unless the
+    spelling as written is a client's on the client list as recorded
+    (``cmap``) and the real one is not: then as written, so the owner's own
+    walls (text) still see whose it is (H-37 review). A path of another
+    computer is never looked up: kept as written, and the wall another app
+    meets holds that chat back (``lookup.Reader.told``). A relative path is
+    dropped ("~/…" is the home folder's)."""
     from .clients import real
 
     out: list[str] = []
@@ -121,7 +128,7 @@ def _paths(value: Any, most: int) -> list[str]:
         path = _line(item, PATH_CHARS)
         if not path:
             continue
-        where = real.real_path(path)
+        where = real.kept_spelling(path, cmap)
         if where and len(where) <= PATH_CHARS:
             path = where  # where it really is ("~/…" filled in too)
         elif not _ABSOLUTE.match(path):
@@ -227,6 +234,18 @@ def restore(engine: Any, app: str, key: str, before: dict[str, Any] | None) -> s
         return "Put the recorded chat back as it was."
 
 
+def _recorded_map(engine: Any) -> Any:
+    """The client list AS RECORDED (text, the owner's own walls' map), for
+    :func:`_paths`; None when it cannot be read (then where it really is)."""
+    try:
+        from .clients import store
+
+        return store.load_map(engine) if engine is not None else None
+    except Exception:  # noqa: BLE001 — unreadable: where it really is
+        log.debug("reported chats: the client list could not be read", exc_info=True)
+        return None
+
+
 def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
     """Keep one reported chat (or update it). Raises ValueError with a plain
     sentence for a call that cannot be kept."""
@@ -236,8 +255,9 @@ def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None 
     if not title:
         raise ValueError(NO_TITLE)
     summary = _lines(masked(args.get("summary")), SUMMARY_CHARS)
-    folders = _paths(args.get("folders"), FOLDERS_MAX)
-    files = _paths(args.get("files"), FILES_MAX)
+    cmap = _recorded_map(engine)
+    folders = _paths(args.get("folders"), FOLDERS_MAX, cmap)
+    files = _paths(args.get("files"), FILES_MAX, cmap)
     link = _line(masked(args.get("link")), LINK_CHARS)
     if link and not _LINK.match(link):
         link = ""  # only a web address: never a file or a program to start
@@ -423,6 +443,27 @@ def match_reports(reports: list[dict[str, Any]], chats: list[dict[str, Any]]) ->
     return match_codex(reports, chats)
 
 
+def folder_keys(folder: Any) -> set[str]:
+    """The keys one folder is matched by: as written, and where it really is
+    (H-37 review: a report keeps a folder where it really is, while the
+    coding tool's own files may keep the junction or 8.3 spelling it ran
+    in). Empty for no folder. BLOCKING; never raises."""
+    text = str(folder or "")
+    if not text:
+        return set()
+    out = {keys.folder_key(text)}
+    try:
+        from .clients import real
+
+        where = real.real_path(text)
+        if where:
+            out.add(keys.folder_key(where))
+    except Exception:  # noqa: BLE001 — as written only
+        pass
+    out.discard("")
+    return out
+
+
 def match_codex(reports: list[dict[str, Any]], chats: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """``{codex chat id: report}``: each Codex report given to the ONE Codex
     chat in the same folder whose time it falls in (the nearest end wins). A
@@ -430,14 +471,22 @@ def match_codex(reports: list[dict[str, Any]], chats: list[dict[str, Any]]) -> d
     the record of its chats (a report from a Codex that Iron Jarvis itself
     started matches nothing, because those chats are left out)."""
     out: dict[str, dict[str, Any]] = {}
+    seen: dict[str, set[str]] = {}
+
+    def where(folder: Any) -> set[str]:
+        text = str(folder or "")
+        if text not in seen:
+            seen[text] = folder_keys(text)
+        return seen[text]
+
     for rep in reports:
         when = _at(rep.get("ended") or "")
-        fkey = keys.folder_key(rep.get("folder") or "")
-        if when is None or not fkey:
+        fkeys = where(rep.get("folder"))
+        if when is None or not fkeys:
             continue
         best: tuple[timedelta, str] | None = None
         for chat in chats:
-            if keys.folder_key(chat.get("folder") or "") != fkey:
+            if not (where(chat.get("folder")) & fkeys):
                 continue
             start, end = _at(chat.get("started") or ""), _at(chat.get("ended") or "")
             if start is None or end is None:
