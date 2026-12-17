@@ -75,7 +75,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
@@ -1593,15 +1593,23 @@ def carry_question(name: str) -> str:
     return f"Carry on in the same session in {name}?"
 
 
-async def carry_on(platform: Any, who: Asking, words: str, number: "int | None" = None) -> Card:
+async def carry_on(platform: Any, who: Asking, words: str, number: "int | None" = None,
+                   held: "Callable[[Work], str] | None" = None) -> Card:
     """"also add a test for it" (the phone chat's ``code_carry_on``) or
     ``/code 1: add a test for it``: the work it means (:func:`pick_work`),
     every check its start would run (:func:`carry_problem`), and only then
     the ``code_carry_on`` card on the asking sender's chat (an open card of
-    theirs is closed: one card to answer). Nothing starts here."""
+    theirs is closed: one card to answer). Nothing starts here. H-36 part F:
+    ``held`` (the chat tool's client wall, BLOCKING) returns the sentence
+    that counts a work the turn may not be told about ("" when it may): that
+    work is never named and no card is asked."""
     work, why = await asyncio.to_thread(pick_work, platform.engine, who, number)
     if work is None:
         return Card(ok=False, words=why)
+    if held is not None:
+        kept_back = await asyncio.to_thread(held, work)
+        if kept_back:
+            return Card(ok=False, words=kept_back)
     text = " ".join(str(words or "").split())
     why, facts = await carry_problem(platform, who, work, text)
     if why:

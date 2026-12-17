@@ -97,7 +97,8 @@ def left_out_words(count: int, noun: str = "entry", *, in_client: bool, wall_ok:
     ``workmap.tools.left_out_words``, said of entries or runs); it never
     names whose work it was."""
     n = int(count)
-    plural = {"entry": "entries", "run": "runs", "change": "changes"}.get(noun, noun + "s")
+    plural = {"entry": "entries", "run": "runs", "change": "changes",
+              "piece of work": "pieces of work"}.get(noun, noun + "s")
     what = f"1 {noun}" if n == 1 else f"{n} {plural}"
     was = "was" if n == 1 else "were"
     if not wall_ok:

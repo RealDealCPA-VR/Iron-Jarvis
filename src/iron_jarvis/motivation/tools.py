@@ -112,14 +112,21 @@ class GoalListTool(Tool):
         # v1.435.0 (chat-first plan, Wave 3 group I): the GOALS FROM CHAT
         # (goal contracts, goals/) are listed too — chat could not see them.
         # Both reads are SQLite: off the event loop.
+        from ..providers.failure_words import answers_the_phone
         from ..settings.records_history import contract_lines, contract_rows
+        from ..workmap.clients import wall as _wall
 
         status = args.get("status")
+        # H-36 part F: the TURN's client wall (read in the turn's own
+        # context), as work_history's rows and Your day's entries pass it.
+        turn, phone = _wall.current(), answers_the_phone()
 
         def _read():
-            return self.platform.intent.list_goals(status=status), contract_rows(self.platform, status)
+            goals_ = self.platform.intent.list_goals(status=status)
+            contracts_ = contract_rows(self.platform, status)
+            return (*_walled_goals(self.platform, turn, phone, goals_, contracts_),)
 
-        goals, contracts = await asyncio.to_thread(_read)
+        goals, contracts, left, left_words = await asyncio.to_thread(_read)
         results = [
             {
                 "id": g.id, "text": g.text, "category": g.category,
@@ -139,7 +146,70 @@ class GoalListTool(Tool):
         if contracts:
             data["contracts"] = contracts
             data["contract_count"] = len(contracts)
+        if left:
+            lines.append(left_words)
+            data["left_out"] = left
         return ToolResult(ok=True, output="\n".join(lines), data=data)
+
+
+def _walled_goals(platform: Any, turn: Any, phone: bool, goals: list[Any],
+                  contracts: list[dict[str, Any]]) -> "tuple[list[Any], list[dict[str, Any]], int, str]":
+    """H-36 part F: the goals and the goals from chat the turn's client wall
+    lets through (``settings/records_day_wall.DayWall``): a standing goal by
+    its words (named attribution: it has no folder), a goal from chat by the
+    chat it was set up from (its folder) and its name and contract. What is
+    refused is left out and counted in one sentence that names nobody.
+    BLOCKING (the client map, the goal store); never raises (unsure: nothing
+    named is told)."""
+    from ..settings import records_day_wall as DW
+
+    try:
+        walled = DW.DayWall.of(getattr(platform, "engine", None), turn, phone=phone)
+        if walled.open:
+            return goals, contracts, 0, ""
+        chats = _contract_chats(platform, [str(c.get("id") or "") for c in contracts])
+        places = [DW.Place(text=str(getattr(g, "text", "") or "")) for g in goals]
+        for c in contracts:
+            cid = str(c.get("id") or "")
+            if chats is None:
+                places.append(DW.Place(unknown=True))
+                continue
+            chat = chats.get(cid, "")
+            places.append(DW.Place(chats=(chat,) if chat else (),
+                                   text=" ".join(str(c.get(k) or "") for k in ("name", "contract", "done_when"))))
+        told = walled.told(places)
+        kept_goals = [g for g, ok in zip(goals, told[:len(goals)]) if ok]
+        kept_contracts = [c for c, ok in zip(contracts, told[len(goals):]) if ok]
+        left = len(goals) + len(contracts) - len(kept_goals) - len(kept_contracts)
+        return kept_goals, kept_contracts, left, walled.left(left, "goal")
+    except Exception:  # noqa: BLE001 — unsure: nothing named is told
+        import logging
+
+        logging.getLogger("ironjarvis.motivation").warning("goals could not be checked against the client wall",
+                                                           exc_info=True)
+        n = len(goals) + len(contracts)
+        return [], [], n, DW.left_out_words(n, "goal", in_client=False, wall_ok=False) if n else ""
+
+
+def _contract_chats(platform: Any, ids: list[str]) -> "dict[str, str] | None":
+    """Each goal from chat's own chat (``chat_thread_id``, where it was set
+    up), by id; None when the store cannot be read. BLOCKING."""
+    from ..settings.records_history import contract_store
+
+    if not ids:
+        return {}
+    store = contract_store(platform)
+    if store is None:
+        return None
+    try:
+        out: dict[str, str] = {}
+        for rec in store.list():
+            rid = str(getattr(rec, "id", "") or "")
+            if rid in ids:
+                out[rid] = str(getattr(rec, "chat_thread_id", "") or "")
+        return out
+    except Exception:  # noqa: BLE001 — unreadable: refused by the caller
+        return None
 
 
 def goal_tools(platform) -> list[Tool]:

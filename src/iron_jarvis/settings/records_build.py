@@ -3384,11 +3384,18 @@ class CodingReplyCheckTool(Tool):
             if from_phone():
                 return ToolResult(ok=False, error=TERMINALS_PC_ONLY)
             return await asyncio.to_thread(terminal_check_answer, self.platform, str(args.get("terminal")))
+        turn, phone = _turn_wall()
         got = await asyncio.to_thread(newest_check, self.platform, str(args.get("session") or ""))
         if got is None:
             return ToolResult(ok=False, error="There is no Build › Code session that matches.")
         row, rec, facts = got
         title = (getattr(row, "title", "") or "").strip() or "untitled"
+        # H-36 part F: the session passes the TURN's client wall (H-34's
+        # DayWall, as work_history's rows do): another client's session is
+        # left out and counted, naming nobody.
+        held = await asyncio.to_thread(_session_held, self.platform, turn, phone, row, title)
+        if held:
+            return ToolResult(ok=True, output=held, data={"left_out": 1})
         tool = _tool_label(str(getattr(row, "harness", "") or ""))
         head = f"Coding session ({tool}) \"{title[:80]}\" in {getattr(row, 'folder', '') or 'no folder'}:"
         newest = str(facts.get("newest_turn") or "")
@@ -3498,6 +3505,32 @@ class CodingToolProtectionTool(Tool):
         data = {"session": row.id, "known": bool(view.get("known")), "kind": view.get("kind") or "",
                 "in_room": bool(view.get("in_room"))}
         return ToolResult(ok=True, output=said, data=data)
+
+
+def _turn_wall() -> "tuple[Any, bool]":
+    """H-36 part F: the turn's client wall and whether it answers the phone,
+    read in the turn's own context (both chat lanes and the agent runtime
+    set the wall from the owner's own words). Never raises."""
+    from ..providers.failure_words import answers_the_phone
+    from ..workmap.clients import wall as _wall
+
+    return _wall.current(), answers_the_phone()
+
+
+def _session_held(platform: Any, turn: Any, phone: bool, row: Any, title: str) -> str:
+    """H-36 part F: "" when the turn may be told about this coding session
+    (``records_day_wall.DayWall``: its folder, and its title for named
+    attribution), else the one sentence that counts it, naming nobody.
+    BLOCKING (the client map); never raises (unsure: held)."""
+    from . import records_day_wall as DW
+
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        place = DW.Place(folders=(str(getattr(row, "folder", "") or ""),), text=str(title or ""))
+        return "" if walled.told([place])[0] else walled.left(1, "session")
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("a coding session could not be checked against the client wall", exc_info=True)
+        return DW.left_out_words(1, "session", in_client=False, wall_ok=False)
 
 
 #: 22-d: where a terminal's check is started (the press is the only way).
@@ -3732,13 +3765,73 @@ class CodeListTool(Tool):
         who = PC.asking()
         if who is None:
             return ToolResult(ok=False, error=PC.NOT_ON_PHONE)
-        words = await asyncio.to_thread(PC.listing, self.platform.engine, who)
+        turn, phone = _turn_wall()
+        engine = self.platform.engine
+
+        def _list() -> "tuple[str | None, int, str]":
+            # H-36 part F: every row passes the turn's client wall BEFORE
+            # the numbers are kept, so "stop 1" means a row it showed; a row
+            # it refuses is left out and counted, naming nobody.
+            works = PC.list_all(engine, who)
+            if not works:
+                return None, 0, ""
+            told = _phone_works_told(engine, turn, phone, works)
+            kept = [w for w, ok in zip(works, told) if ok]
+            left = len(works) - len(kept)
+            left_words = _phone_left_words(engine, turn, phone, left)
+            if not kept:
+                return "", left, left_words
+            PC.remember(who, kept)
+            return PC.list_words(kept), left, left_words
+
+        words, left, left_words = await asyncio.to_thread(_list)
         if words is None:
             # H-30: nothing on this PC AND nothing sent to another computer.
             return ToolResult(ok=True, output="The user has not started any coding work from their phone today.",
                               data={"count": 0})
         count = sum(1 for line in words.splitlines() if re.match(r"\d{1,3}\. ", line))
-        return ToolResult(ok=True, output=words, data={"count": count})
+        data: dict[str, Any] = {"count": count}
+        if left:
+            words = f"{words}\n{left_words}" if words else left_words
+            data["left_out"] = left
+        return ToolResult(ok=True, output=words, data=data)
+
+
+def _phone_work_place(item: Any) -> Any:
+    """H-36 part F: what one row of the phone's coding list is about, for
+    the client wall: its folder (a row on another computer has only its
+    folder's name) and the words it would tell. Pure."""
+    from ..harness import phone_code as PC
+    from . import records_day_wall as DW
+
+    if PC._remote(item):  # noqa: SLF001 — the list's own row test
+        return DW.Place(text=" ".join(str(item.get(k) or "") for k in ("folder", "words")))
+    folders = tuple(dict.fromkeys(str(t.get("folder") or "") for t in item.tasks if t.get("folder")))
+    text = " ".join([item.name, *(str(t.get("words") or "") for t in item.tasks)])
+    return DW.Place(folders=folders, text=text)
+
+
+def _phone_works_told(engine: Any, turn: Any, phone: bool, works: list[Any]) -> list[bool]:
+    """One verdict per row (``records_day_wall.DayWall``). BLOCKING; never
+    raises (a fault: nothing told)."""
+    from . import records_day_wall as DW
+
+    try:
+        return DW.DayWall.of(engine, turn, phone=phone).told([_phone_work_place(w) for w in works])
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("the phone's coding list could not be checked against the client wall", exc_info=True)
+        return [False] * len(works)
+
+
+def _phone_left_words(engine: Any, turn: Any, phone: bool, count: int) -> str:
+    from . import records_day_wall as DW
+
+    if count <= 0:
+        return ""
+    try:
+        return DW.DayWall.of(engine, turn, phone=phone).left(count, "piece of work")
+    except Exception:  # noqa: BLE001
+        return DW.left_out_words(count, "piece of work", in_client=False, wall_ok=False)
 
 
 class CodeCarryOnTool(Tool):
@@ -3781,7 +3874,17 @@ class CodeCarryOnTool(Tool):
             return ToolResult(ok=False, error=PC.NOT_ON_PHONE)
         raw = args.get("number")
         number = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1 else None
-        card = await PC.carry_on(self.platform, who, str(args.get("words") or ""), number)
+        turn, phone = _turn_wall()
+        engine = self.platform.engine
+
+        def held(work: Any) -> str:
+            # H-36 part F: the work it means passes the turn's client wall;
+            # another client's is never named and no card is asked.
+            if _phone_works_told(engine, turn, phone, [work])[0]:
+                return ""
+            return _phone_left_words(engine, turn, phone, 1)
+
+        card = await PC.carry_on(self.platform, who, str(args.get("words") or ""), number, held=held)
         if not card.ok:
             return ToolResult(ok=False, error=card.words)
         who.cards.append(card)
@@ -4121,7 +4224,8 @@ class PrCommentsListTool(Tool):
         self.platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        got = await asyncio.to_thread(_pr_comments_said, self.platform, ctx, args.get("session"))
+        turn, phone = _turn_wall()
+        got = await asyncio.to_thread(_pr_comments_said, self.platform, ctx, args.get("session"), turn, phone)
         if got is None:
             return ToolResult(ok=False, error=NO_PR_SESSION)
         output, data = got
@@ -4162,9 +4266,12 @@ def _withhold_local_only() -> bool:
         return True
 
 
-def _pr_comments_said(platform: Any, ctx: Any, ref: Any) -> "tuple[str, dict[str, Any]] | None":
+def _pr_comments_said(platform: Any, ctx: Any, ref: Any, turn: Any = None,
+                      phone: bool = False) -> "tuple[str, dict[str, Any]] | None":
     """BLOCKING: the answer of ``pr_comments_list``. Iron Jarvis's own words
-    outside; who wrote what, and where, inside ONE fence."""
+    outside; who wrote what, and where, inside ONE fence. H-36 part F: a
+    session the turn's client wall refuses (``turn``, read by the caller in
+    the turn's context) is left out and counted, naming nobody."""
     from ..harness import ci_fix as CI
     from ..harness import code_comments as CC
     from ..harness import pr_comments as PC
@@ -4173,6 +4280,11 @@ def _pr_comments_said(platform: Any, ctx: Any, ref: Any) -> "tuple[str, dict[str
     if found is None:
         return None
     row, facts = found
+    if turn is None:
+        turn, phone = _turn_wall()
+    held = _session_held(platform, turn, phone, row, str(getattr(row, "title", "") or ""))
+    if held:
+        return held, {"comments": [], "left_out": 1}
     pr_url = str(facts.get("pr_url") or "")
     rows = PC.listing(_engine(platform), row.id, pr_url)
     rec = CI.get(_engine(platform), row.id)
