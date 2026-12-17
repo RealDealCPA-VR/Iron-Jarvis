@@ -322,6 +322,30 @@ async def test_a_night_task_in_a_set_up_folder_runs_sealed_and_says_so(tmp_path,
     assert rows and set(rows) == {"room"}
 
 
+async def test_no_tonight_card_for_a_folder_whose_repository_holds_a_sign_in(tmp_path, night_app, monkeypatch):
+    """Review of 29-e (round 4): a night task in a SUBFOLDER of a repository
+    that is, or holds, a sign-in is never put in a room (it runs as before,
+    "Not sealed" and why), so the Tonight list asks nothing for its folder."""
+    from tests.test_build_git_v1375 import make_repo
+    from tests.test_build_sessions_v1367 import asgi, asgi_get
+
+    app, _eng = night_app
+    repo = make_repo(tmp_path / "proj")
+    sub = repo / "scripts"
+    sub.mkdir()
+    status, task = await asgi(app, "POST", "/build/night", {"folder": str(sub), "words": "SUB-ONE: tidy it"})
+    assert status == 201, task
+    # the control: nothing held, so the folder's card is offered
+    status, listing = await asgi_get(app, "/build/night")
+    assert status == 200 and len(listing["room"]["asks"]) == 1, listing["room"]
+    for where in (repo, repo / ".codex"):  # the repository IS it, then HOLDS it
+        where.mkdir(exist_ok=True)
+        monkeypatch.setenv("CODEX_HOME", str(where))
+        assert R.sign_in_misfit(("its folder", str(sub))) == ""  # only its repository can catch it
+        status, listing = await asgi_get(app, "/build/night")
+        assert status == 200 and listing["room"]["asks"] == [], (where, listing["room"])
+
+
 async def test_a_folder_with_no_answer_runs_as_before_and_says_not_sealed(tmp_path, night_app):
     from iron_jarvis.daemon.routes import night as night_routes
     from tests.test_build_git_v1375 import make_repo

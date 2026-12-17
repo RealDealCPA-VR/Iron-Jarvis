@@ -6144,7 +6144,9 @@ def register(app: FastAPI, d: Any) -> None:
                 return _sealed_refusal(_SS.SealRefused(_SS.NEEDS_COPY, status=400, code=_SS.CODE_NEEDS_COPY))
             body.branch = True
             try:
-                await asyncio.to_thread(_SS.folder_ready, d.platform, S.resolved_folder(body.folder))
+                # Review of 29-e (round 4): with its repository, as the switch
+                # checks it (``check_on``): a sign-in there is refused now.
+                await asyncio.to_thread(_SS.new_session_ready, d.platform, S.resolved_folder(body.folder))
             except _SS.SealRefused as exc:
                 return _sealed_refusal(exc)
         turn = clean_turn(body.request_turn) if chat else ""

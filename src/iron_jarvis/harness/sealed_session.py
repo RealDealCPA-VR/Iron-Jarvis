@@ -251,6 +251,25 @@ def folder_ready(platform: Any, folder: str, places: "tuple[tuple[str, Any], ...
     return kept
 
 
+def new_session_places(folder: str) -> "tuple[tuple[str, str], ...]":
+    """Review of 29-e (round 4): the other folder a NEW session in ``folder``
+    will have (the start box; it has no copy yet): its repository's top
+    folder, named as :func:`check_on` names it (``night_room.session_places``:
+    "its folder"), so a folder inside a repository that is or holds a sign-in
+    is refused in words at once, never a setup card first. () when the folder
+    is in no repository. BLOCKING (git, bounded)."""
+    from .branches import inspect_folder
+
+    root = str(inspect_folder(folder).get("root") or "")
+    return (("its folder", root),) if root else ()
+
+
+def new_session_ready(platform: Any, folder: str) -> "dict[str, Any]":
+    """:func:`folder_ready` for the start box's NEW sealed session, with its
+    repository (:func:`new_session_places`). BLOCKING."""
+    return folder_ready(platform, folder, new_session_places(folder))
+
+
 def _sentence(text: str) -> str:
     t = " ".join(str(text or "").split())
     return t if t.endswith((".", "!", "?")) else t + "."
@@ -637,5 +656,5 @@ __all__ = [
     "CODE_CONFIRM", "CODE_HELD", "CODE_NEEDS_COPY", "CODE_NOT_AVAILABLE", "CODE_SETUP", "GETTING_READY",
     "HELD", "MODEL_NOTE", "MODEL_NOTE_BWRAP", "NEEDS_COPY", "NO_DOOR_BWRAP", "OFF_ASK", "OFF_ASK_NAMED",
     "SET_UP_FIRST", "SealRefused", "check_on", "door_ports", "end_pc_work", "folder_ready", "model_note",
-    "list_mark", "room_view", "run_setup", "turn_off", "turn_on", "view",
+    "list_mark", "new_session_places", "new_session_ready", "room_view", "run_setup", "turn_off", "turn_on", "view",
 ]

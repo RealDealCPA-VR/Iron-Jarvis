@@ -167,8 +167,11 @@ Iron Jarvis's own keys is never put in a sealed room of any kind (Docker's,
 Podman's, bubblewrap's or Iron Jarvis's own small Linux), and neither is a
 copy made from such a folder (a session's copy carries its folder's files):
 the room refuses before it starts, and says which sign-in. Turning on the
-sealed room for such a session says so at once, and a night task in such a
-folder runs as before, marked "Not sealed" with the reason. On Linux, bubblewrap's room never
+sealed room for such a session, or starting a sealed session in such a
+folder (or in a folder inside such a repository), says so at once, with no
+card to set the room up first. A night task in such a folder runs as
+before, marked "Not sealed" with the reason, and the Tonight list asks
+nothing for it. On Linux, bubblewrap's room never
 borrows a folder that holds one, and a sign-in kept inside one of the system
 folders it shows means no bubblewrap room on that PC, with the reason.
 

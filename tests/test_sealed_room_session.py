@@ -350,6 +350,46 @@ async def test_the_start_box_makes_a_sealed_session_on_its_own_copy_or_nothing(t
     await _state(app, view["id"], SS.READY)
 
 
+async def test_the_start_box_refuses_at_once_a_folder_whose_repository_holds_a_sign_in(
+        tmp_path, sealed_app, monkeypatch):
+    """Review of 29-e (round 4): a sealed session started in a SUBFOLDER of a
+    repository that is, or holds, a sign-in (a home folder kept as a
+    repository of settings, the session started in one of its folders). The
+    subfolder alone is clean; the start box reads its repository too, as the
+    switch does, so it is refused in words at once: no setup card first, no
+    session, no copy and nothing asked of the engine."""
+    from iron_jarvis.harness.branches import inspect_folder
+    from tests.test_build_git_v1375 import make_repo
+    from tests.test_build_sessions_v1367 import asgi
+
+    app, eng = sealed_app
+    repo = make_repo(tmp_path / "proj")
+    sub = repo / "scripts"
+    sub.mkdir()
+    copies = Path(inspect_folder(str(repo))["worktrees_dir"])
+
+    async def sessions() -> int:
+        status, listing = await asgi(app, "GET", "/build/sessions")
+        assert status == 200
+        return sum(len(f["sessions"]) for f in listing["folders"])
+
+    before = await sessions()
+    # the control: nothing held, so the folder's room is asked for first
+    status, body = await asgi(app, "POST", "/build/sessions", {"folder": str(sub), "sealed": True})
+    assert status == 409 and body["code"] == SS.CODE_SETUP and body.get("card"), body
+    for where in (repo, repo / ".codex"):  # the repository IS it, then HOLDS it
+        where.mkdir(exist_ok=True)
+        monkeypatch.setenv("CODEX_HOME", str(where))
+        assert R.sign_in_misfit(("its folder", str(sub))) == ""  # only its repository can catch it
+        status, body = await asgi(app, "POST", "/build/sessions", {"folder": str(sub), "sealed": True})
+        assert status == 409 and body["code"] == SS.CODE_NOT_AVAILABLE, (where, body)
+        assert body["detail"].startswith("Its folder holds Codex's sign-in"), body
+        assert "card" not in body
+    assert await sessions() == before  # nothing was made
+    assert not copies.exists() or not any(copies.iterdir())
+    assert not [c for c in eng.calls() if c[:1] in (["run"], ["pull"], ["create"])]
+
+
 async def test_a_folder_set_up_before_page_doors_gets_its_door_from_the_folders_own_guess(tmp_path, sealed_app):
     """Review 1 of 29-b: an answer kept under 29-a names no ports (it was
     never asked). The session's setup takes the folder's own first guess (a

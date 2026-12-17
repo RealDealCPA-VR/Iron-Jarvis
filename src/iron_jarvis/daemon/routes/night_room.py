@@ -77,8 +77,17 @@ def list_part(d: Any, tasks: list[dict[str, Any]]) -> dict[str, Any]:
             if not key or key in seen:
                 continue
             seen.add(key)
-            if FD.read_room(d.platform.engine, folder) is None:
-                asks.append(NR.card(folder, st.engine.label if st.engine else ""))
+            if FD.read_room(d.platform.engine, folder) is not None:
+                continue
+            # Review of 29-e (round 4): a folder (or its repository) that is
+            # or holds a sign-in is never put in a room, so its task runs as
+            # before, "Not sealed" and why (``NR.decide``): no card asks to
+            # set one up.
+            from ...harness.sealed_session import new_session_places
+
+            if R.sign_in_misfit(("its folder", folder), *new_session_places(folder)):
+                continue
+            asks.append(NR.card(folder, st.engine.label if st.engine else ""))
     return {"on": on, **st.public(), "asks": asks}
 
 
