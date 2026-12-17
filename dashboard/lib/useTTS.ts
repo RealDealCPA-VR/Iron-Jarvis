@@ -344,6 +344,16 @@ export function useTTS(context?: TTSContext): UseTTS {
   }, []);
   // The Local only line is shown once per chat or run, not on every reply.
   const keptShownRef = useRef<string | null>(null);
+  // Which chat or run the page shows. A new chat has no id yet, so every new
+  // chat has the same key: one that starts shows the line again, and a chat
+  // that has just been saved (its id came) keeps the line it showed.
+  const whereNow = `${context?.threadId || ""}|${context?.sessionId || ""}`;
+  const whereRef = useRef(whereNow);
+  if (whereRef.current !== whereNow) {
+    const justSaved = whereRef.current === "|" && keptShownRef.current === "|";
+    keptShownRef.current = justSaved ? whereNow : null;
+    whereRef.current = whereNow;
+  }
   // v1.323.0: the reply being read aloud. The ref is the truth for the
   // toggle (a press must not wait for a render); the token retires the
   // callbacks of a read that was cancelled or replaced, so its late

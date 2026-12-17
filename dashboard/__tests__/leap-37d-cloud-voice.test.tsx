@@ -218,6 +218,27 @@ describe("useTTS with OpenAI's voice", () => {
     expect(speakAsked().some((c) => c.body.engine === "openai")).toBe(false);
   });
 
+  it("a new Local only chat says the line once, keeps it when saved, and the next new chat says it again", async () => {
+    H.status = OPENAI_NATURAL_BACK;
+    const { result, rerender } = renderHook((ctx: TTSContext) => useTTS(ctx), {
+      initialProps: { threadId: null, localOnly: true } as TTSContext,
+    });
+    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    act(() => result.current.speak("A new chat."));
+    await waitFor(() => expect(result.current.note).toBe(KEPT_NATURAL));
+    act(() => result.current.clearNote());
+    // The same chat, just saved (its id came): the line is not said again.
+    rerender({ threadId: "t-just-saved", localOnly: true });
+    act(() => result.current.speak("Its second reply."));
+    await waitFor(() => expect(speakAsked()).toHaveLength(2));
+    expect(result.current.note).toBeNull();
+    // Another new chat (no id yet, the same key as the first had): said again.
+    rerender({ threadId: null, localOnly: true });
+    act(() => result.current.speak("Another new chat."));
+    await waitFor(() => expect(result.current.note).toBe(KEPT_NATURAL));
+    expect(speakAsked().some((c) => c.body.engine === "openai")).toBe(false);
+  });
+
   it("a Local only chat with no natural voice is read by this computer's own voice, nothing asked", async () => {
     H.status = OPENAI_SYSTEM_BACK;
     const { result } = renderHook(() => useTTS({ threadId: "t-local", localOnly: true }));

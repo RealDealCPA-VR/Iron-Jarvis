@@ -417,10 +417,11 @@ def register(app: FastAPI, d) -> None:
             keep = await _egress.effective_local_only(
                 getattr(d.platform, "engine", None), body.local_only, body.thread_id
             )
+            run = False
             if not keep and body.session_id:
-                keep = await asyncio.to_thread(_vs.run_keeps_here, d.platform, body.session_id)
+                keep = run = await asyncio.to_thread(_vs.run_keeps_here, d.platform, body.session_id)
             if keep:
-                words = await asyncio.to_thread(_vs.kept_here_words, d.platform)
+                words = await asyncio.to_thread(_vs.kept_here_words, d.platform, run=bool(run))
                 raise SpeechKeptHere(_vs.CLOUD, "OpenAI", words)
 
         if cloud_asked:

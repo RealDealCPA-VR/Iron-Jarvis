@@ -198,11 +198,11 @@ def test_the_row_offers_openai_and_chat_choosing_it_asks_every_time(client):
 # -- refused in Local only --------------------------------------------------
 
 
-def _refused(r, calls) -> None:
+def _refused(r, calls, where: str = "chat") -> None:
     assert r.status_code == 409, r.text
     body = r.json()
     assert body["code"] == "local_only"
-    assert body["detail"].startswith("This chat is local only, so nothing was sent to OpenAI")
+    assert body["detail"].startswith(f"This {where} is local only, so nothing was sent to OpenAI")
     assert calls == []
 
 
@@ -259,7 +259,7 @@ def test_a_local_only_run_is_refused_and_an_unreadable_run_too(client, monkeypat
         db.add(Session(id="run-open", task="g", options_json=json.dumps({})))
         db.commit()
     calls = _net(monkeypatch)
-    _refused(client.post("/voice/speak", json={"text": "A run.", "session_id": "run-local"}), calls)
+    _refused(client.post("/voice/speak", json={"text": "A run.", "session_id": "run-local"}), calls, "run")
     # A run that is not Local only is read by OpenAI.
     assert client.post("/voice/speak", json={"text": "A run.", "session_id": "run-open"}).status_code == 200
     assert len(calls) == 1
@@ -267,11 +267,11 @@ def test_a_local_only_run_is_refused_and_an_unreadable_run_too(client, monkeypat
     bus = client.app.state.platform.event_bus
     bus._local_only_sessions["run-open"] = None
     calls.clear()
-    _refused(client.post("/voice/speak", json={"text": "A run.", "session_id": "run-open"}), calls)
+    _refused(client.post("/voice/speak", json={"text": "A run.", "session_id": "run-open"}), calls, "run")
     bus._local_only_sessions.pop("run-open", None)
     # A run whose row cannot be read is kept here (fail closed).
     monkeypatch.setattr(S, "_session_row_local_only", lambda engine, sid: None)
-    _refused(client.post("/voice/speak", json={"text": "A run.", "session_id": "run-open"}), calls)
+    _refused(client.post("/voice/speak", json={"text": "A run.", "session_id": "run-open"}), calls, "run")
 
 
 def test_with_openai_picked_the_natural_voice_still_reads_a_local_only_chat(client, monkeypatch):
@@ -399,3 +399,105 @@ def test_a_sentence_waiting_in_the_queue_is_not_sent_once_the_chat_turned_local_
     r = client.post("/voice/speak", json={"text": "Waited its turn.", "thread_id": "t-switch", "reply": "r1"})
     _refused(r, calls)
     assert looks == ["t-switch", "t-switch"]  # on arrival, and again at its turn
+
+
+def _wait_until(test, seconds: float = 10.0) -> bool:
+    """Poll a condition the route's threads set (no sleep is measured)."""
+    done = threading.Event()
+    for _ in range(int(seconds * 100)):
+        if test():
+            return True
+        done.wait(0.01)
+    return test()
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout"])
+def test_a_failed_sentence_ends_its_reading_so_the_next_is_never_sent(client, monkeypatch, failure):
+    """OpenAI fails sentence 1 of a reading while sentence 2 of it waits its
+    turn: sentence 2 is refused (409) and never sent (ONE request), with no
+    Stop posted by the page. The next reading still goes to OpenAI."""
+    _key(client)
+    _pick(client)
+    hold = threading.Event()
+    asked = threading.Event()
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        text = json.loads(request.content)["input"]
+        calls.append(text)
+        if text.startswith("First"):
+            asked.set()
+            await asyncio.to_thread(hold.wait, 10)
+            if failure == "timeout":
+                raise httpx.ReadTimeout("slow", request=request)
+            return httpx.Response(500)
+        return httpx.Response(200, content=_wav())
+
+    def factory(*args, **kwargs):
+        return _REAL_CLIENT(transport=httpx.MockTransport(handler), timeout=15.0)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    svc = S.service_for(client.app.state.platform.config.home)
+    got: dict = {}
+
+    def speak(name: str, text: str) -> None:
+        got[name] = client.post("/voice/speak", json={"text": text, "reply": "reading-1"})
+
+    # One event loop for every request, as in the daemon (a TestClient
+    # outside ``with`` runs each request on a loop of its own, and the
+    # sentences' turn is one per loop).
+    with client:
+        one = threading.Thread(target=speak, args=("one", "First sentence."))
+        one.start()
+        assert asked.wait(10)
+        two = threading.Thread(target=speak, args=("two", "Second sentence."))
+        two.start()
+        assert _wait_until(lambda: svc._in_hand == 2)  # sentence 2 waits its turn
+        hold.set()
+        one.join(30)
+        two.join(30)
+        assert got["one"].status_code == 503
+        assert got["one"].json()["detail"].startswith(S.CLOUD_COULD_NOT)
+        assert got["two"].status_code == 409, got["two"].text
+        assert calls == ["First sentence."]
+        # Another reading is not touched.
+        r = client.post("/voice/speak", json={"text": "A new reply.", "reply": "reading-2"})
+    assert r.status_code == 200, r.text
+    assert calls == ["First sentence.", "A new reply."]
+
+
+def test_a_sentence_the_natural_voice_could_not_read_ends_its_reading_too(tmp_path):
+    """The same kind on this PC's voice: a sentence the worker could not read
+    ends its reading, so the one waiting behind it never reaches the worker.
+    Another reading still does."""
+    svc = S.SpeakService(tmp_path)
+    asked: list[str] = []
+    first_in = threading.Event()
+    let_go = threading.Event()
+
+    def blocking(text, voice, speed):
+        asked.append(text)
+        if text == "First.":
+            first_in.set()
+            let_go.wait(10)
+            raise S.SpeakRefused(503, S.FELL_BACK.format(why="it stopped while reading"))
+        return b"RIFF....WAVE"
+
+    svc._speak_blocking = blocking
+
+    async def run():
+        one = asyncio.create_task(svc.speak("First.", reply="r1"))
+        await asyncio.to_thread(first_in.wait, 10)
+        two = asyncio.create_task(svc.speak("Second.", reply="r1"))
+        while svc._in_hand < 2:
+            await asyncio.sleep(0)
+        let_go.set()
+        out = await asyncio.gather(one, two, return_exceptions=True)
+        other = await svc.speak("Other reading.", reply="r2")
+        return out, other
+
+    (one, two), other = asyncio.run(run())
+    assert isinstance(one, S.SpeakRefused) and one.status == 503
+    assert isinstance(two, S.SpeakRefused) and two.status == 409
+    assert asked == ["First.", "Other reading."]
+    assert other == b"RIFF....WAVE"

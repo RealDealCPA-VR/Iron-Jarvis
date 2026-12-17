@@ -95,6 +95,8 @@ CLOUD_FELL_BACK = CLOUD_COULD_NOT + " ({why}), so {local} read it."
 #: A Local only chat with OpenAI's voice chosen: the words dictation's
 #: refusal starts with (``routes/voice.SpeechKeptHere``), for reading aloud.
 KEPT_HERE = "This chat is local only, so nothing was sent to OpenAI to be read aloud; {local} read it."
+#: The same for a Local only run's page (a run is not a chat).
+KEPT_HERE_RUN = "This run is local only, so nothing was sent to OpenAI to be read aloud; {local} read it."
 
 #: What the page says when this PC's voice could not read a reply (D-37.4).
 FELL_BACK = "The natural voice could not start ({why}), so this computer's own voice read it."
@@ -381,10 +383,23 @@ class SpeakService:
             async with self._turn():
                 if dropped():
                     raise SpeakRefused(409, "Stopped.")
-                if cloud is not None:
-                    wav = await cloud(text)
-                else:
-                    wav = await asyncio.to_thread(self._speak_blocking, text, voice, speed)
+                try:
+                    if cloud is not None:
+                        wav = await cloud(text)
+                    else:
+                        wav = await asyncio.to_thread(self._speak_blocking, text, voice, speed)
+                except Exception:
+                    # A sentence that could not be read ends its reading: the
+                    # page hands the rest to another voice, so the sentences
+                    # of this reading still out are dropped HERE, before this
+                    # turn is let go, and are never sent (no 20 s wait for
+                    # OpenAI in front of the voice that reads the rest, no
+                    # sentence billed and thrown away). Not waiting on the
+                    # page's Stop, which comes after this answer.
+                    if reply:
+                        with self._state:
+                            self._mark_stopped(reply)
+                    raise
             if dropped():
                 raise SpeakRefused(409, "Stopped.")
             return wav
@@ -405,13 +420,19 @@ class SpeakService:
         with self._state:
             if reply:
                 dropped = self._by_reply.get(reply, 0)
-                self._stopped[reply] = None
-                while len(self._stopped) > STOPPED_KEPT:
-                    self._stopped.pop(next(iter(self._stopped)))
+                self._mark_stopped(reply)
             else:
                 dropped = self._in_hand
                 self._gen += 1
         return {"stopped": True, "dropped": dropped}
+
+    def _mark_stopped(self, reply: str) -> None:
+        """The reading ``reply`` is over: its later sentences are refused.
+        Called with ``self._state`` held."""
+        self._stopped.pop(reply, None)
+        self._stopped[reply] = None
+        while len(self._stopped) > STOPPED_KEPT:
+            self._stopped.pop(next(iter(self._stopped)))
 
     # -- the worker thread side --------------------------------------------
     def _spawn(self) -> _Worker:
@@ -562,11 +583,12 @@ def voice_of(config: Any) -> str:
     return raw if raw in M.VOICES else M.DEFAULT_VOICE
 
 
-def kept_here_words(platform: Any) -> str:
-    """:data:`KEPT_HERE` for this PC now (the natural voice once downloaded,
-    else this computer's own). Reads no key. BLOCKING (a file check)."""
+def kept_here_words(platform: Any, *, run: bool = False) -> str:
+    """:data:`KEPT_HERE` (or :data:`KEPT_HERE_RUN` when a run's Local only
+    decided it) for this PC now (the natural voice once downloaded, else this
+    computer's own). Reads no key. BLOCKING (a file check)."""
     ready = M.download_for(platform.config.home).view()["state"] == M.READY
-    return KEPT_HERE.format(local=LOCAL_NAMES[local_engine(ready)])
+    return (KEPT_HERE_RUN if run else KEPT_HERE).format(local=LOCAL_NAMES[local_engine(ready)])
 
 
 def speak_capability(platform: Any) -> dict[str, Any]:
