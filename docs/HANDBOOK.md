@@ -129,6 +129,54 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own (v1.751.0)
+
+On a Windows PC with no Docker or Podman, night tasks and any coding session
+you choose can now run in the **sealed room** too. The room lives in a small
+Linux of Iron Jarvis's own, kept in **Windows' own Linux layer**, under Iron
+Jarvis's own folder.
+
+**Setting it up.** Settings › Agents & automation › More options › Night
+shift shows **Set up the sealed room**. Its card says what is downloaded and
+from where before anything happens: a small Linux (Alpine Linux 3.21, about
+4 MB) and the room's two programs, bubblewrap and git (about 10 MB), from
+Alpine Linux's own download site. Only **Download and set up** starts it;
+**Not now** changes nothing. The small Linux is checked against its published
+checksum, and one that does not match is thrown away, never used. The line
+shows each step while it runs ("Downloading the small Linux", "Putting it in
+Windows' own Linux layer", "Installing the room's two programs", "Checking
+that the room is sealed"). In chat, "set up the sealed room" shows the same
+card. From a terminal, `ironjarvis room-check --wsl --set-up` does the same
+and prints every check.
+
+**Ready only when it is proven sealed.** At the end of the setup Iron Jarvis
+measures the room itself, on your PC: it sees one folder alone (and none of
+your other files), starts no Windows program, and has no network. Only when
+all of them pass does the line say **Sealed room: ready (Iron Jarvis's own
+small Linux)**; if one fails, it says "not available on this PC" with the
+reason, and night tasks run as before. Each session's room checks again
+before its first command, and refuses rather than run unsealed.
+
+**Windows' Linux layer off.** The room needs Windows' own Linux layer. When
+it is off, Settings says so and **Open Microsoft's page** shows how to turn it
+on. Iron Jarvis never turns Windows features on itself.
+
+**What the room holds.** The task's own copy of the folder and the small
+Linux's own programs: a shell and git. It has no Python or Node of its own, so
+for a folder whose checks need them, tell chat "don't use the sealed room
+for this folder"; its night tasks then run as before. A folder that is not on a drive with a
+letter (a network share, say) cannot be held, and its night tasks run as
+before and say why. Like the room bubblewrap makes on Linux, this one has no
+page door, and it shares its Linux core with any other Linux you run on this
+PC, so it is weaker than a room made by Docker or Podman, which Iron Jarvis
+always uses first when it works.
+
+**Night tasks.** Once the room is ready, night tasks use it by themselves,
+with nothing asked per folder; a task's morning row says what the room held,
+and a task that ran without it says "Not sealed" and why.
+
+---
+
 ## Test the models on this folder's own past changes, at night (v1.752.0)
 
 **This folder's record** (the quiet press at the foot of a coding session's

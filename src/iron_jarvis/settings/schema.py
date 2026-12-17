@@ -978,7 +978,10 @@ SETTINGS: tuple[SettingDef, ...] = (
       "own copy of the folder and shows, read-only, this PC's system folders (/usr, /etc, /opt), your main "
       "folder's .venv and node_modules, and the folder of the Python or Node its commands use when that is "
       "installed elsewhere (in your home folder, say); it has no network, and there is nothing to set up "
-      "and nothing is asked. Off, or where no sealed room is available: night tasks run as before and "
+      "and nothing is asked. On Windows with neither, the room is Iron Jarvis's own small Linux, set up once "
+      "after you press Set up the sealed room here (it names its download first); it holds the task's own "
+      "copy of the folder and a shell and git, with no network and no Windows programs, and nothing is "
+      "asked per folder. Off, or where no sealed room is available: night tasks run as before and "
       "their record says not sealed.",
       tier="allow", floor_when=(False,), section="Night shift", advanced=True,
       aliases=("sealed room", "night sealed room", "seal night tasks", "night tasks sealed")),

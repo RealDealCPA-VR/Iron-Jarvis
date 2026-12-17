@@ -737,3 +737,20 @@ async def test_from_chat_set_up_names_the_download_on_its_card_and_starts_the_se
     assert not res.ok and RW.NO_WSL in res.error and RW.PAGE in res.error
     # a folder's answer where this room is the PC's: nothing is asked of it
     assert RBT.room_answer_words(None, bwrap="wsl") == f"sealed: {RBT.ROOM_WSL_WORDS}"
+
+
+def test_a_download_that_stops_is_said_in_plain_words(windows, monkeypatch):
+    import urllib.error
+
+    _base(monkeypatch, b"base")
+
+    def offline(url, timeout):
+        raise urllib.error.URLError("getaddrinfo failed")
+
+    job = RW.Setup(windows.home, opener=offline)
+    job.start()
+    job.wait(30)
+    view = job.view()
+    assert view["state"] == RW.FAILED
+    assert view["words"] == "The sealed room was not set up (the internet could not be reached)."
+    assert "getaddrinfo" not in view["words"] and not R.status().ready

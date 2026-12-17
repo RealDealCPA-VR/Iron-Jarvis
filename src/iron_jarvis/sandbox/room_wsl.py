@@ -1063,6 +1063,24 @@ class SetupRefused(RuntimeError):
     """The setup cannot start; ``str()`` is plain words."""
 
 
+def failure_words(exc: BaseException) -> str:
+    """Why the setup stopped, in plain words (never an exception's name or a
+    system's message: those go to the log). PURE but for the log line."""
+    import socket  # noqa: PLC0415
+    import urllib.error  # noqa: PLC0415
+
+    log.warning("the sealed room's setup stopped: %s", f"{exc.__class__.__name__}: {exc}"[:500])
+    if isinstance(exc, urllib.error.HTTPError):
+        return "Alpine Linux's download site did not send the file"
+    if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(getattr(exc, "reason", None), TimeoutError):
+        return "the connection stopped sending"
+    if isinstance(exc, (urllib.error.URLError, ConnectionError, socket.gaierror)):
+        return "the internet could not be reached"
+    if isinstance(exc, OSError):
+        return "a file could not be saved on this PC"
+    return "something went wrong while setting it up"
+
+
 def _hash_ok(path: Path, spec: dict[str, Any]) -> bool:
     try:
         if path.stat().st_size != int(spec["size"]):
@@ -1189,9 +1207,7 @@ class Setup:
         except SetupRefused as exc:
             self._set(state=FAILED, step="", words=f"The sealed room was not set up: {exc}.")
         except Exception as exc:  # noqa: BLE001 — the press is answered in words
-            from ..voice_model import failure_reason
-
-            self._set(state=FAILED, step="", words=f"The sealed room was not set up ({failure_reason(exc)}).")
+            self._set(state=FAILED, step="", words=f"The sealed room was not set up ({failure_words(exc)}).")
         finally:
             with _USE_LOCK:
                 _SETTING_UP["on"] = False
