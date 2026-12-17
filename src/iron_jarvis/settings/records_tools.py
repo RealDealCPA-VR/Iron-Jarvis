@@ -1220,7 +1220,11 @@ class McpServerAddTool(R._RecordTool):
         in use, a missing launcher); else the ONCE-ONLY card that shows what
         will start — also when the page armed the tool by name (arming alone
         would otherwise grant it). "Don't ask" keeps its meaning; a Local
-        only chat keeps the card for an address off this network."""
+        only chat keeps the card for an address off this network. H-38 part
+        B: an extension its company HOSTS keeps the card in every posture,
+        "Don't ask" included: allowing it starts its sign-in, which registers
+        Iron Jarvis with the company's own sign-in server, and that cannot be
+        put back (the owner's rule: what cannot be put back still asks)."""
         if _secret_args(args, self._DECLARED):
             return _NOTHING
         try:
@@ -1236,7 +1240,7 @@ class McpServerAddTool(R._RecordTool):
             once_only=True,
             # Fourth review C-PG-2: the card says why it asks every time.
             reason="extension",
-            dont_ask_skips=not _leaves_a_local_only_chat(url),
+            dont_ask_skips=plan.hosted is None and not _leaves_a_local_only_chat(url),
         )
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
