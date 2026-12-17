@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.752.0
+
+**Test the models on this folder's own past changes, at night.** **This folder's record** (the quiet press at the foot of a coding session's model menu) now has a switch at its foot: **Test models on this folder's past changes at night**.
+
 ## v1.751.1
 
 **Failures from outside are checked, undo by a run's time keeps each client's work apart, and Linux builds the newest version before GitHub's list shows it.** **A failure from outside is checked like an answer.** When a tool that reads words from outside (a web page, an extension, another computer, a download) fails, the words it failed with are now handled exactly as its answer would be, in a chat you type in and in one that streams its reply: set apart as words from outside, checked, and held back when they read like an order to Iron Jarvis.
@@ -64,7 +68,7 @@
 
 ## v1.740.0
 
-**Test the models on this folder's own past changes, at night.** **This folder's record** (the quiet press at the foot of a coding session's model menu) now has a switch at its foot: **Test models on this folder's past changes at night**. **Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
+**Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
 
 ## v1.739.0
 
@@ -77,7 +81,3 @@
 ## v1.737.0
 
 **Sorting learns where things go, and a folder can sort itself.** The second time you sort, things go where you put them the first time.
-
-## v1.736.0
-
-**Change the words of a saved deck, and chat beside Word or PowerPoint.** Say "change the date on slide 3 of Quarterly review.pptx" in Chat about a deck saved on this PC, and Jarvis changes those words in the file and keeps its look.

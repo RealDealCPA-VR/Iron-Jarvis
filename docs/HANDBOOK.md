@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.751.1 (2026-11-19).*
+holds itself to. Current as of v1.752.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,140 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Test the models on this folder's own past changes, at night (v1.752.0)
+
+**This folder's record** (the quiet press at the foot of a coding session's
+model menu) now has a switch at its foot: **Test models on this folder's past
+changes at night**. It is off until you turn it on, one folder at a time. You
+can also turn it on in Settings (Agents & automation, Night shift) or by
+asking in chat, for example *test models on this folder's past changes at
+night*; each change has an Undo. Its note names the models it will test.
+
+The switch is offered only where something can be tested: a model that worked
+here in Chat › Code and does not bill per use, and a change you kept that makes
+a test. Otherwise one quiet line says why instead, for example *Nothing here
+can be tested at night: every model that worked here in Chat › Code bills per
+use, and the nightly test never spends money.* Where you kept changes but
+each was set aside for a reason below, the line says that reason, for example
+*Nothing here can be tested at night yet: the changes you kept here that could
+otherwise be used may also hold other work done here (another request's, or a
+coding tool's), so none is used.*, never that there is no such change; chat
+and a night with no test say the same. When the folder's history could not
+be read this time (it was busy, for example), the line says your kept changes
+could not all be read and that it looks again later.
+
+**What happens at night.** While your PC has nothing else to do in the night
+window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
+you committed, merged or opened a pull request for, whose own check passed)
+and gives it again to the models in this folder's record:
+
+- the request is your own first message of that coding session, so a change
+  is used only when it answered that message: a reply to a later message, or
+  one you steered while it ran, is not used, and neither is a change that may
+  hold other work Iron Jarvis saw in this folder (work you asked for later in
+  the session or in another session, a coding tool's work, an attempt you
+  kept) on a file of the change that had no commit since that work, even when
+  you committed that work in two parts. So a model is not graded on that
+  work. Iron Jarvis reads which files that work changed from its own record:
+  a reply's own file steps; a coding tool's own file steps in its session,
+  each naming every file it changed (a step that changes several files at
+  once, as Codex's do, is read from the list of files it names, and a file
+  Codex moved counts under its old name and its new one); the files an
+  attempt's card names, and any file of the change in a build or cache
+  folder, which a card never lists. Where it cannot read them (a reply that
+  changed files only by commands, a session or card no longer there, a step
+  that names no file, whose list was cut or that never finished, a coding
+  tool's own move step other than Codex's, a patch whose text was cut, or a
+  kind of step Iron Jarvis does not know), that work is left out
+  only if you kept it (committed, merged, opened a pull request for, or kept
+  the attempt) before the commit the change was made from was written;
+  otherwise it may be in any file of the change. A file a reply changed by a
+  command, when the same reply also changed other files with its own file
+  steps, is not told apart from your change (Claude Code, for one, moves a
+  file by a command). A commit that a rebase or
+  an amend gave a later time counts from when it was written, and one
+  written before the reply is never taken for its change. A change with more
+  work before it than Iron Jarvis reads at once (200 pieces) is used only
+  when every file it touches had a commit since the oldest of them. Two
+  replies to that first message that you committed once are one test, not
+  two;
+- the model starts from a copy of the folder as it was just before that
+  change: its files only, with no history, nothing you did later and none of
+  the tests that change added;
+- when the model is done, the folder's own check (the command its reply ran)
+  runs on a copy of its work in which the test files are exactly the ones
+  your change left (its new tests laid on top; a test the model added is
+  removed, one it changed is put back), and so are the check's own runner
+  and settings in any folder, such as `conftest.py`, `pytest.ini` or
+  `package.json` (one the model added is removed; one your change itself
+  changed is part of the work, so the model's own stays). Passing is a pass.
+
+A change is used only when its check passes on the change you kept and does
+not pass on the folder before it, so a fail is the model's, never a missing
+setup. The check uses the folder's own `.venv` or `node_modules`; nothing is
+installed.
+
+**The next morning** the record shows a second line under each model it
+tested, for example **Nightly test: passed 4 of 6**, with *(too few to judge)*
+under five. It is kept apart from your real work: it never changes the
+**In this folder** line, the kinds of work, the time or the cost, and it
+chooses nothing. In chat, *what does this folder's record say?* answers with
+the same line.
+
+**What it may use.**
+
+- Only a model on this PC, on your own network or on a plan with room; never
+  one that bills per use, and only while each account is under 70% of its
+  limits (read before each test and every minute during one). Work you kept
+  Local only is tested only on a model that stays on your network.
+- A test asks the model being tested and no other: your team's reviewer does
+  not read a test's plan or its change, even with **Hand work to my team
+  first** on, and a test in which something asks another model is stopped
+  there, without sending it, and is not counted.
+- At most 4 tests a night, every folder together, one model at a time, each
+  at most 40 requests to the model (a test that reaches them is graded on
+  what it made). This cap is its own: the night review's limit does not count
+  these tests, and they do not use up its requests.
+- Never under Emergency stop (it stops a test, and a check that is running,
+  at once), never outside the night window, never while something else is
+  working or a chat was used in the last half hour. These are read again
+  before each check and each test, so no new test starts once you are back;
+  a test already under way runs to its end (at most 15 minutes, then its
+  check, at most 5 more), unless Emergency stop is turned on or its account
+  comes near its limit, which end it. A new change is checked (its check
+  runs twice) at most once a look.
+- The model may only read and change files in its copy: it runs no command,
+  reaches no web page, extension or helper, and every question it would ask is
+  answered no. Everything it is sent is read first: a request that carries a
+  line of the graded tests (from memory, for example) is not sent, and that
+  test does not count. A line the folder already had before the change, or
+  one the model wrote itself, is not a graded line. A night's tests teach
+  Iron Jarvis nothing: your replayed request is not kept as a way you ask
+  for things, and nothing is added to Improvements.
+- Each change is tested once per model and per version of Iron Jarvis, and
+  each night takes changes not tested before. A model's line counts only the
+  newest version's tests: each new version of Iron Jarvis starts its count
+  again.
+- A copy of the folder left behind when Iron Jarvis stopped during a test is
+  removed the next time the nightly test looks.
+
+**A night with no test** says why under the switch and when you ask in chat,
+for example *No test ran here on the night of 2026-12-10: a chat was used in
+the last 30 minutes.* A change that cannot be used says which and why, for
+example *the folder's files could not be copied for a test:
+docs/settings.txt is a link that points outside the folder*, and the next
+look goes on to your next change.
+
+**What it does not do yet.** The tests do not run in a sealed room (the copy
+has no git history for the room to use), and each test's record says so. Only
+the models of Chat › Code are tested: Build › Code's coding tools (Claude
+Code, Codex and the rest) are not started at night. Only Chat › Code changes
+are used as tests. Two things committed together with a reply's work cannot
+be told apart from it: edits you made by hand, and the files another reply
+changed by running a command when it also changed other files itself.
 
 ---
 
@@ -258,140 +392,6 @@ was said.
   by the large offline speech model.** Voice typing and phone voice notes
   keep the small model. **Remove** deletes it (you can download it again);
   it is refused while a recording is being heard with it.
-
----
-
-## Test the models on this folder's own past changes, at night (v1.740.0)
-
-**This folder's record** (the quiet press at the foot of a coding session's
-model menu) now has a switch at its foot: **Test models on this folder's past
-changes at night**. It is off until you turn it on, one folder at a time. You
-can also turn it on in Settings (Agents & automation, Night shift) or by
-asking in chat, for example *test models on this folder's past changes at
-night*; each change has an Undo. Its note names the models it will test.
-
-The switch is offered only where something can be tested: a model that worked
-here in Chat › Code and does not bill per use, and a change you kept that makes
-a test. Otherwise one quiet line says why instead, for example *Nothing here
-can be tested at night: every model that worked here in Chat › Code bills per
-use, and the nightly test never spends money.* Where you kept changes but
-each was set aside for a reason below, the line says that reason, for example
-*Nothing here can be tested at night yet: the changes you kept here that could
-otherwise be used may also hold other work done here (another request's, or a
-coding tool's), so none is used.*, never that there is no such change; chat
-and a night with no test say the same. When the folder's history could not
-be read this time (it was busy, for example), the line says your kept changes
-could not all be read and that it looks again later.
-
-**What happens at night.** While your PC has nothing else to do in the night
-window, Iron Jarvis takes a change you kept in this folder in Chat › Code (one
-you committed, merged or opened a pull request for, whose own check passed)
-and gives it again to the models in this folder's record:
-
-- the request is your own first message of that coding session, so a change
-  is used only when it answered that message: a reply to a later message, or
-  one you steered while it ran, is not used, and neither is a change that may
-  hold other work Iron Jarvis saw in this folder (work you asked for later in
-  the session or in another session, a coding tool's work, an attempt you
-  kept) on a file of the change that had no commit since that work, even when
-  you committed that work in two parts. So a model is not graded on that
-  work. Iron Jarvis reads which files that work changed from its own record:
-  a reply's own file steps; a coding tool's own file steps in its session,
-  each naming every file it changed (a step that changes several files at
-  once, as Codex's do, is read from the list of files it names, and a file
-  Codex moved counts under its old name and its new one); the files an
-  attempt's card names, and any file of the change in a build or cache
-  folder, which a card never lists. Where it cannot read them (a reply that
-  changed files only by commands, a session or card no longer there, a step
-  that names no file, whose list was cut or that never finished, a coding
-  tool's own move step other than Codex's, a patch whose text was cut, or a
-  kind of step Iron Jarvis does not know), that work is left out
-  only if you kept it (committed, merged, opened a pull request for, or kept
-  the attempt) before the commit the change was made from was written;
-  otherwise it may be in any file of the change. A file a reply changed by a
-  command, when the same reply also changed other files with its own file
-  steps, is not told apart from your change (Claude Code, for one, moves a
-  file by a command). A commit that a rebase or
-  an amend gave a later time counts from when it was written, and one
-  written before the reply is never taken for its change. A change with more
-  work before it than Iron Jarvis reads at once (200 pieces) is used only
-  when every file it touches had a commit since the oldest of them. Two
-  replies to that first message that you committed once are one test, not
-  two;
-- the model starts from a copy of the folder as it was just before that
-  change: its files only, with no history, nothing you did later and none of
-  the tests that change added;
-- when the model is done, the folder's own check (the command its reply ran)
-  runs on a copy of its work in which the test files are exactly the ones
-  your change left (its new tests laid on top; a test the model added is
-  removed, one it changed is put back), and so are the check's own runner
-  and settings in any folder, such as `conftest.py`, `pytest.ini` or
-  `package.json` (one the model added is removed; one your change itself
-  changed is part of the work, so the model's own stays). Passing is a pass.
-
-A change is used only when its check passes on the change you kept and does
-not pass on the folder before it, so a fail is the model's, never a missing
-setup. The check uses the folder's own `.venv` or `node_modules`; nothing is
-installed.
-
-**The next morning** the record shows a second line under each model it
-tested, for example **Nightly test: passed 4 of 6**, with *(too few to judge)*
-under five. It is kept apart from your real work: it never changes the
-**In this folder** line, the kinds of work, the time or the cost, and it
-chooses nothing. In chat, *what does this folder's record say?* answers with
-the same line.
-
-**What it may use.**
-
-- Only a model on this PC, on your own network or on a plan with room; never
-  one that bills per use, and only while each account is under 70% of its
-  limits (read before each test and every minute during one). Work you kept
-  Local only is tested only on a model that stays on your network.
-- A test asks the model being tested and no other: your team's reviewer does
-  not read a test's plan or its change, even with **Hand work to my team
-  first** on, and a test in which something asks another model is stopped
-  there, without sending it, and is not counted.
-- At most 4 tests a night, every folder together, one model at a time, each
-  at most 40 requests to the model (a test that reaches them is graded on
-  what it made). This cap is its own: the night review's limit does not count
-  these tests, and they do not use up its requests.
-- Never under Emergency stop (it stops a test, and a check that is running,
-  at once), never outside the night window, never while something else is
-  working or a chat was used in the last half hour. These are read again
-  before each check and each test, so no new test starts once you are back;
-  a test already under way runs to its end (at most 15 minutes, then its
-  check, at most 5 more), unless Emergency stop is turned on or its account
-  comes near its limit, which end it. A new change is checked (its check
-  runs twice) at most once a look.
-- The model may only read and change files in its copy: it runs no command,
-  reaches no web page, extension or helper, and every question it would ask is
-  answered no. Everything it is sent is read first: a request that carries a
-  line of the graded tests (from memory, for example) is not sent, and that
-  test does not count. A line the folder already had before the change, or
-  one the model wrote itself, is not a graded line. A night's tests teach
-  Iron Jarvis nothing: your replayed request is not kept as a way you ask
-  for things, and nothing is added to Improvements.
-- Each change is tested once per model and per version of Iron Jarvis, and
-  each night takes changes not tested before. A model's line counts only the
-  newest version's tests: each new version of Iron Jarvis starts its count
-  again.
-- A copy of the folder left behind when Iron Jarvis stopped during a test is
-  removed the next time the nightly test looks.
-
-**A night with no test** says why under the switch and when you ask in chat,
-for example *No test ran here on the night of 2026-12-10: a chat was used in
-the last 30 minutes.* A change that cannot be used says which and why, for
-example *the folder's files could not be copied for a test:
-docs/settings.txt is a link that points outside the folder*, and the next
-look goes on to your next change.
-
-**What it does not do yet.** The tests do not run in a sealed room (the copy
-has no git history for the room to use), and each test's record says so. Only
-the models of Chat › Code are tested: Build › Code's coding tools (Claude
-Code, Codex and the rest) are not started at night. Only Chat › Code changes
-are used as tests. Two things committed together with a reply's work cannot
-be told apart from it: edits you made by hand, and the files another reply
-changed by running a command when it also changed other files itself.
 
 ---
 
