@@ -392,6 +392,13 @@ def _cmd(line: str) -> str:
 
 
 def self_check(*, keep: bool = True) -> dict[str, Any]:
+    """:func:`_measure`, its fixed small programs marked as the trial's own
+    (``procs.fence_trial``: no grace after them). BLOCKING; never raises."""
+    with procs.fence_trial():
+        return _measure(keep=keep)
+
+
+def _measure(*, keep: bool = True) -> dict[str, Any]:
     """Measure the fence on THIS PC (29-f's trial): a fenced program and what
     it starts read Low; a write in a fenced folder works; a write to a plain
     folder beside it fails, from the program and from what it starts; a Stop

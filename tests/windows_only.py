@@ -44,6 +44,7 @@ WINDOWS_ONLY: dict[str, tuple[str, ...]] = {
         "test_a_label_that_fails_on_the_copy_is_put_back",
         "test_a_failure_kept_inside_its_week_is_handed_back_for_its_own_command_only",
         "test_a_fenced_sessions_helper_runs_cmd_fenced_and_it_and_its_lead_are_told_cmds_words",
+        "test_the_trials_own_programs_start_no_grace_but_a_tasks_do",
     ),
     # Store apps and their aliases (reparse points under WindowsApps).
     "test_app_alias_v14071.py": (

@@ -1134,17 +1134,37 @@ _FENCE_LAST_CLOSED: "list[float | None]" = [None]
 FENCE_GRACE_S = 30.0
 
 
+_TRIAL = threading.local()
+
+
+@contextlib.contextmanager
+def fence_trial() -> Iterator[None]:
+    """29-f: the fence's own measured trial (``sandbox/fence.self_check``)
+    runs its FIXED small programs inside this: they count as fenced while
+    they run (its step that asks the daemon's rule needs that), but their
+    end starts no grace — no model chose what they do."""
+    before = getattr(_TRIAL, "on", False)
+    _TRIAL.on = True
+    try:
+        yield
+    finally:
+        _TRIAL.on = before
+
+
 def _note_fence_job(job: _Job) -> None:
+    job.trial = bool(getattr(_TRIAL, "on", False))  # type: ignore[attr-defined]
     with _FENCE_JOBS_LOCK:
         _FENCE_JOBS.append(job)
 
 
 def _open_fence_jobs(now: float) -> "list[_Job]":
-    """The fence Jobs still open (closed ones are dropped and stamped)."""
+    """The fence Jobs still open (closed ones are dropped; one that was not
+    the trial's stamps the grace)."""
     with _FENCE_JOBS_LOCK:
         alive = [j for j in _FENCE_JOBS if not j.closed]
-        if len(alive) != len(_FENCE_JOBS):
+        if any(j.closed and not getattr(j, "trial", False) for j in _FENCE_JOBS):
             _FENCE_LAST_CLOSED[0] = now
+        if len(alive) != len(_FENCE_JOBS):
             _FENCE_JOBS[:] = alive
         return list(alive)
 

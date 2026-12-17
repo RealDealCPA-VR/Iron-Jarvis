@@ -1012,3 +1012,13 @@ async def test_a_fenced_sessions_helper_runs_cmd_fenced_and_it_and_its_lead_are_
         assert "Windows cmd.exe with" in lead_shell and "Git for Windows' bash" not in lead_shell
     finally:
         F.unlabel_quietly(world.ws)
+
+
+def test_the_trials_own_programs_start_no_grace_but_a_tasks_do(monkeypatch):
+    monkeypatch.setattr(procs, "_FENCE_JOBS", [])
+    monkeypatch.setattr(procs, "_FENCE_LAST_CLOSED", [None])
+    assert F.self_check(keep=False)["ok"] is True
+    assert procs.fence_active() is False  # the trial's fixed programs: no grace after them
+    r = procs.run([sys.executable, "-c", "print(1)"], timeout=60, low_integrity=True)
+    assert r.returncode == 0
+    assert procs.fence_active() is True  # a task's fenced program: the grace starts when it ends
