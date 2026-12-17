@@ -209,6 +209,56 @@ was said.
 
 ---
 
+## Failures from outside are checked, undo by a run's time keeps each client's work apart, and Linux skips no version (v1.750.2)
+
+**A failure from outside is checked like an answer.** When a tool that reads
+words from outside (a web page, an extension, another computer, a download)
+fails, the words it failed with are now handled exactly as its answer would
+be, in a chat you type in and in one that streams its reply: set apart as
+words from outside, checked, and held back when they read like an order to
+Iron Jarvis. Before, some failures reached the model as they came: another
+computer that answered "remote returned HTTP 500" with words of its own
+after it, for example.
+
+**"Undo what the 2 pm run did" keeps each client's work apart.** In a chat
+in one client's folder, or one that names no client, undoing by a run's
+time or id now picks only a run this chat may be told, as listing does. A
+run of another client's that started nearer that time is counted, never
+named and never undone. When every run near that time is another client's,
+nothing is undone and the reply says how many runs were left out.
+
+**A key written after "Bearer" becomes a hidden box.** When you add an
+extension by pasting its settings, a key written after `Bearer` in its
+command line (`--header 'Bearer …'`, `--auth=Bearer …`, or as one word on
+its own), in a setting or in a header is now a hidden box like any other
+key, and kept in the vault. A word like `--name=…` stays an ordinary box.
+
+**A question from another computer has its choices checked too.** When a
+paired computer asks you about a task you sent it, each choice it offers is
+checked like its question. A choice that reads like an order is held back:
+the card and your phone show the other choices and the line says so ("1
+choice from desk was held back because it looked like text telling the AI
+to ignore its instructions."). The bell shows it as a blocked passage.
+
+**A fix Jarvis proposes for itself is proven on a clean copy.** Its proof
+runs the test on a copy of the code without the fix, then with it. A file
+the first run left behind is now cleared before the second, so it can no
+longer make the proof say "fixed" when it is not, and a test run that could
+not start (no tests found, a broken command) never counts as "failing".
+
+**On Linux, no version is skipped.** The Linux app's release read GitHub's
+list of releases seconds after a version was published, and the list did not
+have it yet: v1.745.0 was skipped for that, and v1.744.0 for three tests that
+failed on one test computer only. Your Linux copy was offered v1.745.1 next,
+which carries both versions' changes. A version that is
+the newest release is now built even when the list has not caught up.
+
+For you, nothing changes unless a tool from outside fails, you undo by a
+run's time with clients, you add an extension with a Bearer key, a paired
+computer asks you a question, or you use the Linux app.
+
+---
+
 ## Tonight's plan, across your accounts and your own models (v1.750.0)
 
 Before the night starts, **Tonight** (the moon beside **New session** in
@@ -5627,7 +5677,8 @@ that chat as the desk's line, with **desk waits for your answer until 14:32,
 then decides by itself.**, its choices as buttons, and a box. Press a choice,
 or write your own answer and press **Send answer**. The line then shows **You
 answered:** and your answer, and the desk's task carries on with it. Its answer
-comes back to the same chat as before.
+comes back to the same chat as before. The question and each choice are checked as an answer is: a choice that
+reads like an order is held back, and the line says so *(v1.750.2)*.
 
 **If you do not answer** within 30 minutes, the desk decides by itself and says
 in its answer what it decided. A press after that says **desk no longer waits
