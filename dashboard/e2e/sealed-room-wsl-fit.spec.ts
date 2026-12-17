@@ -41,7 +41,9 @@ const CARD =
   "Set up the sealed room on this PC: Iron Jarvis downloads a small Linux (Alpine Linux 3.21, about 4 MB) and " +
   "the room's two programs, bubblewrap and git (about 10 MB), from Alpine Linux's own download site " +
   "(dl-cdn.alpinelinux.org), checks the small Linux against its published checksum, and keeps it in Windows' " +
-  "own Linux layer under Iron Jarvis's own folder. Nothing of Windows is changed.";
+  "own Linux layer under Iron Jarvis's own folder. It adds one small Linux to Windows' own list of Linux (its " +
+  "name starts with IronJarvisRoom; Windows Terminal and File Explorer list it too). Iron Jarvis never removes " +
+  "it: it stays until you remove it, also after Iron Jarvis is uninstalled, and the Handbook says how.";
 const NOTE =
   "A small Linux of Iron Jarvis's own, in Windows' own Linux layer: each task's commands see only their own " +
   "copy of the folder and the small Linux's own programs (a shell and git), never your other files or " +

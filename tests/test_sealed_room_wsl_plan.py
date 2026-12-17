@@ -111,6 +111,9 @@ class FakeWsl:
         self.pkill_works = True
         self.unmount_works = True
         self.remount_fails = False
+        #: After a stop, the mount step says the folders are still there, but
+        #: they are not (the room then finds its folder gone).
+        self.remount_lies = False
         self.stopped = 0
 
     def stop(self) -> None:
@@ -151,6 +154,8 @@ class FakeWsl:
             name = argv[12]
             if self.remount_fails and self.stopped:
                 return _res(rc=65)
+            if self.remount_lies and self.stopped:
+                return _res("ij-mounted-0\n")
             fresh = name not in self.mounted
             self.mounted.add(name)
             return _res(f"ij-mounted-{1 if fresh else 0}\n")
@@ -785,6 +790,7 @@ def test_the_three_measurements_need_every_proof(windows, monkeypatch, drive_pat
         ("seccomp", "Seccomp:\t0\n", "sockets_limited"),
         ("filter_sha", "0" * 64, "sockets_limited"),
         ("remount_fails", True, "survives_restart"),
+        ("remount_lies", True, "survives_restart"),
         ("pkill_works", False, "stop_kills"),
         ("unmount_works", False, "nothing_left"),
     ):
@@ -810,7 +816,7 @@ def test_the_three_measurements_need_every_proof(windows, monkeypatch, drive_pat
     # nothing of the checks is left: every room mounted was unmounted
     mounted = {c[12] for c in windows.fake.calls if len(c) > 12 and c[10] == RW.MOUNT_SCRIPT}
     unmounted = {c[12] for c in windows.fake.calls if len(c) > 12 and c[10] == RW.UNMOUNT_SCRIPT}
-    assert len(mounted) == 15 and mounted == unmounted
+    assert len(mounted) == 16 and mounted == unmounted
 
 
 # --------------------------------------------------------------------------- #
