@@ -179,8 +179,7 @@ describe("typing into a cell", () => {
   it("a double-click types into the cell; Enter saves with the sha256 shown when typing began", async () => {
     await open();
     fireEvent.doubleClick(cell("B3"));
-    await waitFor(() => expect(input()).not.toBeNull());
-    expect(input()!.value).toBe("50");
+    await waitFor(() => expect(input()?.value).toBe("50"));
     fireEvent.change(input()!, { target: { value: "55" } });
     fireEvent.keyDown(input()!, { key: "Enter" });
     await waitFor(() => expect(edits()).toHaveLength(1));

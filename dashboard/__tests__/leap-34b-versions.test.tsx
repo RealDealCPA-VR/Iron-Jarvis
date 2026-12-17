@@ -123,16 +123,19 @@ const typingEl = () => document.querySelector("[data-typing]") as HTMLElement | 
 const reads = (p: string) => H.get.mock.calls.filter(([u]) => String(u).startsWith(p)).length;
 const edits = () => H.post.mock.calls.filter(([u]) => u === "/documents/blocks/edit");
 
-async function startTyping(id: string, target?: HTMLElement) {
+/** Double-click a part (or a cell of it) and wait until the typing element
+ *  holds `words`: the element appears empty and is filled after it mounts, so
+ *  a wait for the element alone races the fill. */
+async function startTyping(id: string, words: string, target?: HTMLElement) {
   fireEvent.doubleClick(target ?? block(id));
-  await waitFor(() => expect(typingEl()).not.toBeNull());
+  await waitFor(() => expect(typingEl()?.textContent).toBe(words));
   return typingEl()!;
 }
 
 describe("typing into a part", () => {
   it("a double-click puts the part's words, in their look, where they can be typed into", async () => {
     await open();
-    const el = await startTyping("p:2");
+    const el = await startTyping("p:2", "Fees are 100 a month.");
     expect(el.getAttribute("contenteditable")).toBe("plaintext-only");
     expect(el.closest("[data-block]")?.getAttribute("data-block")).toBe("p:2");
     expect(el.textContent).toBe("Fees are 100 a month.");
@@ -143,7 +146,7 @@ describe("typing into a part", () => {
 
   it("leaving it saves it, with the version of the file the typing began on", async () => {
     await open();
-    const el = await startTyping("p:2");
+    const el = await startTyping("p:2", "Fees are 100 a month.");
     el.textContent = "Fees are 120 a month, paid in advance.";
     fireEvent.blur(el);
     await waitFor(() => expect(edits()).toHaveLength(1));
@@ -156,18 +159,18 @@ describe("typing into a part", () => {
 
   it("Enter saves too; nothing typed sends nothing; Escape puts it back", async () => {
     await open();
-    let el = await startTyping("p:1");
+    let el = await startTyping("p:1", "Quarterly report");
     fireEvent.keyDown(el, { key: "Enter" });
     await waitFor(() => expect(typingEl()).toBeNull());
     expect(edits()).toHaveLength(0);
-    el = await startTyping("p:1");
+    el = await startTyping("p:1", "Quarterly report");
     el.textContent = "Quarterly report, kept back";
     fireEvent.keyDown(el, { key: "Escape" });
     fireEvent.blur(el);
     await waitFor(() => expect(typingEl()).toBeNull());
     expect(edits()).toHaveLength(0);
     expect(block("p:1").textContent).toBe("Quarterly report");
-    el = await startTyping("p:1");
+    el = await startTyping("p:1", "Quarterly report");
     el.textContent = "Quarterly report, final";
     fireEvent.keyDown(el, { key: "Enter" });
     await waitFor(() => expect(edits()).toHaveLength(1));
@@ -177,7 +180,7 @@ describe("typing into a part", () => {
   it("a table takes typing one cell at a time, and the save names the cell", async () => {
     await open();
     const cell = block("t:1").querySelectorAll("td")[3];
-    const el = await startTyping("t:1", cell);
+    const el = await startTyping("t:1", "100", cell);
     expect(el.tagName).toBe("TD");
     expect(el.textContent).toBe("100");
     el.textContent = "120";
@@ -195,7 +198,7 @@ describe("typing into a part", () => {
 
   it("the typing stays while the page redraws around it", async () => {
     const view = await open();
-    const el = await startTyping("p:2");
+    const el = await startTyping("p:2", "Fees are 100 a month.");
     el.textContent = "Fees are 120";
     view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
     await act(async () => {});
@@ -205,7 +208,7 @@ describe("typing into a part", () => {
 
   it("a change to this file while typing waits until the typing ends", async () => {
     const view = await open();
-    const el = await startTyping("p:2");
+    const el = await startTyping("p:2", "Fees are 100 a month.");
     el.textContent = "Fees are 120";
     H.events = [{ id: "e1", type: "document.version", session_id: null, ts: "", payload: { path: PATH, n: 4 } }];
     view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
@@ -222,7 +225,7 @@ describe("typing into a part", () => {
     const words = "This file changed after the canvas showed it, so what you typed was not saved. The canvas shows the file as it is now.";
     H.post.mockRejectedValue(new ApiError(words, 409));
     await open();
-    const el = await startTyping("p:2");
+    const el = await startTyping("p:2", "Fees are 100 a month.");
     el.textContent = "Mine, typed with care.";
     fireEvent.blur(el);
     const note = await screen.findByTestId("canvas-type-error");
@@ -312,9 +315,8 @@ describe("typing into a part", () => {
     await screen.findByTestId("canvas-open-in-word");
     const cell = block("t:1").querySelector('td[data-row="2"][data-column="2"]') as HTMLElement;
     fireEvent.doubleClick(cell);
-    await waitFor(() => expect(typingEl()).not.toBeNull());
+    await waitFor(() => expect(typingEl()?.textContent).toBe("100"));
     const el = typingEl()!;
-    expect(el.textContent).toBe("100");
     el.textContent = "120";
     fireEvent.blur(el);
     await waitFor(() => expect(edits()).toHaveLength(1));
@@ -338,7 +340,7 @@ describe("typing into a part", () => {
     await waitFor(() => expect(reads("/documents/versions?")).toBe(2));
     expect(typingEl()).toBeNull();
     // The next double-click types, with the new file's sha.
-    const el = await startTyping("p:2");
+    const el = await startTyping("p:2", "Fees are 100 a month.");
     el.textContent = "Fees are 120 a month.";
     fireEvent.blur(el);
     await waitFor(() => expect(edits()).toHaveLength(1));
@@ -398,7 +400,7 @@ describe("typing into a part", () => {
       url.startsWith("/documents/blocks?") ? Promise.resolve(md) : Promise.resolve({ versions: [], current_sha256: SHA, current_n: 0 }),
     );
     await open("C:\\work\\plan.md");
-    const el = await startTyping("l:3-4");
+    const el = await startTyping("l:3-4", "Keep **this**.\nAnd this.");
     expect(el.textContent).toBe("Keep **this**.\nAnd this.");
     el.textContent = "Keep **this**, kindly.\nAnd this.";
     fireEvent.blur(el);
@@ -664,8 +666,8 @@ describe("at 390 px", () => {
     await act(async () => {});
     expect(typingEl()).toBeNull();
     tap(block("p:2"), 46, 64, 1300);
-    await waitFor(() => expect(typingEl()).not.toBeNull());
-    expect(typingEl()!.closest("[data-block]")?.getAttribute("data-block")).toBe("p:2");
+    await waitFor(() => expect(typingEl()?.closest("[data-block]")?.getAttribute("data-block")).toBe("p:2"));
+    await waitFor(() => expect(typingEl()?.textContent).toBe("Fees are 100 a month."));
     // A browser that also sends the double-click starts nothing more.
     fireEvent.doubleClick(typingEl()!);
     await act(async () => {});
@@ -678,6 +680,7 @@ describe("at 390 px", () => {
     tap(cell, 80, 120, 2000);
     tap(cell, 82, 121, 2200);
     await waitFor(() => expect(typingEl()?.tagName).toBe("TD"));
+    await waitFor(() => expect(typingEl()?.textContent).toBe("100"));
     typingEl()!.textContent = "120";
     fireEvent.blur(typingEl()!);
     await waitFor(() => expect(edits()).toHaveLength(1));
