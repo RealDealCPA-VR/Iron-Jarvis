@@ -1736,10 +1736,12 @@ def _hosted_brands() -> str:
 #: Next leaps 45-c: "add Notion", "connect the Linear extension", "set up
 #: Sentry for Jarvis": an add verb whose OBJECT is a hosted extension's name
 #: (then the end, an extension word, or "to/for/in Jarvis/you/me"). "add
-#: this to Notion", "add a page in Notion", "add linear regression" are not.
+#: this to Notion", "add a page in Notion", "add linear regression" are not,
+#: and "connect my Notion" stays app_connect's alone (the Directory's card).
 _HOSTED_ADD = re.compile(
-    r"\b(?:add|install|connect|set\s+up|setup|hook\s+up|plug\s+in|enable|bring\s+in|link)\s+"
-    r"(?:the\s+|my\s+|our\s+)?(?:" + _hosted_brands() + r")(?:['’]s)?"
+    r"\b(?:(?:add|install|set\s+up|setup|hook\s+up|plug\s+in|enable|bring\s+in)\s+(?:the\s+|my\s+|our\s+)?"
+    r"|(?:connect|link)\s+(?:the\s+)?)"
+    r"(?:" + _hosted_brands() + r")(?:['’]s)?"
     r"(?:\s+(?:extension|app|connector|integration|mcp(?:\s+server)?|server|tools))?"
     r"(?=\s*(?:[.!?,;]|$|(?:to|for|in|into|with)\s+(?:you|iron\s+jarvis|jarvis|me|this\s+chat)\b|please\b))",
     re.IGNORECASE,

@@ -281,6 +281,9 @@ def test_both_chat_lanes_note_the_port_their_request_came_in_on():
         ("add linear regression to the model", False),
         ("add Notion tasks to my list", False),
         ("remove Notion", False),
+        # The Directory card's own words stay app_connect's alone.
+        ("connect my Notion", False),
+        ("link our Sentry", False),
     ],
 )
 def test_add_a_hosted_extensions_name_arms_the_add(text, arms):
