@@ -36,7 +36,7 @@ from iron_jarvis.harness import scoreboard as SB
 from iron_jarvis.harness import scoreboard_panel as SP
 from iron_jarvis.harness_bench import replay as R
 from tests.test_scoreboard_replay_task import (  # noqa: F401 — the fixtures
-    CALC, COMMAND, RUNNER, TEST_CALC, commit, engine, fresh_reads, git, kept_piece,
+    CALC, COMMAND, RUNNER, TEST_CALC, commit, engine, fresh_reads, git, kept_piece, replay_schema_db,
 )
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"

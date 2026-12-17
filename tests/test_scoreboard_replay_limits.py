@@ -33,6 +33,7 @@ from iron_jarvis.harness_bench import replay as R
 from iron_jarvis.harness_bench import replay_folders as RF
 from tests.test_scoreboard_replay_task import (  # noqa: F401 — the fixtures
     CALC, CALC_MUL, REQUEST, RUNNER, TEST_CALC, TEST_MUL, commit, engine, fresh_reads, git, kept_piece, make_repo,
+    replay_schema_db,
     only_task, two_reply_session,
 )
 

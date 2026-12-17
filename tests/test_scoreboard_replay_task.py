@@ -118,9 +118,33 @@ def make_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     return repo, shas
 
 
+@pytest.fixture(scope="session")
+def replay_schema_db(tmp_path_factory) -> Path:
+    """The app's tables made ONCE per worker. ``init_db`` on a new file took
+    about 10 s a test on GitHub's Windows runner (every table and index
+    written to disk), and these three files hold some 150 tests: the shard
+    that held them ran 39 to 45 minutes against a 40-minute release gate."""
+    path = tmp_path_factory.mktemp("replay-schema") / "ij.db"
+    eng = create_engine(f"sqlite:///{path.as_posix()}")
+    init_db(eng)
+    eng.dispose()
+    return path
+
+
 @pytest.fixture()
-def engine(tmp_path):
-    eng = create_engine(f"sqlite:///{(tmp_path / 'ij.db').as_posix()}")
+def engine(tmp_path, replay_schema_db):
+    """Each test's own database: a copy of the made tables, then ``init_db``
+    on it as the app does at every start."""
+    import sqlite3
+
+    target = tmp_path / "ij.db"
+    src, dst = sqlite3.connect(replay_schema_db), sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    eng = create_engine(f"sqlite:///{target.as_posix()}")
     init_db(eng)
     return eng
 
