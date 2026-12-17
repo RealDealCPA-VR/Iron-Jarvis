@@ -399,7 +399,12 @@ class SandboxedShellTool(Tool):
             # words and never runs plainly.
             from . import fence as _fence
 
-            fence = await asyncio.to_thread(_fence.fenced_spec, ctx.session_id, getattr(ctx, "engine", None))
+            try:
+                fence = await asyncio.to_thread(_fence.fenced_spec, ctx.session_id, getattr(ctx, "engine", None))
+            except _FenceRefused as exc:
+                # Review 2: unknown is refused, never run plainly.
+                return ToolResult(ok=False, output="", data={"confinement": _CONFINEMENT_FENCED_REFUSED},
+                                  error=_fence_refusal(str(exc)))
         # v1.375.0: git the plan rules out on a session's branch (a force
         # push, deleting a branch, a history rewrite — harness/git_guard) is
         # refused before anything runs, whatever the posture.

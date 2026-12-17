@@ -103,6 +103,8 @@ NOT_READY_LINE = "The fence does not work on this PC: {why}."
 ONLY_WINDOWS = "the fence exists only on Windows"
 #: A fenced command that could not start fenced (nothing ran).
 REFUSED = "Nothing was run: this task's commands run only fenced, and {why}."
+#: Why, when a coding session's setup could not be read (review 2).
+UNREAD = "whether this session runs fenced could not be read"
 #: The model's own note (never a rule it can lift: the fence holds anyway).
 MODEL_NOTE = (
     "Your commands run fenced on this Windows PC: they can change files only inside this folder's copy and "
@@ -234,8 +236,10 @@ def fenced_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
     """The fence of the session a call of ``session_id`` belongs to (its own
     ``build:<id>`` or a helper of it), or None. From memory; after a restart
     from the session's stored setup (one read, then remembered). Keyed on
-    the session, never on a model argument. BLOCKING when it reads; never
-    raises."""
+    the session, never on a model argument. BLOCKING when it reads.
+    Raises :class:`FenceRefused` when a coding session's stored setup cannot
+    be read (review 2): whether it is fenced is unknown, so its command is
+    refused rather than run plainly."""
     thread = _thread_of(session_id)
     if not thread:
         return None
@@ -249,9 +253,9 @@ def fenced_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
 
         row = S.get_row(engine, thread)
         spec = clean_spec(S._setup(row).get(SETUP_KEY)) if row is not None else None
-    except Exception:  # noqa: BLE001 — unread is not remembered
+    except Exception:  # noqa: BLE001 — unread is not remembered, and nothing runs plainly
         log.warning("whether session %s is fenced could not be read", thread, exc_info=True)
-        return None
+        raise FenceRefused(UNREAD) from None
     with _LOCK:
         if len(_FENCED) >= _MAX_REMEMBERED:
             for key in [k for k, v in _FENCED.items() if v is None]:

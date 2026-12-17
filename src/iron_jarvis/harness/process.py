@@ -898,7 +898,12 @@ class ProcessStartTool(Tool):
         if is_build_call(ctx.session_id):
             from ..sandbox import fence as _fence
 
-            fence = await asyncio.to_thread(_fence.fenced_spec, ctx.session_id, getattr(ctx, "engine", None))
+            try:
+                fence = await asyncio.to_thread(_fence.fenced_spec, ctx.session_id, getattr(ctx, "engine", None))
+            except _fence.FenceRefused as exc:
+                # Review 2: unknown is refused, never run plainly.
+                return ToolResult(ok=False, error=_fence.REFUSED.format(why=str(exc).strip().rstrip(".")),
+                                  data={"confinement": _fence.CONFINEMENT_REFUSED})
         command = str(args.get("command") or "").strip()
         if not command:
             return ToolResult(ok=False, error="`command` is empty")

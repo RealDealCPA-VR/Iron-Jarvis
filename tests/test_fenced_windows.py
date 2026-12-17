@@ -302,7 +302,10 @@ def test_a_step_that_does_not_hold_makes_the_fence_not_ready_and_says_it_in_word
     monkeypatch.setattr(procs, "integrity_of", lambda pid: 0x2000)  # read as Medium: not fenced
     got = F.self_check(keep=False)
     assert got["ok"] is False and got["steps"]["low"]["ok"] is False
-    assert got["reason"] == "its check on this PC did not hold: a fenced program did not start at the fence's level"
+    # read as Medium, a fenced program is also one the code host's rule would serve (review 2)
+    assert got["steps"]["no_code_host"]["ok"] is False
+    assert got["reason"] == ("its check on this PC did not hold: a fenced program did not start at the fence's level; "
+                             "a fenced program could use the helper that runs Iron Jarvis's coding tools")
     assert "_" not in got["reason"]
 
 
@@ -877,7 +880,7 @@ def test_the_fence_check_command_and_the_health_row_say_the_trial(monkeypatch):
     row = doctor.check_fence()
     assert row["ok"] is False
     assert row["detail"].startswith("Fence for night tasks: does not work on this PC: its check on this PC did "
-                                    "not hold: a fenced program did not start at the fence's level.")
+                                    "not hold: a fenced program did not start at the fence's level;")
 
 
 # --------------------------------------------------------------------------- #
@@ -1162,3 +1165,34 @@ def test_a_fenced_program_counts_as_fenced_before_it_runs_its_first_instruction(
     finally:
         procs.kill_tree(p)
         procs.release(p)
+
+
+@pytest.mark.parametrize("tool", ["shell", "process_start"])
+async def test_a_coding_session_whose_setup_cannot_be_read_runs_nothing_plainly(platform, tmp_path, monkeypatch,
+                                                                                tool):
+    """Review 2: after a restart nothing is in memory; when the session's
+    stored setup cannot be read, whether it is fenced is unknown, so its
+    command is refused in words (never run plainly), and the next read is
+    tried again (an unread answer is not remembered)."""
+    from iron_jarvis.harness import sessions as S
+
+    work = tmp_path / "work"
+    work.mkdir()
+    thread = f"unread-{tool}"
+
+    def _broken(*a, **k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(S, "get_row", _broken)
+    ctx = _ctx(platform, work, thread)
+    args = {"command": _py("open('made.txt','w').write('x')")}
+    if tool == "process_start":
+        args["until_exit"] = True
+    res = await platform.registry.invoke(tool, args, ctx, platform.permissions, session_allow={tool})
+    assert res.ok is False
+    assert res.data["confinement"] == F.CONFINEMENT_REFUSED
+    assert res.error == F.REFUSED.format(why=F.UNREAD)
+    assert not (work / "made.txt").exists()
+    assert _ledger(platform, thread, tool) == ["fenced-refused"]
+    monkeypatch.undo()
+    assert F.fenced_spec(f"build:{thread}", platform.engine) is None  # read again: not a fenced session
