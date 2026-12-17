@@ -87,15 +87,13 @@ def _task_titles(db: Any, ids: list[str]) -> dict[str, tuple[str, str]]:
     work record's title when the run is on record, else its task's first
     line as the record would write it."""
     from ..core.models import Session as RunRow
-    from ..goals.goal_list import shown_task
+    from ..goals.goal_list import shown_task_of
 
     out: dict[str, tuple[str, str]] = {}
     for chunk in _chunks(ids):
-        for sid, task, origin in db.exec(
-            select(RunRow.id, RunRow.task, RunRow.origin).where(RunRow.id.in_(chunk))  # type: ignore[attr-defined]
-        ):
-            shown = str(shown_task(task, origin) or "").strip()
-            out[str(sid)] = (_short(shown.splitlines()[0] if shown else ""), str(origin or ""))
+        for run in db.exec(select(RunRow).where(RunRow.id.in_(chunk))):  # type: ignore[attr-defined]
+            shown = str(shown_task_of(run) or "").strip()
+            out[str(run.id)] = (_short(shown.splitlines()[0] if shown else ""), str(run.origin or ""))
         recorded = [f"{KIND_RUN}:{i}" for i in chunk]
         for eid, title in db.exec(select(WorkEntry.id, WorkEntry.title).where(WorkEntry.id.in_(recorded))):  # type: ignore[attr-defined]
             sid = str(eid)[len(KIND_RUN) + 1 :]
