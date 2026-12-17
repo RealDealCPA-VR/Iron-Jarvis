@@ -53,8 +53,12 @@ TYPE_WORDS = {
     "scatter": "scatter chart", "stacked": "stacked bar chart", "bar_line": "bar and line chart",
 }
 
-#: ``![title](<path>.chart.json)`` alone on a line: where a document places a chart.
-PLACE_RX = re.compile(r"^[ \t]*!\[([^\]\n]{0,200})\]\(\s*<?([^()<>\n]{1,1000}?\.chart\.json)>?\s*\)[ \t]*$", re.I | re.M)
+#: ``![title](<path>.chart.json)`` alone on a line (a Windows line end too):
+#: where a document places a chart.
+PLACE_RX = re.compile(r"^[ \t]*!\[([^\]\n]{0,200})\]\(\s*<?([^()<>\n]{1,1000}?\.chart\.json)>?\s*\)[ \t\r]*$", re.I | re.M)
+#: The same picture of a chart anywhere else (in a list, inside a sentence):
+#: no writer can draw it there, so it is refused, never dropped.
+STRAY_RX = re.compile(r"!\[[^\]\n]{0,200}\]\(\s*<?([^()<>\n]{1,1000}?\.chart\.json)>?\s*\)", re.I)
 
 
 class ChartRefused(ValueError):
@@ -428,6 +432,7 @@ __all__ = [
     "CHART_TYPES",
     "ChartRefused",
     "PLACE_RX",
+    "STRAY_RX",
     "chart_bytes",
     "chart_compare",
     "chart_table",

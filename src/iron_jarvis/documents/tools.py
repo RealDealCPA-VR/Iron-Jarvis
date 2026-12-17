@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import re
 from pathlib import Path
 from typing import Any
 
@@ -537,6 +538,10 @@ class WriteDocumentTool(Tool):
             # Idea 34-c: a saved chart placed by a line ![title](x.chart.json),
             # read (through the read gate) BEFORE anything is written.
             content, wanted = _place_charts(written["content"], target, args.get("kind"), ctx)
+            pictures = [w for w in wanted if not w.get("inline")]
+            # A Word document's pictures go in after the write; what was there
+            # before is held so a placeholder never reaches the user.
+            prior = target.read_bytes() if pictures and target.is_file() else None
             out = write_document(
                 target,
                 content,
@@ -544,8 +549,14 @@ class WriteDocumentTool(Tool):
                 options=cleaned or None,
                 warnings=warns,
             )
-            if wanted:
-                _put_chart_pictures(out, wanted)
+            if pictures:
+                try:
+                    done = _put_chart_pictures(out, pictures)
+                except BaseException:
+                    _put_back(out, prior)
+                    raise
+                placed.extend(w for w in wanted if w.get("inline") or w["token"] in done)
+            else:
                 placed.extend(wanted)
             return out
 
@@ -719,7 +730,8 @@ class ChartPlaceRefused(ValueError):
 #: Idea 34-c: the kinds of file that get a placed chart as a PICTURE; any
 #: other kind gets its numbers as a table.
 _PICTURE_KINDS = ("docx", "html", "htm")
-_CHART_TOKEN = "IJCHARTPLACE{n}"
+_CHART_PLACEHOLDER = "IJCHARTPLACE"
+_CHART_TOKEN = _CHART_PLACEHOLDER + "{n}"
 _MAX_PLACED = 20
 
 
@@ -732,7 +744,7 @@ def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "t
     raises :class:`ChartPlaceRefused` before anything is written. BLOCKING."""
     import base64
 
-    from .chart_file import PLACE_RX, ChartRefused, chart_table, read_chart, render_png, title_of
+    from .chart_file import PLACE_RX, STRAY_RX, ChartRefused, chart_table, read_chart, render_png, title_of
 
     if not isinstance(content, str) or ".chart.json" not in content.lower():
         return content, []
@@ -759,48 +771,89 @@ def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "t
         entry = {"name": p.name, "title": title, "chart": chart, "token": _CHART_TOKEN.format(n=len(wanted) + 1)}
         if fmt == "docx":
             wanted.append(entry)
-            return entry["token"]
+            return _own_block(content, m, entry["token"])
         if fmt in ("html", "htm"):
             png = base64.b64encode(render_png(chart)).decode("ascii")
             wanted.append({**entry, "inline": True})
-            return f"![{title}](data:image/png;base64,{png})"
+            return _own_block(content, m, f"![{title}](data:image/png;base64,{png})")
         wanted.append({**entry, "inline": True})
-        return chart_table(chart)
-
+        return _own_block(content, m, chart_table(chart))
 
     out = PLACE_RX.sub(one, content)
+    stray = STRAY_RX.search(out)
+    if stray:
+        raw = stray.group(1).strip()
+        raise ChartPlaceRefused(
+            f"the chart {raw} is not on a line of its own (write it as a line ![title]({raw}))"
+        )
     return out, wanted
 
 
-def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> None:
+def _own_block(content: str, m: "re.Match[str]", block: str) -> str:
+    """*block* (a placeholder, a picture or a numbers table) standing in for
+    the chart line *m* of *content*, with a blank line above and below it
+    wherever the line next to it holds words: markdown runs a line with no
+    blank line around it into its neighbours' paragraph (or into the table
+    above it as one more row), and the placeholder would never be found."""
+    before = content[: m.start()]
+    after = content[m.end():]
+    above = before[:-1].rsplit("\n", 1)[-1] if before else ""
+    below = after[1:].split("\n", 1)[0] if after else ""
+    return ("\n" if above.strip() else "") + block + ("\n" if below.strip() else "")
+
+
+def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]":
     """Idea 34-c: each placeholder paragraph of the Word document *path*
-    becomes its chart, drawn on this PC (``chart_file.render_png``), centred,
-    6 inches wide, its title as the picture's alternative text. Saved beside,
-    then swapped. BLOCKING."""
+    (in the body or a table's cell) becomes its chart, drawn on this PC
+    (``chart_file.render_png``), centred, 6 inches wide, its title as the
+    picture's alternative text. Saved beside, then swapped. Returns the
+    placeholders replaced; one left anywhere in the document raises
+    :class:`ChartPlaceRefused` with nothing saved. BLOCKING."""
     todo = [w for w in wanted if not w.get("inline")]
     if not todo:
-        return
+        return set()
     import docx
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
     from docx.shared import Inches
+    from docx.text.paragraph import Paragraph
 
     from ..tools.base import atomic_target
     from .chart_file import render_png
 
     doc = docx.Document(str(path))
     by_token = {w["token"]: w for w in todo}
-    for para in doc.paragraphs:
+    done: set[str] = set()
+    paras = [Paragraph(p, doc._body) for p in doc.element.body.iter(qn("w:p"))]
+    for para in paras:
         w = by_token.get(para.text.strip())
-        if w is None:
+        if w is None or w["token"] in done:
             continue
+        done.add(w["token"])
         para.clear()
         para.alignment = WD_ALIGN_PARAGRAPH.CENTER
         para.add_run().add_picture(io.BytesIO(render_png(w["chart"])), width=Inches(6.0))
         for pr in para._p.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"):
             pr.set("descr", w["title"])
             pr.set("title", w["title"])
+    left = [w for w in todo if w["token"] not in done]
+    if left or any(_CHART_PLACEHOLDER in para.text for para in paras):
+        names = ", ".join(sorted({w["name"] for w in (left or todo)}))
+        raise ChartPlaceRefused(f"the chart {names} could not be put in the document as a picture")
     with atomic_target(path) as tmp:
         doc.save(str(tmp))
+    return done
+
+
+def _put_back(path: Path, prior: "bytes | None") -> None:
+    """The file *path* as it was before a write whose charts could not go in:
+    its old bytes, or no file when it is new. BLOCKING."""
+    from ..tools.base import atomic_write_bytes
+
+    if prior is None:
+        path.unlink(missing_ok=True)
+    else:
+        atomic_write_bytes(path, prior)
 
 
 def _placed_words(placed: "list[dict[str, Any]]") -> str:

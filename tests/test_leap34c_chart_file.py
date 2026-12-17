@@ -199,6 +199,114 @@ def test_any_other_file_gets_the_chart_as_its_numbers_or_a_picture(app, name, ex
     assert expect in text and "sales.chart.json" not in text
 
 
+#: A chart line with words directly above and below it, no blank line: the
+#: shape a model writes when told only "write a line ![title](path)".
+_TIGHT = "# Report\n\nHere is the chart:\n![Sales](sales.chart.json)\nAs you see, it rose."
+
+
+def test_a_chart_line_with_words_right_above_and_below_is_still_a_picture_in_word(app):
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": "tight.docx", "content": _TIGHT})
+    assert res.ok, res.error
+    assert "placed 1 chart(s) from sales.chart.json" in res.output
+    d = docx.Document(str(ws / "tight.docx"))
+    assert len(d.inline_shapes) == 1
+    texts = [p.text for p in d.paragraphs]
+    assert "Here is the chart:" in texts and "As you see, it rose." in texts
+    assert not any("IJCHART" in t for t in texts)
+    # Right under a table, a line with no blank line would be one more row.
+    res = write(platform, ctx, {"path": "under_table.docx", "content": (
+        "| a | b |\n|---|---|\n| 1 | 2 |\n![Sales](sales.chart.json)\nAfter."
+    )})
+    assert res.ok, res.error
+    d = docx.Document(str(ws / "under_table.docx"))
+    cells = [c.text for t in d.tables for row in t.rows for c in row.cells]
+    assert len(d.inline_shapes) == 1 and not any("IJCHART" in c for c in cells)
+
+
+@pytest.mark.parametrize("name", ["notes.md", "notes.txt", "page.html"])
+def test_a_chart_line_with_words_right_above_and_below_stands_as_its_own_block(app, name):
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": name, "content": _TIGHT})
+    assert res.ok, res.error
+    text = (ws / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+    if name == "page.html":
+        # The picture is not inside the words' paragraph.
+        para = re.search(r"<p>[^<]*Here is the chart:.*?</p>", text, re.S)
+        assert para and "<img" not in para.group(0) and "data:image/png;base64," in text
+        return
+    # The numbers table has a blank line above its title and below its last row,
+    # so neither neighbour becomes a row or a heading of it.
+    assert "Here is the chart:\n\n**Sales ($)**\n\n| Label |" in text
+    assert "| Q3 | 9 | 7 |\n\nAs you see, it rose." in text
+
+
+def test_a_chart_line_with_windows_line_ends_is_placed_too(app):
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": "crlf.docx", "content": _TIGHT.replace("\n", "\r\n")})
+    assert res.ok, res.error
+    assert "placed 1 chart(s)" in res.output and len(docx.Document(str(ws / "crlf.docx")).inline_shapes) == 1
+
+
+@pytest.mark.parametrize("name", ["list.docx", "list.md", "list.html"])
+@pytest.mark.parametrize("line", ["- first\n- ![Sales](sales.chart.json)", "See ![Sales](sales.chart.json) here."])
+def test_a_chart_not_on_a_line_of_its_own_is_refused_never_dropped(app, name, line):
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": name, "content": f"# Report\n\n{line}\n"})
+    assert not res.ok and "is not on a line of its own" in res.error and "nothing was written" in res.error
+    assert not (ws / name).exists()
+
+
+def test_a_placeholder_in_a_tables_cell_becomes_the_picture_there(app, monkeypatch):
+    from iron_jarvis.documents import tools as T
+
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    real = T.write_document
+
+    def into_a_cell(path, content, **kw):
+        return real(path, content.replace("\n\nIJCHARTPLACE1\n\n", "\n\n| a | b |\n|---|---|\n| IJCHARTPLACE1 | x |\n\n"), **kw)
+
+    monkeypatch.setattr(T, "write_document", into_a_cell)
+    res = write(platform, ctx, {"path": "cell.docx", "content": _TIGHT})
+    assert res.ok, res.error
+    d = docx.Document(str(ws / "cell.docx"))
+    cells = [c.text for t in d.tables for row in t.rows for c in row.cells]
+    assert len(d.inline_shapes) == 1 and "x" in cells and not any("IJCHART" in c for c in cells)
+
+
+@pytest.mark.parametrize("how", ["joined", "twice"])
+def test_a_placeholder_left_in_a_word_document_is_refused_and_the_file_put_back(app, monkeypatch, how):
+    from iron_jarvis.documents import tools as T
+
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    real = T.write_document
+
+    def joins(path, content, **kw):
+        # A writer that runs the placeholder into the words around it, or
+        # leaves a second copy of it beside the one that is replaced.
+        swap = " IJCHARTPLACE1 " if how == "joined" else "\n\nIJCHARTPLACE1\n\nIJCHARTPLACE1 again\n\n"
+        return real(path, content.replace("\n\nIJCHARTPLACE1\n\n", swap), **kw)
+
+    monkeypatch.setattr(T, "write_document", joins)
+    res = write(platform, ctx, {"path": "new.docx", "content": _TIGHT})
+    assert not res.ok and "the chart sales.chart.json could not be put in" in res.error
+    assert "nothing was written" in res.error
+    assert not (ws / "new.docx").exists(), "a new file is taken away"
+    monkeypatch.setattr(T, "write_document", real)
+    assert write(platform, ctx, {"path": "old.docx", "content": "Kept words."}).ok
+    before = (ws / "old.docx").read_bytes()
+    monkeypatch.setattr(T, "write_document", joins)
+    res = write(platform, ctx, {"path": "old.docx", "content": _TIGHT})
+    assert not res.ok and "placed" not in (res.output or "")
+    assert (ws / "old.docx").read_bytes() == before, "the file is put back as it was"
+
+
 def test_a_chart_that_cannot_be_read_writes_nothing(app, monkeypatch):
     _a, platform, ctx, ws = app
     res = write(platform, ctx, {"path": "report.docx", "content": "![Sales](missing.chart.json)"})
