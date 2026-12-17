@@ -16,7 +16,7 @@
  * Session tab.
  */
 import React from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => {
@@ -79,6 +79,15 @@ import {
   fixRequestTitle,
   nothingWords,
 } from "@/components/team/FixRequestButton";
+
+// The button loads its copy helper with a dynamic import on the first press.
+// A cold load of that module on a busy runner took longer than waitFor's one
+// second (v1.758.0's Release run: "Making the report…" still shown), so it
+// is loaded once here, before any press, and every wait below waits only for
+// the button's own work.
+beforeAll(async () => {
+  await import("@/components/settings/MaintenanceTools");
+}, 60_000);
 import { ModelTeam } from "@/components/settings/ModelTeam";
 import { SessionRail } from "@/components/harness/HarnessSessionRail";
 import { decodeSessionView } from "@/lib/buildSessions";
