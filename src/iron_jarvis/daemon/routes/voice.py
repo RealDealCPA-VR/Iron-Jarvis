@@ -31,17 +31,24 @@ class _TranscribeBody(TranscribeBody):
 
 
 class _SpeakBody(BaseModel):
-    """One sentence to read in the natural voice (next leaps 37-a). The
-    page splits a reply into sentences; ``text`` over
-    ``voice_speak.MAX_CHARS`` is refused (413), never cut. ``thread_id`` and
-    ``local_only`` are the chat's, as dictation sends them: this PC's voice
-    keeps every word here, so they change nothing yet (37-d reads them)."""
+    """One sentence to read aloud (next leaps 37-a). The page splits a reply
+    into sentences; ``text`` over ``voice_speak.MAX_CHARS`` is refused (413),
+    never cut. ``thread_id`` and ``local_only`` are the chat's, as dictation
+    sends them, and ``session_id`` the run's (a run's page): with OpenAI's
+    voice chosen (37-d) a Local only chat or run is refused (409), nothing
+    sent. This PC's voice keeps every word here, so they change nothing for
+    it."""
 
     text: str = Field(default="", max_length=20000)
     voice: str = ""
     speed: float = 1.0
-    thread_id: str = ""
+    thread_id: str = Field(default="", max_length=200)
     local_only: bool = False
+    session_id: str = Field(default="", max_length=200)
+    #: 37-d: which voice the page asks for: "" (whichever reads replies),
+    #: "this_pc" (the natural voice: a Local only chat's reading, or OpenAI's
+    #: failed, while OpenAI's voice is chosen) or "openai".
+    engine: str = Field(default="", max_length=20)
     #: The page's reading this sentence belongs to (Stop names it).
     reply: str = Field(default="", max_length=80)
     #: Settings' "Hear a sample": read once the files are here, whichever
@@ -117,14 +124,17 @@ class SpeechKeptHere(LocalOnlyRefused):
     so the app's one handler answers it: 409 ``{detail, code: "local_only",
     provider, model}``."""
 
-    def __init__(self, provider: str, who: str) -> None:
+    def __init__(self, provider: str, who: str, words: str = "") -> None:
         self.provider = str(provider or "")
         self.model = ""
         ProviderError.__init__(
             self,
-            f"This chat is local only, so nothing was sent to {who} for "
-            "speech-to-text. Use the offline speech model or a speech server on "
-            "this network, or type the message.",
+            words
+            or (
+                f"This chat is local only, so nothing was sent to {who} for "
+                "speech-to-text. Use the offline speech model or a speech server on "
+                "this network, or type the message."
+            ),
             transient=False,
         )
 
@@ -377,17 +387,66 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/voice/speak")
     async def voice_speak(body: _SpeakBody) -> Response:
-        """One sentence in the natural voice, as a WAV file. 413 over the
-        limit, 429 with four in hand, 409 once stopped, 503 in words when this
-        PC's voice is not chosen (a ``sample`` skips only that), not
-        downloaded or could not start (the page then reads with the Windows
-        voice and says why, D-37.4)."""
+        """One sentence read aloud, as a WAV file. 413 over the limit, 429
+        with four in hand, 409 once stopped, 503 in words when this PC's
+        voice is not chosen (a ``sample`` skips only that), not downloaded or
+        could not start (the page then reads with the Windows voice and says
+        why, D-37.4).
+
+        37-d: with OpenAI's voice chosen and a key saved, a sentence the page
+        does not ask of the natural voice (``engine: "this_pc"``) is read by
+        OpenAI, except for a Local only chat or run: 409 ``local_only`` with
+        :data:`voice_speak.KEPT_HERE` (``SpeechKeptHere``), decided before
+        the key is read. A failure is 503 with words that name OpenAI; it is
+        never sent anywhere else."""
         text = str(body.text or "")
         if len(text.strip()) > _vs.MAX_CHARS:
             raise HTTPException(413, f"A sentence to read aloud may be at most {_vs.MAX_CHARS} characters.")
+        want = str(body.engine or "").strip().lower()
+        cloud_asked = (
+            _vs.backend_of(d.platform.config) == _vs.CLOUD and want != "this_pc" and not body.sample
+        )
+        if cloud_asked:
+            # Local only is decided FIRST: before the key is read, before
+            # anything could be sent.
+            from ...providers import egress as _egress
+
+            keep = await _egress.effective_local_only(
+                getattr(d.platform, "engine", None), body.local_only, body.thread_id
+            )
+            if not keep and body.session_id:
+                keep = await asyncio.to_thread(_vs.run_keeps_here, d.platform, body.session_id)
+            if keep:
+                words = await asyncio.to_thread(_vs.kept_here_words, d.platform)
+                raise SpeechKeptHere(_vs.CLOUD, "OpenAI", words)
         cap = await asyncio.to_thread(_vs.speak_capability, d.platform)
+        if cloud_asked and cap["engine"] == _vs.CLOUD:
+            key = await asyncio.to_thread(_vs.openai_key, d.platform)
+            if not key:  # removed since the status was read
+                now = await asyncio.to_thread(_vs.speak_capability, d.platform)
+                raise HTTPException(503, now["words"])
+            local = cap["fallback"]
+
+            async def cloud(sentence: str) -> bytes:
+                return await _vs.speak_cloud(sentence, key, local)
+
+            try:
+                wav = await _vs.service_for(_home()).speak(text, reply=body.reply, cloud=cloud)
+            except _vs.SpeakRefused as exc:
+                raise HTTPException(exc.status, exc.words) from None
+            return Response(content=wav, media_type="audio/wav")
+        if want == _vs.CLOUD:
+            # OpenAI's voice was asked for by name, but it does not read
+            # replies now (not chosen, or no key): nothing is sent.
+            raise HTTPException(503, cap["words"])
+        ready = cap["download"]["state"] == _vm.READY
         # A sample needs only the files; a reply also needs the voice chosen.
-        if not (cap["available"] or (body.sample and cap["download"]["state"] == _vm.READY)):
+        # With OpenAI's voice chosen, the page asks the natural voice by name
+        # for what OpenAI's does not read (a Local only chat, a failure).
+        natural = cap["engine"] == "this_pc" or (
+            ready and (body.sample or (want == "this_pc" and cap["backend"] == _vs.CLOUD))
+        )
+        if not natural:
             raise HTTPException(503, cap["words"])
         voice = body.voice if body.voice in _vm.VOICES else cap["voice"]
         try:

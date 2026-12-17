@@ -114,7 +114,8 @@ def test_the_two_settings_rows_go_through_the_writer_with_undo(client, monkeypat
     _downloaded(client, monkeypatch)
     schema = {row["key"]: row for row in client.get("/settings/schema").json()["settings"]}
     backend = schema["voice_speak_backend"]
-    assert [o["value"] for o in backend["options"]] == ["this_pc", "system"]
+    # 37-d added OpenAI's voice, the third choice (tests/test_leap37d_cloud_voice.py).
+    assert [o["value"] for o in backend["options"]] == ["this_pc", "system", "openai"]
     assert backend["section"] == "Voice" and backend["tier"] == "allow"
     assert [o["value"] for o in schema["voice_speak_voice"]["options"]] == list(M.VOICES)
 

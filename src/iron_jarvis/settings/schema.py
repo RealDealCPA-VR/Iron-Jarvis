@@ -589,15 +589,23 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="ask", section="Voice",
       options=(("this_pc", "On this PC (default)"), ("openai", "OpenAI")),
       aliases=("dictation", "speech to text", "voice typing", "whisper")),
-    # Next leaps 37-a: how replies are read aloud. Both stay on this PC (no
-    # cost, nothing sent): allow tier, a ledger row with Undo like every row.
+    # Next leaps 37-a: how replies are read aloud. The first two stay on this
+    # PC (no cost, nothing sent): allow tier, a ledger row with Undo like
+    # every row. 37-d: OpenAI's voice sends each sentence to OpenAI and is
+    # billed per use: chat's change to it asks every time (floor_when), and
+    # Settings offers it only once an OpenAI key is on Connections.
     S("voice_speak_backend", "Voice: how replies are read", "models", "enum",
       "The natural voice runs on this PC and reads replies once it is downloaded (Settings, Voice: Download "
       "the natural voice); until then this computer's own voice reads them, and if the natural voice cannot "
-      "start, this computer's own voice reads that reply and says why. No words are sent anywhere to be read.",
-      tier="allow", section="Voice",
-      options=(("this_pc", "Natural voice on this PC (default)"), ("system", "This computer's own voice")),
-      aliases=("natural voice", "read aloud voice", "spoken replies voice", "text to speech", "tts")),
+      "start, this computer's own voice reads that reply and says why. With either, no words are sent "
+      "anywhere to be read. OpenAI's voice, offered once an OpenAI key is on Connections, sends each "
+      "sentence of a reply to OpenAI with that key, billed per use; a Local only chat's replies are still "
+      "read on this PC, and if OpenAI cannot read one, this PC reads it and says why.",
+      tier="allow", floor_when=("openai",), section="Voice",
+      options=(("this_pc", "Natural voice on this PC (default)"), ("system", "This computer's own voice"),
+               ("openai", "OpenAI voice (billed per use)")),
+      aliases=("natural voice", "read aloud voice", "spoken replies voice", "text to speech", "tts",
+               "openai voice", "read replies with openai")),
     S("voice_speak_voice", "Voice: the natural voice to use", "models", "enum",
       "Which natural voice reads replies when they are read on this PC.",
       tier="allow", section="Voice",

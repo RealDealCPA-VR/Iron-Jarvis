@@ -26,6 +26,21 @@ page). This PC's voice is used only when its files are downloaded
 always has, and Settings offers the download. When this PC's voice cannot
 start, the page reads that reply with the Windows voice and says why in one
 line (D-37.4); a cloud voice is never used here.
+
+OPENAI'S VOICE, ONLY IF YOU PICK IT (next leaps 37-d, R5.31):
+``voice_speak_backend = "openai"`` reads each sentence through OpenAI's speech
+endpoint (:data:`CLOUD_URL`) with the OpenAI key saved on Connections
+(:func:`speak_cloud`). It is used ONLY when that value is chosen AND a key is
+there: an OpenAI key saved for chat never reaches it, and with no key the
+replies stay on this PC (the status says why). Its sentences take the same
+four places and the same Stop as the natural voice's. Under Local only (the
+chat's flag, its saved switch read FAIL CLOSED, a Local only run's row or the
+bus's memory of it) ``POST /voice/speak`` refuses it with 409 and the
+``SpeechKeptHere`` words dictation uses, before the key is read
+(:data:`KEPT_HERE`), and the page reads that chat with this PC's voice
+(:func:`local_engine`: the natural voice once downloaded, else this
+computer's own). A failure is said by name (:data:`CLOUD_FELL_BACK`, one call,
+never another provider); the page then reads with this PC's voice.
 """
 
 from __future__ import annotations
@@ -60,8 +75,26 @@ START_S = 20.0
 REAP_S = 2.0
 WORKER_SUBCOMMAND = "tts-worker"
 
-BACKENDS = ("this_pc", "system")
+BACKENDS = ("this_pc", "system", "openai")
 DEFAULT_BACKEND = "this_pc"
+#: 37-d: the one cloud voice, read only when it is chosen.
+CLOUD = "openai"
+CLOUD_URL = "https://api.openai.com/v1/audio/speech"
+CLOUD_MODEL = "gpt-4o-mini-tts"
+CLOUD_VOICE = "coral"
+#: How long OpenAI has to send one sentence back.
+CLOUD_S = 20.0
+#: The longest answer kept (a sentence of at most 400 characters is far less).
+CLOUD_MAX_BYTES = 8 * 1024 * 1024
+#: What reads when OpenAI's voice does not (:func:`local_engine`), in words.
+LOCAL_NAMES = {"this_pc": "the natural voice on this PC", "system": "this computer's own voice"}
+#: The start of every refusal of OpenAI's voice that the page shows as its line.
+CLOUD_COULD_NOT = "OpenAI's voice could not read it"
+#: What the page says when OpenAI's voice could not read a sentence.
+CLOUD_FELL_BACK = CLOUD_COULD_NOT + " ({why}), so {local} read it."
+#: A Local only chat with OpenAI's voice chosen: the words dictation's
+#: refusal starts with (``routes/voice.SpeechKeptHere``), for reading aloud.
+KEPT_HERE = "This chat is local only, so nothing was sent to OpenAI to be read aloud; {local} read it."
 
 #: What the page says when this PC's voice could not read a reply (D-37.4).
 FELL_BACK = "The natural voice could not start ({why}), so this computer's own voice read it."
@@ -119,6 +152,126 @@ class SpeakRefused(Exception):
         super().__init__(words)
         self.status = status
         self.words = words
+
+
+def local_engine(ready: bool) -> str:
+    """What reads when OpenAI's voice does not: the natural voice once its
+    files are here, else this computer's own."""
+    return "this_pc" if ready else "system"
+
+
+def openai_key(platform: Any) -> str:
+    """The OpenAI key saved on Connections, or "" (BLOCKING: a vault read).
+    The same key dictation uses when OpenAI is picked for it; never logged."""
+    try:
+        return str(platform.secrets.get("openai_api_key") or "")
+    except Exception:  # noqa: BLE001 — a vault miss is no key
+        return ""
+
+
+def fit_wav_sizes(wav: bytes) -> bytes:
+    """A WAV streamed before its length was known carries 0xFFFFFFFF (or 0)
+    for its RIFF and data sizes; some players refuse it. Write the real sizes.
+    Anything that is not a RIFF/WAVE file comes back as it was."""
+    if len(wav) < 12 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        return wav
+    out = bytearray(wav)
+    out[4:8] = (len(out) - 8).to_bytes(4, "little")
+    at = 12
+    while at + 8 <= len(out):
+        cid = bytes(out[at:at + 4])
+        size = int.from_bytes(out[at + 4:at + 8], "little")
+        if cid == b"data":
+            out[at + 4:at + 8] = (len(out) - at - 8).to_bytes(4, "little")
+            break
+        if size == 0xFFFFFFFF:
+            break
+        at += 8 + size + (size & 1)
+    return bytes(out)
+
+
+async def speak_cloud(text: str, key: str, local: str, *, timeout: float | None = None) -> bytes:
+    """One sentence read by OpenAI's voice: ONE request to :data:`CLOUD_URL`,
+    never another provider. Raises :class:`SpeakRefused` (503) with
+    :data:`CLOUD_FELL_BACK` words that name OpenAI; the key and OpenAI's own
+    answer text are in no word and no log line."""
+    import httpx  # noqa: PLC0415 — lazy: off the natural voice's path
+
+    from .core import http as _http  # noqa: PLC0415
+
+    budget = CLOUD_S if timeout is None else timeout
+    words_local = LOCAL_NAMES.get(local, LOCAL_NAMES["system"])
+
+    def refused(why: str, logged: str) -> SpeakRefused:
+        try:
+            log.warning("OpenAI's voice could not read a sentence: %s", logged)
+        except Exception:  # noqa: BLE001
+            pass
+        return SpeakRefused(503, CLOUD_FELL_BACK.format(why=why, local=words_local))
+
+    body = {"model": CLOUD_MODEL, "voice": CLOUD_VOICE, "input": text, "response_format": "wav"}
+    async def ask() -> Any:
+        async with _http.async_client(timeout=budget) as client:
+            return await client.post(CLOUD_URL, json=body, headers={"Authorization": f"Bearer {key}"})
+
+    try:
+        # httpx bounds each phase; this bounds the whole sentence.
+        resp = await asyncio.wait_for(ask(), timeout=budget)
+    except (httpx.TimeoutException, asyncio.TimeoutError):
+        raise refused(f"OpenAI did not answer within {int(budget)} seconds", "timed out") from None
+    except httpx.HTTPError as exc:
+        raise refused("OpenAI could not be reached", type(exc).__name__) from None
+    status = resp.status_code
+    if status in (401, 403):
+        raise refused("OpenAI did not accept the saved key", f"status {status}")
+    if status == 429:
+        raise refused("OpenAI's limit for your key was reached", "status 429")
+    if status != 200:
+        raise refused(f"OpenAI answered with an error ({status})", f"status {status}")
+    wav = resp.content or b""
+    if len(wav) > CLOUD_MAX_BYTES or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        raise refused("OpenAI sent no sound back", f"an answer of {len(wav)} bytes that is not a WAV file")
+    return fit_wav_sizes(wav)
+
+
+def _session_row_local_only(engine: Any, session_id: str) -> "bool | None":
+    """A run's row says Local only (``options.local_only``): True / False, or
+    None when it could not be read. A missing row is False. BLOCKING."""
+    try:
+        from sqlmodel import select  # noqa: PLC0415
+
+        from .core.db import session_scope  # noqa: PLC0415
+        from .core.models import Session  # noqa: PLC0415
+
+        with session_scope(engine) as db:
+            row = db.exec(select(Session.id, Session.options_json).where(Session.id == session_id)).first()
+        if row is None:
+            return False
+        raw = row[1]
+        if not raw:
+            return False
+        opts = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(opts, dict):
+            return None
+        return opts.get("local_only") is True
+    except Exception:  # noqa: BLE001 — unsure: the caller keeps it here
+        return None
+
+
+def run_keeps_here(platform: Any, session_id: str) -> bool:
+    """A run whose words stay here: its row says Local only, the bus saw it
+    work under Local only, or its row could not be read (FAIL CLOSED).
+    BLOCKING (one indexed read)."""
+    sid = str(session_id or "").strip()[:80]
+    if not sid:
+        return False
+    bus = getattr(platform, "event_bus", None)
+    try:
+        if bus is not None and sid in getattr(bus, "_local_only_sessions", {}):
+            return True
+    except Exception:  # noqa: BLE001
+        return True
+    return _session_row_local_only(getattr(platform, "engine", None), sid) is not False
 
 
 def worker_argv() -> list[str]:
@@ -190,10 +343,20 @@ class SpeakService:
             lock = self._turns[id(loop)] = asyncio.Lock()
         return lock
 
-    async def speak(self, text: str, voice: str = "", speed: float = 1.0, reply: str = "") -> bytes:
+    async def speak(
+        self,
+        text: str,
+        voice: str = "",
+        speed: float = 1.0,
+        reply: str = "",
+        *,
+        cloud: "Callable[[str], Any] | None" = None,
+    ) -> bytes:
         """One sentence as WAV bytes. ``reply`` names the page's reading it
         belongs to (a Stop of that reading drops it; a new reading is not
-        touched). Raises :class:`SpeakRefused`."""
+        touched). ``cloud`` (37-d): an async call that makes the sentence
+        instead of the worker (OpenAI's voice), with the same four places,
+        the same order and the same Stop. Raises :class:`SpeakRefused`."""
         text = str(text or "").strip()
         if len(text) > MAX_CHARS:
             raise SpeakRefused(413, f"A sentence to read aloud may be at most {MAX_CHARS} characters.")
@@ -202,7 +365,8 @@ class SpeakService:
         reply = str(reply or "")[:80]
         with self._state:  # checked and counted under one lock
             if self._in_hand >= QUEUE_MAX:
-                raise SpeakRefused(429, "The natural voice already has four sentences in hand.")
+                who = "OpenAI's voice" if cloud is not None else "The natural voice"
+                raise SpeakRefused(429, f"{who} already has four sentences in hand.")
             if reply and reply in self._stopped:
                 raise SpeakRefused(409, "Stopped.")
             gen = self._gen
@@ -217,7 +381,10 @@ class SpeakService:
             async with self._turn():
                 if dropped():
                     raise SpeakRefused(409, "Stopped.")
-                wav = await asyncio.to_thread(self._speak_blocking, text, voice, speed)
+                if cloud is not None:
+                    wav = await cloud(text)
+                else:
+                    wav = await asyncio.to_thread(self._speak_blocking, text, voice, speed)
             if dropped():
                 raise SpeakRefused(409, "Stopped.")
             return wav
@@ -395,17 +562,46 @@ def voice_of(config: Any) -> str:
     return raw if raw in M.VOICES else M.DEFAULT_VOICE
 
 
+def kept_here_words(platform: Any) -> str:
+    """:data:`KEPT_HERE` for this PC now (the natural voice once downloaded,
+    else this computer's own). Reads no key. BLOCKING (a file check)."""
+    ready = M.download_for(platform.config.home).view()["state"] == M.READY
+    return KEPT_HERE.format(local=LOCAL_NAMES[local_engine(ready)])
+
+
 def speak_capability(platform: Any) -> dict[str, Any]:
-    """``{available, engine, backend, voice, voices, why, words, download}``:
-    ONE answer for the page, Settings and the doctor. ``engine`` is what
-    reads replies now: ``this_pc`` only when it is chosen AND its files are
-    here; else ``system``. Never raises."""
+    """``{available, engine, backend, voice, voices, why, words, download,
+    openai_key, fallback, kept_here}``: ONE answer for the page, Settings and
+    the doctor. ``engine`` is what reads replies now: ``openai`` only when it
+    is chosen AND an OpenAI key is on Connections (37-d); ``this_pc`` when the
+    natural voice is chosen (or OpenAI's is, with no key) AND its files are
+    here; else ``system``. ``fallback`` is what reads when OpenAI's voice does
+    not (a Local only chat, a failure) and ``kept_here`` the words a Local
+    only chat's reading shows then. BLOCKING (a vault read): run it off the
+    loop. Never raises."""
     cfg = platform.config
     home = cfg.home
     backend = backend_of(cfg)
     dl = M.download_for(home).view()
     ready = dl["state"] == M.READY
-    if backend == "system":
+    key_saved = bool(openai_key(platform))
+    local = local_engine(ready)
+    engine = "system"
+    if backend == "openai" and key_saved:
+        why = ""
+        words = (
+            "Replies are read by OpenAI's voice with your OpenAI key, billed per use by OpenAI. "
+            f"A Local only chat's replies are read by {LOCAL_NAMES[local]}."
+        )
+        engine = "openai"
+    elif backend == "openai":
+        why = "no_openai_key"
+        words = (
+            f"OpenAI's voice needs an OpenAI key on Connections; until one is there, {LOCAL_NAMES[local]} "
+            "reads replies."
+        )
+        engine = local
+    elif backend == "system":
         why, words = "system_chosen", "Replies are read by this computer's own voice (chosen in Settings, Voice)."
     elif not ready:
         why = "not_downloaded"
@@ -415,10 +611,14 @@ def speak_capability(platform: Any) -> dict[str, Any]:
         )
     else:
         why, words = "", "Replies are read by the natural voice on this PC."
-    available = backend == "this_pc" and ready
+        engine = "this_pc"
+    available = engine in ("this_pc", "openai")
     return {
         "available": available,
-        "engine": "this_pc" if available else "system",
+        "engine": engine,
+        "openai_key": key_saved,
+        "fallback": local,
+        "kept_here": KEPT_HERE.format(local=LOCAL_NAMES[local]),
         "backend": backend,
         "voice": voice_of(cfg),
         "voices": [{"id": vid, "name": name, "accent": accent} for vid, (name, accent) in M.VOICES.items()],
