@@ -174,6 +174,56 @@ def question_of(body: dict[str, Any], name: str, now: datetime | None = None) ->
     return out
 
 
+#: H-35 (part I): what the question's line (the card and the phone) says of
+#: the other computer's choices that were held back.
+CHOICES_HELD = "{n} choice{s} from {name} {was} held back because {it} looked like {kind}."
+#: ... and when a choice could not be checked at all.
+CHOICES_UNCHECKED = "The choices from {name} were held back because they could not be checked."
+
+
+def hold_back_choices(q: dict[str, Any], name: Any,
+                      question_held: bool = False) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+    """``(q, words, verdict)`` (H-35 part I): every choice of a question from
+    paired computer ``name`` scanned as the question's own words are
+    (``detect_injection``), each on its own. A choice that reads like an
+    order is held back: ``q`` keeps only the others, ``words`` says how
+    many were held back and why (the line, so the card and the phone say
+    it), and ``verdict`` is the first flagged scan (for the one
+    ``context.blocked``). A question whose own words were held back
+    (``question_held``) keeps no choice: they answer a question nobody sees.
+    Never raises: a scan that fails holds every choice back."""
+    from ..agents.inbound_scan import KIND_WORDS, OTHER_KIND
+
+    choices = [str(c) for c in (q.get("choices") or [])]
+    who = " ".join(str(name or "").split()) or "the other computer"
+    if not choices:
+        return q, "", None
+    if question_held:
+        return {**q, "choices": []}, "", None
+    kept: list[str] = []
+    held: list[dict[str, Any]] = []
+    try:
+        from ..computeruse.safety import detect_injection
+
+        for choice in choices:
+            verdict = detect_injection(choice)
+            if verdict.get("flagged"):
+                held.append(verdict)
+            else:
+                kept.append(choice)
+    except Exception:  # noqa: BLE001 — unsure: every choice is held back
+        log.warning("a question's choices could not be scanned; they are held back", exc_info=True)
+        return ({**q, "choices": []}, CHOICES_UNCHECKED.format(name=who),
+                {"flagged": True, "category": "unscanned", "reason": "the choices could not be checked"})
+    if not held:
+        return q, "", None
+    n = len(held)
+    kind = KIND_WORDS.get(str(held[0].get("category") or ""), OTHER_KIND)
+    words = CHOICES_HELD.format(n=n, s="" if n == 1 else "s", name=who, was="was" if n == 1 else "were",
+                                it="it" if n == 1 else "they", kind=kind)
+    return {**q, "choices": kept}, words, held[0]
+
+
 def phone_text(question: str, q: dict[str, Any]) -> str:
     """The question as a phone shows it: the words, the choices, where to answer."""
     text = str(question or "").strip()

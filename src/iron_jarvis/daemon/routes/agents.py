@@ -3882,6 +3882,20 @@ def register(app: FastAPI, d) -> None:
         )
         if _scanned.get("flagged"):
             files, notes = _held_back_files(files, notes)
+        if peer_question is not None:
+            # H-35 (part I): a paired computer's question offers choices the
+            # card shows and the phone reads out; each is scanned as the
+            # question's words are (``ask_back.hold_back_choices``). One that
+            # reads like an order is held back and the line says so (the
+            # card and the phone both show the line); the one
+            # ``context.blocked`` below is published for it.
+            peer_question, _choice_words, _choice_verdict = _AB.hold_back_choices(
+                peer_question, name, question_held=bool(_scanned.get("flagged"))
+            )
+            if _choice_words:
+                message = (message + "\n\n" if message else "") + _choice_words
+                if not _scanned.get("flagged") and _choice_verdict:
+                    _scanned = _choice_verdict
         if files:
             from ...tools.base import safe_path
 
