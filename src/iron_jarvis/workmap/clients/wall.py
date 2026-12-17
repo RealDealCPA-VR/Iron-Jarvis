@@ -10,8 +10,8 @@ block keeps to this exact folder, memory recall drops every chat passage).
 
 The rule (``may_tell``) is written out in the package docstring
 (``workmap/clients/__init__.py``, "The wall"). Text only: nothing here
-touches the disk (pinned with the disk calls patched to raise), except
-the one exception below.
+touches the disk (pinned with the disk calls patched to raise: :func:`turn_wall`
+and :func:`may_tell`), except the one exception below.
 
 One addition to the written rule, stricter only: a turn whose folder
 STRICTLY HOLDS a row's owned folder (a waiting home, a folder under a
@@ -20,9 +20,14 @@ map did not say so (``ClientMap.spans`` knows only the folders it holds; the
 row's own path proves the Clients-type folder below the turn's). A chat on
 ``Documents`` is never told the titles under ``Documents\\Clients\\Smith``.
 
-One exception to "text only" (H-37): :func:`outside_and_map`, the wall of
-ANOTHER APP, reads the client list's own folders where they really are
-(``real.real_map``); every other wall here compares text.
+One exception to "text only" (H-37): the map :func:`turn_and_map`,
+:func:`outside_and_map` and :func:`map_for` hand back is the client list with
+its OWN folders also where they really are (``real.real_map``: local folders
+only, once per map), for the owner's walls and another app's alike, because
+the record keeps a folder another app wrote where it really is (H-37 review
+round 3: whatever order the app's record and the owner's client list came
+in). Rows and the turn's own folder are still compared as text, and
+:func:`turn_wall` and :func:`may_tell` never touch the disk.
 
 The turn in flight is a ContextVar, :data:`CURRENT`, mirroring
 ``providers/egress.LOCAL_ONLY`` and ``egress.scoped_frames``: the chat lanes
@@ -207,10 +212,23 @@ def _waiting_named(text: object, folder: object, cmap: ClientMap) -> frozenset[s
 
 
 def turn_and_map(engine: Any, folder: object, user_text: object) -> tuple[TurnWall, ClientMap]:
-    """:func:`turn_wall` and the map it was read from, for a caller that
-    then asks :func:`may_tell` about many rows (the work block). A map that
-    cannot be read gives ``ok=False`` and :data:`store.EMPTY_MAP`. BLOCKING;
-    never raises."""
+    """:func:`turn_wall` and the map, for a caller that then asks
+    :func:`may_tell` about many rows (the work block). The turn is worked out
+    from the client list AS RECORDED (text, like :func:`turn_wall`); the map
+    handed back is the client list WHERE IT REALLY IS (:func:`map_for`, H-37
+    review round 3), so a row an app wrote, kept where it really is, is the
+    client's whichever spelling the owner added the client by, and whenever.
+    A map that cannot be read gives ``ok=False`` and :data:`store.EMPTY_MAP`.
+    BLOCKING; never raises."""
+    turn, cmap = _turn_and_recorded_map(engine, folder, user_text)
+    if not turn.ok:
+        return turn, cmap
+    return turn, map_for(turn, cmap)
+
+
+def _turn_and_recorded_map(engine: Any, folder: object, user_text: object) -> tuple[TurnWall, ClientMap]:
+    """The turn and the client list AS RECORDED. Text only (never the
+    disk). BLOCKING (``store.load_map``); never raises."""
     key = _key(folder)
     try:
         cmap = store.load_map(engine)
@@ -251,9 +269,9 @@ def outside_and_map(engine: Any) -> tuple[TurnWall, ClientMap]:
     another app keep a path where it really is (``reported._paths``,
     ``mcpserver/app_work.task_folder``). Every such door asks here
     (``work_search``, ``running_block``, a workflow step's wall,
-    ``app_work``), so none can compare a real path with a recorded spelling.
-    The ONE place in this module that asks the disk (only the client list's
-    own folders, never another computer's). BLOCKING; never raises."""
+    ``app_work``), so none can compare a real path with a recorded spelling
+    (:func:`turn_and_map` reads it so for every wall since review round 3).
+    BLOCKING; never raises."""
     turn, cmap = turn_and_map(engine, "", "")
     if not turn.ok:
         return TurnWall(ok=False, folder_key="", outside=True), store.EMPTY_MAP
@@ -262,13 +280,15 @@ def outside_and_map(engine: Any) -> tuple[TurnWall, ClientMap]:
 
 
 def map_for(turn: Any, cmap: Any) -> Any:
-    """``cmap`` as ``turn`` must read it: for ANOTHER APP's wall
-    (``turn.outside``: an app's ``work_search``, a task or workflow run
-    another app started) the client list where it really is
-    (``real.real_map``, H-37); for every other wall the map as recorded
-    (text only). BLOCKING only for an outside wall; never raises."""
-    if not getattr(turn, "outside", False):
-        return cmap
+    """``cmap`` as every wall must read it: the client list where it really
+    is (``real.real_map``: each confirmed folder and waiting home ALSO by its
+    real path; kept on the map, so once per map). H-37: for another app's
+    wall; H-37 review round 3: for the OWNER's walls too, since the record
+    keeps a folder an app wrote where it really is (``reported._paths``,
+    ``app_work.task_folder``), and the owner may add the client by a
+    junction or an 8.3 name before or after. ``turn`` is kept for the
+    callers; it no longer changes the answer. BLOCKING (the client list's
+    own folders only, never another computer's); never raises."""
     from . import real
 
     return real.real_map(cmap)
@@ -282,8 +302,9 @@ def turn_wall(engine: Any, folder: object, user_text: object) -> TurnWall:
     cmap.names)`` finds in the OWNER's own words (``_compose_recall_query
     (body.messages)``; for a run, ``session.task``), never the model's. A map
     that cannot be read gives ``ok=False`` with the turn's ``folder_key``.
-    BLOCKING (``store.load_map``, cached). NEVER RAISES."""
-    return turn_and_map(engine, folder, user_text)[0]
+    BLOCKING (``store.load_map``, cached); text only (never the disk).
+    NEVER RAISES."""
+    return _turn_and_recorded_map(engine, folder, user_text)[0]
 
 
 def _row_owners(

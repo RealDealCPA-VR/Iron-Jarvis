@@ -17,9 +17,9 @@ THE RULES THIS MODULE KEEPS
   scans; it reaches the screen only as text.
 * Paths are kept only when absolute, never opened, and kept where they REALLY
   are on this PC (H-37: an 8.3 name, a junction or a link resolved, so the
-  wall's text compare sees the folder itself), unless the spelling as
-  written is a client's on the client list as recorded and the real one is
-  not (H-37 review: ``_paths``); another computer's path is never looked up.
+  wall's text compare sees the folder itself; every wall reads the client
+  list where it really is too, H-37 review round 3: ``_paths``); another
+  computer's path is never looked up.
 * A second report of the same chat updates its row (the app's own chat id
   when given, else the title's key on the same day), so a chat reported at
   each pause is one row.
@@ -34,7 +34,6 @@ from __future__ import annotations
 import json
 import re
 import threading
-import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -44,8 +43,6 @@ from ..core.db import session_scope, storable_text
 from ..core.ids import new_id, utcnow
 from . import keys
 from .models import ReportedChat
-
-log = logging.getLogger(__name__)
 
 APP_CLAUDE = "claude-desktop"
 APP_CODEX = "codex"
@@ -110,13 +107,14 @@ def _lines(text: Any, cap: int) -> str:
     return storable_text(out)[:cap]
 
 
-def _paths(value: Any, most: int, cmap: Any = None) -> list[str]:
+def _paths(value: Any, most: int) -> list[str]:
     """The folders or files a report names, each kept where it REALLY is
-    (H-37, ``clients.real.kept_spelling``: an app on this PC may name a
-    client's folder by its 8.3 short name, a junction or a link), unless the
-    spelling as written is a client's on the client list as recorded
-    (``cmap``) and the real one is not: then as written, so the owner's own
-    walls (text) still see whose it is (H-37 review). A path of another
+    (H-37, ``clients.real.real_path``: an app on this PC may name a client's
+    folder by its 8.3 short name, a junction or a link). Every wall, the
+    owner's and another app's, reads the client list where it really is too
+    (``clients.wall.turn_and_map`` / ``map_for``), so the chat is the
+    client's whichever spelling the owner added the client by, before or
+    after the app recorded it (H-37 review round 3). A path of another
     computer is never looked up: kept as written, and the wall another app
     meets holds that chat back (``lookup.Reader.told``). A relative path is
     dropped ("~/…" is the home folder's)."""
@@ -128,7 +126,7 @@ def _paths(value: Any, most: int, cmap: Any = None) -> list[str]:
         path = _line(item, PATH_CHARS)
         if not path:
             continue
-        where = real.kept_spelling(path, cmap)
+        where = real.real_path(path)
         if where and len(where) <= PATH_CHARS:
             path = where  # where it really is ("~/…" filled in too)
         elif not _ABSOLUTE.match(path):
@@ -234,18 +232,6 @@ def restore(engine: Any, app: str, key: str, before: dict[str, Any] | None) -> s
         return "Put the recorded chat back as it was."
 
 
-def _recorded_map(engine: Any) -> Any:
-    """The client list AS RECORDED (text, the owner's own walls' map), for
-    :func:`_paths`; None when it cannot be read (then where it really is)."""
-    try:
-        from .clients import store
-
-        return store.load_map(engine) if engine is not None else None
-    except Exception:  # noqa: BLE001 — unreadable: where it really is
-        log.debug("reported chats: the client list could not be read", exc_info=True)
-        return None
-
-
 def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
     """Keep one reported chat (or update it). Raises ValueError with a plain
     sentence for a call that cannot be kept."""
@@ -255,9 +241,8 @@ def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None 
     if not title:
         raise ValueError(NO_TITLE)
     summary = _lines(masked(args.get("summary")), SUMMARY_CHARS)
-    cmap = _recorded_map(engine)
-    folders = _paths(args.get("folders"), FOLDERS_MAX, cmap)
-    files = _paths(args.get("files"), FILES_MAX, cmap)
+    folders = _paths(args.get("folders"), FOLDERS_MAX)
+    files = _paths(args.get("files"), FILES_MAX)
     link = _line(masked(args.get("link")), LINK_CHARS)
     if link and not _LINK.match(link):
         link = ""  # only a web address: never a file or a program to start

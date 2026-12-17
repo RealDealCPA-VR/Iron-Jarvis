@@ -488,13 +488,14 @@ def test_an_app_runs_own_lookups_read_the_client_list_where_it_really_is(scene, 
     turn, cmap = lookup._load_map(scene.engine, TurnWall(ok=True, outside=True))
     assert turn.ok and wall.may_tell(turn, cmap, folder=str(other)), "the control"
     assert not wall.may_tell(turn, cmap, folder=os.path.realpath(c)), spelling
-    # The owner's own walls stay text only (never the disk).
-    inside = TurnWall(ok=True)
-    assert wall.map_for(inside, cmap) is cmap
+    # H-37 review round 3: the owner's own walls read it so too.
+    owners = wall.owners_of(wall.map_for(TurnWall(ok=True), store.load_map(scene.engine)),
+                            folder=os.path.realpath(c))
+    assert owners == frozenset({f"client:{H_ID}"}), (spelling, owners)
 
 
 # --------------------------------------------------------------------------- #
-# H-37 review round 2: the OWNER's own walls (text) still see a client's
+# H-37 review round 2: the OWNER's own walls still see a client's
 # work an app spelled the way the client list does; a spelling that cannot be
 # resolved is never told to another app; every wall of an app's run reads the
 # client list where it really is
@@ -529,7 +530,7 @@ def test_an_owner_turn_in_another_clients_folder_is_never_told_a_chat_the_app_sp
         scene, tmp_path, monkeypatch, spelling):
     c, recorded, b = _two_clients(tmp_path, monkeypatch, spelling)
     kept = _record_chat(scene, [recorded], "Quarterly follow-up notes")
-    assert kept["folder"] == recorded, "kept as written: the owner's own walls read that spelling"
+    assert _same(kept["folder"], c), "kept where it really is: every wall reads the client list so too"
     _record_chat(scene, [str(_plain(tmp_path, "Elsewhere"))], "Weekly garden plan")
     turn, cmap = wall.turn_and_map(scene.engine, str(b), "")
     assert turn.ok and turn.owner == f"client:{B_ID}", turn
@@ -542,18 +543,58 @@ def test_an_owner_turn_in_another_clients_folder_is_never_told_a_chat_the_app_sp
 
 
 @pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
-def test_a_task_the_app_starts_in_a_client_folder_spelled_as_the_client_list_does_keeps_that_spelling(
+def test_a_task_the_app_starts_in_a_client_folder_spelled_as_the_client_list_does_is_that_clients(
         scene, tmp_path, monkeypatch, spelling):
     c, recorded, b = _two_clients(tmp_path, monkeypatch, spelling)
-    assert app_work.task_folder(recorded, scene.engine) == (recorded, ""), "kept as the client list spells it"
+    where, problem = app_work.task_folder(recorded, scene.engine)
+    assert problem == "" and _same(where, c), "kept where it really is"
     other = _plain(tmp_path, "Elsewhere")
     assert _same(app_work.task_folder(str(other), scene.engine)[0], other), "the control"
     _on(scene, monkeypatch)
     tid, text = _ask(scene, recorded)
     assert SENT not in text, text
     kept = _workspace(scene, tid)
-    owners = wall.owners_of(store.load_map(scene.engine), folder=kept)
+    _turn, cmap = wall.turn_and_map(scene.engine, str(b), "")
+    owners = wall.owners_of(cmap, folder=kept)
     assert owners == frozenset({f"client:{H_ID}"}), (spelling, kept, owners)
+
+
+# --------------------------------------------------------------------------- #
+# H-37 review round 3: the order does not matter. The app records a chat and
+# starts a task FIRST; the owner adds the client by that same spelling LATER.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_a_chat_and_a_task_recorded_before_the_client_is_added_by_that_spelling_stay_the_clients(
+        scene, tmp_path, monkeypatch, spelling):
+    holder: dict = {}
+    kept_as = _kept_by(spelling, _plain(tmp_path), holder)
+    c = tmp_path / "Clients Folder Longname" / "Hartleys Holdings Longname"
+    c.mkdir(parents=True)
+    recorded = kept_as(c)
+    b = tmp_path / "Other Folder Longname" / "Bensons Place"
+    b.mkdir(parents=True)
+    other = _plain(tmp_path, "Elsewhere")
+    # Bensons is the only client while the app records and starts its work.
+    maps = {"m": make_map(confirmed=[(B_ID, "Bensons", [str(b)])])}
+    monkeypatch.setattr(store, "load_map", lambda engine: maps["m"])
+    _record_chat(scene, [recorded], "Quarterly follow-up notes")
+    _record_chat(scene, [str(other)], "Weekly garden plan")
+    _on(scene, monkeypatch)
+    tid, _text_ = _ask(scene, recorded)
+    ctl, _ctl_text = _ask(scene, str(other))
+    # Then the owner adds Hartleys by the SAME spelling the app wrote.
+    maps["m"] = make_map(confirmed=[(H_ID, "Hartleys", [recorded]), (B_ID, "Bensons", [str(b)])])
+    turn, cmap = wall.turn_and_map(scene.engine, str(b), "")
+    assert turn.ok and turn.owner == f"client:{B_ID}", turn
+    titles, _held = _owner_found(scene, turn, cmap, "Weekly garden plan")
+    assert "Weekly garden plan" in titles, "the control"
+    titles, held = _owner_found(scene, turn, cmap, "Quarterly follow-up notes")
+    assert "Quarterly follow-up notes" not in titles and held >= 1, (spelling, titles, held)
+    told = wall.tell_passages(scene.engine, turn, [(wall.PASSAGE_RUN, ctl, "what did we agree", ""),
+                                                   (wall.PASSAGE_RUN, tid, "what did we agree", "")])
+    assert told == [True, False], (spelling, "the task", told)
+    # Another app is never told either.
+    assert "Quarterly follow-up" not in _searched(scene, {"query": "Quarterly follow-up notes"}), spelling
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="a share or a network drive is a Windows spelling")

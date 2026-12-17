@@ -534,9 +534,9 @@ def _title(words: str) -> str:
 def task_folder(raw: str, engine: Any = None) -> tuple[str, str]:
     """``(folder, problem)`` for a folder the app named: a path to a FILE
     works in that file's folder; the folder must pass
-    ``fs_policy.root_problem``. ``("", "")`` for none. ``engine``: whose
-    client list AS RECORDED picks the spelling kept (``real.kept_spelling``,
-    H-37 review). BLOCKING."""
+    ``fs_policy.root_problem``. ``("", "")`` for none. ``engine`` is kept
+    for the callers (H-37 review round 3: the spelling no longer depends on
+    the client list). BLOCKING."""
     text = str(raw or "").strip()
     if not text:
         return "", ""
@@ -546,20 +546,13 @@ def task_folder(raw: str, engine: Any = None) -> tuple[str, str]:
     if not Path(text).is_absolute():
         return "", fs_policy.root_problem(text) or "folder must be an absolute path"
     # H-37: the task works where the folder REALLY is (a short 8.3 name, a
-    # junction or a link resolved), so its record, and the wall that reads
-    # it, see the folder itself; H-37 review: unless the spelling as written
-    # is a client's on the client list as recorded and the real one is not
-    # (the owner's own walls compare that text). Another computer's folder
-    # is never looked up (nor is one that cannot be resolved): refused.
-    cmap = None
-    if engine is not None:
-        try:
-            from ..workmap.clients import store as client_store
-
-            cmap = client_store.load_map(engine)
-        except Exception:  # noqa: BLE001 — unreadable: where it really is
-            cmap = None
-    where = real.kept_spelling(text, cmap)
+    # junction or a link resolved), so its record, and every wall that reads
+    # it, see the folder itself; every wall reads the client list where it
+    # really is too (``wall.turn_and_map`` / ``map_for``, H-37 review round
+    # 3), whichever spelling the owner adds the client by, and whenever.
+    # Another computer's folder is never looked up (nor is one that cannot
+    # be resolved): refused.
+    where = real.real_path(text)
     if not where:
         return "", FOLDER_ELSEWHERE
     path = Path(where)

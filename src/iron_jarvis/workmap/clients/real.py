@@ -24,6 +24,15 @@ in; an error) gives None, and the caller keeps the result in Iron Jarvis
 (fail closed). Monotone: a real spelling only ever ADDS owners, so nothing
 the text wall held is ever told because of this module.
 
+THE RECORD. A chat an app records and a task an app starts keep each folder
+where it really is (:func:`real_path`), never as the app wrote it, and EVERY
+wall, the owner's included, reads the client list where it really is
+(:func:`real_map` through ``wall.turn_and_map`` / ``wall.map_for``). So the
+work is the client's whichever spelling the owner adds the client by, and
+whether the owner adds it before or after the app wrote (H-37 review round
+3: a spelling chosen against the client list of the moment broke when the
+client came later).
+
 BLOCKING (it asks the disk). Every caller is off the event loop.
 """
 
@@ -169,37 +178,6 @@ def forms(path: object, *, base: object = "") -> list[str] | None:
     return list(out.values())
 
 
-def kept_spelling(path: object, cmap: Any = None) -> str | None:
-    """The ONE spelling of ``path`` (a folder or file another app wrote) the
-    record keeps (H-37 review): where it really is (the last of
-    :func:`forms`), UNLESS a spelling as written has an owner on the client
-    list AS RECORDED (``cmap``, text: what the owner's own walls compare)
-    that the real one lacks. Then that spelling is kept, so the owner's own
-    walls still see the client's work (a client folder the owner added by a
-    junction or an 8.3 name, written the same way by the app). The walls of
-    another app resolve whatever is kept (:func:`told_forms`). ``""`` for no
-    path; None when it cannot be resolved. BLOCKING; never raises."""
-    got = forms(path)
-    if not got:
-        return got
-    where = got[-1]
-    if cmap is None or len(got) < 2:
-        return where
-    try:
-        from . import wall
-
-        real_owners = wall.owners_of(cmap, folder=where)
-        if real_owners is None:
-            return where
-        for spelled in got[:-1]:
-            owners = wall.owners_of(cmap, folder=spelled)
-            if owners is None or owners - real_owners:
-                return spelled
-    except Exception:  # noqa: BLE001 — unsure: where it really is
-        log.debug("clients: the spelling to keep could not be chosen", exc_info=True)
-    return where
-
-
 def told_forms(path: object, *, base: object = "") -> list[str] | None:
     """For the wall ANOTHER APP meets, every spelling of a path already in
     the record (a row's folder or file: :func:`forms`, a relative file read
@@ -327,5 +305,5 @@ def outside_and_map(engine: Any) -> tuple[Any, Any]:
     return wall.outside_and_map(engine)
 
 
-__all__ = ["LINKS_SCAN_MAX", "forms", "kept_spelling", "links_in", "outside_and_map", "real_map", "real_path",
+__all__ = ["LINKS_SCAN_MAX", "forms", "links_in", "outside_and_map", "real_map", "real_path",
            "told_forms"]

@@ -154,12 +154,10 @@ looks up your work or asks what is running.
   example one on another computer) is not sent back: the app is told
   "Iron Jarvis could not check whether it used client work, so the result
   stays in Iron Jarvis" and gets a link.
-- A chat the app records keeps each folder it names where it really is, or
-  as the app wrote it when that is how your client list names the client's
-  folder (so your own chats still know whose it is); a relative path in it
-  is left out. A chat whose folder Iron Jarvis cannot place (a shared folder,
-  this PC's own included, or a network drive) is kept for you, but no app
-  that looks up your work is told about it.
+- A chat the app records keeps each folder it names where it really is; a
+  relative path in it is left out. A chat whose folder Iron Jarvis cannot
+  place (a shared folder, this PC's own included, or a network drive) is
+  kept for you, but no app that looks up your work is told about it.
 - When an app looks up your work, a piece of work whose folder is on another
   computer or a network drive is not told to it, your own included.
 
@@ -195,14 +193,18 @@ starting again from the sentence it was on, with the line that says why.
 
 **What you do.** Nothing.
 
+**In your own chats too.** A chat or task an app recorded in a client's
+folder counts as that client's when Jarvis looks up your work in a chat
+(what you worked on, your day, your work history), however the app named
+the folder and however your client list names it (plainly, through a
+linked folder or by its short name), also when you add the client after the
+app recorded the work. So it is never told in another client's chat.
+
 **Not changed.** A link more than one folder deep inside a folder the app
-names is not followed. Your own pages and your own chats still compare
-folders as they are written. A chat or task an app wrote the way your
-client list names the client's folder counts as that client's there. One
-written another way counts as the client's there only when your client
-list names the folder where it really is (not through a linked folder or by
-its short name); otherwise it belongs to no client there, as before. This
-was not tried with the real Claude desktop or Codex apps.
+names is not followed. The folder of your own chat is still compared as it
+is written. A few suggestions Jarvis makes on its own (a repeat it offers to
+make a routine, a work notice) still compare folders as they are written.
+This was not tried with the real Claude desktop or Codex apps.
 
 ---
 
