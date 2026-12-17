@@ -253,6 +253,10 @@ def test_another_programs_words_never_enter_the_index(tmp_path):
     # Directory's page (found by that page's own sentence).
     ("search the public list of extensions", "page_directory"),
     ("search all public extensions for notes", "page_directory"),
+    # next leaps 45-c: "add Notion" finds the chat's add, which adds the
+    # extension Notion hosts itself (found by the tool's own description).
+    ("add Notion", "mcp_server_add"),
+    ("add the Linear extension", "mcp_server_add"),
 ])
 def test_plain_words_find_the_entry(platform, query, want):
     assert want in [e.id for e in CI.search(platform, query, 5)]
