@@ -94,6 +94,8 @@ describe("the chat's sign-in card (45-c)", () => {
     expect(card()[0]).toEqual({ kind: "sign_in", name: "notion", company: "Notion", address: PAGE });
     expect(signInPage("http://auth.example.test/authorize")).toBe("");
     expect(signInPage("https://me:pw@auth.example.test/authorize")).toBe("");
+    expect(signInPage("https://:pw@auth.example.test/authorize")).toBe("");
+    expect(signInPage("https://me@auth.example.test/authorize")).toBe("");
     expect(signInPage("javascript:alert(1)")).toBe("");
     expect(signInPage("http://127.0.0.1:5555/authorize")).toBe("http://127.0.0.1:5555/authorize");
     expect(decodeConfigCards([{ kind: "sign_in", name: "<b>x</b>", company: "N", address: PAGE }])).toEqual([]);

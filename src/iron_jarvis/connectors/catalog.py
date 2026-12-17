@@ -155,6 +155,13 @@ class Connector:
     # company's own page (45-a's ``mcp/sign_in``), never with a pasted token.
     # Only :data:`HOSTED` entries set it.
     sign_in: bool = False
+    # -- next leaps 45-c: the date (YYYY-MM-DD) this HOSTED entry was last
+    # tried live: its address answered with its sign-in description, and
+    # 45-a's ``sign_in.discover`` read from the company's own server a
+    # sign-in page on that company's host, a registration Iron Jarvis can use
+    # and S256. The plan's risk for idea 45: no well-known entry ships
+    # without one (``test_every_hosted_entry_carries_the_date_it_was_checked``).
+    checked: str = ""
 
 
 #: v1.358.0 (lane 8D): what works with nothing to connect, in the words the
@@ -793,6 +800,7 @@ HOSTED: list[Connector] = [
         transport="http",
         url="https://mcp.notion.com/mcp",
         sign_in=True,
+        checked="2026-12-17",
     ),
     Connector(
         id="linear",
@@ -807,6 +815,7 @@ HOSTED: list[Connector] = [
         transport="http",
         url="https://mcp.linear.app/mcp",
         sign_in=True,
+        checked="2026-12-17",
     ),
     Connector(
         id="sentry",
@@ -821,6 +830,7 @@ HOSTED: list[Connector] = [
         transport="http",
         url="https://mcp.sentry.dev/mcp",
         sign_in=True,
+        checked="2026-12-17",
     ),
 ]
 

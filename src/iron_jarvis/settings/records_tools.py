@@ -147,7 +147,8 @@ HOSTED_CARD = (
     "Add {name}'s extension (hosted by {name}). You will sign in on {name}'s own page. "
     "It connects to {url}."
 )
-#: The add's answer when the company's sign-in page was started (45-c): the
+#: The add's answer when the company's sign-in page was started (45-c, only
+#: for a hosted entry on the chat page, `opens_by_itself`): the
 #: page opens it; the address itself never reaches the model.
 SIGN_IN_OPENING = (
     "Added the extension {name!r}. The card under this reply opens {company}'s own sign-in page in "
@@ -1284,14 +1285,22 @@ class McpServerAddTool(R._RecordTool):
         sign_card: dict[str, Any] | None = None
         if sign and sign.get("needed"):
             # Next leaps 45-a: it signs in on its company's own page, which
-            # only the user can do. 45-c: after this card that page is
-            # started here, and the chat's card opens it (its address goes
-            # to the page alone, never to the model: ``output`` never holds it).
+            # only the user can do. 45-c: for an extension its company HOSTS
+            # (the card said "You will sign in on <name>'s own page"), on the
+            # dashboard's chat page (the one place a card under the reply
+            # opens it: ``ctx.chat_page``), that page is started here and the
+            # chat's card opens it (its address goes to the page alone, never
+            # to the model: ``output`` never holds it). Any other address, or
+            # any other place (the POST lane, the browser sidebar, a Build
+            # pane, an agent run), starts nothing: 45-a's press, which names
+            # the company, opens it (``opens_by_itself``).
             from ..mcp.sign_in import chat_press_words
 
             state = "needs a sign-in"
             company = str(sign.get("company") or "")
-            started = await asyncio.to_thread(_start_sign_in, self.platform, name)
+            started: dict[str, str] = {}
+            if opens_by_itself(plan, ctx):
+                started = await asyncio.to_thread(_start_sign_in, self.platform, name)
             if started.get("address"):
                 company = str(started.get("company") or company)
                 output = SIGN_IN_OPENING.format(name=name, company=company or "The company")
@@ -1314,6 +1323,17 @@ class McpServerAddTool(R._RecordTool):
             card["title"] = "Extension added"
             data["record_change"] = card
         return ToolResult(ok=True, output=output, data=data)
+
+
+def opens_by_itself(plan: Any, ctx: Any) -> bool:
+    """Next leaps 45-c: whether the add starts the sign-in and the chat's card
+    opens the company's page by itself. Only for an extension its company
+    HOSTS (``plan.hosted``: its card named the company and said a page of
+    theirs opens) on the dashboard's chat page (``ctx.chat_page``: set only by
+    the stream lane for its own chat, which draws the card under the reply).
+    False for any other address (its sign-in page may sit on another host the
+    card never named) and in every other place, where no card would open it."""
+    return getattr(plan, "hosted", None) is not None and bool(getattr(ctx, "chat_page", False))
 
 
 def _start_sign_in(platform: Any, name: str) -> dict[str, str]:

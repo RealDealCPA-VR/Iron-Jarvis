@@ -76,8 +76,14 @@ def _spend(client, args: dict):
     return asyncio.run(_tool(client).spend_check(args, _ctx(EventBus())))
 
 
-def _execute(client, args: dict) -> ToolResult:
-    return asyncio.run(_tool(client).execute(args, _ctx(EventBus())))
+def _page_ctx(page: bool = True):
+    """A call on the dashboard's chat page (``chat_page``: the stream lane's
+    own chat, which draws the card under the reply), or anywhere else."""
+    return replace(_ctx(EventBus()), chat_page=page)
+
+
+def _execute(client, args: dict, *, page: bool = True) -> ToolResult:
+    return asyncio.run(_tool(client).execute(args, _page_ctx(page)))
 
 
 def _said(result: ToolResult) -> str:
@@ -89,8 +95,11 @@ def _said(result: ToolResult) -> str:
 # --------------------------------------------------------------------------- #
 # Done: the idea's example works against the fake sign-in server.
 # --------------------------------------------------------------------------- #
-def test_done_add_notion_from_chat_card_sign_in_and_the_chat_lists_its_tools(client, fake, notion, logs, tmp_path):
+def test_done_add_notion_from_chat_card_sign_in_and_the_chat_lists_its_tools(
+    client, fake, notion, logs, tmp_path, monkeypatch
+):
     p = client.app.state.platform
+    begun = _spy_begin(monkeypatch)
     answers: list[str] = []
     args = {"address": "notion"}
 
@@ -106,6 +115,7 @@ def test_done_add_notion_from_chat_card_sign_in_and_the_chat_lists_its_tools(cli
     result = _execute(client, args)
     answers.append(_said(result))
     assert result.ok, result.error
+    assert begun == ["notion"], begun  # on the chat page, started once
     started = result.data["sign_in"]
     assert started["name"] == "notion" and started["company"] == "this PC"
     address = started["address"]
@@ -211,6 +221,171 @@ def test_a_sign_in_that_cannot_start_still_adds_it_and_the_card_offers_the_press
     assert cards == [{"kind": "sign_in", "name": "notion", "company": "this PC", "address": ""}]
 
 
+def _spy_begin(monkeypatch) -> list:
+    """Every sign-in a call starts (45-a's ``sign_in.begin``, still run)."""
+    calls: list = []
+    real = sign_in.begin
+
+    def spy(*a, **k):
+        calls.append(a[1].get("name") if len(a) > 1 and isinstance(a[1], dict) else "?")
+        return real(*a, **k)
+
+    monkeypatch.setattr(sign_in, "begin", spy)
+    return calls
+
+
+def test_an_ordinary_address_on_the_chat_page_opens_nothing_until_the_press(client, fake, monkeypatch):
+    """An address that is not one its company hosts: its card says only where
+    it connects (no company, no page), so nothing opens by itself. The add
+    starts no sign-in; the chat's card offers 45-a's press, which names the
+    company, and opens nothing until it is pressed."""
+    calls = _spy_begin(monkeypatch)
+    args = {"address": f"{fake.base}/mcp", "name": "plain"}
+    check = _spend(client, args)
+    assert check.words == f"Adds the extension plain; it connects to {fake.base}/mcp.", check.words
+    result = _execute(client, args, page=True)
+    assert result.ok, result.error
+    assert calls == [], calls
+    assert result.data["sign_in"] == {"name": "plain", "company": "this PC", "address": ""}
+    assert 'presses "Sign in with this PC" on its row in Tools' in result.output, result.output
+    assert "by itself" not in result.output
+    cards = [c for c in config_cards_from_result("mcp_server_add", result) if c["kind"] == "sign_in"]
+    assert cards == [{"kind": "sign_in", "name": "plain", "company": "this PC", "address": ""}], cards
+
+
+def test_a_hosted_one_added_where_no_card_opens_it_starts_nothing_and_names_the_press(
+    client, fake, notion, monkeypatch
+):
+    """Off the dashboard's chat page (the POST lane, the browser sidebar, a
+    Build pane, an agent run: ``chat_page`` False) no card under the reply
+    opens a page, so the add starts no sign-in and its words name the press
+    on the extension's row in Tools, never a page that opened."""
+    calls = _spy_begin(monkeypatch)
+    result = _execute(client, {"address": "notion"}, page=False)
+    assert result.ok, result.error
+    assert calls == [], calls
+    assert result.data["sign_in"]["address"] == ""
+    assert 'presses "Sign in with this PC" on its row in Tools' in result.output, result.output
+    assert "by itself" not in result.output and "card under this reply" not in result.output
+
+
+def test_only_a_hosted_one_on_the_chat_page_opens_by_itself():
+    hosted = SimpleNamespace(hosted=object())
+    plain = SimpleNamespace(hosted=None)
+    assert RT.opens_by_itself(hosted, SimpleNamespace(chat_page=True)) is True
+    assert RT.opens_by_itself(hosted, SimpleNamespace(chat_page=False)) is False
+    assert RT.opens_by_itself(plain, SimpleNamespace(chat_page=True)) is False
+    assert RT.opens_by_itself(hosted, SimpleNamespace()) is False
+
+
+def test_the_stream_lane_alone_sets_chat_page_for_the_tools():
+    """The flag the add reads is the stream lane's own (its chat, not a pane);
+    the POST lane (the phone, scripts) and the sidebar's call never set it."""
+    root = Path(__file__).resolve().parent.parent / "src" / "iron_jarvis"
+    stream = (root / "daemon" / "routes" / "chat.py").read_text(encoding="utf-8").replace("\r\n", "\n")
+    post = (root / "daemon" / "chat_turn.py").read_text(encoding="utf-8").replace("\r\n", "\n")
+    panel = (root / "browser" / "panel.py").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert 'chat_page=bool(suggest_preferences) and _tool_session == "chat",' in stream
+    assert "chat_page=True" not in post and "chat_page=True" not in stream
+    assert "suggest_preferences" not in panel
+
+
+# --------------------------------------------------------------------------- #
+# Each hosted entry was tried live, and its company's real descriptions work.
+# --------------------------------------------------------------------------- #
+def test_every_hosted_entry_carries_the_date_it_was_checked():
+    import datetime as _dt
+
+    assert catalog.HOSTED
+    for c in catalog.HOSTED:
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", c.checked or ""), (c.id, c.checked)
+        assert _dt.date.fromisoformat(c.checked) <= _dt.date.today(), (c.id, c.checked)
+    # The Directory's own cards carry none (they are not tried this way).
+    assert not [c.id for c in catalog.CATALOG if c.checked]
+
+
+#: The public sign-in descriptions the three companies' servers answered on
+#: 2026-12-17 (read with no account and no key: the GETs 45-a's ``discover``
+#: makes), trimmed to the fields it reads. Kept so a change to ``discover``
+#: that would refuse one of them goes red here, with no network.
+_REAL = {
+    "https://mcp.notion.com": {
+        "resource": "https://mcp.notion.com/mcp",
+        "scopes_resource": ["default"],
+        "authorize": "https://mcp.notion.com/authorize",
+        "token": "https://mcp.notion.com/token",
+        "register": "https://mcp.notion.com/register",
+        "challenge": 'Bearer realm="OAuth", resource_metadata="https://mcp.notion.com/.well-known/oauth-protected-resource/mcp", scope="default"',
+        "company": "Notion",
+        "scope": "default",
+    },
+    "https://mcp.linear.app": {
+        "resource": "https://mcp.linear.app/mcp",
+        "scopes_resource": ["read", "write"],
+        "authorize": "https://mcp.linear.app/authorize",
+        "token": "https://mcp.linear.app/token",
+        "register": "https://mcp.linear.app/register",
+        "challenge": 'Bearer realm="OAuth", resource_metadata="https://mcp.linear.app/.well-known/oauth-protected-resource/mcp", scope="read write"',
+        "company": "Linear",
+        "scope": "read write",
+    },
+    "https://mcp.sentry.dev": {
+        "resource": "https://mcp.sentry.dev/mcp",
+        "scopes_resource": ["org:read", "project:write", "team:write", "event:write"],
+        "authorize": "https://mcp.sentry.dev/oauth/authorize",
+        "token": "https://mcp.sentry.dev/oauth/token",
+        "register": "https://mcp.sentry.dev/oauth/register",
+        "challenge": 'Bearer realm="OAuth", resource_metadata="https://mcp.sentry.dev/.well-known/oauth-protected-resource/mcp"',
+        "company": "Sentry",
+        "scope": "org:read project:write team:write event:write",
+    },
+}
+
+
+@pytest.mark.parametrize("entry_id", ["notion", "linear", "sentry"])
+def test_each_hosted_address_signs_in_with_its_companys_real_descriptions(entry_id, monkeypatch):
+    c = catalog.hosted_entry(entry_id)
+    assert c is not None
+    root = c.url.rsplit("/mcp", 1)[0]
+    real = _REAL[root]
+    docs = {
+        f"{root}/.well-known/oauth-protected-resource/mcp": {
+            "resource": real["resource"],
+            "authorization_servers": [root],
+            "scopes_supported": real["scopes_resource"],
+            "bearer_methods_supported": ["header"],
+        },
+        f"{root}/.well-known/oauth-authorization-server": {
+            "issuer": root,
+            "authorization_endpoint": real["authorize"],
+            "token_endpoint": real["token"],
+            "registration_endpoint": real["register"],
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+            "code_challenge_methods_supported": ["S256"],
+            "client_id_metadata_document_supported": True,
+        },
+    }
+    asked: list[str] = []
+
+    def fetch(method, url, **_k):
+        asked.append(url)
+        if url in docs:
+            return 200, docs[url]
+        raise sign_in.SignInError("not here", status=404)
+
+    monkeypatch.setattr(sign_in, "_fetch", fetch)
+    d = sign_in.discover(c.url, real["challenge"])
+    assert d.issuer == root and d.authorization_endpoint == real["authorize"], d
+    assert d.registration_endpoint == real["register"] and sign_in.cannot_sign_in(d) == ""
+    assert d.company == real["company"] == c.name
+    assert d.scope == real["scope"]
+    # The page the card opens sits on the host the card's address names.
+    assert urlparse(d.authorization_endpoint).hostname == urlparse(c.url).hostname
+    assert not [u for u in asked if urlparse(u).hostname != urlparse(c.url).hostname], asked
+
+
 def test_an_extension_that_needs_no_sign_in_has_no_sign_in_card(client):
     result = ToolResult(ok=True, output="Added", data={"tool_server": "x", "tools_loaded": 3})
     assert not [c for c in config_cards_from_result("mcp_server_add", result) if c["kind"] == "sign_in"]
@@ -226,6 +401,8 @@ def test_an_extension_that_needs_no_sign_in_has_no_sign_in_card(client):
         ("http://127.0.0.1:5555/authorize?x=1", True),
         ("http://auth.example.test/authorize", False),
         ("https://me:pw@auth.example.test/authorize", False),
+        ("https://:pw@auth.example.test/authorize", False),
+        ("https://me@auth.example.test/authorize", False),
         ("javascript:alert(1)", False),
         ("https://auth.example.test/a b", False),
         ("", False),
