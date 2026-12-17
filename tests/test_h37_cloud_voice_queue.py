@@ -21,7 +21,10 @@ import httpx
 import pytest
 
 from iron_jarvis import voice_speak as S
-from tests.test_leap37d_cloud_voice import _REAL_CLIENT, _key, _pick, _wait_until, _wav, client  # noqa: F401
+from tests import test_leap37d_cloud_voice as _base
+from tests.test_leap37d_cloud_voice import _REAL_CLIENT, _key, _pick, _wait_until, _wav
+
+client = _base.client  # the 37-d fixture, used by name
 
 
 def _held_cloud(monkeypatch):

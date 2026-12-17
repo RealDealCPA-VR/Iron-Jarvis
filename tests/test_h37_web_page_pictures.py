@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import pytest
 
-from tests.test_leap34c_chart_file import _IMG, SALES, app, write  # noqa: F401 - `app` is a fixture
+from tests import test_leap34c_chart_file as _base
+from tests.test_leap34c_chart_file import _IMG, SALES, write
+
+app = _base.app  # the 34-c fixture, used by name
 
 REFUSED = "the chart sales.chart.json could not be put in the page as a picture"
 
