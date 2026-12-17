@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.762.0
+
+**On Windows, a night task the sealed room cannot hold is fenced.** Some projects only run on Windows, so the sealed room (which is Linux inside) cannot hold them, and until now their night tasks ran as you, with nothing around them.
+
 ## v1.761.0
 
 **Other tools, Terminals and Projects are icons at the foot of the sidebar.** **Three icons instead of three lists.** At the bottom of the sidebar, just above **Ready**, **Other tools**, **Terminals** and **Projects** now sit side by side as small icons.
@@ -77,7 +81,3 @@
 ## v1.745.1
 
 **Your day keeps each client's work apart, late answers from another computer are checked, and two works of one name are told apart.** **"What did you do today?" keeps the wall between your clients.** Asked in a chat in one client's folder, the answer tells that client's work and work that is nobody's, and leaves out every other client's: their chats, runs, schedules, workflows, reports and changes.
-
-## v1.745.0
-
-**Tidier coding sessions list.** In **Chat › Code**, each folder in the list folds away: press its name.

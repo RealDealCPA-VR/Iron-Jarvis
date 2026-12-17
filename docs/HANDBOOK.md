@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.761.0 (2026-11-19).*
+holds itself to. Current as of v1.762.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## On Windows, a night task the sealed room cannot hold is fenced (v1.759.0)
+## On Windows, a night task the sealed room cannot hold is fenced (v1.762.0)
 
 Some projects only run on Windows, so the sealed room (which is Linux inside)
 cannot hold them, and until now their night tasks ran as you, with nothing
