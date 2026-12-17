@@ -85,6 +85,11 @@ BOARD_MERGE_ON_PC = (
 _SEALED_ROOM_WORDS = (
     "A coding session's sealed room is turned on and off on your PC. Open this on your PC: Chat › Code."
 )
+#: 29-d: the phone's refusal of the sealed room's setup (Windows).
+SEALED_ROOM_SETUP_ON_PC = (
+    "The sealed room is set up on your PC, where its card says what is downloaded. Open this on your PC: "
+    "Settings › Agents & automation › Night shift."
+)
 _SECRETS = (
     "Secrets and keys are typed on your PC only, on its secure card. Open this on your PC: "
     "Settings › Connections."
@@ -214,6 +219,9 @@ REFUSED: tuple[Refusal, ...] = (
     # 29-b: a coding session's sealed room is turned on and off on the PC
     # (off lets the session's commands reach your files and the network).
     _r("sealed_room", WRITES, r"^/build/sessions/\{thread_id\}/sealed$", _SEALED_ROOM_WORDS, "/chat?view=code"),
+    # 29-d: setting up the sealed room downloads a small Linux and puts it in
+    # Windows' own Linux layer: done at the PC, after its card.
+    _r("sealed_room", WRITES, r"^/build/night/room/setup$", SEALED_ROOM_SETUP_ON_PC, "/settings?focus=night_sealed"),
     # 24-b (D-25.2, "May you land from your phone? No"): a branch is merged
     # from the board on the PC, where its merge card is shown in full. The
     # phone may LOOK (the board, the merge card, what Queued would do).

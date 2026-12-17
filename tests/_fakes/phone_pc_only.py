@@ -320,6 +320,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/browser/jarvis/record/stop'): 'recorder',
     # sealed_room
     ('POST', '/build/sessions/{thread_id}/sealed'): 'sealed_room',
+    # 29-d: the sealed room's setup on Windows (a download, done at the PC)
+    ('POST', '/build/night/room/setup'): 'sealed_room',
     # board_merge
     ('POST', '/board/coding/merge'): 'board_merge',
     # developer

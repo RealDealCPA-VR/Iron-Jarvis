@@ -754,3 +754,12 @@ def test_a_download_that_stops_is_said_in_plain_words(windows, monkeypatch):
     assert view["state"] == RW.FAILED
     assert view["words"] == "The sealed room was not set up (the internet could not be reached)."
     assert "getaddrinfo" not in view["words"] and not R.status().ready
+
+
+def test_a_paired_phone_never_starts_the_setup():
+    from iron_jarvis.phone import allowed as A
+
+    got = A.refusal_for("POST", "/build/night/room/setup")
+    assert got is not None and got.words == A.SEALED_ROOM_SETUP_ON_PC
+    assert "on your PC" in got.words and got.href == "/settings?focus=night_sealed"
+    assert A.refusal_for("GET", "/build/night/room") is None  # reading it stays open
