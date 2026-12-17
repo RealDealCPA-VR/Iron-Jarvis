@@ -380,6 +380,21 @@ def test_only_chat_code_models_are_tested(engine):
     assert R.models_of(engine, SB.folder_key(folder)) == [("ollama", "qwen3")]
 
 
+def test_only_the_models_of_this_folders_own_record_are_tested(engine):
+    # H-36 (28-c validator): the Handbook and the switch's note promise "the
+    # models of this folder's record": a model only another folder ever used,
+    # however often, is never given this folder's change.
+    here, there = "C:/code/shop", "C:/code/other"
+    for i in range(4):
+        SB.note(engine, session_id=f"o{i}", ref=f"o{i}:t", folder=there, surface=SB.SURFACE_CODE,
+                tool=SB.TOOL_JARVIS, provider="claude-cli", model="claude-opus-4-1")
+    SB.note(engine, session_id="h0", ref="h0:t", folder=here, surface=SB.SURFACE_CODE, tool=SB.TOOL_JARVIS,
+            provider="ollama", model="qwen3")
+    assert R.models_of(engine, SB.folder_key(here)) == [("ollama", "qwen3")]
+    assert R.models_of(engine, SB.folder_key(there)) == [("claude-cli", "claude-opus-4-1")]
+    assert R.models_of(engine, SB.folder_key("C:/code/never")) == []
+
+
 # --------------------------------------------------------------------------- #
 # review round: every step is gated, a Local only change holds only itself,
 # nothing is left behind, its own cap, and a night with no test says why
