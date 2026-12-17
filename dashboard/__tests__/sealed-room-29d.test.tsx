@@ -131,6 +131,7 @@ describe("Settings › Night shift: setting up the sealed room on Windows", () =
     render(<SealedRoomLine />);
     const off = await screen.findByTestId("sealed-room-layer-off");
     expect(off.textContent).toContain(LAYER_OFF_WORDS);
+    expect(screen.queryByTestId("sealed-room-reason")).toBeNull(); // said once, not twice
     const link = screen.getByTestId("sealed-room-page");
     expect(link.getAttribute("href")).toBe(PAGE);
     expect(link.getAttribute("target")).toBe("_blank");

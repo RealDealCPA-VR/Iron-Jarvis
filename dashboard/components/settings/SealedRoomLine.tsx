@@ -97,7 +97,10 @@ export function SealedRoomLine() {
       <p data-testid="sealed-room-status" className={view.ready ? "text-zinc-300" : "text-zinc-500"}>
         {roomStatusLine(view)}
       </p>
-      {!view.ready && view.reason ? <p className="break-words text-zinc-500">{view.reason}</p> : null}
+      {/* 29-d: with Windows' Linux layer off, its own line below says why (never twice). */}
+      {!view.ready && view.reason && !setup?.layerOff ? (
+        <p data-testid="sealed-room-reason" className="break-words text-zinc-500">{view.reason}</p>
+      ) : null}
       {view.ready && view.note ? (
         // 29-c: a room bubblewrap makes says what it is, and that it is weaker.
         <p data-testid="sealed-room-note" className="break-words text-zinc-500">
