@@ -70,9 +70,27 @@ HEADING = "Asked for, not in Iron Jarvis yet"
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     no_real_gh(monkeypatch)
+    _lift_the_keep_bound(monkeypatch)
     yield
     SF.CLOCK = None
     SF.reset()
+
+
+def _lift_the_keep_bound(monkeypatch) -> None:
+    """H-35 (part H, review 1): the reply's own bound on keeping a miss
+    (``chat_turn.MISS_KEEP_S``, 2 s) and the agent run's
+    (``AgentRuntime.MISS_KEEP_S``, 5 s) are lifted for EVERY test of this
+    file. Each test reads the row keep writes (or what keep was handed)
+    through the real lanes; on a slow runner (a busy thread pool, a slow
+    first import) the wall-clock bound ran out first, no row was written,
+    and the test passed only on retry. These tests pin WHAT keep is handed
+    and keeps, never how fast it runs; the bound itself is pinned in
+    ``tests/test_next_leaps_20a_misses.py``."""
+    from iron_jarvis.agents.runtime import AgentRuntime
+    from iron_jarvis.daemon import chat_turn as CT
+
+    monkeypatch.setattr(CT, "MISS_KEEP_S", 600.0)
+    monkeypatch.setattr(AgentRuntime, "MISS_KEEP_S", 600.0)
 
 
 @pytest.fixture()
@@ -886,14 +904,9 @@ def test_a_password_in_a_note_typed_on_a_runs_card_is_hidden_in_the_lookups_word
 
 def _seen_by_keep(monkeypatch) -> list[dict]:
     """Every call of ``misses.keep``, its keywords as given (the original
-    still runs). H-35 (part H): the reply's own bound on keeping a miss
-    (``chat_turn.MISS_KEEP_S``, 2 s) is lifted for THIS test, so a slow
-    runner (a busy thread pool, a slow first import) never ends the keep
-    before it is seen. These tests pin WHAT keep is handed, never how fast
-    it runs; the bound itself is pinned where it is set."""
-    from iron_jarvis.daemon import chat_turn as CT
-
-    monkeypatch.setattr(CT, "MISS_KEEP_S", 600.0)
+    still runs). The bound on keeping a miss is lifted for every test of
+    this file (:func:`_lift_the_keep_bound`), so a slow runner never ends
+    the keep before it is seen."""
     calls: list[dict] = []
     real = M.keep
 

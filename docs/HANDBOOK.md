@@ -209,7 +209,7 @@ was said.
 
 ---
 
-## Failures from outside are checked, undo by a run's time keeps each client's work apart, and Linux skips no version (v1.750.2)
+## Failures from outside are checked, undo by a run's time keeps each client's work apart, and Linux builds the newest version before GitHub's list shows it (v1.750.2)
 
 **A failure from outside is checked like an answer.** When a tool that reads
 words from outside (a web page, an extension, another computer, a download)
@@ -246,12 +246,14 @@ the first run left behind is now cleared before the second, so it can no
 longer make the proof say "fixed" when it is not, and a test run that could
 not start (no tests found, a broken command) never counts as "failing".
 
-**On Linux, no version is skipped.** The Linux app's release read GitHub's
-list of releases seconds after a version was published, and the list did not
-have it yet: v1.745.0 was skipped for that, and v1.744.0 for three tests that
-failed on one test computer only. Your Linux copy was offered v1.745.1 next,
-which carries both versions' changes. A version that is
-the newest release is now built even when the list has not caught up.
+**On Linux, a version is no longer skipped because GitHub's list had not caught up.**
+The Linux app's release read GitHub's list of releases seconds after a
+version was published, and the list did not have it yet: v1.745.0 was
+skipped for that. A version that is the newest release is now built even
+when the list has not caught up. v1.744.0 was skipped for another reason,
+which is still open: three tests failed on one test computer only, and a
+version whose Linux tests fail is still not offered on Linux. Your Linux
+copy was offered v1.745.1 next, which carries both versions' changes.
 
 For you, nothing changes unless a tool from outside fails, you undo by a
 run's time with clients, you add an extension with a Bearer key, a paired
