@@ -368,6 +368,19 @@ both lines and both links inside the window (break: the line kept on one
 line, 1 failed at 390). `IJ_44C_FIT_OUT=<folder>` writes the measurements
 and a screenshot per size.
 
+`e2e/sheet-chart-canvas-fit.spec.ts` (next leaps 34-c) opens workbooks and a
+chart file made for the run (in a folder of their own under the system's
+temporary folder, removed after) on the canvas beside the chat, at 390 × 844
+with touch and at 1280 × 800, against the scratch daemon's REAL routes: a
+range selected by press and drag, a cell typed into (two taps on the phone, a
+double-click on the wide screen) and saved as version 2, a save refused
+because the workbook changed on disk meanwhile (Copy what you typed), a
+workbook holding a chart and one too big to change on the canvas (one line
+each, no typing), then the chart and Select this chart. No sideways pan,
+every line and press inside the window, no error thrown on the page.
+`IJ_34C_FIT_OUT=<folder>` writes the measurements, a screenshot per step and
+the page's console errors.
+
 `e2e/canvas-typing-fit.spec.ts` (next leaps 34-b) opens a Word document made
 for the run (in a folder of its own under the system's temporary folder,
 removed after) on the canvas beside the chat, at 390 × 844 with touch and at
