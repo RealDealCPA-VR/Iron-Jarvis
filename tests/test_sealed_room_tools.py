@@ -444,6 +444,46 @@ def test_a_copy_made_from_a_folder_that_is_or_holds_a_sign_in_is_never_put_in_a_
     assert made == []
 
 
+def test_the_early_checks_read_the_sessions_copy_and_repository_not_only_its_folder(
+        no_sign_ins, monkeypatch, tmp_path):
+    """Review of 29-e (round 3): a session or night task in a SUBFOLDER of its
+    repository. The subfolder neither is nor holds the sign-in; only the
+    repository (or the copy) does, so only the places the doors pass
+    (``night_room.session_places``) can catch it. The switch says so at once
+    and the night task runs as before, "Not sealed" with the reason — never a
+    recipe the room's start then refuses."""
+    from iron_jarvis.harness import folder_defaults as FD
+    from iron_jarvis.harness import night_room as NR
+    from iron_jarvis.harness import sealed_session as SS
+
+    wt = _sealed_copy(tmp_path)
+    repo = tmp_path / "proj"
+    sub = repo / "scripts"
+    sub.mkdir()
+    docker = R.Status(True, R.Engine("docker", "/usr/bin/docker"), "")
+    monkeypatch.setattr(R, "status", lambda **_k: docker)
+    monkeypatch.setattr(FD, "read_room", lambda *_a, **_k: {"answer": "yes", "image": "alpine:3.20"})
+    home = tmp_path / "home"
+    home.mkdir()
+    platform = SimpleNamespace(engine=None, config=SimpleNamespace(home=str(home)))
+    config = SimpleNamespace(night_sealed=True)
+    places = NR.session_places({"worktree": str(wt), "repo": str(repo)})
+    # the control: nothing held, so the switch and the night's choice go on
+    assert SS.folder_ready(platform, str(sub), places)["answer"] == "yes"
+    assert NR.decide(config, None, {"folder": str(sub)}, places)[0] is not None
+    # the repository IS the sign-in folder, then the copy IS one
+    for where, what in ((repo, "its folder"), (wt, "its copy of the folder")):
+        monkeypatch.setenv("CODEX_HOME", str(where))
+        # the subfolder alone is clean: only the places can catch it
+        assert R.sign_in_misfit(("its folder", str(sub))) == "", where
+        with pytest.raises(SS.SealRefused) as refused:
+            SS.folder_ready(platform, str(sub), places)
+        assert refused.value.code == SS.CODE_NOT_AVAILABLE, where
+        assert str(refused.value).startswith(f"{what[:1].upper()}{what[1:]} holds Codex's sign-in"), refused.value
+        recipe, why = NR.decide(config, None, {"folder": str(sub)}, places)
+        assert recipe is None and why.startswith(f"{what} holds Codex's sign-in"), (where, why)
+
+
 def test_bubblewrap_never_borrows_a_folder_that_holds_a_sign_in(no_sign_ins, monkeypatch, tmp_path):
     home = tmp_path / "home"
     node = home / "tools" / "node20" / "bin" / "node"
