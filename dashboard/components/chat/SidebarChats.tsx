@@ -35,10 +35,38 @@
 // in Claude Code and Codex, closed until pressed, absent when there are none.
 // v1.537.0: that part moved to AppSidebar, just above Projects, so it sits in
 // the same place under every chat list (this one and the chat page's rail).
+//
+// v1.760.0 (the owner, 2026-12-17: archiving "dead simple and understood"):
+// a row's Archive button (it glows on hover) and a drag to the foot of the
+// list archive a chat from here too; then a short note says where it went
+// ("Archived chats", at the foot of the list) with Show and Bring back, and
+// that link glows once. A chat still working is never stopped quietly: the
+// daemon's own words say what is running, and "Stop and archive" asks.
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, Search } from "lucide-react";
+import { Search } from "lucide-react";
+
+import {
+  ArchiveDropZone,
+  ArchiveGlowButton,
+  ArchivedNote,
+  LandedIcon,
+  LandedRing,
+  startRowDrag,
+  useArchiveDrag,
+  useArchivedNote,
+  type ArchiveDropProps,
+} from "@/components/archive/ArchiveKit";
+import { archiveChat, unarchiveChat } from "@/lib/archiveChat";
+import {
+  CHAT_ARCHIVE_TITLE,
+  CHAT_DRAG_TYPE,
+  archivedNoteWords,
+  dropWords,
+  type ArchiveDrag,
+  type ArchiveRow,
+} from "@/lib/harnessArchive";
 
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { isSidebarChat } from "@/components/chat/CommThreadBanner";
@@ -54,10 +82,28 @@ import {
 import { readLastViewed, threadStatuses } from "@/lib/threadStatus";
 import { chatThreadHref } from "@/lib/chatThreadLink";
 
+/** A failed request's own words (the daemon's detail), else `fallback`. */
+function errorWords(e: unknown, fallback: string): string {
+  const said = e instanceof Error ? e.message.trim() : "";
+  return said || fallback;
+}
+
 /** The quiet foot row that opens the chat page's Archived view. */
 export const ARCHIVED_CHATS_HREF = "/chat?archived=1";
 
-function ArchivedChatsLink({ onNavigate }: { onNavigate?: () => void }) {
+function ArchivedChatsLink({
+  onNavigate,
+  landed = 0,
+  drop = null,
+  over = false,
+}: {
+  onNavigate?: () => void;
+  /** v1.760.0: how many times something landed here (each draws one glow). */
+  landed?: number;
+  /** v1.760.0: while a chat is dragged, this link takes the drop too. */
+  drop?: ArchiveDropProps | null;
+  over?: boolean;
+}) {
   const router = useRouter();
   return (
     <button
@@ -67,10 +113,15 @@ function ArchivedChatsLink({ onNavigate }: { onNavigate?: () => void }) {
         onNavigate?.();
         router.push(ARCHIVED_CHATS_HREF);
       }}
-      className="mt-1 flex h-7 w-full items-center gap-1.5 rounded-[10px] px-2.5 text-left text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+      {...(drop ?? {})}
+      data-over={drop && over ? "true" : undefined}
+      className={`relative mt-1 flex h-7 w-full items-center gap-1.5 rounded-[10px] px-2.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+        drop ? "archive-drop text-zinc-300" : "text-zinc-500"
+      }`}
     >
-      <Archive size={12} aria-hidden="true" className="shrink-0" />
+      <LandedIcon landed={landed} />
       Archived chats
+      <LandedRing landed={landed} testId="sidebar-archived-glow" />
     </button>
   );
 }
@@ -87,10 +138,61 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
   }, [threads]);
   const q = query.trim().toLowerCase();
   const search = useChatSearch(query);
-  const shown = useMemo<ChatSearchRow[] | null>(
-    () => (search.results ? search.results : threads && q ? filterTitles(threads, q) : threads),
-    [threads, q, search.results],
-  );
+  // v1.760.0: chats archived from here leave the list at once (the store's
+  // next read agrees); Bring back takes them off this set.
+  const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
+  const shown = useMemo<ChatSearchRow[] | null>(() => {
+    const all = search.results ? search.results : threads && q ? filterTitles(threads, q) : threads;
+    return all && gone.size ? all.filter((t) => !gone.has(t.id)) : all;
+  }, [threads, q, search.results, gone]);
+  const note = useArchivedNote<ArchiveRow>();
+  const [landed, setLanded] = useState(0);
+  const [busyAsk, setBusyAsk] = useState<{ row: ArchiveRow; running: string[] } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  async function archiveOne(row: ArchiveRow, stop = false) {
+    setProblem(null);
+    setBusyAsk(null);
+    try {
+      const out = await archiveChat(row.id, stop);
+      if (out.kind === "busy") {
+        setBusyAsk({ row, running: out.running.length ? out.running : [out.detail] });
+        return;
+      }
+      setGone((g) => new Set(g).add(row.id));
+      note.show([row]);
+      setLanded((k) => k + 1);
+      refresh();
+    } catch (e) {
+      setProblem(errorWords(e, "The chat was not archived."));
+    }
+  }
+  async function bringBack(rows: ArchiveRow[]) {
+    note.clear();
+    setProblem(null);
+    const refused: string[] = [];
+    for (const r of rows) {
+      try {
+        await unarchiveChat(r.id);
+        setGone((g) => {
+          const next = new Set(g);
+          next.delete(r.id);
+          return next;
+        });
+      } catch (e) {
+        refused.push(errorWords(e, `“${r.title}” was not brought back.`));
+      }
+    }
+    if (refused.length) setProblem(refused.join(" "));
+    refresh();
+  }
+  const drag = useArchiveDrag<ArchiveDrag>((d) => {
+    if (d.kind === "session") void archiveOne(d.row);
+  });
+  const asRow = (t: ChatSearchRow): ArchiveRow => ({
+    id: t.id,
+    title: (t.title || "").trim() || "Untitled chat",
+    running: false,
+  });
   // A result the list does not hold (an older chat) still gets its dot.
   const shownStatuses = useMemo(
     () => (search.results ? { ...threadStatuses(search.results, readLastViewed(), null), ...statuses } : statuses),
@@ -186,6 +288,22 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
             ) : null
           }
           rowDetail={(t) => (search.results && t.snippet ? <ThreadSnippet snippet={t.snippet} /> : null)}
+          rowAction={(t) =>
+            t.owner === "daemon" ? null : (
+              <span className="absolute right-1 top-1/2 -translate-y-1/2 transition-opacity focus-within:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/thread:opacity-100">
+                <ArchiveGlowButton
+                  testId={`sidebar-archive-button-${t.id}`}
+                  label={`Archive ${asRow(t).title}`}
+                  title={CHAT_ARCHIVE_TITLE}
+                  onPress={() => void archiveOne(asRow(t))}
+                />
+              </span>
+            )
+          }
+          onRowDragStart={(t, e) => {
+            startRowDrag(e, CHAT_DRAG_TYPE, t.id);
+            drag.begin({ kind: "session", row: asRow(t) });
+          }}
         />
       )}
       {!q && mayShowOlder ? (
@@ -199,7 +317,69 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
           }}
         />
       ) : null}
-      <ArchivedChatsLink onNavigate={onNavigate} />
+      {busyAsk ? (
+        <div
+          role="alert"
+          data-testid="sidebar-archive-busy"
+          className="mx-1 mt-1.5 space-y-1.5 rounded-[10px] border hairline px-2.5 py-2 text-[12px] leading-relaxed text-zinc-400"
+        >
+          <p>
+            “{busyAsk.row.title}” is still working: {busyAsk.running.join(", ")}. Archiving it stops that.
+          </p>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="sidebar-archive-busy-stop"
+              onClick={() => void archiveOne(busyAsk.row, true)}
+              className="btn-danger btn-sm"
+            >
+              Stop and archive
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-archive-busy-cancel"
+              onClick={() => setBusyAsk(null)}
+              className="btn-ghost btn-sm"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {problem ? (
+        <p role="alert" data-testid="sidebar-archive-problem" className="px-2.5 pt-1.5 text-[12px] text-tone-danger">
+          {problem}
+        </p>
+      ) : null}
+      {drag.drag && drag.dropProps ? (
+        <div className="mx-1 mt-1.5">
+          <ArchiveDropZone
+            testId="sidebar-archive-drop"
+            words={dropWords(drag.drag, { noun: "chat" })}
+            over={drag.over}
+            dropProps={drag.dropProps}
+          />
+        </div>
+      ) : note.note ? (
+        <div className="mx-1 mt-1.5">
+          <ArchivedNote
+            key={note.note.at}
+            testId="sidebar-archived-note"
+            {...archivedNoteWords(
+              note.note.rows.map((r) => r.title),
+              { noun: "chat", place: "Archived chats" },
+            )}
+            onShow={() => {
+              note.clear();
+              onNavigate?.();
+              router.push(ARCHIVED_CHATS_HREF);
+            }}
+            onBringBack={() => void bringBack(note.note?.rows ?? [])}
+            onClose={note.clear}
+          />
+        </div>
+      ) : null}
+      <ArchivedChatsLink onNavigate={onNavigate} landed={landed} drop={drag.dropProps} over={drag.over} />
     </div>
   );
 }

@@ -40,7 +40,7 @@
 // v1.329.0 (W6 H1): that part takes the AGE's place on those rows (one quiet
 // second part, never "6:11:46 PM 5h"), so the title keeps its room.
 
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useMemo, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronRight, Folder, Pin } from "lucide-react";
 
 import { SHOW_OLDER_FAILED_WORDS, SHOW_OLDER_WORDS, snippetParts } from "@/lib/chatList";
@@ -142,6 +142,12 @@ export interface ThreadGroupsProps<T extends ThreadSummary = ThreadSummary> {
   headings?: boolean;
   /** Drawn beside the row button, at its right edge (the ⋯ options). */
   rowAction?: (t: T) => ReactNode;
+  /** v1.760.0: the row action is two buttons wide (Archive and ⋯): the
+   *  title keeps clear of both. */
+  rowActionWide?: boolean;
+  /** v1.760.0: rows can be dragged (to the list's archive target); called
+   *  as a row's drag starts. */
+  onRowDragStart?: (t: T, e: DragEvent) => void;
   /** Drawn in the row's place while it returns something (inline rename). */
   rowEditor?: (t: T) => ReactNode;
   /** A short word after the title (a messaging chat's channel). */
@@ -274,6 +280,8 @@ export default function ThreadGroups<T extends ThreadSummary>({
   limit = GROUP_LIMIT,
   headings = true,
   rowAction,
+  rowActionWide = false,
+  onRowDragStart,
   rowEditor,
   rowBadge,
   rowDetail,
@@ -431,6 +439,8 @@ export default function ThreadGroups<T extends ThreadSummary>({
                         data-testid={`thread-row-${t.id}`}
                         aria-current={active ? "page" : undefined}
                         onClick={() => onOpen(t.id)}
+                        draggable={onRowDragStart ? true : undefined}
+                        onDragStart={onRowDragStart ? (e) => onRowDragStart(t, e) : undefined}
                         title={title}
                         className={[
                           detail != null
@@ -438,7 +448,11 @@ export default function ThreadGroups<T extends ThreadSummary>({
                             : "flex h-8 w-full min-w-0 items-center gap-2 rounded-[10px] pl-[22px] text-left text-[13px] transition-colors",
                           // Room for the ⋯: always on touch; on a mouse only
                           // while it shows (it takes the age's place).
-                          action != null ? "pr-9 [@media(hover:hover)]:pr-2.5" : "pr-2.5",
+                          action != null
+                            ? rowActionWide
+                              ? "pr-16 [@media(hover:hover)]:pr-2.5 [@media(hover:hover)]:group-hover/thread:pr-16 [@media(hover:hover)]:group-focus-within/thread:pr-16"
+                              : "pr-9 [@media(hover:hover)]:pr-2.5"
+                            : "pr-2.5",
                           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60",
                           active
                             ? "bg-white/[0.07] text-zinc-100"

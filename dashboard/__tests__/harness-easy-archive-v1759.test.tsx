@@ -207,6 +207,16 @@ describe("the note after an archive", () => {
     rerender(<HarnessSidebar {...p} archived={decodeFolders(ARCHIVED_TWO)} />);
     expect(screen.getByTestId("harness-archived-glow")).toBeInTheDocument();
   });
+
+  it("v1.760.0: a search that hides archived sessions, then clears, plays no glow", () => {
+    const p = props();
+    render(<HarnessSidebar {...p} archived={decodeFolders(ARCHIVED_TWO)} />);
+    expect(screen.queryByTestId("harness-archived-glow")).toBeNull();
+    const box = screen.getByTestId("harness-session-search");
+    fireEvent.change(box, { target: { value: "Older" } });
+    fireEvent.change(box, { target: { value: "" } });
+    expect(screen.queryByTestId("harness-archived-glow")).toBeNull();
+  });
 });
 
 describe("drag and drop", () => {

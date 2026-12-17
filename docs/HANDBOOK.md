@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The same easy archiving in Build › Code and your chat lists (v1.760.0)
+
+**Build › Code.** Point at a session and an Archive button appears beside its
+**⋯**, lighting up softly as you point at it. One press archives it. Each
+folder heading has the same button for every session in that folder. You can
+also drag a session, or a folder by its heading, to the **Drop here to
+archive** box that appears at the foot of the list, or onto **Archived
+sessions**. A session with a reply still running cannot be archived from
+here: its button is greyed out and says so, and dropping it does nothing.
+Let it finish or stop it first. When you archive a whole folder, any
+sessions still working stay where they are.
+
+**Your chats.** Every chat in the list has the same Archive button beside its
+**⋯**. You can drag a chat to the box under the list or onto **Archived**.
+This works on the Chat page and in the chat list on every other page. A chat
+that is still working asks first, naming what is running, and only **Stop
+and archive** stops it.
+
+**You see where it went.** After an archive, a short note says what moved and
+where it is, for example "Archived “Trip ideas”. It is in Archived chats, at
+the foot of this list." Its **Show** opens your archived chats or sessions,
+and **Bring back** puts back what you just archived. The Archived link
+glows once as it lands. As before, the light and movement play once and stop,
+nothing moves when your computer is set to reduce motion, and archiving
+never deletes anything.
+
+In Chat › Code, clearing a search no longer makes the Archived heading glow
+again.
+
+---
+
 ## Archive a session with one press, or drag it away, and see where it went (v1.759.0)
 
 **Every session has its own Archive button.** In **Chat › Code**'s list, point

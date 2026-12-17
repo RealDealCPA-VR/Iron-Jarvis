@@ -131,6 +131,26 @@ import {
 import { CodeAskCard, type CodeAnswer } from "@/components/buildCode/CodeAskCard";
 import { MENU_BUTTON_HOVER_FADE, useMenuClose } from "@/components/buildCode/useMenuClose";
 import {
+  ArchiveDropZone,
+  ArchiveGlowButton,
+  ArchivedNote,
+  LandedIcon,
+  LandedRing,
+  startRowDrag,
+  useArchiveDrag,
+  useArchivedNote,
+} from "@/components/archive/ArchiveKit";
+import {
+  BUILD_SESSION_DRAG_TYPE,
+  FOLDER_DRAG_TYPE,
+  archivePlan,
+  archivedNoteWords,
+  dropWords,
+  folderArchiveWords,
+  type ArchiveDrag,
+  type ArchiveRow,
+} from "@/lib/harnessArchive";
+import {
   AttachButton,
   AttachmentChips,
   pastedFiles,
@@ -3381,21 +3401,63 @@ export function BuildCodeView({
     [openId, open, showArchived, readArchived],
   );
 
+  // v1.760.0 (the owner, 2026-12-17: archiving "dead simple and
+  // understood"): after an archive a short note says what moved and where it
+  // is (Archived sessions, at the foot of this list), with Show and Bring
+  // back, and that link glows once (`landed`).
+  const archNote = useArchivedNote<ArchiveRow>();
+  const showArchNote = archNote.show;
+  const [landed, setLanded] = useState(0);
+  const sessionsRef = useRef<CodeSession[] | null>(null);
+  sessionsRef.current = sessions;
+  /** The session view's own Archive: archived, then the same note. */
+  const archivedFromView = useCallback(
+    (id: string, note?: string) => {
+      const s = sessionsRef.current?.find((x) => x.id === id);
+      archived(id, note);
+      setLanded((k) => k + 1);
+      showArchNote([{ id, title: s ? sessionTitle(s, tools) : "This session", running: false }]);
+    },
+    [archived, showArchNote, tools],
+  );
+
   /** v1.453.0: Archive from the row — the daemon writes the session's
    *  summary and refuses (in words, said here) while a reply or background
-   *  work runs; nothing leaves the list then. */
-  const rowArchive = useCallback(
-    async (id: string) => {
+   *  work runs; nothing leaves the list then. v1.760.0: one path for a row's
+   *  button or ⋯ menu, a folder's button and a drop; a folder's refusals are
+   *  named, each with its own words. */
+  const archiveRows = useCallback(
+    async (rows: ArchiveRow[], bulk: boolean) => {
       setRowMenu(null);
       setRowNote(null);
-      try {
-        const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(id)}/archive`);
-        archived(id, archiveSummaryError(raw));
-      } catch (e) {
-        setRowNote(errorWords(e, ARCHIVE_FAILED));
+      if (!rows.length) return;
+      const done: ArchiveRow[] = [];
+      const refused: string[] = [];
+      const summaryNotes: string[] = [];
+      for (const r of rows) {
+        try {
+          const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(r.id)}/archive`);
+          archived(r.id);
+          const said = archiveSummaryError(raw);
+          if (said) summaryNotes.push(said);
+          done.push(r);
+        } catch (e) {
+          const words = errorWords(e, ARCHIVE_FAILED);
+          refused.push(bulk ? `${r.title}: ${words}` : words);
+        }
       }
+      if (done.length) {
+        setLanded((k) => k + 1);
+        showArchNote(done);
+      }
+      const said: string[] = [];
+      if (refused.length) {
+        said.push(bulk ? `Archived ${done.length} of ${rows.length}. Not archived: ${refused.join(" ")}` : refused[0]);
+      }
+      said.push(...summaryNotes);
+      if (said.length) setRowNote(said.join(" "));
     },
-    [archived],
+    [archived, showArchNote],
   );
 
   const rowOpenTerminal = useCallback(
@@ -3567,6 +3629,8 @@ export function BuildCodeView({
     [archivedRows, matches],
   );
 
+  const archivable = (s: CodeSession, archivedRow: boolean) => !archivedRow && s.source !== "disk";
+  const asArchiveRow = (s: CodeSession): ArchiveRow => ({ id: s.id, title: sessionTitle(s, tools), running: !!s.running });
   const row = (s: CodeSession, archivedRow: boolean) => (
     <li key={s.id} className="group relative">
       {renaming?.id === s.id ? (
@@ -3602,7 +3666,17 @@ export function BuildCodeView({
           open(s.id);
           leaveList();
         }}
-        className={`flex w-full flex-col rounded-lg py-1.5 pl-2 pr-8 text-left transition-colors ${
+        // v1.760.0: drag a row to the foot of the list to archive it.
+        draggable={archivable(s, archivedRow) || undefined}
+        onDragStart={
+          archivable(s, archivedRow)
+            ? (e) => {
+                startRowDrag(e, BUILD_SESSION_DRAG_TYPE, s.id);
+                archDrag.begin({ kind: "session", row: asArchiveRow(s) });
+              }
+            : undefined
+        }
+        className={`flex w-full flex-col rounded-lg py-1.5 pl-2 ${archivable(s, archivedRow) ? "pr-14" : "pr-8"} text-left transition-colors ${
           openId === s.id ? "bg-white/[0.07]" : "hover:bg-white/[0.04]"
         }`}
       >
@@ -3627,6 +3701,20 @@ export function BuildCodeView({
         </span>
       </button>
       )}
+      {/* v1.760.0 (the owner: "a simple archive button that glows when you
+          hover over it"): beside the ⋯, shown with it. */}
+      {archivable(s, archivedRow) ? (
+        <ArchiveGlowButton
+          testId={`code-row-archive-button-${s.id}`}
+          label={`Archive ${sessionTitle(s, tools)}`}
+          title={s.running ? ARCHIVE_RUNNING_TITLE : `${ARCHIVE_ROW_TITLE} You can also drag it to the foot of the list.`}
+          disabled={!!s.running}
+          onPress={() => void archiveRows([asArchiveRow(s)], false)}
+          className={`absolute right-7 top-1.5 ${
+            rowMenu === s.id ? "" : `${MENU_BUTTON_HOVER_FADE} [@media(hover:hover)]:group-hover:opacity-100`
+          } focus-visible:opacity-100`}
+        />
+      ) : null}
       <div ref={rowMenu === s.id ? rowMenuBox : undefined} className="contents">
       <button
         ref={rowMenu === s.id ? rowMenuButton : undefined}
@@ -3699,7 +3787,7 @@ export function BuildCodeView({
               data-testid={`code-row-archive-${s.id}`}
               disabled={s.running}
               title={s.running ? ARCHIVE_RUNNING_TITLE : ARCHIVE_ROW_TITLE}
-              onClick={() => void rowArchive(s.id)}
+              onClick={() => void archiveRows([asArchiveRow(s)], false)}
               className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
             >
               {ARCHIVE_ROW}
@@ -3803,6 +3891,17 @@ export function BuildCodeView({
     );
   };
 
+  const archDrag = useArchiveDrag<ArchiveDrag>((d) => {
+    const plan = archivePlan(d, { canStop: false });
+    void archiveRows(plan.rows, d.kind === "folder");
+  });
+  const archNoteWords = archNote.note
+    ? archivedNoteWords(
+        archNote.note.rows.map((r) => r.title),
+        { place: "Archived sessions" },
+      )
+    : null;
+
   const sessionList = (
       <nav
         aria-label="Sessions"
@@ -3892,11 +3991,40 @@ export function BuildCodeView({
               No sessions yet. Type a task to start {toolChoiceWords(tools)}.
             </p>
           ) : (
-            groups.map((g) => (
+            groups.map((g) => {
+              const folderRows = g.sessions.filter((s) => archivable(s, false)).map(asArchiveRow);
+              const folderWords = folderArchiveWords(g.name, folderRows);
+              return (
               <section key={g.folder} data-testid="code-folder-group" className="mt-2">
-                <h3 className="flex items-center gap-1.5 px-2 text-[12px] text-zinc-500" title={g.folder}>
+                <h3
+                  className="group/head flex items-center gap-1.5 px-2 text-[12px] text-zinc-500"
+                  title={g.folder}
+                  data-testid={`code-folder-head-${folderKey(g.folder)}`}
+                  // v1.760.0: drag a folder to the foot of the list to archive
+                  // its sessions (working ones stay).
+                  draggable={folderRows.length > 0 || undefined}
+                  onDragStart={
+                    folderRows.length > 0
+                      ? (e) => {
+                          startRowDrag(e, FOLDER_DRAG_TYPE, g.folder);
+                          archDrag.begin({ kind: "folder", name: g.name, rows: folderRows });
+                        }
+                      : undefined
+                  }
+                >
                   <FolderOpen size={12} aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate">{g.name}</span>
+                  {folderRows.length > 0 ? (
+                    <ArchiveGlowButton
+                      small
+                      testId={`code-folder-archive-${folderKey(g.folder)}`}
+                      label={folderWords.label}
+                      title={folderWords.title}
+                      disabled={folderRows.every((r) => r.running)}
+                      onPress={() => void archiveRows(archivePlan({ kind: "folder", name: g.name, rows: folderRows }).rows, true)}
+                      className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/head:opacity-100 focus-visible:opacity-100"
+                    />
+                  ) : null}
                   {/* New session on THIS folder (the v1.378.0 rule); the
                       "No folder" group's starts with none (v1.412.0). */}
                   <button
@@ -3939,7 +4067,8 @@ export function BuildCodeView({
                 <ul className="mt-0.5">{g.sessions.map((s) => row(s, false))}</ul>
                 {g.noFolder ? null : savedFor(g.folder)}
               </section>
-            ))
+              );
+            })
           )}
           {exporting ? (
             <p role="status" data-testid="code-export-status" className="px-2 pt-2 text-[12px] text-zinc-500">
@@ -3952,6 +4081,41 @@ export function BuildCodeView({
             </p>
           ) : null}
         </div>
+        {/* v1.760.0: while a row or folder is dragged, the one place to drop
+            it; after an archive, the note that says where it went. */}
+        {archDrag.drag && archDrag.dropProps ? (
+          <div className="shrink-0 px-1.5 pb-1">
+            <ArchiveDropZone
+              testId="code-archive-drop"
+              words={dropWords(archDrag.drag, { noun: "session", canStop: false })}
+              over={archDrag.over}
+              dropProps={archDrag.dropProps}
+            />
+          </div>
+        ) : archNote.note && archNoteWords ? (
+          <div className="shrink-0 px-1.5 pb-1">
+            <ArchivedNote
+              key={archNote.note.at}
+              testId="code-archived-note"
+              said={archNoteWords.said}
+              where={archNoteWords.where}
+              onShow={() => {
+                archNote.clear();
+                setShowArchived(true);
+                setRowMenu(null);
+                setLanded((k) => k + 1);
+              }}
+              onBringBack={() => {
+                const rows = archNote.note?.rows ?? [];
+                archNote.clear();
+                void (async () => {
+                  for (const r of rows) await unarchive(r.id);
+                })();
+              }}
+              onClose={archNote.clear}
+            />
+          </div>
+        ) : null}
         <div className="shrink-0 px-3 pb-2">
           <button
             type="button"
@@ -3961,10 +4125,15 @@ export function BuildCodeView({
               setShowArchived((v) => !v);
               setRowMenu(null);
             }}
-            className="flex items-center gap-1 text-[11px] text-zinc-600 hover:text-zinc-300"
+            {...(archDrag.dropProps && !showArchived ? archDrag.dropProps : {})}
+            data-over={archDrag.dropProps && !showArchived && archDrag.over ? "true" : undefined}
+            className={`relative flex items-center gap-1 rounded-md text-[11px] hover:text-zinc-300 ${
+              archDrag.dropProps && !showArchived ? "archive-drop text-zinc-300" : "text-zinc-600"
+            }`}
           >
-            <Archive size={11} aria-hidden="true" />
+            <LandedIcon landed={landed} size={11} />
             {showArchived ? "Back to your sessions" : "Archived sessions"}
+            <LandedRing landed={landed} testId="code-archived-glow" />
           </button>
         </div>
       </nav>
@@ -4008,7 +4177,7 @@ export function BuildCodeView({
             onPickerOpen={refreshTools}
             onChanged={noteOpen}
             onOpenedTerminal={onOpenedTerminal}
-            onArchived={archived}
+            onArchived={archivedFromView}
             onUnarchive={unarchive}
             firstMessage={firstFor && firstFor.id === openId ? firstFor.text : null}
             firstFiles={firstFor && firstFor.id === openId ? firstFor.files : null}

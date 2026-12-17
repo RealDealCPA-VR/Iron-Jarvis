@@ -669,6 +669,24 @@ import dynamic from "next/dynamic";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import ThreadGroups, { GROUP_LIMIT, ShowOlderChats, ThreadSnippet } from "@/components/chat/ThreadGroups";
 import {
+  ArchiveDropZone,
+  ArchiveGlowButton,
+  ArchivedNote,
+  LandedIcon,
+  LandedRing,
+  startRowDrag,
+  useArchiveDrag,
+  useArchivedNote,
+} from "@/components/archive/ArchiveKit";
+import {
+  CHAT_ARCHIVE_TITLE,
+  CHAT_DRAG_TYPE,
+  archivedNoteWords,
+  dropWords,
+  type ArchiveDrag,
+  type ArchiveRow,
+} from "@/lib/harnessArchive";
+import {
   CHAT_SEARCH_FALLBACK_WORDS,
   fetchOlderThreads,
   filterTitles,
@@ -5152,6 +5170,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   const [archiveNote, setArchiveNote] = useState<string | null>(null);
   const [archivedThreads, setArchivedThreads] = useState<ThreadSummary[]>([]);
   const [archivedView, setArchivedView] = useState(false);
+  // v1.760.0 (the owner, 2026-12-17: archiving "dead simple and
+  // understood"): after an archive, a short note says what moved and where
+  // (Archived, at the foot of the list) with Show and Bring back, and the
+  // Archived link glows once (`archiveLanded`). Every archive on this page
+  // (a row's button or ⋯, a drop, the "Stop and archive" question) comes
+  // through archiveThread, so each one says so.
+  const chatArchNote = useArchivedNote<ArchiveRow>();
+  const [archiveLanded, setArchiveLanded] = useState(0);
   // Calm UI redesign S7 (AUDIT Q5): on a wide screen the app sidebar holds
   // the conversation list — this page's own thread rail, portaled in (layout
   // only: same state, same rename / pin / move / delete). No slot (a phone, a
@@ -8311,6 +8337,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       }
       setArchiveAsk(null);
       setArchiveNote(stillRunningNote(out.stillRunning, out.note));
+      chatArchNote.show([{ id, title: title.trim() || "Untitled chat", running: false }]);
+      setArchiveLanded((k) => k + 1);
       setThreads((prev) => prev.filter((t) => t.id !== id));
       if (id === threadId) newChat(); // archived chats leave the pane, like a delete
       void refreshThreads();
@@ -14481,18 +14509,34 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     const snippet = searchRows ? (t as ChatSearchRow).snippet : "";
     return snippet ? <ThreadSnippet snippet={snippet} /> : null;
   };
+  // v1.760.0: drag a chat to the foot of the list (or onto Archived) to
+  // archive it; a chat still working asks first, as its ⋯ Archive does.
+  const chatDrag = useArchiveDrag<ArchiveDrag>((d) => {
+    if (d.kind === "session") void archiveThread(d.row.id);
+  });
   const threadRowAction = (t: ThreadSummary) => (
     /* v1.315.0: visible by default — a touch screen has no
        hover, so the old opacity-0 left an invisible target.
        Only a hover-capable pointer hides it until the row is
        hovered or focused (where it takes the age's place). */
     <span
-      className={`absolute right-1 top-1/2 -translate-y-1/2 transition-opacity focus-within:opacity-100 [@media(hover:hover)]:group-hover/thread:opacity-100 ${
+      className={`absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 transition-opacity focus-within:opacity-100 [@media(hover:hover)]:group-hover/thread:opacity-100 ${
         threadMenu?.id === t.id
           ? "opacity-100"
           : "[@media(hover:hover)]:opacity-0"
       }`}
     >
+      {/* v1.760.0 (the owner: "a simple archive button that glows when you
+          hover over it"): beside the ⋯; not in the Archived view. */}
+      {archivedView ? null : (
+        <ArchiveGlowButton
+          testId={`thread-archive-button-${t.id}`}
+          label={`Archive ${t.title || "this chat"}`}
+          title={CHAT_ARCHIVE_TITLE}
+          onPress={() => void archiveThread(t.id)}
+          className="h-7 w-7 md:h-6 md:w-6"
+        />
+      )}
       <button
         type="button"
         onClick={(e) => openThreadMenu(e, t.id)}
@@ -14783,6 +14827,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       ) : null
                     }
                     rowAction={threadRowAction}
+                    rowActionWide
+                    onRowDragStart={(t, e) => {
+                      startRowDrag(e, CHAT_DRAG_TYPE, t.id);
+                      chatDrag.begin({
+                        kind: "session",
+                        row: { id: t.id, title: (t.title || "").trim() || "Untitled chat", running: false },
+                      });
+                    }}
                     rowDetail={threadRowDetail}
                   />
                   {!threadQuery.trim() && olderUi.may ? (
@@ -14823,13 +14875,56 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       void refreshArchived();
                     }}
                     data-testid="thread-archived-link"
-                    className="mt-2 flex h-7 w-full items-center gap-1.5 rounded-[10px] pl-[22px] pr-2.5 text-left text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+                    {...(chatDrag.dropProps ?? {})}
+                    data-over={chatDrag.dropProps && chatDrag.over ? "true" : undefined}
+                    className={`relative mt-2 flex h-7 w-full items-center gap-1.5 rounded-[10px] pl-[22px] pr-2.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+                      chatDrag.dropProps ? "archive-drop text-zinc-300" : "text-zinc-500"
+                    }`}
                   >
-                    <Archive size={12} aria-hidden="true" className="shrink-0" />
+                    <LandedIcon landed={archiveLanded} />
                     Archived ({archivedThreads.length})
+                    <LandedRing landed={archiveLanded} testId="thread-archived-glow" />
                   </button>
                 ) : null}
               </div>
+              {/* v1.760.0: while a chat is dragged, the one place to drop it;
+                  after an archive, the note that says where it went. Under
+                  the scrolling list, so neither is ever scrolled away. */}
+              {chatDrag.drag && chatDrag.dropProps ? (
+                <div className="shrink-0 px-1.5 pb-1.5">
+                  <ArchiveDropZone
+                    testId="thread-archive-drop"
+                    words={dropWords(chatDrag.drag, { noun: "chat" })}
+                    over={chatDrag.over}
+                    dropProps={chatDrag.dropProps}
+                  />
+                </div>
+              ) : chatArchNote.note && !archivedView ? (
+                <div className="shrink-0 px-1.5 pb-1.5">
+                  <ArchivedNote
+                    key={chatArchNote.note.at}
+                    testId="thread-archived-note"
+                    {...archivedNoteWords(
+                      chatArchNote.note.rows.map((r) => r.title),
+                      { noun: "chat" },
+                    )}
+                    onShow={() => {
+                      chatArchNote.clear();
+                      setArchivedView(true);
+                      setArchiveLanded((k) => k + 1);
+                      void refreshArchived();
+                    }}
+                    onBringBack={() => {
+                      const rows = chatArchNote.note?.rows ?? [];
+                      chatArchNote.clear();
+                      void (async () => {
+                        for (const r of rows) await unarchiveThread(r.id);
+                      })();
+                    }}
+                    onClose={chatArchNote.clear}
+                  />
+                </div>
+              ) : null}
             </section>
   );
 

@@ -692,6 +692,7 @@ function ArchivedFold({
   openRequest = 0,
   drop,
   dropOver = false,
+  total,
 }: {
   /** A search is typed: the fold holds only the matches, and opens. */
   forceOpen?: boolean;
@@ -701,6 +702,8 @@ function ArchivedFold({
   /** 2026-12-17: the heading takes a dragged row or folder too. */
   drop?: DropTarget | null;
   dropOver?: boolean;
+  /** Every archived session (a search shows fewer); the glow follows this. */
+  total?: number;
   folders: BuildFolder[];
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -713,16 +716,19 @@ function ArchivedFold({
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const n = archivedCount(folders);
+  // v1.760.0: the glow follows every archived session, not the ones a
+  // search shows (clearing a search used to play it again).
+  const all = total ?? n;
   // 2026-12-17: the heading glows once when a session lands here (from the
   // list or from the session's own menu) and when Show is pressed. A
   // finite CSS animation of a ring element (key = the count of glows), so
   // nothing runs once it has played.
   const [landed, setLanded] = useState(0);
-  const lastN = useRef(n);
+  const lastN = useRef(all);
   useEffect(() => {
-    if (n > lastN.current) setLanded((k) => k + 1);
-    lastN.current = n;
-  }, [n]);
+    if (all > lastN.current) setLanded((k) => k + 1);
+    lastN.current = all;
+  }, [all]);
   const headRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (openRequest <= 0) return;
@@ -1259,6 +1265,7 @@ export function HarnessSidebar({
         {archived && onBringBack ? (
           <ArchivedFold
             folders={searching ? filterFolders(archived, query) : archived}
+            total={archivedCount(archived)}
             forceOpen={searching}
             selectedId={selectedId}
             onSelect={onSelect}
