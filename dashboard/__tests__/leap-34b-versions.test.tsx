@@ -287,11 +287,12 @@ describe("typing into a part", () => {
     await open();
     await screen.findByTestId("canvas-open-in-word");
     fireEvent.doubleClick(block("p:2"));
-    await waitFor(() => expect(typingEl()).not.toBeNull());
+    // Waits for the thing asserted (the part's words in the typing element),
+    // never an earlier signal (the element existing).
+    await waitFor(() => expect(typingEl()?.textContent).toBe("Fees are 100 a month."));
     expect(screen.queryByTestId("canvas-open-in-word")).toBeNull();
     expect(reads("/documents/blocks?")).toBe(2);
     const el = typingEl()!;
-    expect(el.textContent).toBe("Fees are 100 a month.");
     el.textContent = "Fees are 120 a month.";
     fireEvent.blur(el);
     await waitFor(() => expect(edits()).toHaveLength(1));

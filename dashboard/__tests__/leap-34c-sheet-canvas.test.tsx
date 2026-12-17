@@ -16,9 +16,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-const H = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const H = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  events: [] as { id: string; type: string; payload?: Record<string, unknown> }[],
+}));
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<object>()), get: H.get, post: H.post }));
-vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: [], connected: true }) }));
+vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: H.events, connected: true }) }));
 
 import { ApiError } from "@/lib/api";
 import { DocCanvas } from "@/components/canvas/DocCanvas";
@@ -69,6 +73,7 @@ let view: SheetView = VIEW;
 
 beforeEach(() => {
   view = VIEW;
+  H.events = [];
   H.get.mockReset();
   H.get.mockImplementation((url: string) => {
     if (url.startsWith("/documents/sheet?")) return Promise.resolve(view);
@@ -231,6 +236,40 @@ describe("typing into a cell", () => {
     expect(screen.getByTestId("sheet-locked").textContent).toContain("holds a chart");
     fireEvent.doubleClick(cell("B3"));
     expect(input()).toBeNull();
+  });
+
+  it("a workbook too big to change here is shown as it is, says so in one line, and takes no typing", async () => {
+    view = {
+      ...VIEW,
+      too_big: true,
+      locked: "This workbook is too big to change on the canvas, so it is shown here as it is. Ask in the chat about it, or change it in Excel.",
+    };
+    await open();
+    expect(screen.getByTestId("sheet-locked").textContent).toContain("too big to change on the canvas");
+    fireEvent.doubleClick(cell("B3"));
+    expect(input()).toBeNull();
+  });
+
+  it("after an Undo it reads only the version list, and the sheet again only when the file changed", async () => {
+    const sheetReads = () => H.get.mock.calls.filter(([u]) => String(u).startsWith("/documents/sheet?")).length;
+    const listReads = () => H.get.mock.calls.filter(([u]) => String(u).startsWith("/documents/versions?")).length;
+    const { rerender } = render(<DocCanvas path={PATH} onClose={() => {}} />);
+    await screen.findByText("Fees");
+    expect(sheetReads()).toBe(1);
+    const lists = listReads();
+    H.events = [{ id: "u1", type: "action.reverted", payload: {} }];
+    rerender(<DocCanvas path={PATH} onClose={() => {}} />);
+    await waitFor(() => expect(listReads()).toBe(lists + 1));
+    expect(sheetReads()).toBe(1);
+    // The file changed: now the sheet is read again.
+    H.get.mockImplementation((url: string) => {
+      if (url.startsWith("/documents/sheet?")) return Promise.resolve(view);
+      if (url.startsWith("/documents/versions?")) return Promise.resolve({ ...LISTING, current_sha256: "f".repeat(64) });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+    H.events = [{ id: "u2", type: "action.reverted", payload: {} }];
+    rerender(<DocCanvas path={PATH} onClose={() => {}} />);
+    await waitFor(() => expect(sheetReads()).toBe(2));
   });
 
   it("another sheet of the workbook is picked from the Sheet list", async () => {

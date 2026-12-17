@@ -510,8 +510,11 @@ def test_a_workbook_too_big_for_the_canvas_is_shown_light_and_never_changed_or_l
     res = call(platform, ctx, {"path": str(p), "scope_range": "Data!B3", "base_sha256": S.file_sha256(p),
                                "edits": [{"cell": "B3", "value": 55}]})
     assert not res.ok and "too big" in res.error, res.error
-    text, found, _rng, _sha = S.selected_cells(p, "Data", "A2:B3")
-    assert found == "Data" and "| 2 | Fees | 100 |" in text
+    with pytest.raises(S.SheetRefused) as refused:
+        S.apply_scoped(p, p, [{"cell": "B3", "value": 55}], "Data", "B3")
+    assert refused.value.code == "locked" and "too big" in str(refused.value)
+    text, found, _rng, _sha = S.selected_cells(p, "Data", "A2:B5")
+    assert found == "Data" and "| 2 | Fees | 100 |" in text and "B5: =SUM(B2:B4)" in text
     lines, _cut, _unread = S.compare_read(p, 100, 10_000)
     assert "Data!B3: 50" in lines
     assert loads and all(loads), f"a whole load past the bound: {loads}"
