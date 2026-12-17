@@ -514,7 +514,11 @@ def client_page(platform: Any, client_id: str) -> dict[str, Any]:
                     select(W).where(where).order_by(W.updated_at.desc(), W.id).limit(WORK_READ_MAX)  # type: ignore[attr-defined]
                 )]
             recaps = _recap.recaps_for(db, [r["id"] for r in rows]) if rows else {}
-            entries = [public(r, recaps.get(r["id"])) for r in rows[:ENTRIES_SHOWN]]
+            from ..app_links import safe_links
+
+            # Next leaps 44-c: an app's task and its chat, both ways.
+            linked = safe_links(db, rows[:ENTRIES_SHOWN]) if rows else {}
+            entries = [public(r, recaps.get(r["id"]), linked.get(r["id"])) for r in rows[:ENTRIES_SHOWN]]
             files, files_total = _files(rows)
             decisions = _decisions(rows, recaps)
             own = _banned_words(row.name, store.aliases_of(row))

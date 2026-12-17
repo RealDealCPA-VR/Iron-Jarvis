@@ -397,8 +397,12 @@ def register(app: FastAPI, d) -> None:
                 row = db.get(WorkEntry, wanted)
                 entry = None
                 if row is not None:
+                    from ...workmap.app_links import safe_links
+
                     shown = _row(row)
-                    entry = public(shown, _recap.recaps_for(db, [wanted]).get(wanted))
+                    # Next leaps 44-c: an app's task and its chat, both ways.
+                    entry = public(shown, _recap.recaps_for(db, [wanted]).get(wanted),
+                                   safe_links(db, [shown]).get(wanted))
         except Exception as exc:  # noqa: BLE001 — said, never "not on record"
             raise HTTPException(status_code=503, detail=UNREADABLE) from exc
         if entry is None:

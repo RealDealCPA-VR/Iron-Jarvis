@@ -888,6 +888,9 @@ def candidates(db: Any, candidate: Callable[..., Any]) -> tuple[list[Any], bool]
                     if reports.get(tool):
                         rep = _own_report(tool, chat, reports[tool], files, used, roots)
                         row["note"] = _note(rep.get("summary")) if rep else ""
+                        # Next leaps 44-c: the tasks THIS chat's report named
+                        # link to it (``app_links``).
+                        row["report_id"] = str(rep.get("id") or "") if rep else ""
                     return row
 
                 ref = ref_of(tool, sid)

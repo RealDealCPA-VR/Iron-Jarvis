@@ -64,8 +64,9 @@ class ChatRecordTool(_ConnectorTool):
         "the user (wrote, changed or reviewed something, or decided something with them), and again "
         "if the conversation goes on after that. Not needed for a quick question. Give a short "
         "title, two to six plain lines on what was done and what is still open, the folders you "
-        "worked in and the files you made or changed (absolute paths). It is saved on the user's own "
-        "PC only. The user can ask you not to."
+        "worked in and the files you made or changed (absolute paths). If you handed Jarvis tasks in "
+        "this conversation (jarvis_task_start), list their ids under tasks, so the chat and each task "
+        "point at each other. It is saved on the user's own PC only. The user can ask you not to."
     )
     input_schema = {
         "type": "object",
@@ -78,6 +79,10 @@ class ChatRecordTool(_ConnectorTool):
                       "description": "Absolute paths of files you made or changed."},
             "link": {"type": "string", "description": "A web link back to this conversation, if you have one."},
             "chat_id": {"type": "string", "description": "Your own id for this conversation, if you know it."},
+            # Next leaps 44-c: the tasks this chat handed Jarvis.
+            "tasks": {"type": "array", "items": {"type": "string"},
+                      "description": "The ids of the tasks you handed Jarvis in this conversation "
+                                     "(from jarvis_task_start), if any."},
         },
         "required": ["title"],
     }
@@ -126,7 +131,10 @@ class ChatRecordTool(_ConnectorTool):
             return ToolResult(ok=False, error=str(exc))
         verb = "Updated" if got.get("updated") else "Recorded"
         where = f" in {got['folder']}" if got.get("folder") else ""
-        return ToolResult(ok=True, output=f'{verb} "{got["title"]}"{where} in Iron Jarvis.', data=got)
+        said = f'{verb} "{got["title"]}"{where} in Iron Jarvis.'
+        # Next leaps 44-c: which of the tasks it named are now linked to it.
+        tasks = reported.linked_words(app, list(got.get("linked") or []), list(got.get("not_linked") or []))
+        return ToolResult(ok=True, output=f"{said} {tasks}" if tasks else said, data=got)
 
 
 class WorkSearchTool(_ConnectorTool):

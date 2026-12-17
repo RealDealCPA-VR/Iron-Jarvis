@@ -330,7 +330,9 @@ MCP_APP_LINE = (
     "user's clients is kept inside Iron Jarvis and is never shared with other apps. "
     # Next leaps 44-a: the one sentence for the "work" box (its tools say it too).
     "When the user asks you to have Jarvis do something and jarvis_task_start is in your tools, "
-    "start it with jarvis_task_start and wait for the result with jarvis_task_check. "
+    "start it with jarvis_task_start and wait for the result with jarvis_task_check; "
+    # Next leaps 44-c: so the chat and the task point at each other.
+    "when you then record the conversation with chat_record, list those tasks' ids under tasks. "
     # Next leaps 44-b: one sentence for the saved workflows (its tool says it too).
     "When the user asks Jarvis to run one of their saved workflows, call jarvis_workflow_start with "
     "its name (Iron Jarvis asks the user first, every time) and wait for the result with jarvis_task_check."

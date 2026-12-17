@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -54,6 +55,10 @@ CHAT_ID_CHARS = 200
 FOLDERS_MAX = 5
 FILES_MAX = 20
 PATH_CHARS = 1000
+#: Next leaps 44-c: the tasks one chat may name (``tasks``), and the longest
+#: id kept. A repeat report adds to them; the newest :data:`TASKS_MAX` stay.
+TASKS_MAX = 20
+TASK_ID_CHARS = 80
 
 #: The session id an app's calls carry (``mcpserver.server.harness_session_id``
 #: of ``app:<app>``).
@@ -61,6 +66,14 @@ SESSION_PREFIX = "mcp:app:"
 
 NO_TITLE = "Say what the chat was about (title)."
 NOT_AN_APP = "Only a connected app can record a chat here."
+#: Next leaps 44-c: what ``chat_record`` says about the tasks it was given.
+LINKED = "Linked it to the {what} {ids} in Iron Jarvis."
+NOT_LINKED = "Not linked: {ids} ({which} not a task {label} handed Iron Jarvis)."
+
+#: One report at a time: a report reads its row, checks the tasks it names
+#: and writes the row back under this lock (and in one transaction), so two
+#: reports of one chat never make two rows or lose each other's tasks.
+_RECORD_LOCK = threading.Lock()
 
 _ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/]{1,2}[^\\/])")
 _SPACES = re.compile(r"\s+")
@@ -154,7 +167,8 @@ def key_for_args(app: str, args: dict[str, Any], *, now: datetime | None = None)
     return chat_key(app, title, _line(args.get("chat_id"), CHAT_ID_CHARS), now or utcnow())
 
 
-_KEPT = ("title", "summary", "folders_json", "files_json", "link", "reports", "created_at", "updated_at")
+_KEPT = ("title", "summary", "folders_json", "files_json", "link", "reports", "created_at", "updated_at",
+         "tasks_json")
 
 
 def snapshot(engine: Any, app: str, key: str) -> dict[str, Any] | None:
@@ -172,7 +186,7 @@ def snapshot(engine: Any, app: str, key: str) -> dict[str, Any] | None:
 def restore(engine: Any, app: str, key: str, before: dict[str, Any] | None) -> str:
     """Undo one report: remove the row it made, or put back the one it
     replaced. Plain words for the Undo's answer."""
-    with session_scope(engine) as db:
+    with _RECORD_LOCK, session_scope(engine) as db:
         row = db.exec(select(ReportedChat).where(ReportedChat.app == app, ReportedChat.chat_key == key)).first()
         if before is None:
             if row is not None:
@@ -185,6 +199,8 @@ def restore(engine: Any, app: str, key: str, before: dict[str, Any] | None) -> s
             value = before.get(k)
             if k in ("created_at", "updated_at"):
                 value = _at(str(value or "")) or utcnow()
+            elif k == "tasks_json" and not isinstance(value, str):
+                value = "[]"  # 44-c: an Undo kept before the tasks were
             setattr(row, k, value)
         db.add(row)
         db.commit()
@@ -206,15 +222,21 @@ def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None 
     if link and not _LINK.match(link):
         link = ""  # only a web address: never a file or a program to start
     given_id = _line(args.get("chat_id"), CHAT_ID_CHARS)
+    named = task_ids(args.get("tasks"))
     when = now or utcnow()
     key = chat_key(app, title, given_id, when)
-    with session_scope(engine) as db:
+    with _RECORD_LOCK, session_scope(engine) as db:
         row = db.exec(
             select(ReportedChat).where(ReportedChat.app == app, ReportedChat.chat_key == key)
         ).first()
         updated = row is not None
         if row is None:
             row = ReportedChat(id=new_id("rchat"), app=app, chat_key=key, created_at=when, reports=0)
+        # Next leaps 44-c: only a run THIS app handed in is linked (read in
+        # the same transaction the row is written in); a later report adds.
+        linked = handed_by(db, app, named)
+        refused = [t for t in named if t not in linked]
+        row.tasks_json = json.dumps(merged_tasks(task_list(row.tasks_json), linked), ensure_ascii=True)
         row.title = title
         # A later report with no summary or folders keeps what was said before.
         row.summary = summary or row.summary
@@ -226,7 +248,60 @@ def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None 
         db.add(row)
         db.commit()
         db.refresh(row)
-        return {**view(row), "updated": updated}
+        return {**view(row), "updated": updated, "linked": linked, "not_linked": refused}
+
+
+def task_ids(value: Any) -> list[str]:
+    """The task ids a report names: strings only, one line each, at most
+    :data:`TASK_ID_CHARS`, each once, at most :data:`TASKS_MAX`."""
+    out: list[str] = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, str):
+            continue
+        tid = _line(item, TASK_ID_CHARS)
+        if tid and tid not in out:
+            out.append(tid)
+        if len(out) >= TASKS_MAX:
+            break
+    return out
+
+
+def handed_by(db: Any, app: str, ids: list[str]) -> list[str]:
+    """The ones among ``ids`` that are runs ``app`` handed Iron Jarvis (their
+    origin is ``app:<app>``, written only by ``mcpserver/app_work.start``), in
+    the order given. BLOCKING."""
+    if not ids or app not in APPS:
+        return []
+    from ..core.models import Session as RunRow
+
+    have = {str(i) for i in db.exec(
+        select(RunRow.id).where(RunRow.id.in_(ids), RunRow.origin == f"app:{app}")  # type: ignore[attr-defined]
+    )}
+    return [i for i in ids if i in have]
+
+
+def task_list(text: Any) -> list[str]:
+    """A row's ``tasks_json`` as a list (NULL, a row from before 44-c, or
+    anything unreadable is none)."""
+    return [t for t in _json_list(text) if t][:TASKS_MAX]
+
+
+def merged_tasks(before: list[str], added: list[str]) -> list[str]:
+    """The tasks a chat names after one more report: what it named before,
+    then the new ones, each once; the newest :data:`TASKS_MAX` stay."""
+    out = [t for t in before if t not in added] + list(added)
+    return out[-TASKS_MAX:]
+
+
+def linked_words(app: str, linked: list[str], refused: list[str]) -> str:
+    """What ``chat_record`` adds about the tasks it was given ("" for none)."""
+    parts: list[str] = []
+    if linked:
+        parts.append(LINKED.format(what="task" if len(linked) == 1 else "tasks", ids=", ".join(linked)))
+    if refused:
+        parts.append(NOT_LINKED.format(ids=", ".join(refused), which="it is" if len(refused) == 1 else "each is",
+                                       label=APP_LABELS.get(app, app)))
+    return " ".join(parts)
 
 
 def _json_list(text: Any) -> list[str]:
@@ -248,6 +323,7 @@ def view(row: ReportedChat) -> dict[str, Any]:
         "folders": folders,
         "files": _json_list(row.files_json),
         "link": row.link,
+        "tasks": task_list(row.tasks_json),
         "reports": int(row.reports or 0),
         "started": _iso(row.created_at),
         "ended": _iso(row.updated_at),

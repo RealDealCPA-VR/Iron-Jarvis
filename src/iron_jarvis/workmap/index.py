@@ -106,6 +106,8 @@ def _row(e: WorkEntry) -> dict[str, Any]:
         "keep_home": bool(e.keep_home), "archived": bool(e.archived), "files": files,
         "files_total": int(e.files_total or len(files)), "note": e.note or "",
         "updated": e.updated_at, "started": e.started_at,
+        # Next leaps 44-c: a Codex / Claude Code chat's own report.
+        "report_id": getattr(e, "report_id", "") or "",
     }
 
 
@@ -482,7 +484,21 @@ class WorkMap:
         with its kept recap, when it has one)."""
         rows, total = self.for_folder(folder, limit=limit, under=False, as_spelled=True)
         recaps = self.recaps([r["id"] for r in rows])
-        return [public(r, recaps.get(r["id"])) for r in rows], total
+        linked = self.links(rows)
+        return [public(r, recaps.get(r["id"]), linked.get(r["id"])) for r in rows], total
+
+    def links(self, rows: list[dict[str, Any]]) -> dict[str, list[dict[str, str]]]:
+        """Next leaps 44-c: an app's task and the chat it came from, both
+        ways (``app_links.safe_links``). ``{}`` when they cannot be read."""
+        from .app_links import safe_links
+
+        if not rows:
+            return {}
+        try:
+            with session_scope(self.engine) as db:
+                return safe_links(db, rows)
+        except Exception:  # noqa: BLE001 — a link is extra, never a failure
+            return {}
 
     def recaps(self, ids: list[str]) -> dict[str, dict[str, Any]]:
         """The kept recaps of the work entries ``ids`` (``recap.recaps_for``).
@@ -586,10 +602,13 @@ def covered(key: str, forgotten: str) -> bool:
     )
 
 
-def public(row: dict[str, Any], recap: "dict[str, Any] | None" = None) -> dict[str, Any]:
+def public(row: dict[str, Any], recap: "dict[str, Any] | None" = None,
+           linked: "list[dict[str, str]] | None" = None) -> dict[str, Any]:
     """One row as a route answers it (names, never a transcript). ``recap``
     is the piece's kept recap: its lines, when it was written, and whether
-    the conversation is still as it was then (``current``)."""
+    the conversation is still as it was then (``current``). ``linked``
+    (next leaps 44-c, ``app_links.links_for``): the task another app handed
+    and the chat it came from, each pointing at the other."""
     from . import recap as _recap
 
     shown = None
@@ -609,6 +628,7 @@ def public(row: dict[str, Any], recap: "dict[str, Any] | None" = None) -> dict[s
         "files_total": row["files_total"], "note": row["note"],
         "updated_at": _iso(row["updated"]), "started_at": _iso(row["started"]),
         "link": link_for(row["kind"], row["ref"]),
+        "linked": list(linked or []),
     }
 
 

@@ -73,6 +73,11 @@ class WorkEntry(SQLModel, table=True):
     files_total: int = 0
     #: A run's own summary line, cut. "" for the other kinds.
     note: str = ""
+    #: Next leaps 44-c: a Codex or Claude Code chat's row, the id of the
+    #: report (:class:`ReportedChat`) that is THIS chat's (``outside``'s
+    #: match), so the tasks that report names link to it. "" for any other
+    #: row (a Claude Chat row's ref already holds its report's id).
+    report_id: str = ""
     started_at: datetime | None = None
     updated_at: datetime = Field(default_factory=utcnow, index=True)
     #: What the source row looked like when this row was built; a refresh
@@ -436,6 +441,12 @@ class ReportedChat(SQLModel, table=True):
     files_json: str = "[]"
     #: A link back to the chat in its own app ("" when none was given).
     link: str = ""
+    #: Next leaps 44-c: ``[<session id>, …]`` (at most ``reported.TASKS_MAX``):
+    #: the tasks this chat handed Iron Jarvis (``jarvis_task_start``), each
+    #: checked when it was named to be a run THIS app handed in. The work
+    #: record links each such run and this chat both ways (``workmap/
+    #: app_links``). NULL on a row kept before 44-c reads as none.
+    tasks_json: str = "[]"
     #: Times the app reported this chat (a long chat may report twice).
     reports: int = 1
     created_at: datetime = Field(default_factory=utcnow, index=True)

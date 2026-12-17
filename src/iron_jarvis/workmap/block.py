@@ -291,6 +291,16 @@ def date_words(when: Any) -> str:
         return ""
 
 
+def app_asked(origin: Any) -> str:
+    """Next leaps 44-c: "from Claude desktop" for a run another app handed
+    in (its origin is ``app:<app>``), else ""."""
+    from .reported import APP_LABELS
+
+    text = str(origin or "")
+    app = text[len("app:"):] if text.startswith("app:") else ""
+    return f"from {APP_LABELS[app]}" if app in APP_LABELS else ""
+
+
 def entry_line(row: dict[str, Any], now: datetime, *, with_folder: bool = False,
                times: int = 1, for_name: str = "", titles_only: bool = False,
                dated: bool = False, status: "str | None" = None, at_least: bool = False,
@@ -309,6 +319,9 @@ def entry_line(row: dict[str, Any], now: datetime, *, with_folder: bool = False,
     bits = [KIND_WORDS.get(row["kind"], "work")]
     if row.get("tool"):
         bits.append(row["tool"])
+    if row["kind"] == KIND_RUN and app_asked(row.get("origin")):
+        # Next leaps 44-c: "what did Claude desktop ask you to do?"
+        bits.append(app_asked(row.get("origin")))
     ended = OUTCOME_WORDS.get(str(row.get("outcome") or "")) if status is None else status
     if ended:
         bits.append(ended)
