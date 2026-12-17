@@ -984,8 +984,15 @@ describe("the talk key is offered once, never held unasked (D-37.2)", () => {
     expect(screen.queryByTestId("talk-key-offer")).toBeNull();
     expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBeNull();
     // The chat's microphone listens (no Quick Ask anywhere): offered.
+    // H-36 (passed only on a retry, Release 49940561704): this waited for the
+    // offer on findBy's own clock (1 second) while the whole chat page drew
+    // twice on a busy runner. No clock now: the listen's act runs the
+    // offer's effect (the desktop app asked once, at once), and settle()
+    // lets that answer land inside act, which draws the offer.
     setDict({ listening: true });
-    await screen.findByTestId("talk-key-offer");
+    expect(getState).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(screen.getByTestId("talk-key-offer")).toBeTruthy();
     expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBe("1");
     expect(H.api.puts.some((p) => p.path === "/settings/values")).toBe(false);
   });

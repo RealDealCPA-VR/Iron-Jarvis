@@ -319,10 +319,27 @@ describe("a first message refused before its turn started puts EVERY chip back",
     renderView();
     await screen.findByTestId("harness-new-box");
     fireEvent.click(screen.getByTestId("harness-new-local-only"));
+    expect(screen.getByTestId("harness-new-local-only")).toHaveAttribute("aria-pressed", "true");
     send("x");
     await waitFor(() => expect(creates()).toHaveLength(1));
-    await waitFor(() => expect(screen.getByTestId("harness-new-box")).toHaveValue("x"), { timeout: 10_000 });
-    expect(screen.getByTestId("harness-new-local-only")).toHaveAttribute("aria-pressed", "true");
+    expect(creates()[0]).toMatchObject({ local_only: true });
+    // H-36 (passed only on a retry, Release 49879433386): the box with "x"
+    // could still be the composer the Send left (or two at once while it is
+    // swapped), read before the refusal came back. Each wait now waits for
+    // the thing it asserts: the empty session taken back, then the REOPENED
+    // box (its refusal said) with the words and Local only on, together.
+    await waitFor(
+      () => expect(api.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/build/sessions/new1?only_if_empty=1"]),
+      { timeout: 10_000 },
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("harness-new-problem")).toHaveTextContent("No.");
+        expect(screen.getByTestId("harness-new-box")).toHaveValue("x");
+        expect(screen.getByTestId("harness-new-local-only")).toHaveAttribute("aria-pressed", "true");
+      },
+      { timeout: 10_000 },
+    );
   });
 });
 
