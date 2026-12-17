@@ -1387,7 +1387,13 @@ async def _fence_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[
             with contextlib.suppress(Exception):
                 procs.kill_tree(proc)
 
-    env = await asyncio.to_thread(env_for)
+    try:
+        env = await asyncio.to_thread(env_for)
+    except Exception:  # noqa: BLE001 — no trial without its environment: the task runs as before
+        log.warning("the fence's trial could not read the folder's environment", exc_info=True)
+        remember("its folder's tools could not be read for the trial")
+        await asyncio.to_thread(F.unlabel_quietly, worktree)
+        return ""
     job = asyncio.ensure_future(asyncio.to_thread(
         F.try_folder, home, folder, command=check["command"], copy=work, spec=spec, env=env,
         timeout_s=float(check["timeout_s"]), on_spawn=on_spawn,
