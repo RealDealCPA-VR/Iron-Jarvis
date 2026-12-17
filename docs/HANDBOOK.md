@@ -165,7 +165,8 @@ start yourself and your agents' queued tasks are not changed by this.
 tools now pass the same client wall as **Your day** and work history: the
 list of coding work you started from your phone (and carrying one on), a
 coding session's check and its pull request comments named by the session,
-and the list of your goals. What a chat in one client's folder may not be
+a Build terminal's check (asked for by name, or "any terminal"), and the
+list of your goals. What a chat in one client's folder may not be
 told about another client's work is left out and counted in one sentence
 that names nobody. Your own pages still show everything.
 
@@ -6394,7 +6395,11 @@ you already do, and says nothing until it knows enough.
   on its own account at the next chance. **Wait for the
   reset**, offered when the reset time is known, starts it once that time
   has passed even if a reading then still finds it short, or sooner when a
-  reading shows room. On Tonight the tasks after it go on. An agent takes
+  reading shows room. On Tonight neither starts a task on an account that
+  is measured at 95% used or more in any window still running (a weekly
+  window, say, after the 5-hour one reset): it waits or moves instead, and **Start anyway**
+  is used up (see "No night task starts on an account at 95%"). An agent's
+  inbox is not changed by that. On Tonight the tasks after it go on. An agent takes
   its tasks one at a time, so its later tasks wait behind the held one, and
   their rows say which. Both can be answered from chat ("start the README
   task anyway", "wait for the reset on the summary task"): a card asks

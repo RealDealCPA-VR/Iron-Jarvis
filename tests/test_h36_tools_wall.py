@@ -115,6 +115,39 @@ async def test_a_pull_requests_comments_of_another_clients_session_are_left_out_
     assert res.ok and "Hedge plan" in res.output and url in res.output, res.output
 
 
+@pytest.mark.asyncio
+async def test_a_build_terminals_check_in_another_clients_folder_is_left_out_and_counted(tmp_path, monkeypatch):
+    """H-36 review: ``coding_reply_check`` by TERMINAL passes the same wall:
+    "any" never picks (nor names) a terminal in another client's folder."""
+    from iron_jarvis.terminals import folder_check as FC
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    rows = [{"id": "term_moss1", "name": "kiln shell", "cwd": str(c.moss)}]
+    views = {"term_moss1": {"state": "done", "line": "4 tests passed.", "at": "2:10 PM"},
+             "term_lark1": {"state": "done", "line": "2 tests passed.", "at": "1:00 PM"}}
+    monkeypatch.setattr(p, "terminals", SimpleNamespace(list=lambda: list(rows)), raising=False)
+    monkeypatch.setattr(FC, "state_of", lambda tid: views.get(tid))
+    monkeypatch.setattr(FC, "for_chat", lambda tid: views.get(tid))
+    tool = p.registry.get("coding_reply_check")
+    with _in_larkspur(p, c):
+        res = await tool.execute({"terminal": "any"}, _ctx(p, c.lark))
+    assert res.ok, res.error
+    said = res.output or ""
+    assert "kiln shell" not in said and "4 tests passed" not in said and str(c.moss) not in said, said
+    assert OTHER_CLIENTS in said and (res.data or {}).get("left_out") == 1, said
+    assert "terminal" not in (res.data or {}), res.data  # no door to the other client's terminal
+    # With Larkspur's own terminal open too, "any" tells Larkspur's (the newer
+    # Mossgiel check is never picked) and counts the other.
+    rows.append({"id": "term_lark1", "name": "hedge shell", "cwd": str(c.lark)})
+    with _in_larkspur(p, c):
+        res = await tool.execute({"terminal": "any"}, _ctx(p, c.lark))
+    assert res.ok and "hedge shell" in res.output and "2 tests passed." in res.output, res.output
+    assert "kiln shell" not in res.output and "4 tests passed" not in res.output, res.output
+    assert res.data["terminal"] == "term_lark1" and res.data["left_out"] == 1, res.data
+
+
 # --------------------------------------------------------------------------- #
 # goal_list: the standing goals and the goals from chat
 # --------------------------------------------------------------------------- #
@@ -179,7 +212,7 @@ def _on_phone(platform, words: str, coro_of):
     return asyncio.run(go()), who
 
 
-def test_the_phones_list_tells_only_the_clients_its_message_named_and_counts_the_rest(desk, tmp_path):
+def test_the_phones_list_tells_only_the_clients_its_message_named_and_counts_the_rest(desk, tmp_path):  # noqa: F811 — the desk fixture
     app, _poll, _fake = desk
     p = app.state.platform
     c = _clients(p, tmp_path)
@@ -197,15 +230,30 @@ def test_the_phones_list_tells_only_the_clients_its_message_named_and_counts_the
     assert len(PC.listed(who)) == 2
 
 
-def test_carry_on_never_reaches_work_of_a_client_the_message_did_not_name(desk, tmp_path):
+def test_a_list_that_shows_no_row_forgets_the_numbers_of_the_list_before_it(desk, tmp_path):  # noqa: F811 — the desk fixture
+    """H-36 review: when the wall refuses every row, the sender's earlier
+    list is not left live: a "stop 1" after it means nothing it showed."""
     app, _poll, _fake = desk
     p = app.state.platform
     c = _clients(p, tmp_path)
-    _phone_task(p.engine, str(c.lark), "trim the hedge plan", state="done", branch="ij/hedge")
+    _phone_task(p.engine, str(c.lark), "trim the hedge plan")
+    tool = CodeListTool(p)
+    first, who = _on_phone(p, "how is my coding work going for Larkspur?", lambda: tool.execute({}, None))
+    assert first.ok and "Larkspur" in first.output and len(PC.listed(who)) == 1, first.output
+    out, who = _on_phone(p, "how is my coding work going?", lambda: tool.execute({}, None))
+    assert out.ok and "Larkspur" not in out.output and out.data["left_out"] == 1, out.output
+    assert PC.listed(who) == [], PC.listed(who)
+
+
+def test_carry_on_never_reaches_work_of_a_client_the_message_did_not_name(desk, tmp_path):  # noqa: F811 — the desk fixture
+    app, _poll, _fake = desk
+    p = app.state.platform
+    c = _clients(p, tmp_path)
     _phone_task(p.engine, str(c.moss), "sort the kiln photos", state="done", branch="ij/kiln")
     tool = CodeCarryOnTool(p)
-    # No number: the work touched last today is Mossgiel's, which this
-    # message did not name: it is never named, and nothing is asked about it.
+    # No number: the work touched last today (the only work today) is
+    # Mossgiel's, which this message did not name: it is never named, and
+    # nothing is asked about it.
     out, _who = _on_phone(p, "also add a test for it", lambda: tool.execute({"words": "add a test"}, None))
     assert "kiln" not in (out.output or "") + (out.error or ""), out
     assert "Mossgiel" not in (out.output or "") + (out.error or ""), out

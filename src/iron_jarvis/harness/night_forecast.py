@@ -469,8 +469,11 @@ def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
                now: "datetime | None" = None) -> "Decision | None":
     """H-36: right before the night pass starts ``task`` on an account (its
     own, or the one ``decision`` moves it to), the account is read AGAIN
-    (the cached snapshot: the plan was made from an earlier read, and the
-    tasks started before this one ran on it). None: it starts as decided —
+    from the cached snapshot (never a network call: it catches a reading
+    that arrived since the plan read it, and a start the plan did not place
+    — Start anyway, a reset that passed, a window with no learned rate;
+    tasks started earlier in the same pass have not changed the cache
+    yet). None: it starts as decided —
     nothing to refuse (below the line, a local model, Local only, the
     council, no account, nothing read). Else a new :class:`Decision`: at or
     over the 95% line (``night.LINE_PERCENT``, measured) it does not start

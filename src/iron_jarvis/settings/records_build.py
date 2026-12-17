@@ -3383,7 +3383,10 @@ class CodingReplyCheckTool(Tool):
 
             if from_phone():
                 return ToolResult(ok=False, error=TERMINALS_PC_ONLY)
-            return await asyncio.to_thread(terminal_check_answer, self.platform, str(args.get("terminal")))
+            # H-36 review: a terminal's folder passes the turn's client wall
+            # too (its name and folder are told only where the wall allows).
+            return await asyncio.to_thread(terminal_check_answer, self.platform, str(args.get("terminal")),
+                                           _turn_wall())
         turn, phone = _turn_wall()
         got = await asyncio.to_thread(newest_check, self.platform, str(args.get("session") or ""))
         if got is None:
@@ -3540,10 +3543,13 @@ TERMINAL_PRESS_WORDS = (
 )
 
 
-def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
+def terminal_check_answer(platform: Any, ref: str, turn_wall: "tuple[Any, bool] | None" = None) -> ToolResult:
     """BLOCKING: 22-d's answer for a Build terminal (``ref``: its name or id,
     or "any"/"terminal"): its check's line from Iron Jarvis's own record
-    (``terminals/folder_check``), or where the press is. Read only."""
+    (``terminals/folder_check``), or where the press is. Read only.
+    ``turn_wall`` (H-36 review: ``_turn_wall()``, read in the turn's
+    context): a terminal whose folder the turn's client wall refuses is
+    never picked nor named; it is left out and counted, naming nobody."""
     from ..terminals import folder_check as FC
 
     terminals = getattr(platform, "terminals", None)
@@ -3555,6 +3561,11 @@ def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
             r for r in rows if want in str(r.get("name") or "").lower()]
     if not rows:
         return ToolResult(ok=False, error="There is no open Build terminal that matches.")
+    left, before = "", len(rows)
+    if turn_wall is not None:
+        rows, left = _terminals_told(platform, turn_wall, rows)
+        if not rows:
+            return ToolResult(ok=True, output=left, data={"left_out": before})
     views = [(r, FC.state_of(str(r.get("id") or ""))) for r in rows]
     checked = [(r, v) for r, v in views if v and v.get("state")]
     row, view = max(checked, key=lambda rv: str(rv[1].get("at") or "~")) if checked else views[0]
@@ -3563,7 +3574,7 @@ def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
     view = FC.for_chat(str(row.get("id") or ""))
     name = str(row.get("name") or row.get("shell") or "terminal")
     head = f"Build terminal \"{name[:80]}\" in {row.get('cwd') or 'no folder'}:"
-    data = {"terminal": row.get("id"), "check": view}
+    data = {"terminal": row.get("id"), "check": view, "left_out": before - len(rows)}
     state = (view or {}).get("state")
     if state == "done":
         said = f"{view.get('line')} (Iron Jarvis's own record, written {view.get('at')}.)"
@@ -3583,7 +3594,28 @@ def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
                 "terminal's header on Build. Nothing was checked yet.")
     else:
         said = f"Iron Jarvis has no check of this terminal's folder as it is now. {TERMINAL_PRESS_WORDS}"
+    if left:
+        said = f"{said} {left}"
     return ToolResult(ok=True, output=f"{head} {said}", data=data)
+
+
+def _terminals_told(platform: Any, turn_wall: "tuple[Any, bool]", rows: list[Any]) -> "tuple[list[Any], str]":
+    """H-36 review: the Build terminals the turn may be told about
+    (``records_day_wall.DayWall``: the terminal's folder, and its name for
+    named attribution), and the one sentence that counts the rest ("" for
+    none). BLOCKING (the client map); never raises (unsure: none told)."""
+    from . import records_day_wall as DW
+
+    turn, phone = turn_wall
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        places = [DW.Place(folders=(str(r.get("cwd") or ""),), text=str(r.get("name") or "")) for r in rows]
+        verdicts = walled.told(places)
+        kept = [r for r, ok in zip(rows, verdicts) if ok]
+        return kept, walled.left(len(rows) - len(kept), "terminal")
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("a Build terminal could not be checked against the client wall", exc_info=True)
+        return [], DW.left_out_words(len(rows), "terminal", in_client=False, wall_ok=False)
 
 
 def _unchecked_words(facts: dict[str, Any], any_check: bool) -> str:
@@ -3779,9 +3811,11 @@ class CodeListTool(Tool):
             kept = [w for w, ok in zip(works, told) if ok]
             left = len(works) - len(kept)
             left_words = _phone_left_words(engine, turn, phone, left)
+            # H-36 review: kept even when empty, so an older list's numbers
+            # never answer a "stop 1" said after this one.
+            PC.remember(who, kept)
             if not kept:
                 return "", left, left_words
-            PC.remember(who, kept)
             return PC.list_words(kept), left, left_words
 
         words, left, left_words = await asyncio.to_thread(_list)
