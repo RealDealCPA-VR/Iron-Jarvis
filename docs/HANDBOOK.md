@@ -145,8 +145,9 @@ that does not say is shown as "did not say". The other tools do not report it,
 and their line says so ("Claude Code does not report its own protection to
 Iron Jarvis, so nothing is said about it here."). After you switch the
 session to another tool, the earlier tool's report is not shown. On Windows a
-Codex protection that limits files adds that Codex's own protection is known
-not to work on Windows. Pointing at the line says where it was read from. In
+Codex protection that limits files adds that, when Iron Jarvis measured it,
+Codex could not run a command with it on. Pointing at the line says where it
+was read from. In
 chat, "does my Codex session run in a sandbox?" gives the same words.
 
 **The sealed room is not offered for these tools yet.** Your coding tool

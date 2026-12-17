@@ -343,6 +343,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # answer); chat arms it (records_build.build_tools_for); pinned by
     # tests/test_sealed_room_chat.py.
     "night_room_set",
+    # 29-e (R5.22): what a Build › Code session's tool reports about its own
+    # protection (read only); chat arms it (records_build.build_tools_for);
+    # pinned by tests/test_sealed_room_tools.py.
+    "coding_tool_protection",
     # 29-b (R4.33): a coding session's own "Sealed room" switch (off asks on
     # its card; Undo); chat arms it beside night_room_set; pinned by
     # tests/test_sealed_room_session.py.
