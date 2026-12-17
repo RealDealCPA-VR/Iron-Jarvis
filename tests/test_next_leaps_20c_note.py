@@ -886,7 +886,14 @@ def test_a_password_in_a_note_typed_on_a_runs_card_is_hidden_in_the_lookups_word
 
 def _seen_by_keep(monkeypatch) -> list[dict]:
     """Every call of ``misses.keep``, its keywords as given (the original
-    still runs)."""
+    still runs). H-35 (part H): the reply's own bound on keeping a miss
+    (``chat_turn.MISS_KEEP_S``, 2 s) is lifted for THIS test, so a slow
+    runner (a busy thread pool, a slow first import) never ends the keep
+    before it is seen. These tests pin WHAT keep is handed, never how fast
+    it runs; the bound itself is pinned where it is set."""
+    from iron_jarvis.daemon import chat_turn as CT
+
+    monkeypatch.setattr(CT, "MISS_KEEP_S", 600.0)
     calls: list[dict] = []
     real = M.keep
 
