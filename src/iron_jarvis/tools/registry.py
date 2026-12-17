@@ -1815,6 +1815,10 @@ class ToolRegistry:
                     # of its own (``eval.call_ledger``; the router's one seam).
                     with _call_ledger.tool_scope(name, ctx):
                         result = await tool.execute(run_args, ctx)
+                    # H-35 (part A): the tool's own answer, never one of the
+                    # refusals above (``base.failure_is_outside_text``).
+                    if isinstance(result, ToolResult):
+                        result.tool_ran = True
                 finally:
                     if _awake_deadline is not None:
                         _awake_deadline.cancel()
@@ -1835,7 +1839,8 @@ class ToolRegistry:
                     ),
                 )
             else:
-                result = ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+                # The tool's own exception (it may quote what it read).
+                result = ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}", tool_ran=True)
         except asyncio.CancelledError:
             # THE LEDGER SURVIVES A DISCONNECT (v1.228.0, CL1). The client
             # closing the stream (or the user pressing Cancel) cancels this
@@ -1896,7 +1901,8 @@ class ToolRegistry:
                 pass
             raise
         except Exception as exc:  # tools must not crash the runtime
-            result = ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            # The tool's own exception (it may quote what it read).
+            result = ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}", tool_ran=True)
 
         # CONTRACT 1 (v1.174.0): a failure carries its REAL diagnostic from here
         # on. Rewriting `error` (rather than teaching each consumer to also read

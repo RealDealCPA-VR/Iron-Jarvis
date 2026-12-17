@@ -285,6 +285,13 @@ class ToolResult:
     #: add-on, another computer, another coding tool) fills ``data`` from
     #: outside. Never persisted.
     own_words: str | None = None
+    #: H-35 (part A): set by the registry on a result that came from the
+    #: tool's own ``execute`` (or an exception it raised), never on one of
+    #: the registry's own refusals (not armed, denied, a bad shape, a
+    #: rehearsal) nor on a chat lane's own words. Only such a FAILED result
+    #: of a ``returns_untrusted_content`` tool is outside text
+    #: (:func:`failure_is_outside_text`). Never persisted.
+    tool_ran: bool = False
 
 
 #: H-31: the key a FAILED result carries when its words may quote the file
@@ -346,11 +353,18 @@ def failure_is_outside_text(tool: Any, result: Any) -> bool:
     command's output and a file's own words all ride ``result.error``. The
     agent runtime fences every such failure (v1.98.1); both chat lanes ask
     this ONE helper so they cannot drift (it used to be extensions and the
-    failures marked by :func:`quoting_content` only). A result that succeeded,
-    no result at all (the lane's own crash words) and a tool without the mark
-    are not. Never raises."""
-    return (result is not None and getattr(result, "ok", True) is False
-            and bool(getattr(tool, "returns_untrusted_content", False)))
+    failures marked by :func:`quoting_content` only). Only a failure the
+    tool itself produced (``ToolResult.tool_ran``, set by the registry after
+    ``execute``) or one it marked as quoting the file: the registry's own
+    refusals (not armed, denied, an approval that timed out, a bad shape)
+    and a lane's own words are Jarvis's and stay bare. A result that
+    succeeded, no result at all and a tool without the mark are not.
+    Never raises."""
+    if result is None or getattr(result, "ok", True) is not False:
+        return False
+    if not getattr(tool, "returns_untrusted_content", False):
+        return False
+    return failure_quotes_content(result) or getattr(result, "tool_ran", False) is True
 
 
 def failure_quotes_content(result: Any) -> bool:

@@ -208,7 +208,9 @@ def _every_marked_failure(platform):
 
     async def invoke(name, args, ctx, *a, **kw):
         if name in marked:
-            return ToolResult(ok=False, error=f"it could not be done: {ORDER}")
+            # As the registry hands back a failure the tool itself produced
+            # (``tool_ran``: it ran ``execute``).
+            return ToolResult(ok=False, error=f"it could not be done: {ORDER}", tool_ran=True)
         return await real(name, args, ctx, *a, **kw)
 
     platform.registry.invoke = invoke
@@ -278,9 +280,12 @@ def test_the_helper_both_lanes_ask_fences_a_marked_failure_only():
     class Marked:
         returns_untrusted_content = True
 
-    bad = ToolResult(ok=False, error="x")
-    good = ToolResult(ok=True, output="x")
+    bad = ToolResult(ok=False, error="x", tool_ran=True)
+    good = ToolResult(ok=True, output="x", tool_ran=True)
     assert failure_is_outside_text(Marked(), bad) is True
+    # A failure the tool did not produce (the registry's own refusal: not
+    # armed, denied, an approval that timed out) is Jarvis's words.
+    assert failure_is_outside_text(Marked(), ToolResult(ok=False, error="not armed: x")) is False
     assert failure_is_outside_text(Marked(), good) is False
     assert failure_is_outside_text(_PlainFailing(), bad) is False
     assert failure_is_outside_text(None, bad) is False
@@ -298,3 +303,58 @@ def test_both_lanes_ask_the_one_helper():
     for module in (chat_turn, chat_routes):
         src = inspect.getsource(module).replace("\r\n", "\n")
         assert src.count("failure_is_outside_text(") == 1, module.__name__
+
+
+# --------------------------- the registry's own refusal of a marked tool --
+
+
+class _MarkedFailing(Tool):
+    """A MARKED tool whose own failure quotes what it read."""
+
+    name = "h35_marked_fake"
+    description = "fake"
+    input_schema = {"type": "object", "properties": {}}
+    returns_untrusted_content = True
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        return ToolResult(ok=False, error=f"it could not be read: {ORDER}")
+
+
+@pytest.mark.asyncio
+async def test_the_registry_says_which_failures_the_tool_itself_produced(tmp_path):
+    """``tool_ran`` is set only on a result that came from ``execute``: the
+    registry's own refusal of the same tool (here: not on this turn's
+    roster) never carries it, so the lanes leave it bare."""
+    from iron_jarvis.tools.base import failure_is_outside_text
+
+    platform = _app(tmp_path, _MarkedFailing.name)
+    tool = _MarkedFailing()
+    platform.registry.register(tool)
+    perms = PermissionEngine({**platform.config.permissions, _MarkedFailing.name: "allow"})
+    ctx = ToolContext(workspace=tmp_path, session_id="chat", agent_run_id="chat", config=platform.config,
+                      event_bus=platform.event_bus, engine=platform.engine)
+    ran = await platform.registry.invoke(_MarkedFailing.name, {}, ctx, perms)
+    assert ran.ok is False and ran.tool_ran is True and failure_is_outside_text(tool, ran) is True
+    refused = await platform.registry.invoke(_MarkedFailing.name, {}, ctx, perms, allowed_names={"read_file"})
+    assert refused.ok is False and refused.error.startswith("not armed"), refused.error
+    assert refused.tool_ran is False and failure_is_outside_text(tool, refused) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", LANES)
+async def test_a_refusal_of_a_marked_tool_reaches_the_model_bare(tmp_path, lane):
+    """The lanes' side of it: a marked tool's call the registry refused (not
+    run) says Jarvis's own words, bare, and trust stays."""
+    platform = _app(tmp_path)
+    real = platform.registry.invoke
+
+    async def invoke(name, args, ctx, *a, **kw):
+        if name == "delegate_remote":
+            return ToolResult(ok=False, error="not armed: `delegate_remote` is not one of this agent's tools")
+        return await real(name, args, ctx, *a, **kw)
+
+    platform.registry.invoke = invoke
+    platform.permissions = PermissionEngine({**platform.config.permissions, "delegate_remote": "allow"})
+    content, trust = await _turn(platform, lane, "delegate_remote", {"remote": "desk", "message": "hi"})
+    assert FENCE_TOP not in content, content
+    assert "not armed" in content and trust == "full", (content, trust)
