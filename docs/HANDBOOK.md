@@ -129,6 +129,48 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## No night task starts on an account at 95%, and the work tools keep each client's work apart (v1.757.1)
+
+**Tonight never puts work on an account at 95%.** Iron Jarvis has always
+started no new work on an account at 95% or more of a usage window. Tonight's
+plan now keeps that line too:
+
+- A task is never placed on an account that is at 95% used or more, and
+  never on one that the task, with tonight's tasks before it, would take past
+  95% (by the plan's estimate). Before, the plan could put a small task on an
+  account already at 97%, or move a task onto an account at 92% that it would
+  take to 99%.
+- Right before a task starts, its account is read again. If it has reached
+  95% since the plan was made, the task does not start there: when you did not
+  pick its account it starts on another account of its group that has room,
+  else it waits for that account's reset. Its row on **Tonight** says which,
+  and why, for example:
+
+  > Account A has 3% left (measured at 12:59 PM), and no night task starts on
+  > an account at 95% used or more, or takes one past it. It resets at 3:40 PM.
+
+  The task's record keeps the same sentence: once the task has run, **Last
+  night** shows it under **What happened**. A task still waiting stays on
+  Tonight with that sentence.
+- **Start anyway** still starts a task its account's estimate says would run
+  out, but not on an account that is already measured at 95% or more: there it
+  waits for the reset (or another account of its group) whatever you pressed,
+  and the press is used up.
+
+This is about each account's own usage limit. There is still no step or
+round budget on your subscriptions or your local models. Coding sessions you
+start yourself and your agents' queued tasks are not changed by this.
+
+**Work tools in a client's chat keep that client's work apart.** These chat
+tools now pass the same client wall as **Your day** and work history: the
+list of coding work you started from your phone (and carrying one on), a
+coding session's check and its pull request comments named by the session,
+and the list of your goals. What a chat in one client's folder may not be
+told about another client's work is left out and counted in one sentence
+that names nobody. Your own pages still show everything.
+
+---
+
 ## What your own coding tool says about its protection (v1.758.0)
 
 A Build › Code session's **Session** tab now says, under **Where it works**,
@@ -711,10 +753,11 @@ more room, the tasks after it are placed again. The tasks keep the order of
 your list. Each one goes:
 
 - on the account it would run on anyway, while that account has room after
-  the tasks before it;
+  the tasks before it and stays at 95% used or less with it (since v1.757.1:
+  see "No night task starts on an account at 95%");
 - else, if you did not pick its account, on another account of the same
-  account group that has room (the row says why: "…, and tonight's tasks
-  before it need about 48% of it. Starting on Account B.");
+  account group that has room the same way (the row says why: "…, and
+  tonight's tasks before it need about 48% of it. Starting on Account B.");
 - else, only if you marked it **Any model**, on one of your own local models
   (this PC, or a model server on your own network that you added). Never a
   model a paired computer shares, and never one whose calls leave your

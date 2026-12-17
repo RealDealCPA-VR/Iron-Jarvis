@@ -29,7 +29,7 @@ How to use this file: read the contents list, then read only the entries your ch
 - L685: **The sidebar's lower parts start folded, and "Other tools" for a chat list sits in `AppSidebar` just above Projects** (v1.537.0)
 - L700: **A ready-made palette is only the theme maker's PICKS: it fills the form, and its colour chip is worked out from its colours** (v1.657.0)
 - L721: **A shared piece mounted in chat, a coding session or the new-session box never calls `useRouter`: it leaves through a seam that loads the page** (v1.750.1)
-- L733: `dashboard/app/<route>/page.tsx` per page; shared in `dashboard/components/` (`ui.tsx` primitives, `AppSidebar…
+- L736: `dashboard/app/<route>/page.tsx` per page; shared in `dashboard/components/` (`ui.tsx` primitives, `AppSidebar…
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -726,6 +726,9 @@ How to use this file: read the contents list, then read only the entries your ch
   window, and every test that renders them without a `next/navigation` mock).
   Leave with `window.location.assign` behind an object a test replaces:
   `remoteNav` in `lib/remoteAsks.ts`, `doorNav` in `lib/improvements.ts`.
+  The object itself is pinned once with `window.location` stubbed (H-36 part
+  C: `remote-chip.test.tsx` "the setup press really loads the settings
+  address"; red, 1 failed, 6 passed, with the assign cut).
   Pin: `dashboard/__tests__/remote-chip.test.tsx` renders the chip with no
   router mock (a `useRouter` back in `RemoteChip` turns its 3 render tests red, and
   72 of 138 tests in chat-scroll-back, composer-card and pick-up-card).
