@@ -59,7 +59,8 @@ export function MinuteLink({
       >
         {children}
       </button>
-      <span role="status" className="ml-1 text-[12px] text-zinc-400">
+      {/* No gap while it says nothing: "[23:05], and" keeps its comma close. */}
+      <span role="status" className={words ? "ml-1 text-[12px] text-zinc-400" : "text-[12px] text-zinc-400"}>
         {words}
       </span>
     </>

@@ -386,3 +386,13 @@ asking). Nothing is turned on in the scratch daemon and no other computer is
 asked. No sideways pan, every line and the strip's Turn off inside the
 window. `IJ_H33_FIT_OUT=<folder>` writes the measurements and a screenshot
 per case.
+
+`e2e/recording-later-fit.spec.ts` (next leaps 33-c) opens, at 390 × 844 and
+1280 × 800, the three places 33-c draws something: Model servers › Models'
+card **Speech model for recordings** (not here, from the scratch daemon's own
+answer; downloading and here, stubbed), a recording's card carrying the
+once-only offer of the large speech model, and a later chat's reply whose
+meeting times are presses (pressed once: the recording's record is stubbed).
+Nothing is downloaded, heard or sent to a model. No sideways pan, every line
+and press inside the window. `IJ_33C_FIT_OUT=<folder>` writes the
+measurements and a screenshot per case.
