@@ -33,7 +33,7 @@ How to use this file: read the contents list, then read only the entries your ch
 - L868: **A SAVED deck's words are changed from its ORIGINAL BYTES: only the slides and notes an operation touched are written anew, every other part byte-equal, read back before it takes the place, never under PowerPoint; the window beside a program and the In front line cover Word and PowerPoint as they cover Excel, each switched on by the beside window for ITS program alone** (v1.736.0)
 - L871: **A sorting plan puts a document where an EARLIER sort put the same kind from the same sender, read by code from that sort's own Undo row (an Undo un-teaches), never from the model; and a FILE rule whose OWN words sort what arrives plans and moves only the files whose arrival started it, and carries out only a plan its own run made, inside its Limits** (v1.737.0)
 - L872: **A sorting rule's run applies the client wall to EVERY row of its plan, the model's folders included, reading only the file's own name and its opening text; and a run's arrivals are read exactly as the watcher gave them**
-- L874: **A change to selected cells of a workbook is made on a copy and proven before it is written: every cell outside the range, every sheet setting and every package part is read back, and a workbook holding a part openpyxl would drop is never written from the canvas** (v1.751.0)
+- L874: **A change to selected cells of a workbook is made on a copy and proven before it is written: every cell outside the range, every sheet setting and every package part is read back, and a workbook holding a part openpyxl would drop is never written from the canvas** (v1.752.0)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
