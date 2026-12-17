@@ -296,6 +296,10 @@ LETS_RUN: dict[str, str] = {
         "reads Iron Jarvis's own record of a Build › Code reply's test check and the folder's "
         "check setting (22-a), or of a Build terminal's (22-d); runs no test and writes nothing"
     ),
+    "coding_tool_protection": (
+        "reads a Build › Code session's own event log for what its coding tool reported about its "
+        "own protection (29-e); starts no tool and writes nothing"
+    ),
     "compare_documents": _DOCS,
     "document_versions": (
         "lists Iron Jarvis's own record of a document's versions and, with compare (34-b), reads "
