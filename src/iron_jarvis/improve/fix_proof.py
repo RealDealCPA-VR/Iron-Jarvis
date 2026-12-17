@@ -11,7 +11,9 @@ TWO PROOFS, each from Iron Jarvis's own records, never from a model's words:
    (``harness/branches.proof_copy``: a detached copy at the fix's commit,
    no branch, no hook of the repository): first at the fix (they must pass
    there, else nothing is shown), then on the code its branch started from
-   with only the fix's test files brought over. Failing there is
+   with only the fix's test files brought over (H-35: the copy is cleaned
+   of whatever the first run left, ``git clean -ffdx`` in the copy only, so
+   a file a test made is never read as the fix's proof). Failing there is
    ``red_before: true``; passing there is ``false`` (the test may not test
    the problem); anything else is ``null`` with the reason in words.
 
@@ -114,7 +116,9 @@ SEALED = "its night task ran in the sealed room, and this check runs only on thi
 ROOM_UNKNOWN = "whether its night task ran in the sealed room could not be read"
 
 #: pytest's own exit codes: 1 = tests failed, 2 = a test file could not be
-#: collected (the code before the fix lacks what the test imports).
+#: collected (the code before the fix lacks what the test imports). Never 3
+#: (pytest's internal error), 4 (a usage error) or 5 (no tests collected):
+#: those say nothing about the fix (H-35 pins them as not red).
 _RED = (1, 2)
 #: A commit id as git writes it: nothing else reaches a git argument here.
 _SHA = re.compile(r"[0-9a-fA-F]{7,64}")
@@ -359,6 +363,15 @@ def _run_both(main: str, base: str, sha: str, copy: Path, side: list[str], py_fi
     guard = B._guarded()
     back = B._g([*guard, "checkout", "--force", "--detach", str(base)], copy, timeout=B.START_S)
     if not back.ok:
+        return Proof(None, NO_COPY)
+    # H-35 (part D): a checkout keeps UNTRACKED files, so whatever the first
+    # run left in the copy (a folder its test made, a cache) would meet the
+    # second run, and a test that never touches the fix could fail there for
+    # that alone ("fails on the code before the fix"). The COPY is cleaned,
+    # ignored files and nested repositories too; ``cwd`` is the copy, never
+    # the owner's folder, and git removes a link, never what it points to.
+    cleaned = B._g([*guard, "clean", "-ffdx"], copy, timeout=B.START_S)
+    if not cleaned.ok:
         return Proof(None, NO_COPY)
     # The paths come from a commit a model wrote: read LITERALLY, never
     # as a pattern or a magic word that could reach code outside them.
