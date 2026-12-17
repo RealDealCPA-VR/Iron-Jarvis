@@ -162,7 +162,7 @@ function runs.
 | `hosted` | build | 48 | **16**: agents, codehost, daemon, harness, harness_bench, iron_proxy, learning, mcp, mcpserver, platform, projects, providers, sandbox, settings, terminals, workmap | __init__, codehost, core, detections, harness, providers, tools | agents, browser, checks, computeruse, context, daemon, documents, git, history, iron_proxy, learning, mcp, mcpserver, phone, projects, sandbox, terminals, workmap |
 | `comm` | messaging | 17 | **15**: agents, browser, daemon, documents, harness, motivation, onboarding, peers, phone, platform, providers, reflex, settings, triggers, workflows | context, core, tools | agents, daemon, detections, documents, harness, improve, motivation, peers, phone, providers, scheduling, settings, triggers, webhooks, workflows, workmap |
 | `learning` | memory | 9 | **15**: agents, coach, daemon, hosted, improve, improvement, inbox, memory, onboarding, platform, profile, scheduling, settings, skills, workmap | core, tools | agents, assignments, detections, eval, goals, harness, history, hosted, improve, memory, profile, providers, scheduling, settings, skills, templates, workmap |
-| `sandbox` | tools | 15 | **15**: agents, daemon, harness, harness_bench, hosted, improve, mcp, onboarding, platform, providers, repl, scheduling, settings, skills, tools | core, tools | __init__, detections, git, harness, hosted, iron_proxy, skills |
+| `sandbox` | tools | 15 | **15**: agents, daemon, harness, harness_bench, hosted, improve, mcp, onboarding, platform, providers, repl, scheduling, settings, skills, tools | core, tools | __init__, codehost, detections, git, harness, hosted, iron_proxy, skills |
 | `eval` | providers | 12 | **14**: agents, checks, daemon, fleet, goals, harness, harness_bench, improve, learning, mcp, platform, providers, settings, tools | core, providers | agents, daemon, goals, harness, tools, workmap |
 | `mcp` | connections | 16 | **14**: agents, capability_search, connectors, daemon, harness, hosted, ltm, mcpserver, onboarding, platform, providers, settings, tools, workflows | connectors, core, detections, tools | capability_search, context, eval, hosted, projects, providers, sandbox, terminals |
 | `context` | context | 9 | **13**: agents, capability_search, comm, computeruse, daemon, fleet, harness, hosted, mcp, memory, providers, skills, tools | core | agents, computeruse |
@@ -206,6 +206,7 @@ function runs.
 | `worklist` | agents | 4 | **4**: agents, daemon, goals, platform | blackboard, core, tools | agents, goals |
 | `artifacts` | agents | 3 | **3**: creative, daemon, platform | core | none |
 | `capability` | memory | 5 | **3**: daemon, inbox, platform | core, tools | none |
+| `codehost` | build | 1 | **3**: daemon, hosted, sandbox | none | __init__, core, hosted |
 | `creative` | documents | 2 | **3**: daemon, media, tools | core | artifacts |
 | `excel_worker` | documents | 1 | **3**: daemon, documents, office_worker | none | none |
 | `inbox` | memory | 3 | **3**: daemon, platform, settings | core, tools | capability, capability_search, coach, daemon, goals, harness, improve, improvement, learning, memory, motivation, providers, scheduling, settings, skills, workmap |
@@ -215,7 +216,6 @@ function runs.
 | `platform` | daemon | 1 | **3**: daemon, harness_bench, mcpserver | agents, artifacts, assignments, blackboard, browser, codelab, comm, computeruse, connections, core, documents, eval, filesearch, improvement, integrations, learning, ltm, mcp, memory, motivation, personas, providers, reflex, sandbox, scheduling, search, secrets, sentinels, skills, templates, terminals, tools, webhooks, workflows, worklist | brain, capability, capability_search, checks, coach, daemon, desktop, fleet, goals, guide, harness, hosted, improve, inbox, iron_proxy, mcpserver, media, peers, phone, profile, repl, settings, triggers, workmap |
 | `repl` | context | 3 | **3**: daemon, platform, tools | none | core, sandbox |
 | `voice` | chat | 1 | **3**: daemon, documents, onboarding | none | none |
-| `codehost` | build | 1 | **2**: daemon, hosted | none | __init__, core, hosted |
 | `codelab` | agents | 5 | **2**: daemon, platform | core, tools | none |
 | `connections` | connections | 7 | **2**: daemon, platform | core | providers |
 | `desktop_worker` | browser | 1 | **2**: daemon, desktop_act_worker | none | desktop |

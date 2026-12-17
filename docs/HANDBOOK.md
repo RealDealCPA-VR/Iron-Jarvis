@@ -148,18 +148,22 @@ own. "The few left open to fenced programs" are the places Windows itself
 leaves writable to fenced programs (its LocalLow folder in your user folder,
 and other fenced copies); the Handbook says so because the fence does not
 cover them. Reading your other files and the network still work, which is why
-it is called a fence and never a sealed room. Iron Jarvis itself does not act
-for a fenced command: whatever it presents, even the app's own key read from
-your files, the app refuses it while it runs. A program on this PC that is
-not fenced and answers over the network (a local server you run, say) does
-not know the fence, so a fenced command could still ask it to act.
+it is called a fence and never a sealed room. Iron Jarvis does not act for a
+fenced command: whatever it presents, even the app's own key read from your
+files, the app refuses it while it runs, and so does the helper that runs
+Build › Code's coding tools. A program on this PC that is not fenced and
+answers over the network does not know the fence, so a fenced command could
+still ask it to act: a local server you run, say, or Iron-Proxy (the shared
+accounts on Connections) when you turned it on. The app's other doors need
+something a fenced command cannot get: the phone's door a paired phone's
+sign-in, a sign-in's return page the code of the sign-in in progress.
 
 **Only when it works, and only as far as it was measured.**
 
 - Once per start of the app, Iron Jarvis checks the fence on this PC: a fenced
   program and what it starts write inside its folder, are refused outside it,
   stay inside the fence when they ask to leave it, are stopped together, and
-  are refused by Iron Jarvis itself.
+  are refused by Iron Jarvis and by the helper that runs its coding tools.
   Any step that does not hold, and night tasks run as before.
 - Before a folder's first fenced task, its own check runs fenced in the
   task's copy, before any model writes a line. If it does not pass (a project

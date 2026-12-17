@@ -993,7 +993,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       "their record says not sealed. On Windows, a night task the sealed room cannot hold is fenced "
       "instead once its folder's own check passes fenced: its commands cannot change other folders, "
       "except the few left open to fenced programs, but can still read them and use the network, and "
-      "other programs they reach through it can still act for them (Iron Jarvis does not).",
+      "other programs they reach through it can still act for them (Iron Jarvis and the helper that runs "
+      "its coding tools do not).",
       tier="allow", floor_when=(False,), section="Night shift", advanced=True,
       aliases=("sealed room", "night sealed room", "seal night tasks", "night tasks sealed", "fence",
                "fenced night tasks")),

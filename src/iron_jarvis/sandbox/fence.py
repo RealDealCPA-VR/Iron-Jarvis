@@ -29,10 +29,13 @@ WHAT IT IS NOT. Windows' Low level stops WRITES, not reads, and not the
 network; the few folders Windows keeps open to Low programs (its
 ``AppData\\LocalLow``) and other fenced copies can still be written. A
 program that is not fenced and listens on the network can still act for a
-fenced one; Iron Jarvis itself does not (``core/fence_callers``: the daemon
-refuses every request and socket a fenced program holds, whatever token it
-carries). The words say exactly that, and :func:`self_check` measures each
-part on this PC (``local_low`` is a number, never hidden).
+fenced one (a local server, Iron-Proxy when it is on); Iron Jarvis's daemon
+and its code host do not (``core/fence_callers``: the daemon refuses every
+request and socket a fenced program holds, whatever token it carries, and the
+code host refuses a connection whose program runs below Medium or cannot be
+told, before its hello). The words say exactly that, and :func:`self_check`
+measures each part on this PC (steps ``no_iron_jarvis`` and ``no_code_host``;
+``local_low`` is a number, never hidden).
 
 THE MEASURED TRIAL. The fence is READY on a PC only when :func:`self_check`
 passed there (a fenced program and what it starts read Low; a write in a
