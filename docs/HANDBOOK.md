@@ -129,6 +129,34 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Add Notion from chat, and sign in on Notion's own page (v1.756.0)
+
+Some companies run their own extension on the web: Notion, Linear and Sentry
+do. You can now add one just by asking.
+
+**Ask for it.** In chat, say `add Notion` (or `add Linear`, `add Sentry`). A
+card asks first: **Add Notion's extension (hosted by Notion). You will sign in
+on Notion's own page.**, with the web address it connects to. Nothing is
+added until you press **Allow once**.
+
+**Sign in.** After you allow it, Notion's own sign-in page opens in your
+browser by itself. Press Allow there and come back. The card under the reply
+says **Waiting for your browser** until you do, then **Signed in to Notion.**
+and which of its tools are ready, by name. If the page did not open (a
+blocked pop-up), press **Open Notion's page again**. If the sign-in could not
+start, the card shows **Sign in with Notion**, which asks again. Opening the
+chat later never opens the page again: the card says whether you are signed
+in, or offers the same button.
+
+**Good to know.** You never type a key or a token for these: the sign-in is
+kept in the encrypted vault on this PC, and the chat, the model and the card
+never see it. The same happens when you add any extension by its web address
+in chat and it wants a sign-in. Once the extension Notion hosts is added,
+asking to connect Notion again says it is already connected and asks for no
+token. Its tools run with the same approvals as any other extension.
+
+---
+
 ## Change just the cells you select, type into a cell, and keep charts beside the chat (v1.756.0)
 
 The canvas beside the chat now opens a workbook (`.xlsx`, `.xlsm`) and a
