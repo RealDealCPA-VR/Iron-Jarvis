@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.752.0 (2026-11-19).*
+holds itself to. Current as of v1.753.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own (v1.752.0)
+## On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own (v1.753.0)
 
 On a Windows PC with no Docker or Podman, night tasks and any coding session
 you choose can now run in the **sealed room** too. The room lives in a small

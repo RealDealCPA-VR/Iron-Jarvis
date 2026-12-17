@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.753.0
+
+**On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own.** On a Windows PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
+
 ## v1.752.0
 
 **Test the models on this folder's own past changes, at night.** **This folder's record** (the quiet press at the foot of a coding session's model menu) now has a switch at its foot: **Test models on this folder's past changes at night**.
@@ -77,7 +81,3 @@
 ## v1.738.0
 
 **Point at a row or card, and ask about it.** In **Chat beside**, press **Point** (beside the send button), then click a row or a card on the page: a schedule, a watcher, a rule, a setting.
-
-## v1.737.0
-
-**Sorting learns where things go, and a folder can sort itself.** The second time you sort, things go where you put them the first time.
