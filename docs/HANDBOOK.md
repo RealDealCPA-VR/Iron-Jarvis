@@ -129,6 +129,68 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it (v1.758.3)
+
+**Another app cannot get round the client check by naming a folder another
+way.** When Claude desktop, Claude Code or Codex hands Jarvis a task, asks
+for its result, starts a workflow or records a chat, Iron Jarvis now checks
+the folder where it really is, not only as the app wrote it. The same
+folder written with Windows' short name (`C:\CLIENT~1\HARTLE~1`), reached
+through a linked folder (a junction or a shortcut folder), or written as a
+path relative to the task's folder counts as the client's folder, and so
+does any folder inside it. A folder that holds a link into a client's folder
+counts as the client's too. In each case the app gets only "It used client
+work, so the result stays in Iron Jarvis" and a link, as it does for the
+client's folder named plainly.
+
+- A task folder on another computer (a shared folder on the network or a
+  network drive) is refused before anything is started, and Iron Jarvis
+  does not look the folder up: "Nothing was started: that folder cannot be
+  worked in (it is on another computer, or Iron Jarvis cannot tell where it
+  really is)." A task folder written as a relative path is refused too.
+- A task's result whose record names a folder Iron Jarvis cannot place (for
+  example one on another computer) is not sent back: the app is told
+  "Iron Jarvis could not check whether it used client work, so the result
+  stays in Iron Jarvis" and gets a link.
+- A chat the app records keeps each folder it names where it really is; a
+  relative path in it is left out.
+
+**Turning the app's switch off while a result is being checked stops it.**
+Checking a result can take up to 40 seconds. The switch is now read again
+at the end, just before anything is sent: turned off during the check, the
+app gets nothing but the words that the switch is off.
+
+**A task is linked only to the chat that asked for it.** When two chats of
+the same app name one task, only the chat that handed it in is linked. The
+other is told "Not linked: … (another Claude desktop chat asked for it)."
+Records made before this release show only the first chat.
+
+**A chart is said to be placed on a web page only where a browser shows
+it.** Jarvis reads the page back after writing it, and now reads it the way
+a browser does. A chart is refused, and the page is not written (or put back
+as it was), when it would sit inside a hidden part (`hidden`, a style that
+hides it, a closed **details** section), inside an attribute's value, after
+`<plaintext>`, or as the stand-in a video, a canvas or a drawing shows when
+it cannot play. A page Jarvis cannot judge this way (it has a script, a
+style sheet that hides things, or a linked style sheet) refuses too, and the
+refusal says why. A whole page you give Jarvis that starts with a comment,
+an `<?xml …?>` line or a byte-order mark is now written as it is, not shown
+as text inside another page.
+
+**A reply that OpenAI's voice is reading stops the moment you turn the chat
+Local only.** The sentences already sent to Iron Jarvis are dropped, and the
+natural voice on this PC (or this computer's own voice) reads the rest,
+starting again from the sentence it was on, with the line that says why.
+
+**What you do.** Nothing.
+
+**Not changed.** A link more than one folder deep inside a folder the app
+names is not followed. Your own pages and your own chats check folders the
+same way as before. This was not tried with the real Claude desktop or Codex
+apps.
+
+---
+
 ## No more thick bar under the coding sessions (v1.763.0)
 
 After you archived a coding session, a thick grey bar could appear under the
@@ -458,8 +520,10 @@ its name in the chat's list of files. Nothing new to turn on.
   a Word document or a web page gets it as a picture, any other document as
   a table of its numbers, each standing apart from the words around it. A
   chart that cannot be read, that sits inside a list or a sentence, or that
-  the page would not show as a picture (inside a code block or a comment),
-  writes nothing, and Jarvis says why.
+  the page would not show as a picture (inside a code block, a comment, a
+  hidden part, an attribute's value or a video's stand-in; a page with a
+  script or a hiding style sheet counts no picture at all), writes nothing,
+  and Jarvis says why.
 - **Versions.** A workbook and a chart keep versions the way a document
   does: the version line, **Versions**, **Compare** (every cell that changed,
   as *Data!B3: 55*; for a chart, its shape, title and numbers) and **Restore
@@ -489,8 +553,8 @@ and it now reads the draft's text as well. When the task worked in a
 client's folder, or the draft names a client when Claude desktop asks for the
 result, Claude desktop gets only "It used client work, so the result stays in
 Iron Jarvis" and a link; the draft stays in that folder here. A draft that is
-really in a client's folder, reached through a linked folder, counts as that
-client's too.
+really in a client's folder, reached through a linked folder, written with
+Windows' short name or as a relative path, counts as that client's too.
 
 **Both records point at each other.** When Claude desktop records the
 conversation (it is asked to, and it is asked to name the task), the work
@@ -499,7 +563,8 @@ desktop, in the chat “Hartley's follow-up”** and opens that chat's row, and
 the chat's row reads **Handed to Jarvis: “…”** and opens the task. You see
 this on the Memory page, on a piece of work opened on its own, and on a
 client's page. Only a task that Claude desktop itself handed in is linked to
-its chat; a task of another app, or one you started, is not. A Codex chat
+its chat, and only to the chat that asked for it; a task of another app, or
+one you started, is not. A Codex chat
 links the same way. When that app's chats are kept out of your work record
 (the Memory setting **Remember chats from other coding tools**), the task
 says only **From Claude desktop**. When a chat in Iron Jarvis is told what was done in a folder, a
@@ -532,7 +597,7 @@ this PC. It starts off, and it is never used unless you pick it.
   is Local only is kept here even when the page does not say so, and a
   saved chat or run whose switch cannot be read counts as Local only. A
   sentence still waiting its turn when you switch a chat to Local only is
-  not sent either.
+  not sent either: the reading moves to this PC's voice at once.
 - **When OpenAI cannot read it.** If OpenAI cannot be reached, does not
   answer within 20 seconds, does not accept the key, has reached your key's
   limit or answers with an error, the chat says so in one line that names
