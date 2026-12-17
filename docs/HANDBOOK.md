@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.758.0 (2026-11-19).*
+holds itself to. Current as of v1.758.1 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## No night task starts on an account at 95%, and the work tools keep each client's work apart (v1.757.1)
+## No night task starts on an account at 95%, and the work tools keep each client's work apart (v1.758.1)
 
 **Tonight never puts work on an account at 95%.** Iron Jarvis has always
 started no new work on an account at 95% or more of a usage window. Tonight's
@@ -754,7 +754,7 @@ more room, the tasks after it are placed again. The tasks keep the order of
 your list. Each one goes:
 
 - on the account it would run on anyway, while that account has room after
-  the tasks before it and stays at 95% used or less with it (since v1.757.1:
+  the tasks before it and stays at 95% used or less with it (since v1.758.1:
   see "No night task starts on an account at 95%");
 - else, if you did not pick its account, on another account of the same
   account group that has room the same way (the row says why: "…, and
