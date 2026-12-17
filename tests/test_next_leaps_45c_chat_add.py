@@ -114,7 +114,7 @@ def test_done_add_notion_from_chat_card_sign_in_and_the_chat_lists_its_tools(cli
     assert q["redirect_uri"] == f"http://127.0.0.1:{PORT}/oauth/mcp-notion/callback"
     assert q["code_challenge_method"] == "S256" and q["resource"] == f"{fake.base}/mcp"
     # The model reads only `output`: no address, no client id, no state.
-    assert "sign-in page is opening in the user's browser" in result.output, result.output
+    assert "own sign-in page in the user's browser by itself" in result.output, result.output
     assert "authorize" not in result.output and CLIENT_ID not in result.output and q["state"] not in result.output
     row = _entry(client, "notion")
     assert row["url"] == f"{fake.base}/mcp" and row["auth"] == {"oauth": "mcp.notion.oauth", "company": "this PC"}

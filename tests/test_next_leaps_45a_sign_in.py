@@ -1799,7 +1799,7 @@ def test_chat_adding_an_extension_that_signs_in_says_the_one_step(client, fake):
     tool = client.app.state.platform.registry.get("mcp_server_add")
     result = asyncio.run(tool.execute({"config": f"{fake.base}/mcp", "name": "hosted"}, _ctx(EventBus())))
     assert result.ok, result.error
-    assert "sign-in page is opening in the user's browser" in result.output, result.output
+    assert "own sign-in page in the user's browser by itself" in result.output, result.output
     assert "never passes through the chat" in result.output
     assert _entry(client, "hosted")["auth"] == {"oauth": "mcp.hosted.oauth", "company": "this PC"}
     page = result.data["sign_in"]["address"]

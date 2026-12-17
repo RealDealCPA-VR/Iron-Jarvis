@@ -150,9 +150,9 @@ HOSTED_CARD = (
 #: The add's answer when the company's sign-in page was started (45-c): the
 #: page opens it; the address itself never reaches the model.
 SIGN_IN_OPENING = (
-    "Added the extension {name!r}. {company}'s own sign-in page is opening in the user's browser: "
-    "they press Allow there, and this chat then lists the tools that are ready. The sign-in never "
-    "passes through the chat; nothing else is needed from the user here."
+    "Added the extension {name!r}. The card under this reply opens {company}'s own sign-in page in "
+    "the user's browser by itself: they press Allow there, and that card then lists the tools that "
+    "are ready. The sign-in never passes through the chat; nothing else is needed from the user here."
 )
 WAITING_ALREADY = (
     "An extension called {name!r} is already waiting for its key on a secure card: paste it there, or "
