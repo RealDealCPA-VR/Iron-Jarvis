@@ -498,7 +498,12 @@ its name in the chat's list of files. Nothing new to turn on.
   canvas cannot keep (a chart, a picture, a pivot table, a slicer, a link to
   another workbook) says so and is changed in Excel instead: you can still
   select cells and ask about them. A big sheet shows its first 200 rows and
-  40 columns; ask in the chat about the rest.
+  40 columns; ask in the chat about the rest. A workbook too big to change
+  on the canvas (about 60,000 filled cells or more) is shown as it is with
+  the line **This workbook is too big to change on the canvas, so it is
+  shown here as it is.** It takes no typing, and Jarvis will not change
+  just the cells you select in it: ask about it in the chat, or change it
+  in Excel.
 - **Charts can be area, scatter, stacked or bar with line.** A chart in a
   reply can now be one of seven shapes: bar, line, pie, area, scatter (its
   points placed across by a number of their own, shown in the table as
