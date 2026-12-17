@@ -94,7 +94,7 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
   useEffect(() => () => clearCanvasSelection(path), [path]);
 
   async function showVersion(i: number) {
-    const versions = listing?.versions ?? [];
+    const versions = Array.isArray(listing?.versions) ? listing.versions : [];
     const v = versions[i];
     if (!v || (listing && v.n === listing.current_n)) {
       setViewing(null);
@@ -123,7 +123,8 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
   }
 
   const shown = viewing ? viewFile : file;
-  const spec: ChartSpec | null = shown ? parseChartSpec(JSON.stringify(shown.chart)) : null;
+  const spec: ChartSpec | null =
+    shown && shown.chart && typeof shown.chart === "object" ? parseChartSpec(JSON.stringify(shown.chart)) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2" data-testid="chart-canvas">

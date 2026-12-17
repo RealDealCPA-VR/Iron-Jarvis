@@ -36,7 +36,7 @@ export type CompareState = { title: string; lines: DiffLine[]; cut: number; othe
 /** Where the canvas stands among the versions: the one shown (an earlier one,
  *  the one the file holds, or one past the newest when the file changed since). */
 export function versionPlace(listing: CanvasListing | null, viewing: CanvasVersion | null) {
-  const versions = listing?.versions ?? [];
+  const versions = Array.isArray(listing?.versions) ? listing.versions : [];
   const currentIdx = listing ? versions.findIndex((v) => v.n === listing.current_n) : -1;
   const changedSince = versions.length > 0 && currentIdx < 0;
   const pos = viewing ? versions.findIndex((v) => v.id === viewing.id) : changedSince ? versions.length : currentIdx;
@@ -49,7 +49,7 @@ export function useVersionCompare(path: string, listing: CanvasListing | null, o
   const [compare, setCompare] = useState<CompareState | null>(null);
   const [comparing, setComparing] = useState(false);
   async function compareAt(i: number | "now") {
-    const vs = listing?.versions ?? [];
+    const vs = Array.isArray(listing?.versions) ? listing.versions : [];
     const read = (v: CanvasVersion) => get<CanvasLines>(`/documents/versions/${encodeURIComponent(v.id)}/lines`);
     const show = (title: string, a: CanvasLines, b: CanvasLines) => {
       const cutAt = [a, b].filter((x) => x.cut).map((x) => x.lines.length);

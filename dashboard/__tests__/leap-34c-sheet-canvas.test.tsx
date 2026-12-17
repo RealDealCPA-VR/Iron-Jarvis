@@ -22,7 +22,7 @@ vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: [], connected: t
 
 import { ApiError } from "@/lib/api";
 import { DocCanvas } from "@/components/canvas/DocCanvas";
-import { OPEN_IN_EXCEL_LINE, cellText, shownValue, type SheetView } from "@/components/canvas/SheetCanvas";
+import { OPEN_IN_EXCEL_LINE, UNREADABLE, cellText, shownValue, type SheetView } from "@/components/canvas/SheetCanvas";
 import {
   canvasForSend,
   cellName,
@@ -109,6 +109,17 @@ describe("cell names", () => {
     expect(shownValue(null)).toBe("");
     expect(cellText(VIEW, { row: 4, col: 2 })).toBe("=SUM(B2:B3)");
     expect(cellText(VIEW, { row: 2, col: 2 })).toBe("100");
+  });
+});
+
+describe("an answer the grid cannot draw", () => {
+  it("says the file could not be read, never a broken page", async () => {
+    H.get.mockImplementation((url: string) =>
+      Promise.resolve(url.startsWith("/documents/sheet?") ? { ok: true } : { versions: "none" }),
+    );
+    render(<DocCanvas path={PATH} onClose={() => {}} />);
+    await screen.findByText(UNREADABLE);
+    expect(document.querySelector("[data-testid='sheet-grid']")).toBeNull();
   });
 });
 

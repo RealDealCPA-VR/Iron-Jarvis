@@ -85,6 +85,18 @@ export type SheetView = {
 export const CELLS_HINT = "Ask in the chat to change only these cells.";
 export const OPEN_IN_EXCEL_LINE = "Open in Excel: change it there.";
 export const SHEET_LABEL = "Sheet";
+export const UNREADABLE = "That file could not be read.";
+
+/** What the daemon sent, if it is a sheet the grid can draw (else null: the
+ *  canvas says the file could not be read, never a broken page). */
+export function asSheetView(x: unknown): SheetView | null {
+  const v = x as Partial<SheetView> | null;
+  if (!v || typeof v !== "object") return null;
+  if (!Array.isArray(v.rows) || !v.rows.every(Array.isArray) || !Array.isArray(v.columns)) return null;
+  if (!Array.isArray(v.sheets) || typeof v.sheet !== "string" || typeof v.sha256 !== "string") return null;
+  if (typeof v.first_row !== "number" || typeof v.first_col !== "number") return null;
+  return { ...(v as SheetView), formulas: v.formulas && typeof v.formulas === "object" ? v.formulas : {} };
+}
 
 /** "Showing the first 200 rows and 40 columns of 1,200 rows and 52 columns." */
 export function shownWords(v: SheetView): string {
@@ -146,10 +158,12 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
       try {
         const q = encodeURIComponent(path);
         const s = sheet ? `&sheet=${encodeURIComponent(sheet)}` : "";
-        const [v, l] = await Promise.all([
-          get<SheetView>(`/documents/sheet?path=${q}${s}`),
+        const [got, l] = await Promise.all([
+          get<unknown>(`/documents/sheet?path=${q}${s}`),
           get<CanvasListing>(`/documents/versions?path=${q}`).catch(() => null),
         ]);
+        const v = asSheetView(got);
+        if (!v) throw new Error(UNREADABLE);
         setView(v);
         setListing(l);
         setViewing(null);
@@ -340,7 +354,7 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
   }
 
   async function showVersion(i: number) {
-    const versions = listing?.versions ?? [];
+    const versions = Array.isArray(listing?.versions) ? listing.versions : [];
     const v = versions[i];
     setAnchor(null);
     setFocus(null);
@@ -351,7 +365,9 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
     }
     try {
       const s = view?.sheet ? `?sheet=${encodeURIComponent(view.sheet)}` : "";
-      setViewView(await get<SheetView>(`/documents/versions/${encodeURIComponent(v.id)}/sheet${s}`));
+      const got = asSheetView(await get<unknown>(`/documents/versions/${encodeURIComponent(v.id)}/sheet${s}`));
+      if (!got) throw new Error(UNREADABLE);
+      setViewView(got);
       setViewing(v);
     } catch (e) {
       setError(errorWords(e));
