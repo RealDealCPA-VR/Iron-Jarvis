@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.760.0
+
+**The same easy archiving in Build › Code and your chat lists.** **Build › Code.** Point at a session and an Archive button appears beside its **⋯**, lighting up softly as you point at it.
+
 ## v1.759.0
 
 **Archive a session with one press, or drag it away, and see where it went.** **Every session has its own Archive button.** In **Chat › Code**'s list, point at a session and an Archive button appears beside it; it lights up softly as you point at it.
@@ -77,7 +81,3 @@
 ## v1.744.0
 
 **A chat can read a PDF on the web.** When a chat looked something up, it could read a web page but not a PDF at a web address: official forms and instructions were refused, and the reply had to work from search snippets or try other addresses.
-
-## v1.743.0
-
-**Your own models are under one row in the model menu.** The chat's model menu gave every place a model of yours runs its own row: your model server, the same server a second time as **Custom endpoint**, each other computer's server, and **OpenCode**, which answers with those same models.
