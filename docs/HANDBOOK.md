@@ -408,12 +408,10 @@ for, and press **Add selected**. A key is typed into a hidden box and kept
 in the encrypted vault on this PC, never in the settings file: one the list
 marks secret whatever it is called; one whose name says it is a key, such as
 `api_token` or `db_password`, even inside a longer setting or header; and one
-in a setting or header named for a key (such as `Authorization`) or in an
-argument written `--token=`. The same holds when you paste an extension's
-settings yourself. Not yet: a key written after the word `Bearer` in an
-argument is shown in a plain box, although it is kept in the vault; and one
-written after `Bearer` in a setting or header whose name is not a key's is
-kept in the settings file. A hosted extension that wants a sign-in then shows **Sign in
+in a setting or header named for a key (such as `Authorization`), in an
+argument written `--token=`, and one written after the word `Bearer` (in an
+argument, or in a setting or header whatever it is called). The same holds
+when you paste an extension's settings yourself. A hosted extension that wants a sign-in then shows **Sign in
 with** and the company's name, exactly as when you add one by its address.
 A result you already added says so instead of adding it twice.
 

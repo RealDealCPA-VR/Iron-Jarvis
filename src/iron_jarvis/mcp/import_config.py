@@ -497,7 +497,9 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
                     "key": key,
                     "template": text,
                     "names": names,
-                    **_secret(found, is_secret_key(key)),
+                    # H-35: a key's place inside the value (``Bearer ${t}``)
+                    # under a name that reads as nothing is a key's too.
+                    **_secret(found, is_secret_key(key) or _arg_kept_by_place(text, found)),
                 }
             )
             spec.env[key] = ""
@@ -515,7 +517,7 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
                     "key": key,
                     "template": text,
                     "names": names,
-                    **_secret(found, is_secret_key(key)),
+                    **_secret(found, is_secret_key(key) or _arg_kept_by_place(text, found)),
                 }
             )
             spec.headers[key] = ""
@@ -542,10 +544,15 @@ def mark_placeholders(spec: PackSpec) -> PackSpec:
     return spec
 
 
-#: What :func:`_arg_kept_by_place` writes in for each placeholder: a plain
-#: word that no rule of ``detections.redact.mask`` hides by its own shape, so
-#: only the place around it can make the argument hidden.
-_PLAIN_FILL = "plainword"
+#: What :func:`_arg_kept_by_place` writes in for each placeholder: plain
+#: words that no rule of ``detections.redact.mask`` hides by their own shape,
+#: so only the place around them can make the text hidden. H-35 (part E,
+#: 45-b review 5): a short word with no digit AND a long one with digits,
+#: because some rules for a key's place are gated on the key's own length
+#: and digits (a bare ``Bearer ${t}`` needs a digit and 12 characters): the
+#: short word alone left such a place a plain box while the add kept it in
+#: the vault. Masked with either word, the place is a key's.
+_PLAIN_FILLS = ("plainword", "plainword2plainword2plainword2pl")
 
 
 def _arg_kept_by_place(text: str, found: list[tuple[str, str]]) -> bool:
@@ -553,15 +560,21 @@ def _arg_kept_by_place(text: str, found: list[tuple[str, str]]) -> bool:
     by its own place, whatever is typed: ``mcp.secrets.split_args`` hides an
     argument that ``detections.redact.mask`` changes (``--token=${value}``,
     ``--api-key=${x}``, ``postgresql://me:${pw}@host/db``, ``Authorization:
-    Bearer ${t}``), so with a plain word filled in for every placeholder the
-    argument is masked by its place alone. Never raises (False)."""
+    Bearer ${t}``, H-35: ``Bearer ${t}`` and ``--auth=Bearer ${t}``), so with
+    plain words filled in for every placeholder (:data:`_PLAIN_FILLS`) the
+    argument is masked by its place alone. H-35: a header's or a setting's
+    template is probed the same way (``Bearer ${t}`` under a name that reads
+    as nothing). Never raises (False)."""
     try:
         from ..detections.redact import mask
 
-        sample = text
-        for ph, _name in found:
-            sample = sample.replace(ph, _PLAIN_FILL)
-        return mask(sample) != sample
+        for fill in _PLAIN_FILLS:
+            sample = text
+            for ph, _name in found:
+                sample = sample.replace(ph, fill)
+            if mask(sample) != sample:
+                return True
+        return False
     except Exception:  # noqa: BLE001 — a parser never raises into a route
         return False
 

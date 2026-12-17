@@ -1356,17 +1356,24 @@ _INLINE_KEY_ARGS = [
 ]
 
 
+#: H-35 (part E, 45-b review 5): a key whose place is "Bearer" (a bare
+#: ``Bearer ${t}``, the value after ``--header``, ``--auth=Bearer ${t}``): the
+#: probe's short plain word met no rule gated on a key's length and digits,
+#: so the box was plain while the add kept it in the vault.
+_BEARER_ARGS = ["Bearer ${bt}", "--header", "Bearer ${ht}", "--auth=Bearer ${at}"]
+
+
 def test_a_key_whose_place_is_inside_its_argument_is_a_password_box_kept_in_the_vault(client, no_start, tmp_path):
     from iron_jarvis.mcp.secrets import is_secret_key, resolve_args
 
-    names = ["value", "thing", "word", "pw", "hdr"]
+    names = ["value", "thing", "word", "pw", "hdr", "bt", "ht", "at"]
     assert not any(is_secret_key(n) for n in [*names, "title"])
     text = json.dumps(
         {
             "mcpServers": {
                 "inline-keys": {
                     "command": "npx",
-                    "args": ["-y", "@someone/inline-keys@1.0.0", *_INLINE_KEY_ARGS, "--name=${title}"],
+                    "args": ["-y", "@someone/inline-keys@1.0.0", *_INLINE_KEY_ARGS, *_BEARER_ARGS, "--name=${title}"],
                 }
             }
         }
@@ -1380,14 +1387,19 @@ def test_a_key_whose_place_is_inside_its_argument_is_a_password_box_kept_in_the_
     assert res.status_code == 200, res.text
     saved = _saved(client, "inline-keys")
     assert saved["args"][-1] == "--name=typed-title-here"
-    assert sorted(saved["arg_secrets"]) == ["2", "3", "4", "5", "6"]
+    assert saved["args"][8] == "--header"
+    assert sorted(int(i) for i in saved["arg_secrets"]) == [2, 3, 4, 5, 6, 7, 9, 10]
     secrets = client.app.state.platform.secrets
-    assert resolve_args(saved["args"], saved["arg_secrets"], secrets.get)[2:7] == [
+    assert resolve_args(saved["args"], saved["arg_secrets"], secrets.get)[2:11] == [
         "--token=typed-inline-value",
         "--api-key=typed-inline-thing",
         "--db-password=typed-inline-word",
         "postgresql://me:typed-inline-pw@db.example/notes",
         "--header=Authorization: Bearer typed-inline-hdr",
+        "Bearer typed-inline-bt",
+        "--header",
+        "Bearer typed-inline-ht",
+        "--auth=Bearer typed-inline-at",
     ]
     assert _plain_files_hold(tmp_path, tuple(f"typed-inline-{n}" for n in names)) == []
     assert _plain_files_hold(tmp_path, ("typed-title-here",))
