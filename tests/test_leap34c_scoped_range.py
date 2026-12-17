@@ -119,6 +119,21 @@ def test_a_selected_range_is_changed_and_every_cell_outside_it_is_unchanged(app)
     assert V.read_copy(rows[1]) == p.read_bytes()
 
 
+def test_the_chat_lists_and_compares_a_workbooks_versions(app):
+    _a, platform, ctx, p = app
+    assert call(platform, ctx, {
+        "path": str(p), "scope_range": "Data!B3", "base_sha256": S.file_sha256(p),
+        "edits": [{"cell": "B3", "value": 55}],
+    }).ok
+    res = asyncio.run(platform.registry.invoke(
+        "document_versions", {"path": str(p), "compare": 2}, ctx, platform.permissions,
+        session_allow=["document_versions"],
+    ))
+    assert res.ok, res.error
+    assert "changed cells B3 on Data" in res.output
+    assert "Data!B3: 55" in res.output, res.output
+
+
 @pytest.mark.parametrize("edit,why", [
     ({"cell": "D9", "value": 1}, "D9"),
     ({"cell": "B3", "value": 1, "sheet": "Notes"}, "'Notes'"),
