@@ -41,12 +41,13 @@
 // The words follow lib/otherTools; theme tokens only, the sidebar's own ghost
 // rows (SidebarChats' "Archived chats" is the pattern).
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, Plug, Terminal } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Blocks, ChevronDown, ChevronRight, ExternalLink, Plug, Terminal } from "lucide-react";
 
 import { get, post } from "@/lib/api";
 import { TASKS_SWITCH_FAILED, appTasksPath, tasksOnWords, tasksSwitchWords } from "@/lib/appTasks";
 import { brandIcon } from "@/components/BrandGlyph";
+import { DockPart } from "@/components/SidebarDock";
 import { failureOf } from "@/lib/loadFailed";
 import { formatAge } from "@/lib/threadStatus";
 import {
@@ -80,13 +81,10 @@ import {
   newestOf,
   openSavedBody,
   quietWords,
-  FOLDED_BY_DEFAULT,
-  readFolded,
   readSeen,
   stepsPath,
   withFirstSight,
   withoutChat,
-  writeFolded,
   writeSeen,
   type OtherApp,
   type OtherChat,
@@ -182,9 +180,6 @@ export default function OtherToolChats({
   // Next leaps 44-a: the app whose "hand Jarvis tasks" switch was pressed
   // while off: what turning it on means is said first, then a second press.
   const [tasksAsk, setTasksAsk] = useState<string | null>(null);
-  // v1.531.0: the whole part folds to its heading, remembered per place.
-  // v1.537.0: it starts the way its place starts (the chat list folded).
-  const [folded, setFolded] = useState(() => FOLDED_BY_DEFAULT[mode]);
   const readAt = useRef(0);
   const alive = useRef(true);
 
@@ -206,10 +201,6 @@ export default function OtherToolChats({
       // A list that could not be read draws nothing: the part is an extra,
       // and the list above it is never held up or replaced by it.
     }
-  }, [mode]);
-
-  useEffect(() => {
-    setFolded(readFolded(mode));
   }, [mode]);
 
   useEffect(() => {
@@ -555,37 +546,31 @@ export default function OtherToolChats({
 
   const workingAll = mode === "code" ? lines.reduce((n, t) => n + workingCount(t), 0) : 0;
   const freshAll = lines.reduce((n, t) => n + newCount(t, seen), 0);
-  const foldedNote = workingAll > 0 ? `${workingAll} working` : freshAll > 0 ? `${freshAll} new` : "";
-  const fold = () => {
-    const next = !folded;
-    setFolded(next);
-    writeFolded(mode, next);
-  };
+  // 2026-12-17 (the owner: "icons only at the bottom"): an icon in the
+  // sidebar dock that says what is working or new; picked, the list fills the
+  // dock's panel (components/SidebarDock). It replaces v1.531.0's fold. With
+  // no dock in the window (a pop-out) the list is drawn here, open.
+  const dockNote = workingAll > 0 ? `${workingAll} working` : freshAll > 0 ? `${freshAll} new` : "";
+  const testId = `other-tools${mode === "code" ? "-code" : ""}`;
 
   return (
-    <div data-testid={`other-tools${mode === "code" ? "-code" : ""}`} className={className}>
-      <button
-        type="button"
-        data-testid="other-tools-fold"
-        aria-expanded={!folded}
-        title={folded ? "Show your other tools" : "Fold your other tools away"}
-        onClick={fold}
-        className="flex w-full min-w-0 items-center gap-1 rounded-md px-2.5 pb-0.5 pt-1 text-left text-[11px] text-zinc-600 hover:text-zinc-400"
-      >
-        <span className="min-w-0 flex-1 truncate">Other tools</span>
-        {folded && foldedNote ? (
-          <span data-testid="other-tools-folded-note" className="shrink-0 text-accent-soft/90">
-            {foldedNote}
-          </span>
-        ) : null}
-        {folded ? (
-          <ChevronRight size={11} aria-hidden="true" className="shrink-0" />
-        ) : (
-          <ChevronDown size={11} aria-hidden="true" className="shrink-0" />
-        )}
-      </button>
-      {folded ? null : (
-      <>
+    <DockPart
+      info={{
+        key: "other-tools",
+        label: "Other tools",
+        icon: Blocks,
+        note: dockNote,
+        count: workingAll > 0 ? workingAll : freshAll,
+        tone: workingAll > 0 || freshAll > 0 ? "news" : "quiet",
+      }}
+      inline={(list) => (
+        <div className={className}>
+          <p className="px-2.5 pb-0.5 pt-1 text-[11px] text-zinc-600">Other tools</p>
+          {list}
+        </div>
+      )}
+    >
+    <DockList testId={testId}>
       {lines.map((t) => {
         const fresh = newCount(t, seen);
         const busyNow = mode === "code" ? workingCount(t) : 0;
@@ -768,8 +753,12 @@ export default function OtherToolChats({
       {appNote && !offers.some((a) => a.app === appNote.app) && !lines.some((t) => appForTool(apps, t.tool)?.app === appNote.app && t.tool === openTool)
         ? appNoteLine(appNote.app)
         : null}
-      </>
-      )}
-    </div>
+    </DockList>
+    </DockPart>
   );
+}
+
+/** The list, in the dock's panel or inline under its heading. */
+function DockList({ testId, children }: { testId: string; children: ReactNode }) {
+  return <div data-testid={testId} className="min-w-0">{children}</div>;
 }

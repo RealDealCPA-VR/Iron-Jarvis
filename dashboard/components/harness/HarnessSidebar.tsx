@@ -24,9 +24,10 @@
  *  - Terminals: the live Build terminals with the state dots Build draws
  *    (GET /terminals/activity, polled by CodeView). Pressing one opens it
  *    in Build (v1.406.0: Build is the terminals; this list is in Chat › Code).
- *    v1.537.0 (the owner: "collapsed by default"): the heading folds the
- *    rows away and starts folded until opened (lib/sidebarFolds keeps the
- *    choice); folded, it says how many need you, are working, or are open.
+ *    2026-12-17 (the owner: "icons only at the bottom"): Other tools and
+ *    Terminals are icons in the sidebar dock (components/SidebarDock), each
+ *    saying what needs you, is working or is new; picked, the list fills the
+ *    dock's panel. With no dock (a pop-out window) they are drawn here.
  *  - Keys (v1.420.0, fix plan C2.9): the list is the harness's for its keys
  *    (lib/harnessKeys HARNESS_LIST_ATTR), and ↑/↓ move between session rows.
  */
@@ -71,7 +72,8 @@ import { FolderDefaultsButton, FolderDefaultsPanel } from "@/components/folders/
 import type { CodeDefaults } from "@/lib/folderDefaults";
 // v1.530.0: Claude Code and Codex sessions running beside the IJ harness.
 import OtherToolChats from "@/components/chat/OtherToolChats";
-import { useSidebarFold } from "@/lib/sidebarFolds";
+import { DockPart } from "@/components/SidebarDock";
+import { closeDock, type DockTone } from "@/lib/sidebarDock";
 // 2026-12-16 (the owner): folders fold away, old sessions are easy to manage.
 import { FOLDER_SHOWS, NO_FOLDER_KEY, foldedFolderNote, sessionsShown, useFolderFolds } from "@/lib/harnessFolderFolds";
 // 2026-12-17 (the owner): archiving is one glowing press, or a drag to the
@@ -847,6 +849,17 @@ export function terminalsNote(terminals: Pick<RailPane, "state">[]): string {
   return terminals.length > 0 ? `${terminals.length} open` : "";
 }
 
+/** What the Terminals icon in the sidebar dock carries: the words above, and
+ *  the count it shows (only for what needs the owner or is working). */
+export function terminalsDock(terminals: Pick<RailPane, "state">[]): { note: string; count: number; tone: DockTone } {
+  const needs = terminals.filter((t) => t.state === "blocked").length;
+  const working = terminals.filter((t) => t.state === "working").length;
+  const note = terminalsNote(terminals);
+  if (needs > 0) return { note, count: needs, tone: "needs" };
+  if (working > 0) return { note, count: working, tone: "news" };
+  return { note, count: terminals.length, tone: "quiet" };
+}
+
 export function HarnessSidebar({
   folders,
   listError,
@@ -949,7 +962,6 @@ export function HarnessSidebar({
   // v1.377.0: search the sessions by title and folder name (the chat list's
   // search as the model: a quiet box, Escape clears it first).
   const [query, setQuery] = useState("");
-  const [terminalsFolded, toggleTerminals] = useSidebarFold("terminals");
   // v1.379.0: "/resume" (Claude Code's own name) — the caret in that box.
   const searchRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
@@ -1349,35 +1361,21 @@ export function HarnessSidebar({
         mode="code"
         className="max-h-[45%] min-w-0 shrink-0 overflow-y-auto border-t hairline pt-1"
       />
-      <section
-        data-testid="harness-terminals"
-        aria-label="Terminals"
-        className="max-h-[40%] shrink-0 space-y-0.5 overflow-y-auto border-t hairline pt-2"
+      <DockPart
+        info={{ key: "terminals", label: "Terminals", icon: SquareTerminal, ...terminalsDock(terminals) }}
+        empty={terminals.length === 0}
+        inline={(list) => (
+          <div className="max-h-[40%] shrink-0 overflow-y-auto border-t hairline pt-2">
+            <h3 className="flex min-w-0 items-center gap-1.5 px-2 text-[12px] font-medium text-zinc-400">
+              <SquareTerminal size={12} aria-hidden className="shrink-0" />
+              <span className="min-w-0 flex-1 truncate">Terminals</span>
+            </h3>
+            {list}
+          </div>
+        )}
       >
-        <h3>
-          <button
-            type="button"
-            data-testid="harness-terminals-fold"
-            aria-expanded={!terminalsFolded}
-            title={terminalsFolded ? "Show your terminals" : "Fold your terminals away"}
-            onClick={toggleTerminals}
-            className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium text-zinc-400 hover:text-zinc-200"
-          >
-            <SquareTerminal size={12} aria-hidden className="shrink-0" />
-            <span className="min-w-0 flex-1 truncate">Terminals</span>
-            {terminalsFolded && terminalsNote(terminals) ? (
-              <span data-testid="harness-terminals-note" className="shrink-0 text-[11px] font-normal text-accent-soft/90">
-                {terminalsNote(terminals)}
-              </span>
-            ) : null}
-            {terminalsFolded ? (
-              <ChevronRight size={11} aria-hidden="true" className="shrink-0" />
-            ) : (
-              <ChevronDown size={11} aria-hidden="true" className="shrink-0" />
-            )}
-          </button>
-        </h3>
-        {terminalsFolded ? null : terminals.length === 0 ? (
+      <section data-testid="harness-terminals" aria-label="Terminals" className="space-y-0.5">
+        {terminals.length === 0 ? (
           <p className="px-2 text-[12px] text-zinc-600">No terminals open.</p>
         ) : (
           terminals.map((t) => {
@@ -1387,7 +1385,10 @@ export function HarnessSidebar({
                 key={t.id}
                 type="button"
                 data-testid={`harness-terminal-row-${t.id}`}
-                onClick={() => onOpenTerminal(t.id)}
+                onClick={() => {
+                  closeDock();
+                  onOpenTerminal(t.id);
+                }}
                 title={t.cwd ? `${t.label} · ${t.cwd} · open in Build` : `${t.label} · open in Build`}
                 className={`${ROW} text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100`}
               >
@@ -1399,6 +1400,7 @@ export function HarnessSidebar({
           })
         )}
       </section>
+      </DockPart>
     </nav>
   );
 }

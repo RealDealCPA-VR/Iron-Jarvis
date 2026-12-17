@@ -49,7 +49,7 @@ import {
   tasksOnWords,
   tasksSwitchWords,
 } from "@/lib/appTasks";
-import { FIRST_READ_MS, FOLDED_KEY, decodeOtherApps } from "@/lib/otherTools";
+import { FIRST_READ_MS, decodeOtherApps } from "@/lib/otherTools";
 
 function app(over: Record<string, unknown>) {
   return {
@@ -72,7 +72,6 @@ beforeEach(() => {
   calls.post = [];
   postAnswer = () => ({});
   window.localStorage.clear();
-  window.localStorage.setItem(FOLDED_KEY, JSON.stringify({ chat: false }));
 });
 
 afterEach(() => {

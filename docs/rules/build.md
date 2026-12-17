@@ -177,15 +177,15 @@ How to use this file: read the contents list, then read only the entries your ch
 - L7836: **An open Chat › Code session's Local only is its own switch in the session's ⋯ menu, and a held session never turns it off** (v1.529.0)
 - L7848: **A Build › Code reply the tool ended at the model's length limit ends "failed" with `cut: "length"`, never "completed"** (v1.529.0)
 - L7861: **Why a "Resume when ready" wait ended (`account_limit.wait_ended`) and when its carry-on was first refused for a passing reason (`account_wait.refused_at`) are stored with the session, never in daemon memory** (v1.529.0)
-- L7871: **The "Other tools" part folds to its heading, and the choice is kept per place** (v1.531.0)
-- L7880: **A coding reply that ended on its done frame without finishing is read in ONE place, and an attempt follows the session's level** (v1.534.0)
-- L7883: **A stop names who made it, on the step, the reply's line, its Continue note and the night's ending** (v1.535.0)
-- L7886: **A launch recipe never sets an account home and never writes in the terminal's folder; the terminal says so, and takes its own files with it on Close** (v1.539.0)
-- L7889: **A timed-out open of the agent's browser writes ONE warning saying how far the page got, and its process facts never hold the open more than `SLOW_OPEN_FACTS_S` past its own limit** (v1.548.2)
-- L7892: **Before and after pictures under a coding reply are Iron Jarvis's OWN, taken only when asked (the message's words, Show me, or the setting), the before started as the reply begins and kept by the first screen write BEFORE it lands, and they never reach a model** (v1.553.0)
-- L7894: **Build › Code's `/` list is asked for each time the menu OPENS, the start box has one, and an answer says when the list is still being read** (v1.557.0)
-- L7897: **"Copy as a fix request" names a failed call by its cause and counts what it could not classify**
-- L7901: **A bash-written command on Windows gets `python3` as the user's real `python` when `python3` on its PATH is missing or only the Microsoft Store shortcut (`git_bash.python3_stands_in`, `PYTHON3_VAR`, the constant `RUNNER`); the shell words then say "python3 runs a real Python here too"** (v1.625.0)
+- L7871: **"Other tools" is an icon in the sidebar dock, not a fold** (v1.531.0)
+- L7878: **A coding reply that ended on its done frame without finishing is read in ONE place, and an attempt follows the session's level** (v1.534.0)
+- L7881: **A stop names who made it, on the step, the reply's line, its Continue note and the night's ending** (v1.535.0)
+- L7884: **A launch recipe never sets an account home and never writes in the terminal's folder; the terminal says so, and takes its own files with it on Close** (v1.539.0)
+- L7887: **A timed-out open of the agent's browser writes ONE warning saying how far the page got, and its process facts never hold the open more than `SLOW_OPEN_FACTS_S` past its own limit** (v1.548.2)
+- L7890: **Before and after pictures under a coding reply are Iron Jarvis's OWN, taken only when asked (the message's words, Show me, or the setting), the before started as the reply begins and kept by the first screen write BEFORE it lands, and they never reach a model** (v1.553.0)
+- L7892: **Build › Code's `/` list is asked for each time the menu OPENS, the start box has one, and an answer says when the list is still being read** (v1.557.0)
+- L7895: **"Copy as a fix request" names a failed call by its cause and counts what it could not classify**
+- L7899: **A bash-written command on Windows gets `python3` as the user's real `python` when `python3` on its PATH is missing or only the Microsoft Store shortcut (`git_bash.python3_stands_in`, `PYTHON3_VAR`, the constant `RUNNER`); the shell words then say "python3 runs a real Python here too"** (v1.625.0)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -7868,14 +7868,12 @@ How to use this file: read the contents list, then read only the entries your ch
   words when a reply starts or a new wait is armed. The bell still does not
   ring when a wait ends. Pin: `tests/test_wait_ended_kept_v1529.py`.
 
-- **The "Other tools" part folds to its heading, and the choice is kept per
-  place** (v1.531.0, the owner: "in Chat › Code I can't minimize the other
-  tools"). The heading `other-tools-fold` (`aria-expanded`) hides every tool
-  row, offer and note; folded, it says how many sessions work (Chat › Code)
-  or are new (`other-tools-folded-note`). Kept in this browser under
-  `lib/otherTools.FOLDED_KEY` as `{chat, code}`, so Chat › Code and the chat
-  list each keep their own; open until folded. Pin:
-  `dashboard/__tests__/other-tools-fold-v1531.test.tsx`.
+- **"Other tools" is an icon in the sidebar dock, not a fold** (v1.531.0's
+  fold, the owner: "in Chat › Code I can't minimize the other tools";
+  replaced in v1.761.0). It reports itself through `DockPart` and its list
+  fills the dock's panel only while picked; the icon says how many sessions
+  work (Chat › Code) or are new. The rule and its pins are in
+  `docs/rules/dashboard.md` ("Other tools, Terminals and Projects are ICONS").
 
 - **A coding reply that ended on its done frame without finishing is read in ONE place, and an attempt follows the session's level** (v1.534.0, fourth review CS1-CS5, owner decisions D12 and D4 A).
   `harness/reply_end.cut_short(d)` returns "length" (`truncated`), "cut_off" (an unrecovered `route.cut_off`) or "" for a done frame or a reply line; `CUT_WORDS` are its words. The night (`outcome_of`, before any limit), attempts (`Attempt.settle`, before cap and step limit), the day notice (`finished_notice_outcome`), `plan_run_due` and `sessions.reply_end_note` all read it; a scan in `tests/test_fourth_review_reply_end_v1534.py` fails any other reader of those keys in the five files (one allowed copy in `_ReplyWatch.lines`). A cut night task or attempt is FAILED; its work is still committed or keepable. The dashboard reads it only through `lib/replyEnd.cutShort`, whose words are parsed from the Python file (`dashboard/__tests__/reply-end-twin-v1534.test.ts`). An attempts turn's notice comes from its card (`card_reading`): "choose" ("Your attempts are ready: choose the one to keep") when one or more finished, "failed" when none did; the daemon, `comm/notifier.build_finished_title`, the tray (`main.js runOutcomeNotice`) and the bell (`buildFinishedHeadline`, the `toActivity` icon, `eventWords.finishedDetail`) change together, pinned by the `build-turn-choose` case of `one-notice-v13600.json`. A stopped attempts turn (done frame `stopped`) is recorded "stopped" and sends no notice. A met cost cap set by the month's pay-per-use remainder carries `of: "pay_left"` BESIDE `reply_cap.clean()`, never through it. `maybe_start` arms one `LevelWatch` per attempt (`routes/build.arm_level_watch`, read with `getattr` so an older plan object has none), and the stream lane's done frame says `plan_now`. The Last night row reads a tried-on-several-models task's card through `GET /build/sessions/{id}` and offers Keep where the card's one rule (`lib/buildAttempts.keepOffered`) does.

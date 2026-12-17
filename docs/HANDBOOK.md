@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.760.0 (2026-11-19).*
+holds itself to. Current as of v1.761.0 (2026-11-19).*
 
 ---
 
@@ -129,6 +129,27 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Other tools, Terminals and Projects are icons at the foot of the sidebar (v1.761.0)
+
+**Three icons instead of three lists.** At the bottom of the sidebar, just
+above **Ready**, **Other tools**, **Terminals** and **Projects** now sit side
+by side as small icons. Your chats and coding sessions keep the rest of the
+sidebar to themselves.
+
+**An icon tells you what is waiting.** A small number on an icon means
+something is new or working there: for example 2 on Other tools when two
+Claude Code sessions are working. A terminal that needs you shows its number
+with a **!**. Point at an icon to read it in words, such as "Terminals · 1
+needs you".
+
+**Press one to open it, and it puts itself away.** Pressing an icon opens that
+list just above the icons, using as much room as it needs. Only one opens at a
+time. It goes back to an icon by itself when you are done: when you open a
+project or a terminal from it, press anywhere else, press **Esc**, press the
+same icon again or go to another page. Every visit starts with icons.
+
+**Nothing else changes.** The lists hold the same things as before, and a
+window you pop out on its own still shows them in full.
 ## The same easy archiving in Build › Code and your chat lists (v1.760.0)
 
 **Build › Code.** Point at a session and an Archive button appears beside its

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.761.0
+
+**Other tools, Terminals and Projects are icons at the foot of the sidebar.** **Three icons instead of three lists.** At the bottom of the sidebar, just above **Ready**, **Other tools**, **Terminals** and **Projects** now sit side by side as small icons.
+
 ## v1.760.0
 
 **The same easy archiving in Build › Code and your chat lists.** **Build › Code.** Point at a session and an Archive button appears beside its **⋯**, lighting up softly as you point at it.
@@ -77,7 +81,3 @@
 ## v1.745.0
 
 **Tidier coding sessions list.** In **Chat › Code**, each folder in the list folds away: press its name.
-
-## v1.744.0
-
-**A chat can read a PDF on the web.** When a chat looked something up, it could read a web page but not a PDF at a web address: official forms and instructions were refused, and the reply had to work from search snippets or try other addresses.

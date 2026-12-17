@@ -219,9 +219,11 @@ test("a terminal from the left pane, and back", async ({ page }) => {
   await page.getByTestId("harness-pane-tab-terminal").click();
   await page.getByTestId("pane-terminal-open").click();
   // The new terminal is a normal Build terminal: it shows in the left pane.
-  // v1.537.0: the Terminals group starts folded; one press opens it.
-  const fold = page.getByTestId("harness-terminals-fold");
-  if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
+  // 2026-12-17: Terminals is an icon in the sidebar dock; one press fills its
+  // panel with the rows.
+  const dockIcon = page.getByTestId("sidebar-dock-terminals");
+  await expect(dockIcon).toBeVisible({ timeout: 30_000 });
+  if ((await dockIcon.getAttribute("aria-expanded")) !== "true") await dockIcon.click();
   const row =page.locator('[data-testid^="harness-terminal-row-"]').first();
   await expect(row).toBeVisible({ timeout: 30_000 });
   const termId = ((await row.getAttribute("data-testid")) ?? "").replace("harness-terminal-row-", "");

@@ -26,12 +26,12 @@ How to use this file: read the contents list, then read only the entries your ch
 - L592: **Two views called Code are told apart by the TOOL; the approval levels are named by what they do; the engine-room words leave the screen** (v1.420.0)
 - L639: **ONE sidebar: a module's list lives in the app sidebar, and hiding the sidebar takes the whole column away** (v1.500.0)
 - L667: **A right-hand panel is resized on its LEFT EDGE with `components/PaneEdge`, and the drag never redraws the view** (v1.500.2)
-- L687: **The sidebar's lower parts start folded, and "Other tools" for a chat list sits in `AppSidebar` just above Projects** (v1.537.0)
-- L702: **A ready-made palette is only the theme maker's PICKS: it fills the form, and its colour chip is worked out from its colours** (v1.657.0)
-- L723: **A shared piece mounted in chat, a coding session or the new-session box never calls `useRouter`: it leaves through a seam that loads the page** (v1.750.1)
-- L738: **Archiving in Chat › Code's list is one press or one drop, the list then says where it went, and its motion is a transition or a finite animation** (v1.759.0)
-- L755: **Build › Code's list and both chat lists archive the same easy way, through `components/archive/ArchiveKit`** (v1.760.0)
-- L772: `dashboard/app/<route>/page.tsx` per page; shared in `dashboard/components/` (`ui.tsx` primitives, `AppSidebar…
+- L687: **Other tools, Terminals and Projects are ICONS in the sidebar dock: a part reports itself and portals its list in only while it is picked** (v1.761.0)
+- L713: **A ready-made palette is only the theme maker's PICKS: it fills the form, and its colour chip is worked out from its colours** (v1.657.0)
+- L734: **A shared piece mounted in chat, a coding session or the new-session box never calls `useRouter`: it leaves through a seam that loads the page** (v1.750.1)
+- L749: **Archiving in Chat › Code's list is one press or one drop, the list then says where it went, and its motion is a transition or a finite animation** (v1.759.0)
+- L766: **Build › Code's list and both chat lists archive the same easy way, through `components/archive/ArchiveKit`** (v1.760.0)
+- L783: `dashboard/app/<route>/page.tsx` per page; shared in `dashboard/components/` (`ui.tsx` primitives, `AppSidebar…
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -684,20 +684,31 @@ How to use this file: read the contents list, then read only the entries your ch
   `ij-harness-panes-toolbar-v1420`, `build-code-panes-v1414` (4 mutations,
   all red).
 
-- **The sidebar's lower parts start folded, and "Other tools" for a chat list
-  sits in `AppSidebar` just above Projects** (v1.537.0; the owner: "collapsed
-  by default", "Other tools should appear right by Projects"). `SidebarProjects`
-  (`AppSidebar.tsx`) and Chat › Code's Terminals (`HarnessSidebar`) fold through
-  `lib/sidebarFolds` (`useSidebarFold`, localStorage `ij_sidebar_folds`,
-  `SIDEBAR_FOLDED_BY_DEFAULT` all true); the chat list's Other tools through
-  `lib/otherTools` `FOLDED_BY_DEFAULT` (chat folded, code open). A kept choice
-  always wins. Folded, each heading says what it holds (project count;
-  `terminalsNote`: needs you, else working, else open; Other tools' working or
-  new). The chat-mode `OtherToolChats` is mounted ONCE, by `AppSidebar` under
-  every chat list (not on Build, not in Chat › Code, which carry their own in
-  `HarnessSidebar`); never again in `SidebarChats` or the chat page's rail.
-  Pins: `dashboard/__tests__/sidebar-folds-v1537.test.tsx` (4 mutations, all
-  red), `sidebar-v1321`, `ij-harness-sidebar-v1369`, `other-tools-fold-v1531`.
+- **Other tools, Terminals and Projects are ICONS in the sidebar dock: a part
+  reports itself and portals its list in only while it is picked**
+  (v1.761.0; the owner: "icons only at the bottom … they occupy the space for
+  the time the user needs them and then they return to being icons"; it
+  replaced v1.537.0's folds, `lib/sidebarFolds` and `otherTools` FOLDED_KEY
+  are gone). `components/SidebarDock` is drawn by `AppSidebar` under the list
+  space (rail and phone drawer). Each part stays mounted where its data lives
+  (`SidebarProjects` in `AppSidebar`; the chat-mode `OtherToolChats` mounted
+  ONCE by `AppSidebar` under every chat list, never in `SidebarChats` or the
+  chat page's rail; Chat › Code's and Build's `OtherToolChats` mode "code" and
+  Terminals in `HarnessSidebar`) and wraps its list in `DockPart`, which
+  reports {label, icon, note, count, tone} to `lib/sidebarDock` and, while
+  picked, `createPortal`s the list into the dock's panel. One open at a time;
+  nothing is stored; it closes on the same icon, its close button, a press
+  outside the dock, Escape, a row opened from it (call `closeDock()`), a new
+  pathname or Chat's other view. The outside press and Escape are NATIVE
+  listeners on the dock: a portaled list's React events bubble up the part's
+  tree, never the dock's. The rail offers its panel only at md and up (the
+  phone's hidden rail must not swallow a part); with no dock (a pop-out) a part
+  draws its list inline, open. An icon carries a count only for news (working,
+  new) and needs (a terminal "needs you", marked "!" too, never by colour
+  alone); the words are in its name and hover text (`terminalsNote`,
+  `terminalsDock`). No terminals: no Terminals icon. Pins:
+  `dashboard/__tests__/sidebar-dock.test.tsx` (outside press kept open: 1
+  red; parts always inline: 5 red), `sidebar-v1321`, `ij-harness-sidebar-v1369`.
 
 - **A ready-made palette is only the theme maker's PICKS: it fills the form,
   and its colour chip is worked out from its colours** (v1.657.0; the owner

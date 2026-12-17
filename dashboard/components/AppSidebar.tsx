@@ -5,8 +5,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AppWindow,
-  ChevronDown,
-  ChevronRight,
   Code2,
   FolderKanban,
   HelpCircle,
@@ -27,7 +25,8 @@ import { MoodOrb } from "@/components/MoodOrb";
 import { RunningNow } from "@/components/RunningNow";
 import SidebarChats from "@/components/chat/SidebarChats";
 import OtherToolChats from "@/components/chat/OtherToolChats";
-import { useSidebarFold } from "@/lib/sidebarFolds";
+import { DockPart, SidebarDock } from "@/components/SidebarDock";
+import { closeDock } from "@/lib/sidebarDock";
 import { announceChatView, useChatSurfaceView } from "@/lib/chatSurface";
 import { CODING_SESSIONS_LIST } from "@/lib/buildWords";
 import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
@@ -49,7 +48,8 @@ import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
  *                                      the page's own list portaled in;
  *                                      elsewhere the same grouped chat list
  *                                      (SidebarChats: projects, dots, ages)
- *   PROJECTS
+ *   [Other tools] [Terminals] [Projects]   the dock: icons; one picked fills
+ *                                      the room above them until put away
  *   ● Ready · v1.x  (orb)  Help ▾       status, version, Running now, Help (Q17)
  *
  * It replaces v1.318.0's Simple hubs and the Advanced menu (Q2): with these
@@ -193,62 +193,61 @@ function NavRow({
   );
 }
 
-/** The projects under the chats: the active ones, newest first as the daemon
- *  lists them, at most six. The list comes from the same store as the chats
- *  (lib/chatList), so the sidebar reads /projects once, and it reads NO chats
- *  (on the chat surface the page's rail holds them).
+/** The projects: the active ones, newest first as the daemon lists them, at
+ *  most six. The list comes from the same store as the chats (lib/chatList),
+ *  so the sidebar reads /projects once, and it reads NO chats (on the chat
+ *  surface the page's rail holds them).
  *
- *  v1.537.0 (the owner: "collapsed by default"): the heading folds the list
- *  away and starts folded until the owner opens it (lib/sidebarFolds keeps
- *  the choice). Folded, the heading says how many projects it holds. */
+ *  2026-12-17 (the owner: "icons only at the bottom"): an icon in the sidebar
+ *  dock (components/SidebarDock); picked, the list fills the dock's panel and
+ *  a project opened from it puts it back. It replaces v1.537.0's fold. */
 function SidebarProjects({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname() ?? "";
   const all = useChatProjects();
-  const [folded, toggle] = useSidebarFold("projects");
   const projects = (all ?? []).filter((p) => p.status !== "archived").slice(0, 6);
   if (projects.length === 0) return null;
   return (
-    <div data-testid="sidebar-projects">
-      <button
-        type="button"
-        data-testid="sidebar-projects-fold"
-        aria-expanded={!folded}
-        title={folded ? "Show your projects" : "Fold your projects away"}
-        onClick={toggle}
-        className="flex w-full min-w-0 items-center gap-1 rounded-md px-2.5 pb-1 pt-3 text-left text-[12px] font-medium text-zinc-500 hover:text-zinc-300"
-      >
-        <span className="min-w-0 flex-1 truncate">Projects</span>
-        {folded ? (
-          <span data-testid="sidebar-projects-count" className="shrink-0 text-[11px] font-normal text-zinc-600">
-            {projects.length}
-          </span>
-        ) : null}
-        {folded ? (
-          <ChevronRight size={11} aria-hidden="true" className="shrink-0" />
-        ) : (
-          <ChevronDown size={11} aria-hidden="true" className="shrink-0" />
-        )}
-      </button>
-      {folded ? null : projects.map((p) => {
-        const href = `/projects/${p.id}`;
-        const on = pathname === href;
-        return (
-          <Link
-            key={p.id}
-            href={href}
-            onClick={() => onNavigate?.()}
-            aria-current={on ? "page" : undefined}
-            title={p.name}
-            className={`flex items-center gap-2 truncate rounded-lg px-2.5 py-1.5 text-[13px] ${
-              on ? "text-accent-soft" : "text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"
-            }`}
-          >
-            <FolderKanban size={13} className="shrink-0 text-zinc-500" aria-hidden />
-            <span className="truncate">{p.name}</span>
-          </Link>
-        );
-      })}
-    </div>
+    <DockPart
+      info={{
+        key: "projects",
+        label: "Projects",
+        icon: FolderKanban,
+        note: `${projects.length}`,
+        count: projects.length,
+        tone: "quiet",
+      }}
+      inline={(list) => (
+        <div>
+          <p className="px-2.5 pb-1 pt-3 text-[12px] font-medium text-zinc-500">Projects</p>
+          {list}
+        </div>
+      )}
+    >
+      <div data-testid="sidebar-projects">
+        {projects.map((p) => {
+          const href = `/projects/${p.id}`;
+          const on = pathname === href;
+          return (
+            <Link
+              key={p.id}
+              href={href}
+              onClick={() => {
+                closeDock();
+                onNavigate?.();
+              }}
+              aria-current={on ? "page" : undefined}
+              title={p.name}
+              className={`flex items-center gap-2 truncate rounded-lg px-2.5 py-1.5 text-[13px] ${
+                on ? "text-accent-soft" : "text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"
+              }`}
+            >
+              <FolderKanban size={13} className="shrink-0 text-zinc-500" aria-hidden />
+              <span className="truncate">{p.name}</span>
+            </Link>
+          );
+        })}
+      </div>
+    </DockPart>
   );
 }
 
@@ -541,15 +540,17 @@ export function SidebarBody({
           ) : (
             <SidebarChats onNavigate={onNavigate} />
           )}
-          {/* v1.537.0 (the owner: "Other tools should appear right by
-              Projects"): the chats had in Claude Code and Codex sit just
-              above Projects under every chat list, folded until opened.
-              Chat › Code and Build carry their own (HarnessSidebar). */}
+          {/* 2026-12-17 (the owner: "icons only at the bottom"): Other
+              tools and Projects draw nothing here: each reports an icon to
+              the dock below and fills its panel when picked. Chat › Code and
+              Build report their own Other tools and Terminals
+              (HarnessSidebar). */}
           {onBuild || codeList ? null : (
             <OtherToolChats onNavigate={onNavigate} go={(href) => router.push(href)} />
           )}
           <SidebarProjects onNavigate={onNavigate} />
       </div>
+      <SidebarDock variant={variant} />
       {variant === "drawer" && (
         // v1.313.0: the theme row lives in the drawer too — a phone has no
         // other quick way to change the look.

@@ -346,7 +346,8 @@ describe("on /chat the drawer holds the chat page's own list", () => {
   it("on /chat the sidebar reads no chats of its own (the page's rail is the list), only projects", async () => {
     H.nav.pathname = "/chat";
     render(<AppSidebar />);
-    expect(await screen.findByTestId("sidebar-projects")).toBeTruthy();
+    // 2026-12-17: Projects is an icon in the sidebar dock (sidebar-dock.test).
+    expect(await screen.findByTestId("sidebar-dock-projects")).toBeTruthy();
     await act(async () => {});
     expect(count("/projects")).toBe(1);
     expect(count("/chat/threads")).toBe(0);

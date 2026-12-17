@@ -28,7 +28,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import OtherToolChats from "@/components/chat/OtherToolChats";
-import { FIRST_READ_MS, FOLDED_KEY, decodeOtherApps, type OtherToolsMode } from "@/lib/otherTools";
+import { FIRST_READ_MS, decodeOtherApps, type OtherToolsMode } from "@/lib/otherTools";
 
 function app(over: Record<string, unknown>) {
   return {
@@ -50,7 +50,6 @@ beforeEach(() => {
   postAnswer = () => ({});
   window.localStorage.clear();
   // The part open in both places, whatever each place starts as.
-  window.localStorage.setItem(FOLDED_KEY, JSON.stringify({ chat: false, code: false }));
 });
 
 afterEach(() => {
