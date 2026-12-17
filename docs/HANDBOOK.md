@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.755.0 (2026-11-19).*
+holds itself to. Current as of v1.756.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Change just the cells you select, type into a cell, and keep charts beside the chat (v1.755.0)
+## Change just the cells you select, type into a cell, and keep charts beside the chat (v1.756.0)
 
 The canvas beside the chat now opens a workbook (`.xlsx`, `.xlsm`) and a
 saved chart too, not only Word documents and markdown files: one Jarvis
