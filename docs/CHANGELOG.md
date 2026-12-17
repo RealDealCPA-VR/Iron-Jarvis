@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.755.0
+
+**The draft appears in both: in Iron Jarvis and in the app that asked.** With **Let Claude desktop hand Jarvis tasks** turned on, you can say in Claude desktop "ask Jarvis what we decided for Hartley's and draft the follow-up".
+
 ## v1.754.0
 
 **OpenAI's voice reads replies, only if you pick it.** Replies read aloud can use OpenAI's voice in place of the natural voice on this PC.
@@ -77,7 +81,3 @@
 ## v1.740.0
 
 **Your day, as it happened.** **Your day** on the Activity page now has two ways to show a day.
-
-## v1.739.0
-
-**A task Jarvis did in a program's window can run on a schedule while you are away.** When Jarvis has done something in a program's window in a chat while you watched (pressed a button, typed in a box, chose an item, pressed a key), you can keep it as a **recorded task** and put it on a schedule.
