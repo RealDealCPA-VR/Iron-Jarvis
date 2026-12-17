@@ -129,6 +129,63 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Change just the cells you select, type into a cell, and keep charts beside the chat (v1.755.0)
+
+The canvas beside the chat now opens a workbook (`.xlsx`, `.xlsm`) and a
+saved chart too, not only Word documents and markdown files: one Jarvis
+made or changed opens there by itself, and any other opens when you press
+its name in the chat's list of files. Nothing new to turn on.
+
+- **Select cells, then ask.** Press a cell and drag to select a range (or
+  press one cell, then hold Shift and press another). The line under the
+  sheet says what you selected: **Selected: 4 cells (B2:C3). Ask in the chat
+  to change only these cells.** Ask for the change in the chat ("double
+  these", "round them to whole numbers"). Jarvis changes only those cells,
+  and Iron Jarvis checks that before anything is written: it makes the
+  change on a copy first and reads back every other cell and every sheet
+  setting (other sheets, merged cells, column widths, colour rules, names,
+  comments). If anything outside your selection would change, nothing is
+  written and the reply says what.
+- **Type into a cell.** Double-click a cell (on a phone, tap it twice), type,
+  and press Enter or click elsewhere. Start with `=` to type a formula, as in
+  Excel; a number is kept as a number, and a number with a leading zero
+  (`007`) is kept as you typed it. Escape puts it back. If the workbook
+  changed after the canvas showed it, nothing is saved, the canvas shows it
+  as it is now, and **Copy what you typed** keeps your words.
+- **What it will not change here.** A workbook open in Excel says **Open in
+  Excel: change it there.** and takes no typing; Jarvis will not change it
+  either until you close it in Excel. A workbook that holds something the
+  canvas cannot keep (a chart, a picture, a pivot table, a slicer, a link to
+  another workbook) says so and is changed in Excel instead: you can still
+  select cells and ask about them. A big sheet shows its first 200 rows and
+  40 columns; ask in the chat about the rest. A workbook too big to change
+  on the canvas (about 60,000 filled cells or more) is shown as it is with
+  the line **This workbook is too big to change on the canvas, so it is
+  shown here as it is.** It takes no typing, and Jarvis will not change
+  just the cells you select in it: ask about it in the chat, or change it
+  in Excel.
+- **Charts can be area, scatter, stacked or bar with line.** A chart in a
+  reply can now be one of seven shapes: bar, line, pie, area, scatter (its
+  points placed across by a number of their own, shown in the table as
+  **Position**), stacked bar, or bar and line (the last series drawn as a
+  line over the others' bars). Ask Jarvis to save a chart and it is kept as
+  a file ending in `.chart.json`, which opens on the canvas.
+- **Change a chart, or put it into a document.** On the canvas, press the
+  chart (or **Select this chart**), then ask in the chat ("make this a line
+  chart", "add the Q4 figures"). To put a chart into a document, ask for it:
+  a Word document or a web page gets it as a picture, any other document as
+  a table of its numbers, each standing apart from the words around it. A
+  chart that cannot be read, or that sits inside a list or a sentence, writes
+  nothing, and Jarvis says why.
+- **Versions.** A workbook and a chart keep versions the way a document
+  does: the version line, **Versions**, **Compare** (every cell that changed,
+  as *Data!B3: 55*; for a chart, its shape, title and numbers) and **Restore
+  this version**. The last 50 versions of a file, or 30 days, are kept on
+  this PC only, never in backups. A change from the chat can also be undone
+  with the chat's Undo.
+
+---
+
 ## The draft appears in both: in Iron Jarvis and in the app that asked (v1.755.0)
 
 With **Let Claude desktop hand Jarvis tasks** turned on, you can say in
@@ -468,61 +525,6 @@ run's time with clients, you add an extension with a Bearer key, a paired
 computer asks you a question, or you use the Linux app.
 
 ---
-
-## Change just the cells you select, type into a cell, and keep charts beside the chat (v1.752.0)
-
-The canvas beside the chat now opens a workbook (`.xlsx`, `.xlsm`) and a
-saved chart too, not only Word documents and markdown files: one Jarvis
-made or changed opens there by itself, and any other opens when you press
-its name in the chat's list of files. Nothing new to turn on.
-
-- **Select cells, then ask.** Press a cell and drag to select a range (or
-  press one cell, then hold Shift and press another). The line under the
-  sheet says what you selected: **Selected: 4 cells (B2:C3). Ask in the chat
-  to change only these cells.** Ask for the change in the chat ("double
-  these", "round them to whole numbers"). Jarvis changes only those cells,
-  and Iron Jarvis checks that before anything is written: it makes the
-  change on a copy first and reads back every other cell and every sheet
-  setting (other sheets, merged cells, column widths, colour rules, names,
-  comments). If anything outside your selection would change, nothing is
-  written and the reply says what.
-- **Type into a cell.** Double-click a cell (on a phone, tap it twice), type,
-  and press Enter or click elsewhere. Start with `=` to type a formula, as in
-  Excel; a number is kept as a number, and a number with a leading zero
-  (`007`) is kept as you typed it. Escape puts it back. If the workbook
-  changed after the canvas showed it, nothing is saved, the canvas shows it
-  as it is now, and **Copy what you typed** keeps your words.
-- **What it will not change here.** A workbook open in Excel says **Open in
-  Excel: change it there.** and takes no typing; Jarvis will not change it
-  either until you close it in Excel. A workbook that holds something the
-  canvas cannot keep (a chart, a picture, a pivot table, a slicer, a link to
-  another workbook) says so and is changed in Excel instead: you can still
-  select cells and ask about them. A big sheet shows its first 200 rows and
-  40 columns; ask in the chat about the rest. A workbook too big to change
-  on the canvas (about 60,000 filled cells or more) is shown as it is with
-  the line **This workbook is too big to change on the canvas, so it is
-  shown here as it is.** It takes no typing, and Jarvis will not change
-  just the cells you select in it: ask about it in the chat, or change it
-  in Excel.
-- **Charts can be area, scatter, stacked or bar with line.** A chart in a
-  reply can now be one of seven shapes: bar, line, pie, area, scatter (its
-  points placed across by a number of their own, shown in the table as
-  **Position**), stacked bar, or bar and line (the last series drawn as a
-  line over the others' bars). Ask Jarvis to save a chart and it is kept as
-  a file ending in `.chart.json`, which opens on the canvas.
-- **Change a chart, or put it into a document.** On the canvas, press the
-  chart (or **Select this chart**), then ask in the chat ("make this a line
-  chart", "add the Q4 figures"). To put a chart into a document, ask for it:
-  a Word document or a web page gets it as a picture, any other document as
-  a table of its numbers, each standing apart from the words around it. A
-  chart that cannot be read, or that sits inside a list or a sentence, writes
-  nothing, and Jarvis says why.
-- **Versions.** A workbook and a chart keep versions the way a document
-  does: the version line, **Versions**, **Compare** (every cell that changed,
-  as *Data!B3: 55*; for a chart, its shape, title and numbers) and **Restore
-  this version**. The last 50 versions of a file, or 30 days, are kept on
-  this PC only, never in backups. A change from the chat can also be undone
-  with the chat's Undo.
 
 ## Later chats in the folder know what a recording decided, and recordings can arrive by themselves (v1.751.0)
 
