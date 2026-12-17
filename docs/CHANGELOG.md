@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.758.0
+
+**What your own coding tool says about its protection.** A Build › Code session's **Session** tab now says, under **Where it works**, what your own coding tool itself reported about its own protection: which files its commands may change and whether they reach the network.
+
 ## v1.757.0
 
 **Add Notion from chat, and sign in on Notion's own page.** Some companies run their own extension on the web: Notion, Linear and Sentry do.
@@ -77,7 +81,3 @@
 ## v1.741.1
 
 **You can add another model server when the first one has a key.** On **Settings › Connections**, the **Model servers on your network** card lost its list of your servers and its **Add another model server** button once a server on it was saved with an API key.
-
-## v1.741.0
-
-**A fix to Iron Jarvis shows its test is real, and later whether it helped.** When **Fix it tonight** has made a fix ready, Iron Jarvis now checks the fix's own test at night, while the PC is idle.
