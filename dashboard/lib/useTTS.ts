@@ -635,6 +635,20 @@ export function useTTS(context?: TTSContext): UseTTS {
     items.forEach((it) => enqueueUtterance(it.text, it.onDone));
   };
 
+  // H-37 (37-d): the chat turned Local only while OpenAI's voice reads it.
+  // The sentences already asked for wait in the daemon's queue, and the
+  // page's save of the switch may reach the daemon after them: Stop that
+  // reading now (the daemon drops what it holds of it), and this PC's voice
+  // reads what was not finished, with the line that says why.
+  const localNow = context?.localOnly === true;
+  const localBeforeRef = useRef(localNow);
+  useEffect(() => {
+    const was = localBeforeRef.current;
+    localBeforeRef.current = localNow;
+    if (!localNow || was) return;
+    if (cloudRef.current?.busy) cloudRef.current.handOver(keptHereRef.current, 409);
+  }, [localNow]);
+
   /** The Local only line, once per chat or run. */
   function showKept(words: string) {
     const ctx = contextRef.current;

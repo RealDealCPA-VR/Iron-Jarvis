@@ -152,6 +152,8 @@ function readingId(): string {
 export class NaturalVoicePlayer {
   private queue: Item[] = [];
   private playing: SourceLike | null = null;
+  /** The sentence `playing` says (handed over from its start, `handOver`). */
+  private playingItem: Item | null = null;
   private gen = 0;
   private pumping = false;
   private speaking = false;
@@ -189,6 +191,30 @@ export class NaturalVoicePlayer {
     void this.pump();
   }
 
+  /** H-37 (37-d): stop this voice NOW and hand what it has not finished
+   *  (the sentence it is saying, from its start, and every one after it) to
+   *  the other voice through `onFailed`, with `words` and `status`; the
+   *  daemon is told to drop what it holds of this reading (Stop). Used when
+   *  the chat turns Local only while OpenAI's voice reads it. Nothing in
+   *  hand: nothing happens. */
+  handOver(words = "", status = 0): void {
+    if (!this.busy) return;
+    const src = this.playing;
+    const head = this.playingItem;
+    this.playing = null;
+    this.playingItem = null;
+    if (src) {
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        /* already ended */
+      }
+    }
+    if (head) this.queue.unshift(head);
+    this.handBack(words, status);
+  }
+
   /** Stop now: the sound, every fetch still out, and what the daemon holds. */
   cancel(): void {
     const hadWork = this.busy;
@@ -199,6 +225,7 @@ export class NaturalVoicePlayer {
     this.queue = [];
     const src = this.playing;
     this.playing = null;
+    this.playingItem = null;
     if (src) {
       src.onended = null;
       try {
@@ -279,10 +306,12 @@ export class NaturalVoicePlayer {
       src.connect(ctx.destination);
       this.queue.shift();
       this.playing = src;
+      this.playingItem = head;
       this.pumping = false;
       src.onended = () => {
         if (gen !== this.gen || this.playing !== src) return;
         this.playing = null;
+        this.playingItem = null;
         head.onDone?.();
         this.prefetch();
         void this.pump();
