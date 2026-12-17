@@ -358,6 +358,16 @@ app, nothing runs and nothing is pressed. No sideways pan, every part inside
 the window. `IJ_44B_FIT_OUT=<folder>` writes the measurements and a
 screenshot per case.
 
+`e2e/app-links-fit.spec.ts` (next leaps 44-c) opens, at 390 × 844 and
+1280 × 800, the Memory page's "Your work, by folder" with one folder open: a
+task Claude desktop handed Jarvis reads "From Claude desktop, in the chat
+“…”" (a link to the chat's row) and that chat reads "Handed to Jarvis: “…”"
+(a link to the task), both with long titles. The folder list and its pieces
+are stubbed; nothing connects a real app and nothing runs. No sideways pan,
+both lines and both links inside the window (break: the line kept on one
+line, 1 failed at 390). `IJ_44C_FIT_OUT=<folder>` writes the measurements
+and a screenshot per size.
+
 `e2e/canvas-typing-fit.spec.ts` (next leaps 34-b) opens a Word document made
 for the run (in a folder of its own under the system's temporary folder,
 removed after) on the canvas beside the chat, at 390 × 844 with touch and at
