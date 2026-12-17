@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.756.0 (2026-11-19).*
+holds itself to. Current as of v1.757.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Add Notion from chat, and sign in on Notion's own page (v1.756.0)
+## Add Notion from chat, and sign in on Notion's own page (v1.757.0)
 
 Some companies run their own extension on the web: Notion, Linear and Sentry
 do. You can now add one just by asking.
