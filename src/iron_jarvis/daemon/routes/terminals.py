@@ -593,6 +593,19 @@ def launch_pane(
         if near is None:
             raise HTTPException(status_code=404, detail="no such terminal")
         cwd = cwd or near.cwd
+    if cwd and cat.get("agent_cli", cli_id):
+        # Review of 29-e (D-29.4): a coding tool is never started from the
+        # Launch catalog in a sealed room's copy (or a folder inside one) —
+        # whatever the room wrote there (hooks, tool settings) would run on
+        # this PC through it. Every door that starts one passes here (the
+        # Launch menu, "with Iron Jarvis's tools", the next account, Build ›
+        # Code's Open in terminal); ``hosted/service._ensure_process`` is the
+        # other start of a tool. BLOCKING, like the rest of this function.
+        from ...hosted.words import SEALED_COPY
+        from ...sandbox.room import in_sealed_copy
+
+        if in_sealed_copy(cwd):
+            raise HTTPException(status_code=409, detail=SEALED_COPY.format(label=cat["label"]))
     if accounts is None:
         request = {provider: account} if (provider and account) else {}
         try:

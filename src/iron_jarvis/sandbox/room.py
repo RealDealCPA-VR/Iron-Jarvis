@@ -259,6 +259,24 @@ def misfit_for(kind: Any, *places: "tuple[str, Any]") -> str:
     return ""
 
 
+def sign_in_misfit(*places: "tuple[str, Any]") -> str:
+    """Review of 29-e: why a room of ANY kind cannot be made for these
+    folders (``(what, path)`` pairs: the session's or task's folder, its
+    repository, its copy): one is or holds a sign-in
+    (``sandbox/room_signin``), and a room's copy carries its folder's files.
+    "" when none does. The early check of the night's choice
+    (``night_room.decide``) and a session's switch
+    (``sealed_session.folder_ready``); every room's start checks again
+    (:func:`check_workspace`). Never raises."""
+    try:
+        from .room_signin import misfit
+
+        return misfit(*places)
+    except Exception:  # noqa: BLE001 — unknown is the room's own refusal at start
+        log.warning("whether a folder holds a sign-in could not be read", exc_info=True)
+        return ""
+
+
 def imageless_engine(kind: Any) -> "Engine":
     """The engine of an imageless room of ``kind`` when it makes a room here.
     Raises ``RoomRefused`` in words."""
@@ -614,13 +632,31 @@ def check_workspace(workspace: Any, user_home: Any = None) -> str:
         raise RoomRefused("The sealed room never holds your home folder.")
     # 29-e (D-29.4): never a folder that is or holds a sign-in (a coding
     # tool's, your accounts', Iron Jarvis's own keys) — the start of EVERY
-    # room calls this (``sandbox/room_signin``).
+    # room calls this (``sandbox/room_signin``). Review of 29-e: nor a copy
+    # MADE FROM one — the copy carries the repository's tracked files, so the
+    # repository it was made from (read from the copy's own git link,
+    # :func:`source_of`) is checked too; it holds the session's folder.
     from .room_signin import misfit as sign_in_misfit
 
-    why = sign_in_misfit(("its copy of the folder", workspace))
+    why = sign_in_misfit(("its copy of the folder", workspace), ("its folder", source_of(workspace)))
     if why:
         raise RoomRefused(why[:1].upper() + why[1:] + ".")
     return str(Path(str(workspace)))
+
+
+def source_of(worktree: Any) -> str:
+    """Review of 29-e: the repository folder a copy (``git worktree``) was
+    made from, read from the copy's own git link while it is git's own
+    (``<repo>/.git/worktrees/<name>``: the folder above that ``.git``; a bare
+    repository's own folder), else "". Reads two small files; never raises."""
+    try:
+        records = _records_of(worktree)
+        if records is None:
+            return ""
+        common = Path(os.path.realpath(str(records))).parent.parent
+        return str(common.parent if common.name.lower() == ".git" else common)
+    except (OSError, ValueError):
+        return ""
 
 
 def room_argv(
@@ -1789,7 +1825,7 @@ __all__ = [
     "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
     "ADD_QUIET", "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "add_all_plan", "check_dep_paths",
     "check_image", "only_ignored_exclusions", "pc_command_begin", "pc_command_end", "stop_pc_commands",
-    "check_workspace", "clean_spec", "check_ports", "clean_holds",
+    "check_workspace", "source_of", "sign_in_misfit", "clean_spec", "check_ports", "clean_holds",
     "parse_listening", "seal_pending", "spec_of_setup", "unseal", "HOLDS_KEY", "PENDING",
     "SWITCH_KEY",
     "end_room", "git_link_problem", "guard_host_git", "home_tag", "host_git_args", "image_present",

@@ -1831,12 +1831,14 @@ def where_view(row: Any, platform: Any = None) -> dict[str, Any]:
 
 def _protection_view(row: Any, events: list[dict[str, Any]]) -> dict[str, Any]:
     """29-e: ``hosted/protection.view`` over the events since the session's
-    last switch of tool (what Codex said is not Claude Code's). Never raises."""
+    last switch of tool (what Codex said is not Claude Code's), against the
+    session's mode NOW (review of 29-e: a report given in a mode that sends
+    another protection is not said as current). Never raises."""
     from . import protection
 
     harness = str(getattr(row, "harness", "") or "")
     try:
-        return protection.view(harness, since_switch(events))
+        return protection.view(harness, since_switch(events), mode=getattr(row, "mode", None) or None)
     except Exception:  # noqa: BLE001 — a reading never breaks the tab
         return protection.view(harness, [])
 

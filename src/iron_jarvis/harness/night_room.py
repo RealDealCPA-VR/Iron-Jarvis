@@ -248,6 +248,12 @@ def decide(config: Any, engine: Any, task: dict[str, Any],
     st = R.status()
     if not st.ready:
         return None, st.reason or R.NO_ENGINE
+    # Review of 29-e: a folder (or its repository, or its copy) that is or
+    # holds a sign-in runs as before, "Not sealed" and why (D-29.1), in every
+    # kind of room (the room's start checks again).
+    why = R.sign_in_misfit(("its folder", str(task.get("folder") or "")), *places)
+    if why:
+        return None, why
     kept = FD.read_room(engine, str(task.get("folder") or ""))
     if R.imageless(st.kind):
         # 29-c / 29-d: bubblewrap's room (on Linux, or in Iron Jarvis's own

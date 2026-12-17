@@ -85,6 +85,13 @@ ROOM_NOT_YET = ("The sealed room is not offered for {tool} yet: {tool} would nee
                 "room in its ⋯ menu.")
 #: Where the line was read from (the Session tab's title).
 SOURCE = "Read from what {tool} itself said when this conversation opened."
+#: Review of 29-e: the mode changed since the report, and the protection Iron
+#: Jarvis now sends each reply differs from the one the tool answered (Codex's
+#: ``sandboxPolicy`` goes with every ``turn/start``): the old report is not
+#: said as current.
+MODE_CHANGED = ("{tool} reported its own protection when this conversation opened, in {was}. The session is "
+                "in {now} now, which gives {tool} a different protection, so that report is not said here. "
+                "It shows after {tool}'s next start.")
 
 
 def _label(harness: str) -> str:
@@ -113,17 +120,49 @@ def from_codex(answer: Any) -> dict[str, Any]:
         return {"said": True, "kind": OTHER, "network": None, "more": 0}
 
 
-def newest(events: Iterable[dict[str, Any]], harness: str) -> "dict[str, Any] | None":
-    """The newest report ``harness`` put on a ``session`` event, or None."""
+def _newest_event(events: Iterable[dict[str, Any]], harness: str) -> "dict[str, Any] | None":
     found: dict[str, Any] | None = None
     try:
         for ev in events:
             if (isinstance(ev, dict) and ev.get("type") == "session" and ev.get("harness") == harness
                     and isinstance(ev.get(KEY), dict)):
-                found = ev[KEY]
+                found = ev
     except Exception:  # noqa: BLE001
         return None
     return found
+
+
+def newest(events: Iterable[dict[str, Any]], harness: str) -> "dict[str, Any] | None":
+    """The newest report ``harness`` put on a ``session`` event, or None."""
+    ev = _newest_event(events, harness)
+    return ev[KEY] if ev is not None else None
+
+
+def _sent_for(harness: str, mode: Any) -> str:
+    """The protection Iron Jarvis sends ``harness`` with each reply in
+    ``mode`` (Codex: ``codex.MODES``' sandbox), or "" when unknown."""
+    if harness != "codex":
+        return ""
+    from .codex import MODES
+
+    got = MODES.get(str(mode or ""))
+    return got[1] if got else ""
+
+
+def mode_changed(harness: str, reported_in: Any, now: Any) -> bool:
+    """Review of 29-e: does the session's mode NOW send the tool a different
+    protection than the mode its report was given in? An unknown mode on
+    either side counts as changed (never said as current on a guess). PURE."""
+    if now is None:
+        return False
+    was_sent, now_sent = _sent_for(harness, reported_in), _sent_for(harness, now)
+    return not was_sent or not now_sent or was_sent != now_sent
+
+
+def _mode_words(mode: Any) -> str:
+    from .claude import MODE_LABELS
+
+    return MODE_LABELS.get(str(mode or ""), "another mode")
 
 
 def words(rec: dict[str, Any], tool: str, platform: str = "") -> str:
@@ -142,12 +181,14 @@ def words(rec: dict[str, Any], tool: str, platform: str = "") -> str:
     return " ".join(out)
 
 
-def view(harness: str, events: Iterable[dict[str, Any]], platform: str = "") -> dict[str, Any]:
+def view(harness: str, events: Iterable[dict[str, Any]], platform: str = "", mode: Any = None) -> dict[str, Any]:
     """The Session tab's ``overview.protection`` and chat's answer: ``known``
     (the tool reported it), ``line`` (its words), ``source``, ``kind``,
     ``in_room`` (always False under D-29.4) and ``sealed_room`` (why the room
     is not offered for this tool). ``events``: the session's, since its last
-    switch of tool. Never raises."""
+    switch of tool. ``mode``: the session's mode NOW (its row's); a report
+    given in a mode that sends a different protection is not said as
+    current (:data:`MODE_CHANGED`). Never raises."""
     tool = _label(harness)
     out: dict[str, Any] = {"known": False, "line": "", "source": "", "kind": "",
                            "in_room": harness in RUNS_IN_ROOM,
@@ -156,9 +197,12 @@ def view(harness: str, events: Iterable[dict[str, Any]], platform: str = "") -> 
         if harness not in REPORTS:
             out["line"] = NOT_REPORTED.format(tool=tool)
             return out
-        rec = newest(events, harness)
+        ev = _newest_event(events, harness)
+        rec = ev[KEY] if ev is not None else None
         if rec is None:
             out["line"] = NOT_YET.format(tool=tool)
+        elif mode_changed(harness, ev.get("mode"), mode):
+            out["line"] = MODE_CHANGED.format(tool=tool, was=_mode_words(ev.get("mode")), now=_mode_words(mode))
         elif not rec.get("said"):
             out["line"] = UNSAID.format(tool=tool)
         else:
@@ -170,6 +214,6 @@ def view(harness: str, events: Iterable[dict[str, Any]], platform: str = "") -> 
 
 
 __all__ = [
-    "FOLDER", "KEY", "NOT_REPORTED", "NOT_YET", "OFF", "OTHER", "OUTSIDE", "READ_ONLY", "REPORTS", "ROOM_NOT_YET",
-    "RUNS_IN_ROOM", "UNSAID", "WORDS", "from_codex", "newest", "view", "words",
+    "FOLDER", "KEY", "MODE_CHANGED", "NOT_REPORTED", "NOT_YET", "OFF", "OTHER", "OUTSIDE", "READ_ONLY", "REPORTS",
+    "ROOM_NOT_YET", "RUNS_IN_ROOM", "UNSAID", "WORDS", "from_codex", "mode_changed", "newest", "view", "words",
 ]

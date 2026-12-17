@@ -5154,6 +5154,14 @@ class HostedService:
                 raise Refused(BR.PENDING_REWIND_TERMINAL.format(label=W.label(row.harness)))
             if not typable_sid(row.harness, hid):
                 raise Refused("That session's id is not one Iron Jarvis types into a terminal.", 409)
+            if row.folder:
+                # Review of 29-e: said before the tool is stopped — a Build
+                # terminal never starts it in a sealed room's copy either
+                # (``routes/terminals.launch_pane`` refuses it too).
+                from ..sandbox.room import in_sealed_copy
+
+                if await asyncio.to_thread(in_sealed_copy, row.folder):
+                    raise Refused(W.SEALED_COPY.format(label=W.label(row.harness)))
             # v1.426.0 (Wave 6, E3): pressed again after it opened (or the
             # conversation runs in another Build terminal): a second terminal
             # would be a second writer on one conversation.

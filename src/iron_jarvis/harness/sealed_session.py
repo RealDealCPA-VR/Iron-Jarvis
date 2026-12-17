@@ -228,6 +228,12 @@ def folder_ready(platform: Any, folder: str, places: "tuple[tuple[str, Any], ...
     st = R.status()
     if not st.ready:
         raise SealRefused(f"{_sentence(st.reason or R.NO_ENGINE)}", code=CODE_NOT_AVAILABLE)
+    # Review of 29-e: a folder (or its repository, or its copy) that is or
+    # holds a sign-in is refused in words now, in every kind of room — never
+    # a setup card first (the room's start checks again).
+    why = R.sign_in_misfit(("its folder", folder), *places)
+    if why:
+        raise SealRefused(_sentence(why[:1].upper() + why[1:]), code=CODE_NOT_AVAILABLE)
     if R.imageless(st.kind):
         # 29-c / 29-d: nothing to download or set up for the folder; review of
         # 29-c: a folder this room cannot hold (inside /opt, /usr, ...; 29-d:

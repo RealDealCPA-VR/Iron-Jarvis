@@ -3411,19 +3411,32 @@ class CodingReplyCheckTool(Tool):
         return ToolResult(ok=True, output=" ".join(said), data=data)
 
 
+def matching_rows(rows: list[Any], ref: Any) -> list[Any]:
+    """The Build › Code session rows ``ref`` names, newest first: its id,
+    else its tool ("Codex"; review of 29-e: also a tool's name as whole words
+    inside other words, "my Codex session"), else a word of its title; every
+    row when ``ref`` is empty. PURE. ``coding_reply_check`` and
+    ``coding_tool_protection`` read a session by it."""
+    import re
+
+    from ..hosted.words import LABELS
+
+    want = " ".join(str(ref or "").split()).lower()
+    if not want:
+        return list(rows)
+    exact = [r for r in rows if r.id == str(ref).strip()]
+    tools = {k for k, v in LABELS.items() if v.lower() == want or k == want}
+    if not tools:
+        tools = {k for k, v in LABELS.items() if re.search(rf"(?<!\w){re.escape(v.lower())}(?!\w)", want)}
+    return exact or [r for r in rows if r.harness in tools] or [r for r in rows if want in (r.title or "").lower()]
+
+
 def _hosted_row(platform: Any, ref: str) -> Any:
     """BLOCKING: the Build › Code session ``ref`` names (its id, its tool, or a
     word of its title), else the newest one; None when there is none."""
     from ..hosted import store
-    from ..hosted.words import LABELS
 
-    rows = store.list_rows(_engine(platform))
-    want = " ".join(str(ref or "").split()).lower()
-    if want:
-        exact = [r for r in rows if r.id == str(ref).strip()]
-        tools = {k for k, v in LABELS.items() if v.lower() == want or k == want}
-        rows = exact or [r for r in rows if r.harness in tools] or [
-            r for r in rows if want in (r.title or "").lower()]
+    rows = matching_rows(store.list_rows(_engine(platform)), ref)
     return rows[0] if rows else None
 
 
@@ -3448,7 +3461,7 @@ def protection_answer(platform: Any, ref: str) -> "tuple[Any, dict[str, Any]] | 
         log = EventLog(Path(platform.config.home), row.id)
     events, _total, _dropped = log.read(20_000)
     events = [e for e in events if isinstance(e, dict)]
-    return row, PR.view(str(row.harness or ""), PN.since_switch(events))
+    return row, PR.view(str(row.harness or ""), PN.since_switch(events), mode=getattr(row, "mode", None) or None)
 
 
 class CodingToolProtectionTool(Tool):
@@ -3479,7 +3492,9 @@ class CodingToolProtectionTool(Tool):
         title = (getattr(row, "title", "") or "").strip() or "untitled"
         tool = _tool_label(str(getattr(row, "harness", "") or ""))
         head = f"Coding session ({tool}) \"{title[:80]}\" in {getattr(row, 'folder', '') or 'no folder'}:"
-        said = " ".join(x for x in (head, view.get("line"), view.get("sealed_room")) if x)
+        # Review of 29-e: where the line was read from goes with it (the
+        # Session tab shows it as the line's title).
+        said = " ".join(x for x in (head, view.get("line"), view.get("source"), view.get("sealed_room")) if x)
         data = {"session": row.id, "known": bool(view.get("known")), "kind": view.get("kind") or "",
                 "in_room": bool(view.get("in_room"))}
         return ToolResult(ok=True, output=said, data=data)
@@ -3585,15 +3600,8 @@ def newest_check(platform: Any, ref: str) -> "tuple[Any, dict[str, Any] | None, 
     from ..hosted import proof as PROOF
     from ..hosted import store
     from ..hosted.events import EventLog
-    from ..hosted.words import LABELS
 
-    rows = store.list_rows(_engine(platform))
-    want = " ".join(ref.split()).lower()
-    if want:
-        exact = [r for r in rows if r.id == ref.strip()]
-        tools = {k for k, v in LABELS.items() if v.lower() == want or k == want}
-        rows = exact or [r for r in rows if r.harness in tools] or [
-            r for r in rows if want in (r.title or "").lower()]
+    rows = matching_rows(store.list_rows(_engine(platform)), ref)
     if not rows:
         return None
     row = rows[0]

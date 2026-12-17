@@ -221,6 +221,68 @@ def test_after_a_switch_of_tool_the_earlier_tools_report_is_not_said():
         "Claude Code does not report")
 
 
+#: Codex's mode table where a mode change changes what each reply sends
+#: (``codex.MODES`` off Windows; on Windows every mode sends full access, so a
+#: change there keeps the report true).
+LINUX_MODES = {
+    "ask": ("untrusted", "workspace-write"), "edits": ("on-request", "workspace-write"),
+    "plan": ("untrusted", "workspace-write"), "full": ("never", "danger-full-access"),
+}
+
+
+@pytest.mark.asyncio
+async def test_a_mode_change_never_leaves_the_old_report_said_as_current(app, work, tmp_path, monkeypatch):
+    """Review of 29-e: Codex answered "only this folder, no network" in Ask
+    first; the user then switched to Full access, and every reply from then
+    on sends full access. The Session tab and chat must not keep saying the
+    narrower report as current. A mode that sends the SAME protection (Auto
+    edits beside Ask first) keeps it, and back in Ask first it is said again."""
+    monkeypatch.setattr(X, "MODES", dict(LINUX_MODES))
+    s, o, _log = await _overview_after_a_turn(
+        app, work, tmp_path, monkeypatch,
+        _scenario_with(tmp_path, {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False}))
+    assert o["protection"]["known"] is True and "only in this folder" in o["protection"]["line"]
+    tool = next(t for t in RBD.build_record_tools(app.state.platform) if t.name == "coding_tool_protection")
+    c = client(app)
+    try:
+        r = await c.patch(f"/build/app/sessions/{s['id']}", json={"mode": "full", "confirm": True})
+        assert r.status_code == 200, r.text
+        p = (await c.get(f"/build/app/sessions/{s['id']}/overview")).json()["protection"]
+        assert p["known"] is False and "only in this folder" not in p["line"]
+        assert p["line"] == PR.MODE_CHANGED.format(tool="Codex", was="Ask first", now="Full access")
+        said = await tool.execute({"session": "Codex"}, SimpleNamespace(session_id="chat-1"))
+        assert said.ok and PR.MODE_CHANGED.format(tool="Codex", was="Ask first", now="Full access") in said.output
+        assert "only in this folder" not in said.output and said.data["known"] is False
+        # back to the mode the report was given in: said again, with its source
+        r = await c.patch(f"/build/app/sessions/{s['id']}", json={"mode": "ask"})
+        assert r.status_code == 200, r.text
+        p = (await c.get(f"/build/app/sessions/{s['id']}/overview")).json()["protection"]
+        assert p["known"] is True and "only in this folder" in p["line"]
+        said = await tool.execute({"session": "Codex"}, SimpleNamespace(session_id="chat-1"))
+        assert "when this conversation opened" in said.output  # the source goes with chat's answer too
+    finally:
+        await c.aclose()
+
+
+def test_only_a_mode_that_sends_another_protection_hides_the_report(monkeypatch):
+    monkeypatch.setattr(X, "MODES", dict(LINUX_MODES))
+    said = {"type": "session", "harness": "codex", "mode": "ask",
+            PR.KEY: {"said": True, "kind": PR.FOLDER, "network": False, "more": 0}}
+    for mode, current in (("ask", True), ("edits", True), ("plan", True), ("full", False), ("", True),
+                          ("no-such-mode", False)):
+        row = SimpleNamespace(harness="codex", folder="", id="s1", mode=mode)
+        got = PN.session_view(row, [said], None, False)["protection"]
+        assert got["known"] is current, mode
+        assert ("only in this folder" in got["line"]) is current, mode
+    # a report with no mode on it is never said against a known mode
+    bare = {k: v for k, v in said.items() if k != "mode"}
+    assert PR.view("codex", [bare], mode="ask")["known"] is False
+    # on Windows (every mode sends full access) a change keeps the report true
+    monkeypatch.setattr(X, "MODES", {"ask": ("untrusted", "danger-full-access"),
+                                     "full": ("never", "danger-full-access")})
+    assert PR.view("codex", [said], mode="full")["known"] is True
+
+
 # --------------------------------------------------------------------------- #
 # no sign-in file enters a room without the D-29.4 yes
 # --------------------------------------------------------------------------- #
@@ -326,6 +388,55 @@ def test_every_kind_of_room_refuses_such_a_copy_before_anything_is_made(no_sign_
             room.start()
         assert "holds Codex's sign-in" in str(got.value), type(room).__name__
         assert room.started is False
+    assert made == []
+
+
+def test_a_copy_made_from_a_folder_that_is_or_holds_a_sign_in_is_never_put_in_a_room(
+        no_sign_ins, monkeypatch, tmp_path):
+    """Review of 29-e: the copy carries the repository's tracked files, so a
+    repository that IS a sign-in folder (a git repository at ~/.codex) or
+    HOLDS one (a repository of settings) is refused too — at every kind of
+    room's start (the copy's own git link names the repository), at a
+    session's switch and at the night's choice, in every kind of room."""
+    from iron_jarvis.harness import folder_defaults as FD
+    from iron_jarvis.harness import night_room as NR
+    from iron_jarvis.harness import sealed_session as SS
+
+    wt = _sealed_copy(tmp_path)
+    repo = tmp_path / "proj"
+    assert os.path.normcase(R.source_of(wt)) == os.path.normcase(os.path.realpath(repo))
+    made = _made(monkeypatch)
+    monkeypatch.setattr(R, "_engine", lambda: R.Engine("docker", "/usr/bin/docker"))
+    monkeypatch.setattr(RB, "engine", lambda: R.Engine("bwrap", "/usr/bin/bwrap"))
+    monkeypatch.setattr(RW, "engine", lambda: R.Engine("wsl", "C:/Windows/System32/wsl.exe"))
+    monkeypatch.setattr(R.Room, "_clone", lambda self: made.append("clone"))
+    home = tmp_path / "home"
+    docker = R.Status(True, R.Engine("docker", "/usr/bin/docker"), "")
+    monkeypatch.setattr(R, "status", lambda **_k: docker)
+    monkeypatch.setattr(FD, "read_room", lambda *_a, **_k: {"answer": "yes", "image": "alpine:3.20"})
+    platform = SimpleNamespace(engine=None, config=SimpleNamespace(home=str(home)))
+    config = SimpleNamespace(night_sealed=True)
+    places = NR.session_places({"worktree": str(wt), "repo": str(repo)})
+    # the control: nothing held, so the switch and the night's choice go on
+    assert SS.folder_ready(platform, str(repo), places)["answer"] == "yes"
+    assert NR.decide(config, None, {"folder": str(repo)}, places)[0] is not None
+    for where in (repo, repo / ".codex"):  # the repository IS it, then HOLDS it
+        monkeypatch.setenv("CODEX_HOME", str(where))
+        rooms = [
+            R.Room("t1", home=home, worktree=str(wt), branch="ij/s1", image="alpine:3.20", deps=[]),
+            RB.BwrapRoom("t1", home=home, worktree=str(wt), branch="ij/s1", checkout=str(repo), repo=str(repo)),
+            RW.WslRoom("t1", home=home, worktree=str(wt), branch="ij/s1"),
+        ]
+        for room in rooms:
+            with pytest.raises(R.RoomRefused) as got:
+                room.start()
+            assert "Its folder holds Codex's sign-in" in str(got.value), (where, type(room).__name__, got.value)
+            assert room.started is False
+        with pytest.raises(SS.SealRefused) as refused:
+            SS.folder_ready(platform, str(repo), places)
+        assert refused.value.code == SS.CODE_NOT_AVAILABLE and "holds Codex's sign-in" in str(refused.value)
+        recipe, why = NR.decide(config, None, {"folder": str(repo)}, places)
+        assert recipe is None and "holds Codex's sign-in" in why
     assert made == []
 
 
@@ -456,6 +567,85 @@ async def test_a_coding_tool_never_starts_in_a_sealed_rooms_copy(app, tmp_path, 
         await c.aclose()
 
 
+class _FakeTerminals:
+    """Records each pane made (nothing is spawned)."""
+
+    def __init__(self) -> None:
+        self.made: list[dict] = []
+
+    def list(self):
+        return []
+
+    def get(self, _pid):
+        return None
+
+    def resolve_accounts(self, _request):
+        return None
+
+    def create(self, **kw):
+        self.made.append(kw)
+        return SimpleNamespace(shell="bash", start_autodrain=lambda: None, write=lambda _t: None,
+                               id="term-1", recipe_outcome=None)
+
+
+def test_a_build_terminal_never_starts_a_coding_tool_in_a_sealed_rooms_copy(tmp_path):
+    """Review of 29-e: the Launch catalog (the Launch menu, "with Iron
+    Jarvis's tools", the next account, Build › Code's Open in terminal: all
+    through ``launch_pane``) refuses a coding tool in a sealed copy or a
+    folder inside one, before any terminal is made — the other door beside
+    ``service._ensure_process``."""
+    from fastapi import HTTPException
+
+    from iron_jarvis.daemon.routes.terminals import launch_pane
+    from iron_jarvis.daemon.schemas import TerminalLaunch
+
+    wt = _sealed_copy(tmp_path)
+    terms = _FakeTerminals()
+    platform = SimpleNamespace(terminals=terms)
+    # Not sealed yet: Claude Code is started there (the control).
+    launch_pane(platform, TerminalLaunch(cli="claude", cwd=str(wt)))
+    assert len(terms.made) == 1
+    R.mark_sealed(wt)
+    for cli, label in (("claude", "Claude Code"), ("codex", "Codex")):
+        for folder in (wt, wt / "sub"):
+            with pytest.raises(HTTPException) as got:
+                launch_pane(platform, TerminalLaunch(cli=cli, cwd=str(folder)))
+            assert got.value.status_code == 409
+            assert got.value.detail == W.SEALED_COPY.format(label=label)
+            with pytest.raises(HTTPException):  # "with Iron Jarvis's tools" and the next account
+                launch_pane(platform, TerminalLaunch(cli=cli, cwd=str(folder)), tools={"memory": True},
+                            command=f"{cli} --resume x")
+    assert len(terms.made) == 1  # nothing made in the sealed copy
+
+
+@pytest.mark.asyncio
+async def test_open_in_terminal_refuses_a_session_in_a_sealed_rooms_copy(app, tmp_path, monkeypatch):
+    """Build › Code's Open in terminal for a session whose folder is a sealed
+    copy: refused in the same words BEFORE the tool is stopped or a terminal
+    is asked for (``launch_pane``, which refuses it too, is never reached)."""
+    from iron_jarvis.daemon.routes import terminals as TR
+    from iron_jarvis.hosted import store as HSTORE
+
+    asked: list = []
+    monkeypatch.setattr(TR, "launch_pane", lambda *a, **k: asked.append(a) or (_ for _ in ()).throw(
+        AssertionError("a terminal was asked for")))
+
+    wt = _sealed_copy(tmp_path)
+    R.mark_sealed(wt)
+    platform = app.state.platform
+    row = HSTORE.create(platform.engine, harness="claude-code", folder=str(wt), title="t",
+                        harness_session_id="0b0c4c3e-1d1a-4f6e-9a39-6f2d0c7b5a11")
+    c = client(app)
+    try:
+        r = await c.post(f"/build/app/sessions/{row.id}/open-terminal")
+        assert r.status_code == 409, r.text
+        assert W.SEALED_COPY.format(label="Claude Code") in r.text.replace("\\u203a", "›")
+        assert not [i for i in platform.terminals.list() if i.get("alive")] and asked == []
+    finally:
+        await stop_all(app)
+        await c.aclose()
+
+
 async def _last_error(c, sid: str) -> str:
     v = (await c.get(f"/build/app/sessions/{sid}")).json()
     said = [e.get("text") or e.get("title") or "" for e in v["events"] if e.get("type") in ("error", "notice")]
@@ -528,6 +718,17 @@ def test_its_tier_is_allow_in_every_table():
     assert "coding_tool_protection" in RBD.READERS
 
 
+def test_a_session_is_named_by_its_tool_inside_other_words():
+    rows = [SimpleNamespace(id="a", harness="claude-code", title="Pipeline fix"),
+            SimpleNamespace(id="b", harness="codex", title="Cart"),
+            SimpleNamespace(id="c", harness="pi", title="Docs")]
+    pick = lambda ref: [r.id for r in RBD.matching_rows(rows, ref)]  # noqa: E731
+    assert pick("Codex") == ["b"] and pick("my Codex session") == ["b"]
+    assert pick("the Claude Code one") == ["a"] and pick("Pi's session") == ["c"]
+    assert pick("pipeline") == ["a"]  # a word of a title, never Pi inside "pipeline"
+    assert pick("a") == ["a"] and pick("") == ["a", "b", "c"] and pick("nothing like it") == []
+
+
 @pytest.mark.asyncio
 async def test_chat_says_the_same_words_from_the_same_record(app, work, tmp_path, monkeypatch):
     s, o, _log = await _overview_after_a_turn(
@@ -538,5 +739,10 @@ async def test_chat_says_the_same_words_from_the_same_record(app, work, tmp_path
     assert o["protection"]["line"] in got.output
     assert o["protection"]["sealed_room"] in got.output
     assert got.data["session"] == s["id"] and got.data["known"] is True
+    # the tool's name inside other words names it too (review of 29-e)
+    loose = await tool.execute({"session": "my Codex session"}, SimpleNamespace(session_id="chat-1"))
+    assert loose.ok and loose.data["session"] == s["id"], loose.error
+    # the same matching for coding_reply_check's reader (one function)
+    assert RBD.newest_check(app.state.platform, "my Codex session")[0].id == s["id"]
     none = await tool.execute({"session": "no such words anywhere"}, SimpleNamespace(session_id="chat-1"))
     assert none.ok is False and "no Build › Code session" in none.error
