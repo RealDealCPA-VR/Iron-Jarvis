@@ -245,6 +245,57 @@ def test_only_text_documents_are_read_each_cut_and_at_most_three(tmp_path):
     assert found[1].text == "note 0"
 
 
+def test_a_word_document_and_an_email_are_read_as_drafts(tmp_path):
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("Hi Sam, the launch moves to Friday.")
+    word = tmp_path / "follow-up.docx"
+    doc.save(str(word))
+    mail = tmp_path / "follow-up.eml"
+    mail.write_text("Subject: Launch\n\nThe printing goes to the second supplier.", encoding="utf-8")
+    found = {d.path: d.text for d in app_work.drafts([str(word), str(mail)])}
+    assert "the launch moves to Friday" in found[str(word)]
+    assert "the second supplier" in found[str(mail)]
+
+
+def test_two_reports_of_one_chat_at_once_make_one_row_with_both_tasks(scene, tmp_path, monkeypatch):
+    """A report reads its row, checks its tasks and writes the row back under
+    one lock: a second report of the same chat waits for the first, so it
+    never makes a second row or loses the first one's task."""
+    import threading
+
+    folder = _plain(tmp_path)
+    first = _seed_run(scene, folder, origin="app:" + CLAUDE)
+    second = _seed_run(scene, folder, origin="app:" + CLAUDE)
+    real = reported.handed_by
+    second_done = threading.Event()
+
+    def slow(db, app, ids):
+        if ids == [first]:
+            second_done.wait(timeout=2)  # the second report runs now if nothing holds it
+        return real(db, app, ids)
+
+    monkeypatch.setattr(reported, "handed_by", slow)
+    args = {"title": "The note", "chat_id": "c1"}
+    a = threading.Thread(target=reported.record, args=(scene.engine, CLAUDE, {**args, "tasks": [first]}))
+    a.start()
+
+    def run_second():
+        try:
+            reported.record(scene.engine, CLAUDE, {**args, "tasks": [second]})
+        finally:
+            second_done.set()
+
+    b = threading.Thread(target=run_second)
+    b.start()
+    a.join(10)
+    b.join(10)
+    rows = reported.rows(scene.engine, CLAUDE)
+    assert len(rows) == 1 and rows[0]["reports"] == 2
+    assert sorted(rows[0]["tasks"]) == sorted([first, second])
+
+
 def test_a_secret_in_a_draft_is_masked_before_it_goes_back(tmp_path):
     draft = tmp_path / "note.txt"
     draft.write_text("Log in with password=not-a-real-one for now.", encoding="utf-8")

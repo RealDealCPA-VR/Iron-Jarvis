@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The draft appears in both: in Iron Jarvis and in the app that asked (v1.755.0)
+
+With **Let Claude desktop hand Jarvis tasks** turned on, you can say in
+Claude desktop "ask Jarvis what we decided for Hartley's and draft the
+follow-up". The task runs here, as before, and writes the draft in the folder
+Claude desktop named.
+
+**The draft's text goes back.** When the task ends, Claude desktop now gets
+the text of the document it wrote, not only its path: for a Markdown, text,
+RTF, Word (.docx) or email (.eml) file, the first 6,000 characters of each of
+the first three such files (a longer one says it was cut; a file over 2 MB is
+named, not read). A value that looks like a password or a key is masked
+first. A workflow run Claude desktop started gives back the documents its
+steps wrote the same way.
+
+**Client work stays here.** The same check as before decides what goes back,
+and it now reads the draft's text as well. When the task worked in a
+client's folder, or the draft names a client when Claude desktop asks for the
+result, Claude desktop gets only "It used client work, so the result stays in
+Iron Jarvis" and a link; the draft stays in that folder here. A draft that is
+really in a client's folder, reached through a linked folder, counts as that
+client's too.
+
+**Both records point at each other.** When Claude desktop records the
+conversation (it is asked to, and it is asked to name the task), the work
+record under that folder shows both: the task's row reads **From Claude
+desktop, in the chat “Hartley's follow-up”** and opens that chat's row, and
+the chat's row reads **Handed to Jarvis: “…”** and opens the task. You see
+this on the Memory page, on a piece of work opened on its own, and on a
+client's page. Only a task that Claude desktop itself handed in is linked to
+its chat; a task of another app, or one you started, is not. A Codex chat
+links the same way. When that app's chats are kept out of your work record
+(the Memory setting **Remember chats from other coding tools**), the task
+says only **From Claude desktop**. When a chat in Iron Jarvis is told what was done in a folder, a
+task's line says which app asked ("agent run · from Claude desktop").
+
+**What you do.** Nothing, once the app's switch is on. If Claude desktop was
+open while Iron Jarvis updated, restart it once so it sees the new way to
+name its tasks. If it records a conversation without naming the task, the
+two are not linked; the task is still in the work record under its folder.
+
+---
+
 ## OpenAI's voice reads replies, only if you pick it (v1.754.0)
 
 Replies read aloud can use OpenAI's voice in place of the natural voice on
