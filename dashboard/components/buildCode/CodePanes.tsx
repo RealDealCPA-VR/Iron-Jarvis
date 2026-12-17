@@ -30,6 +30,7 @@ import {
   Network,
   Paperclip,
   RefreshCw,
+  ShieldQuestion,
   SquareMenu,
   type LucideIcon,
 } from "lucide-react";
@@ -756,6 +757,23 @@ function SessionPaneTab({
           <Row icon={<Network size={14} aria-hidden />}>
             <span data-testid="code-session-where" data-on-this-network={String(o?.where.onThisNetwork)}>
               {whereLine(o)}
+            </span>
+          </Row>
+        ) : null}
+        {/* 29-e (R5.22): what the tool itself reported about its own
+            protection (never guessed), and why the sealed room is not
+            offered for it yet. Drawn only when the daemon says. */}
+        {o?.protection ? (
+          <Row icon={<ShieldQuestion size={14} aria-hidden />} title={o.protection.source || undefined}>
+            <span className="block min-w-0 space-y-1">
+              <span data-testid="code-session-protection" data-known={String(o.protection.known)} className="block break-words">
+                {o.protection.line}
+              </span>
+              {o.protection.sealedRoom ? (
+                <span data-testid="code-session-room" className={`block break-words ${QUIET}`}>
+                  {o.protection.sealedRoom}
+                </span>
+              ) : null}
             </span>
           </Row>
         ) : null}

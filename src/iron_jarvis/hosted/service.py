@@ -3105,6 +3105,13 @@ class HostedService:
             # v1.412.0 review: Windows says "The directory name is invalid"
             # (WinError 267) and that read as the tool's fault.
             raise Refused(W.FOLDER_MISSING.format(folder=row.folder))
+        if row.folder:
+            # 29-e (R5.22, D-29.4): never in a sealed room's copy (or a folder
+            # inside one) — every start of a tool passes here.
+            from ..sandbox.room import in_sealed_copy
+
+            if await asyncio.to_thread(in_sealed_copy, row.folder):
+                raise Refused(W.SEALED_COPY.format(label=W.label(row.harness)))
         # v1.425.0 (Wave 5, B7): the pool's lock is held only to DECIDE — the
         # slot is reserved for this session (``live.starting``) and, when the
         # pool is full, its idle victim chosen — never while a tool starts

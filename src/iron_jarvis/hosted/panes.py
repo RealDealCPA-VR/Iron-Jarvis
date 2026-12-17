@@ -1722,6 +1722,9 @@ def session_view(
         # v1.448.0 (Wave A, A3): where the tool's model answers — the cloud,
         # or this network — so the Session tab says it like a chat receipt.
         "where": where_view(row, platform),
+        # 29-e (R5.22): what the tool itself reported about its own
+        # protection, and why the sealed room is not offered for it.
+        "protection": _protection_view(row, events),
     }
 
 
@@ -1824,6 +1827,18 @@ def where_view(row: Any, platform: Any = None) -> dict[str, Any]:
         return {"on_this_network": None, "words": ""}
     except Exception:  # noqa: BLE001 — a reading never breaks the tab
         return {"on_this_network": None, "words": ""}
+
+
+def _protection_view(row: Any, events: list[dict[str, Any]]) -> dict[str, Any]:
+    """29-e: ``hosted/protection.view`` over the events since the session's
+    last switch of tool (what Codex said is not Claude Code's). Never raises."""
+    from . import protection
+
+    harness = str(getattr(row, "harness", "") or "")
+    try:
+        return protection.view(harness, since_switch(events))
+    except Exception:  # noqa: BLE001 — a reading never breaks the tab
+        return protection.view(harness, [])
 
 
 def _tool_setup_view(row: Any, events: list[dict[str, Any]], running: bool) -> dict[str, Any]:

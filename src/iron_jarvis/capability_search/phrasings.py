@@ -1277,6 +1277,17 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'did the tests pass in my Claude Code terminal',
         'what did the folder check in my terminal say',
     ),
+    # 29-e (R5.22): what a Build › Code session's tool reports about its protection.
+    'coding_tool_protection': (
+        'does my Codex session run in a sandbox',
+        'is Claude Code sandboxed in this folder',
+        'can my coding tool reach my other files',
+        'does Codex have network access here',
+        'what protection does my coding tool have',
+        'can Codex run in the sealed room',
+        'is my coding session confined to its folder',
+        'what does Codex say about its own protection',
+    ),
     'comm_trust': (
         'Let my texts start tasks on my PC',
         'Stop messages from my phone changing things',

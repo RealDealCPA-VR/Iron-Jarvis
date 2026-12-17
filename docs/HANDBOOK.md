@@ -129,6 +129,47 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## What your own coding tool says about its protection (v1.755.0)
+
+A Build › Code session runs your own coding tool (Claude Code, Codex, Pi,
+OpenCode, Grok or Antigravity) on this PC. Its **Session** tab now says, under
+**Where it works**, what that tool itself reported about its own protection:
+which files its commands may change and whether they reach the network.
+
+**Read, never guessed.** The line is taken from the tool's own answer when the
+conversation opened, not from the mode Iron Jarvis asked it for: if Codex
+answers with a different protection than the one asked for, the line says
+what Codex answered. Codex reports it ("Codex reports that its own protection
+is off: its commands can reach your other files and the network."). An answer
+that does not say is shown as "did not say". The other tools do not report it,
+and their line says so ("Claude Code does not report its own protection to
+Iron Jarvis, so nothing is said about it here."). After you switch the
+session to another tool, the earlier tool's report is not shown. On Windows a
+Codex protection that limits files adds that Codex's own protection is known
+not to work on Windows. Pointing at the line says where it was read from. In
+chat, "does my Codex session run in a sandbox?" gives the same words.
+
+**The sealed room is not offered for these tools yet.** Your coding tool
+would need its sign-in inside the room, and no sign-in goes into one, so the
+tab says "The sealed room is not offered for Codex yet" and where it is: in
+Chat › Code, a coding session in a folder has it, under **Sealed room** in
+its ⋯ menu.
+
+**No sign-in enters a sealed room.** A folder that is, or holds, a coding
+tool's sign-in, the sign-ins of your accounts, the GitHub CLI's sign-in or
+Iron Jarvis's own keys is never put in a sealed room of any kind (Docker's,
+Podman's, bubblewrap's or Iron Jarvis's own small Linux): the room refuses
+before it starts, and says which sign-in. On Linux, bubblewrap's room never
+borrows a folder that holds one, and a sign-in kept inside one of the system
+folders it shows means no bubblewrap room on that PC, with the reason.
+
+**Not in a sealed room's copy.** A Build › Code session whose folder is a
+sealed room's own copy (or a folder inside it) does not start its tool: the
+tool would run on this PC, outside the room. It says so and points to the
+session that owns the copy.
+
+---
+
 ## Add Notion from chat, and sign in on Notion's own page (v1.757.0)
 
 Some companies run their own extension on the web: Notion, Linear and Sentry

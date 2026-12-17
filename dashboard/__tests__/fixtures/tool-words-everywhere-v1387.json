@@ -86,6 +86,7 @@
     "coding_record",
     "coding_reply_check",
     "coding_session_sealed",
+    "coding_tool_protection",
     "compare_documents",
     "computer_use_status",
     "config_change",
@@ -410,6 +411,7 @@
     "coding_record": "look up how each model did in this folder",
     "coding_reply_check": "look up whether a coding reply's tests passed",
     "coding_session_sealed": "turn the sealed room on or off for a coding session",
+    "coding_tool_protection": "look up what a coding tool reports about its protection",
     "compare_documents": "compare documents",
     "computer_use_status": "check the computer control settings",
     "config_change": "change a setting",
@@ -928,6 +930,10 @@
     "coding_session_sealed": [
       "Switched the sealed room on or off for a coding session",
       "Switching the sealed room on or off for a coding session"
+    ],
+    "coding_tool_protection": [
+      "Looked up what a coding tool reports about its protection",
+      "Looking up what a coding tool reports about its protection"
     ],
     "compare_documents": [
       "Compared documents",
@@ -1800,6 +1806,7 @@
     "coding_record": "",
     "coding_reply_check": "",
     "coding_session_sealed": "",
+    "coding_tool_protection": "",
     "compare_documents": "",
     "computer_use_status": "",
     "config_change": "",

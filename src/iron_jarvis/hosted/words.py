@@ -82,6 +82,14 @@ NO_FOLDER_GONE = (
 )
 #: v1.412.0 review: the folder a session works in is missing (Windows only
 #: says "The directory name is invalid", which read as the tool's fault).
+#: 29-e (R5.22, D-29.4): a coding tool of the user's never works in a sealed
+#: room's copy of a folder: it would run there on this PC, outside the room,
+#: and what the room wrote would run with it (``service._ensure_process``).
+SEALED_COPY = (
+    "This folder is a sealed room's own copy, and {label} does not run in the sealed room yet: it would run "
+    "here on this PC, outside the room. Open the session that owns this copy in Chat › Code, or start "
+    "{label} in your own folder."
+)
 FOLDER_MISSING = (
     "This session's folder {folder} is missing. Put it back (or plug its drive in), "
     "or start a new session in another folder."

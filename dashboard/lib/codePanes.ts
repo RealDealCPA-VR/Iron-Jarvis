@@ -305,6 +305,30 @@ export interface CodeOverview {
    *  the daemon cannot place), and the tab draws no row. `words` are the
    *  daemon's own ("cloud" / "on this network"). */
   where: { onThisNetwork: boolean | null; words: string };
+  /** 29-e (R5.22): what the session's tool ITSELF reported about its own
+   *  protection (read from its own answer, never guessed from the mode), and
+   *  why the sealed room is not offered for it yet. null = an older Iron
+   *  Jarvis that does not say: the tab draws no row. */
+  protection: CodeProtection | null;
+}
+
+/** 29-e: the Session tab's protection lines, as the daemon words them. */
+export interface CodeProtection {
+  /** The tool reported it (false: it does not report, has not yet, or did not say). */
+  known: boolean;
+  line: string;
+  /** Where the line was read from (the row's tip). */
+  source: string;
+  /** Why the sealed room is not offered for this tool ("" when it is). */
+  sealedRoom: string;
+}
+
+function decodeProtection(raw: unknown): CodeProtection | null {
+  const p = obj(raw);
+  if (!p) return null;
+  const line = str(p.line, 400);
+  if (!line) return null;
+  return { known: p.known === true, line, source: str(p.source, 200), sealedRoom: str(p.sealed_room, 400) };
 }
 
 /** The Session tab's "Runs · cloud" / "Runs · on this network" line, or ""
@@ -475,6 +499,7 @@ export function decodeCodeOverview(raw: unknown): CodeOverview | null {
     mcp: decodeCodeMcp(r.mcp),
     backgroundWork: decodeBackgroundWork(r.background_work),
     where: decodeWhere(r.where),
+    protection: decodeProtection(r.protection),
   };
 }
 

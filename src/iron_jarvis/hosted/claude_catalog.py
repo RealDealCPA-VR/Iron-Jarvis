@@ -108,7 +108,11 @@ def _refresh(home: Path, argv_fn: Callable[[], list[str] | None], folder: str) -
         if folder_key(folder) == folder_key(no_folder_dir(home)):
             # Iron Jarvis's own folder: made here, on the reading thread.
             Path(folder).mkdir(parents=True, exist_ok=True)
-        argv0 = argv_fn()
+        from ..sandbox.room import in_sealed_copy
+
+        # 29-e (D-29.4): Claude Code never starts in a sealed room's copy,
+        # not even for this read (``service._ensure_process``'s rule).
+        argv0 = None if in_sealed_copy(folder) else argv_fn()
         if argv0:
             with _ONE_AT_A_TIME:
                 ok = read_now(home, list(argv0), folder)

@@ -81,6 +81,14 @@ issues labelled jarvis in D:\\code\\shop", "queue issue 12 for tonight"):
   repository queued now, its words Iron Jarvis's own, the issue's text kept
   for the fence (``routes/night.queue_issue``).
 
+29-e (R5.22): what a Build › Code session's tool itself reports about its own
+protection ("does my Codex session run in a sandbox?"):
+
+* ``coding_tool_protection`` — the Session tab's own line
+  (``hosted/protection.view``: Codex from its own answer when the
+  conversation opened, every other tool "does not report"), and that the
+  sealed room is not offered for that tool yet (D-29.4) (read only).
+
 24-a (R3.6): the board's Coding view from chat ("what is working on my code
 right now?"):
 
@@ -137,6 +145,9 @@ FOLDER_TOOLS: tuple[str, ...] = (
 )
 #: 22-a (R1.9): Iron Jarvis's check after each Build › Code reply.
 CHECK_TOOLS: tuple[str, ...] = ("build_checks_set", "coding_reply_check")
+#: 29-e (R5.22): what a Build › Code session's tool reports about its own
+#: protection (read only).
+PROTECTION_TOOLS: tuple[str, ...] = ("coding_tool_protection",)
 #: Next leaps 12-a: coding work started from the phone (asks on ONE card;
 #: writes no task itself). 12-b: what you started from it today, and carrying
 #: one on in the same session (asks on ONE card too).
@@ -157,7 +168,7 @@ ANSWER_TOOLS: tuple[str, ...] = ("night_task_answer",)
 MERGE_TOOLS: tuple[str, ...] = ("night_land_preview", "night_land", "night_land_undo")
 #: The ones that only READ: a question still arms them.
 READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
-                     "coding_board", "code_list", "night_land_preview"})
+                     "coding_board", "code_list", "night_land_preview", "coding_tool_protection"})
 #: Each tool's default permission (``core/config.py`` holds the same rows).
 TIERS: dict[str, str] = {
     # 12-a: allow — it starts nothing; the sender's own Start on its card does.
@@ -179,6 +190,8 @@ TIERS: dict[str, str] = {
     "build_team_clear": "ask",
     "build_checks_set": "ask",
     "coding_reply_check": "allow",
+    # 29-e (R5.22): reads a session's own record only.
+    "coding_tool_protection": "allow",
     "pr_comments_list": "allow",
     "pr_comments_quiet": "ask",
     "coding_board": "allow",
@@ -3398,6 +3411,80 @@ class CodingReplyCheckTool(Tool):
         return ToolResult(ok=True, output=" ".join(said), data=data)
 
 
+def _hosted_row(platform: Any, ref: str) -> Any:
+    """BLOCKING: the Build › Code session ``ref`` names (its id, its tool, or a
+    word of its title), else the newest one; None when there is none."""
+    from ..hosted import store
+    from ..hosted.words import LABELS
+
+    rows = store.list_rows(_engine(platform))
+    want = " ".join(str(ref or "").split()).lower()
+    if want:
+        exact = [r for r in rows if r.id == str(ref).strip()]
+        tools = {k for k, v in LABELS.items() if v.lower() == want or k == want}
+        rows = exact or [r for r in rows if r.harness in tools] or [
+            r for r in rows if want in (r.title or "").lower()]
+    return rows[0] if rows else None
+
+
+def protection_answer(platform: Any, ref: str) -> "tuple[Any, dict[str, Any]] | None":
+    """BLOCKING: ``(session row, hosted.protection.view)`` for the Build ›
+    Code session ``ref`` names — read from the session's OWN log (its tool's
+    own report since its last switch of tool), the same reading the Session
+    tab shows (``panes.session_view``). None when there is none."""
+    from pathlib import Path
+
+    from ..hosted import panes as PN
+    from ..hosted import protection as PR
+    from ..hosted.events import EventLog
+
+    row = _hosted_row(platform, ref)
+    if row is None:
+        return None
+    svc = getattr(platform, "hosted", None)
+    live = svc.live.get(row.id) if svc is not None else None
+    log = getattr(live, "log", None) if live is not None else None
+    if log is None:
+        log = EventLog(Path(platform.config.home), row.id)
+    events, _total, _dropped = log.read(20_000)
+    events = [e for e in events if isinstance(e, dict)]
+    return row, PR.view(str(row.harness or ""), PN.since_switch(events))
+
+
+class CodingToolProtectionTool(Tool):
+    """29-e (R5.22): what a Build › Code session's tool ITSELF reported about
+    its own protection, and that the sealed room is not offered for it yet
+    (D-29.4), in the Session tab's own words (read only)."""
+
+    name = "coding_tool_protection"
+    description = (
+        "Say what a Build › Code session's coding tool (the user's own Claude Code, Codex, Pi, OpenCode, Grok "
+        "or Antigravity) itself reported about its own protection: which files its commands may change and "
+        "whether they reach the network, read from what the tool said when the conversation opened (Codex "
+        "reports it; the others do not). Also says whether that tool can run in the sealed room. Never "
+        "guesses from the mode. `session` is a session's id, a word of its title or its tool (\"Codex\"); leave "
+        "it out for the newest session."
+    )
+    input_schema = {"type": "object", "properties": {"session": {"type": "string"}}}
+    reversibility = Reversibility.READONLY
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        got = await asyncio.to_thread(protection_answer, self.platform, str(args.get("session") or ""))
+        if got is None:
+            return ToolResult(ok=False, error="There is no Build › Code session that matches.")
+        row, view = got
+        title = (getattr(row, "title", "") or "").strip() or "untitled"
+        tool = _tool_label(str(getattr(row, "harness", "") or ""))
+        head = f"Coding session ({tool}) \"{title[:80]}\" in {getattr(row, 'folder', '') or 'no folder'}:"
+        said = " ".join(x for x in (head, view.get("line"), view.get("sealed_room")) if x)
+        data = {"session": row.id, "known": bool(view.get("known")), "kind": view.get("kind") or "",
+                "in_room": bool(view.get("in_room"))}
+        return ToolResult(ok=True, output=said, data=data)
+
+
 #: 22-d: where a terminal's check is started (the press is the only way).
 TERMINAL_PRESS_WORDS = (
     "Iron Jarvis checks a terminal's folder only when you press Check this folder in the terminal's header "
@@ -4424,8 +4511,8 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The twenty-five tools, for ``records.record_tools`` (25-c: the three
-    merge tools of ``records_merge``)."""
+    """The twenty-six tools, for ``records.record_tools`` (25-c: the three
+    merge tools of ``records_merge``; 29-e: ``coding_tool_protection``)."""
     from .records_merge import merge_tools
 
     return [
@@ -4444,6 +4531,7 @@ def build_record_tools(platform: Any) -> list[Tool]:
         BuildTeamClearTool(platform),
         BuildChecksSetTool(platform),
         CodingReplyCheckTool(platform),
+        CodingToolProtectionTool(platform),
         PrCommentsListTool(platform),
         PrCommentsQuietTool(platform),
         CodingBoardTool(platform),
@@ -4956,6 +5044,18 @@ def phone_code_follow_tools(text: str) -> list[str]:
 
 #: 29-a (R3.9): words that name the sealed room (linear: one bounded group).
 _ROOM_WORDS = re.compile(r"\bsealed\s{1,3}(?:room|box)\b", re.IGNORECASE)
+#: 29-e (R5.22): a question about a CODING TOOL's own protection — the tool
+#: (or "coding tool" / "coding session") and a protection word near it, in
+#: either order ("does my Codex session run in a sandbox?", "is Claude Code
+#: sandboxed here?", "can my coding tool reach other files?"). A jar, a phone
+#: plan or a park's sandbox (no tool named) arms nothing. Bounded repeats.
+_TOOL_WORDS = r"(?:codex|claude\s{1,3}code|opencode|grok|antigravity|coding\s{1,3}(?:tool|session)s?)"
+_GUARD_WORDS = (r"(?:sandbox(?:ed|ing)?|sealed|protection|protected|confined|confinement|isolated|isolation"
+                r"|network\s{1,3}access|reach\w{0,3}\s{1,3}(?:my\s{1,3}|your\s{1,3})?other\s{1,3}files|full\s{1,3}access)")
+_PROTECTION_ASK = re.compile(
+    rf"\b{_TOOL_WORDS}\b[^\n]{{0,60}}?\b{_GUARD_WORDS}\b|\b{_GUARD_WORDS}\b[^\n]{{0,60}}?\b{_TOOL_WORDS}\b",
+    re.IGNORECASE,
+)
 #: Next leaps 46-b (R3.31): the answer to a night task held for its account —
 #: "start it anyway", "start the README task anyway", "wait for the reset".
 _ANSWER_ASK = re.compile(
@@ -5057,6 +5157,10 @@ def build_tools_for(text: str) -> list[str]:
         # 24-a (R3.6): the board's Coding view (a reader: a question arms it).
         if _BOARD_ASK.search(t) is not None:
             out.append("coding_board")
+        # 29-e (R5.22): what a coding tool reports about its own protection
+        # (a reader: a question arms it).
+        if _PROTECTION_ASK.search(t) is not None:
+            out.append("coding_tool_protection")
         # 29-a (R3.9): a folder's sealed room for night tasks — an order
         # naming the sealed room arms the answer (a question arms the
         # folder's reader, which says the answer).
@@ -5122,7 +5226,7 @@ def build_tools_for(text: str) -> list[str]:
 
 __all__ = [
     "ANSWER_TOOLS", "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS", "MERGE_TOOLS", "NIGHT_TOOLS",
-    "PHONE_TOOLS",
+    "PHONE_TOOLS", "PROTECTION_TOOLS",
     "READERS",
     "ROOM_TOOLS",
     "SNAP", "TIERS",

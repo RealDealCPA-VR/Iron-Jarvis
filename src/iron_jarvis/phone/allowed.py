@@ -508,6 +508,8 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "client_answer", "client_preference_add", "client_preference_change", "client_preference_forget",
     "client_update",
     "code_carry_on", "code_list", "code_start", "coding_board", "coding_reply_check",
+    # 29-e: what a Build › Code session's tool reports about its protection (reads).
+    "coding_tool_protection",
     # 23-c: the phone's own chat (the POST lane) never arms it, and armed by
     # name it is refused in words (an ask it cannot show as a card). A chat
     # opened on the phone's page is the stream lane: there the start card is

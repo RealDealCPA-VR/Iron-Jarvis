@@ -435,6 +435,13 @@ def _home_holds(st: Status) -> Status:
     with _STATUS_LOCK:
         home = _APP_HOME["path"]
     why = RB.home_misfit(home) if home else ""  # never raises
+    if not why:
+        # 29-e (D-29.4): a sign-in inside a system folder this room shows
+        # whole means no room of this kind here (``sandbox/room_signin``).
+        from .room_signin import in_system
+
+        why = in_system(RB.SYSTEM_DIRS, home)
+        why = why + "." if why else ""
     return Status(False, st.engine, why) if why else st
 
 
@@ -605,6 +612,14 @@ def check_workspace(workspace: Any, user_home: Any = None) -> str:
         raise RoomRefused("A whole drive cannot be put in a sealed room.")
     if ws == home or home.startswith(ws.rstrip(os.sep) + os.sep):
         raise RoomRefused("The sealed room never holds your home folder.")
+    # 29-e (D-29.4): never a folder that is or holds a sign-in (a coding
+    # tool's, your accounts', Iron Jarvis's own keys) — the start of EVERY
+    # room calls this (``sandbox/room_signin``).
+    from .room_signin import misfit as sign_in_misfit
+
+    why = sign_in_misfit(("its copy of the folder", workspace))
+    if why:
+        raise RoomRefused(why[:1].upper() + why[1:] + ".")
     return str(Path(str(workspace)))
 
 
@@ -852,6 +867,20 @@ def sealed_copy(cwd: Any) -> bool:
         return records is not None and (records / SEALED_MARK).is_file()
     except (OSError, ValueError):
         return False
+
+
+def in_sealed_copy(path: Any) -> bool:
+    """29-e: is ``path`` a sealed copy (:func:`sealed_copy`) or a folder
+    inside one? Walks up from ``path`` (two small reads per folder that has
+    a ``.git`` file); never raises."""
+    try:
+        here = Path(os.path.realpath(str(path)))
+    except (OSError, ValueError):
+        return False
+    for folder in (here, *here.parents):
+        if sealed_copy(folder):
+            return True
+    return False
 
 
 def nested_git(worktree: Any, cap: int = NESTED_WALK_CAP) -> "list[str]":

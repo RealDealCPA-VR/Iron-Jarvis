@@ -7363,6 +7363,7 @@ const TOOL_WORDS_BUILTIN = {
   coding_record: "look up how each model did in this folder",
   coding_reply_check: "look up whether a coding reply's tests passed",
   coding_session_sealed: "turn the sealed room on or off for a coding session",
+  coding_tool_protection: "look up what a coding tool reports about its protection",
   compare_documents: "compare documents",
   computer_use_status: "check the computer control settings",
   config_change: "change a setting",

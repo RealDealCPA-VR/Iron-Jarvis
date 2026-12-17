@@ -854,6 +854,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # Twin: lib/runWords.ts AGENT_TOOLS.
     "build_checks_set": ("switched tests after each Build › Code reply on or off in a folder", "folder tests switch"),
     "coding_reply_check": ("looked up whether a coding reply's tests passed", "test result lookup"),
+    "coding_tool_protection": ("looked up what a coding tool reports about its protection", "protection lookup"),
     # 29-a (R3.9): a folder's sealed room for night tasks. Twin: lib/runWords.ts.
     "night_room_set": ("answered whether a folder's night tasks use the sealed room", "sealed room answer"),
     # 29-b (R4.33): a coding session's own sealed room. Twin: lib/runWords.ts.

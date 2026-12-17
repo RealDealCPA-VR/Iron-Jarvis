@@ -381,6 +381,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // 22-a (R1.9): Iron Jarvis's check after each Build › Code reply.
   build_checks_set: { did: "Switched tests after each Build › Code reply on or off in a folder", noun: "folder tests switch" },
   coding_reply_check: { did: "Looked up whether a coding reply's tests passed", noun: "test result lookup" },
+  // 29-e (R5.22): what a Build › Code session's tool reports about its own protection.
+  coding_tool_protection: { did: "Looked up what a coding tool reports about its protection", noun: "protection lookup" },
   // Next leaps 12-a: the phone's card before coding work starts.
   code_start: { did: "Asked on your phone before starting coding work in a folder", noun: "coding work card" },
   // Next leaps 12-b: what you started from the phone, and carrying it on.

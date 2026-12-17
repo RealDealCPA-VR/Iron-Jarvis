@@ -320,6 +320,10 @@
       "ok": "switched the sealed room on or off for a coding session",
       "failed": "tried a sealed room switch and it failed"
     },
+    "coding_tool_protection": {
+      "ok": "looked up what a coding tool reports about its protection",
+      "failed": "tried a protection lookup and it failed"
+    },
     "compare_documents": {
       "ok": "compared documents",
       "failed": "tried a document compare and it failed"

@@ -584,6 +584,13 @@ def borrowed(worktree: str, *, checkout: str, repo: str, folder: str = "", user_
     except Exception:  # noqa: BLE001 — nothing borrowed is said as nothing
         found = None
     keep_out = [str(worktree), str(checkout), str(repo), str(app_home or "")]
+    # 29-e (D-29.4): a program's own folder is never one that is, holds or
+    # lies in a sign-in folder (``sandbox/room_signin``).
+    from .room_signin import held as sign_in_held
+    from .room_signin import places as sign_in_places
+
+    sign_ins = sign_in_places(app_home)
+    keep_out += [place for _name, place in sign_ins]
     if found is not None and found.venv:
         venv = _norm(found.venv)
         place = _in_room(venv, top)
@@ -616,10 +623,13 @@ def borrowed(worktree: str, *, checkout: str, repo: str, folder: str = "", user_
             binds.append((prefix, prefix))
             path_front.append(prefix + "/bin")
     env["PATH"] = ":".join([*path_front, BASE_PATH])
-    # never the same place twice (the last bind would hide the first)
+    # never the same place twice (the last bind would hide the first); 29-e:
+    # never a folder that is or holds a sign-in, whatever found it
     seen: set[str] = set()
     unique: list[tuple[str, str]] = []
     for src, dst in binds:
+        if sign_in_held(src, known=sign_ins):
+            continue
         if dst not in seen:
             seen.add(dst)
             unique.append((src, dst))
@@ -687,6 +697,11 @@ class BwrapRoom(R.Room):
             # Every command would see such a folder there, read-only: not sealed.
             why = misfit(("its copy of the folder", self.worktree), ("its folder", self.checkout),
                          ("its folder", self.repo), ("Iron Jarvis's own folder", str(self.home)))
+            if not why:
+                # 29-e (D-29.4): a sign-in inside a system folder it would show.
+                from .room_signin import in_system
+
+                why = in_system(SYSTEM_DIRS, self.home)
             if why:
                 raise R.RoomRefused(why)
             R.guard_host_git(self.worktree)

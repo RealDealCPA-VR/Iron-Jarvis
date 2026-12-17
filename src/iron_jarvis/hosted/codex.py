@@ -900,10 +900,16 @@ class CodexDriver(Driver):
             raise ControlRefused("Codex did not start a thread")
         self.session_id = tid
         self.on_session_id(tid)
+        # 29-e (R5.22): what Codex ITSELF answered about its own protection
+        # (the answer's ``sandbox``), read from that answer alone — never from
+        # the mode asked for (``hosted/protection``).
+        from .protection import KEY as PROTECTION_KEY
+        from .protection import from_codex
+
         self.emit(make(
             "session", harness=HARNESS, harness_session_id=tid,
             model=clip((res or {}).get("model") or (thread or {}).get("model") or self.model, 120),
-            cwd=clip(self.cwd, 500), mode=self.mode,
+            cwd=clip(self.cwd, 500), mode=self.mode, **{PROTECTION_KEY: from_codex(res)},
         ))
         await self._read_skills()
         await self._read_mcp_list()
