@@ -76,6 +76,29 @@ describe("RemoteChip", () => {
     expect(api.puts).toEqual([]);
   });
 
+  it("the setup press really loads the settings address (the seam itself, not a spy on it)", async () => {
+    // H-36 (X-7 validator): every other test spies on remoteNav.go, so the
+    // page load it makes was reached by none. Here go runs for real and the
+    // browser's own location.assign is the stand-in.
+    push.mockRestore();
+    const assign = vi.fn();
+    const real = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...real, assign } });
+    try {
+      render(<RemoteChip />);
+      const chip = screen.getByTestId("remote-chip");
+      await waitFor(() => expect(chip.getAttribute("data-state")).toBe("setup"));
+      fireEvent.click(chip);
+      await waitFor(() => expect(assign).toHaveBeenCalledWith(REMOTE_SETUP_HREF));
+      expect(assign).toHaveBeenCalledTimes(1);
+      expect(REMOTE_SETUP_HREF).toBe("/settings?section=connections-notifications");
+      expect(api.puts).toEqual([]);
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: real });
+      push = vi.spyOn(remoteNav, "go").mockImplementation(() => {});
+    }
+  });
+
   it("starts off and a press turns Remote on through the one writer", async () => {
     api.channels = { channels: [THIS_PC, SLACK], remote_asks: false };
     render(<RemoteChip />);
