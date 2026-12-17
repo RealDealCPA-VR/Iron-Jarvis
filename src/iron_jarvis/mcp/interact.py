@@ -159,8 +159,10 @@ def _wait_on_loop(
 ) -> tuple[str, Any]:
     """Run ``make()`` on the scope's loop and wait for it from THIS thread.
 
-    Returns ``("ok", value)``, ``("gave_up", None)`` (cancel set, loop gone,
-    or the coroutine was cancelled) or ``("error", exc)``. Waits in
+    Returns ``("ok", value)``, ``("stopped", None)`` (cancel set, loop gone,
+    or the coroutine was cancelled: the call or the turn ended, the same
+    event the turn's own end settles as "stopped"), ``("gave_up", None)``
+    (called on the loop itself) or ``("error", exc)``. Waits in
     :data:`WAIT_SLICE_S` slices so a Stop / deadline (``cancel``) is seen
     within one slice; on giving up the future is cancelled, which cancels the
     coroutine on the loop. Never raises.
@@ -192,9 +194,9 @@ def _wait_on_loop(
             gone = loop.is_closed() or not loop.is_running()
             if gone or (cancel is not None and cancel.is_set()):
                 fut.cancel()
-                return "gave_up", None
+                return "stopped", None
         except concurrent.futures.CancelledError:
-            return "gave_up", None
+            return "stopped", None
         except Exception as exc:  # noqa: BLE001 — the answerer raised
             return "error", exc
 
@@ -227,6 +229,12 @@ def _serve_elicitation(
     status, value = _wait_on_loop(scope, lambda: scope.elicit(pack, params), cancel)
     if status == "error":
         log.warning("pack %r: answering its question failed: %s", pack, value)
+    if status == "stopped":
+        # H-37: the call or the turn ended while the question waited: the
+        # pack hears cancel, as it does when the turn's end settles the
+        # question first (``mcp_turn``: "cancel / stopped"). Which of the two
+        # notices first is timing; the answer is the same.
+        return _result(rid, {"action": "cancel"})
     if status != "ok":
         return _result(rid, {"action": "decline"})
     return _result(rid, _clean_elicit_result(value))
@@ -239,7 +247,7 @@ def _serve_sampling(
     if scope is None:
         return _error(rid, SAMPLING_REFUSED, NO_SCOPE_SAMPLING)
     status, value = _wait_on_loop(scope, lambda: scope.sample(pack, params), cancel)
-    if status == "gave_up":
+    if status in ("gave_up", "stopped"):
         return _error(rid, SAMPLING_REFUSED, GAVE_UP_SAMPLING)
     if status == "error" or not isinstance(value, dict):
         if status == "error":
@@ -265,7 +273,7 @@ def serve_server_request(
     Runs on the TRANSPORT WORKER THREAD. ``ping`` → ``{}``;
     ``elicitation/create`` and ``sampling/createMessage`` → through
     :func:`current_scope` on the scope's loop, waiting in
-    :data:`WAIT_SLICE_S` slices and giving up (future cancelled; decline /
+    :data:`WAIT_SLICE_S` slices and giving up (future cancelled; cancel /
     ``-1``) when ``cancel`` is set; no scope → decline / ``-1`` at once;
     anything else → -32601 as in v1.322.0. Never raises.
     """

@@ -102,6 +102,8 @@ class FakePack:
         self.replies: list[dict] = []
         self.scope_seen: list[object] = []
         self.in_call = threading.Event()
+        #: Set when a reply to one of the pack's own requests went back.
+        self.replied = threading.Event()
         self.lock = threading.Lock()
 
     def abort(self, cancel):  # pragma: no cover — only on a cancelled call
@@ -134,6 +136,7 @@ class FakePack:
                     interact.handle_notification(PACK, msg)
                 else:
                     self.replies.append(interact.serve_server_request(PACK, msg, cancel))
+                    self.replied.set()
             return {"content": [{"type": "text", "text": "tool done"}]}
         finally:
             self.in_call.clear()
@@ -553,10 +556,12 @@ async def test_a_dropped_stream_settles_its_parked_ask_and_the_pack_hears_cancel
     assert len(mcp_turn.PENDING) == 1
     await gen.aclose()
     assert not mcp_turn.PENDING
-    for _ in range(100):
-        if pack.replies:
-            break
-        await asyncio.sleep(0.03)
+    # H-37: wait for the reply itself (the worker thread sends it), never a
+    # count of sleeps. Whether the turn's end settles the question first or
+    # the call's cancel token is seen first is timing; both answer cancel
+    # (``interact._serve_elicitation``: it answered decline when the token
+    # won, which passed only on CI's retry).
+    assert await asyncio.to_thread(pack.replied.wait, 30), "the pack heard nothing"
     assert pack.replies == [{"jsonrpc": "2.0", "id": 900, "result": {"action": "cancel"}}]
 
 

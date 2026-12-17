@@ -12,7 +12,8 @@ the pack hears "no" at once. Pinned here:
    ``registry.invoke``, over HTTP, and end to end with a REAL
    ``StdioTransport`` + a fixture server.
 2. A wait on the user is in 0.25 s slices and gives up when the call's cancel
-   token is set (the future is cancelled, the pack hears decline / -1).
+   token is set (the future is cancelled, the pack hears cancel / -1: H-37,
+   the same answer the turn's own end gives a parked question).
 3. No scope -> ``{"action": "decline"}`` / ``-1`` with one sentence; a url
    mode elicitation -> decline.
 4. Progress: only the scope's own token, at most 4 frames per second per call.
@@ -294,7 +295,7 @@ async def test_a_wait_on_the_user_gives_up_when_the_call_is_cancelled(method):
     gave_up_in = time.monotonic() - t0
     assert gave_up_in < 2.0, gave_up_in  # one 0.25 s slice, generously bounded
     if method == "elicitation/create":
-        assert box["reply"]["result"] == {"action": "decline"}
+        assert box["reply"]["result"] == {"action": "cancel"}
     else:
         assert box["reply"]["error"]["code"] == -1
         assert box["reply"]["error"]["message"] == interact.GAVE_UP_SAMPLING
@@ -314,6 +315,7 @@ async def test_a_wait_gives_up_when_the_scope_loop_is_gone():
     with interaction_scope(scope):
         box = await _serve_off_loop("p", {"id": 1, "method": "elicitation/create",
                                           "params": _FORM})
+    # A closed loop cannot even be handed the question: an error, declined.
     assert box["reply"]["result"] == {"action": "decline"}
 
 
@@ -328,7 +330,7 @@ async def test_a_wait_gives_up_when_the_scope_loop_is_not_running():
         with interaction_scope(scope):
             box = await _serve_off_loop("p", {"id": 1, "method": "elicitation/create",
                                               "params": _FORM})
-        assert box["reply"]["result"] == {"action": "decline"}
+        assert box["reply"]["result"] == {"action": "cancel"}
         # v1.338.0: half the guard, not a 2 s speed bar; a wait that never
         # gives up is caught here AND by the guard itself.
         assert box["elapsed"] < _GUARD_S / 2, box["elapsed"]
