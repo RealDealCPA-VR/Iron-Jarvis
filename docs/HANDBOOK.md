@@ -131,10 +131,11 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ## What your own coding tool says about its protection (v1.755.0)
 
-A Build › Code session runs your own coding tool (Claude Code, Codex, Pi,
-OpenCode, Grok or Antigravity) on this PC. Its **Session** tab now says, under
-**Where it works**, what that tool itself reported about its own protection:
-which files its commands may change and whether they reach the network.
+A Build › Code session's **Session** tab now says, under **Where it works**,
+what your own coding tool itself reported about its own protection: which
+files its commands may change and whether they reach the network. (A Build ›
+Code session runs your own Claude Code, Codex, Pi, OpenCode, Grok or
+Antigravity on this PC.)
 
 **Read, never guessed.** The line is taken from the tool's own answer when the
 conversation opened, not from the mode Iron Jarvis asked it for: if Codex
