@@ -133,7 +133,8 @@ class ChatRecordTool(_ConnectorTool):
         where = f" in {got['folder']}" if got.get("folder") else ""
         said = f'{verb} "{got["title"]}"{where} in Iron Jarvis.'
         # Next leaps 44-c: which of the tasks it named are now linked to it.
-        tasks = reported.linked_words(app, list(got.get("linked") or []), list(got.get("not_linked") or []))
+        tasks = reported.linked_words(app, list(got.get("linked") or []), list(got.get("not_linked") or []),
+                                      list(got.get("asked_elsewhere") or []))
         return ToolResult(ok=True, output=f"{said} {tasks}" if tasks else said, data=got)
 
 

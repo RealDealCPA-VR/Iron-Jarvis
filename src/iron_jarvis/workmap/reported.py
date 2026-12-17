@@ -15,7 +15,10 @@ THE RULES THIS MODULE KEEPS
   line is wanted, and DATA wherever it is read back. It reaches a prompt only
   through the work record's lines (``workmap/block.py``), which promptguard
   scans; it reaches the screen only as text.
-* Paths are kept only when absolute, and are never opened or checked on disk.
+* Paths are kept only when absolute, never opened, and kept where they REALLY
+  are on this PC (H-37: an 8.3 name, a junction or a link resolved, so the
+  wall's text compare sees the folder itself); another computer's path is
+  never looked up.
 * A second report of the same chat updates its row (the app's own chat id
   when given, else the title's key on the same day), so a chat reported at
   each pause is one row.
@@ -69,6 +72,9 @@ NOT_AN_APP = "Only a connected app can record a chat here."
 #: Next leaps 44-c: what ``chat_record`` says about the tasks it was given.
 LINKED = "Linked it to the {what} {ids} in Iron Jarvis."
 NOT_LINKED = "Not linked: {ids} ({which} not a task {label} handed Iron Jarvis)."
+#: H-37: a task is linked to the ONE chat that asked for it; another chat of
+#: the same app naming it is told so.
+ASKED_ELSEWHERE = "Not linked: {ids} (another {label} chat asked for it)."
 
 #: One report at a time: a report reads its row, checks the tasks it names
 #: and writes the row back under this lock (and in one transaction), so two
@@ -101,12 +107,26 @@ def _lines(text: Any, cap: int) -> str:
 
 
 def _paths(value: Any, most: int) -> list[str]:
+    """The folders or files a report names, each kept where it REALLY is
+    (H-37, ``clients.real.real_path``: an app on this PC may name a client's
+    folder by its 8.3 short name, a junction or a link, and the work record
+    and the wall read the kept spelling by text). A path of another computer
+    is never looked up: kept as written. A relative path is dropped ("~/…"
+    is the home folder's)."""
+    from .clients import real
+
     out: list[str] = []
     seen: set[str] = set()
     for item in value if isinstance(value, list) else []:
         path = _line(item, PATH_CHARS)
-        if not path or not _ABSOLUTE.match(path):
+        if not path:
             continue
+        where = real.real_path(path)
+        if where and len(where) <= PATH_CHARS:
+            path = where  # where it really is ("~/…" filled in too)
+        elif not _ABSOLUTE.match(path):
+            continue  # relative: no folder to read it in
+        # else another computer's (or unreadable): as written, never looked up
         key = keys.folder_key(path)
         if key in seen:
             continue
@@ -234,8 +254,12 @@ def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None 
             row = ReportedChat(id=new_id("rchat"), app=app, chat_key=key, created_at=when, reports=0)
         # Next leaps 44-c: only a run THIS app handed in is linked (read in
         # the same transaction the row is written in); a later report adds.
-        linked = handed_by(db, app, named)
-        refused = [t for t in named if t not in linked]
+        handed = handed_by(db, app, named)
+        # H-37: a task is linked to the ONE chat that asked for it: one
+        # another chat of this app already holds is not linked here.
+        elsewhere = asked_elsewhere(db, app, handed, row.id)
+        linked = [t for t in handed if t not in elsewhere]
+        refused = [t for t in named if t not in handed]
         row.tasks_json = json.dumps(merged_tasks(task_list(row.tasks_json), linked), ensure_ascii=True)
         row.title = title
         # A later report with no summary or folders keeps what was said before.
@@ -248,7 +272,8 @@ def record(engine: Any, app: str, args: dict[str, Any], *, now: datetime | None 
         db.add(row)
         db.commit()
         db.refresh(row)
-        return {**view(row), "updated": updated, "linked": linked, "not_linked": refused}
+        return {**view(row), "updated": updated, "linked": linked, "not_linked": refused,
+                "asked_elsewhere": elsewhere}
 
 
 def task_ids(value: Any) -> list[str]:
@@ -280,6 +305,20 @@ def handed_by(db: Any, app: str, ids: list[str]) -> list[str]:
     return [i for i in ids if i in have]
 
 
+def asked_elsewhere(db: Any, app: str, ids: list[str], own_id: str) -> list[str]:
+    """The ones among ``ids`` another reported chat of ``app`` (not the row
+    ``own_id``) already names: the chat that asked for each (H-37). BLOCKING."""
+    if not ids:
+        return []
+    from sqlmodel import or_
+
+    held: set[str] = set()
+    cond = or_(*[ReportedChat.tasks_json.contains(f'"{t}"') for t in ids])  # type: ignore[union-attr]
+    for other in db.exec(select(ReportedChat).where(ReportedChat.app == app, ReportedChat.id != own_id, cond)):
+        held.update(t for t in task_list(other.tasks_json) if t in ids)
+    return [t for t in ids if t in held]
+
+
 def task_list(text: Any) -> list[str]:
     """A row's ``tasks_json`` as a list (NULL, a row from before 44-c, or
     anything unreadable is none)."""
@@ -293,7 +332,7 @@ def merged_tasks(before: list[str], added: list[str]) -> list[str]:
     return out[-TASKS_MAX:]
 
 
-def linked_words(app: str, linked: list[str], refused: list[str]) -> str:
+def linked_words(app: str, linked: list[str], refused: list[str], elsewhere: list[str] | None = None) -> str:
     """What ``chat_record`` adds about the tasks it was given ("" for none)."""
     parts: list[str] = []
     if linked:
@@ -301,6 +340,8 @@ def linked_words(app: str, linked: list[str], refused: list[str]) -> str:
     if refused:
         parts.append(NOT_LINKED.format(ids=", ".join(refused), which="it is" if len(refused) == 1 else "each is",
                                        label=APP_LABELS.get(app, app)))
+    if elsewhere:
+        parts.append(ASKED_ELSEWHERE.format(ids=", ".join(elsewhere), label=APP_LABELS.get(app, app)))
     return " ".join(parts)
 
 

@@ -222,8 +222,13 @@ def test_a_draft_reached_through_a_link_is_judged_where_it_really_is(scene, tmp_
     found = app_work.drafts([through])
     assert [d.text for d in found] == ["Plain words, no names."]
     assert os.path.normcase(found[0].real) == os.path.normcase(os.path.realpath(ac / "letter.md"))
-    assert app_work.held_back(scene.platform, row, "", [through], texts=[found[0].text]) == "", (
-        "the control: the path as named passes")
+    # H-37: the wall resolves every path it is asked about, so the path as
+    # named is judged where it really is too (it was the control before).
+    assert app_work.held_back(scene.platform, row, "", [through], texts=[found[0].text]) == "client"
+    plain_draft = plain / "mine.md"
+    plain_draft.write_text("Plain words, no names.", encoding="utf-8")
+    assert app_work.held_back(scene.platform, row, "", [str(plain_draft)], texts=[found[0].text]) == "", (
+        "the control: a draft in the plain folder passes")
     assert app_work.held_back(scene.platform, row, "", app_work._for_the_wall([through], found),
                               texts=[found[0].text]) == "client"
 

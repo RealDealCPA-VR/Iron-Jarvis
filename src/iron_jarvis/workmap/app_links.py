@@ -9,12 +9,13 @@ draft among its files). The app's model then records its own chat with
 (``workmap/reported.record``, which keeps only ids of runs THAT app handed
 in). This module reads those links when a row is shown, both ways:
 
-* a run row whose origin is ``app:<app>`` gets ``asked_in`` links: each chat
-  of that app that named it, by the chat's title, opening the chat's own row
+* a run row whose origin is ``app:<app>`` gets an ``asked_in`` link: the ONE
+  chat of that app that asked for it (H-37: the first to name it), by its title, opening the chat's own row
   when it is on record (a Claude Chat row is ``outside:claude-chat:r:<id>``;
   a Codex or Claude Code chat's row carries its report's id in
   ``WorkEntry.report_id``);
 * a chat row (that app's reported chat) gets ``handed`` links: each run it
+  asked for (H-37: it is the first chat of that app to name it),
   named that is still a run of that app, by its title, opening the run.
 
 A chat whose app is switched out of the work record (``other_tools_in_memory``)
@@ -102,6 +103,26 @@ def _task_titles(db: Any, ids: list[str]) -> dict[str, tuple[str, str]]:
     return out
 
 
+def _first_askers(db: Any, ids: list[str]) -> dict[str, str]:
+    """``{session id: report id}``: for each task, the reported chat of ITS
+    app that named it first (H-37: the chat that asked for it; oldest row,
+    then its id). A task no chat of its app names is absent."""
+    from ..core.models import Session as RunRow
+    from .reported import task_list
+
+    out: dict[str, str] = {}
+    for chunk in _chunks(ids):
+        apps = {str(i): str(o or "") for i, o in db.exec(
+            select(RunRow.id, RunRow.origin).where(RunRow.id.in_(chunk)))}  # type: ignore[attr-defined]
+        cond = or_(*[ReportedChat.tasks_json.contains(f'"{sid}"') for sid in chunk])  # type: ignore[union-attr]
+        for rep in db.exec(select(ReportedChat).where(cond).order_by(
+                ReportedChat.created_at, ReportedChat.id)):  # type: ignore[arg-type]
+            for sid in task_list(rep.tasks_json):
+                if sid in apps and apps[sid] == f"app:{rep.app}" and sid not in out:
+                    out[sid] = str(rep.id)
+    return out
+
+
 def links_for(db: Any, rows: list[dict[str, Any]]) -> dict[str, list[dict[str, str]]]:
     """``{work entry id: [{"how", "app", "title", "href"}]}`` for the rows
     shown (each row as ``index._row`` makes it). ``how`` is :data:`ASKED_IN`
@@ -131,13 +152,17 @@ def links_for(db: Any, rows: list[dict[str, Any]]) -> dict[str, list[dict[str, s
         for chunk in _chunks(list(chats)):
             reports += list(db.exec(select(ReportedChat).where(ReportedChat.id.in_(chunk))))  # type: ignore[attr-defined]
         named = {str(rep.id): (str(rep.app), task_list(rep.tasks_json)) for rep in reports}
-        titles = _task_titles(db, sorted({t for _app, ts in named.values() for t in ts}))
+        wanted_tasks = sorted({t for _app, ts in named.values() for t in ts})
+        titles = _task_titles(db, wanted_tasks)
+        asker = _first_askers(db, wanted_tasks)
         for rid, (app, ts) in named.items():
             links = []
             for sid in reversed(ts):  # newest first
                 got = titles.get(sid)
                 if got is None or got[1] != f"app:{app}":
                     continue  # gone, or (never written so) not that app's
+                if asker.get(sid) != rid:
+                    continue  # H-37: another chat asked for it
                 links.append({"how": HANDED, "app": app, "title": got[0],
                               "href": RUN_HREF + quote(sid, safe="")})
             if links:
@@ -148,10 +173,14 @@ def links_for(db: Any, rows: list[dict[str, Any]]) -> dict[str, list[dict[str, s
         by_run: dict[str, list[ReportedChat]] = {}
         for chunk in _chunks(list(runs)):
             cond = or_(*[ReportedChat.tasks_json.contains(f'"{sid}"') for sid in chunk])  # type: ignore[union-attr]
-            for rep in db.exec(select(ReportedChat).where(cond).order_by(ReportedChat.updated_at.desc())):  # type: ignore[attr-defined]
+            # H-37: a task is linked to the ONE chat that asked for it: the
+            # first of its app to name it (``reported.record`` links no
+            # second one; rows written before that keep the oldest chat).
+            for rep in db.exec(select(ReportedChat).where(cond).order_by(
+                    ReportedChat.created_at, ReportedChat.id)):  # type: ignore[arg-type]
                 for sid in task_list(rep.tasks_json):
-                    if runs.get(sid) == rep.app:
-                        by_run.setdefault(sid, []).append(rep)
+                    if runs.get(sid) == rep.app and sid not in by_run:
+                        by_run[sid] = [rep]
         wanted = {str(rep.id) for reps in by_run.values() for rep in reps}
         pieces: dict[str, str] = {}
         if wanted:

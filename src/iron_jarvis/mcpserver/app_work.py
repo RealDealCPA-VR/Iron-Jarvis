@@ -181,6 +181,9 @@ NOT_COUNTED = (
     "user can start it in Iron Jarvis."
 )
 FOLDER_REFUSED = "Nothing was started: that folder cannot be worked in ({why})."
+#: H-37: why a folder on another computer (or one whose real place cannot
+#: be read) is refused, inside :data:`FOLDER_REFUSED`.
+FOLDER_ELSEWHERE = "it is on another computer, or Iron Jarvis cannot tell where it really is"
 NOT_STARTED = "Iron Jarvis could not start that task just now, so nothing was started."
 STARTED = (
     "Jarvis is on it. It runs on the user's PC as task {id} (“{title}”); anything risky waits for the "
@@ -536,10 +539,20 @@ def task_folder(raw: str) -> tuple[str, str]:
     if not text:
         return "", ""
     from ..core import fs_policy
+    from ..workmap.clients import real
 
-    path = Path(text)
+    if not Path(text).is_absolute():
+        return "", fs_policy.root_problem(text) or "folder must be an absolute path"
+    # H-37: the task works where the folder REALLY is (a short 8.3 name, a
+    # junction or a link resolved), so its record, and the wall that reads
+    # it, see the folder itself. Another computer's folder is never looked
+    # up (nor is one that cannot be resolved): refused.
+    where = real.real_path(text)
+    if not where:
+        return "", FOLDER_ELSEWHERE
+    path = Path(where)
     try:
-        if path.is_absolute() and path.is_file():
+        if path.is_file():
             path = path.parent
     except OSError:
         pass
@@ -688,6 +701,50 @@ class _TooMuch(Exception):
     Iron Jarvis (never a yes from part of a record)."""
 
 
+class _Unresolved(_TooMuch):
+    """H-37: a path the wall cannot resolve to where it really is (another
+    computer's, or one that cannot be read): the result stays in Iron
+    Jarvis, like a record bigger than the wall reads."""
+
+
+def _place_forms(place: Any, base: str = "") -> list[str]:
+    """H-37: THE one door from a path to the wall another app meets: every
+    spelling ``place`` may mean, where it really is among them
+    (``workmap.clients.real.forms``: junctions and links followed, 8.3 names
+    made long; a relative one in ``base``). RAISES :class:`_Unresolved` when
+    it cannot be resolved. BLOCKING."""
+    from ..workmap.clients import real
+
+    got = real.forms(place, base=base)
+    if got is None:
+        raise _Unresolved
+    return got
+
+
+def _place_told(wall: Any, turn: Any, cmap: Any, place: Any, *, base: str = "", holds: bool = True) -> bool:
+    """May the app be told about work in the folder ``place``? Each of its
+    spellings (:func:`_place_forms`) has no owner (``wall.may_tell``) and
+    holds no owner's folder (``ClientMap.spans``), and (``holds``) no
+    junction or link directly inside it leads to an owner's folder
+    (``real.links_in``); ``cmap`` is the client list where it really is
+    (``real.outside_and_map``). "" is no folder (told by the wall's own
+    rule). RAISES :class:`_Unresolved`."""
+    from ..workmap.clients import real
+
+    spellings = _place_forms(place, base) or [""]
+    for form in spellings:
+        if not wall.may_tell(turn, cmap, folder=form) or (form and cmap.spans(form)):
+            return False
+    if holds and spellings[-1]:
+        led = real.links_in(spellings[-1])
+        if led is None:
+            raise _Unresolved
+        for target in led:
+            if not _place_told(wall, turn, cmap, target, holds=False):
+                return False
+    return True
+
+
 class _Owned(Exception):
     """The wall will not tell another app about something the run's record
     holds: its result stays in Iron Jarvis."""
@@ -741,14 +798,14 @@ def _relative(text: str) -> bool:
 
 
 def _resolved(base: str, rel: str) -> str:
-    """``rel`` in the folder ``base``, by TEXT (``..`` folded); "" when the
-    run has no folder to resolve it in."""
-    from ..workmap import keys
-
+    """``rel`` in the folder ``base`` as written (the wall folds ``..`` by
+    text; :func:`_place_forms` also asks where it REALLY is: on Linux a
+    ``..`` after a link is the link's real parent); "" when the run has no
+    folder to resolve it in."""
     if not base:
         return ""
     try:
-        return keys.folder_key(os.path.join(base, rel))
+        return os.path.join(base, rel)
     except Exception:  # noqa: BLE001 — a path that cannot be read is no path
         return ""
 
@@ -812,6 +869,10 @@ class _Paths:
                     raise _TooMuch
                 if _is_absolute(one):
                     self.add(one, named=True)
+                elif one.startswith("~"):
+                    # H-37: the home folder, or a folder named "~" in the run's.
+                    self.add(one, named=True)
+                    self.add(_resolved(base, one), named=True)
                 elif _relative(one):
                     self.add(_resolved(base, one), named=True)
                 return
@@ -997,13 +1058,16 @@ def _paths_told(wall: Any, turn: Any, cmap: Any, paths: _Paths) -> bool:
     parts names a client), each folder a call chose to look in that HOLDS
     an owner's folder (``ClientMap.spans``), and the paths as files (their
     folders, and names like "Hartleys 2025.pdf"), through the wall."""
-    found = list(paths.found)
+    # H-37: each path in every spelling it may mean, where it really is too
+    # (RAISES _Unresolved for one that cannot be resolved).
+    found = list(dict.fromkeys(f for p in paths.found for f in _place_forms(p)))
     for p in found:
         if not wall.may_tell(turn, cmap, folder=p):
             return False
     for p in paths.named:
-        if cmap.spans(p):
-            return False
+        for f in _place_forms(p):
+            if cmap.spans(f):
+                return False
     for i in range(0, len(found), _PATHS_PER_ASK):
         if not wall.may_tell(turn, cmap, folder="", files=found[i:i + _PATHS_PER_ASK]):
             return False
@@ -1037,10 +1101,14 @@ def drafts(files: list[str]) -> list[Draft]:
             break
         path = Path(str(raw or ""))
         try:
-            if (not path.is_absolute() or path.suffix.lower() not in DRAFT_SUFFIXES or not path.is_file()
-                    or path.stat().st_size > DRAFT_BYTES):
+            if not path.is_absolute() or path.suffix.lower() not in DRAFT_SUFFIXES:
                 continue
-            real = os.path.realpath(path)
+            # H-37: where it really is, through the wall's own door, BEFORE
+            # the disk is asked about it: a draft on another computer, or
+            # whose real place cannot be read, is never looked up nor read.
+            real = _place_forms(str(path))[-1]
+            if not os.path.isfile(real) or os.path.getsize(real) > DRAFT_BYTES:
+                continue
             text = str(extract_text(real, use_ocr_cache=False) or "")
         except Exception:  # noqa: BLE001 — not read is not sent; the path still goes back
             continue
@@ -1101,13 +1169,13 @@ def _held(platform: Any, roots: list[Any], answer: str, files: list[str], *,
     and paths like the answer). BLOCKING; never raises."""
     try:
         from ..agents.orchestrator import session_local_only
-        from ..workmap.clients import wall
+        from ..workmap.clients import real, wall
 
         sessions = _members(platform, roots)
         if any(session_local_only(s) for s in sessions):
             return "local_only"
         engine = getattr(platform, "engine", None)
-        turn, cmap = wall.outside_and_map(engine)
+        turn, cmap = real.outside_and_map(engine)
         if not turn.ok:
             return "unsure"
         if len(sessions) > wall.OWNERS_MAX:
@@ -1116,8 +1184,7 @@ def _held(platform: Any, roots: list[Any], answer: str, files: list[str], *,
         if owners is None:
             return "unsure"
         for where in [*(owners.get(s.id, "") for s in sessions), *folders]:  # 1.
-            where = str(where or "").strip()
-            if not wall.may_tell(turn, cmap, folder=where) or (where and cmap.spans(where)):
+            if not _place_told(wall, turn, cmap, str(where or "").strip()):
                 return "client"
         names = _Names(wall, turn, cmap)
         for text in [*(getattr(s, "task", "") for s in sessions), *texts, answer]:  # 2.
@@ -1125,8 +1192,11 @@ def _held(platform: Any, roots: list[Any], answer: str, files: list[str], *,
         said = _Paths()  # 3.
         for text in [*texts, answer]:
             said.text(text)
+        base = str(getattr(roots[0], "workspace_path", "") or "").strip() if roots else ""
         for f in files or ():
-            said.add(f)
+            # A relative file is the first run's (H-37); with no folder to
+            # read it in it cannot be resolved, and the result stays.
+            said.add(f if not f or _is_absolute(str(f)) else (_resolved(base, str(f)) or f))
         if not _paths_told(wall, turn, cmap, said):
             return "client"
         if not _paths_told(wall, turn, cmap, _run_record(platform, sessions, names)):  # 4.
@@ -1134,6 +1204,9 @@ def _held(platform: Any, roots: list[Any], answer: str, files: list[str], *,
         return ""
     except _Owned:
         return "client"
+    except _Unresolved:
+        log.info("a path in a task's record cannot be resolved; its result stays in Iron Jarvis")
+        return "unsure"
     except _TooMuch:
         log.info("a task's record is bigger than the wall reads; its result stays in Iron Jarvis")
         return "unsure"
@@ -1431,8 +1504,21 @@ async def check(platform: Any, app: str, task_id: str, wait_s: Any = CHECK_WAIT_
     task, then say where it stands. ``{ok, words, state, id?}``; never
     raises."""
     label = _label(app)
+    off = {"ok": False, "words": SWITCH_OFF.format(label=label), "state": "off"}
     if not await asyncio.to_thread(switch_on, platform, app):
-        return {"ok": False, "words": SWITCH_OFF.format(label=label), "state": "off"}
+        return off
+    got = await _check_after_wait(platform, app, task_id, wait_s)
+    # H-37: the owner may turn the switch off while the check waits (up to
+    # CHECK_WAIT_MAX_S) or while the wall reads the record: read it again
+    # AFTER both, just before anything goes back.
+    if not await asyncio.to_thread(switch_on, platform, app):
+        return off
+    return got
+
+
+async def _check_after_wait(platform: Any, app: str, task_id: str, wait_s: Any) -> dict[str, Any]:
+    """:func:`check` once the switch was read: the wait and the answer."""
+    label = _label(app)
     try:
         wait = max(0.0, min(float(wait_s), CHECK_WAIT_MAX_S))
     except (TypeError, ValueError):
@@ -1539,7 +1625,7 @@ def _workflow_told(wall: Any, turn: Any, cmap: Any, rec: Any, project: Any = Non
             folders.append(str(getattr(project, "root", "") or "").strip())
             texts += [str(getattr(project, k, "") or "") for k in ("name", "brief", "instructions", "memory_sources")]
         for folder in folders:
-            if not wall.may_tell(turn, cmap, folder=folder) or (folder and cmap.spans(folder)):
+            if not _place_told(wall, turn, cmap, folder):
                 return False
         try:
             steps = json.loads(getattr(rec, "steps_json", "") or "[]")
@@ -1586,10 +1672,10 @@ class AppTold:
     def __init__(self, engine: Any) -> None:
         self.engine = engine
         try:
-            from ..workmap.clients import wall
+            from ..workmap.clients import real, wall
 
             self.wall = wall
-            self.turn, self.cmap = wall.outside_and_map(engine)
+            self.turn, self.cmap = real.outside_and_map(engine)
             self.ok = bool(self.turn.ok)
         except Exception:  # noqa: BLE001 — unsure: nothing is told
             log.warning("the wall another app meets could not be read; its run is told nothing of the project",
@@ -1619,8 +1705,7 @@ class AppTold:
             return False
         try:
             where = str(folder or "").strip()
-            return bool(self.wall.may_tell(self.turn, self.cmap, folder=where)) and not (
-                where and self.cmap.spans(where)) and self.text(where)
+            return _place_told(self.wall, self.turn, self.cmap, where) and self.text(where)
         except Exception:  # noqa: BLE001 — unsure: not told
             log.debug("could not tell whether a folder may be told to an app's run", exc_info=True)
             return False
@@ -1706,14 +1791,14 @@ def offered_workflows(platform: Any) -> tuple[list[_Offer], bool]:
     none is offered. BLOCKING; never raises."""
     try:
         from ..workflows.store import WorkflowStore
-        from ..workmap.clients import wall
+        from ..workmap.clients import real, wall
 
         engine = getattr(platform, "engine", None)
         store = WorkflowStore(engine)
         rows = store.list()
         pins = store.pins()
         projects = _pinned_projects(engine, pins.values())
-        turn, cmap = wall.outside_and_map(engine)
+        turn, cmap = real.outside_and_map(engine)
         if not turn.ok:
             return [], False
         out: list[_Offer] = []

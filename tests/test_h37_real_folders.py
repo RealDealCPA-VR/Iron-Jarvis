@@ -1,0 +1,415 @@
+"""H-37: a client's work stays in Jarvis however another app names the folder.
+
+The wall another app meets (next leaps 44-a/44-b/44-c, ``mcpserver/app_work``
+and the chat an app records, ``workmap/reported``) compared folders by TEXT.
+One folder has many spellings: its 8.3 short name (``CLIENT~1\\HARTLE~1``), a
+junction or a link into it, a path relative to the run's folder, ``~``. Each
+spelling here is the confirmed client's folder, and each, before H-37, sent
+the client's work to the app (the validator's probes p8 and p9 through the
+real MCP door). Now every place the door decides "is this a client's?" from
+a path goes through ONE helper (``workmap/clients/real.forms``) and the client
+list's own folders are where they really are too (``real.real_map``).
+
+The 8.3 cases need Windows with short names on the test's drive (skipped,
+saying so, where the OS makes none: Linux, or a volume with 8.3 names off).
+A "junction" is a real junction on Windows (``_winapi.CreateJunction``) and a
+symbolic link elsewhere (the same thing to the wall).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+
+import pytest
+from sqlmodel import select
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import Session
+from iron_jarvis.mcpserver import app_work
+from iron_jarvis.providers.adapters.base import ToolCall
+from iron_jarvis.workflows.models import WorkflowRunRecord
+from iron_jarvis.workflows.store import WorkflowStore
+from iron_jarvis.workmap import outside, reported
+from iron_jarvis.workmap.clients import real, store, wall
+from tests.test_clients_wall_v1499 import make_map
+from tests.test_jarvis_connector_v1528 import Door, _key
+from tests.test_next_leaps_44a_app_tasks import (  # noqa: F401 - `scene` is a fixture
+    CLAUDE,
+    H_ID,
+    McpApp,
+    _door,
+    _script,
+    _seeded,
+    _switch,
+    _task_id,
+    _text,
+    scene,
+)
+
+FEE = "The notes say the agreed fee is 4,200 and the launch moves to Friday."
+SENT = "4,200"
+
+
+@pytest.fixture(autouse=True)
+def _not_scratch(monkeypatch):
+    monkeypatch.setattr(outside, "SCRATCH_MARKERS", ())
+
+
+# --------------------------------------------------------------------------- #
+# spellings of one folder
+# --------------------------------------------------------------------------- #
+def _short(path) -> str:
+    """The 8.3 short name of ``path``; the test is SKIPPED where the OS makes
+    none (not Windows, or 8.3 names are off on that drive)."""
+    if os.name != "nt":
+        pytest.skip("8.3 short names exist only on Windows")
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(1024)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 1024)
+    if not n or buf.value == str(path):
+        pytest.skip("this drive makes no 8.3 short names")
+    return buf.value
+
+
+def _junction(link, target) -> None:
+    """A junction (Windows) or a symbolic link (elsewhere) ``link`` -> ``target``."""
+    try:
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            os.symlink(str(target), str(link), target_is_directory=True)
+    except OSError as exc:  # pragma: no cover - only where the OS refuses
+        pytest.skip(f"the OS could not make a junction or link here: {exc}")
+
+
+def _client(tmp_path, monkeypatch, *, recorded=None):
+    """Hartleys is a confirmed client whose folder is
+    ``Clients Folder Longname/Hartleys Holdings Longname`` (long names, so
+    Windows gives them 8.3 short names; no segment is the client's name).
+    ``recorded(folder)``: the spelling the client list keeps (default: as is)."""
+    c = tmp_path / "Clients Folder Longname" / "Hartleys Holdings Longname"
+    c.mkdir(parents=True)
+    (c / "notes.md").write_text("Fee agreed: 4,200.", encoding="utf-8")
+    kept = recorded(c) if recorded else str(c)
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [kept])]))
+    return c
+
+
+def _plain(tmp_path, name: str = "Projects"):
+    p = tmp_path / name
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _linked(tmp_path, c):
+    """``(plain, link)``: a plain folder, and ``plain/sub/shared``, a junction
+    into ``c`` one level down (so ``plain`` itself holds no link)."""
+    plain = _plain(tmp_path)
+    (plain / "sub").mkdir(exist_ok=True)
+    link = plain / "sub" / "shared"
+    _junction(link, c)
+    return plain, link
+
+
+def _on(scene, monkeypatch) -> None:
+    _door(scene)
+    assert _switch(scene, CLAUDE, True).status_code == 200
+    monkeypatch.setitem(scene.platform.permissions._base, "write_file", "allow")
+    monkeypatch.setitem(scene.platform.permissions._base, "read_file", "allow")
+
+
+def _ask(scene, folder: str, moves=None) -> tuple[str, str]:
+    """One task from Claude desktop in ``folder``; the app waits for its end."""
+    _script(scene, moves or [FEE])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            tid = _task_id(await app.call("jarvis_task_start", {"words": "what did we agree", "folder": folder}))
+            got = {}
+            for _ in range(60):
+                got = await app.call("jarvis_task_check", {"id": tid, "wait_s": 1})
+                if "still working" not in _text(got) and "waiting" not in _text(got):
+                    break
+            return tid, _text(got)
+
+    return asyncio.run(go())
+
+
+def _workspace(scene, tid: str) -> str:
+    with session_scope(scene.engine) as db:
+        return str(db.get(Session, tid).workspace_path or "")
+
+
+def _same(a, b) -> bool:
+    """One folder (the test's own temporary folder may itself be spelled
+    short: CI's ``RUNNER~1``)."""
+    def norm(p):
+        return os.path.normcase(os.path.realpath(str(p)))
+
+    return norm(a) == norm(b)
+
+
+# --------------------------------------------------------------------------- #
+# the helper itself
+# --------------------------------------------------------------------------- #
+def test_every_spelling_of_a_folder_resolves_to_where_it_really_is(tmp_path, monkeypatch):
+    c = tmp_path / "Clients Folder Longname" / "Hartleys Holdings Longname"
+    c.mkdir(parents=True)
+    plain = _plain(tmp_path)
+    _junction(plain / "shared", c)
+    assert _same(real.real_path(str(plain / "shared")), c), "a junction or link is followed"
+    assert [_same(x, c) for x in real.links_in(str(plain))] == [True], "the link one level in"
+    assert _same(real.real_path("shared/notes.md", base=str(plain)), c / "notes.md"), "relative, in its folder"
+    assert real.real_path("shared/notes.md") is None, "relative with no folder to read it in: unresolved"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    home_spelling = "~/Clients Folder Longname/Hartleys Holdings Longname"
+    assert _same(real.real_path(home_spelling), c), "the home folder filled in"
+    if os.name == "nt":
+        assert _same(real.real_path(_short(c)), c), "an 8.3 name made long"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="another computer's paths are a Windows spelling")
+def test_another_computers_folder_is_never_looked_up_and_is_unresolved(monkeypatch):
+    looked: list[str] = []
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: looked.append(p) or p)
+    for path in (r"\\server\share\Clients", "//server/share/x", r"\\?\UNC\server\share\x"):
+        assert real.forms(path) is None, path
+    monkeypatch.setattr(real, "_remote_drive", lambda p: p.upper().startswith("Z:"))
+    assert real.forms(r"Z:\Clients\Hartleys") is None, "a network drive"
+    assert looked == [], "nothing was looked up"
+    assert real.forms('"\\\\n".join(x)') is not None, "two slashes with no computer and share: text, as before"
+
+
+# --------------------------------------------------------------------------- #
+# entry point 1: a task (44-a), through the real MCP door
+# --------------------------------------------------------------------------- #
+def test_a_task_in_a_clients_folder_by_its_short_name_keeps_the_result(scene, tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    short = _short(c)
+    _on(scene, monkeypatch)
+    tid, text = _ask(scene, short)
+    assert SENT not in text, text
+    assert text == app_work.HELD_CLIENT.format(words="Done", link=app_work.run_link(tid))
+    kept = _workspace(scene, tid)
+    assert os.path.normcase(kept) == os.path.normcase(os.path.realpath(c)), "the task works in the folder itself"
+
+
+def test_a_task_in_a_junction_into_a_clients_folder_keeps_the_result(scene, tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    _plain_folder, link = _linked(tmp_path, c)
+    _on(scene, monkeypatch)
+    tid, text = _ask(scene, str(link))
+    assert SENT not in text, text
+    assert text == app_work.HELD_CLIENT.format(words="Done", link=app_work.run_link(tid))
+    # The control: the same task in a plain folder sends the answer.
+    other = _plain(tmp_path, "Elsewhere")
+    _tid, told = _ask(scene, str(other))
+    assert SENT in told
+
+
+def test_a_task_whose_record_reads_a_clients_file_through_a_relative_path_keeps_the_result(
+        scene, tmp_path, monkeypatch):
+    """The task's folder is plain; one call reads ``sub/shared/notes.md``,
+    where ``sub/shared`` is a junction into the client's folder; a command
+    line does the same."""
+    c = _client(tmp_path, monkeypatch)
+    plain, link = _linked(tmp_path, c)
+    clean = _seeded(scene, plain, [({"path": "notes/today.md"}, "ok")])
+    assert app_work.held_back(scene.platform, clean, FEE, []) == "", "the control"
+    row = _seeded(scene, plain, [({"path": "sub/shared/notes.md"}, "Fee agreed: 4,200.")])
+    assert app_work.held_back(scene.platform, row, FEE, []) == "client"
+    cmd = _seeded(scene, plain, [({"command": r"type sub\shared\notes.md"}, "Fee agreed: 4,200.")])
+    assert app_work.held_back(scene.platform, cmd, FEE, []) == "client", "a relative path in a command line"
+
+
+def test_a_run_folder_that_holds_a_junction_into_a_clients_folder_keeps_the_result(scene, tmp_path, monkeypatch):
+    """``cd shared`` then a bare file name names no path at all: the run's
+    folder HOLDS a link that leads into the client's folder."""
+    c = _client(tmp_path, monkeypatch)
+    plain, link = _linked(tmp_path, c)
+    bare = _seeded(scene, plain / "sub", [({"command": "cd shared"}, ""), ({"command": "type notes.md"}, "4,200")])
+    assert app_work.held_back(scene.platform, bare, FEE, []) == "client"
+    clean = _seeded(scene, plain, [({"command": "cd sub"}, ""), ({"command": "type notes.md"}, "4,200")])
+    assert app_work.held_back(scene.platform, clean, FEE, []) == "", "the control: one level up holds no link"
+
+
+def test_a_relative_task_folder_starts_nothing(scene, tmp_path, monkeypatch):
+    _client(tmp_path, monkeypatch)
+    _on(scene, monkeypatch)
+    _script(scene, [FEE])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            return _text(await app.call("jarvis_task_start", {
+                "words": "what did we agree", "folder": "Clients Folder Longname/Hartleys Holdings Longname"}))
+
+    text = asyncio.run(go())
+    assert text.startswith("Nothing was started"), text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="another computer's paths are a Windows spelling")
+def test_a_task_folder_on_another_computer_is_refused_without_looking_it_up(scene, monkeypatch):
+    looked: list[str] = []
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: looked.append(p) or p)
+    where, problem = app_work.task_folder(r"\\server\share\Clients")
+    assert (where, problem) == ("", app_work.FOLDER_ELSEWHERE)
+    assert looked == [] and real_isdir is os.path.isdir
+
+
+# --------------------------------------------------------------------------- #
+# entry point 2: a workflow run another app started (44-b)
+# --------------------------------------------------------------------------- #
+def _workflow(scene, folder: str, paths=()) -> WorkflowRunRecord:
+    from iron_jarvis.workflows.engine import WorkflowEngine
+
+    WorkflowStore(scene.engine).save("Weekly note", [{"name": "write", "task": "Write the weekly note."}],
+                                     folder=folder)
+    wf = WorkflowStore(scene.engine).load_def("Weekly note")
+    rec = WorkflowEngine(scene.platform, scene.platform.orchestrator).create_record(wf, started_by="app:" + CLAUDE)
+    with session_scope(scene.engine) as db:
+        row = db.get(WorkflowRunRecord, rec.id)
+        row.status = "completed"
+        row.outputs_json = json.dumps({"write": {"status": "completed", "summary": FEE,
+                                                 "created_paths": list(paths)}})
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        db.expunge(row)
+    return row
+
+
+def _sent(got: dict) -> bool:
+    return SENT in got["words"]
+
+
+def test_a_workflow_run_in_a_clients_folder_by_any_spelling_keeps_the_result(scene, tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    plain, link = _linked(tmp_path, c)
+    assert _sent(app_work.workflow_answer_for(scene.platform, _workflow(scene, str(plain)))), "the control"
+    rel = app_work.workflow_answer_for(scene.platform, _workflow(scene, str(plain), ["sub/shared/weekly.md"]))
+    assert rel["held"] == "client" and not _sent(rel), "a relative file, in the workflow's folder"
+    got = app_work.workflow_answer_for(scene.platform, _workflow(scene, str(link)))
+    assert got["held"] == "client" and not _sent(got), "a junction"
+    offered, ok = app_work.offered_workflows(scene.platform)
+    assert ok and offered == [], "a saved workflow in a junction into a client's folder is not offered"
+    if os.name == "nt":
+        got = app_work.workflow_answer_for(scene.platform, _workflow(scene, _short(c)))
+        assert got["held"] == "client" and not _sent(got), "an 8.3 name"
+
+
+# --------------------------------------------------------------------------- #
+# entry point 3: a draft (44-c)
+# --------------------------------------------------------------------------- #
+ROW_TASK = "draft it"
+
+
+def _draft_held(scene, plain, files: list[str]) -> str:
+    row = _seeded(scene, plain, [], task=ROW_TASK, summary="Wrote it.")
+    found = app_work.drafts([f for f in files if os.path.isabs(f)])
+    return app_work.held_back(scene.platform, row, "Wrote it.", app_work._for_the_wall(files, found),
+                              texts=[d.text for d in found])
+
+
+def test_a_draft_in_a_clients_folder_by_any_spelling_keeps_the_result(scene, tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    (c / "letter.md").write_text("Plain words, nothing named.", encoding="utf-8")
+    plain, link = _linked(tmp_path, c)
+    (plain / "mine.md").write_text("Plain words, nothing named.", encoding="utf-8")
+    assert _draft_held(scene, plain, [str(plain / "mine.md")]) == "", "the control"
+    assert _draft_held(scene, plain, [str(link / "letter.md")]) == "client", "a junction"
+    assert _draft_held(scene, plain, ["sub/shared/letter.md"]) == "client", "relative, in the run's folder"
+    if os.name == "nt":
+        assert _draft_held(scene, plain, [_short(c / "letter.md")]) == "client", "an 8.3 name"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="another computer's paths are a Windows spelling")
+def test_a_draft_on_another_computer_is_never_looked_up_nor_read(monkeypatch):
+    looked: list[str] = []
+    monkeypatch.setattr(os.path, "isfile", lambda p: looked.append(str(p)) or True)
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: looked.append(str(p)) or p)
+    assert app_work.drafts([r"\\server\share\letter.md", r"\\server\share\x.txt"]) == []
+    assert looked == []
+
+
+def test_a_draft_written_in_a_junction_into_a_clients_folder_goes_back_as_the_link_only(
+        scene, tmp_path, monkeypatch):
+    """Through the real door: the app names a junction into the client's
+    folder as the task's folder, and its model saves the draft there."""
+    c = _client(tmp_path, monkeypatch)
+    _plain_folder, link = _linked(tmp_path, c)
+    _on(scene, monkeypatch)
+    tid, text = _ask(scene, str(link), [
+        [ToolCall(id="c1", name="write_file", arguments={"path": "follow-up.md", "content": FEE})],
+        "Wrote the follow-up.",
+    ])
+    assert (c / "follow-up.md").read_text(encoding="utf-8") == FEE, "the draft is in the client's folder"
+    assert SENT not in text, text
+    assert text == app_work.HELD_CLIENT.format(words="Done", link=app_work.run_link(tid))
+
+
+# --------------------------------------------------------------------------- #
+# entry point 4: a chat an app records (44-c)
+# --------------------------------------------------------------------------- #
+def _record_chat(scene, folders: list[str], title: str) -> dict:
+    _door(scene)
+    r = Door(scene, _key(scene, CLAUDE)).call("chat_record", {"title": title, "folders": folders})
+    assert r.status_code == 200, r.text
+    with session_scope(scene.engine) as db:
+        from iron_jarvis.workmap.models import ReportedChat
+
+        row = [x for x in db.exec(select(ReportedChat)) if x.title == title][0]
+        return reported.view(row)
+
+
+def _outside_told(scene, folder: str) -> bool:
+    turn, cmap = wall.outside_and_map(scene.engine)
+    return wall.may_tell(turn, cmap, folder=folder) and not cmap.spans(folder)
+
+
+def test_a_chat_recorded_in_a_clients_folder_by_any_spelling_is_the_clients(scene, tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    plain, link = _linked(tmp_path, c)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    spellings = {
+        "a junction": str(link),
+        "the home folder": "~/Clients Folder Longname/Hartleys Holdings Longname",
+    }
+    if os.name == "nt":
+        spellings["an 8.3 name"] = _short(c)
+    control = _record_chat(scene, [str(plain)], "plain")
+    assert len(control["folders"]) == 1 and _same(control["folder"], plain), "the control"
+    assert _outside_told(scene, control["folder"]), "the control"
+    for how, spelled in spellings.items():
+        kept = _record_chat(scene, [spelled], how)
+        assert len(kept["folders"]) == 1 and _same(kept["folder"], c), how
+        assert not _outside_told(scene, kept["folder"]), how
+    assert _record_chat(scene, ["Clients Folder Longname/Hartleys Holdings Longname"], "relative")["folders"] == []
+
+
+# --------------------------------------------------------------------------- #
+# the client list's own folders, where they really are
+# --------------------------------------------------------------------------- #
+def test_a_client_folder_recorded_by_another_spelling_still_holds_the_long_folder(scene, tmp_path, monkeypatch):
+    plain = _plain(tmp_path)
+    holder = {}
+
+    def by_junction(c):
+        _junction(plain / "kept-as", c)
+        holder["c"] = c
+        return str(plain / "kept-as")
+
+    _client(tmp_path, monkeypatch, recorded=by_junction)
+    c = holder["c"]
+    row = _seeded(scene, c, [])
+    assert app_work.held_back(scene.platform, row, FEE, []) == "client", "the client list's junction"
+    clean = _seeded(scene, _plain(tmp_path, "Elsewhere"), [])
+    assert app_work.held_back(scene.platform, clean, FEE, []) == "", "the control"
