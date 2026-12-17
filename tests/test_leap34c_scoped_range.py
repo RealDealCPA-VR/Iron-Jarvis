@@ -24,7 +24,11 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl.comments import Comment
-from openpyxl.styles import Font, PatternFill
+from openpyxl.formatting.rule import CellIsRule
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
+from openpyxl.workbook.defined_name import DefinedName
+from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.table import Table
 
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.documents import excel_tools as XT
@@ -164,8 +168,59 @@ def _also(change):
     return wrapped
 
 
+def _link(wb):
+    wb["Data"]["A3"].hyperlink = "https://example.com/costs"
+
+
+def _colour_rule(wb):
+    wb["Data"].conditional_formatting.add(
+        "A2:A4", CellIsRule(operator="greaterThan", formula=["1"], fill=PatternFill("solid", fgColor="FFFFC7CE")))
+
+
+def _dropdown(wb):
+    dv = DataValidation(type="list", formula1='"Yes,No"')
+    wb["Data"].add_data_validation(dv)
+    dv.add("A10")
+
+
+def _table(wb):
+    wb["Notes"]["A20"], wb["Notes"]["B20"] = "Name", "Kept"
+    wb["Notes"].add_table(Table(displayName="Kept", ref="A20:B21"))
+
+
+def _workbook_name(wb):
+    wb.defined_names["Total"] = DefinedName("Total", attr_text="Data!$B$5")
+
+
+def _sheet_name(wb):
+    wb["Data"].defined_names["Local"] = DefinedName("Local", attr_text="Data!$A$1")
+
+
+def _set(attr, value):
+    return lambda wb: setattr(wb["Data"], attr, value)
+
+
+# One case for every part of a cell ``sheet_canvas._cell_state`` reads and
+# every setting ``_sheet_settings`` and ``outside_changes`` compare: cut any
+# one comparison and its case goes red.
 @pytest.mark.parametrize("change,named", [
     (lambda wb: wb["Data"].__setitem__("D9", 1), "cell D9 on Data"),
+    (lambda wb: setattr(wb["Data"]["B5"], "number_format", "0.00"), "cell B5 on Data"),
+    (lambda wb: setattr(wb["Data"]["A3"], "fill", PatternFill("solid", fgColor="FFC6EFCE")), "cell A3 on Data"),
+    (lambda wb: setattr(wb["Data"]["A3"], "border", Border(bottom=Side(style="thin"))), "cell A3 on Data"),
+    (lambda wb: setattr(wb["Data"]["A3"], "alignment", Alignment(horizontal="right")), "cell A3 on Data"),
+    (lambda wb: setattr(wb["Data"]["A3"], "protection", Protection(locked=False)), "cell A3 on Data"),
+    (_link, "cell A3 on Data"),
+    (_colour_rule, "the colour rules on Data"),
+    (_dropdown, "the dropdowns on Data"),
+    (_table, "the tables on Notes"),
+    (lambda wb: setattr(wb["Data"].auto_filter, "ref", "A1:C4"), "the filter on Data"),
+    (_set("print_area", "A1:C5"), "the print area on Data"),
+    (_set("freeze_panes", "A2"), "the frozen panes on Data"),
+    (lambda wb: setattr(wb["Data"].row_dimensions[1], "height", 30), "the row heights on Data"),
+    (lambda wb: setattr(wb["Notes"], "sheet_state", "hidden"), "the sheet's state on Notes"),
+    (_workbook_name, "the workbook's names"),
+    (_sheet_name, "the sheet's names on Data"),
     (lambda wb: setattr(wb["Data"]["A1"], "font", Font(bold=False)), "cell A1 on Data"),
     (lambda wb: wb["Notes"].__setitem__("A1", "Changed"), "cell A1 on Notes"),
     (lambda wb: setattr(wb["Data"]["B5"], "value", "=SUM(B2:B3)"), "cell B5 on Data"),
