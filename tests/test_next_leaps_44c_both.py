@@ -34,7 +34,7 @@ from iron_jarvis.mcpserver import app_work
 from iron_jarvis.providers.adapters.base import ToolCall
 from iron_jarvis.workflows.models import WorkflowRunRecord
 from iron_jarvis.workflows.store import WorkflowStore
-from iron_jarvis.workmap import app_links, outside, reported
+from iron_jarvis.workmap import outside, reported
 from iron_jarvis.workmap import block as B
 from iron_jarvis.workmap.clients import store, wall
 from iron_jarvis.workmap.index import work_map
@@ -83,7 +83,7 @@ def _on(scene, monkeypatch) -> None:
 
 
 def _drafting(scene, folder, *, text: str = DRAFT, name: str = "follow-up.md", answer: str = ANSWER,
-              before_check=None) -> tuple[str, str]:
+              before_check=None, words: str = ASK) -> tuple[str, str]:
     """One task from Claude desktop that writes ``name`` in ``folder``; the
     app waits for its end. ``before_check(path)`` runs between the run's end
     and the check that answers the app."""
@@ -94,7 +94,7 @@ def _drafting(scene, folder, *, text: str = DRAFT, name: str = "follow-up.md", a
 
     async def go():
         async with McpApp(scene, _key(scene, CLAUDE)) as app:
-            tid = _task_id(await app.call("jarvis_task_start", {"words": ASK, "folder": str(folder)}))
+            tid = _task_id(await app.call("jarvis_task_start", {"words": words, "folder": str(folder)}))
             for _ in range(60):
                 got = await app.call("jarvis_task_check", {"id": tid, "wait_s": 1})
                 if "still working" not in _text(got) and "waiting" not in _text(got):
@@ -175,8 +175,8 @@ def test_a_clients_folder_gives_the_link_only(scene, tmp_path, monkeypatch):
 def test_the_drafts_text_is_read_by_the_same_wall(scene, tmp_path, monkeypatch):
     """The draft's text is judged as it is sent: the run wrote plain words,
     then the file came to name a client (the owner, or another program,
-    changed it before the app asked). Nothing the run did names the client:
-    only the wall reading the draft's text keeps it."""
+    changed it before the app asked). Nothing the run did or was told names
+    the client: only the wall reading the draft's text keeps it."""
     _hartleys_client(tmp_path, monkeypatch)
     _on(scene, monkeypatch)
     folder = _plain(tmp_path)
@@ -184,7 +184,7 @@ def test_the_drafts_text_is_read_by_the_same_wall(scene, tmp_path, monkeypatch):
     def names_the_client(path):
         path.write_text(DRAFT + "\nCopy to Hartleys.", encoding="utf-8")
 
-    tid, text = _drafting(scene, folder, before_check=names_the_client)
+    tid, text = _drafting(scene, folder, before_check=names_the_client, words="draft the follow-up")
     assert text == app_work.HELD_CLIENT.format(words="Done", link=app_work.run_link(tid))
     assert DECIDED not in text
 
@@ -463,6 +463,8 @@ def test_a_clients_page_shows_both_links(scene, tmp_path, monkeypatch):
 
 
 def test_links_that_cannot_be_read_leave_the_rows_as_they_were(scene, tmp_path, monkeypatch):
+    from iron_jarvis.workmap import app_links
+
     folder = _plain(tmp_path)
     task = _seed_run(scene, folder, origin="app:" + CLAUDE)
     reported.record(scene.engine, CLAUDE, {"title": "The note", "folders": [str(folder)], "tasks": [task]})

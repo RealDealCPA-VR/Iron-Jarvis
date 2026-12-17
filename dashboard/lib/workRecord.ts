@@ -9,6 +9,8 @@
  * lib/api (many tests mock that module whole).
  */
 
+import { appOriginLabel } from "./appTasks";
+
 export interface WorkFolder {
   folder: string;
   name: string;
@@ -54,10 +56,24 @@ export interface ForgottenFolder {
   name: string;
 }
 
+/** Next leaps 44-c: a task another app handed Jarvis and the chat it came
+ *  from point at each other (the daemon's `workmap/app_links`). On a run:
+ *  `asked_in`, the chat of that app that named it; on that chat: `handed`,
+ *  each task it handed. `href` opens the other piece ("" = not on record). */
+export interface WorkLink {
+  how: "asked_in" | "handed";
+  app: string;
+  title: string;
+  href: string;
+}
+
 export interface WorkItem {
   id: string;
   kind: string;
   title: string;
+  /** Who started it ("app:claude-desktop" for a task another app handed). */
+  origin: string;
+  linked: WorkLink[];
   tool: string;
   outcome: string;
   localOnly: boolean;
@@ -146,6 +162,36 @@ export function decodeFolders(raw: unknown): {
   };
 }
 
+/** At most this many links on one row (the daemon's `app_links.LINKS_MAX`). */
+export const LINKS_SHOWN = 20;
+
+export function decodeLinks(raw: unknown): WorkLink[] {
+  const out: WorkLink[] = [];
+  for (const r of Array.isArray(raw) ? raw : []) {
+    if (!r || typeof r !== "object") continue;
+    const o = r as Record<string, unknown>;
+    const how = o.how === "asked_in" || o.how === "handed" ? o.how : null;
+    const title = text(o.title).trim().slice(0, 200);
+    if (!how || !title) continue;
+    out.push({ how, app: text(o.app), title, href: insideLink(o.href) });
+    if (out.length >= LINKS_SHOWN) break;
+  }
+  return out;
+}
+
+/** Next leaps 44-c: the line under a run another app handed in: "From
+ *  Claude desktop", then ", in the chat" before the chat(s) it came from. */
+export function askedInLead(item: WorkItem): string {
+  const from = item.kind === "run" ? appOriginLabel(item.origin) : "";
+  const chats = item.linked.filter((l) => l.how === "asked_in").length;
+  const where = chats === 0 ? "" : chats === 1 ? "in the chat" : "in the chats";
+  if (!from) return where ? where.charAt(0).toUpperCase() + where.slice(1) : "";
+  return where ? `${from}, ${where}` : from;
+}
+
+/** The lead of the line under a chat that handed Jarvis tasks. */
+export const HANDED_LEAD = "Handed to Jarvis:";
+
 export function decodeEntries(raw: unknown): { entries: WorkItem[]; total: number } {
   const data = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const rows = Array.isArray(data.entries) ? data.entries : [];
@@ -165,6 +211,8 @@ export function decodeEntries(raw: unknown): { entries: WorkItem[]; total: numbe
       id,
       kind: text(o.kind),
       title: text(o.title) || "(no title)",
+      origin: text(o.origin),
+      linked: decodeLinks(o.linked),
       tool: text(o.tool),
       outcome: text(o.outcome),
       localOnly: o.local_only === true,

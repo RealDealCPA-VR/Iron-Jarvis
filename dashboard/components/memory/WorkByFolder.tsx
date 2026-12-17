@@ -45,6 +45,7 @@ import { outcomeWords, statusWords, toneTextClass } from "@/lib/statusWords";
 import {
   FORGET_CONFIRM,
   FORGET_LABEL,
+  HANDED_LEAD,
   FORGET_TITLE,
   FORGOTTEN_ABOUT,
   FORGOTTEN_HEADING,
@@ -58,6 +59,7 @@ import {
   WORK_FORGET_PATH,
   WORK_HEADING,
   WORK_REMEMBER_PATH,
+  askedInLead,
   countWords,
   decodeEntries,
   decodeFolders,
@@ -68,6 +70,7 @@ import {
   type ForgottenFolder,
   type WorkFolder,
   type WorkItem,
+  type WorkLink,
 } from "@/lib/workRecord";
 import {
   PIECE_GONE_WORDS,
@@ -482,6 +485,7 @@ export function EntryRow({
         {ended && <span className={`text-[12px] ${toneTextClass(ended.tone)}`}>{ended.word}</span>}
       </div>
       {files && <p className="text-[12px] text-zinc-500">{files}</p>}
+      <AppLinks entry={e} />
       {e.note && <p className="text-[12px] text-zinc-500">{plainText(e.note)}</p>}
       {e.recap && (
         <div className="mt-1 border-l border-white/10 pl-2" data-testid="work-recap">
@@ -498,6 +502,53 @@ export function EntryRow({
         </div>
       )}
     </li>
+  );
+}
+
+/** One linked piece's title, quoted, opening it when it is on record. */
+function LinkedTitle({ link }: { link: WorkLink }) {
+  const words = `“${link.title}”`;
+  return link.href ? (
+    <Link href={link.href} className="text-zinc-300 underline-offset-2 hover:underline">
+      {words}
+    </Link>
+  ) : (
+    <span className="text-zinc-400">{words}</span>
+  );
+}
+
+/** Next leaps 44-c: a task another app handed Jarvis and the chat it came
+ *  from, each pointing at the other. A run reads "From Claude desktop, in
+ *  the chat “…”"; that chat reads "Handed to Jarvis: “…”". */
+function AppLinks({ entry: e }: { entry: WorkItem }) {
+  const lead = askedInLead(e);
+  const asked = e.linked.filter((l) => l.how === "asked_in");
+  const handed = e.linked.filter((l) => l.how === "handed");
+  return (
+    <>
+      {lead && (
+        <p className="text-[12px] text-zinc-500 [overflow-wrap:anywhere]" data-testid="work-asked-in">
+          {lead}
+          {asked.map((l, i) => (
+            <span key={i}>
+              {i > 0 ? ", " : " "}
+              <LinkedTitle link={l} />
+            </span>
+          ))}
+        </p>
+      )}
+      {handed.length > 0 && (
+        <p className="text-[12px] text-zinc-500 [overflow-wrap:anywhere]" data-testid="work-handed">
+          {HANDED_LEAD}
+          {handed.map((l, i) => (
+            <span key={i}>
+              {i > 0 ? ", " : " "}
+              <LinkedTitle link={l} />
+            </span>
+          ))}
+        </p>
+      )}
+    </>
   );
 }
 
