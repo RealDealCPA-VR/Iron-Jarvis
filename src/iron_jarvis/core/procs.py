@@ -247,6 +247,8 @@ class _Kernel:
         adv.GetSidSubAuthority.argtypes = [ctypes.c_void_p, w.DWORD]
         k32.LocalFree.restype = H
         k32.LocalFree.argtypes = [H]
+        k32.GetExitCodeProcess.restype = w.BOOL
+        k32.GetExitCodeProcess.argtypes = [H, ctypes.POINTER(w.DWORD)]
         self.adv = adv
         self.enum_proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
         u32.EnumWindows.restype = w.BOOL
@@ -1075,7 +1077,12 @@ def _spawn_fenced(argv: Sequence[str] | str, *, bg: bool, no_window: bool, keep_
         flags |= CREATE_NO_WINDOW
     # A job that lets no member leave: a program that asks to leave fails to
     # start instead of running outside the fence's Job (it is still Low).
-    job = _Job.create(kill_on_close=not keep_windows, below_normal=bg, breakaway_ok=False)
+    # ALWAYS kill-on-close, whatever ``keep_windows`` says: a fenced program
+    # never outlives its Job, so every fenced program alive is a member of a
+    # Job this daemon holds (:func:`fenced_pids`; the daemon refuses their
+    # calls, ``core/fence_callers``), and a daemon that dies ends them all.
+    del keep_windows
+    job = _Job.create(kill_on_close=True, below_normal=bg, breakaway_ok=False)
     if job is None:
         raise FenceRefused("Windows did not set up the fence for the program")
     try:
@@ -1109,7 +1116,94 @@ def _spawn_fenced(argv: Sequence[str] | str, *, bg: bool, no_window: bool, keep_
     proc._ij_owner = _OWNER.get()  # type: ignore[attr-defined]
     proc._ij_job_release = weakref.finalize(proc, job.close)  # type: ignore[attr-defined]
     proc._ij_fenced = True  # type: ignore[attr-defined]
+    _note_fence_job(job)
     return proc
+
+
+# --------------------------------------------------------------------------- #
+# 29-f: which programs are fenced right now (the daemon refuses their calls)   #
+# --------------------------------------------------------------------------- #
+
+_FENCE_JOBS_LOCK = threading.Lock()
+_FENCE_JOBS: "list[_Job]" = []
+#: When the last fence Job was seen closed (``time.monotonic``), or None.
+_FENCE_LAST_CLOSED: "list[float | None]" = [None]
+#: How long after the last fenced program ended the daemon still checks its
+#: callers: a request a fenced program sent just before its Job closed can
+#: arrive after (its connection then has no owner, and is refused).
+FENCE_GRACE_S = 30.0
+
+
+def _note_fence_job(job: _Job) -> None:
+    with _FENCE_JOBS_LOCK:
+        _FENCE_JOBS.append(job)
+
+
+def _open_fence_jobs(now: float) -> "list[_Job]":
+    """The fence Jobs still open (closed ones are dropped and stamped)."""
+    with _FENCE_JOBS_LOCK:
+        alive = [j for j in _FENCE_JOBS if not j.closed]
+        if len(alive) != len(_FENCE_JOBS):
+            _FENCE_LAST_CLOSED[0] = now
+            _FENCE_JOBS[:] = alive
+        return list(alive)
+
+
+def reset_fence_for_tests() -> None:
+    """Forget every fence Job (they are closed by then) and the grace."""
+    with _FENCE_JOBS_LOCK:
+        _FENCE_JOBS.clear()
+        _FENCE_LAST_CLOSED[0] = None
+
+
+def fence_active(*, now: "float | None" = None) -> bool:
+    """29-f: is a fenced program running, or did the last one end less than
+    :data:`FENCE_GRACE_S` ago? While it is not, no caller can be fenced (a
+    fenced program never outlives its Job, and its Job never outlives this
+    daemon). Never raises."""
+    t = time.monotonic() if now is None else now
+    if _open_fence_jobs(t):
+        return True
+    with _FENCE_JOBS_LOCK:
+        last = _FENCE_LAST_CLOSED[0]
+    return last is not None and t - last < FENCE_GRACE_S
+
+
+def fenced_pids() -> set[int]:
+    """29-f: every process inside a fence Job this daemon holds (what a
+    fenced program started included: no member may leave). Never raises."""
+    out: set[int] = set()
+    for job in _open_fence_jobs(time.monotonic()):
+        try:
+            out.update(int(p) for p in job.member_pids())
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def pid_running(pid: int) -> bool:
+    """29-f: is a process with this id running right now? Off Windows, or
+    when it cannot be told, False. Never raises."""
+    k = _kernel()
+    if k is None or not pid:
+        return False
+    handle = None
+    try:
+        handle = k.k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        code = k.w.DWORD(0)
+        if not k.k32.GetExitCodeProcess(handle, k.ctypes.byref(code)):
+            return False
+        return int(code.value) == 259  # STILL_ACTIVE
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        if handle:
+            try:
+                k.k32.CloseHandle(handle)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def release(proc: Any, *, stop_windowless: bool = False) -> None:

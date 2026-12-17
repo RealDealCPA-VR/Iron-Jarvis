@@ -31,7 +31,9 @@ from .doctor import CHECKS, REQUIRED, RECOMMENDED, _result
 #: Build runs, not on the first-run card.
 #: 29-a: "sealed_room" (Docker or Podman for night tasks) too — and it starts
 #: a process, which the Overview's every read must not.
-DEV_TOOLCHAIN_CHECKS = frozenset({"python", "uv", "git", "gh", "node", "pnpm", "agent_browser", "sealed_room"})
+#: 29-f: "fence" (the fence for night tasks, Windows) too: it starts processes.
+DEV_TOOLCHAIN_CHECKS = frozenset({"python", "uv", "git", "gh", "node", "pnpm", "agent_browser", "sealed_room",
+                                  "fence"})
 
 #: v1.310.0: the plain words for each remaining row, shown beside the mono
 #: name ("Reading old .doc and .xls files", not "old Office files" / a

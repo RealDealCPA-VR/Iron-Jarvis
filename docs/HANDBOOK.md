@@ -136,7 +136,8 @@ cannot hold them, and until now their night tasks ran as you, with nothing
 around them. On Windows they are now **fenced** when that can be checked:
 
 > Fenced: its commands cannot change other folders, except the few left open
-> to fenced programs. They can still read them and use the network.
+> to fenced programs. They can still read them and use the network, and other
+> programs they reach through it can still act for them.
 
 **What changes for you.** Nothing to set up and nothing to answer. A night
 task of a folder whose own check you already said yes to (the command that
@@ -147,13 +148,18 @@ own. "The few left open to fenced programs" are the places Windows itself
 leaves writable to fenced programs (its LocalLow folder in your user folder,
 and other fenced copies); the Handbook says so because the fence does not
 cover them. Reading your other files and the network still work, which is why
-it is called a fence and never a sealed room.
+it is called a fence and never a sealed room. Iron Jarvis itself does not act
+for a fenced command: whatever it presents, even the app's own key read from
+your files, the app refuses it while it runs. A program on this PC that is
+not fenced and answers over the network (a local server you run, say) does
+not know the fence, so a fenced command could still ask it to act.
 
 **Only when it works, and only as far as it was measured.**
 
 - Once per start of the app, Iron Jarvis checks the fence on this PC: a fenced
   program and what it starts write inside its folder, are refused outside it,
-  stay inside the fence when they ask to leave it, and are stopped together.
+  stay inside the fence when they ask to leave it, are stopped together, and
+  are refused by Iron Jarvis itself.
   Any step that does not hold, and night tasks run as before.
 - Before a folder's first fenced task, its own check runs fenced in the
   task's copy, before any model writes a line. If it does not pass (a project

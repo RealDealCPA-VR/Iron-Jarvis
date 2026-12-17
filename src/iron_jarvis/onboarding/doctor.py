@@ -1136,6 +1136,25 @@ def check_sealed_room() -> dict:
     )
 
 
+def check_fence() -> dict:
+    """29-f (R5.23): does the FENCE work on this PC (Windows only) — its
+    measured trial (``sandbox/fence.status``: a few small fenced programs,
+    once per run of the app, remembered). A developer's row
+    (``readiness.DEV_TOOLCHAIN_CHECKS``: it starts processes). Without it
+    night tasks the sealed room cannot hold run as before."""
+    if not _ON_WINDOWS:
+        return _result("fence", True, "Fence for night tasks: used only on Windows.", level=RECOMMENDED)
+    from ..sandbox.fence import status
+
+    st = status()
+    if st.get("ready"):
+        return _result("fence", True, "Fence for night tasks: works on this PC (its check held on every step).",
+                       level=RECOMMENDED)
+    why = str(st.get("reason") or "its check did not finish").strip().rstrip(".")
+    return _result("fence", False, f"Fence for night tasks: does not work on this PC: {why}. Night tasks the "
+                   "sealed room cannot hold run as before.", level=RECOMMENDED)
+
+
 #: Ordered list of every check callable — callers may render this directly.
 CHECKS = [
     check_python,
@@ -1159,6 +1178,7 @@ CHECKS = [
     check_browser_addon,
     check_graphics_memory,
     check_sealed_room,
+    check_fence,
 ]
 
 

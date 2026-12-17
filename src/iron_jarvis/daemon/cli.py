@@ -410,6 +410,27 @@ def room_check(
     raise typer.Exit(code=0 if result.get("ok") else 1)
 
 
+@app.command("fence-check", hidden=True)
+def fence_check() -> None:
+    """Prove the FENCE works on this PC (29-f, internal — the check for a
+    packaged build on Windows): a fenced program and what it starts read
+    Low, stay in a Job none of them may leave, write inside their folder and
+    are refused outside it, are stopped together, and are refused by Iron
+    Jarvis's own rule for callers; nothing is left behind.
+
+    Prints one JSON object (``ok``, ``steps`` with each step's ``ok`` and
+    milliseconds, ``local_low``, ``reason``); exits 0 only when every step
+    holds. Off Windows it says the fence exists only there and exits 1."""
+    import json as _json
+
+    from ..sandbox.fence import self_check
+
+    result = self_check(keep=False)
+    sys.stdout.write(_json.dumps(result) + "\n")
+    sys.stdout.flush()
+    raise typer.Exit(code=0 if result.get("ok") else 1)
+
+
 @app.command()
 def init(path: str = typer.Argument(".", help="Project root to initialize.")) -> None:
     """Create .ironjarvis/ and a starter config for a project."""

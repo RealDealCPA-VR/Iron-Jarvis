@@ -1364,6 +1364,13 @@ async def _fence_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[
         found = find(checkout, work) if checkout else None
         return found.apply(env) if found else env
 
+    # A check that failed fenced less than a week ago is not tried again
+    # (``fence.try_folder`` would hand the kept failure back): said, and the
+    # copy is never labelled for nothing.
+    kept = await asyncio.to_thread(F.kept_failure, home, folder, check["command"])
+    if kept is not None:
+        remember(NF.trial_words(kept))
+        return ""
     try:
         spec = await asyncio.to_thread(F.prepare_session, home, thread_id, worktree)
     except F.FenceRefused as exc:

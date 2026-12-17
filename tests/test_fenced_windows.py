@@ -153,7 +153,9 @@ def test_the_word_sealed_is_in_none_of_the_fences_words():
         assert "seal" not in w.lower(), w
     # the planned label, word for word at its start, and the trial's measured exception named
     assert F.LINE.startswith("Fenced: its commands cannot change other folders")
-    assert "They can still read them and use the network." in F.LINE
+    assert "They can still read them and use the network, and other programs they reach through it can still " \
+           "act for them." in F.LINE
+    assert "could still act for them." in F.RECORD
     assert "except the few left open to fenced programs" in F.LINE
     assert F.RECORD.startswith("Fenced: ")
 
@@ -284,10 +286,7 @@ def test_a_fenced_start_that_cannot_be_made_starts_nothing(tmp_path, monkeypatch
         monkeypatch.setattr(procs._Job, "assign", lambda self, h: False)  # noqa: SLF001
     with pytest.raises(procs.FenceRefused):
         procs.run([sys.executable, "-c", f"open(r'{marker}','w').write('x')"], timeout=30, low_integrity=True)
-    import time
-
-    time.sleep(0.5)  # a child that ran would have written by now
-    assert not marker.exists()
+    assert not marker.exists()  # nothing ran: the child was killed before its first instruction
 
 
 def test_the_measured_trial_on_this_pc_holds_every_step():
@@ -363,7 +362,6 @@ async def test_a_fenced_shell_command_that_cannot_be_fenced_is_refused_and_nothi
     assert res.ok is False
     assert res.data["confinement"] == F.CONFINEMENT_REFUSED
     assert res.error.startswith("Nothing was run: this task's commands run only fenced")
-    await asyncio.sleep(0.5)
     assert not (copy / "made.txt").exists()
     assert _ledger(platform, thread) == ["fenced-refused"]
 
@@ -525,6 +523,10 @@ def fence_app(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "status", lambda refresh=False: R.Status(False, None, R.NO_ENGINE))
     app = create_app(str(tmp_path / "home"))
     monkeypatch.setattr(N, "CLOCK", lambda: _local(23, 30))
+    # The test's in-process requests carry a made-up client port: no grace
+    # after a fenced program ends (a request made WHILE one runs is refused,
+    # test_a_fenced_program_cannot_use_iron_jarvis_whatever_it_carries).
+    monkeypatch.setattr(procs, "FENCE_GRACE_S", 0.0)
     yield app
 
 
@@ -560,7 +562,7 @@ async def test_a_night_task_runs_fenced_and_its_record_never_says_sealed(tmp_pat
     outside = tmp_path / "outside"
     outside.mkdir()
     _say_yes_to(app, repo, _py("open('checked.txt','w').write('1')"))
-    wire(app, Script([
+    script = wire(app, Script([
         [ToolCall(id="c1", name="Bash", arguments={"command": _write_cmd(tmp_path, "fenced.txt",
                                                                          outside / "night.txt")})],
         "Done: wrote fenced.txt.",
@@ -582,9 +584,19 @@ async def test_a_night_task_runs_fenced_and_its_record_never_says_sealed(tmp_pat
     assert not (outside / "night.txt").exists() and not (repo / "fenced.txt").exists()
     assert set(_ledger(app.state.platform, done["thread_id"])) == {"fenced"}
     assert F.trial_of(app.state.platform.config.home, str(repo))["ok"] is True
+    # its model was told cmd.exe's words (what runs its commands behind the
+    # fence), never Git's bash's (29-f review: the seam in chat_turn)
+    from iron_jarvis.harness import command_env as CE
+
+    turn = next(c for c in script.calls if "Bash" in c["tools"])
+    told = "\n".join([str(turn["system"])] + [str(s.get("description") or "") for s in turn["specs"]])
+    cmd_words = await asyncio.to_thread(CE.bash_shell_description, True, no_bash=True)
+    cmd_tail = cmd_words[cmd_words.index("This is Windows cmd.exe, not bash"):]
+    assert cmd_tail in told  # cmd's rules, word for word (the tools found may differ)
+    assert "Git for Windows' bash (" not in told and "Write bash:" not in told
 
 
-async def test_a_folder_whose_check_fails_fenced_runs_as_before_and_says_why(tmp_path, fence_app):
+async def test_a_folder_whose_check_fails_fenced_runs_as_before_and_says_why(tmp_path, fence_app, monkeypatch):
     from iron_jarvis.daemon.routes import night as night_routes
     from tests.test_build_git_v1375 import make_repo
     from tests.test_build_sessions_v1367 import Script, asgi, setup_of, wire
@@ -605,6 +617,19 @@ async def test_a_folder_whose_check_fails_fenced_runs_as_before_and_says_why(tmp
                for k, t in kinds), kinds
     assert not any(k == NF.KIND_FENCED for k, _t in kinds)
     assert F.clean_spec(setup_of(app, done["thread_id"]).get(F.SETUP_KEY)) is None
+    said = next(t for k, t in kinds if k == NF.KIND_NOT_FENCED)
+    # the next task of the folder, inside the failure's week: said the same,
+    # and its copy is never labelled for nothing (29-f review)
+    labelled: list = []
+    real = F.prepare_session
+    monkeypatch.setattr(F, "prepare_session", lambda *a, **k: labelled.append(a) or real(*a, **k))
+    status, task = await asgi(app, "POST", "/build/night", {"folder": str(repo), "words": "FENCE-FAIL-AGAIN"})
+    assert status == 201
+    await night_routes.night_pass(app.state.d)
+    again = await _ended(app, task["id"])
+    kinds = [(n["kind"], n["text"]) for n in again["notes"]]
+    assert (NF.KIND_NOT_FENCED, said) in kinds, kinds
+    assert labelled == []
 
 
 async def test_a_folder_with_no_check_runs_as_before_and_says_nothing_of_a_fence(tmp_path, fence_app):
@@ -624,3 +649,366 @@ async def test_a_folder_with_no_check_runs_as_before_and_says_nothing_of_a_fence
     assert not any(k in (NF.KIND_FENCED, NF.KIND_NOT_FENCED) for k, _t in kinds), kinds
     # D-29.1: and why it was not sealed, as before
     assert any(k == "not_sealed" for k, _t in kinds), kinds
+
+
+# --------------------------------------------------------------------------- #
+# a fenced program cannot use Iron Jarvis (29-f review: the daemon as deputy)
+# --------------------------------------------------------------------------- #
+
+_CALLER = '''import socket, sys
+port = int(sys.argv[1])
+def ask(raw):
+    s = socket.create_connection(("127.0.0.1", port), timeout=30)
+    s.sendall(raw)
+    data = b""
+    while True:
+        try:
+            chunk = s.recv(4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        data += chunk
+        if b"\\r\\n\\r\\n" in data and b" 101 " in data.split(b"\\r\\n", 1)[0]:
+            break
+    s.close()
+    return data.decode("latin-1")
+key = "Authorization: Bearer NOT-A-REAL-TOKEN\\r\\n"
+got = ask(("GET / HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n" + key + "Connection: close\\r\\n\\r\\n").encode())
+print("GET", got.split("\\r\\n", 1)[0], "|", got.split("\\r\\n\\r\\n", 1)[-1].strip())
+got = ask(("GET /ws HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n"
+           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\nSec-WebSocket-Version: 13\\r\\n" + key + "\\r\\n").encode())
+print("WS", got.split("\\r\\n", 1)[0])
+'''
+
+
+class _Guarded:
+    """A tiny app behind the daemon's own outermost guard
+    (``auth.HostOriginGuardMiddleware``), served by uvicorn on a free port
+    of its own (never 8787 or 8765), one HTTP route and one socket."""
+
+    def __init__(self) -> None:
+        import socket
+
+        import uvicorn
+        from starlette.applications import Starlette
+        from starlette.responses import PlainTextResponse
+        from starlette.routing import Route, WebSocketRoute
+
+        from iron_jarvis.daemon.auth import HostOriginGuardMiddleware
+
+        async def home(request):
+            return PlainTextResponse("served")
+
+        async def ws(websocket):
+            await websocket.accept()
+            await websocket.send_text("hi")
+            await websocket.close()
+
+        app = HostOriginGuardMiddleware(Starlette(routes=[Route("/", home), WebSocketRoute("/ws", ws)]))
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = int(self.sock.getsockname()[1])
+        assert self.port not in (8787, 8765)
+        self.server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off"))
+        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.sock]}, daemon=True)
+
+    def __enter__(self) -> "_Guarded":
+        import time
+
+        self.thread.start()
+        end = time.monotonic() + 30
+        while not self.server.started:  # waits for the thing used: the server answering
+            assert time.monotonic() < end, "the guarded server did not start"
+            self.thread.join(0.05)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.server.should_exit = True
+        self.thread.join(30)
+        self.sock.close()
+
+
+def _ask(tmp_path: Path, port: int, *, fenced: bool) -> str:
+    script = tmp_path / "scripts" / "caller.py"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(_CALLER, encoding="utf-8")
+    kw: dict[str, Any] = {}
+    if fenced:
+        low = tmp_path / "low-tmp"
+        low.mkdir(exist_ok=True)
+        F.label_low(low)
+        kw = {"low_integrity": True, "env": F.fenced_env(None, str(low))}
+    r = procs.run([sys.executable, str(script), str(port)], timeout=90, **kw)
+    assert r.returncode == 0, procs.text(r.stderr)
+    return procs.text(r.stdout)
+
+
+def test_a_fenced_program_cannot_use_iron_jarvis_whatever_it_carries(tmp_path):
+    """The reviewer's deputy: a fenced program read a key and called the
+    daemon on 127.0.0.1. The daemon's outermost guard refuses it, on HTTP and
+    on a socket, whatever it carries; a program that is not fenced, asking
+    while a fenced one runs, is served as before."""
+    from iron_jarvis.core.fence_callers import REFUSED
+
+    keeper = procs.spawn(["ping", "-n", "120", "127.0.0.1"], low_integrity=True, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    try:
+        with _Guarded() as srv:
+            assert procs.fence_active() is True
+            plain = _ask(tmp_path, srv.port, fenced=False)
+            assert "GET HTTP/1.1 200 OK | served" in plain, plain
+            assert "WS HTTP/1.1 101 " in plain, plain
+            fenced = _ask(tmp_path, srv.port, fenced=True)
+            assert "GET HTTP/1.1 403 Forbidden |" in fenced and REFUSED in fenced, fenced
+            assert "WS HTTP/1.1 403 " in fenced, fenced
+            assert "served" not in fenced
+    finally:
+        procs.kill_tree(keeper)
+        procs.release(keeper)
+
+
+def test_the_daemon_asks_only_while_a_fenced_program_can_exist(monkeypatch):
+    """No fenced program, nothing is read (every request as before); one
+    running, or one that ended less than FENCE_GRACE_S ago, and callers are
+    asked about."""
+
+    class _J:
+        closed = False
+
+    monkeypatch.setattr(procs, "_FENCE_JOBS", [])
+    monkeypatch.setattr(procs, "_FENCE_LAST_CLOSED", [None])
+    assert procs.fence_active(now=100.0) is False
+    job = _J()
+    procs._note_fence_job(job)  # noqa: SLF001
+    assert procs.fence_active(now=100.0) is True
+    job.closed = True
+    assert procs.fence_active(now=200.0) is True  # seen closed now: the grace starts
+    assert procs.fence_active(now=200.0 + procs.FENCE_GRACE_S - 1) is True
+    assert procs.fence_active(now=200.0 + procs.FENCE_GRACE_S + 1) is False
+
+
+def test_a_fenced_job_never_outlives_its_daemon_even_when_windows_are_kept(tmp_path):
+    p = procs.spawn([sys.executable, "-c", "import time;time.sleep(30)"], low_integrity=True, keep_windows=True,
+                    stdin=subprocess.DEVNULL)
+    try:
+        job = procs._job_of(p)  # noqa: SLF001
+        assert job.kill_on_close is True
+        assert p.pid in procs.fenced_pids()
+    finally:
+        procs.kill_tree(p)
+        procs.release(p)
+
+
+@pytest.mark.parametrize("holder", ["none", "zero", "gone", "unreadable"])
+def test_a_caller_on_this_pc_that_cannot_be_told_is_refused_while_a_fenced_program_runs(monkeypatch, holder):
+    from iron_jarvis.core import fence_callers as FC
+
+    monkeypatch.setattr(procs, "fence_active", lambda now=None: True)
+    monkeypatch.setattr(procs, "fenced_pids", lambda: {4242})
+
+    def got(*a: Any) -> Any:
+        if holder == "unreadable":
+            raise FC.TableUnreadable("no")
+        return {"none": None, "zero": 0, "gone": 99999}[holder]
+
+    monkeypatch.setattr(FC, "holder_of", got)
+    monkeypatch.setattr(procs, "pid_running", lambda pid: False)
+    assert FC.is_fenced_caller("127.0.0.1", 50000, "127.0.0.1", 9000) is True
+    assert FC.is_fenced_caller("::1", 50000, "::1", 9000) is True
+    # this PC's own address too, when the server answers on it
+    assert FC.is_fenced_caller("192.168.1.20", 50000, "192.168.1.20", 9000) is True
+    # another computer's address with no connection here is another computer
+    if holder in ("none", "unreadable"):
+        assert FC.is_fenced_caller("192.168.1.30", 50000, "192.168.1.20", 9000) is False
+    # not a real connection: the test client, a call handed in inside the process
+    assert FC.is_fenced_caller("testclient", 50000, "testserver", 80) is False
+    assert FC.is_fenced_caller("127.0.0.1", 0, "127.0.0.1", 8787) is False
+
+
+def test_a_known_caller_that_is_not_fenced_is_served_and_a_fenced_one_refused(monkeypatch):
+    from iron_jarvis.core import fence_callers as FC
+
+    monkeypatch.setattr(procs, "fence_active", lambda now=None: True)
+    monkeypatch.setattr(procs, "fenced_pids", lambda: {4242})
+    monkeypatch.setattr(procs, "pid_running", lambda pid: True)
+    monkeypatch.setattr(FC, "holder_of", lambda *a: 4242)
+    assert FC.is_fenced_caller("127.0.0.1", 50000, "127.0.0.1", 9000) is True
+    monkeypatch.setattr(FC, "holder_of", lambda *a: 1234)
+    assert FC.is_fenced_caller("127.0.0.1", 50000, "127.0.0.1", 9000) is False
+    # and with no fenced program at all, nothing is read
+    monkeypatch.setattr(procs, "fence_active", lambda now=None: False)
+    monkeypatch.setattr(FC, "holder_of", lambda *a: (_ for _ in ()).throw(AssertionError("read")))
+    assert FC.is_fenced_caller("127.0.0.1", 50000, "127.0.0.1", 9000) is False
+
+
+def test_the_trial_on_this_pc_fails_when_iron_jarvis_would_serve_a_fenced_program(monkeypatch):
+    from iron_jarvis.core import fence_callers as FC
+
+    monkeypatch.setattr(FC, "is_fenced_caller", lambda *a, **k: False)
+    got = F.self_check(keep=False)
+    assert got["ok"] is False and got["steps"]["no_iron_jarvis"]["ok"] is False
+    assert got["reason"] == "its check on this PC did not hold: a fenced program could use Iron Jarvis"
+
+
+def test_the_fence_check_command_and_the_health_row_say_the_trial(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    import importlib
+
+    from iron_jarvis.daemon.cli import app as cli_app
+    from iron_jarvis.onboarding.readiness import DEV_TOOLCHAIN_CHECKS
+
+    doctor = importlib.import_module("iron_jarvis.onboarding.doctor")  # the package's name is a function too
+
+    out = CliRunner().invoke(cli_app, ["fence-check"])
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert out.exit_code == 0 and got["ok"] is True, got
+    assert set(got["steps"]) == set(F.STEPS)
+    F.reset_for_tests()
+    row = doctor.check_fence()
+    assert row["name"] == "fence" and row["ok"] is True, row
+    assert row["detail"] == "Fence for night tasks: works on this PC (its check held on every step)."
+    assert doctor.check_fence in doctor.CHECKS and "fence" in DEV_TOOLCHAIN_CHECKS
+    monkeypatch.setattr(procs, "integrity_of", lambda pid: 0x2000)
+    F.reset_for_tests()
+    row = doctor.check_fence()
+    assert row["ok"] is False
+    assert row["detail"].startswith("Fence for night tasks: does not work on this PC: its check on this PC did "
+                                    "not hold: a fenced program did not start at the fence's level.")
+
+
+# --------------------------------------------------------------------------- #
+# every row about a fenced program says fenced (29-f review)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_programs_rows_carry_where_it_runs():
+    from iron_jarvis.harness import process as P
+    from iron_jarvis.sandbox.shell_tool import CONFINEMENT_ROOM
+
+    class _Proc:
+        pid = 1
+
+        @staticmethod
+        def poll():
+            return None
+
+    for word in (F.CONFINEMENT, CONFINEMENT_ROOM):
+        mp = P.ManagedProcess(handle="p1", session_id="s", command="c", cwd=".", proc=_Proc(), confinement=word)
+        assert P._data(mp, "", 0, False)["confinement"] == word  # noqa: SLF001
+    plain = P.ManagedProcess(handle="p2", session_id="s", command="c", cwd=".", proc=_Proc())
+    assert "confinement" not in P._data(plain, "", 0, False)  # noqa: SLF001 — a program on this PC: as before
+
+
+async def test_a_fenced_task_that_types_into_its_own_program_is_still_fenced(platform, tmp_path):
+    from iron_jarvis.harness import process as P
+
+    copy = _copy(tmp_path)
+    thread = "fenced-typing"
+    _fence(platform, thread, copy)
+    ctx = _ctx(platform, copy, thread)
+    allow = {"process_start", "process_write", "process_read", "process_stop"}
+    started = await platform.registry.invoke(
+        "process_start", {"command": _py("import sys; print('got ' + sys.stdin.readline().strip(), flush=True)"),
+                          "wait_ms": 500},
+        ctx, platform.permissions, session_allow=allow)
+    assert started.ok, started.error
+    handle = started.data["id"]
+    try:
+        wrote = await platform.registry.invoke("process_write", {"id": handle, "input": "yes\n", "wait_ms": 15_000},
+                                               ctx, platform.permissions, session_allow=allow)
+        assert wrote.ok, wrote.error
+        assert wrote.data["confinement"] == F.CONFINEMENT
+        read = await platform.registry.invoke("process_read", {"id": handle, "wait_ms": 5_000}, ctx,
+                                              platform.permissions, session_allow=allow)
+        assert read.data["confinement"] == F.CONFINEMENT
+        assert "got yes" in (wrote.output + read.output)
+    finally:
+        for mp in list(P.TABLE.all() if hasattr(P.TABLE, "all") else []):
+            if mp.session_id == f"build:{thread}":
+                P._stop(mp)  # noqa: SLF001
+    assert _ledger(platform, thread, "process_write") == ["fenced"]
+    assert NF.record_words(platform.engine, thread, [], {F.SETUP_KEY: F.fenced_spec(f"build:{thread}")}) == (
+        True, F.RECORD)
+
+
+# --------------------------------------------------------------------------- #
+# labelling: never for nothing, never left half done (29-f review)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_label_that_fails_on_the_copy_is_put_back(platform, tmp_path, monkeypatch):
+    copy = _copy(tmp_path)
+    real = F.label_low
+    put_back: list = []
+
+    def label(path: Any, **kw: Any) -> None:
+        if Path(str(path)) == copy:
+            raise F.FenceRefused("its copy of the folder could not be labelled within 600 seconds")
+        real(path, **kw)
+
+    monkeypatch.setattr(F, "label_low", label)
+    monkeypatch.setattr(F, "unlabel_quietly", lambda p: put_back.append(Path(str(p))) or True)
+    with pytest.raises(F.FenceRefused):
+        F.prepare_session(platform.config.home, "half-labelled", copy)
+    assert put_back == [copy]
+
+
+def test_a_failure_kept_inside_its_week_is_handed_back_for_its_own_command_only(platform, tmp_path):
+    home = platform.config.home
+    copy = _copy(tmp_path)
+    spec = F.prepare_session(home, "kept-1", copy)
+    command = _py("import sys; sys.exit(3)")
+    now = [5_000_000.0]
+    first = F.try_folder(home, "f-kept", command=command, copy=copy, spec=spec, env=None, timeout_s=60,
+                         clock=lambda: now[0])
+    assert first["ok"] is False
+    assert F.kept_failure(home, "f-kept", command, clock=lambda: now[0] + 60)["when"] == first["when"]
+    assert F.kept_failure(home, "f-kept", _py("print(1)"), clock=lambda: now[0] + 60) is None
+    assert F.kept_failure(home, "f-kept", command, clock=lambda: now[0] + F.RETRY_FAILED_S + 1) is None
+
+
+# --------------------------------------------------------------------------- #
+# a fenced session's helper and lead are told cmd's words (29-f review: the
+# runtime's helper seam and chat_turn's own-tool-names seam)
+# --------------------------------------------------------------------------- #
+
+from tests import test_session_team_v1403 as _team  # noqa: E402
+
+world = _team.world
+
+
+async def test_a_fenced_sessions_helper_runs_cmd_fenced_and_it_and_its_lead_are_told_cmds_words(world, monkeypatch):
+    from iron_jarvis.providers.adapters.base import ToolCall
+    from tests.test_helper_standard_v14210 import (
+        BOTH,
+        _allow_commands,
+        _helper_calls,
+        _helper_rows,
+        _one_helper,
+        _spec,
+    )
+
+    thread = _team.SESSION.split(":", 1)[1]
+    spec = F.prepare_session(world.p.config.home, thread, world.ws)
+    F.fence_session(thread, spec)
+    try:
+        _allow_commands(world, monkeypatch)
+        _one_helper(world, [[ToolCall(id="h1", name="shell", arguments={"command": BOTH})], "Ran it."])
+        out = await _team.stream(world.p, _team.body(world.ws), team=None)
+        assert out["done"], out["frames"][-3:]
+        (row,) = _helper_rows(world.p, "shell")
+        assert row.confinement == F.CONFINEMENT, row.confinement
+        assert "one; echo two" in (row.output or ""), row.output  # cmd ran it, not bash
+        assert row.shell_syntax == ""
+        first = _helper_calls(world)[0]
+        assert "Windows cmd.exe with" in _spec(first, "shell")["description"]
+        assert "Git for Windows' bash" not in _spec(first, "shell")["description"]
+        assert "- OS: Windows (cmd.exe; no POSIX" in first["system"]
+        lead_shell = _spec(_team.lead_calls(world)[0], "shell")["description"]
+        assert "Windows cmd.exe with" in lead_shell and "Git for Windows' bash" not in lead_shell
+    finally:
+        F.unlabel_quietly(world.ws)

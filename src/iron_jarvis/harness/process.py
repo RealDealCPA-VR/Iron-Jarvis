@@ -108,6 +108,11 @@ class ManagedProcess:
     #: a program on this PC; ``token`` finds its tree inside the room.
     room: Any = None
     token: str = ""
+    #: 29-f: where it runs when that is not this PC as you ("fenced", or the
+    #: sealed room's word), said on EVERY row about it (``process_read``,
+    #: ``process_write``, ``process_stop``), so a night task's record reads a
+    #: write into a fenced program as fenced; "" for a program on this PC.
+    confinement: str = ""
 
     @property
     def total(self) -> int:
@@ -616,7 +621,7 @@ def _render(mp: ManagedProcess, text: str, dropped: int, more: bool, lead: str =
 
 
 def _data(mp: ManagedProcess, text: str, dropped: int, more: bool) -> dict[str, Any]:
-    return {
+    out = {
         "id": mp.handle,
         "pid": getattr(mp.proc, "pid", None),
         "running": mp.running(),
@@ -626,6 +631,16 @@ def _data(mp: ManagedProcess, text: str, dropped: int, more: bool) -> dict[str, 
         "dropped_bytes": dropped,
         "more": more,
     }
+    if mp.confinement:
+        # 29-f: a fenced or sealed program's every row says where it runs.
+        out["confinement"] = mp.confinement
+    return out
+
+
+def _fence_word() -> str:
+    from ..sandbox.fence import CONFINEMENT
+
+    return CONFINEMENT
 
 
 def _session_of(ctx: ToolContext) -> str:
@@ -784,7 +799,7 @@ async def _sealed_program(args: dict[str, Any], ctx: ToolContext, spec: dict[str
             return _refusal(R.REFUSED.format(why=f"its engine could not be started ({type(exc).__name__})"))
         mp = ManagedProcess(
             handle=TABLE.new_handle(), session_id=session, command=command, cwd=str(cwd), proc=proc,
-            room=room, token=token,
+            room=room, token=token, confinement=CONFINEMENT_ROOM,
         )
         mp.reader = threading.Thread(target=_reader, args=(mp,), name=f"ij-proc-{mp.handle}", daemon=True)
         mp.reader.start()
@@ -1060,6 +1075,7 @@ class ProcessStartTool(Tool):
         mp = ManagedProcess(
             handle=TABLE.new_handle(), session_id=session, command=command, cwd=str(cwd), proc=proc,
             shell="bash" if bash is not None else "",
+            confinement=_fence_word() if fenced else "",
         )
         mp.reader = threading.Thread(target=_reader, args=(mp,), name=f"ij-proc-{mp.handle}", daemon=True)
         mp.reader.start()

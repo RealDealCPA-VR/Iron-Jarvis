@@ -230,6 +230,40 @@ async def browser_ws_token_ok(ws, verify) -> bool:
         return False
 
 
+_FENCE_POOL: list = []
+#: The longest the fence's question about one caller may take; past it the
+#: caller is refused (it could not be told apart from a fenced one).
+FENCE_CHECK_TIMEOUT_S = 5.0
+
+
+async def _fenced_caller(scope) -> bool:
+    """29-f: is this request's or socket's caller a fenced program? False
+    at once off Windows and while no fenced program can exist (nothing is
+    read); otherwise Windows' table of connections is read on a pool of its
+    own (never the event loop, never behind the shared one). Fails closed."""
+    import sys as _sys
+
+    if _sys.platform != "win32":
+        return False
+    from ..core import procs as _procs
+
+    if not _procs.fence_active():
+        return False
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ..core.fence_callers import scope_is_fenced_caller
+
+    if not _FENCE_POOL:
+        _FENCE_POOL.append(ThreadPoolExecutor(max_workers=2, thread_name_prefix="ij-fence-callers"))
+    loop = asyncio.get_running_loop()
+    try:
+        return bool(await asyncio.wait_for(
+            loop.run_in_executor(_FENCE_POOL[0], scope_is_fenced_caller, scope), FENCE_CHECK_TIMEOUT_S))
+    except Exception:  # noqa: BLE001 — could not be told: refused while fenced programs run
+        return True
+
+
 class HostOriginGuardMiddleware:
     """Pure-ASGI guard covering HTTP AND WebSocket (BaseHTTPMiddleware can't see
     WS). Add it OUTERMOST (last add_middleware) so a bad Host/Origin is rejected
@@ -256,6 +290,14 @@ class HostOriginGuardMiddleware:
                 scope.get("path", ""), origin
             ):
                 return await self._reject(scope, receive, send, "origin not allowed")
+            # 29-f: a FENCED program (Low, inside a fence Job) can read the
+            # token and reach this port; whatever it carries, the daemon does
+            # not act for it (``core/fence_callers``). Asked only while a
+            # fenced program can exist, on the fence's own small pool.
+            if await _fenced_caller(scope):
+                from ..core.fence_callers import REFUSED as _FENCED_REFUSED
+
+                return await self._reject(scope, receive, send, _FENCED_REFUSED)
         await self.app(scope, receive, send)
 
     @staticmethod

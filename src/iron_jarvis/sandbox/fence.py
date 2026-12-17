@@ -8,7 +8,8 @@ FENCED when the fence works on this PC and the folder's own check passes
 under it:
 
     Fenced: its commands cannot change other folders, except the few left
-    open to fenced programs. They can still read them and use the network.
+    open to fenced programs. They can still read them and use the network,
+    and other programs they reach through it can still act for them.
 
 It is never called sealed (``VOCABULARY.md``: "sealed room, Sealed,
 Fenced"), and its record never holds the word.
@@ -26,14 +27,18 @@ hold refuses the command in words (``procs.FenceRefused``).
 
 WHAT IT IS NOT. Windows' Low level stops WRITES, not reads, and not the
 network; the few folders Windows keeps open to Low programs (its
-``AppData\\LocalLow``) and other fenced copies can still be written. The
-words say exactly that, and :func:`self_check` measures each part on this PC
-(``local_low`` is a number, never hidden).
+``AppData\\LocalLow``) and other fenced copies can still be written. A
+program that is not fenced and listens on the network can still act for a
+fenced one; Iron Jarvis itself does not (``core/fence_callers``: the daemon
+refuses every request and socket a fenced program holds, whatever token it
+carries). The words say exactly that, and :func:`self_check` measures each
+part on this PC (``local_low`` is a number, never hidden).
 
 THE MEASURED TRIAL. The fence is READY on a PC only when :func:`self_check`
 passed there (a fenced program and what it starts read Low; a write in a
 fenced folder works; a write to a plain folder beside it fails, from the
-program and from what it starts; a Stop ends the tree; nothing is left), and
+program and from what it starts; a Stop ends the tree; the daemon's own rule
+refuses a fenced caller and lets this one through; nothing is left), and
 a FOLDER is fenced only when its own check — the command the user said yes
 to in Chat › Code or Build › Code (``hosted/proof.decide``, state "run"), run
 exactly as kept — passes under the fence in the task's own copy, at its base,
@@ -72,12 +77,14 @@ log = logging.getLogger(__name__)
 #: The line Settings shows for a fenced folder, and the start of the record's.
 LINE = (
     "Fenced: its commands cannot change other folders, except the few left open to fenced programs. "
-    "They can still read them and use the network."
+    "They can still read them and use the network, and other programs they reach through it can still act for "
+    "them."
 )
 #: The record's sentence for a task whose every command ran fenced.
 RECORD = (
     "Fenced: its commands could not change other folders, except the few left open to fenced programs. "
-    "They could still read them and use the network."
+    "They could still read them and use the network, and other programs they reached through it could still "
+    "act for them."
 )
 #: The record's sentence for a task that was fenced and is not now.
 NOT_FENCED = "Not fenced: {why}."
@@ -274,7 +281,13 @@ def prepare_session(home: Any, thread_id: str, copy: Any) -> dict[str, Any]:
     tmp = tmp_for(home, thread_id)
     tmp.mkdir(parents=True, exist_ok=True)
     label_low(tmp)
-    label_low(copy_path)
+    try:
+        label_low(copy_path)
+    except FenceRefused:
+        # A label that stopped part way (a timeout on a large copy) is put
+        # back: no copy is left partly open to fenced programs.
+        unlabel_quietly(copy_path)
+        raise
     return {"tmp": str(tmp), "copy": copy_path, "at": utcnow().isoformat()}
 
 
@@ -355,7 +368,7 @@ _STATUS: dict[str, Any] = {}
 
 #: The self check's steps, in order (each must hold for the fence to be ready).
 STEPS = ("low", "child_low", "no_leaving", "write_inside", "write_outside_refused",
-         "child_write_outside_refused", "stop_kills", "nothing_left")
+         "child_write_outside_refused", "stop_kills", "no_iron_jarvis", "nothing_left")
 #: Each step in words, for the reason Settings shows when one does not hold.
 STEP_WORDS = {
     "low": "a fenced program did not start at the fence's level",
@@ -365,6 +378,7 @@ STEP_WORDS = {
     "write_outside_refused": "a fenced program could write outside its folder",
     "child_write_outside_refused": "what a fenced program starts could write outside its folder",
     "stop_kills": "a Stop did not end a fenced program and what it started",
+    "no_iron_jarvis": "a fenced program could use Iron Jarvis",
     "nothing_left": "the check's own folder was left behind",
 }
 #: Windows' Job limits that would let a member leave its Job.
@@ -473,6 +487,12 @@ def self_check(*, keep: bool = True) -> dict[str, Any]:
             procs.release(p)
             return members_before >= 1 and not left and time.monotonic() - t0 < 10
 
+        def no_iron_jarvis() -> bool:
+            # The daemon's own rule (``core/fence_callers``), measured on a
+            # scratch listener of this check's own: a program that is not
+            # fenced (this one) is let through, a fenced one is refused.
+            return _fenced_caller_refused(env, str(inside))
+
         def local_low() -> "bool | None":
             low_dir = Path(os.environ.get("USERPROFILE", "")) / "AppData" / "LocalLow"
             if not low_dir.is_dir():
@@ -492,7 +512,7 @@ def self_check(*, keep: bool = True) -> dict[str, Any]:
                          ("write_inside", write_inside),
                          ("write_outside_refused", write_outside_refused),
                          ("child_write_outside_refused", child_write_outside_refused),
-                         ("stop_kills", stop_kills)):
+                         ("stop_kills", stop_kills), ("no_iron_jarvis", no_iron_jarvis)):
             all_ok = step(name, fn) and all_ok
         try:
             out["local_low"] = local_low()
@@ -518,6 +538,69 @@ def self_check(*, keep: bool = True) -> dict[str, Any]:
         with _STATUS_LOCK:
             _STATUS["value"] = out
     return out
+
+
+def _caller_argv(port: int) -> list[str]:
+    """A small program of Windows' own that calls ``127.0.0.1:port``: its
+    curl, else PowerShell."""
+    curl = _system32("curl.exe")
+    if os.path.isabs(curl):
+        return [curl, "-s", "-m", str(int(CHECK_TIMEOUT_S)), f"http://127.0.0.1:{port}/"]
+    ps = _system32(os.path.join("WindowsPowerShell", "v1.0", "powershell.exe"))
+    return [ps, "-NoProfile", "-NonInteractive", "-Command",
+            f"$c=New-Object Net.Sockets.TcpClient('127.0.0.1',{port});$s=$c.GetStream();"
+            "$b=[Text.Encoding]::ASCII.GetBytes(\"GET / HTTP/1.0`r`n`r`n\");$s.Write($b,0,$b.Length);"
+            "[void]$s.ReadByte()"]
+
+
+def _fenced_caller_refused(env: dict[str, str], cwd: str) -> bool:
+    """The step ``no_iron_jarvis``: a scratch listener on 127.0.0.1 asks the
+    daemon's own question (``fence_callers.is_fenced_caller``) of two
+    callers: this program (must be let through) and a fenced one (must be
+    refused). BLOCKING; True only when both answers are right."""
+    import socket
+
+    from ..core import fence_callers as FC
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    verdicts: list[bool] = []
+    try:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(2)
+        srv.settimeout(CHECK_TIMEOUT_S)
+        port = int(srv.getsockname()[1])
+
+        def serve(n: int) -> None:
+            for _ in range(n):
+                try:
+                    conn, addr = srv.accept()
+                except OSError:
+                    return
+                with conn:
+                    verdicts.append(FC.is_fenced_caller(addr[0], addr[1], "127.0.0.1", port))
+                    try:
+                        conn.settimeout(CHECK_TIMEOUT_S)
+                        conn.recv(4096)
+                        conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    except OSError:
+                        pass
+
+        t = threading.Thread(target=serve, args=(1,), daemon=True)
+        t.start()
+        with socket.create_connection(("127.0.0.1", port), timeout=CHECK_TIMEOUT_S) as c:
+            c.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            try:
+                c.recv(64)
+            except OSError:
+                pass
+        t.join(CHECK_TIMEOUT_S)
+        t = threading.Thread(target=serve, args=(1,), daemon=True)
+        t.start()
+        procs.run(_caller_argv(port), timeout=CHECK_TIMEOUT_S, env=env, cwd=cwd, low_integrity=True)
+        t.join(CHECK_TIMEOUT_S)
+    finally:
+        srv.close()
+    return verdicts == [False, True]
 
 
 def subprocess_devnull() -> int:
@@ -603,6 +686,18 @@ def _fresh(kept: "dict[str, Any] | None", command: str, now: float) -> bool:
     return now - float(kept.get("when") or 0.0) < RETRY_FAILED_S
 
 
+def kept_failure(home: Any, folder: Any, command: str, *,
+                 clock: Callable[[], float] = time.time) -> "dict[str, Any] | None":
+    """The folder's kept trial of THIS command when it FAILED less than
+    :data:`RETRY_FAILED_S` ago (:func:`try_folder` would hand it back without
+    running), else None: the caller then labels nothing. BLOCKING; never
+    raises."""
+    kept = trial_of(home, folder)
+    if kept and not kept.get("ok") and _fresh(kept, command, clock()):
+        return dict(kept)
+    return None
+
+
 def try_folder(home: Any, folder: Any, *, command: str, copy: Any, spec: dict[str, Any],
                env: "dict[str, str] | None", timeout_s: float, on_spawn: Any = None,
                clock: Callable[[], float] = time.time) -> dict[str, Any]:
@@ -655,7 +750,8 @@ def try_folder(home: Any, folder: Any, *, command: str, copy: Any, spec: dict[st
 __all__ = [
     "CHECK_FAILED", "CONFINEMENT", "CONFINEMENT_REFUSED", "FenceRefused", "LINE", "MODEL_NOTE", "NOT_FENCED",
     "NOT_READY_LINE", "ONLY_WINDOWS", "READY_LINE", "RECORD", "REFUSED", "ROWS_OUTSIDE", "SETUP_KEY",
-    "clean_spec", "fence_session", "fenced_env", "fenced_spec", "forget_tmp", "label_low", "prepare_session",
+    "clean_spec", "fence_session", "fenced_env", "fenced_spec", "forget_tmp", "kept_failure", "label_low",
+    "prepare_session",
     "unlabel_quietly",
     "run_args", "self_check", "status", "trial_of", "trials", "try_folder",
 ]

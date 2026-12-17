@@ -34,6 +34,16 @@ WINDOWS_ONLY: dict[str, tuple[str, ...]] = {
         "test_a_night_task_runs_fenced_and_its_record_never_says_sealed",
         "test_chat_says_a_folders_fence_once_its_check_was_tried",
         "test_a_folder_whose_check_fails_fenced_runs_as_before_and_says_why",
+        "test_a_fenced_program_cannot_use_iron_jarvis_whatever_it_carries",
+        "test_a_fenced_job_never_outlives_its_daemon_even_when_windows_are_kept",
+        "test_a_caller_on_this_pc_that_cannot_be_told_is_refused_while_a_fenced_program_runs",
+        "test_a_known_caller_that_is_not_fenced_is_served_and_a_fenced_one_refused",
+        "test_the_trial_on_this_pc_fails_when_iron_jarvis_would_serve_a_fenced_program",
+        "test_the_fence_check_command_and_the_health_row_say_the_trial",
+        "test_a_fenced_task_that_types_into_its_own_program_is_still_fenced",
+        "test_a_label_that_fails_on_the_copy_is_put_back",
+        "test_a_failure_kept_inside_its_week_is_handed_back_for_its_own_command_only",
+        "test_a_fenced_sessions_helper_runs_cmd_fenced_and_it_and_its_lead_are_told_cmds_words",
     ),
     # Store apps and their aliases (reparse points under WindowsApps).
     "test_app_alias_v14071.py": (

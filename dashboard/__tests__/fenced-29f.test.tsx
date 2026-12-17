@@ -49,11 +49,13 @@ import { decodeFence, decodeRoomView, fencedWords, sealedWords } from "@/lib/sea
 
 const FENCED =
   "Fenced: its commands could not change other folders, except the few left open to fenced programs. " +
-  "They could still read them and use the network.";
+  "They could still read them and use the network, and other programs they reached through it could still act " +
+  "for them.";
 const READY = "Night tasks the sealed room cannot hold are fenced on this PC once their folder's own check passes fenced.";
 const LINE =
   "Fenced: its commands cannot change other folders, except the few left open to fenced programs. " +
-  "They can still read them and use the network.";
+  "They can still read them and use the network, and other programs they reach through it can still act for " +
+  "them.";
 const NOT_FENCED = "Not fenced: its own check did not pass under the fence (it ended with exit 1).";
 
 function task(id: string, over: Record<string, unknown> = {}) {

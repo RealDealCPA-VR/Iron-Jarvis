@@ -111,6 +111,21 @@ def _never_the_users_iron_proxy():
 
 
 @pytest.fixture(autouse=True)
+def _fence_callers_per_test():
+    """29-f: while a fenced program can exist (``procs.fence_active``: one
+    running, or one ended less than ``FENCE_GRACE_S`` ago) the daemon asks
+    Windows who holds each connection, and refuses one it cannot tell. The
+    suite's in-process requests carry a made-up client port, so a fence
+    trial in one test (the health check runs it) must not make the next
+    test's requests look like a fenced program's. Each test starts with no
+    fence Job remembered."""
+    yield
+    from iron_jarvis.core import procs as _procs
+
+    _procs.reset_fence_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _protected_roots_per_test():
     """``fs_policy._PROTECTED_ROOTS`` is process-wide and every platform a test
     builds adds about nine folders to it. Over one worker's run the list grew
