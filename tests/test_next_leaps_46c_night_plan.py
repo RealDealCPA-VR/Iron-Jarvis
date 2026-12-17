@@ -54,7 +54,7 @@ EXAMPLE = ("3 tasks on Account A, 2 on Account B, 1 on the local model qwen3-cod
            "1 waits for Account A's reset at 3:40 PM.")
 
 
-def accounts(a_left: float = 50.0, b_left: float = 40.0, rate: "float | None" = 2.0):
+def accounts(a_left: float = 55.0, b_left: float = 40.0, rate: "float | None" = 2.0):
     """Account A and Account B, one 5-hour window each (2 points of it per
     1,000 tokens): a task of 8,000 tokens needs 16 points."""
     return [
@@ -93,7 +93,7 @@ def test_seven_tasks_on_two_accounts_and_one_local_model_are_placed_as_the_examp
     # What the tasks before each hold of Account A's window (estimated).
     assert [p.before for p in placed[:3]] == [0.0, 16.0, 32.0]
     wait = placed[-1]
-    assert (wait.need_points, wait.left, wait.before, wait.resets) == (16.0, 50.0, 48.0, RESET)
+    assert (wait.need_points, wait.left, wait.before, wait.resets) == (16.0, 55.0, 48.0, RESET)
     assert N.plan_words(placed, {"acct-a": "Account A", "acct-b": "Account B"}, NOW) == EXAMPLE
 
 
@@ -114,7 +114,7 @@ def test_an_account_the_user_picked_is_never_changed():
 
 def test_only_a_task_marked_any_model_goes_to_a_local_model_and_only_after_its_group():
     tasks = [plain("given", any_model=False), plain("any-1", any_model=True), plain("any-2", any_model=True)]
-    placed = N.plan_night(tasks, accounts(a_left=10.0, b_left=20.0), [LOCAL])
+    placed = N.plan_night(tasks, accounts(a_left=10.0, b_left=25.0), [LOCAL])
     # "given" (a task given a model) moves to B, never to the local model;
     # the first "any model" task finds no room left on B: the local model.
     assert where(placed) == [("given", N.PLACE_ACCOUNT, "acct-b"), ("any-1", N.PLACE_LOCAL, "qwen3-coder:30b"),
@@ -169,7 +169,7 @@ def night_platform(engine, svc, groups=None):
     return p
 
 
-def two(a_used: float = 50.0, b_used: float = 60.0):
+def two(a_used: float = 45.0, b_used: float = 60.0):
     return ([profile("acct-a", "Account A", 0), profile("acct-b", "Account B", 1)],
             {"acct-a": ready(window(a_used)), "acct-b": ready(window(b_used, read_ago=10))})
 
@@ -205,16 +205,16 @@ def test_tonight_is_planned_from_the_seeded_reads_and_each_task_is_decided_by_it
     # Every number says measured or estimated; what is held says estimated.
     assert local.keep["words"] == (
         "This task needs about 16% of a 5-hour window (estimated from the last 3 night tasks in this folder). "
-        "Account A has 50% left (measured 3 minutes ago), and tonight's tasks before it need about 48% of it. "
+        "Account A has 55% left (measured 3 minutes ago), and tonight's tasks before it need about 48% of it. "
         "Starting on the local model qwen3-coder:30b on this PC, as this task may run on any model.")
     held = kinds[6]
     assert held.keep["held"] is True and held.keep["resets_at"] == at(160)
     assert held.keep["words"].endswith(
-        "Account A has 50% left (measured 3 minutes ago), and tonight's tasks before it need about 48% of it, "
+        "Account A has 55% left (measured 3 minutes ago), and tonight's tasks before it need about 48% of it, "
         "so there is not enough left for it. It resets at 3:40 PM.")
     moved = kinds[3]
     assert moved.keep["words"].endswith(
-        "Account A has 50% left (measured 3 minutes ago), and tonight's tasks before it need about 48% of it. "
+        "Account A has 55% left (measured 3 minutes ago), and tonight's tasks before it need about 48% of it. "
         "Starting on Account B.")
     # The list shows the plan's sentence only on a row that says nothing of
     # its own yet (a held row keeps its own words and presses).
@@ -224,7 +224,7 @@ def test_tonight_is_planned_from_the_seeded_reads_and_each_task_is_decided_by_it
     # moved row on the same list does; never as an age that goes stale.
     for tid in ("q4", "q5", "q6", "q7"):
         row = shown["tasks"][tid]["words"]
-        assert "Account A has 50% left (measured at 12:57 PM)" in row and "ago" not in row, row
+        assert "Account A has 55% left (measured at 12:57 PM)" in row and "ago" not in row, row
     tasks[6]["forecast"] = held.keep
     assert sorted(NF.plan_view(p, plan, tasks)["tasks"]) == ["q4", "q5", "q6"]
 
@@ -236,7 +236,7 @@ def test_a_running_tasks_tokens_so_far_are_taken_off_what_it_holds(engine, tmp_p
         seed_night_tasks(engine, [8_000] * 3, folder=t["folder"])
     seed_rate(engine, "acct-a", 2.0)
     seed_rate(engine, "acct-b", 2.0)
-    p = night_platform(engine, Svc(*two(a_used=58.0, b_used=0.0)), {"Work": ["acct-a", "acct-b"]})
+    p = night_platform(engine, Svc(*two(a_used=53.0, b_used=0.0)), {"Work": ["acct-a", "acct-b"]})
     # Nothing used yet: it holds all 16 points; the second task moves.
     plan = NF.plan_tonight(p, tasks, [run], NOW)
     assert [plan.placements[t["id"]].account for t in tasks] == ["acct-a", "acct-b"]
@@ -337,7 +337,7 @@ def test_the_local_models_are_the_users_own_never_a_paired_computers_or_one_off_
 @pytest.fixture()
 def tonight(tmp_path, monkeypatch):
     """An app whose night window is open at the injected clock, a stand-in
-    account manager (Account A 50% left, Account B 40%, one group), one local
+    account manager (Account A 55% left, Account B 40%, one group), one local
     model of the user's, and a night pass whose starts are recorded."""
     monkeypatch.setattr(N, "CLOCK", lambda: NOW)
     app = create_app(str(tmp_path / "home"))

@@ -1718,6 +1718,29 @@ def _keep_moved(engine: Any, task_id: str, keep: dict[str, Any]) -> None:
         log.warning("a night task's account move could not be kept on its row", exc_info=True)
 
 
+def _note_line(engine: Any, task_id: str, plan: Any) -> None:
+    """H-36: the task's record says why it did not start where it was
+    going to (the 95% line) and what it does instead, in the words its row
+    says, the read said as a clock time (``forecast.shown``: the record is
+    read in the morning). The same words are kept once. Never raises."""
+    from ...harness import night_forecast as NF
+    from ...providers import forecast as F
+
+    try:
+        line = getattr(plan, "line", None) or {}
+        keep = getattr(plan, "keep", None) or {}
+        words = str(line.get("words") or "")
+        if not words:
+            return
+        words = str(F.shown({"words": words, "read_at": keep.get("read_at") or ""},
+                            now=N.now_local()).get("words") or words)
+        if getattr(plan, "kind", "") != NF.MOVE:
+            words = f"It did not start: {words}"
+        N.add_note(engine, task_id, "account", words)
+    except Exception:  # noqa: BLE001 — the row still says it
+        log.warning("a night task's line note could not be kept", exc_info=True)
+
+
 def _pass_lock(platform: Any) -> asyncio.Lock:
     """ONE pass at a time per platform (v1.398.0 review): two passes that
     overlapped (the loop's and another caller's) each counted the room before
@@ -1923,6 +1946,16 @@ async def _start_queued(d: Any, out: dict[str, list[str]]) -> None:
         # task that kept a look ahead is not started on this pass's view of
         # it: the next pass decides with the press.
         read = task.get("forecast") if isinstance(task.get("forecast"), dict) else {}
+        if plan.kind in (NF.START, NF.MOVE):
+            # H-36: the account it would start on, read AGAIN now (the plan
+            # was made from an earlier read; the tasks started before it ran
+            # there): at or over the 95% line it does not start there. It
+            # moves to another account of its group or waits, and its record
+            # says which and why.
+            refused = await asyncio.to_thread(NF.line_check, platform, task, plan, N.now_local())
+            if refused is not None:
+                plan = refused
+                await asyncio.to_thread(_note_line, engine, task["id"], plan)
         if plan.kind in (NF.HOLD, NF.SKIP):
             if plan.keep is not None:
                 # Review 5: and only while it is still the task it read (an

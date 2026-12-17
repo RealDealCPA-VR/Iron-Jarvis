@@ -2266,6 +2266,17 @@ PLACE_LOCAL = "local"
 PLACE_WAIT = "wait"
 PLACE_AS_SET = "as_set"
 
+#: H-36 (46-c fix): the line no night work crosses, ``build_accounts.
+#: TAKEOVER_MAX_PERCENT`` (decision 8 of the long-jobs plan: no new work
+#: starts on an account at 95% used). The plan never places or moves a task
+#: onto an account at or over it, nor onto one its own estimate would take
+#: over it; the night pass reads the account again right before a start
+#: (``harness/night_forecast.line_check``). It is about the account's own
+#: usage, never a step or round budget.
+LINE_PERCENT = 95.0
+#: What is left of a window at the line (points).
+LINE_LEFT = 100.0 - LINE_PERCENT
+
 
 @dataclass(frozen=True)
 class PlanWindow:
@@ -2281,9 +2292,15 @@ class PlanWindow:
 
 @dataclass(frozen=True)
 class PlanAccount:
+    """One account as the plan reads it. ``peak`` (H-36): the highest
+    percent used of any of its live windows (measured;
+    ``build_accounts.peak_percent``, which also counts a window the plan has
+    no room figure for), None when not known."""
+
     id: str
     name: str
     windows: tuple[PlanWindow, ...] = ()
+    peak: "float | None" = None
 
 
 @dataclass(frozen=True)
@@ -2324,7 +2341,9 @@ class Placement:
     (what its sentence says): ``need_points`` (estimated), ``left``
     (measured), ``before`` (what tonight's earlier tasks hold of it,
     estimated) and ``resets``. ``known``: its need and its account's room
-    were both known."""
+    were both known. ``line`` (H-36): it does not start on its own account
+    because that account is at the 95% line, or the plan's estimate would
+    take it over (:data:`LINE_PERCENT`)."""
 
     task_id: str
     place: str
@@ -2338,6 +2357,7 @@ class Placement:
     left: float = 0.0
     before: float = 0.0
     resets: "datetime | None" = None
+    line: bool = False
 
 
 def plan_night(tasks: "list[PlanTask] | tuple[PlanTask, ...]",
@@ -2354,28 +2374,62 @@ def plan_night(tasks: "list[PlanTask] | tuple[PlanTask, ...]",
     whose model or account the user picked) on the first other account of
     its group that it fits; else, for a task marked "any model" only, on
     the first of ``models``; else it waits for its own account's reset. A
-    placed task holds its need on the account it starts on."""
+    placed task holds its need on the account it starts on.
+
+    H-36: "fits" counts the 95% line (:data:`LINE_PERCENT`): a task fits an
+    account only while every known window keeps at least :data:`LINE_LEFT`
+    points after the tasks before it and the task itself. An account at or
+    over the line (its measured ``peak``, or a window the tasks before it
+    already took there) gets no task, even one whose need is not known, and
+    Start anyway does not start a task on one measured there (the press
+    overrides the estimate, never the line)."""
     by_id = {a.id: a for a in accounts}
     held: dict[tuple[str, str], float] = {}
 
-    def look(account_id: str, tokens: "float | None") -> "tuple[bool, PlanWindow, float, float] | None":
+    def look(account_id: str, tokens: "float | None") -> "tuple[bool, PlanWindow, float, float, bool] | None":
+        """``(fits, its deciding window, need points, held before, only the
+        line stops it)``, or None when nothing is known."""
         acct = by_id.get(account_id)
         if acct is None or tokens is None or tokens <= 0:
             return None
-        worst: "tuple[tuple[int, float], bool, PlanWindow, float, float] | None" = None
+        worst: "tuple[tuple[int, float], bool, PlanWindow, float, float, bool] | None" = None
         for w in acct.windows:
             if not w.kind or w.rate is None or w.rate < 0:
                 continue
             points = tokens / 1000.0 * w.rate
             before = held.get((account_id, w.kind), 0.0)
             room = max(0.0, w.left - before)
-            fits = points <= room
+            fits = room > LINE_LEFT and points <= room - LINE_LEFT
             key = (1 if fits else 0, (room / points) if points > 0 else 1e9)
             if worst is None or key < worst[0]:
-                worst = (key, fits, w, points, before)
+                worst = (key, fits, w, points, before, not fits and points <= room)
         if worst is None:
             return None
-        return worst[1], worst[2], worst[3], worst[4]
+        return worst[1], worst[2], worst[3], worst[4], worst[5]
+
+    def at_line(account_id: str, *, measured_only: bool = False) -> bool:
+        """Is the account at or over the line: measured (its peak, or a
+        window's room), or (unless ``measured_only``) once what tonight's
+        earlier tasks hold of it is counted?"""
+        acct = by_id.get(account_id)
+        if acct is None:
+            return False
+        if acct.peak is not None and acct.peak >= LINE_PERCENT:
+            return True
+        for w in acct.windows:
+            before = 0.0 if measured_only else held.get((account_id, w.kind), 0.0)
+            if w.left - before <= LINE_LEFT:
+                return True
+        return False
+
+    def tightest(account_id: str) -> "tuple[bool, PlanWindow, float, float, bool] | None":
+        """The window that puts an account at the line, for a task whose
+        need is not known (its sentence names it): the least room left."""
+        acct = by_id.get(account_id)
+        if acct is None or not acct.windows:
+            return None
+        w = min(acct.windows, key=lambda x: x.left - held.get((account_id, x.kind), 0.0))
+        return False, w, 0.0, held.get((account_id, w.kind), 0.0), True
 
     def hold(account_id: str, tokens: "float | None") -> None:
         acct = by_id.get(account_id)
@@ -2385,14 +2439,16 @@ def plan_night(tasks: "list[PlanTask] | tuple[PlanTask, ...]",
             if w.kind and w.rate is not None and w.rate >= 0:
                 held[(account_id, w.kind)] = held.get((account_id, w.kind), 0.0) + tokens / 1000.0 * w.rate
 
-    def placed(t: PlanTask, place: str, account: str, found: "tuple[bool, PlanWindow, float, float] | None", *,
-               moved: bool = False, model: "PlanModel | None" = None) -> Placement:
+    def placed(t: PlanTask, place: str, account: str, found: "tuple[bool, PlanWindow, float, float, bool] | None",
+               *, moved: bool = False, model: "PlanModel | None" = None, line: bool = False,
+               known: bool = True) -> Placement:
         if found is None:
-            return Placement(task_id=t.id, place=place, account=account, home=t.home, moved=moved, model=model)
-        _fits, w, points, before = found
+            return Placement(task_id=t.id, place=place, account=account, home=t.home, moved=moved, model=model,
+                             line=line)
+        _fits, w, points, before, _only_line = found
         return Placement(task_id=t.id, place=place, account=account, home=t.home, moved=moved, model=model,
-                         known=True, window=w.kind, need_points=points, left=w.left, before=before,
-                         resets=w.resets)
+                         known=known, window=w.kind, need_points=points, left=w.left, before=before,
+                         resets=w.resets, line=line)
 
     for t in tasks:
         if t.running and t.home:
@@ -2405,27 +2461,43 @@ def plan_night(tasks: "list[PlanTask] | tuple[PlanTask, ...]",
             out.append(Placement(task_id=t.id, place=PLACE_AS_SET, home=t.home))
             continue
         found = look(t.home, t.tokens)
-        if t.forced or found is None or found[0]:
+        # H-36: Start anyway starts on its own account unless that account
+        # is MEASURED at the line; any other task needs room under the line
+        # (an account at the line takes nothing, its need known or not).
+        if t.forced:
+            line = at_line(t.home, measured_only=True)
+            stays = not line
+        else:
+            line = at_line(t.home) or (found is not None and found[4])
+            stays = not line and (found is None or found[0])
+        if stays:
             out.append(placed(t, PLACE_ACCOUNT, t.home, found))
             hold(t.home, t.tokens)
             continue
+        if found is None and line:
+            # Its need not known: the window that puts the account at the
+            # line is what its sentence says (no need is made up).
+            found_line = tightest(t.home)
+            known = False
+        else:
+            found_line, known = found, True
         if not t.picked:
             moved_to = ""
             for other in t.group:
-                if not other or other == t.home:
+                if not other or other == t.home or at_line(other):
                     continue
                 theirs = look(other, t.tokens)
                 if theirs is not None and theirs[0]:
                     moved_to = other
                     break
             if moved_to:
-                out.append(placed(t, PLACE_ACCOUNT, moved_to, found, moved=True))
+                out.append(placed(t, PLACE_ACCOUNT, moved_to, found_line, moved=True, line=line, known=known))
                 hold(moved_to, t.tokens)
                 continue
             if t.any_model and models:
-                out.append(placed(t, PLACE_LOCAL, "", found, model=models[0]))
+                out.append(placed(t, PLACE_LOCAL, "", found_line, model=models[0], line=line, known=known))
                 continue
-        out.append(placed(t, PLACE_WAIT, t.home, found))
+        out.append(placed(t, PLACE_WAIT, t.home, found_line, line=line, known=known))
     return out
 
 
@@ -2492,6 +2564,6 @@ __all__ = [
     "set_morning", "set_session",
     "set_turn", "stop_unattended_turns", "task_minutes", "try_on_of", "unattended_turns", "view",
     "GUARDED_KEY", "GUARDED_STARTERS", "guarded_by", "reply_waits_on_account",
-    "ANY_MODEL_AND_PICK", "PLACE_ACCOUNT", "PLACE_AS_SET", "PLACE_LOCAL", "PLACE_WAIT", "Placement",
+    "ANY_MODEL_AND_PICK", "LINE_LEFT", "LINE_PERCENT", "PLACE_ACCOUNT", "PLACE_AS_SET", "PLACE_LOCAL", "PLACE_WAIT", "Placement",
     "PlanAccount", "PlanModel", "PlanTask", "PlanWindow", "plan_night", "plan_words", "start_fields",
 ]

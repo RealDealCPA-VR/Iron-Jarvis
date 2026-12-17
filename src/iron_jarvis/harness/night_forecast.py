@@ -98,7 +98,8 @@ def decide(platform: Any, task: dict[str, Any], now: "datetime | None" = None,
                 # run out. Its vendor known but no account read yet: not known.
                 return (F.UNKNOWN if _runs_on_an_account(platform, task) else F.FITS), None
             need = F.need(getattr(platform, "engine", None), F.KIND_NIGHT, str(task.get("folder") or ""))
-            return F.assess(platform, need, account, may_move=not picked, local_only=False, now=when)
+            # H-36: the night's own check counts the 95% line.
+            return F.assess(platform, need, account, may_move=not picked, local_only=False, now=when, line=True)
 
         return F.decide_queued(kept, look, when)
     except Exception:  # noqa: BLE001 — a look ahead never stops the night
@@ -134,6 +135,8 @@ class NightPlan:
     rows: "dict[str, dict[str, Any]]" = field(default_factory=dict)
     rooms: "dict[str, list[Any]]" = field(default_factory=dict)
     groups: "dict[str, str]" = field(default_factory=dict)
+    #: H-36: each account's highest percent used (measured), None when not known.
+    peaks: "dict[str, float | None]" = field(default_factory=dict)
 
     @property
     def known(self) -> bool:
@@ -299,6 +302,7 @@ def plan_tonight(platform: Any, queued: "list[dict[str, Any]]", running: "list[d
         accounts: dict[str, Any] = {}
         rows: dict[str, dict[str, Any]] = {}
         rooms_of: dict[str, list[Any]] = {}
+        peaks: dict[str, "float | None"] = {}
 
         def account(aid: str) -> bool:
             if aid in accounts:
@@ -318,7 +322,11 @@ def plan_tonight(platform: Any, queued: "list[dict[str, Any]]", running: "list[d
                 learned = F.rate(engine, aid, r.kind)
                 windows.append(N.PlanWindow(kind=r.kind, left=r.left,
                                             rate=learned.rate if learned is not None else None, resets=r.resets))
-            accounts[aid] = N.PlanAccount(id=aid, name=str(row.get("name") or aid), windows=tuple(windows))
+            # H-36: its highest percent used, measured (a window the plan has
+            # no room figure for counts too): at the 95% line it takes nothing.
+            peaks[aid] = BA.peak_percent(snap[1].get(aid), when)
+            accounts[aid] = N.PlanAccount(id=aid, name=str(row.get("name") or aid), windows=tuple(windows),
+                                          peak=peaks[aid])
             return True
 
         def group_for(home: str) -> "tuple[str, tuple[str, ...]]":
@@ -390,7 +398,7 @@ def plan_tonight(platform: Any, queued: "list[dict[str, Any]]", running: "list[d
         names = {aid: a.name for aid, a in accounts.items()}
         return NightPlan(
             placements={p.task_id: p for p in placements}, words=N.plan_words(placements, names, when),
-            now=when, needs=needs, names=names, rows=rows, rooms=rooms_of, groups=group_names,
+            now=when, needs=needs, names=names, rows=rows, rooms=rooms_of, groups=group_names, peaks=peaks,
         )
     except Exception:  # noqa: BLE001 — no plan: each task is looked at alone (46-b)
         log.debug("tonight's plan could not be made", exc_info=True)
@@ -417,23 +425,37 @@ def planned_look(platform: Any, plan: NightPlan, task: "dict[str, Any]") -> "tup
             return (F.FITS if p.known else F.UNKNOWN), None
         need_ = plan.needs.get(p.task_id)
         room = next((r for r in plan.rooms.get(p.home, []) if r.kind == p.window), None)
-        if need_ is None or room is None or not p.known:
-            return F.UNKNOWN, None
         name = plan.names.get(p.home) or p.home
+        if not p.line and (need_ is None or room is None or not p.known):
+            return F.UNKNOWN, None
+        if p.line and room is None:
+            # H-36: at the 95% line by a window the plan has no room figure
+            # for (its peak, measured): it says only that, never a made-up
+            # need or read time. Only a wait (a move needs a known need).
+            peak = plan.peaks.get(p.home)
+            if p.place != N.PLACE_WAIT or peak is None:
+                return F.UNKNOWN, None
+            return F.SHORT, F.Look(
+                account_id=p.home, account_name=name, move_to=None, need=None, need_points=0.0,
+                left=max(0.0, 100.0 - float(peak)), window="", read_at=None, resets=None,
+                sentence=f"{name} is {int(peak)}% used, and {F.LINE_WORDS}.",
+            )
+        said_need = need_ if p.known else None
         move_to: "dict[str, Any] | None" = None
         local_to: "dict[str, Any] | None" = None
         if p.place == N.PLACE_ACCOUNT:
             move_to = dict(plan.rows.get(p.account) or {"id": p.account, "name": p.account})
-            sentence = F.planned_sentence(need_, room, p.need_points, name, plan.now, before=p.before,
-                                          move_to_name=str(move_to.get("name") or p.account))
+            sentence = F.planned_sentence(said_need, room, p.need_points, name, plan.now, before=p.before,
+                                          move_to_name=str(move_to.get("name") or p.account), line=p.line)
         elif p.place == N.PLACE_LOCAL and p.model is not None:
             local_to = {"provider": p.model.provider, "model": p.model.model, "name": p.model.name}
-            sentence = F.planned_sentence(need_, room, p.need_points, name, plan.now, before=p.before,
-                                          local_name=p.model.name)
+            sentence = F.planned_sentence(said_need, room, p.need_points, name, plan.now, before=p.before,
+                                          local_name=p.model.name, line=p.line)
         else:
-            sentence = F.planned_sentence(need_, room, p.need_points, name, plan.now, before=p.before)
+            sentence = F.planned_sentence(said_need, room, p.need_points, name, plan.now, before=p.before,
+                                          line=p.line)
         return F.SHORT, F.Look(
-            account_id=p.home, account_name=name, move_to=move_to, need=need_, need_points=p.need_points,
+            account_id=p.home, account_name=name, move_to=move_to, need=said_need, need_points=p.need_points,
             left=room.left, window=F._window_adjective(room), read_at=room.read_at, resets=room.resets,
             sentence=sentence, group=plan.groups.get(p.task_id, "") if move_to is not None else "",
             local_to=local_to,
@@ -441,6 +463,125 @@ def planned_look(platform: Any, plan: NightPlan, task: "dict[str, Any]") -> "tup
     except Exception:  # noqa: BLE001 — not known is the safe answer
         log.debug("a planned look ahead failed", exc_info=True)
         return None
+
+
+def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
+               now: "datetime | None" = None) -> "Decision | None":
+    """H-36: right before the night pass starts ``task`` on an account (its
+    own, or the one ``decision`` moves it to), the account is read AGAIN
+    (the cached snapshot: the plan was made from an earlier read, and the
+    tasks started before this one ran on it). None: it starts as decided —
+    nothing to refuse (below the line, a local model, Local only, the
+    council, no account, nothing read). Else a new :class:`Decision`: at or
+    over the 95% line (``night.LINE_PERCENT``, measured) it does not start
+    there; when the user did not pick the account it ``MOVE``s to another
+    account of its group that is usable now (below the line, signed in, not
+    the same Claude sign-in) and whose known room keeps it at 95% at most
+    with the task; else it is ``HOLD``-ing for the reset — the user's Start
+    anyway is spent (the press overrides the estimate, never the line) — or,
+    when it was the plan's move that is refused, ``SKIP``-ped for this pass
+    (the next pass plans it from this read). ``line["words"]`` says which
+    and why. Measured only: the plan already counted
+    the estimate. BLOCKING (cached reads); never raises (None)."""
+    try:
+        from ..providers import forecast as F
+        from . import build_accounts as BA
+        from . import night as N
+
+        if decision.kind not in (START, MOVE) or task.get("local_only") is True or task.get("try_on"):
+            return None
+        when = now or F.now_local()
+        home, picked = planned_account(platform, task)
+        account = str(decision.account or "") if decision.kind == MOVE else home
+        if not account:
+            return None
+        svc = F._svc(platform)
+        snap = BA.snapshot(svc)
+        if snap is None:
+            return None
+        peak = BA.peak_percent(snap[1].get(account), when)
+        if peak is None or peak < N.LINE_PERCENT:
+            return None
+        row = BA.find(svc, account)
+        name = str((row or {}).get("name") or account)
+        rooms = F.rooms(snap[1].get(account), when)
+        tight = min(rooms, key=lambda r: r.left) if rooms else None
+        if tight is not None:
+            said = f"{F._left_words(name, tight.left, tight.read_at, when)}, and {F.LINE_WORDS}"
+        else:
+            said = f"{name} is {int(peak)}% used, and {F.LINE_WORDS}"
+        move_to: "dict[str, Any] | None" = None
+        group = ""
+        if not picked and not str(task.get("account") or ""):
+            move_to, group = _line_move(platform, snap, svc, task, home, account, when)
+        base = {"account": account, "account_name": name}
+        if tight is not None and tight.read_at is not None:
+            base["read_at"] = F._iso(tight.read_at)
+        line: dict[str, Any] = {"from": account, "fromName": name}
+        if move_to is not None:
+            words = f"{said}. Starting on {move_to.get('name') or move_to.get('id')}."
+            line.update({"words": words, "to": str(move_to.get("id") or ""),
+                         "toName": str(move_to.get("name") or ""), "group": group})
+            keep = {**base, "words": words, "moved": True, "to": str(move_to.get("id") or ""),
+                    "to_name": str(move_to.get("name") or "")}
+            return Decision(kind=MOVE, account=str(move_to.get("id") or ""), line=line, move_to=dict(move_to),
+                            keep=keep)
+        when_words = F.clock_words(tight.resets if tight is not None else None, when)
+        words = f"{said}." + (f" It resets at {when_words}." if when_words else "")
+        if decision.kind == MOVE:
+            # The account the plan moved it to is at the line now and no
+            # other can take it: it waits this pass (nothing kept: its own
+            # account's hold is the next pass's plan, made from this read).
+            return Decision(kind=SKIP, line={**line, "words": words})
+        keep = {**base, "words": words, "held": True, "held_at": F._iso(when)}
+        if tight is not None and tight.resets is not None:
+            keep["resets_at"] = F._iso(tight.resets)
+            line["resetsAt"] = keep["resets_at"]
+        line["words"] = words
+        return Decision(kind=HOLD, line=line, keep=keep)
+    except Exception:  # noqa: BLE001 — unsure: it starts as decided (the plan counted the line)
+        log.debug("the night's line check failed", exc_info=True)
+        return None
+
+
+def _line_move(platform: Any, snap: Any, svc: Any, task: "dict[str, Any]", home: str, refused: str,
+               when: datetime) -> "tuple[dict[str, Any] | None, str]":
+    """H-36: the account of ``home``'s group that a task refused at the line
+    starts on instead: same vendor, usable now (``build_accounts.usable_now``:
+    signed in, not parked, below the line), not the same Claude sign-in as
+    ``home``, and whose KNOWN room keeps it at 95% used at most with the task
+    (nothing known moves nothing); the most room first, then the vendor's
+    order. ``(row, group name)`` or ``(None, "")``. BLOCKING."""
+    from ..providers import forecast as F
+    from . import build_accounts as BA
+
+    groups = getattr(getattr(platform, "config", None), "account_groups", None)
+    found = BA.group_of(groups, home)
+    own = BA.find(svc, home)
+    if found is None or own is None:
+        return None, ""
+    need_ = F.need(getattr(platform, "engine", None), F.KIND_NIGHT, str(task.get("folder") or ""))
+    if need_ is None:
+        return None, ""
+    group_name, ids = found
+    order = {r["id"]: i for i, r in enumerate(BA.vendor_rows(snap, own["vendor"], include_off=True))}
+    best: "tuple[float, int, dict[str, Any]] | None" = None
+    for pid in ids:
+        if pid in (home, refused) or pid not in order:
+            continue
+        row = BA.find(svc, pid)
+        if row is None or row.get("vendor") != own.get("vendor"):
+            continue
+        state = snap[1].get(pid)
+        if not BA.usable_now(row, state, when) or BA.shares_login(snap, home, pid):
+            continue
+        theirs = F._fit(getattr(platform, "engine", None), pid, state, need_, when, line=True)
+        if theirs is None or not theirs.fits:
+            continue
+        key = (-theirs.room.left, order[pid], row)
+        if best is None or key[:2] < best[:2]:
+            best = key
+    return (best[2], group_name) if best is not None else (None, "")
 
 
 def plan_view(platform: Any, plan: "NightPlan | None", queued: "list[dict[str, Any]]") -> "dict[str, Any] | None":
@@ -481,5 +622,5 @@ def plan_view(platform: Any, plan: "NightPlan | None", queued: "list[dict[str, A
         return None
 
 
-__all__ = ["Decision", "HOLD", "LOCAL", "MOVE", "NightPlan", "SKIP", "START", "decide", "plan_tonight",
+__all__ = ["Decision", "HOLD", "LOCAL", "MOVE", "NightPlan", "SKIP", "START", "decide", "line_check", "plan_tonight",
            "plan_view", "planned_account", "planned_look", "still_local"]

@@ -656,10 +656,14 @@ class _Fit:
     rate: Rate
 
 
-def _fit(engine: Any, account_id: str, state: Any, need_: Need, now: datetime) -> "_Fit | None":
+def _fit(engine: Any, account_id: str, state: Any, need_: Need, now: datetime, *,
+         line: bool = False) -> "_Fit | None":
     """None when nothing is known (no window read, or no rate learned for any
     window read). Otherwise the window it would run out in first, or — when
-    it fits every window known — the tightest one."""
+    it fits every window known — the tightest one. With ``line`` (H-36, the
+    night's own check) a window "fits" only while it keeps at least
+    ``harness.night.LINE_LEFT`` points after the task (95% used at most)."""
+    reserve = _line_left() if line else 0.0
     worst: "_Fit | None" = None
     for room in rooms(state, now):
         if not room.kind:
@@ -668,7 +672,8 @@ def _fit(engine: Any, account_id: str, state: Any, need_: Need, now: datetime) -
         if learned is None:
             continue
         points = need_.tokens / 1000.0 * learned.rate
-        fit = _Fit(fits=points <= room.left, room=room, need_points=points, rate=learned)
+        fits = points <= room.left - reserve and (not line or room.left > reserve)
+        fit = _Fit(fits=fits, room=room, need_points=points, rate=learned)
         if worst is None:
             worst = fit
             continue
@@ -680,6 +685,18 @@ def _fit(engine: Any, account_id: str, state: Any, need_: Need, now: datetime) -
         if _key(fit) < _key(worst):
             worst = fit
     return worst
+
+
+def _line_left() -> float:
+    from ..harness.night import LINE_LEFT
+
+    return LINE_LEFT
+
+
+#: H-36: why a night task does not start on an account at (or that the plan
+#: would take over) the 95% line, in the words its row, its first line and
+#: its record say (``harness/night.LINE_PERCENT``).
+LINE_WORDS = "no night task starts on an account at 95% used or more, or takes one past it"
 
 
 # --------------------------------------------------------------------------- #
@@ -754,7 +771,7 @@ class Look:
     account_id: str
     account_name: str
     move_to: "dict[str, Any] | None"
-    need: Need
+    need: "Need | None"
     need_points: float
     left: float
     window: str
@@ -802,43 +819,57 @@ def _left_words(name: str, left: float, read_at: "datetime | None", now: datetim
 
 
 def sentence_for(look_need: Need, fit: _Fit, name: str, now: datetime, *,
-                 move_to_name: str = "") -> str:
+                 move_to_name: str = "", line: bool = False) -> str:
     """The one sentence (pure): the need (estimated), the room (measured, and
     how old), then either the account it starts on or how far it would get
-    and when the account resets."""
+    and when the account resets. ``line`` (H-36): only the 95% line keeps it
+    off the account (it would not run out): the sentence says that instead
+    of how far it gets."""
     window = _window_adjective(fit.room)
     head = _need_words(look_need, fit.need_points, window)
     left = _left_words(name, fit.room.left, fit.room.read_at, now)
     if move_to_name:
         return f"{head} {left}. Starting on {move_to_name}."
+    if line:
+        when = clock_words(fit.room.resets, now)
+        tail = f" It resets at {when}." if when else ""
+        return f"{head} {left}, and {LINE_WORDS}.{tail}"
     how = _how_far(fit.room.left / fit.need_points if fit.need_points > 0 else 1.0)
     when = clock_words(fit.room.resets, now)
     tail = f" It resets at {when}." if when else ""
     return f"{head} {left}, so it will likely run out {how}.{tail}"
 
 
-def planned_sentence(look_need: Need, room: Room, need_points: float, name: str, now: datetime, *,
-                     before: float = 0.0, move_to_name: str = "", local_name: str = "") -> str:
+def planned_sentence(look_need: "Need | None", room: Room, need_points: float, name: str, now: datetime, *,
+                     before: float = 0.0, move_to_name: str = "", local_name: str = "",
+                     line: bool = False) -> str:
     """Next leaps 46-c: the one sentence for a task the night's plan placed
     (pure). With nothing held by tonight's earlier tasks it is
     :func:`sentence_for`'s own sentence (a move, or how far it gets);
     otherwise it says what they hold of the account (estimated). A task
-    marked "any model" placed on a local model says where."""
+    marked "any model" placed on a local model says where. ``line`` (H-36):
+    the account is at the 95% line, or the plan's estimate would take it
+    over: the sentence says so (with no need known, ``look_need`` None, it
+    says only the measured room)."""
     window = _window_adjective(room)
-    head = _need_words(look_need, need_points, window)
     left = _left_words(name, room.left, room.read_at, now)
     if before > 0.0:
         left = f"{left}, and tonight's tasks before it need about {_percent(before)} of it"
+    if line:
+        left = f"{left}{';' if before > 0.0 else ', and'} {LINE_WORDS}"
+    said = f"{_need_words(look_need, need_points, window)} {left}" if look_need is not None else left
     if local_name:
-        return f"{head} {left}. Starting on {local_name}, as this task may run on any model."
+        return f"{said}. Starting on {local_name}, as this task may run on any model."
     if move_to_name:
-        return f"{head} {left}. Starting on {move_to_name}."
+        return f"{said}. Starting on {move_to_name}."
     when = clock_words(room.resets, now)
     tail = f" It resets at {when}." if when else ""
+    if line:
+        return f"{said}.{tail}"
     if before > 0.0:
-        return f"{head} {left}, so there is not enough left for it.{tail}"
+        return f"{said}, so there is not enough left for it.{tail}"
     how = _how_far(room.left / need_points if need_points > 0 else 1.0)
-    return f"{head} {left}, so it will likely run out {how}.{tail}"
+    return f"{said}, so it will likely run out {how}.{tail}"
 
 
 def _svc(platform: Any) -> Any:
@@ -863,14 +894,18 @@ def look_ahead(platform: Any, need_: "Need | None", account_id: str, *, may_move
 
 
 def assess(platform: Any, need_: "Need | None", account_id: str, *, may_move: bool,
-           local_only: bool = False, now: "datetime | None" = None) -> "tuple[str, Look | None]":
+           local_only: bool = False, now: "datetime | None" = None,
+           line: bool = False) -> "tuple[str, Look | None]":
     """:func:`look_ahead` with what it KNOWS: ``(UNKNOWN, None)`` — nothing
     known (Local only, no need, no snapshot, the account not listed, no
     window read with its read time, no rate); ``(FITS, None)`` — a window
     read with a learned rate says the task fits every window known;
     ``(SHORT, Look)`` — it would run the account out. A task held for its
     account is let go only on ``FITS`` (or a press, or its reset passing),
-    never because something stopped being known. Never raises (UNKNOWN)."""
+    never because something stopped being known. ``line`` (H-36: the night's
+    own check, ``harness/night_forecast.decide``): the task fits an account,
+    its own or one to move to, only while it leaves it at 95% used at most.
+    Never raises (UNKNOWN)."""
     try:
         if local_only or need_ is None or not account_id:
             return UNKNOWN, None
@@ -885,7 +920,7 @@ def assess(platform: Any, need_: "Need | None", account_id: str, *, may_move: bo
         own = BA.find(svc, account_id)
         if own is None:
             return UNKNOWN, None
-        fit = _fit(engine, account_id, snap[1].get(account_id), need_, when)
+        fit = _fit(engine, account_id, snap[1].get(account_id), need_, when, line=line)
         if fit is None:
             return UNKNOWN, None
         if fit.fits:
@@ -911,7 +946,7 @@ def assess(platform: Any, need_: "Need | None", account_id: str, *, may_move: bo
                         continue
                     if BA.shares_login(snap, account_id, pid):
                         continue  # one Claude login: one account's room
-                    theirs = _fit(engine, pid, state, need_, when)
+                    theirs = _fit(engine, pid, state, need_, when, line=line)
                     if theirs is None or not theirs.fits:
                         continue  # room not known, or not enough
                     key = (-theirs.room.left, order[pid], row)
@@ -919,8 +954,9 @@ def assess(platform: Any, need_: "Need | None", account_id: str, *, may_move: bo
                         best = key
                 if best is not None:
                     move_to = best[2]
+        by_line = line and (fit.need_points <= fit.room.left or fit.room.left <= _line_left())
         sentence = sentence_for(need_, fit, name, when,
-                                move_to_name=str(move_to.get("name") or "") if move_to else "")
+                                move_to_name=str(move_to.get("name") or "") if move_to else "", line=by_line)
         return SHORT, Look(
             account_id=account_id, account_name=name, move_to=move_to, need=need_,
             need_points=fit.need_points, left=fit.room.left, window=_window_adjective(fit.room),
