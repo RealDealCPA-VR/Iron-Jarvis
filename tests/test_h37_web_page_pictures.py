@@ -142,3 +142,33 @@ def test_a_page_whose_pictures_cannot_be_read_back_refuses_and_says_why(app, nam
 
 def test_a_css_comment_does_not_hide_display_none(app):
     _refused(app, "comment-css.html", _page(f'<div style="display:/* x */none">{CHART}</div>'))
+
+
+# --------------------------------------------------------------------------- #
+# H-37 review: more parts a browser never draws, and parts it closes itself
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("name,content", [
+    ("datalist.html", _page(f'<datalist id="d">{CHART}</datalist>')),
+    ("rp.html", _page(f"<ruby>Sales<rp>{CHART}</rp><rt>s</rt></ruby>")),
+    ("frameset.html", f"<!DOCTYPE html><html><head></head><frameset>{CHART}</frameset></html>"),
+    # Left open, but inside a part a browser reads as text: still not drawn.
+    ("head-noscript.html", f"<!DOCTYPE html><html><head><noscript><div>{CHART}</div></noscript></head></html>"),
+    ("p-noscript.html", _page(f"<p><noscript><div>{CHART}</div></noscript></p>")),
+])
+def test_a_chart_in_a_part_the_browser_never_draws_is_refused(app, name, content):
+    _refused(app, name, content)
+
+
+@pytest.mark.parametrize("name,content", [
+    ("open-head.html", f"<!DOCTYPE html><html><head><title>t</title><body>{CHART}</body></html>"),
+    ("open-head-div.html", f"<!DOCTYPE html><html><head><meta charset=utf-8><div>{CHART}</div></html>"),
+    ("open-p.html", _page(f"<p hidden>A note.<div>{CHART}</div>")),
+])
+def test_a_chart_after_a_part_the_browser_closes_itself_is_placed(app, name, content):
+    """``</head>`` and ``</p>`` may be left out: the browser closes the head
+    at the first part of the body and a paragraph at the next block, so the
+    chart after them is drawn and is said placed (not a wrong refusal)."""
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": name, "content": content})
+    assert res.ok and "placed 1 chart(s) from sales.chart.json" in res.output, (name, res.error)

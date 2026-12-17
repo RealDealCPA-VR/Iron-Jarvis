@@ -226,11 +226,13 @@ def real_map(cmap: Any) -> Any:
     try:
         roots = list(cmap.confirmed)
         have = {r.key for r in roots}
+        added = False
         for r in cmap.confirmed:
             rp = real_path(r.folder or r.key)
             k = keys.folder_key(keys.home_folder(rp)) if rp else ""
             if k and k not in have:
                 have.add(k)
+                added = True
                 roots.append(ClientRoot(client_id=r.client_id, name=r.name, key=k, folder=str(rp)))
         waiting = []
         for w in cmap.waiting:
@@ -240,7 +242,12 @@ def real_map(cmap: Any) -> Any:
                 k = keys.folder_key(keys.home_folder(rp)) if rp else ""
                 if k and k not in homes:
                     homes.append(k)
+                    added = True
             waiting.append(Waiting(client_id=w.client_id, name=w.name, homes=tuple(homes)))
+        if not added:
+            # Every folder is already where it really is: the map itself.
+            object.__setattr__(cmap, _MAP_ATTR, cmap)
+            return cmap
         out = ClientMap(version=cmap.version, confirmed=tuple(roots), waiting=tuple(waiting),
                         names=cmap.names, waiting_names=cmap.waiting_names)
         object.__setattr__(out, _MAP_ATTR, out)
@@ -252,12 +259,13 @@ def real_map(cmap: Any) -> Any:
 
 
 def outside_and_map(engine: Any) -> tuple[Any, Any]:
-    """``wall.outside_and_map`` with the client list where it really is
-    (:func:`real_map`): the turn another app's asker meets."""
+    """``wall.outside_and_map``, which itself reads the client list where it
+    really is (:func:`real_map`; H-37 review: EVERY door to another app asks
+    it, ``work_search`` and ``running_block`` included): the turn another
+    app's asker meets."""
     from . import wall
 
-    turn, cmap = wall.outside_and_map(engine)
-    return turn, (real_map(cmap) if getattr(turn, "ok", False) else cmap)
+    return wall.outside_and_map(engine)
 
 
 __all__ = ["LINKS_SCAN_MAX", "forms", "links_in", "outside_and_map", "real_map", "real_path"]

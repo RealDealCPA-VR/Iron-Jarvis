@@ -867,6 +867,26 @@ def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]
 _HTML_UNDRAWN = frozenset({
     "script", "style", "textarea", "title", "template", "noscript", "xmp", "iframe", "noembed",
     "noframes", "video", "audio", "canvas", "object", "svg", "math", "select", "head",
+    # H-37 review: hidden by the browser's own style sheet (datalist, rp), or
+    # a frame set, whose pictures a browser never draws.
+    "datalist", "rp", "frameset",
+})
+#: What a browser keeps in ``<head>``; any other start tag closes the head
+#: (``</head>`` may be left out), so what follows is the body's.
+_HTML_HEAD_PARTS = frozenset({
+    "html", "head", "base", "basefont", "bgsound", "link", "meta", "noframes", "script", "style",
+    "template", "title", "noscript",
+})
+#: Start tags that close an open ``<p>`` first (``</p>`` may be left out).
+_HTML_CLOSES_P = frozenset({
+    "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
+    "dd", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5",
+    "h6", "header", "hgroup", "hr", "li", "listing", "main", "menu", "nav", "ol", "p", "pre",
+    "search", "section", "summary", "table", "ul", "xmp",
+})
+#: An open ``<p>`` behind one of these is not closed by a block inside it.
+_HTML_P_SCOPE = frozenset({
+    "applet", "button", "caption", "html", "marquee", "object", "table", "td", "template", "th",
 })
 #: Elements that never have content (no end tag to wait for).
 _HTML_VOID = frozenset({
@@ -899,7 +919,8 @@ def _html_drawn_srcs(text: str) -> "tuple[list[str], str]":
     comment or any :data:`_HTML_UNDRAWN` element; not under ``hidden``,
     ``popover``, a style that hides it (``_css_hides``), a closed
     ``<dialog>`` or a closed ``<details>`` (outside its ``<summary>``);
-    nothing after ``<plaintext>``. Where the page could change or hide what
+    nothing after ``<plaintext>``. A head or paragraph left open is closed
+    where a browser closes it (``_close_implied``). Where the page could change or hide what
     it shows in ways this does not read, it counts NOTHING and ``unsure``
     says why (any script or ``on…`` handler: it could change the page, and
     a script holding ``<!--`` keeps a later ``</script>`` in the script for
@@ -921,12 +942,33 @@ def _html_drawn_srcs(text: str) -> "tuple[list[str], str]":
         def _doubt(self, why: str) -> None:
             self.unsure = self.unsure or why
 
+        def _close_implied(self, tag: str) -> None:
+            """What a browser closes itself before ``tag`` starts: the head
+            at the first part of the body, an open paragraph at a block.
+            Only when nothing a browser reads as text or never draws is open
+            inside them (``<head><noscript><img>``: a browser with scripts
+            on reads the noscript's tags as text), so a part this parser
+            cannot follow stays hidden (fail closed)."""
+            if not self.stack:
+                return
+            if self.stack[-1][0] == "head" and tag not in _HTML_HEAD_PARTS:
+                self.stack.pop()
+            if tag in _HTML_CLOSES_P:
+                for i in range(len(self.stack) - 1, -1, -1):
+                    t = self.stack[i][0]
+                    if t == "p":
+                        del self.stack[i:]
+                        break
+                    if t in _HTML_P_SCOPE or t in _HTML_UNDRAWN:
+                        break
+
         def handle_starttag(self, tag: str, attrs: "list[tuple[str, str | None]]") -> None:
             if self.stopped:
                 return
             if tag == "plaintext":
                 self.stopped = True
                 return
+            self._close_implied(tag)
             names = {k.lower(): (v or "") for k, v in attrs}
             if any(k.startswith("on") for k in names):
                 self._doubt("a script on the page could change what it shows")

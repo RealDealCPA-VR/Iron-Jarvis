@@ -129,19 +129,21 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it (v1.758.3)
+## A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it (v1.759.1)
 
 **Another app cannot get round the client check by naming a folder another
 way.** When Claude desktop, Claude Code or Codex hands Jarvis a task, asks
 for its result, starts a workflow or records a chat, Iron Jarvis now checks
 the folder where it really is, not only as the app wrote it. The same
 folder written with Windows' short name (`C:\CLIENT~1\HARTLE~1`), reached
-through a linked folder (a junction or a shortcut folder), or written as a
-path relative to the task's folder counts as the client's folder, and so
-does any folder inside it. A folder that holds a link into a client's folder
+through a linked folder, or written as a path relative to the task's folder
+counts as the client's folder, and so does any folder inside it. A folder that holds a link into a client's folder
 counts as the client's too. In each case the app gets only "It used client
 work, so the result stays in Iron Jarvis" and a link, as it does for the
-client's folder named plainly.
+client's folder named plainly. Your client list is checked the same way: a
+client folder you added through a linked folder or by its short name keeps
+that client's chats and tasks from every app that asks, also when an app
+looks up your work or asks what is running.
 
 - A task folder on another computer (a shared folder on the network or a
   network drive) is refused before anything is started, and Iron Jarvis
@@ -170,8 +172,11 @@ it.** Jarvis reads the page back after writing it, and now reads it the way
 a browser does. A chart is refused, and the page is not written (or put back
 as it was), when it would sit inside a hidden part (`hidden`, a style that
 hides it, a closed **details** section), inside an attribute's value, after
-`<plaintext>`, or as the stand-in a video, a canvas or a drawing shows when
-it cannot play. A page Jarvis cannot judge this way (it has a script, a
+`<plaintext>`, as the stand-in a video, a canvas or a drawing shows when
+it cannot play, or in a part a browser never shows (a list of suggestions
+for a box, ruby text's brackets, a frame set). A page that leaves out
+`</head>` or `</p>`, as web pages may, is read the way a browser closes
+them. A page Jarvis cannot judge this way (it has a script, a
 style sheet that hides things, or a linked style sheet) refuses too, and the
 refusal says why. A whole page you give Jarvis that starts with a comment,
 an `<?xml …?>` line or a byte-order mark is now written as it is, not shown
@@ -186,7 +191,9 @@ starting again from the sentence it was on, with the line that says why.
 
 **Not changed.** A link more than one folder deep inside a folder the app
 names is not followed. Your own pages and your own chats check folders the
-same way as before. This was not tried with the real Claude desktop or Codex
+same way as before: there, a client folder you added through a linked
+folder or by its short name is not matched with a chat or task another app
+recorded where that folder really is. This was not tried with the real Claude desktop or Codex
 apps.
 
 ---

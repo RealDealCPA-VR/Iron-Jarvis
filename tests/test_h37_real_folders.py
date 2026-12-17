@@ -413,3 +413,81 @@ def test_a_client_folder_recorded_by_another_spelling_still_holds_the_long_folde
     assert app_work.held_back(scene.platform, row, FEE, []) == "client", "the client list's junction"
     clean = _seeded(scene, _plain(tmp_path, "Elsewhere"), [])
     assert app_work.held_back(scene.platform, clean, FEE, []) == "", "the control"
+
+
+# --------------------------------------------------------------------------- #
+# every door to another app, and the owner's own walls, read the client list
+# where it really is (H-37 review: the record keeps the REAL folder now)
+# --------------------------------------------------------------------------- #
+def _kept_by(spelling: str, plain, holder: dict):
+    """``recorded`` for :func:`_client`: the client list keeps the folder by
+    a junction (``plain/kept-as``) or by its 8.3 short name."""
+    def kept_as(c):
+        holder["c"] = c
+        if spelling == "an 8.3 name":
+            return _short(c)
+        _junction(plain / "kept-as", c)
+        return str(plain / "kept-as")
+
+    return kept_as
+
+
+def _searched(scene, args: dict) -> str:
+    r = Door(scene, _key(scene, CLAUDE)).call("work_search", args)
+    assert r.status_code == 200, r.text
+    return r.json()["result"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_work_search_never_tells_a_chat_kept_where_a_client_folder_spelled_otherwise_really_is(
+        scene, tmp_path, monkeypatch, spelling):
+    holder: dict = {}
+    _client(tmp_path, monkeypatch, recorded=_kept_by(spelling, _plain(tmp_path), holder))
+    c = holder["c"]
+    kept = _record_chat(scene, [str(c)], "Quarterly follow-up notes")
+    assert _same(kept["folder"], c), "the record keeps the folder where it really is"
+    _record_chat(scene, [str(_plain(tmp_path, "Elsewhere"))], "Weekly garden plan")
+    assert "Weekly garden plan" in _searched(scene, {"query": "Weekly garden plan"}), "the control"
+    for args in ({"query": "Quarterly follow-up notes"}, {"folder": str(c)}):
+        assert "Quarterly follow-up" not in _searched(scene, args), (spelling, args)
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_running_work_is_never_told_to_an_app_where_a_client_folder_spelled_otherwise_really_is(
+        scene, tmp_path, monkeypatch, spelling):
+    from iron_jarvis.workmap import running
+
+    holder: dict = {}
+    _client(tmp_path, monkeypatch, recorded=_kept_by(spelling, _plain(tmp_path), holder))
+    c = holder["c"]
+    other = _plain(tmp_path, "Elsewhere")
+    monkeypatch.setattr(running, "_rows", lambda platform: [
+        {"where": "Chat › Code", "title": "Tidy the follow-up", "folder": os.path.realpath(c),
+         "waiting": False, "held": False},
+        {"where": "Chat › Code", "title": "Weekly garden plan", "folder": str(other),
+         "waiting": False, "held": False},
+    ])
+    text = running.running_block(scene.platform)
+    assert "Weekly garden plan" in text, "the control"
+    assert "Tidy the follow-up" not in text, spelling
+
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_an_app_runs_own_lookups_read_the_client_list_where_it_really_is(scene, tmp_path, monkeypatch, spelling):
+    """A task another app started looks up work behind that app's wall
+    (``turn.outside``, built by the agent runtime): the map its lookups load
+    (``lookup._load_map``) is the client list where it really is too."""
+    from iron_jarvis.workmap import lookup
+    from iron_jarvis.workmap.clients import TurnWall
+
+    holder: dict = {}
+    _client(tmp_path, monkeypatch, recorded=_kept_by(spelling, _plain(tmp_path), holder))
+    c = holder["c"]
+    other = _plain(tmp_path, "Elsewhere")
+    turn, cmap = lookup._load_map(scene.engine, TurnWall(ok=True, outside=True))
+    assert turn.ok and wall.may_tell(turn, cmap, folder=str(other)), "the control"
+    assert not wall.may_tell(turn, cmap, folder=os.path.realpath(c)), spelling
+    # The owner's own walls stay text only (never the disk).
+    inside = TurnWall(ok=True)
+    assert wall.map_for(inside, cmap) is cmap

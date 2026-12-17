@@ -312,13 +312,14 @@ def collapse(rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
 
 
 def _load_map(engine: Any, turn: Any) -> tuple[Any, Any]:
-    """The client map for a wall the caller already has; a map that cannot
+    """The client map for a wall the caller already has (another app's wall
+    reads it where it really is, ``wall.map_for``, H-37); a map that cannot
     be read FAILS CLOSED (``ok=False``, this exact folder only)."""
-    from .clients import TurnWall, store
+    from .clients import TurnWall, store, wall
     from .clients.store import ClientMap
 
     try:
-        cmap = store.load_map(engine)
+        cmap = wall.map_for(turn, store.load_map(engine))
         if not isinstance(cmap, ClientMap):
             raise TypeError("not a client map")
         return turn, cmap

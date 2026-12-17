@@ -10,7 +10,8 @@ block keeps to this exact folder, memory recall drops every chat passage).
 
 The rule (``may_tell``) is written out in the package docstring
 (``workmap/clients/__init__.py``, "The wall"). Text only: nothing here
-touches the disk (pinned with the disk calls patched to raise).
+touches the disk (pinned with the disk calls patched to raise), except
+the one exception below.
 
 One addition to the written rule, stricter only: a turn whose folder
 STRICTLY HOLDS a row's owned folder (a waiting home, a folder under a
@@ -18,6 +19,10 @@ Clients-type folder, a confirmed client's folder) spans it, even when the
 map did not say so (``ClientMap.spans`` knows only the folders it holds; the
 row's own path proves the Clients-type folder below the turn's). A chat on
 ``Documents`` is never told the titles under ``Documents\\Clients\\Smith``.
+
+One exception to "text only" (H-37): :func:`outside_and_map`, the wall of
+ANOTHER APP, reads the client list's own folders where they really are
+(``real.real_map``); every other wall here compares text.
 
 The turn in flight is a ContextVar, :data:`CURRENT`, mirroring
 ``providers/egress.LOCAL_ONLY`` and ``egress.scoped_frames``: the chat lanes
@@ -238,12 +243,35 @@ def outside_and_map(engine: Any) -> tuple[TurnWall, ClientMap]:
     connector) and the map: no folder and no words (that app's model wrote
     both, never the owner), marked ``outside``, so :func:`may_tell` rule 2b
     tells it nothing that has an owner of any kind. A map that cannot be
-    read answers no to everything (``ok=False`` with no folder). BLOCKING;
-    never raises."""
+    read answers no to everything (``ok=False`` with no folder).
+
+    H-37 (review): the map is the client list WHERE IT REALLY IS
+    (``real.real_map``: a client folder the owner added by a junction, a link
+    or an 8.3 short name is ALSO its real folder), because the doors to
+    another app keep a path where it really is (``reported._paths``,
+    ``mcpserver/app_work.task_folder``). Every such door asks here
+    (``work_search``, ``running_block``, a workflow step's wall,
+    ``app_work``), so none can compare a real path with a recorded spelling.
+    The ONE place in this module that asks the disk (only the client list's
+    own folders, never another computer's). BLOCKING; never raises."""
     turn, cmap = turn_and_map(engine, "", "")
     if not turn.ok:
         return TurnWall(ok=False, folder_key="", outside=True), store.EMPTY_MAP
-    return replace(turn, outside=True), cmap
+    turn = replace(turn, outside=True)
+    return turn, map_for(turn, cmap)
+
+
+def map_for(turn: Any, cmap: Any) -> Any:
+    """``cmap`` as ``turn`` must read it: for ANOTHER APP's wall
+    (``turn.outside``: an app's ``work_search``, a task or workflow run
+    another app started) the client list where it really is
+    (``real.real_map``, H-37); for every other wall the map as recorded
+    (text only). BLOCKING only for an outside wall; never raises."""
+    if not getattr(turn, "outside", False):
+        return cmap
+    from . import real
+
+    return real.real_map(cmap)
 
 
 def turn_wall(engine: Any, folder: object, user_text: object) -> TurnWall:
@@ -404,7 +432,7 @@ def tell_passages(
     if not wall.ok:
         return None
     try:
-        cmap = store.load_map(engine)
+        cmap = map_for(wall, store.load_map(engine))
         if not isinstance(cmap, ClientMap):
             return None
     except Exception:  # noqa: BLE001
@@ -729,6 +757,7 @@ __all__ = [
     "names_in",
     "narrowed",
     "on_owner_screen",
+    "map_for",
     "outside_and_map",
     "owners_of",
     "parent_folder",
