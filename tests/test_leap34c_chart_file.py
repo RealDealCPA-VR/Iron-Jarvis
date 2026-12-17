@@ -185,9 +185,14 @@ def test_a_chart_is_put_into_a_word_document_as_a_picture(app):
     assert 'descr="Sales by quarter"' in xml
 
 
+#: A picture a browser draws: the page's own <img> element, never the text
+#: of a markdown picture.
+_IMG = '<img src="data:image/png;base64,'
+
+
 @pytest.mark.parametrize("name,expect", [
     ("notes.md", "| Q1 | 10 | 4 |"),
-    ("page.html", "data:image/png;base64,"),
+    ("page.html", _IMG),
     ("notes.txt", "Q1"),
 ])
 def test_any_other_file_gets_the_chart_as_its_numbers_or_a_picture(app, name, expect):
@@ -197,6 +202,110 @@ def test_any_other_file_gets_the_chart_as_its_numbers_or_a_picture(app, name, ex
     assert res.ok, res.error
     text = (ws / name).read_text(encoding="utf-8")
     assert expect in text and "sales.chart.json" not in text
+    if name.endswith(".html"):
+        assert text.count(_IMG) == 1 and "![" not in text
+
+
+@pytest.mark.parametrize("name", ["page.html", "page.htm"])
+def test_a_whole_web_page_gets_the_chart_as_its_own_img_element(app, name):
+    """A page written whole (it starts <!DOCTYPE or <html) is written as it
+    is, with no markdown step: the chart goes in as a real <img>, its title
+    as the picture's words, and "placed" is said of it."""
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    page = ('<!DOCTYPE html><html><body>\n<p>Before</p>\n\n![Sales "A" <b>](sales.chart.json)\n\n'
+            "<p>After</p></body></html>")
+    res = write(platform, ctx, {"path": name, "content": page})
+    assert res.ok, res.error
+    assert "placed 1 chart(s) from sales.chart.json" in res.output
+    text = (ws / name).read_text(encoding="utf-8")
+    assert text.startswith("<!DOCTYPE html><html><body>\n<p>Before</p>") and "<p>After</p></body></html>" in text
+    assert text.count(_IMG) == 1 and "![" not in text and "sales.chart.json" not in text
+    assert 'alt="Sales &quot;A&quot; &lt;b&gt;">' in text
+    res = write(platform, ctx, {"path": "upper.html", "content": page.replace("<!DOCTYPE html>", "  <HTML>")})
+    assert res.ok and (ws / "upper.html").read_text(encoding="utf-8").count(_IMG) == 1
+
+
+def test_every_kind_of_file_shows_what_placed_says(app):
+    """The kind closed: for every writer, "placed N chart(s)" is said only of
+    what the written file shows, read back with the app's own reader: the
+    numbers in a file that takes a table (each writer that renders markdown,
+    and the ones that write the text as it is), a picture in Word and on a web
+    page, written from markdown or whole."""
+    from iron_jarvis.documents.readers import extract_text
+
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    body = "# Report\n\nBefore.\n\n![Sales](sales.chart.json)\n\nAfter."
+    page = "<!DOCTYPE html><html><body>\n<p>Before.</p>\n![Sales](sales.chart.json)\n<p>After.</p></body></html>"
+    for name in ("t.md", "t.txt", "t.rst", "t.pdf", "t.pptx", "t.docx", "t.html", "page.htm"):
+        res = write(platform, ctx, {"path": name, "content": page if name == "page.htm" else body})
+        assert res.ok, (name, res.error)
+        assert "placed 1 chart(s) from sales.chart.json" in res.output, name
+        if name.endswith(("html", "htm")):
+            text = (ws / name).read_text(encoding="utf-8")
+            assert text.count(_IMG) == 1 and "![" not in text, name
+        elif name.endswith(".docx"):
+            assert len(docx.Document(str(ws / name)).inline_shapes) == 1
+        else:
+            text = extract_text(ws / name)
+            assert all(w in text for w in ("North", "South", "Q1", "Q3", "12")), name
+            assert "chart.json" not in text and "IJCHART" not in text, name
+
+
+def test_a_chart_titled_with_brackets_is_still_a_picture_in_a_web_page(app):
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "eu.chart.json", "content": {**SALES, "title": "Sales [EU]"}}).ok
+    res = write(platform, ctx, {"path": "eu.html", "content": "Before.\n\n![](eu.chart.json)\n\nAfter."})
+    assert res.ok, res.error
+    assert "placed 1 chart(s) from eu.chart.json" in res.output
+    text = (ws / "eu.html").read_text(encoding="utf-8")
+    assert text.count(_IMG) == 1 and "![" not in text and 'alt="Sales (EU)"' in text
+
+
+@pytest.mark.parametrize("name,content", [
+    ("fence.html", "Before.\n\n```\n![Sales](sales.chart.json)\n```\n\nAfter."),
+    ("comment.html", "<!DOCTYPE html><html><body>\n<!--\n![Sales](sales.chart.json)\n-->\n</body></html>"),
+    ("script.html", "<html><body><script>\n![Sales](sales.chart.json)\n</script></body></html>"),
+    ("area.html", "<html><body><textarea>\n![Sales](sales.chart.json)\n</textarea></body></html>"),
+])
+def test_a_chart_a_web_page_would_not_draw_is_refused_and_the_file_put_back(app, name, content):
+    """The page is read back after the write: a chart that is there only as
+    words (a code block) or where a browser draws nothing (a comment, a
+    script, a text box) is refused, never counted as placed."""
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    res = write(platform, ctx, {"path": name, "content": content})
+    assert not res.ok and "the chart sales.chart.json could not be put in the page as a picture" in res.error
+    assert "nothing was written" in res.error and not (ws / name).exists()
+    (ws / name).write_text("<p>Kept.</p>", encoding="utf-8")
+    res = write(platform, ctx, {"path": name, "content": content})
+    assert not res.ok and (ws / name).read_text(encoding="utf-8") == "<p>Kept.</p>"
+
+
+def test_a_web_page_whose_writer_drops_the_picture_is_refused(app, monkeypatch):
+    from iron_jarvis.documents import tools as T
+
+    _a, platform, ctx, ws = app
+    assert write(platform, ctx, {"path": "sales.chart.json", "content": SALES}).ok
+    real = T.write_document
+
+    def drops(path, content, **kw):
+        # A writer that leaves the second of two pictures out.
+        first = content.index("![")
+        second = content.index("![", first + 1)
+        return real(path, content[:second] + "(gone)" + content[content.index(")", second) + 1:], **kw)
+
+    monkeypatch.setattr(T, "write_document", drops)
+    res = write(platform, ctx, {"path": "two.html", "content": (
+        "![Sales](sales.chart.json)\n\n![Sales](sales.chart.json)"
+    )})
+    assert not res.ok and "could not be put in the page as a picture" in res.error
+    assert not (ws / "two.html").exists()
+    monkeypatch.setattr(T, "write_document", real)
+    res = write(platform, ctx, {"path": "two.html", "content": "![Sales](sales.chart.json)\n\n![Sales](sales.chart.json)"})
+    assert res.ok and "placed 2 chart(s)" in res.output
+    assert (ws / "two.html").read_text(encoding="utf-8").count(_IMG) == 2
 
 
 #: A chart line with words directly above and below it, no blank line: the
@@ -233,9 +342,11 @@ def test_a_chart_line_with_words_right_above_and_below_stands_as_its_own_block(a
     assert res.ok, res.error
     text = (ws / name).read_text(encoding="utf-8").replace("\r\n", "\n")
     if name == "page.html":
-        # The picture is not inside the words' paragraph.
+        # The picture is not inside the words' paragraph, and it is a real
+        # <img>, not the text of a markdown picture.
         para = re.search(r"<p>[^<]*Here is the chart:.*?</p>", text, re.S)
-        assert para and "<img" not in para.group(0) and "data:image/png;base64," in text
+        assert para and "<img" not in para.group(0)
+        assert text.count(_IMG) == 1 and "![" not in text
         return
     # The numbers table has a blank line above its title and below its last row,
     # so neither neighbour becomes a row or a heading of it.

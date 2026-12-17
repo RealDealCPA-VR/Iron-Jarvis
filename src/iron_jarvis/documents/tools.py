@@ -538,9 +538,11 @@ class WriteDocumentTool(Tool):
             # Idea 34-c: a saved chart placed by a line ![title](x.chart.json),
             # read (through the read gate) BEFORE anything is written.
             content, wanted = _place_charts(written["content"], target, args.get("kind"), ctx)
-            pictures = [w for w in wanted if not w.get("inline")]
-            # A Word document's pictures go in after the write; what was there
-            # before is held so a placeholder never reaches the user.
+            pictures = [w for w in wanted if w["how"] != "table"]
+            # A Word document's pictures go in after the write, and a web
+            # page's are looked for in what was written; what was there before
+            # is held so a placeholder or an undrawn picture never reaches the
+            # user.
             prior = target.read_bytes() if pictures and target.is_file() else None
             out = write_document(
                 target,
@@ -551,11 +553,11 @@ class WriteDocumentTool(Tool):
             )
             if pictures:
                 try:
-                    done = _put_chart_pictures(out, pictures)
+                    done = _put_chart_pictures(out, pictures) | _html_pictures_drawn(out, pictures)
                 except BaseException:
                     _put_back(out, prior)
                     raise
-                placed.extend(w for w in wanted if w.get("inline") or w["token"] in done)
+                placed.extend(w for w in wanted if w["how"] == "table" or w["token"] in done)
             else:
                 placed.extend(wanted)
             return out
@@ -743,6 +745,7 @@ def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "t
     kind. Each chart is read through the read gate; one that cannot be read
     raises :class:`ChartPlaceRefused` before anything is written. BLOCKING."""
     import base64
+    import html as html_mod
 
     from .chart_file import PLACE_RX, STRAY_RX, ChartRefused, chart_table, read_chart, render_png, title_of
 
@@ -752,6 +755,8 @@ def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "t
     if fmt in ("xlsx", "xlsm", "csv", "json", "yaml", "yml"):
         return content, []
     wanted: list[dict[str, Any]] = []
+    # The same test as writers._write_html: a whole page is written untouched.
+    page = fmt in ("html", "htm") and content.lstrip().lower().startswith(("<!doctype", "<html"))
 
     def one(m: "re.Match[str]") -> str:
         if len(wanted) >= _MAX_PLACED:
@@ -770,13 +775,20 @@ def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "t
         title = m.group(1).strip() or title_of(chart)
         entry = {"name": p.name, "title": title, "chart": chart, "token": _CHART_TOKEN.format(n=len(wanted) + 1)}
         if fmt == "docx":
-            wanted.append(entry)
+            wanted.append({**entry, "how": "docx"})
             return _own_block(content, m, entry["token"])
         if fmt in ("html", "htm"):
             png = base64.b64encode(render_png(chart)).decode("ascii")
-            wanted.append({**entry, "inline": True})
-            return _own_block(content, m, f"![{title}](data:image/png;base64,{png})")
-        wanted.append({**entry, "inline": True})
+            wanted.append({**entry, "how": "html", "src": f"data:image/png;base64,{png}"})
+            if page:
+                # A whole page is written as it is, with no markdown step:
+                # the picture goes in as the page's own <img> element.
+                alt = html_mod.escape(title, quote=True)
+                return _own_block(content, m, f'<img src="data:image/png;base64,{png}" alt="{alt}">')
+            # A bracket in the title would end the markdown picture early.
+            alt = title.replace("[", "(").replace("]", ")")
+            return _own_block(content, m, f"![{alt}](data:image/png;base64,{png})")
+        wanted.append({**entry, "how": "table"})
         return _own_block(content, m, chart_table(chart))
 
     out = PLACE_RX.sub(one, content)
@@ -809,7 +821,7 @@ def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]
     picture's alternative text. Saved beside, then swapped. Returns the
     placeholders replaced; one left anywhere in the document raises
     :class:`ChartPlaceRefused` with nothing saved. BLOCKING."""
-    todo = [w for w in wanted if not w.get("inline")]
+    todo = [w for w in wanted if w["how"] == "docx"]
     if not todo:
         return set()
     import docx
@@ -842,6 +854,37 @@ def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]
         raise ChartPlaceRefused(f"the chart {names} could not be put in the document as a picture")
     with atomic_target(path) as tmp:
         doc.save(str(tmp))
+    return done
+
+
+#: Parts of a web page a browser never draws an <img> in.
+_HTML_UNDRAWN_RX = re.compile(
+    r"<!--.*?(?:-->|\Z)|<(script|style|textarea|title|template|noscript|xmp|iframe|noembed|noframes)\b.*?(?:</\1\s*>|\Z)",
+    re.I | re.S,
+)
+
+
+def _html_pictures_drawn(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]":
+    """Idea 34-c: the web page *path* read back after the write: each chart
+    placed in it must be there as a real ``<img>`` element a browser draws
+    (not its markdown text, nor inside a comment, a script, a code block's
+    words). Returns the charts found; one missing raises
+    :class:`ChartPlaceRefused`, so "placed" is said only of a picture the page
+    shows. BLOCKING."""
+    todo = [w for w in wanted if w["how"] == "html"]
+    if not todo:
+        return set()
+    drawn = _HTML_UNDRAWN_RX.sub(" ", path.read_text(encoding="utf-8", errors="replace"))
+    done: set[str] = set()
+    left: list[dict[str, Any]] = []
+    for src in dict.fromkeys(w["src"] for w in todo):
+        same = [w for w in todo if w["src"] == src]
+        found = len(re.findall(r'<img\s[^>]*\bsrc="' + re.escape(src) + '"', drawn))
+        done.update(w["token"] for w in same[:found])
+        left += same[found:]
+    if left:
+        names = ", ".join(sorted({w["name"] for w in left}))
+        raise ChartPlaceRefused(f"the chart {names} could not be put in the page as a picture")
     return done
 
 

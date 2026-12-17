@@ -175,8 +175,9 @@ its name in the chat's list of files. Nothing new to turn on.
   chart", "add the Q4 figures"). To put a chart into a document, ask for it:
   a Word document or a web page gets it as a picture, any other document as
   a table of its numbers, each standing apart from the words around it. A
-  chart that cannot be read, or that sits inside a list or a sentence, writes
-  nothing, and Jarvis says why.
+  chart that cannot be read, that sits inside a list or a sentence, or that
+  the page would not show as a picture (inside a code block or a comment),
+  writes nothing, and Jarvis says why.
 - **Versions.** A workbook and a chart keep versions the way a document
   does: the version line, **Versions**, **Compare** (every cell that changed,
   as *Data!B3: 55*; for a chart, its shape, title and numbers) and **Restore
