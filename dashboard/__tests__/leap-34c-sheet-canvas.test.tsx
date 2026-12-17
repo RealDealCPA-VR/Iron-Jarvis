@@ -22,7 +22,7 @@ vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: [], connected: t
 
 import { ApiError } from "@/lib/api";
 import { DocCanvas } from "@/components/canvas/DocCanvas";
-import { OPEN_IN_EXCEL_LINE, cellText, shownValue } from "@/components/canvas/SheetCanvas";
+import { OPEN_IN_EXCEL_LINE, cellText, shownValue, type SheetView } from "@/components/canvas/SheetCanvas";
 import {
   canvasForSend,
   cellName,
@@ -34,7 +34,7 @@ import {
 
 const PATH = "C:\\work\\book.xlsx";
 const SHA = "d".repeat(64);
-const VIEW = {
+const VIEW: SheetView = {
   kind: "sheet",
   path: PATH,
   name: "book.xlsx",
@@ -65,7 +65,7 @@ const LISTING = {
   current_sha256: SHA,
   current_n: 2,
 };
-let view: typeof VIEW = VIEW;
+let view: SheetView = VIEW;
 
 beforeEach(() => {
   view = VIEW;

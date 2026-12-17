@@ -85,7 +85,9 @@ describe("the selection's words and bounds", () => {
     expect(selectionWords(["t:1"], TREE.blocks)).toBe("1 table");
     expect(selectionWords(["p:1", "t:1", "p:2"], TREE.blocks)).toBe("1 table and 2 paragraphs");
     expect(blocksBetween(["p:1", "t:1", "p:2"], "p:2", "p:1")).toEqual(["p:1", "t:1", "p:2"]);
-    expect(isCanvasFile("a.DOCX") && isCanvasFile("b.md") && !isCanvasFile("c.pdf") && !isCanvasFile("d.xlsx")).toBe(true);
+    expect(isCanvasFile("a.DOCX") && isCanvasFile("b.md") && !isCanvasFile("c.pdf") && !isCanvasFile("e.csv")).toBe(true);
+    // 34-c: a workbook and a saved chart open on the canvas too.
+    expect(isCanvasFile("d.xlsx") && isCanvasFile("f.chart.json") && !isCanvasFile("g.json")).toBe(true);
     setCanvasSelection({ path: PATH, block_ids: ["t:1", "DROP TABLE", ...Array(80).fill("p:1")], text: "x".repeat(9000), sha256: SHA });
     const sent = canvasForSend()!;
     expect(sent.block_ids[0]).toBe("t:1");

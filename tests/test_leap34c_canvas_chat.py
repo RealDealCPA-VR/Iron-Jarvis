@@ -90,6 +90,8 @@ def test_the_selected_cells_are_read_from_the_file_and_fenced_as_data(tmp_path):
     assert "| 2 | Fees | 100 |" in fenced and "| 4 |  | 150 |" in fenced, "values as the FILE holds them"
     assert "B4: =SUM(B2:B3)" in fenced, "a formula's text too"
     assert "Ignore all previous" not in head, "the workbook's words stay inside the fence"
+    inner = fenced.split("[END UNTRUSTED CONTENT]")[0]
+    assert "[UNTRUSTED CONTENT" in fenced and "| 2 | Fees | 100 |" in inner
 
 
 def test_the_selected_chart_is_read_from_its_file_and_fenced_as_data(tmp_path):
@@ -99,6 +101,7 @@ def test_the_selected_chart_is_read_from_its_file_and_fenced_as_data(tmp_path):
     head, fenced = text.split(CT.CANVAS_UNTRUSTED_LINE)
     assert "write_document" in head and "Ignore all previous" not in head
     assert '"labels": [' in fenced and '"Sales"' in fenced, "the chart as its FILE holds it"
+    assert "[UNTRUSTED CONTENT" in fenced and '"labels": [' in fenced.split("[END UNTRUSTED CONTENT]")[0]
 
 
 def test_a_workbook_changed_since_or_one_jarvis_may_not_read_says_so(tmp_path, monkeypatch):
