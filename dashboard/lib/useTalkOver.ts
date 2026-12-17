@@ -15,6 +15,10 @@
  *   (`tts.cancel()`), and what they go on to say is kept and sent on the
  *   pause, as always. What the mic heard while the voice read and nobody
  *   talked over it is dropped (`dropHeard`): it was the voice itself.
+ * - A reading handed to this computer's own voice part way (the natural
+ *   voice or OpenAI's could not read it) holds the mic from then on: `useTTS`
+ *   reports `engine: "system"` for it, and what the mic heard over the
+ *   in-page voice before that is dropped.
  * - Esc stops a reply being read aloud: `useTTS` owns that key, so it works
  *   on every page that reads aloud, not only here.
  */
@@ -57,13 +61,21 @@ export function useTalkOver(opts: {
   // voice does, so echo cancelling hears it and talking over it works too.
   const bargeInOn = voiceMode && (tts.engine === "this_pc" || tts.engine === "openai");
   const bargedRef = useRef(false);
+  // The mic was opened over an in-page voice during this reading. When the
+  // reading is then handed to this computer's own voice (`engine` turns
+  // "system": the in-page voice failed), the mic is held at once and what it
+  // heard over the voice is dropped: it was the voice itself.
+  const overRef = useRef(false);
 
   // A new reading, or a new turn (the words said over the last one were
   // sent), starts with no talk-over yet. Runs before the effects below.
   const wasSpeakingRef = useRef(false);
   const wasBusyRef = useRef(false);
   useEffect(() => {
-    if (tts.speaking && !wasSpeakingRef.current) bargedRef.current = false;
+    if (tts.speaking && !wasSpeakingRef.current) {
+      bargedRef.current = false;
+      overRef.current = false;
+    }
     if (busy && !wasBusyRef.current) bargedRef.current = false;
     wasSpeakingRef.current = tts.speaking;
     wasBusyRef.current = busy;
@@ -73,6 +85,7 @@ export function useTalkOver(opts: {
   useEffect(() => {
     if (!voiceMode) return;
     if (tts.speaking && bargeInOn) {
+      overRef.current = true;
       if (!dictation.listening) {
         dictation.reset();
         onHeardReset();
@@ -88,6 +101,10 @@ export function useTalkOver(opts: {
     }
     if (busy || tts.speaking) {
       dictation.stop();
+      if (tts.speaking && overRef.current && !bargedRef.current) {
+        dictation.reset();
+        onHeardReset();
+      }
     } else if (dictation.listening) {
       // The voice finished by itself: what was heard over it is dropped.
       if (!bargedRef.current) {
@@ -113,7 +130,7 @@ export function useTalkOver(opts: {
   }, [dictation.interim, bargeInOn, tts.speaking]);
 
   const dropHeard = useCallback(
-    () => bargeInOn && tts.speaking && !bargedRef.current,
+    () => tts.speaking && !bargedRef.current && (bargeInOn || overRef.current),
     [bargeInOn, tts.speaking],
   );
   return { bargeInOn, dropHeard };

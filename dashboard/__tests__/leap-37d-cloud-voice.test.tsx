@@ -326,6 +326,104 @@ describe("Voice Chat over OpenAI's voice", () => {
   });
 });
 
+describe("Voice Chat when the reading is handed to this computer's own voice", () => {
+  // This computer's own voice plays outside the page, where echo cancelling
+  // cannot hear it: once any of a reading is handed to it (OpenAI's voice or
+  // the natural voice could not read a sentence), the page is told it reads,
+  // the mic is held, and what the mic heard over the in-page voice is dropped.
+  function liveSynth() {
+    const synth = {
+      getVoices: () => [],
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      cancel: vi.fn(),
+      speak: vi.fn((u: { text: string; onstart?: () => void }) => {
+        spoken.push(u.text);
+        synth.speaking = true;
+        u.onstart?.();
+      }),
+      speaking: false,
+      pending: false,
+    };
+    Object.defineProperty(window, "speechSynthesis", { value: synth, configurable: true });
+    return synth;
+  }
+
+  function mic() {
+    const m = {
+      listening: false,
+      interim: "",
+      start: vi.fn(() => void (m.listening = true)),
+      stop: vi.fn(() => void (m.listening = false)),
+      reset: vi.fn(),
+    };
+    return m;
+  }
+
+  async function handOff(status: unknown, engine: "openai" | "this_pc") {
+    H.status = status;
+    const synth = liveSynth();
+    speakAnswer = (b) =>
+      b.engine === engine && b.text === "Two here."
+        ? { ok: false, status: 503, detail: "The voice could not read it, so this computer's own voice read it." }
+        : { ok: true, status: 200 };
+    const m = mic();
+    const heardReset = vi.fn();
+    const { result, rerender } = renderHook(
+      (p: { interim: string }) => {
+        const tts = useTTS({ threadId: "t1", localOnly: false });
+        const talk = useTalkOver({
+          voiceMode: true,
+          busy: false,
+          tts,
+          dictation: { ...m, interim: p.interim },
+          onHeardReset: heardReset,
+        });
+        return { tts, talk };
+      },
+      { initialProps: { interim: "" } },
+    );
+    await waitFor(() => expect(result.current.tts.engine).toBe(engine));
+    act(() => result.current.tts.speak("One here. Two here."));
+    // The first sentence plays in the page: talk-over is on, the mic is open.
+    await waitFor(() => expect(played()).toEqual([`${engine}:One here.`]));
+    await waitFor(() => expect(result.current.talk.bargeInOn).toBe(true));
+    expect(m.listening).toBe(true);
+    for (const f of [m.start, m.stop, m.reset, heardReset]) f.mockClear();
+    // The second could not be read: this computer's own voice reads it.
+    act(() => sources[0].onended?.());
+    await waitFor(() => expect(spoken).toEqual(["Two here."]));
+    await waitFor(() => expect(result.current.tts.engine).toBe("system"));
+    expect(result.current.tts.speaking).toBe(true);
+    expect(result.current.talk.bargeInOn).toBe(false);
+    expect(m.listening).toBe(false);
+    expect(m.stop).toHaveBeenCalled();
+    expect(m.reset).toHaveBeenCalled();
+    expect(heardReset).toHaveBeenCalled();
+    // What the mic hears now is that voice: it never stops the reading and
+    // never reaches the message box.
+    expect(result.current.talk.dropHeard()).toBe(true);
+    const cancels = synth.cancel.mock.calls.length;
+    rerender({ interim: "two here" });
+    await settle();
+    expect(synth.cancel.mock.calls.length).toBe(cancels);
+    expect(m.start).not.toHaveBeenCalled();
+    expect(m.listening).toBe(false);
+    // The next reading starts on the chosen voice again.
+    synth.speaking = false;
+    act(() => result.current.tts.speak("A new reply."));
+    await waitFor(() => expect(result.current.tts.engine).toBe(engine));
+  }
+
+  it("OpenAI's voice fails part way (natural voice not downloaded): the mic is held and the page says this computer's own voice reads", async () => {
+    await handOff(OPENAI_SYSTEM_BACK, "openai");
+  });
+
+  it("the natural voice fails part way (37-a): the same", async () => {
+    await handOff(NATURAL, "this_pc");
+  });
+});
+
 describe("Settings › Voice: OpenAI voice", () => {
   const opts = [
     { value: "this_pc", label: "Natural voice on this PC (default)" },

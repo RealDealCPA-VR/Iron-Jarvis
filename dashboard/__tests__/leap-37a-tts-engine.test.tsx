@@ -523,8 +523,13 @@ describe("useTTS with the natural voice", () => {
     const real = Date.now.bind(Date);
     const later = vi.spyOn(Date, "now").mockImplementation(() => real() + 20_000);
     try {
+      const before = (H.calls.filter((c) => c[1] === "/voice/speak/status").length);
       act(() => result.current.resetStream()); // the answer is old: asked again
-      await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+      await waitFor(() => expect(H.calls.filter((c) => c[1] === "/voice/speak/status").length).toBe(before + 1));
+      await settle();
+      // 37-d review: this computer's own voice still reads, so the page is
+      // told it reads (Voice Chat holds the mic), not the voice just found.
+      expect(result.current.engine).toBe("system");
       act(() => result.current.speakMore("Turn two starts here.", true));
       await settle();
       expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(0);
@@ -538,6 +543,7 @@ describe("useTTS with the natural voice", () => {
       });
       await waitFor(() => expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(1));
       expect(spoken.at(-1)).toBe("Turn two starts here.");
+      expect(result.current.engine).toBe("this_pc");
     } finally {
       later.mockRestore();
     }
@@ -556,8 +562,11 @@ describe("useTTS with the natural voice", () => {
     const page = window.speechSynthesis as unknown as { pending: boolean; speaking?: boolean };
     page.speaking = true; // reading it now
     H.status = READY;
+    const before = (H.calls.filter((c) => c[1] === "/voice/speak/status").length);
     act(() => void window.dispatchEvent(new Event(NATURAL_VOICE_CHANGED)));
-    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    await waitFor(() => expect(H.calls.filter((c) => c[1] === "/voice/speak/status").length).toBe(before + 1));
+    await settle();
+    expect(result.current.engine).toBe("system"); // this computer's own voice still reads
     act(() => result.current.speakMore("The first sentence is here. The third one. And a fourth.", true));
     await settle();
     expect(spoken).toEqual(["The first sentence is here.", "The third one.", "And a fourth."]);
@@ -577,8 +586,11 @@ describe("useTTS with the natural voice", () => {
     const page = window.speechSynthesis as unknown as { pending: boolean; speaking?: boolean };
     page.speaking = true; // reading it now
     H.status = READY;
+    const before = (H.calls.filter((c) => c[1] === "/voice/speak/status").length);
     act(() => void window.dispatchEvent(new Event(NATURAL_VOICE_CHANGED)));
-    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    await waitFor(() => expect(H.calls.filter((c) => c[1] === "/voice/speak/status").length).toBe(before + 1));
+    await settle();
+    expect(result.current.engine).toBe("system"); // this computer's own voice still reads
     act(() => result.current.speakMore("The first sentence is here. The third one. And a fo", false));
     await settle();
     expect(spoken).toEqual(["The first sentence is here.", "The third one."]);

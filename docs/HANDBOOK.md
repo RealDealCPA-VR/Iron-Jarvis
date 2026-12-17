@@ -147,7 +147,9 @@ this PC. It starts off, and it is never used unless you pick it.
   this PC reads them (this computer's own voice until the natural voice is
   downloaded), and the chat says why, once for each chat. A saved chat that
   is Local only is kept here even when the page does not say so, and a
-  saved chat or run whose switch cannot be read counts as Local only.
+  saved chat or run whose switch cannot be read counts as Local only. A
+  sentence still waiting its turn when you switch a chat to Local only is
+  not sent either.
 - **When OpenAI cannot read it.** If OpenAI cannot be reached, does not
   answer within 20 seconds, does not accept the key, has reached your key's
   limit or answers with an error, the chat says so in one line that names
@@ -155,7 +157,9 @@ this PC. It starts off, and it is never used unless you pick it.
   this computer's own voice read it."), and this PC's voice reads the rest of
   that reply. It is never sent to another service.
 - **Stopping it.** Esc, the stop button, and talking over it in Voice Chat
-  stop it at once, as they stop the natural voice.
+  stop it at once, as they stop the natural voice. Once this computer's own
+  voice takes over a reply part way, Voice Chat holds the microphone while
+  it reads, so that voice's words are never taken for yours.
 - **Undo.** Like every setting, the change has Undo.
 
 ---

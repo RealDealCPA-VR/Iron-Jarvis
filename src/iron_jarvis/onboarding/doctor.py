@@ -1527,7 +1527,7 @@ def check_natural_voice(platform, *, probe: bool = True) -> dict:
         _NATURAL_VOICE.clear()
         _NATURAL_VOICE.update({"key": key, "ok": ok, "detail": detail, "at": _time.monotonic()})
     if ok:
-        return _result(name, True, "The natural voice reads replies on this PC.", level=RECOMMENDED)
+        return _result(name, True, "The natural voice is ready on this PC.", level=RECOMMENDED)
     return _result(
         name, False,
         f"The natural voice could not start ({detail[:200]}); this computer's own voice reads replies.",

@@ -246,7 +246,7 @@ def test_the_doctor_check_starts_nothing_until_it_is_downloaded_and_names_a_voic
     assert svc.started == 0
     # The real check speaks one word through the worker; a pass is kept.
     row = D.check_natural_voice(platform)
-    assert row["ok"] is True and "reads replies on this PC" in row["detail"]
+    assert row["ok"] is True and row["detail"] == "The natural voice is ready on this PC."
     assert svc.started == 1
     svc.shutdown()
     assert D.check_natural_voice(platform)["ok"] is True

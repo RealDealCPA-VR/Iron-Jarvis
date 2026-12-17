@@ -375,3 +375,27 @@ def test_stop_drops_a_sentence_openai_is_still_making(client, monkeypatch):
     hold.set()
     t.join(30)
     assert got["r"].status_code == 409
+
+
+
+def test_a_sentence_waiting_in_the_queue_is_not_sent_once_the_chat_turned_local_only(client, monkeypatch):
+    """Local only is read again when the sentence reaches the front of the
+    queue, just before it would be sent: a chat switched to Local only after
+    the sentence arrived (while it waited behind others) sends nothing. The
+    saved switch reads "not Local only" for the first look (on arrival) and
+    "Local only" for every later one."""
+    _key(client)
+    _pick(client)
+    from iron_jarvis.providers import egress
+
+    looks: list[str] = []
+
+    def read(engine, tid):
+        looks.append(tid)
+        return len(looks) > 1
+
+    monkeypatch.setattr(egress, "thread_local_only_read", read)
+    calls = _net(monkeypatch)
+    r = client.post("/voice/speak", json={"text": "Waited its turn.", "thread_id": "t-switch", "reply": "r1"})
+    _refused(r, calls)
+    assert looks == ["t-switch", "t-switch"]  # on arrival, and again at its turn

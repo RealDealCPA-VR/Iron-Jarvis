@@ -397,7 +397,8 @@ def register(app: FastAPI, d) -> None:
         does not ask of the natural voice (``engine: "this_pc"``) is read by
         OpenAI, except for a Local only chat or run: 409 ``local_only`` with
         :data:`voice_speak.KEPT_HERE` (``SpeechKeptHere``), decided before
-        the key is read. A failure is 503 with words that name OpenAI; it is
+        the key is read and again when the sentence reaches the front of the
+        queue (just before it would be sent). A failure is 503 with words that name OpenAI; it is
         never sent anywhere else."""
         text = str(body.text or "")
         if len(text.strip()) > _vs.MAX_CHARS:
@@ -406,9 +407,11 @@ def register(app: FastAPI, d) -> None:
         cloud_asked = (
             _vs.backend_of(d.platform.config) == _vs.CLOUD and want != "this_pc" and not body.sample
         )
-        if cloud_asked:
-            # Local only is decided FIRST: before the key is read, before
-            # anything could be sent.
+
+        async def keep_here() -> None:
+            """Local only refuses the sentence (409 ``local_only``): the chat
+            says so, its saved switch says so or cannot be read, or the run
+            is Local only."""
             from ...providers import egress as _egress
 
             keep = await _egress.effective_local_only(
@@ -419,6 +422,11 @@ def register(app: FastAPI, d) -> None:
             if keep:
                 words = await asyncio.to_thread(_vs.kept_here_words, d.platform)
                 raise SpeechKeptHere(_vs.CLOUD, "OpenAI", words)
+
+        if cloud_asked:
+            # Local only is decided FIRST: before the key is read, before
+            # anything could be sent.
+            await keep_here()
         cap = await asyncio.to_thread(_vs.speak_capability, d.platform)
         if cloud_asked and cap["engine"] == _vs.CLOUD:
             key = await asyncio.to_thread(_vs.openai_key, d.platform)
@@ -428,6 +436,10 @@ def register(app: FastAPI, d) -> None:
             local = cap["fallback"]
 
             async def cloud(sentence: str) -> bytes:
+                # Again at the front of the queue: a sentence that waited
+                # behind others is not sent once the chat or run turned
+                # Local only meanwhile.
+                await keep_here()
                 return await _vs.speak_cloud(sentence, key, local)
 
             try:

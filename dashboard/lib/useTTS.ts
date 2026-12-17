@@ -325,6 +325,23 @@ export function useTTS(context?: TTSContext): UseTTS {
   // A reading that left OpenAI's voice (Local only, a failure, or another
   // voice was still reading) stays off it until the next reading starts.
   const cloudOffRef = useRef(false);
+  // What the page is told reads now: a reading that left OpenAI's voice is
+  // read by this PC's voice (`fallback`), and a reading any part of which was
+  // handed to this computer's own voice is read by that voice ("system"),
+  // whatever was chosen, until the next reading starts. Voice Chat's
+  // talk-over follows `engine`: this computer's own voice plays outside the
+  // page, where echo cancelling cannot hear it, so the mic must be held
+  // (37-a's natural-voice fall back and 37-d's OpenAI fall back alike).
+  const [cloudLeft, setCloudLeft] = useState(false);
+  const [systemHolds, setSystemHolds] = useState(false);
+  const leaveCloud = useCallback(() => {
+    cloudOffRef.current = true;
+    setCloudLeft(true);
+  }, []);
+  const backToCloud = useCallback(() => {
+    cloudOffRef.current = false;
+    setCloudLeft(false);
+  }, []);
   // The Local only line is shown once per chat or run, not on every reply.
   const keptShownRef = useRef<string | null>(null);
   // v1.323.0: the reply being read aloud. The ref is the truth for the
@@ -484,6 +501,7 @@ export function useTTS(context?: TTSContext): UseTTS {
       }
     }
     setSystemSpeaking(false);
+    setSystemHolds(false);
     lastSpokenRef.current = "";
     hushedRef.current = true;
     readTokenRef.current += 1;
@@ -560,6 +578,9 @@ export function useTTS(context?: TTSContext): UseTTS {
       onDone?.();
       return;
     }
+    // This reading is now (partly) this computer's own voice's: the page is
+    // told so before it starts, so Voice Chat holds the mic.
+    setSystemHolds(true);
     const u = new SpeechSynthesisUtterance(sentence);
     if (voiceRef.current) u.voice = voiceRef.current;
     u.rate = VOICE_PERSONA.rate;
@@ -597,7 +618,7 @@ export function useTTS(context?: TTSContext): UseTTS {
   // and the one line says why when it is a failure or a Local only refusal.
   // It is never sent anywhere else.
   cloudBackRef.current = (items: Handed[], words: string, status: number) => {
-    cloudOffRef.current = true;
+    leaveCloud();
     if (words.startsWith(CLOUD_COULD_NOT)) setNote(words);
     else if (status === 409 && words) showKept(words);
     void refreshStatus();
@@ -629,7 +650,7 @@ export function useTTS(context?: TTSContext): UseTTS {
       // know). A reading another voice has begun stays with that voice.
       if (engineRef.current === "openai" && !cloudOffRef.current && !fellBackRef.current) {
         if (contextRef.current.localOnly === true) {
-          cloudOffRef.current = true;
+          leaveCloud();
           showKept(keptHereRef.current);
         } else {
           const s = synth();
@@ -637,7 +658,7 @@ export function useTTS(context?: TTSContext): UseTTS {
             cloud().enqueue(sentence, onDone);
             return;
           }
-          cloudOffRef.current = true;
+          leaveCloud();
         }
       }
       const natural =
@@ -654,7 +675,7 @@ export function useTTS(context?: TTSContext): UseTTS {
     },
     // showKept reads only refs and a state setter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enqueueSystem, player, cloud],
+    [enqueueSystem, player, cloud, leaveCloud],
   );
 
   /** A new reply starts reading: an old answer about the voice is asked again. */
@@ -679,7 +700,8 @@ export function useTTS(context?: TTSContext): UseTTS {
       playerRef.current?.cancel();
       cloudRef.current?.cancel();
       fellBackRef.current = false;
-      cloudOffRef.current = false;
+      backToCloud();
+      setSystemHolds(false);
       freshen();
       // v1.323.0: that cancel ended any read-aloud too — its key goes with it.
       if (readingKeyRef.current !== null) {
@@ -692,7 +714,7 @@ export function useTTS(context?: TTSContext): UseTTS {
       if (!sentences.length) return;
       sentences.forEach((sentence) => enqueueUtterance(sentence, undefined, true));
     },
-    [enqueueUtterance, freshen],
+    [enqueueUtterance, freshen, backToCloud],
   );
 
   const resetStream = useCallback(() => {
@@ -702,11 +724,14 @@ export function useTTS(context?: TTSContext): UseTTS {
     // voice has finished what it was handed (resetStream cancels nothing):
     // never two voices at once.
     const s = synth();
-    if (!(s?.speaking || s?.pending)) fellBackRef.current = false;
+    if (!(s?.speaking || s?.pending)) {
+      fellBackRef.current = false;
+      setSystemHolds(false);
+    }
     // 37-d: back to OpenAI's voice only once no other voice still reads.
-    if (!(s?.speaking || s?.pending || playerRef.current?.busy)) cloudOffRef.current = false;
+    if (!(s?.speaking || s?.pending || playerRef.current?.busy)) backToCloud();
     freshen();
-  }, [freshen]);
+  }, [freshen, backToCloud]);
 
   const speakMore = useCallback(
     (fullText: string, flush = false, force = false) => {
@@ -749,7 +774,8 @@ export function useTTS(context?: TTSContext): UseTTS {
       playerRef.current?.cancel();
       cloudRef.current?.cancel();
       fellBackRef.current = false;
-      cloudOffRef.current = false;
+      backToCloud();
+      setSystemHolds(false);
       freshen();
       // A later auto-speak of the same reply is not a duplicate of this.
       lastSpokenRef.current = "";
@@ -771,14 +797,20 @@ export function useTTS(context?: TTSContext): UseTTS {
         ),
       );
     },
-    [cancel, enqueueUtterance, freshen],
+    [cancel, enqueueUtterance, freshen, backToCloud],
   );
 
   const clearNote = useCallback(() => setNote(null), []);
 
-  // 37-d: a Local only chat or run is read by this PC's voice, so that is
-  // the voice this page reads with (Voice Chat's talk-over follows it).
-  const shownEngine: ReadingEngine = engine === "openai" && context?.localOnly === true ? fallback : engine;
+  // 37-d: the voice that really reads this reading (Voice Chat's talk-over
+  // follows it): this computer's own once any of it was handed to that voice;
+  // this PC's (`fallback`) for a Local only chat or run, or once the reading
+  // left OpenAI's voice; else the chosen one.
+  const shownEngine: ReadingEngine = systemHolds
+    ? "system"
+    : engine === "openai" && (context?.localOnly === true || cloudLeft)
+      ? fallback
+      : engine;
   return {
     supported: browserSpeech || engine !== "system",
     engine: shownEngine,
