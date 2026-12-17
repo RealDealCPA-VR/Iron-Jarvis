@@ -274,7 +274,11 @@ def test_known_window_tools_trim_what_an_unpriced_plan_would_have_sent(tmp_path,
     """The point of pricing them: at a known window whose room the tools eat,
     the step carries FEWER earlier results than the same plan without them
     would — so the request fits the window it was planned for."""
-    window = 30_000
+    # 34-c: 30,500 (was 30,000). The run sits at the edge on purpose: the
+    # script tool joining it must just fit. The canvas's two selection
+    # fields (excel_edit's scope_range, write_document's base_sha256) added
+    # ~100 tokens of definitions, which tipped the join over 30,000.
+    window = 30_500
     # Each tool step's result is about 2,700 tokens: eight of them fit beside
     # the system prompt alone, not beside ~15k tokens of tool definitions.
     big = "line of the listing\n" * 500

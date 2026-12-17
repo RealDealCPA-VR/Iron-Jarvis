@@ -420,13 +420,8 @@ class WriteDocumentTool(Tool):
         "categories_range, anchor}]} for engine-drawn charts. Every "
         ".docx/.xlsx write is QA-linted (empty sections, zero-row tables, "
         "error cells...) and findings are reported back — fix and rewrite "
-        "when they matter. A path ending in .chart.json saves a CHART as a "
-        "file (content: the same JSON as a ```chart block) that opens on the "
-        "canvas beside the chat and keeps versions; to change a chart the user "
-        "selected there, write the whole chart again with its base_sha256. To "
-        "put a saved chart INTO a document, write a line "
-        "![Its title](name.chart.json) where it goes: a .docx or .html gets the "
-        "chart as a picture, any other kind its numbers as a table."
+        "when they matter. A .chart.json path saves ```chart JSON; a line "
+        "![title](x.chart.json) places it."
     )
     input_schema = {
         "type": "object",
@@ -468,10 +463,7 @@ class WriteDocumentTool(Tool):
             },
             "base_sha256": {
                 "type": "string",
-                "description": (
-                    "For a .chart.json the user selected on the canvas: the file's sha256 "
-                    "given with the selection (a chart changed since is not written over)."
-                ),
+                "description": "Given with a selected chart.",
             },
         },
         "required": ["path", "content"],

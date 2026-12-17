@@ -479,11 +479,7 @@ class ExcelEditTool(Tool):
         "file: read the results and report those numbers, never your own "
         "arithmetic. Untouched cells keep their formatting/formulas. Undoable. "
         "Note: exotic content (some charts, macros) may be simplified by the "
-        "editor — mention it when the workbook looks complex. "
-        "Cells the user SELECTED on the canvas beside the chat are changed with "
-        "`scope_range` (the selected range, e.g. 'Data!B2:D5') and `base_sha256`: "
-        "only cells inside it may be edited, every cell outside it is proven "
-        "unchanged by code (or nothing is written), and a version is kept."
+        "editor — mention it when the workbook looks complex."
     )
     input_schema = {
         "type": "object",
@@ -519,13 +515,12 @@ class ExcelEditTool(Tool):
             "scope_range": {
                 "type": "string",
                 "description": (
-                    "The cells the user selected on the canvas ('Data!B2:D5'). Only these "
-                    "may change; every edit must name a cell inside it."
+                    "Canvas-selected cells ('Data!B2:D5'): only these change."
                 ),
             },
             "base_sha256": {
                 "type": "string",
-                "description": "The workbook's sha256 the selection was made on (given with the selection).",
+                "description": "Given with the selection.",
             },
         },
         "required": ["path"],

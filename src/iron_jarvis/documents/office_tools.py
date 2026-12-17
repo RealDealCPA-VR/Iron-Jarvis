@@ -1027,7 +1027,7 @@ class DocumentVersionsTool(Tool):
     #: 34-b: with ``compare`` it returns the document's own words.
     returns_untrusted_content = True
     description = (
-        "List the versions Iron Jarvis kept of a Word document, markdown file, workbook or chart "
+        "List the versions Iron Jarvis kept of a document, workbook or chart "
         "changed on the canvas beside the chat (by Jarvis, or typed there by the "
         "user): each version's number, who made it (yours or made by Jarvis), "
         "when, and what changed, and which version the file holds now (or that "
@@ -1039,7 +1039,7 @@ class DocumentVersionsTool(Tool):
     input_schema = {
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "The document (.docx, .md, .xlsx, .xlsm or .chart.json)."},
+            "path": {"type": "string", "description": "The file (.docx, .md, .xlsx or .chart.json)."},
             "compare": {
                 "type": "integer",
                 "description": "A version number: also say what changed in it, compared with the version before it.",
@@ -1141,7 +1141,7 @@ class RestoreDocumentVersionTool(Tool):
     reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes; and a new version
     risk_class = RiskClass.PAGE_ACTION
     description = (
-        "Put an earlier version of a Word document, markdown file, workbook or chart back, as "
+        "Put an earlier version of a document, workbook or chart back, as "
         "kept by the canvas beside the chat (see document_versions for the "
         "numbers). The version is written back to the file itself as a new "
         "version, the file as it is now is kept first, and Undo puts it back. "
@@ -1150,7 +1150,7 @@ class RestoreDocumentVersionTool(Tool):
     input_schema = {
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "The document (.docx, .md, .xlsx, .xlsm or .chart.json)."},
+            "path": {"type": "string", "description": "The file (.docx, .md, .xlsx or .chart.json)."},
             "version": {"type": "integer", "description": "The version number to put back (1, 2, 3...)."},
         },
         "required": ["path", "version"],
