@@ -4040,7 +4040,8 @@ class AgentRuntime:
                 # 29-f: a FENCED session's helper runs cmd (Git's bash cannot
                 # run behind the fence), and is shown cmd's words.
                 _fenced = await asyncio.to_thread(fenced_session, session.id, getattr(self.p, "engine", None))
-                _cmd = await asyncio.to_thread(lambda: helper_command_facts(no_bash=_fenced))
+                _cmd = await asyncio.to_thread(
+                    lambda: helper_command_facts(no_bash=True) if _fenced else helper_command_facts())
                 if _cmd.syntax:
                     self._shell_syntax[session.id] = _cmd.syntax
                 tool_specs = [

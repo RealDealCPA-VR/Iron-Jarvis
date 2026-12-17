@@ -10555,8 +10555,9 @@ async def _build_harness(
     # shell words below apply as before). Worked out off the loop; every
     # other dialect does no extra work and keeps its words byte for byte.
     if _mode.speaks_bash(requested, prov, mod):
-        bash_words = await asyncio.to_thread(functools.partial(bash_shell_description, build_call,
-                                                               no_bash=no_bash))
+        # (``no_bash`` only for a fenced session: every other call as before)
+        bash_words = await asyncio.to_thread(functools.partial(
+            bash_shell_description, build_call, **({"no_bash": True} if no_bash else {})))
     own_syntax = ""
     start_note = ""
     if build_call and not bash_words:
@@ -10567,7 +10568,8 @@ async def _build_harness(
             # v1.421.0: one source for the words and the shell that runs them
             # (``helper_command_facts``). No bash, or another OS: the Build
             # cmd words, byte for byte.
-            _own = await asyncio.to_thread(functools.partial(helper_command_facts, no_bash=no_bash))
+            _own = await asyncio.to_thread(functools.partial(
+                helper_command_facts, **({"no_bash": True} if no_bash else {})))
             shell_words, own_syntax, start_note = _own.shell_words, _own.syntax, _own.start_note
         else:
             shell_words = await asyncio.to_thread(build_shell_description)
