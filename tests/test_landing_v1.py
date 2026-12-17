@@ -650,6 +650,11 @@ async def test_a_merge_whose_base_never_moved_says_its_steps_are_on_the_copy_onl
     assert rec["state"] == L.STOPPED and rec["merged"] == 0, rec
     assert [s["state"] for s in rec["steps"]] == [L.STEP_COPY_ONLY]
     assert "The merges that passed are kept on ij/merge-" in rec["words"]
+    # H-36 (25-c validator): a refused base move marks NO session merged (a
+    # mark would make the Branch view say "The work is in main" and offer to
+    # remove its copy, while main never moved).
+    facts = setup_of(app, a["sid"])["git"]
+    assert "merged_at" not in facts and "merged_into" not in facts and "merge_commit" not in facts, facts
 
 
 @pytest.fixture()

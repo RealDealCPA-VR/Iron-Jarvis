@@ -313,6 +313,46 @@ async def test_a_head_that_moved_after_the_card_is_refused_and_no_card_merges_no
     assert land_count(app) == 0
 
 
+async def test_a_merge_that_outlives_the_wait_says_it_is_still_merging_and_carries_on(app, repo, monkeypatch):
+    """H-36 (25-c validator): chat's yes waits at most ``WAIT_S`` for its
+    merge; one still running then says so in its own line (never a result it
+    does not have), and it carries on by itself. The wait is cut to nothing
+    and the merge held at its base move by an event, so the record is read
+    while it runs: no sleep, no race."""
+    import asyncio
+    import threading
+
+    from iron_jarvis.daemon.routes import night_land as NL
+
+    w = await world(app, repo)
+    tool = app.state.platform.registry.get(RM.MERGE)
+    ctx = _ctx(app, "chat_long")
+    before = git("rev-parse", "main", cwd=repo)
+    gate = threading.Event()
+    real_move = L.move_base
+
+    def held_move(*a, **k):
+        assert gate.wait(60), "the test never let the merge go on"
+        return real_move(*a, **k)
+
+    monkeypatch.setattr(L, "move_base", held_move)
+    monkeypatch.setattr(RM, "WAIT_S", 0.0)
+    check = await tool.spend_check(w["call"], ctx)
+    assert check is not None and check.ask is True
+    try:
+        res = await tool.execute(w["call"], ctx)
+    finally:
+        gate.set()
+    assert res.ok, res.error
+    assert RM.STILL_MERGING.format(where=RM.where(NIGHT)) in res.output, res.output
+    assert "Merged 2" not in res.output, res.output
+    # It carries on by itself: the merge ends and main holds both branches.
+    pending = [t for t in list(NL._TASKS) if t.get_name().startswith("ij-merge-all-")]  # noqa: SLF001
+    if pending:
+        await asyncio.wait(pending, timeout=120)
+    assert len(git("rev-list", "--first-parent", f"{before}..main", cwd=repo).split()) == 2
+
+
 async def test_the_reader_merges_nothing_and_says_the_list(app, repo):
     w = await world(app, repo)
     reader = app.state.platform.registry.get(RM.PREVIEW)
