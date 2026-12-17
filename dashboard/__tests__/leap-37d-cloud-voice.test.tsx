@@ -181,6 +181,19 @@ describe("useTTS with OpenAI's voice", () => {
     expect(fetchCalls.some((c) => c.url === "http://d/voice/speak/stop")).toBe(true);
   });
 
+  it("Esc stops it at once, as it stops the natural voice", async () => {
+    H.status = OPENAI_NATURAL_BACK;
+    const { result } = renderHook(() => useTTS({ threadId: "t1" }));
+    await waitFor(() => expect(result.current.engine).toBe("openai"));
+    act(() => result.current.speak("Stop me with Esc. Never this one."));
+    await waitFor(() => expect(result.current.speaking).toBe(true));
+    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(sources[0].stopped).toBe(true);
+    expect(result.current.speaking).toBe(false);
+    await settle();
+    expect(played()).toEqual(["openai:Stop me with Esc."]);
+  });
+
   it("a Local only chat is read by the natural voice on this PC and the line says why, once per chat", async () => {
     H.status = OPENAI_NATURAL_BACK;
     const { result, rerender } = renderHook((ctx: TTSContext) => useTTS(ctx), {

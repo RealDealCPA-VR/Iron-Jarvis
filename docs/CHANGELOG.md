@@ -4,7 +4,7 @@
 
 ## v1.753.0
 
-**On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own.** On a Windows PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
+**OpenAI's voice reads replies, only if you pick it.** Replies read aloud can use OpenAI's voice in place of the natural voice on this PC. **On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own.** On a Windows PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
 
 ## v1.752.0
 

@@ -266,7 +266,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | docker | `docker>=7.1.0` | not imported directly |
 | fastapi | `fastapi>=0.115` | browser, capability, comm, core, daemon, documents, harness_bench, improve, peers, phone, settings |
 | fpdf2 | `fpdf2>=2.8.7` | documents |
-| httpx | `httpx>=0.27` | agents, backgrounds, brain, comm, connections, core, daemon, envelope, fleet, improve, integrations, iron_proxy, ltm, mcp, media, memory, onboarding, peers, phone, platform, providers, skills, tools |
+| httpx | `httpx>=0.27` | agents, backgrounds, brain, comm, connections, core, daemon, envelope, fleet, improve, integrations, iron_proxy, ltm, mcp, media, memory, onboarding, peers, phone, platform, providers, skills, tools, voice_speak |
 | mammoth | `mammoth>=1.12.0` | daemon |
 | markitdown | `markitdown[pdf]>=0.1.6` | documents |
 | numpy | `numpy>=2.5.0` | core |
@@ -288,7 +288,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | rich | `rich>=13` | daemon |
 | segno | `segno>=1.6` | daemon |
 | sqlalchemy | `sqlalchemy>=2.0` | agents, artifacts, assignments, blackboard, browser, capability_search, checks, codelab, comm, computeruse, connections, context, core, daemon, detections, documents, eval, harness, harness_bench, hosted, improve, inbox, integrations, learning, ltm, media, memory, motivation, onboarding, peers, personas, platform, profile, projects, providers, reflex, scheduling, search, secrets, sentinels, settings, skills, templates, tools, triggers, webhooks, workflows, worklist, workmap |
-| sqlmodel | `sqlmodel>=0.0.21` | agents, artifacts, assignments, blackboard, brain, browser, capability, capability_search, checks, coach, codelab, comm, computeruse, connections, connectors, context, core, creative, daemon, desktop, detections, documents, eval, filesearch, fleet, goals, guide, harness, harness_bench, hosted, improve, improvement, inbox, integrations, learning, ltm, mcpserver, media, memory, motivation, onboarding, peers, personas, phone, platform, profile, projects, providers, reflex, scheduling, search, secrets, sentinels, settings, skills, templates, tools, triggers, webhooks, workflows, worklist, workmap |
+| sqlmodel | `sqlmodel>=0.0.21` | agents, artifacts, assignments, blackboard, brain, browser, capability, capability_search, checks, coach, codelab, comm, computeruse, connections, connectors, context, core, creative, daemon, desktop, detections, documents, eval, filesearch, fleet, goals, guide, harness, harness_bench, hosted, improve, improvement, inbox, integrations, learning, ltm, mcpserver, media, memory, motivation, onboarding, peers, personas, phone, platform, profile, projects, providers, reflex, scheduling, search, secrets, sentinels, settings, skills, templates, tools, triggers, voice_speak, webhooks, workflows, worklist, workmap |
 | starlette | `starlette>=0.40` | daemon, phone |
 | tomli-w | `tomli-w>=1.0` | core, mcpserver |
 | typer | `typer>=0.12` | daemon, harness_bench |

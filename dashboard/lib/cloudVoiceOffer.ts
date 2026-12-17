@@ -36,7 +36,13 @@ export function useOpenAIKeySaved(active: boolean): boolean | null {
     if (!active) return;
     let live = true;
     const read = () => {
-      get<{ openai_key?: boolean }>("/voice/speak/status")
+      let asked: Promise<{ openai_key?: boolean }>;
+      try {
+        asked = get<{ openai_key?: boolean }>("/voice/speak/status");
+      } catch {
+        asked = Promise.reject(new Error("no status"));
+      }
+      Promise.resolve(asked)
         .then((st) => {
           if (live) setSaved(st?.openai_key === true);
         })

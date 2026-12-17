@@ -151,7 +151,7 @@ export const COULD_NOT_START = "The natural voice could not start";
 export const CLOUD_COULD_NOT = "OpenAI's voice could not read it";
 /** 37-d: the line when an older daemon gave no `kept_here`. */
 export const KEPT_HERE_PLAIN =
-  "This chat is local only, so nothing was sent to OpenAI to be read aloud; this PC's voice read it.";
+  "This chat is local only, so nothing was sent to OpenAI to be read aloud; this computer's own voice read it.";
 
 /** One sentence from `POST /voice/speak`, asking for `engine` by name and
  *  carrying the chat's or run's Local only facts (37-d). */

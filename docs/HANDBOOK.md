@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## OpenAI's voice reads replies, only if you pick it (v1.753.0)
+
+Replies read aloud can use OpenAI's voice in place of the natural voice on
+this PC. It starts off, and it is never used unless you pick it.
+
+- **Pick it.** Once an OpenAI key is on **Connections**, **Settings › Models ›
+  Voice**, row **Voice: how replies are read**, offers **OpenAI voice (billed
+  per use)**. Pick it there, or ask in chat ("read replies with OpenAI's
+  voice"); chat asks you first, every time. Each sentence of a reply is then
+  sent to OpenAI with your key and read in OpenAI's voice, and OpenAI bills
+  your key for it. An OpenAI key you added for chat never reads replies
+  unless you pick this. Picked with no key on Connections, replies stay on
+  this PC, and the line under the Voice section says why.
+- **Local only stays here.** A Local only chat's replies, and a Local only
+  run's summary on its page, are not sent to OpenAI: the natural voice on
+  this PC reads them (this computer's own voice until the natural voice is
+  downloaded), and the chat says why, once for each chat. A saved chat that
+  is Local only is kept here even when the page does not say so, and a
+  saved chat or run whose switch cannot be read counts as Local only.
+- **When OpenAI cannot read it.** If OpenAI cannot be reached, does not
+  answer within 20 seconds, does not accept the key, has reached your key's
+  limit or answers with an error, the chat says so in one line that names
+  OpenAI ("OpenAI's voice could not read it (OpenAI could not be reached), so
+  this computer's own voice read it."), and this PC's voice reads the rest of
+  that reply. It is never sent to another service.
+- **Stopping it.** Esc, the stop button, and talking over it in Voice Chat
+  stop it at once, as they stop the natural voice.
+- **Undo.** Like every setting, the change has Undo.
+
+---
+
 ## On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own (v1.753.0)
 
 On a Windows PC with no Docker or Podman, night tasks and any coding session
