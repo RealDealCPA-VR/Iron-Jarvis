@@ -1359,6 +1359,16 @@ def _clean_setup(raw: Any) -> str:
     from ...sandbox.room import SWITCH_KEY as _ROOM_SWITCH
     from ...sandbox.room import clean_holds as _clean_room_holds
 
+    # 29-f (R5.23): a night session whose commands run FENCED on Windows —
+    # {tmp, copy, at}, by its own whitelist (``sandbox/fence.clean_spec``).
+    # Only the night's start writes it, after the folder's own check passed
+    # fenced; every later write keeps it, like the room's.
+    from ...sandbox.fence import SETUP_KEY as _FENCE_KEY
+    from ...sandbox.fence import clean_spec as _clean_fence
+
+    fenced = _clean_fence(raw.get(_FENCE_KEY))
+    if fenced:
+        out[_FENCE_KEY] = fenced
     if raw.get(_ROOM_SWITCH) is True:
         out[_ROOM_SWITCH] = True
     room_holds = _clean_room_holds(raw.get(_ROOM_HOLDS))

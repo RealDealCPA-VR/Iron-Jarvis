@@ -50,7 +50,7 @@ import { getSession } from "@/lib/buildSessions";
 import { LastNightMerge, SettleIt, useMergeLook, type MergeLook } from "@/components/harness/LastNightMerge";
 import { clashByTask, settleByTask, type RowSettle } from "@/lib/nightLand";
 import { providerDisplay } from "@/lib/onboarding";
-import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
+import { fencedWords, runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { NightPicture } from "@/components/harness/NightPicture";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
@@ -267,6 +267,12 @@ function NightTaskRow({
       {sealedWords(row.notes) ? (
         <p data-testid={`last-night-sealed-${row.id}`} className="break-words text-[12px] text-zinc-400">
           {sealedWords(row.notes)}
+        </p>
+      ) : null}
+      {/* 29-f: the fenced sentence (Windows), never called sealed. */}
+      {fencedWords(row.notes) ? (
+        <p data-testid={`last-night-fenced-${row.id}`} className="break-words text-[12px] text-zinc-400">
+          {fencedWords(row.notes)}
         </p>
       ) : null}
       {runsItselfWords(row.notes) ? (

@@ -354,8 +354,21 @@ _STATUS_LOCK = threading.Lock()
 _STATUS: dict[str, Any] = {}
 
 #: The self check's steps, in order (each must hold for the fence to be ready).
-STEPS = ("low", "child_low", "write_inside", "write_outside_refused", "child_write_outside_refused",
-         "stop_kills", "nothing_left")
+STEPS = ("low", "child_low", "no_leaving", "write_inside", "write_outside_refused",
+         "child_write_outside_refused", "stop_kills", "nothing_left")
+#: Each step in words, for the reason Settings shows when one does not hold.
+STEP_WORDS = {
+    "low": "a fenced program did not start at the fence's level",
+    "child_low": "what a fenced program starts was not at the fence's level",
+    "no_leaving": "a fenced program could start one outside the fence",
+    "write_inside": "a fenced program could not write in its own folder",
+    "write_outside_refused": "a fenced program could write outside its folder",
+    "child_write_outside_refused": "what a fenced program starts could write outside its folder",
+    "stop_kills": "a Stop did not end a fenced program and what it started",
+    "nothing_left": "the check's own folder was left behind",
+}
+#: Windows' Job limits that would let a member leave its Job.
+_LEAVE_FLAGS = 0x00000800 | 0x00001000  # BREAKAWAY_OK | SILENT_BREAKAWAY_OK
 
 
 def _cmd(line: str) -> str:
@@ -412,6 +425,19 @@ def self_check(*, keep: bool = True) -> dict[str, Any]:
                           cwd=str(inside), low_integrity=True)
             return r.returncode == 0 and procs.LOW_INTEGRITY_SID in procs.text(r.stdout)
 
+        def no_leaving() -> bool:
+            # The fenced program's Job lets no member leave it (a program
+            # started outside the Job would not be stopped with the task).
+            p = procs.spawn(_cmd("ping -n 3 127.0.0.1 >nul"), low_integrity=True, env=env,
+                            stdout=subprocess_devnull(), stderr=subprocess_devnull(), stdin=subprocess_devnull())
+            try:
+                job = procs._job_of(p)  # noqa: SLF001
+                flags = job.limit_flags() if job is not None else None
+                return flags is not None and not flags & _LEAVE_FLAGS
+            finally:
+                procs.kill_tree(p)
+                procs.release(p)
+
         def write_inside() -> bool:
             r = procs.run(_cmd('echo in>"a.txt"'), timeout=CHECK_TIMEOUT_S, env=env, cwd=str(inside),
                           low_integrity=True)
@@ -462,7 +488,8 @@ def self_check(*, keep: bool = True) -> dict[str, Any]:
             return wrote
 
         all_ok = True
-        for name, fn in (("low", low), ("child_low", child_low), ("write_inside", write_inside),
+        for name, fn in (("low", low), ("child_low", child_low), ("no_leaving", no_leaving),
+                         ("write_inside", write_inside),
                          ("write_outside_refused", write_outside_refused),
                          ("child_write_outside_refused", child_write_outside_refused),
                          ("stop_kills", stop_kills)):
@@ -486,7 +513,7 @@ def self_check(*, keep: bool = True) -> dict[str, Any]:
     out["ok"] = bool(all_ok and not left and all(steps.get(s, {}).get("ok") for s in STEPS))
     if not out["ok"] and not out["reason"]:
         failed = [s for s in STEPS if not steps.get(s, {}).get("ok")]
-        out["reason"] = f"its check on this PC did not hold ({', '.join(failed)})"
+        out["reason"] = f"its check on this PC did not hold: {'; '.join(STEP_WORDS.get(s, s) for s in failed)}"
     if keep:
         with _STATUS_LOCK:
             _STATUS["value"] = out

@@ -16,6 +16,25 @@ list and stays red, so the gap is seen.
 from __future__ import annotations
 
 WINDOWS_ONLY: dict[str, tuple[str, ...]] = {
+    # 29-f: the fence is Windows' own integrity levels and Job objects.
+    "test_fenced_windows.py": (
+        "test_a_write_outside_fails_and_a_write_inside_works",
+        "test_a_fenced_program_and_what_it_starts_read_low",
+        "test_what_a_fenced_program_starts_stays_in_the_fences_job",
+        "test_a_fenced_start_that_cannot_be_made_starts_nothing",
+        "test_the_measured_trial_on_this_pc_holds_every_step",
+        "test_a_step_that_does_not_hold_makes_the_fence_not_ready_and_says_it_in_words",
+        "test_a_fenced_sessions_shell_command_runs_fenced_and_says_so",
+        "test_a_fenced_shell_command_that_cannot_be_fenced_is_refused_and_nothing_runs",
+        "test_a_fenced_sessions_program_runs_fenced",
+        "test_a_fenced_sessions_bash_words_are_cmds",
+        "test_host_git_in_a_fenced_copy_stays_guarded_after_a_forged_link",
+        "test_the_folders_check_is_tried_once_per_command_under_one_lock",
+        "test_a_check_that_fails_fenced_is_said_and_tried_again_only_after_a_week",
+        "test_a_night_task_runs_fenced_and_its_record_never_says_sealed",
+        "test_chat_says_a_folders_fence_once_its_check_was_tried",
+        "test_a_folder_whose_check_fails_fenced_runs_as_before_and_says_why",
+    ),
     # Store apps and their aliases (reparse points under WindowsApps).
     "test_app_alias_v14071.py": (
         "test_a_store_program_is_recognised_by_its_folder",

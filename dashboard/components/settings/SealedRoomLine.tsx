@@ -16,6 +16,8 @@
  * its yes; while it runs, the step is read again on a paced timer (every 5 s,
  * at most 30 minutes, only while it runs). Windows' Linux layer off: the line
  * says so and opens Microsoft's page; nothing of Windows is changed.
+ * 29-f (R5.23): on Windows, the fence's line (ready on this PC or why not)
+ * and each folder whose own check was tried fenced, from the same one read.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -157,6 +159,24 @@ export function SealedRoomLine() {
             {SETUP_PRESS}
           </button>
         )
+      ) : null}
+      {/* 29-f: on Windows, the fence for night tasks the room cannot hold:
+          its line, and each folder whose own check was tried fenced. */}
+      {view.fence && view.on ? (
+        <div data-testid="fence-line" className="space-y-0.5">
+          <p data-testid="fence-status" className={view.fence.ready ? "break-words text-zinc-300" : "break-words text-zinc-500"}>
+            {view.fence.line}
+          </p>
+          {view.fence.folders.length ? (
+            <ul className="space-y-0.5">
+              {view.fence.folders.map((f) => (
+                <li key={f.folder} data-testid="fence-folder" className="break-words text-zinc-500" title={f.folder}>
+                  {folderLabel(f.folder)}: {f.line}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
       {view.folders.length ? (
         <ul className="space-y-0.5">

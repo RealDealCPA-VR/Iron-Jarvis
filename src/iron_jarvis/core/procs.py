@@ -382,6 +382,23 @@ class _Job:
             except Exception:  # noqa: BLE001
                 return False
 
+    def limit_flags(self) -> "int | None":
+        """29-f: the Job's limit flags as Windows holds them (None when they
+        cannot be read): the fence's trial reads that no member may leave."""
+        k = _kernel()
+        with self._lock:
+            if k is None or self.closed:
+                return None
+            try:
+                info = k.EXTENDED()
+                ok = k.k32.QueryInformationJobObject(
+                    self.handle, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    k.ctypes.byref(info), k.ctypes.sizeof(info), None,
+                )
+                return int(info.BasicLimitInformation.LimitFlags) if ok else None
+            except Exception:  # noqa: BLE001
+                return None
+
     def member_pids(self) -> list[int]:
         k = _kernel()
         with self._lock:
@@ -1060,7 +1077,7 @@ def _spawn_fenced(argv: Sequence[str] | str, *, bg: bool, no_window: bool, keep_
     # start instead of running outside the fence's Job (it is still Low).
     job = _Job.create(kill_on_close=not keep_windows, below_normal=bg, breakaway_ok=False)
     if job is None:
-        raise FenceRefused("Windows did not give the fence its Job")
+        raise FenceRefused("Windows did not set up the fence for the program")
     try:
         proc = subprocess.Popen(  # noqa: S603 — callers own argv
             argv, creationflags=flags | CREATE_SUSPENDED, **popen_kw
@@ -1085,7 +1102,7 @@ def _spawn_fenced(argv: Sequence[str] | str, *, bg: bool, no_window: bool, keep_
     if not _lower_integrity(int(handle)):
         raise _refuse("Windows did not lower the program to the fence's level")
     if not job.assign(int(handle)):
-        raise _refuse("Windows did not put the program in the fence's Job")
+        raise _refuse("Windows did not put the program inside the fence")
     if not _resume(int(handle)):
         raise _refuse("the fenced program could not be started")
     proc._ij_job = job  # type: ignore[attr-defined]

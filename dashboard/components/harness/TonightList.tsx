@@ -32,7 +32,7 @@ import { TryOnModels } from "@/components/harness/TryOnModels";
 import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
 import { TonightIssues } from "@/components/harness/TonightIssues";
 import { fromIssueWords } from "@/lib/nightIssues";
-import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
+import { fencedWords, runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { MAX_ATTEMPTS, togglePick, type TryOnPick } from "@/lib/buildAttempts";
 import { toolLabel } from "@/lib/buildApp";
 import { toolPick, type CouncilTool } from "@/lib/council";
@@ -598,6 +598,12 @@ function TaskRow({
       {sealedWords(task.notes) ? (
         <p data-testid={`tonight-sealed-${task.id}`} className="break-words text-[12px] text-zinc-400">
           {sealedWords(task.notes)}
+        </p>
+      ) : null}
+      {/* 29-f: the fenced sentence (Windows), never called sealed. */}
+      {fencedWords(task.notes) ? (
+        <p data-testid={`tonight-fenced-${task.id}`} className="break-words text-[12px] text-zinc-400">
+          {fencedWords(task.notes)}
         </p>
       ) : null}
       {runsItselfWords(task.notes) ? (

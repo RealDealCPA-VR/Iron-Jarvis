@@ -80,6 +80,25 @@ export interface RoomSetup {
 export interface RoomView extends RoomStatus {
   folders: RoomFolder[];
   setup?: RoomSetup | null;
+  /** 29-f: the fence (Windows only; absent elsewhere). */
+  fence?: FenceView | null;
+}
+
+/** 29-f (R5.23): one folder whose own check was tried fenced. */
+export interface FenceFolder {
+  folder: string;
+  fenced: boolean;
+  /** The daemon's words: "Fenced: …" or "Not fenced: …". */
+  line: string;
+}
+
+/** 29-f: the fence for night tasks the sealed room cannot hold (Windows). */
+export interface FenceView {
+  ready: boolean;
+  /** The daemon's line: when the fence is used, or why it does not work here. */
+  line: string;
+  on: boolean;
+  folders: FenceFolder[];
 }
 
 export interface RoomPart extends RoomStatus {
@@ -155,7 +174,25 @@ export function decodeRoomView(raw: unknown): RoomView {
                why: str(x?.why, 400) };
     })
     .filter((f): f is RoomFolder => f !== null);
-  return { ...decodeStatus(r), folders, setup: decodeSetup(r?.setup) };
+  return { ...decodeStatus(r), folders, setup: decodeSetup(r?.setup), fence: decodeFence(r?.fence) };
+}
+
+/** 29-f: the fence's part of the view; null when absent (not Windows, or an
+ *  older Iron Jarvis). */
+export function decodeFence(raw: unknown): FenceView | null {
+  const x = rec(raw);
+  if (!x) return null;
+  const folders = (Array.isArray(x.folders) ? (x.folders as unknown[]) : [])
+    .map((f): FenceFolder | null => {
+      const y = rec(f);
+      const folder = str(y?.folder, 1000);
+      const line = str(y?.line, 600);
+      if (!folder || !line) return null;
+      return { folder, fenced: y?.fenced === true, line };
+    })
+    .filter((f): f is FenceFolder => f !== null)
+    .slice(0, 50);
+  return { ready: x.ready === true, line: str(x.line, 600), on: x.on !== false, folders };
 }
 
 /** 29-d: Microsoft's own page only (the app never changes Windows features itself). */
@@ -362,6 +399,12 @@ export function sessionAskWords(ask: RoomAsk, folderName: string): string {
 /** A night task's row: the sealed sentence (kind "sealed"), else "". */
 export function sealedWords(notes: readonly { kind: string; text: string }[]): string {
   return notes.find((n) => n.kind === "sealed")?.text ?? "";
+}
+
+/** 29-f: a night task's row: the fenced sentence (kind "fenced"), else "".
+ *  A fenced task's record never says "sealed". */
+export function fencedWords(notes: readonly { kind: string; text: string }[]): string {
+  return notes.find((n) => n.kind === "fenced")?.text ?? "";
 }
 
 /** A night task's row: the changed files that run by themselves (kind

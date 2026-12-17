@@ -2269,6 +2269,13 @@ class BuildFolderShowTool(Tool):
         bwrap = (room or {}).get("answer") != "no" and await asyncio.to_thread(_bwrap_room_now)
         misfit = await asyncio.to_thread(_bwrap_misfit, folder, bwrap) if bwrap else ""
         lines.append(f"- Sealed room for night tasks: {room_answer_words(room, bwrap=bwrap, misfit=misfit)}")
+        # 29-f (R5.23): on Windows, the fence's words once the folder's own
+        # check was tried fenced (nothing is said before).
+        from ..harness.night_fence import folder_line as _fence_line
+
+        fence = await asyncio.to_thread(_fence_line, getattr(self.platform.config, "home", None), folder)
+        if fence:
+            lines.append(f"- Fence for night tasks: {fence}")
         # 27-c (R5.18): the folder's page for before and after pictures.
         lines.append(f"- Page for before and after pictures: "
                      f"{_view_words(FD_PAGE, defaults.get(FD_PAGE)) if defaults.get(FD_PAGE) else 'not named'}")

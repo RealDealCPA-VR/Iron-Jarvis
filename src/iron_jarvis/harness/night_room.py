@@ -540,6 +540,14 @@ def view(config: Any, engine: Any, *, probe: bool = True) -> dict[str, Any]:
     setup = RW.setup_view(home, None) if (home and probe and not (st.ready and st.kind == "container")) else None
     if setup is not None:
         out["setup"] = setup
+    # 29-f (R5.23): on Windows, the fence for night tasks the room cannot
+    # hold: ready on this PC or not (its measured trial) and each folder
+    # whose own check was tried fenced. Absent off Windows.
+    from . import night_fence as NF
+
+    fence = NF.view(config, engine, home, probe=probe) if home else None
+    if fence is not None:
+        out["fence"] = fence
     return out
 
 

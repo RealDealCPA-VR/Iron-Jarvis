@@ -990,9 +990,12 @@ SETTINGS: tuple[SettingDef, ...] = (
       "after you press Set up the sealed room here (it names its download first); it holds the task's own "
       "copy of the folder and a shell and git, with no network and no Windows programs, and nothing is "
       "asked per folder. Off, or where no sealed room is available: night tasks run as before and "
-      "their record says not sealed.",
+      "their record says not sealed. On Windows, a night task the sealed room cannot hold is fenced "
+      "instead once its folder's own check passes fenced: its commands cannot change other folders, "
+      "except the few left open to fenced programs, but can still read them and use the network.",
       tier="allow", floor_when=(False,), section="Night shift", advanced=True,
-      aliases=("sealed room", "night sealed room", "seal night tasks", "night tasks sealed")),
+      aliases=("sealed room", "night sealed room", "seal night tasks", "night tasks sealed", "fence",
+               "fenced night tasks")),
     # 28-c (R5.19, D-28.3): the nightly test, per folder, OFF (empty) until
     # the user turns it on. It uses plan accounts at night, so turning it on
     # from chat asks.

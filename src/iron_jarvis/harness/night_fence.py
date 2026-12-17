@@ -139,6 +139,24 @@ def record_words(engine: Any, thread: str, messages: Any, setup: Any) -> "tuple[
     return False, not_fenced_words(F.ROWS_OUTSIDE)
 
 
+def folder_line(home: Any, folder: Any) -> str:
+    """29-f: the fence's words for one folder, as chat's folder record says
+    them: "Fenced: …" when its own check passed fenced, "Not fenced: …" and
+    why when it did not; "" when it was never tried (or not on Windows).
+    BLOCKING; never raises."""
+    if sys.platform != "win32" or not home or not folder:
+        return ""
+    from ..sandbox import fence as F
+
+    try:
+        trial = F.trial_of(home, folder)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not trial:
+        return ""
+    return F.LINE if trial.get("ok") else not_fenced_words(trial_words(trial))
+
+
 def view(config: Any, engine: Any, home: Any, *, probe: bool = True) -> "dict[str, Any] | None":
     """The fence as Settings shows it (Windows only; None elsewhere): ready
     or not and why, the folders whose check was tried fenced, each with its
@@ -166,6 +184,6 @@ def view(config: Any, engine: Any, home: Any, *, probe: bool = True) -> "dict[st
 
 
 __all__ = [
-    "KIND_FENCED", "KIND_NOT_FENCED", "candidate", "check_for", "not_fenced_words", "ran_outside",
+    "KIND_FENCED", "KIND_NOT_FENCED", "candidate", "check_for", "folder_line", "not_fenced_words", "ran_outside",
     "record_words", "trial_words", "view",
 ]

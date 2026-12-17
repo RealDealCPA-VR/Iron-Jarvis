@@ -129,6 +129,55 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## On Windows, a night task the sealed room cannot hold is fenced (v1.759.0)
+
+Some projects only run on Windows, so the sealed room (which is Linux inside)
+cannot hold them, and until now their night tasks ran as you, with nothing
+around them. On Windows they are now **fenced** when that can be checked:
+
+> Fenced: its commands cannot change other folders, except the few left open
+> to fenced programs. They can still read them and use the network.
+
+**What changes for you.** Nothing to set up and nothing to answer. A night
+task of a folder whose own check you already said yes to (the command that
+checks the work, such as `npm test`) is fenced when the sealed room is not
+available. The fence is Windows' own protection: the task's commands can
+change only the task's own copy of the folder and a temporary folder of its
+own. "The few left open to fenced programs" are the places Windows itself
+leaves writable to fenced programs (its LocalLow folder in your user folder,
+and other fenced copies); the Handbook says so because the fence does not
+cover them. Reading your other files and the network still work, which is why
+it is called a fence and never a sealed room.
+
+**Only when it works, and only as far as it was measured.**
+
+- Once per start of the app, Iron Jarvis checks the fence on this PC: a fenced
+  program and what it starts write inside its folder, are refused outside it,
+  stay inside the fence when they ask to leave it, and are stopped together.
+  Any step that does not hold, and night tasks run as before.
+- Before a folder's first fenced task, its own check runs fenced in the
+  task's copy, before any model writes a line. If it does not pass (a project
+  whose check writes elsewhere, say), the task runs as before and its record
+  says **Not fenced:** and why. The answer is kept per folder and check, and
+  a check that did not pass is tried again after a week.
+- A fenced task's commands run in Windows' own command prompt, not Git's bash,
+  because Git's bash cannot run inside the fence.
+
+**What the morning says.** A task whose every command ran fenced says the
+sentence above on its row (it never says "sealed"). One that was not fenced
+says why: "Not fenced: its own check did not pass under the fence (…)" or
+"Not fenced: some of its commands did not run fenced".
+
+**Where to see it.** Settings › Night shift shows the fence's line under the
+sealed room's ("Night tasks the sealed room cannot hold are fenced on this PC
+once their folder's own check passes fenced.", or why the fence does not work
+here) and each folder whose check was tried. In chat, "what do new coding
+sessions in this folder start with?" adds "Fence for night tasks:" with the
+same words. The switch is the sealed room's own: **Night tasks in a sealed
+room**; off, night tasks are neither sealed nor fenced (Undo puts it back).
+
+---
+
 ## Other tools, Terminals and Projects are icons at the foot of the sidebar (v1.761.0)
 
 **Three icons instead of three lists.** At the bottom of the sidebar, just
