@@ -23,6 +23,13 @@ only the selected range, proven by code.
   (``versions.file_lock``), refused when Excel has the workbook open or the
   file changed since the canvas showed it; the file as it was is kept as a
   version first and the typed change is a version "yours".
+* LIGHT ON THE PC (34-c review): the canvas's cells and the chat's selected
+  cells are read with the reader's read-only mode, only the rows and columns
+  shown. A workbook past :func:`too_big`'s bound (the file's size, or the
+  size of its sheets' cells as the file itself records it, read from the
+  zip's directory without opening a sheet) is shown as it is and never
+  changed here: typing and a change to selected cells are refused in words
+  before the workbook is loaded whole.
 
 BLOCKING throughout: callers hop off the loop.
 """
@@ -51,6 +58,18 @@ SELECTED_MAX_CELLS = 600
 FORMULA_MAX_CHARS = 500
 #: Excel's own limit for one cell's text.
 CELL_MAX_CHARS = 32_767
+#: 34-c review (G7, light on the PC): past either bound a workbook is shown
+#: on the canvas as it is and never changed there, because the proof that only
+#: the selected cells changed loads it whole several times. The cells' size
+#: is the sheets' and the shared words' parts unpacked, as the zip's directory
+#: records them: 2,500,000 bytes is about 60,000 cells, one whole load about a
+#: second and 25 MB here (a 100,000-cell sheet took 2.3 s and 39 MB).
+CANVAS_MAX_FILE_BYTES = 10_000_000
+CANVAS_MAX_CELL_BYTES = 2_500_000
+TOO_BIG = (
+    "This workbook is too big to change on the canvas, so it is shown here as it is. "
+    "Ask in the chat about it, or change it in Excel."
+)
 
 #: A cell ("B3", "$B$3") and a range ("B2:D5"), A1 style.
 CELL_RX = re.compile(r"^\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})$")
@@ -67,6 +86,11 @@ KEEP_FAILED = (
     "was not saved. Nothing was changed."
 )
 OUTSIDE = "What you typed would also have changed another cell, so nothing was saved."
+TOO_BIG_TYPED = "This workbook is too big to change on the canvas, so what you typed was not saved. Change it in Excel."
+TOO_BIG_SCOPED = (
+    "this workbook is too big to change only the selected cells and prove nothing else "
+    "changed, so nothing was changed. Change it in Excel"
+)
 
 #: Parts of a workbook this editor cannot keep, and what each is in words.
 _LOCK_PARTS: "tuple[tuple[str, str], ...]" = (
@@ -234,6 +258,27 @@ def parts_lost(before: Path, after: Path) -> "list[str]":
         return [n for n in a.namelist() if n not in kept and not _REWRITTEN.match(n) and not n.endswith("/")]
 
 
+def too_big(path: "str | Path") -> str:
+    """:data:`TOO_BIG` when *path* is past the canvas's bound (the file over
+    :data:`CANVAS_MAX_FILE_BYTES`, or its sheets' and shared words' parts
+    over :data:`CANVAS_MAX_CELL_BYTES` unpacked), else "". Reads only the
+    zip's directory: no sheet is opened. A file that is not a zip is ""
+    (the reader says it could not be read)."""
+    p = Path(str(path))
+    try:
+        if p.stat().st_size > CANVAS_MAX_FILE_BYTES:
+            return TOO_BIG
+        with zipfile.ZipFile(p) as z:
+            cells = sum(
+                i.file_size for i in z.infolist()
+                if (i.filename.startswith("xl/worksheets/") and not i.filename.startswith("xl/worksheets/_rels/"))
+                or i.filename == "xl/sharedStrings.xml"
+            )
+    except (OSError, zipfile.BadZipFile):
+        return ""
+    return TOO_BIG if cells > CANVAS_MAX_CELL_BYTES else ""
+
+
 # ------------------------------------------------------------------- read ---
 
 
@@ -256,37 +301,107 @@ def _formulas(ws: Any, c1: int, r1: int, c2: int, r2: int) -> "dict[str, str]":
     return out
 
 
+def _pick(wb: Any, sheet: "str | None") -> Any:
+    """The worksheet named *sheet*, else the active one, else the first; a
+    chart sheet is never picked (it has no cells). None when the workbook has
+    no worksheet. *sheet* not found is the caller's to say."""
+    names = [ws.title for ws in wb.worksheets]
+    if sheet and sheet in names:
+        return wb[sheet]
+    active = wb.active
+    if active is not None and getattr(active, "title", None) in names:
+        return active
+    return wb[names[0]] if names else None
+
+
+def _light_read(
+    p: Path, sheet: "str | None", box: "tuple[int, int, int, int] | None", *, work_out: bool,
+    strict: bool = False,
+) -> "dict[str, Any] | None":
+    """One worksheet of *p* read in the reader's read-only mode, only the
+    cells of *box* (``(first column, first row, last column, last row)``;
+    None: as much as the canvas draws from A1): ``{sheets, sheet, max_row,
+    max_col, box, rows, formulas}``. ``rows`` are the saved values; a formula
+    whose result was never saved is worked out by ``excel_read``'s own
+    working-out when *work_out*. ``sheets`` are the worksheets (a chart sheet
+    has no cells). None when *strict* and *sheet* is not a worksheet of it."""
+    from openpyxl import load_workbook
+
+    values = load_workbook(str(p), read_only=True, data_only=True)
+    try:
+        sheets = [ws.title for ws in values.worksheets]
+        if strict and sheet and sheet not in sheets:
+            return None
+        ws = _pick(values, sheet)
+        if ws is None:
+            raise ValueError("this workbook has no sheet of cells")
+        title = ws.title
+        if ws.max_row is None or ws.max_column is None:
+            ws.calculate_dimension(force=True)
+        max_row, max_col = int(ws.max_row or 1), int(ws.max_column or 1)
+        if box is None:
+            cols = max(1, min(max_col, VIEW_MAX_COLS))
+            box = (1, 1, cols, max(1, min(max_row, VIEW_MAX_ROWS, VIEW_MAX_CELLS // cols)))
+        c1, r1, c2, r2 = box
+        width = c2 - c1 + 1
+        rows: list[list[Any]] = []
+        for row in ws.iter_rows(min_row=r1, max_row=r2, min_col=c1, max_col=c2, values_only=True):
+            r = list(row)[:width]
+            rows.append(r + [None] * (width - len(r)))
+        while len(rows) < r2 - r1 + 1:
+            rows.append([None] * width)
+    finally:
+        values.close()
+    texts = load_workbook(str(p), read_only=True, data_only=False)
+    try:
+        formulas = _formulas(texts[title], c1, r1, c2, r2)
+    finally:
+        texts.close()
+    if work_out and formulas:
+        from openpyxl.utils import get_column_letter
+
+        unsaved = any(
+            rows[ri][ci] is None and f"{get_column_letter(c1 + ci)}{r1 + ri}" in formulas
+            for ri in range(len(rows)) for ci in range(width)
+        )
+        if unsaved:
+            try:
+                from .excel_recalc import fill_rows
+
+                fill_rows(p, title, rows, first_row=r1, first_col=c1)
+            except Exception:  # noqa: BLE001 — a result that cannot be worked out reads blank
+                pass
+    return {
+        "sheets": sheets, "sheet": title, "max_row": max_row, "max_col": max_col,
+        "box": (c1, r1, c2, r2), "rows": [[_shown(v) for v in r[:width]] for r in rows],
+        "formulas": formulas,
+    }
+
+
 def sheet_view(path: "str | Path", sheet: "str | None" = None) -> "dict[str, Any]":
     """One sheet of *path* for the canvas: ``{kind: "sheet", path, name,
     sha256, sheets, sheet, rows, first_row, first_col, columns, formulas,
-    max_row, max_col, truncated, locked}``. ``rows`` come from ``excel_read``'s
-    reader (a formula's value, worked out when it was never saved); a
-    formula's text is in ``formulas`` by cell. At most ``VIEW_MAX_ROWS`` rows
-    and ``VIEW_MAX_COLS`` columns (``truncated`` says so)."""
+    max_row, max_col, truncated, locked, too_big}``. Read in the reader's
+    read-only mode, only the cells shown (:func:`_light_read`): ``rows`` are
+    the values (a formula's result worked out when it was never saved, as
+    ``excel_read`` does); a formula's text is in ``formulas`` by cell. At most
+    ``VIEW_MAX_ROWS`` rows and ``VIEW_MAX_COLS`` columns (``truncated`` says
+    so). A workbook past :func:`too_big`'s bound is ``locked`` with those
+    words and is never loaded whole here."""
     from openpyxl.utils import get_column_letter
-
-    from .excel_tools import _read_workbook
 
     p = Path(str(path))
     if not is_sheet_file(p):
         raise ValueError(f"the sheet canvas opens .xlsx and .xlsm workbooks, not {p.suffix or p.name}")
     sha = file_sha256(p)
-    wb, said = _load(p)
-    try:
-        names = list(wb.sheetnames)
-        ws = wb[sheet] if sheet and sheet in names else wb.active
-        if ws is None or ws.title not in names:
-            ws = wb[names[0]]
-        max_row, max_col = int(ws.max_row or 1), int(ws.max_column or 1)
-        cols = max(1, min(max_col, VIEW_MAX_COLS))
-        rows_n = max(1, min(max_row, VIEW_MAX_ROWS, VIEW_MAX_CELLS // cols))
-        formulas = _formulas(ws, 1, 1, cols, rows_n)
-        title = ws.title
-    finally:
-        wb.close()
-    rng = f"A1:{get_column_letter(cols)}{rows_n}"
-    data = _read_workbook(p, title, rng, False)
-    rows = [[_shown(v) for v in r] for r in (data.get("rows") or [])]
+    big = too_big(p)
+    got = _light_read(p, sheet, None, work_out=not big)
+    if got is None:  # only a strict read answers None
+        raise ValueError("that sheet is not in this workbook")
+    cols, rows_n = got["box"][2], got["box"][3]
+    max_row, max_col, title, names = got["max_row"], got["max_col"], got["sheet"], got["sheets"]
+    formulas = got["formulas"]
+    rows = got["rows"]
     return {
         "kind": "sheet",
         "path": str(p),
@@ -302,7 +417,8 @@ def sheet_view(path: "str | Path", sheet: "str | None" = None) -> "dict[str, Any
         "max_row": max_row,
         "max_col": max_col,
         "truncated": max_row > rows_n or max_col > cols,
-        "locked": sheet_lock(p, said),
+        "locked": big or sheet_lock(p),
+        "too_big": bool(big),
     }
 
 
@@ -320,27 +436,17 @@ def selected_cells(path: "str | Path", sheet: str, rng: str,
     *cap* cells are shown (the text says how many more)."""
     from openpyxl.utils import get_column_letter
 
-    from .excel_tools import _read_workbook
-
     p = Path(str(path))
     sha = file_sha256(p)
     rng = norm_range(rng)
     c1, r1, c2, r2 = bounds(rng)
-    wb, _said = _load(p)
-    try:
-        if sheet and sheet not in wb.sheetnames:
-            return "", "", rng, sha
-        ws = wb[sheet] if sheet else wb.active
-        title = ws.title
-        cols = c2 - c1 + 1
-        last = min(r2, r1 + max(1, cap // max(1, cols)) - 1) if cols <= cap else r1
-        c_last = min(c2, c1 + cap - 1)
-        formulas = _formulas(ws, c1, r1, c_last, last)
-    finally:
-        wb.close()
-    shown = f"{get_column_letter(c1)}{r1}:{get_column_letter(c_last)}{last}"
-    data = _read_workbook(p, title, shown, False)
-    rows = data.get("rows") or []
+    cols = c2 - c1 + 1
+    last = min(r2, r1 + max(1, cap // max(1, cols)) - 1) if cols <= cap else r1
+    c_last = min(c2, c1 + cap - 1)
+    got = _light_read(p, sheet or None, (c1, r1, c_last, last), work_out=not too_big(p), strict=True)
+    if got is None:
+        return "", "", rng, sha
+    title, formulas, rows = got["sheet"], got["formulas"], got["rows"]
     head = ["", *[get_column_letter(c) for c in range(c1, c_last + 1)]]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for i, r in enumerate(rows):
@@ -455,32 +561,45 @@ def outside_changes(before: Path, after: Path, sheet: str, rng: str) -> str:
 
 
 def _sheet_titles(path: Path) -> "tuple[list[str], str]":
+    """The worksheets' names (a chart sheet has no cells) and the one a
+    change names by default (:func:`_pick`). Read-only: light."""
     from openpyxl import load_workbook
 
     wb = load_workbook(str(path), read_only=True)
     try:
-        names = list(wb.sheetnames)
-        active = wb.active.title if wb.active is not None else (names[0] if names else "")
-        return names, active
+        ws = _pick(wb, None)
+        return [w.title for w in wb.worksheets], (ws.title if ws is not None else "")
     finally:
         wb.close()
 
 
 def apply_scoped(
     source: Path, target: Path, edits: "list[dict[str, Any]]", scope_sheet: str, scope_range: str,
+    *, lock: "str | None" = None,
 ) -> "dict[str, Any]":
     """Run ``excel_edit``'s *edits* on a copy of *source* and write it over
     *target* only when nothing outside *scope_sheet*!*scope_range* changed
     (:func:`outside_changes`) and no part of the file was lost
     (:func:`parts_lost`). Raises :class:`SheetRefused` with nothing written.
     Returns ``_apply_edits``' answer plus ``sheet`` and ``range``. The caller
-    holds the file's lock."""
+    holds the file's lock. *lock*: :func:`sheet_lock`'s answer when the
+    caller already has it (else it is worked out here). A workbook past
+    :func:`too_big`'s bound is refused before it is loaded whole, and so is a
+    range that names no sheet in a workbook of several (which sheet the user
+    selected is never guessed)."""
     from ..tools.base import atomic_write_bytes
     from .excel_tools import _apply_edits
 
     rng = norm_range(scope_range)
     box = bounds(rng)
+    if too_big(source):
+        raise SheetRefused(TOO_BIG_SCOPED, code="locked")
     names, active = _sheet_titles(source)
+    if not scope_sheet and len(names) > 1:
+        raise SheetRefused(
+            "this workbook has more than one sheet and the range names none, so nothing was changed. "
+            "Give scope_range with the selected cells' sheet, as the selection gives it (like 'Sheet'!B2:D5)"
+        )
     sheet = scope_sheet or active
     if sheet not in names:
         raise SheetRefused(f"this workbook has no sheet named {sheet!r} any more, so nothing was changed")
@@ -503,7 +622,7 @@ def apply_scoped(
                 f"only the selected cells ({sheet}!{rng}) may change, and an edit names {cell}, "
                 "outside them, so nothing was changed"
             )
-    lock = sheet_lock(source)
+    lock = sheet_lock(source) if lock is None else lock
     if lock:
         raise SheetRefused(lock + " Nothing was changed.", code="locked")
     with tempfile.TemporaryDirectory(prefix="ij-sheet-") as tmp:
@@ -548,21 +667,23 @@ def typed_edit(cell: str, text: str) -> "dict[str, Any]":
     return {"cell": cell, "value": text}
 
 
-def _cell_now(path: Path, sheet: str, cell: str) -> "tuple[str, str]":
-    """``(sheet title, what the cell holds as typed text)``: its formula, or
-    its value; "" when empty."""
-    wb, _said = _load(path)
+def _cell_now(path: Path, sheet: str, cell: str) -> "tuple[str, str, list[str]]":
+    """``(sheet title, what the cell holds as typed text, the reader's
+    warnings)``: its formula, or its value; "" when empty. The warnings are
+    :func:`sheet_lock`'s, so the workbook is loaded whole once for both."""
+    wb, said = _load(path)
     try:
-        if sheet not in wb.sheetnames:
+        if sheet not in [ws.title for ws in wb.worksheets]:
             raise SheetRefused(f"this workbook has no sheet named {sheet!r} any more, so nothing was saved", code="no_cell")
         v = wb[sheet][cell].value
     finally:
         wb.close()
     if v is None:
-        return sheet, ""
+        return sheet, "", said
     if isinstance(v, bool):
-        return sheet, "TRUE" if v else "FALSE"
-    return sheet, str(getattr(v, "text", None) if not isinstance(v, str) and getattr(v, "text", None) is not None else v)
+        return sheet, "TRUE" if v else "FALSE", said
+    text = getattr(v, "text", None) if not isinstance(v, str) and getattr(v, "text", None) is not None else v
+    return sheet, str(text), said
 
 
 def type_cell(
@@ -605,17 +726,19 @@ def type_cell(
             raise SheetRefused(OPEN_IN_EXCEL, code="open_in_excel")
         if file_sha256(p) != base:
             raise SheetRefused(CHANGED, code="changed")
-        title, now = _cell_now(p, str(sheet or "") or _sheet_titles(p)[1], cell)
+        if too_big(p):  # before the workbook is loaded whole
+            raise SheetRefused(TOO_BIG_TYPED, code="locked")
+        title, now, said = _cell_now(p, str(sheet or "") or _sheet_titles(p)[1], cell)
         if now == typed.strip() or (not typed.strip() and not now):
             return {"changed": False, "path": str(p), "sha256": base, "version": None, "words": ""}
-        lock = sheet_lock(p)
+        lock = sheet_lock(p, said)
         if lock:
             raise SheetRefused(lock, code="locked")
         if versions.keep_current(engine, home, p) is None:
             raise SheetRefused(KEEP_FAILED, code="refused")
         words = f"{'typed into' if typed.strip() else 'emptied'} cell {cell} on {title}"
         try:
-            apply_scoped(p, p, [typed_edit(cell, typed)], title, cell)
+            apply_scoped(p, p, [typed_edit(cell, typed)], title, cell, lock="")
         except SheetRefused as exc:
             if exc.code == "locked":
                 raise
@@ -640,9 +763,15 @@ def compare_read(path: "str | Path", max_lines: int, max_chars: int) -> "tuple[l
     formula as written) or ``Data!B2: 5``, and a cell's note as ``Note
     Data!B2: …``: ``(lines, cut, unread)``. ``unread`` marks the parts these
     lines leave out besides the look and the workbook's own bookkeeping (a
-    picture, a chart), so "No words changed" is never said over them."""
+    picture, a chart), so "No words changed" is never said over them. A
+    workbook past :func:`too_big`'s bound is read in the reader's read-only
+    mode (light on the PC), which reads no notes: its notes' parts are then
+    marked in ``unread`` instead."""
+    from openpyxl import load_workbook
+
     p = Path(str(path))
-    wb, _said = _load(p)
+    big = bool(too_big(p))
+    wb = load_workbook(str(p), read_only=True) if big else _load(p)[0]
     lines: list[str] = []
     chars = 0
     cut = False
@@ -651,7 +780,8 @@ def compare_read(path: "str | Path", max_lines: int, max_chars: int) -> "tuple[l
             for row in ws.iter_rows():
                 for c in row:
                     v = c.value
-                    if v is None and c.comment is None:
+                    note = None if big else c.comment
+                    if v is None and note is None:
                         continue
                     if v is not None:
                         t = getattr(v, "text", None) if not isinstance(v, str) else v
@@ -659,8 +789,8 @@ def compare_read(path: "str | Path", max_lines: int, max_chars: int) -> "tuple[l
                         line = f"{ws.title}!{c.coordinate}: {shown}".replace("\n", " ")
                         lines.append(line)
                         chars += len(line)
-                    if c.comment is not None:
-                        lines.append(f"Note {ws.title}!{c.coordinate}: {c.comment.text}".replace("\n", " "))
+                    if note is not None:
+                        lines.append(f"Note {ws.title}!{c.coordinate}: {note.text}".replace("\n", " "))
                     if len(lines) >= max_lines or chars >= max_chars:
                         cut = True
                         break
@@ -674,7 +804,7 @@ def compare_read(path: "str | Path", max_lines: int, max_chars: int) -> "tuple[l
     try:
         with zipfile.ZipFile(p) as z:
             for name in sorted(z.namelist()):
-                if _REWRITTEN.match(name):
+                if _REWRITTEN.match(name) and not (big and name.startswith("xl/comments")):
                     continue
                 h.update(name.encode("utf-8", "replace") + b"\0" + hashlib.sha256(z.read(name)).digest())
     except (OSError, zipfile.BadZipFile):
@@ -698,6 +828,7 @@ __all__ = [
     "sheet_lock",
     "sheet_view",
     "split_scope",
+    "too_big",
     "type_cell",
     "typed_edit",
 ]

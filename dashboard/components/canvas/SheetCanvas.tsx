@@ -23,7 +23,10 @@
  * - Versions: the same line, list, Compare and "Restore this version" as the
  *   document canvas (CanvasVersionBar).
  * - Light on the PC: nothing runs on a timer. It reads the workbook when it
- *   opens, when Iron Jarvis says it has a new version, and after an Undo.
+ *   opens and when Iron Jarvis says it has a new version; after an Undo it
+ *   reads only the version list (the file's sha256) and the sheet again only
+ *   when the file changed. A workbook too big to change here is shown as it
+ *   is, with one line saying so (`locked`), and takes no typing.
  * - At 390 px the grid scrolls inside its own box; nothing else pans.
  */
 
@@ -78,6 +81,7 @@ export type SheetView = {
   max_col: number;
   truncated: boolean;
   locked: string;
+  too_big?: boolean;
   open_in_excel?: boolean;
   version?: number;
 };
@@ -185,12 +189,13 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
   sheetRef.current = view?.sheet ?? "";
   const shaRef = useRef("");
   shaRef.current = view?.sha256 ?? "";
+  // The version list carries the file's sha256: the sheet itself is read
+  // again only when the file changed (34-c review, light on the PC).
   const reloadIfChanged = useCallback(async () => {
     try {
-      const v = await get<SheetView>(
-        `/documents/sheet?path=${encodeURIComponent(path)}&sheet=${encodeURIComponent(sheetRef.current)}`,
-      );
-      if (v.sha256 !== shaRef.current) await load(sheetRef.current);
+      const l = await get<CanvasListing>(`/documents/versions?path=${encodeURIComponent(path)}`);
+      if (typeof l?.current_sha256 === "string" && l.current_sha256 === shaRef.current) setListing(l);
+      else await load(sheetRef.current);
     } catch {
       /* the next open reads it again */
     }

@@ -639,7 +639,7 @@ class ExcelEditTool(Tool):
         version first and the change as a version made by Jarvis."""
         from . import versions
         from .excel_formula import OutsideFormula
-        from .sheet_canvas import SheetRefused, apply_scoped, file_sha256, split_scope
+        from .sheet_canvas import TOO_BIG_SCOPED, SheetRefused, apply_scoped, file_sha256, split_scope, too_big
 
         if target.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"not an Excel workbook: {target.name}")
@@ -667,6 +667,8 @@ class ExcelEditTool(Tool):
                         "the workbook changed after the cells were selected, so nothing was changed. "
                         "Open it again on the canvas and select the cells"
                     )
+                if too_big(target):  # before a version is kept or the workbook loaded whole
+                    raise SheetRefused(TOO_BIG_SCOPED)
                 if versions.keep_current(engine, home, target) is None:
                     raise SheetRefused(
                         "the workbook as it is now could not be kept as a version first, so nothing "
@@ -695,11 +697,13 @@ class ExcelEditTool(Tool):
             pass
         rel = str(target.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
         version_words = f" Kept as version {row.n}." if row is not None else " No version could be kept."
+        # 34-c review: the sheet's name is read from the workbook (H-31), so
+        # it is said apart with the other read words, never in these own words.
         own = (
-            f"changed only {result['sheet']}!{result['range']} in {target.name}: applied "
-            f"{result['applied']} edit(s). Every cell outside it is unchanged.{version_words}\nSaved to: {_abs}"
+            f"changed only the selected cells ({result['range']}) in {target.name}: applied "
+            f"{result['applied']} edit(s). Every cell outside them is unchanged.{version_words}\nSaved to: {_abs}"
         )
-        lines: list[str] = []
+        lines: list[str] = [f"The selected cells' sheet: {result['sheet']}"]
         for r in (result.get("results") or [])[:40]:
             shown = (_shown(r["value"]) if "value" in r
                      else f"NOT WORKED OUT ({r['error']})")
@@ -708,7 +712,7 @@ class ExcelEditTool(Tool):
             lines.append(result["note"])
         return own_words(ToolResult(
             ok=True,
-            output=said_apart(own, "\n".join(lines)) if lines else own,
+            output=said_apart(own, "\n".join(lines)),
             data={"path": rel, "abs_path": _abs, **result, "scope_range": f"{result['sheet']}!{result['range']}",
                   "version": getattr(row, "n", None)},
         ), own)

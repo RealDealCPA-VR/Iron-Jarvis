@@ -2200,8 +2200,9 @@ def canvas_of(body) -> "tuple[str, list[str], str, str] | None":
 #: Next leaps 34-c: what the model is told to do with cells selected on the
 #: sheet canvas, and with a chart selected on the canvas.
 CANVAS_SHEET_USE = (
-    "To change them, call excel_edit with this path, scope_range set to exactly the selected "
-    "range as given, base_sha256 as given, and edits only to cells inside that range. Only the "
+    "To change them, call excel_edit with this path, scope_range set to exactly the \"Selected "
+    "range:\" line at the top of the cells below (the sheet's name in quotes, !, the range), "
+    "base_sha256 as given, and edits only to cells inside that range. Only the "
     "selected cells may change: an edit that names any other cell, or a change that touches "
     "anything outside the range, is refused by code and writes nothing, so never change another "
     "cell to make it fit. Answer about the selection from the cells below."
@@ -2361,11 +2362,18 @@ async def _sheet_or_chart_section(d, body) -> str:
         if not found:
             lines.append("The selected sheet is no longer in the workbook (it changed since); ask the user to select again.")
             return "\n\n" + "\n".join(lines)
+        # 34-c review (H-31): the sheet's name is read from the workbook, so
+        # it is said inside the fence, scanned with the cells, never in these
+        # own words; the range is the page's, checked to a range's shape.
         quoted = "'" + found.replace("'", "''") + "'"
-        lines += [f"Selected range: {quoted}!{rng}", f"base_sha256: {sha}"]
+        lines += [
+            f"Selected cells: {rng}, on the sheet named in the \"Selected range:\" line at the top of the cells below",
+            f"base_sha256: {sha}",
+        ]
         if client_sha and client_sha != sha:
             lines.append("The workbook changed after the cells were selected: say so, and ask the user to select again.")
-        lines += [CANVAS_SHEET_USE, CANVAS_UNTRUSTED_LINE, await _fenced(d, text, "the cells selected on the canvas")]
+        inner = f"Selected range: {quoted}!{rng}\n\n{text}"
+        lines += [CANVAS_SHEET_USE, CANVAS_UNTRUSTED_LINE, await _fenced(d, inner, "the cells selected on the canvas")]
         return "\n\n" + "\n".join(lines)
     text, sha, refusal = await asyncio.to_thread(_chart_read, path)
     if refusal:
