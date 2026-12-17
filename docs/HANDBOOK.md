@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.750.1 (2026-11-19).*
+holds itself to. Current as of v1.751.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Later chats in the folder know what a recording decided, and recordings can arrive by themselves (v1.749.0)
+## Later chats in the folder know what a recording decided, and recordings can arrive by themselves (v1.751.0)
 
 A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches
 later work in that folder: a week later, a new chat there asked "what did we

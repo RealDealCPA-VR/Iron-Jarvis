@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.751.0
+
+**Later chats in the folder know what a recording decided, and recordings can arrive by themselves.** A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches later work in that folder: a week later, a new chat there asked "what did we agree with them?" answers from the meeting's notes, with the time each thing was said.
+
 ## v1.750.0
 
 **Tonight's plan, across your accounts and your own models.** Before the night starts, **Tonight** (the moon beside **New session** in **Chat › Code**) now shows where each queued task will run: on which of your accounts, on one of your own local models, or after an account's reset.
@@ -20,7 +24,7 @@
 
 ## v1.746.0
 
-**Later chats in the folder know what a recording decided, and recordings can arrive by themselves.** A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches later work in that folder: a week later, a new chat there asked "what did we agree with them?" answers from the meeting's notes, with the time each thing was said. **On Linux, the sealed room is ready with nothing to download.** On a Linux PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
+**On Linux, the sealed room is ready with nothing to download.** On a Linux PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
 
 ## v1.745.1
 
@@ -77,7 +81,3 @@
 ## v1.735.0
 
 **Coding tools in your Build terminals are on the Board.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, the Board's **Coding** view now shows it as a card, beside your coding sessions and night tasks.
-
-## v1.734.0
-
-**Start coding work on another of your computers.** Coding work you start from your phone can now run on another computer you paired with this one.
