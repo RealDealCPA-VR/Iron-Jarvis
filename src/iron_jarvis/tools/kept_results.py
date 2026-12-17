@@ -871,7 +871,7 @@ def waiting(ctx: Any) -> list:
 
 
 def hold(ctx: Any, content: Any, cap: int, *, cut: Callable[[Any, int], str],
-         tail: bool = True, result: Any = None) -> str:
+         tail: bool = True, result: Any = None, tool: Any = None) -> str:
     """The lane's cut of one tool result (``cut(content, cap)``: its own
     function, so what comes back is what always came back), and a result over
     *cap* is remembered for :func:`settle`. ``tail``: that cut keeps the end
@@ -879,7 +879,12 @@ def hold(ctx: Any, content: Any, cap: int, *, cut: Callable[[Any, int], str],
     source is read from it HERE (never later, never from the text), and when
     its tool cut its own answer and handed the whole beside it
     (``ToolResult.whole``), the whole is remembered too, whatever the
-    answer's length. Writes nothing; never raises past the lane's own cut."""
+    answer's length. ``tool``: the tool that made *result*; the result is the
+    session's own source only when that tool's class declares it may be
+    (``tools.base.declares_own_source``) AND the result says so. H-35 (part
+    B): no tool given, no own source (fail closed), so a mark a tool may not
+    set is never trusted here even if one reached this far. Writes nothing;
+    never raises past the lane's own cut."""
     old = cut(content, cap)
     try:
         text = str(content)
@@ -897,6 +902,7 @@ def hold(ctx: Any, content: Any, cap: int, *, cut: Callable[[Any, int], str],
         if size > most:
             said = _TOO_BIG.format(n=f"{size:,}", most=f"{most:,}")
             return cut(content, cap - len(said)) + said
+        from .base import declares_own_source
         from .builtins import is_own_source
 
         put_by = waiting(ctx)
@@ -905,7 +911,8 @@ def hold(ctx: Any, content: Any, cap: int, *, cut: Callable[[Any, int], str],
         if len(put_by) < _WAITING_MOST:
             put_by.append(_Held(
                 old=old, text=text, cap=int(cap), tail=bool(tail), cut=cut, content=content,
-                own_source=bool(is_own_source(result)), shown=shown, whole=whole,
+                own_source=bool(is_own_source(result) and declares_own_source(tool)),
+                shown=shown, whole=whole,
             ))
     except Exception:  # noqa: BLE001 — the old cut stands
         log.debug("a long result was not put by", exc_info=True)

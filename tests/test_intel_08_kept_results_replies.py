@@ -580,13 +580,15 @@ async def test_only_its_own_session_reads_it_and_everyone_else_gets_one_answer(t
         [call(READER, "s2", handle=handle, start=1), call(READER, "s3", handle="kr-0123456789abcdef", start=1)],
         "Done.",
     ], session="build:another-session")
-    refused = K().not_found("coding session")
+    # H-35: a failed call of a tool that reads outside text is fenced in
+    # every lane (a run did it already).
+    refused = wrap_untrusted(K().not_found("coding session"))
     assert sent(other, "s2") == refused == sent(other, "s3"), "the copied handle and the guess: one answer"
     # A plain chat and an agent run, the same (each in its own noun).
     plain, _ = await chat(platform, monkeypatch, lane, ws, [
         [call("read_file", "c1", path="other.txt")], [call(READER, "c2", handle=handle, start=1)], "Done.",
     ], thread="chat_b")
-    assert sent(plain, "c2") == K().not_found("chat")
+    assert sent(plain, "c2") == wrap_untrusted(K().not_found("chat"))
     monkeypatch.undo()  # (the chat stand-in off the router: the run has its own model)
     adapter, _ = await run_agent(platform, ws, [
         tool_use("read_file", "a1", path="other.txt"), tool_use(READER, "a2", handle=handle, start=1), "Done.",
@@ -682,7 +684,7 @@ async def test_a_result_that_newer_ones_replaced_is_refused_in_words_that_say_wh
         [call("read_file", "r3", path="c.txt")],
         lambda m: [call(READER, "r4", handle=HANDLE_RX.findall(sent(m, "r1"))[-1], start=8_000)], "Done.",
     ], thread="chat_a")
-    assert sent(model, "r4") == K().not_found("chat")
+    assert sent(model, "r4") == wrap_untrusted(K().not_found("chat"))
     assert "replaced by newer results: read the source again" in sent(model, "r4") and "A-MID" not in sent(model, "r4")
 
 

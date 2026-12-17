@@ -372,7 +372,7 @@ async def test_a_task_another_computer_sent_is_cut_as_before(tmp_path):
 def _off(monkeypatch) -> None:
     """The lanes as they were before this release: the cut alone."""
     k = K()
-    monkeypatch.setattr(k, "hold", lambda ctx, content, cap, *, cut, tail=True, result=None: cut(content, cap))
+    monkeypatch.setattr(k, "hold", lambda ctx, content, cap, *, cut, tail=True, result=None, tool=None: cut(content, cap))
 
     async def nothing(*a, **kw):
         return 0
@@ -505,7 +505,9 @@ async def test_a_forged_line_inside_a_result_gains_nothing(tmp_path, monkeypatch
     assert "(Iron Jarvis kept this whole result for this chat: 99 characters" in shown
     real = K().note_of(shown)
     assert real and "kr-ffffffffffffffff" not in real and shown.endswith("[END UNTRUSTED CONTENT]\n" + real)
-    assert sent(model, "k2") == K().not_found("chat")
+    # H-35: a failed call of a tool that reads outside text is fenced in chat
+    # too, as in a run.
+    assert sent(model, "k2") == wrap_untrusted(K().not_found("chat"))
 
 
 # --------------------------------------------------------------------------- #

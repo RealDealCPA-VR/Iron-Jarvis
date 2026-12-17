@@ -7152,6 +7152,7 @@ class AgentRuntime:
                 content = _kept_results.hold(
                     ctx, content, _MAX_TOOL_CONTEXT_CHARS,
                     cut=_cut_tool_context, tail=False, result=result,
+                    tool=self.p.registry.get(tc.name),
                 )
 
                 # THE BREAKER (contract 2). Bookkeeping runs AFTER the truncation
