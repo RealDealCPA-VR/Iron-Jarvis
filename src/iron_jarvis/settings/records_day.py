@@ -911,25 +911,36 @@ def listing(
 
 def many_targets(
     engine: Any, *, home: Any = None, action_ids: list[str] | None = None, run: str = "",
-    day: date | None = None, recall_local: bool = False,
+    day: date | None = None, recall_local: bool = False, wall: Any = None,
 ) -> dict[str, Any]:
     """What ONE many-at-once card names (D-40.1): ``{source, can, cannot,
-    other, undone, problem}`` — ``can`` newest first (the order they are put
+    other, undone, problem, held}`` — ``can`` newest first (the order they are put
     back), ``cannot`` what left this PC or ran (said first), ``other`` a
     change that cannot be undone for another reason (its copy is gone, no
     such change), ``undone`` how many were already undone. By ids, or every
     change of one run and its helpers (``run``: its id or "the 3 pm run").
     ``problem`` is told to the model: with ``recall_local`` False a Local
-    only run's name stays out of it. Blocking; bounded (``PAGE_MAX`` for a
-    run, ``CHAT_IDS_MAX`` by id)."""
+    only run's name stays out of it. H-35 (part C): ``wall`` (the turn's
+    ``records_day_wall.DayWall``) chooses the run THROUGH the client wall,
+    exactly as ``changes_list`` does (:func:`resolve_run_told`): "the 2 pm
+    run" is the nearest run this turn may be told; ``held`` counts the runs
+    it refused, and when it refused every run near the time (or the run
+    named by its id) ``problem`` is the count alone, naming nobody. Blocking;
+    bounded (``PAGE_MAX`` for a run, ``CHAT_IDS_MAX`` by id)."""
     from ..core.db import session_scope
 
-    out: dict[str, Any] = {"source": None, "can": [], "cannot": [], "other": [], "undone": 0, "problem": ""}
+    out: dict[str, Any] = {"source": None, "can": [], "cannot": [], "other": [], "undone": 0, "problem": "",
+                           "held": 0}
     rows: list[dict[str, Any]] = []
     if run:
-        source, session_ids, problem = resolve_run(engine, run, day, recall_local=recall_local)
+        source, session_ids, problem, held = resolve_run_told(engine, run, day, recall_local=recall_local,
+                                                              wall=wall)
+        out["held"] = held
         if problem:
             out["problem"] = problem
+            return out
+        if source is None and held:
+            out["problem"] = wall.left(held, "run") + " Nothing was undone."
             return out
         out["source"] = source
         rows, total = H.list_changes(engine, hours=24 * 365 * 30, limit=PAGE_MAX + 1,

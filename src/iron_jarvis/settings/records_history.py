@@ -2213,14 +2213,29 @@ class ChangeUndoTool(Tool):
 
     async def _many_targets(self, args: dict[str, Any]) -> dict[str, Any]:
         from ..providers import egress as _egress
+        from ..providers.failure_words import answers_the_phone
+        from ..workmap.clients import wall as _wall
         from . import records_day as RD
+        from . import records_day_wall as DW
 
+        # H-35 (part C): THE TURN's client wall, read here in the turn's own
+        # context (as ``changes_list`` reads it), so "the 2 pm run" is the
+        # run that listing named: the nearest this turn may be told, never
+        # another client's. The wall itself is built off the loop.
+        turn = _wall.current()
+        phone = answers_the_phone()
+        recall_local = _egress.may_recall_local_only_chats() and not phone and not turn.outside
+        engine = self.platform.engine
         ids = args.get("action_ids") if isinstance(args.get("action_ids"), list) else None
-        return await asyncio.to_thread(
-            RD.many_targets, self.platform.engine, home=self.platform.config.home,
-            action_ids=ids, run=str(args.get("run") or "").strip(), day=RD.parse_day(args.get("date")),
-            recall_local=_egress.may_recall_local_only_chats(),
-        )
+
+        def _read() -> dict[str, Any]:
+            return RD.many_targets(
+                engine, home=self.platform.config.home,
+                action_ids=ids, run=str(args.get("run") or "").strip(), day=RD.parse_day(args.get("date")),
+                recall_local=recall_local, wall=DW.DayWall.of(engine, turn, phone=phone),
+            )
+
+        return await asyncio.to_thread(_read)
 
     def _hold(self, key: str, target: dict[str, Any] | None) -> None:
         now = time.monotonic()

@@ -11906,10 +11906,12 @@ back" and names any it could not put back, with why, and how many were
 already undone. "The 3 pm run" is the run that started nearest 3 pm that day
 (a helper's run counts as part of the run that started it); if none started
 within an hour and a half, the reply names that day's runs instead. Asking
-what a run changed keeps the wall between clients (see "Your day keeps each
-client's work apart"); undoing by a run's time does not yet: it still picks
-the run of that day that started nearest that time, whoever's work it was,
-and the card names every change before anything is put back. Like every undo from chat, it
+what a run changed and undoing by a run's time both keep the wall between
+clients (see "Your day keeps each client's work apart"): in a client's chat
+"the 3 pm run" is the run nearest 3 pm that this chat may be told, the same
+run for the list and for the undo; when every run near that time was
+another client's, the reply says only how many were left out, and nothing
+is undone. Like every undo from chat, it
 asks every time, Enter never allows it, it is never asked on your phone, and
 it works only in a chat on the Chat page. The card never leaves a change
 out: a very long name is shortened in the middle, and if one card still
