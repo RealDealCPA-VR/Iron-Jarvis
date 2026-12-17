@@ -1791,16 +1791,23 @@ def test_chat_asking_to_sign_in_to_an_extension_gets_the_door_to_its_row():
 
 
 def test_chat_adding_an_extension_that_signs_in_says_the_one_step(client, fake):
-    """mcp_server_add (the chat's add, through the one door) names the press
-    and where it is; nothing of the sign-in rides its answer."""
+    """mcp_server_add (the chat's add, through the one door) says the one
+    step; nothing of the sign-in rides the words the model reads. Since 45-c
+    the add also starts the sign-in after its card: the company's page rides
+    the result's data alone, for the chat's card to open (the one answer that
+    may carry the client id, as the press's own answer does)."""
     tool = client.app.state.platform.registry.get("mcp_server_add")
     result = asyncio.run(tool.execute({"config": f"{fake.base}/mcp", "name": "hosted"}, _ctx(EventBus())))
     assert result.ok, result.error
-    assert 'presses "Sign in with this PC" on its row in Tools' in result.output
+    assert "sign-in page is opening in the user's browser" in result.output, result.output
     assert "never passes through the chat" in result.output
     assert _entry(client, "hosted")["auth"] == {"oauth": "mcp.hosted.oauth", "company": "this PC"}
-    said = result.output + json.dumps(result.data, default=str)
+    page = result.data["sign_in"]["address"]
+    assert page.startswith(f"{fake.base}/authorize?")
+    data = {k: v for k, v in result.data.items() if k != "sign_in"}
+    said = result.output + json.dumps(data, default=str)
     assert not [s for s in SENTINELS if s in said]
+    assert ACCESS not in page and REFRESH not in page
 
 
 def test_sending_outside_this_pc_names_the_sign_in_host_too(client):
