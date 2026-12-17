@@ -368,7 +368,7 @@ _STATUS: dict[str, Any] = {}
 
 #: The self check's steps, in order (each must hold for the fence to be ready).
 STEPS = ("low", "child_low", "no_leaving", "write_inside", "write_outside_refused",
-         "child_write_outside_refused", "stop_kills", "no_iron_jarvis", "nothing_left")
+         "child_write_outside_refused", "stop_kills", "no_iron_jarvis", "no_code_host", "nothing_left")
 #: Each step in words, for the reason Settings shows when one does not hold.
 STEP_WORDS = {
     "low": "a fenced program did not start at the fence's level",
@@ -379,6 +379,7 @@ STEP_WORDS = {
     "child_write_outside_refused": "what a fenced program starts could write outside its folder",
     "stop_kills": "a Stop did not end a fenced program and what it started",
     "no_iron_jarvis": "a fenced program could use Iron Jarvis",
+    "no_code_host": "a fenced program could use the helper that runs Iron Jarvis's coding tools",
     "nothing_left": "the check's own folder was left behind",
 }
 #: Windows' Job limits that would let a member leave its Job.
@@ -500,6 +501,13 @@ def _measure(*, keep: bool = True) -> dict[str, Any]:
             # fenced (this one) is let through, a fenced one is refused.
             return _fenced_caller_refused(env, str(inside))
 
+        def no_code_host() -> bool:
+            # The code host's own rule (``codehost.caller_refused``, asked
+            # before it reads a hello), measured the same way.
+            from .. import codehost as _CH
+
+            return _fenced_caller_refused(env, str(inside), rule=lambda conn, addr, port: _CH.caller_refused(conn))
+
         def local_low() -> "bool | None":
             low_dir = Path(os.environ.get("USERPROFILE", "")) / "AppData" / "LocalLow"
             if not low_dir.is_dir():
@@ -519,7 +527,8 @@ def _measure(*, keep: bool = True) -> dict[str, Any]:
                          ("write_inside", write_inside),
                          ("write_outside_refused", write_outside_refused),
                          ("child_write_outside_refused", child_write_outside_refused),
-                         ("stop_kills", stop_kills), ("no_iron_jarvis", no_iron_jarvis)):
+                         ("stop_kills", stop_kills), ("no_iron_jarvis", no_iron_jarvis),
+                         ("no_code_host", no_code_host)):
             all_ok = step(name, fn) and all_ok
         try:
             out["local_low"] = local_low()
@@ -560,14 +569,20 @@ def _caller_argv(port: int) -> list[str]:
             "[void]$s.ReadByte()"]
 
 
-def _fenced_caller_refused(env: dict[str, str], cwd: str) -> bool:
-    """The step ``no_iron_jarvis``: a scratch listener on 127.0.0.1 asks the
-    daemon's own question (``fence_callers.is_fenced_caller``) of two
-    callers: this program (must be let through) and a fenced one (must be
-    refused). BLOCKING; True only when both answers are right."""
+def _fenced_caller_refused(env: dict[str, str], cwd: str,
+                           rule: "Callable[[Any, Any, int], bool] | None" = None) -> bool:
+    """The steps ``no_iron_jarvis`` and ``no_code_host``: a scratch listener
+    on 127.0.0.1 asks the daemon's own question
+    (``fence_callers.is_fenced_caller``), or the code host's (``rule``), of
+    two callers: this program (must be let through) and a fenced one (must
+    be refused). BLOCKING; True only when both answers are right."""
     import socket
 
     from ..core import fence_callers as FC
+
+    if rule is None:
+        def rule(conn: Any, addr: Any, port: int) -> bool:
+            return FC.is_fenced_caller(addr[0], addr[1], "127.0.0.1", port)
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     verdicts: list[bool] = []
@@ -584,7 +599,7 @@ def _fenced_caller_refused(env: dict[str, str], cwd: str) -> bool:
                 except OSError:
                     return
                 with conn:
-                    verdicts.append(FC.is_fenced_caller(addr[0], addr[1], "127.0.0.1", port))
+                    verdicts.append(bool(rule(conn, addr, port)))
                     try:
                         conn.settimeout(CHECK_TIMEOUT_S)
                         conn.recv(4096)

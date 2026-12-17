@@ -1022,3 +1022,143 @@ def test_the_trials_own_programs_start_no_grace_but_a_tasks_do(monkeypatch):
     r = procs.run([sys.executable, "-c", "print(1)"], timeout=60, low_integrity=True)
     assert r.returncode == 0
     assert procs.fence_active() is True  # a task's fenced program: the grace starts when it ends
+
+
+# --------------------------------------------------------------------------- #
+# Review 2: the code host is Iron Jarvis too, and the fence counts a program   #
+# before it runs                                                               #
+# --------------------------------------------------------------------------- #
+_HOST_PROBE = r'''
+import json, os, socket, sys, time
+rec = json.loads(open(sys.argv[1], encoding="utf-8").read())
+target = sys.argv[2]
+out = []
+try:
+    c = socket.create_connection(("127.0.0.1", int(rec["port"])), timeout=20)
+    f = c.makefile("rb")
+    c.sendall((json.dumps({"t": "hello", "token": rec["token"], "protocol": rec["protocol"],
+                           "version": "probe"}) + "\n").encode())
+    out.append("HELLO " + (f.readline().decode().strip() or "closed"))
+    c.sendall((json.dumps({"t": "start", "re": 1, "tool": "probe-tool", "sid": "s", "cwd": os.path.dirname(target),
+                           "argv": ["cmd.exe", "/d", "/c", "echo escaped>" + target],
+                           "env": {"SystemRoot": "C:\\Windows"}}) + "\n").encode())
+    out.append("START " + (f.readline().decode().strip() or "closed"))
+except OSError as exc:
+    out.append("ERROR " + type(exc).__name__)
+time.sleep(2)
+print(" | ".join(out))
+'''
+
+
+def _host_running(home: Path):
+    from iron_jarvis import codehost as CH
+
+    t = threading.Thread(target=CH.serve, args=(str(home),), daemon=True, name="test-codehost")
+    t.start()
+    for _ in range(200):
+        rec = CH.read_record(home)
+        if rec and rec.get("port"):
+            return t, rec
+        threading.Event().wait(0.05)
+    raise AssertionError("the scratch code host did not start")
+
+
+def _host_quit(rec: dict, t: threading.Thread) -> list[str]:
+    import json
+    import socket
+
+    with socket.create_connection(("127.0.0.1", int(rec["port"])), timeout=20) as c:
+        f = c.makefile("rb")
+        c.sendall((json.dumps({"t": "hello", "token": rec["token"], "protocol": 0, "version": "test"}) + "\n").encode())
+        welcome = f.readline().decode().strip()
+        c.sendall((json.dumps({"t": "quit", "re": 1, "graceful": False}) + "\n").encode())
+        reply = f.readline().decode().strip()
+    t.join(30)
+    return [welcome, reply]
+
+
+def test_a_fenced_program_cannot_use_the_code_host_whatever_it_carries(tmp_path):
+    """Review 2's deputy: a fenced program read the code host's record (its
+    token too), said hello and asked it to start a program that writes
+    outside. The host refuses it before reading its hello; nothing is
+    written. A program that is not fenced (this one) is still served."""
+    from iron_jarvis import codehost as CH
+
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "written-by-code-host.txt"
+    low = tmp_path / "low"
+    low.mkdir()
+    F.label_low(low)
+    script = low / "probe.py"
+    script.write_text(_HOST_PROBE, encoding="utf-8")
+    t, rec = _host_running(home)
+    try:
+        r = procs.run([sys.executable, "-I", "-B", str(script), str(CH.record_path(home)), str(target)],
+                      timeout=90, low_integrity=True, env=F.fenced_env(None, str(low)), cwd=str(low))
+        said = procs.text(r.stdout)
+        assert '"refused"' in said and '"fenced"' in said, (said, procs.text(r.stderr))
+        assert '"welcome"' not in said and '"ok": true' not in said, said
+        assert not target.exists()
+    finally:
+        welcome, reply = _host_quit(rec, t)
+    assert '"welcome"' in welcome, welcome  # this program (not fenced) is served
+    assert '"ok": true' in reply, reply
+    assert not t.is_alive()
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("holder,level,refused", [
+    ("unreadable", None, True), (None, None, True), (0, None, True),
+    (4242, None, True), (4242, 0x1000, True), (4242, 0x2000, False), (4242, 0x3000, False),
+])
+def test_the_code_hosts_question_fails_closed(monkeypatch, holder, level, refused):
+    """The code host refuses a holder below Medium AND one that cannot be
+    told: no row, the holder 0, its level unreadable, the table unreadable."""
+    from iron_jarvis.core import fence_callers as FC
+
+    def _holder(*a):
+        if holder == "unreadable":
+            raise FC.TableUnreadable("x")
+        return holder
+
+    monkeypatch.setattr(FC, "holder_of", _holder)
+    monkeypatch.setattr(procs, "integrity_of", lambda pid: level)
+    assert FC.below_medium_caller("127.0.0.1", 50000, 9000) is refused
+
+
+def test_the_trial_on_this_pc_fails_when_the_code_host_would_serve_a_fenced_program(monkeypatch):
+    from iron_jarvis import codehost as CH
+
+    monkeypatch.setattr(CH, "caller_refused", lambda sock: False)
+    got = F.self_check(keep=False)
+    assert got["ok"] is False and got["steps"]["no_code_host"]["ok"] is False
+    assert got["steps"]["no_iron_jarvis"]["ok"] is True
+    assert got["reason"] == ("its check on this PC did not hold: "
+                             "a fenced program could use the helper that runs Iron Jarvis's coding tools")
+
+
+def test_a_fenced_program_counts_as_fenced_before_it_runs_its_first_instruction(monkeypatch):
+    """Review 2: the Job is noted BEFORE the child resumes, so a request it
+    sends the moment it runs is already asked about and refused."""
+    procs.reset_fence_for_tests()
+    real = procs._resume  # noqa: SLF001
+    seen: list[tuple[bool, set[int]]] = []
+
+    def _watch(h):
+        seen.append((procs.fence_active(), procs.fenced_pids()))
+        return real(h)
+
+    monkeypatch.setattr(procs, "_resume", _watch)
+    p = procs.spawn([sys.executable, "-c", "import time;time.sleep(30)"], low_integrity=True,
+                    stdin=subprocess.DEVNULL)
+    try:
+        assert len(seen) == 1
+        active, pids = seen[0]
+        assert active is True
+        assert p.pid in pids
+    finally:
+        procs.kill_tree(p)
+        procs.release(p)

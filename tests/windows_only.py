@@ -45,6 +45,10 @@ WINDOWS_ONLY: dict[str, tuple[str, ...]] = {
         "test_a_failure_kept_inside_its_week_is_handed_back_for_its_own_command_only",
         "test_a_fenced_sessions_helper_runs_cmd_fenced_and_it_and_its_lead_are_told_cmds_words",
         "test_the_trials_own_programs_start_no_grace_but_a_tasks_do",
+        "test_a_fenced_program_cannot_use_the_code_host_whatever_it_carries",
+        "test_the_code_hosts_question_fails_closed",
+        "test_the_trial_on_this_pc_fails_when_the_code_host_would_serve_a_fenced_program",
+        "test_a_fenced_program_counts_as_fenced_before_it_runs_its_first_instruction",
     ),
     # Store apps and their aliases (reparse points under WindowsApps).
     "test_app_alias_v14071.py": (

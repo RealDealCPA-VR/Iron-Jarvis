@@ -68,7 +68,9 @@ are stopped gracefully before it goes.
 ONE PER STATE HOME: a named mutex (Windows) / a file lock (POSIX), and a small
 record ``<home>/hosted/codehost.json`` (pid, start time, loopback port, a
 random token, version, protocol number). Only a connection that sends the
-token is served; a host of another version or protocol is only ever told to
+token is served, and on Windows only one whose program runs at Medium or
+above (29-f review 2: a fenced program, at Low, can read the record and its
+token; :func:`caller_refused` refuses it before its hello is read); a host of another version or protocol is only ever told to
 ``quit``. The record holds no tool's environment; the host never logs a
 token, an argument or an environment value.
 
@@ -203,6 +205,24 @@ class _Log:
                     fh.write(line)
             except OSError:
                 pass
+
+
+def caller_refused(sock: socket.socket) -> bool:
+    """29-f review 2: is the program holding the other end of this connection
+    one the host must refuse? On Windows: one below Medium (a fenced program
+    is Low) or one that cannot be told (``core/fence_callers.
+    below_medium_caller``); only the daemon and the desktop, both Medium,
+    ever connect. Off Windows: never. BLOCKING; never raises."""
+    if sys.platform != "win32":
+        return False
+    try:
+        peer = sock.getpeername()
+        own = sock.getsockname()
+        from .core.fence_callers import below_medium_caller
+
+        return below_medium_caller(peer[0], peer[1], own[1])
+    except Exception:  # noqa: BLE001 — cannot tell: refused
+        return True
 
 
 def send_frame(sock: socket.socket, header: dict[str, Any], payload: bytes = b"") -> None:
@@ -625,6 +645,14 @@ class Host:
     def serve_conn(self, sock: socket.socket) -> None:
         sock.settimeout(HELLO_WAIT_S)
         conn = Conn(sock, self)
+        if caller_refused(sock):
+            # 29-f review 2: a fenced program can read this host's record
+            # (its token too); it is refused before its hello is read.
+            self.log("a connection from a program below Windows' Medium level was refused")
+            conn.send({"t": "refused", "why": "fenced"})
+            conn.flush(1.0)
+            conn.close()
+            return
         rfile = sock.makefile("rb")
         try:
             first = read_frame(rfile, max_payload=MAX_HELLO_PAYLOAD)

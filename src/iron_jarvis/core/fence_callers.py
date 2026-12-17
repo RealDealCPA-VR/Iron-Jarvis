@@ -23,6 +23,13 @@ carries (``daemon/auth.HostOriginGuardMiddleware``, HTTP and WebSocket).
   address that has no row here is another computer, decided by the other
   rules as before.
 
+THE CODE HOST (review 2 of 29-f) is a listener of Iron Jarvis's own too:
+its token sits in ``<home>/hosted/codehost.json``, which a fenced program can
+read, and it starts any program it is told to at Medium. Only the daemon and
+the desktop (both Medium) ever connect to it, so it asks a simpler question
+before it reads a hello (:func:`below_medium_caller`): does the holder run
+below Medium, or can that not be told? Then it is refused.
+
 The holder is read from Windows' own table of connections
 (``GetExtendedTcpTable``, IPv4 and IPv6, about a millisecond). Every
 function here BLOCKS; the middleware runs it on its own small pool.
@@ -186,6 +193,28 @@ def is_fenced_caller(peer_host: Any, peer_port: Any, server_host: Any, server_po
     return False
 
 
+def below_medium_caller(peer_host: Any, peer_port: Any, server_port: Any) -> bool:
+    """True when the program on THIS PC holding the other end of a loopback
+    connection runs below Windows' Medium level (every fenced program is
+    Low, and so is what it starts), or when that cannot be told: no row in
+    Windows' table, the holder 0 or gone, its level unreadable, the table
+    unreadable. For a listener that only Iron Jarvis's own Medium programs
+    use (the code host: the daemon and the desktop), so it fails closed and
+    needs no fence Job list. Off Windows: False. BLOCKING; never raises."""
+    if sys.platform != "win32":
+        return False
+    try:
+        pport, sport = int(peer_port or 0), int(server_port or 0)
+        pid = holder_of(peer_host, pport, sport)
+    except Exception:  # noqa: BLE001 — cannot tell who: refused
+        log.warning("who holds a connection could not be read", exc_info=True)
+        return True
+    if not pid:
+        return True
+    level = procs.integrity_of(pid)
+    return level is None or level < procs.MEDIUM_INTEGRITY_RID
+
+
 def scope_is_fenced_caller(scope: Any) -> bool:
     """:func:`is_fenced_caller` for an ASGI scope (HTTP or WebSocket).
     BLOCKING; never raises."""
@@ -198,4 +227,5 @@ def scope_is_fenced_caller(scope: Any) -> bool:
         return sys.platform == "win32" and procs.fence_active()
 
 
-__all__ = ["REFUSED", "TableUnreadable", "holder_of", "is_fenced_caller", "scope_is_fenced_caller"]
+__all__ = ["REFUSED", "TableUnreadable", "below_medium_caller", "holder_of", "is_fenced_caller",
+           "scope_is_fenced_caller"]

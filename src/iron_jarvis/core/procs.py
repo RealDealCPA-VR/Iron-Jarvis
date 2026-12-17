@@ -460,6 +460,8 @@ def _resume(process_handle: int) -> bool:
 LOW_INTEGRITY_SID = "S-1-16-4096"
 #: The level's number (``SECURITY_MANDATORY_LOW_RID``); Medium is 0x2000.
 LOW_INTEGRITY_RID = 0x1000
+#: Windows' Medium level: the user's own programs (the daemon, the desktop).
+MEDIUM_INTEGRITY_RID = 0x2000
 _TOKEN_QUERY = 0x0008
 _TOKEN_ADJUST_DEFAULT = 0x0080
 _TOKEN_INTEGRITY_LEVEL = 25  # TOKEN_INFORMATION_CLASS.TokenIntegrityLevel
@@ -1110,13 +1112,17 @@ def _spawn_fenced(argv: Sequence[str] | str, *, bg: bool, no_window: bool, keep_
         raise _refuse("Windows did not lower the program to the fence's level")
     if not job.assign(int(handle)):
         raise _refuse("Windows did not put the program inside the fence")
+    # Counted as fenced BEFORE it runs one instruction (review 2): from here
+    # on ``fence_active`` and ``fenced_pids`` include it, so a request it
+    # sends the moment it resumes is already refused. A refusal after this
+    # closes the Job, which then only starts the grace.
+    _note_fence_job(job)
     if not _resume(int(handle)):
         raise _refuse("the fenced program could not be started")
     proc._ij_job = job  # type: ignore[attr-defined]
     proc._ij_owner = _OWNER.get()  # type: ignore[attr-defined]
     proc._ij_job_release = weakref.finalize(proc, job.close)  # type: ignore[attr-defined]
     proc._ij_fenced = True  # type: ignore[attr-defined]
-    _note_fence_job(job)
     return proc
 
 
