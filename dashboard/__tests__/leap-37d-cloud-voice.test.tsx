@@ -266,6 +266,10 @@ describe("useTTS with OpenAI's voice", () => {
     await waitFor(() => expect(played()).toEqual(["this_pc:One sentence."]));
     expect(result.current.note).toBe(words);
     expect(fetchCalls.every((c) => c.url.startsWith("http://d/voice/speak"))).toBe(true);
+    // The OpenAI sentences still out are dropped by the daemon, so this PC's
+    // voice never waits behind them.
+    const cloudReply = speakAsked().find((c) => c.body.engine === "openai")?.body.reply;
+    expect(fetchCalls.some((c) => c.url === "http://d/voice/speak/stop" && c.body.reply === cloudReply)).toBe(true);
     // A streamed reply after it in the same reading stays off OpenAI's voice.
     const before = speakAsked().filter((c) => c.body.engine === "openai").length;
     act(() => result.current.speakMore("Three. ", false));

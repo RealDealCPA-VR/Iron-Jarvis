@@ -308,10 +308,22 @@ export class NaturalVoicePlayer {
   private handBack(words: string, status: number): void {
     this.pumping = false;
     const handed: Handed[] = this.queue.map(({ text, onDone }) => ({ text, onDone }));
+    // 37-d: sentences already asked for are dropped by the daemon too, so
+    // the voice that reads the rest never waits behind them (an OpenAI
+    // sentence still out holds its turn for up to 20 seconds).
+    const asked = this.queue.some((item) => item.wav !== null);
+    const left = this.reply;
     for (const item of this.queue) item.ctrl.abort();
     this.queue = [];
     this.gen += 1;
     this.reply = readingId();
+    if (asked) {
+      try {
+        this.deps.stop(left);
+      } catch {
+        /* the daemon drops them when they come back stopped */
+      }
+    }
     this.setSpeaking(false);
     this.events.onFailed(handed, words, status);
   }
