@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.766.0
+
+**Projects is the icon at the foot of the sidebar.** **One way to Projects, not two.** The sidebar used to show **Projects** twice: as a row near the top, and as the folder icon at the bottom left.
+
 ## v1.765.0
 
 **Remote is in Chat › Code, and no longer in the plain chat.** **Remote** (the switch that also sends an ask for your OK to your phone) now sits beside the model name in **Chat › Code**: in the new session box, in a session's message box, and on the row under a waiting card, where you can turn it on and answer from your phone.
@@ -77,7 +81,3 @@
 ## v1.752.0
 
 **Test the models on this folder's own past changes, at night.** **This folder's record** (the quiet press at the foot of a coding session's model menu) now has a switch at its foot: **Test models on this folder's past changes at night**.
-
-## v1.751.1
-
-**Failures from outside are checked, undo by a run's time keeps each client's work apart, and Linux builds the newest version before GitHub's list shows it.** **A failure from outside is checked like an answer.** When a tool that reads words from outside (a web page, an extension, another computer, a download) fails, the words it failed with are now handled exactly as its answer would be, in a chat you type in and in one that streams its reply: set apart as words from outside, checked, and held back when they read like an order to Iron Jarvis.

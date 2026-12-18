@@ -269,11 +269,16 @@ def _section(text: str, heading: str) -> str:
     return rest if end == -1 else rest[:end]
 
 
-def test_the_handbooks_overview_names_the_five_places():
+def test_the_handbooks_overview_names_the_sidebars_places():
     overview = _section(_lf(HANDBOOK), "What Iron Jarvis is")
-    assert "**The five places.**" in overview
-    for place in ("Chat", "Build", "Projects", "Everything", "Settings"):
+    # v1.766.0 (moved on purpose, the owner): four places. Projects is not a
+    # sidebar row any more; the overview says where it is instead.
+    assert "**The four places.**" in overview
+    for place in ("Chat", "Build", "Everything", "Settings"):
         assert f"- **{place}** —" in overview, place
+    assert "- **Projects** —" not in overview
+    assert "**Projects** is the folder icon at the foot of the sidebar" in overview
+    assert "**All projects**" in overview
     assert "Chat | Code" in overview
 
 

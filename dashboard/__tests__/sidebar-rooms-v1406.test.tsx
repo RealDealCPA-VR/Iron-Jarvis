@@ -2,8 +2,8 @@
  * v1.406.0 part 5 — fewer rooms in the menu.
  *
  * The sidebar (and the phone drawer, the same body) keeps Chat (with its
- * Chat | Code switch), Build (the terminals), Projects, Everything and
- * Settings. The automation and admin rooms — agents and missions, goals
+ * Chat | Code switch), Build (the terminals), Everything and Settings
+ * (Projects is the icon in the dock at its foot). The automation and admin rooms — agents and missions, goals
  * (Autonomy), workflows, schedules, reflexes, sentinels, webhooks, the
  * fleet, the session board, sessions, activity, usage, self-development —
  * are NOT sidebar items; each stays on Everything and in Ctrl K, and still
@@ -51,13 +51,15 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("the sidebar's items", () => {
-  it("are Chat, Build, Projects, Everything, Settings — and no automation or admin room", () => {
+  // 2026-12-18 (moved on purpose, the owner): no Projects row; the icon in
+  // the sidebar's dock is its way in (sidebar-dock.test, sidebar-v1321).
+  it("are Chat, Build, Everything, Settings — and no automation or admin room", () => {
     render(<AppSidebar />);
     const navEl = screen.getByTestId("sidebar-nav");
     const hrefs = within(navEl)
       .getAllByRole("link")
       .map((a) => a.getAttribute("href"));
-    expect(hrefs).toEqual(["/chat", "/terminals", "/projects", "/everything", "/settings"]);
+    expect(hrefs).toEqual(["/chat", "/terminals", "/everything", "/settings"]);
     for (const room of SIDEBAR_EXCLUDED) {
       expect(hrefs, room).not.toContain(room);
       expect((SIDEBAR_HREFS as readonly string[]).includes(room), room).toBe(false);

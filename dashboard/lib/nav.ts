@@ -86,8 +86,9 @@ export const NAV: NavSectionDef[] = [
         aliases: ["home", "start", "main page", "new chat", "ask"],
         blurb: "A new chat — ask anything. Recent chats and projects are in the sidebar.",
       },
-      // Projects has its own row (below, since v1.151.1) AND lives inside
-      // Chat (composer toggle + right-rail workspace).
+      // Projects has its own entry (below, since v1.151.1) AND lives inside
+      // Chat (composer toggle + right-rail workspace). In the sidebar it is
+      // the Projects icon at the foot, not a row (lib/surfaces SIDEBAR_HREFS).
       {
         href: "/chat",
         label: "Chat",

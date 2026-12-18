@@ -9,8 +9,8 @@ import { CODE_BLURB, CODING_VIEW_NAME } from "@/lib/buildWords";
  *
  * Every place in the app, once, with where it lives in the calm shell:
  *
- *   - the SIDEBAR's items (Chat, Build, Projects, Everything, Settings —
- *     v1.406.0); "New chat" is an action and the chat list is not counted;
+ *   - the SIDEBAR's items (Chat, Build, Everything, Settings); "New chat" is
+ *     an action and the chat list is not counted;
  *   - the EVERYTHING page, which lists every other surface in four columns
  *     (Work, Automations, Knowledge, System) plus the places that become
  *     Settings sections — so any surface is two clicks from home (T2);
@@ -35,13 +35,19 @@ export interface Surface extends NavEntry {
 /** The sidebar's items, in order. v1.406.0 (part 1 + 5, the user's decision
  *  2026-10-29): Chat (with its Chat | Code switch — the coding sessions live
  *  there now), Build (the terminals, and since v1.409.0 its own Code view
- *  for the real Claude Code / Codex), Projects, Everything, Settings.
- *  The brief's T1 cap was four; Chat is the fifth because the Code view is
- *  reached through it. Every automation and admin page (agents, goals,
- *  workflows, schedules, rules, watchers, fleet, the session board,
- *  self-development …) is NOT here: it is on Everything and in Ctrl K
- *  (SIDEBAR_EXCLUDED pins the list). */
-export const SIDEBAR_HREFS = ["/chat", "/terminals", "/projects", "/everything", "/settings"] as const;
+ *  for the real Claude Code / Codex), Everything, Settings: the brief's T1
+ *  cap of four. Every automation and admin page (agents, goals, workflows,
+ *  schedules, rules, watchers, fleet, the session board, self-development …)
+ *  is NOT here: it is on Everything and in Ctrl K (SIDEBAR_EXCLUDED pins the
+ *  list).
+ *
+ *  2026-12-18 (the owner's decision): Projects is NOT a row here. Its way in
+ *  from the sidebar is the Projects icon in the dock at the foot
+ *  (AppSidebar's SidebarProjects: the newest projects, then "All projects"),
+ *  drawn in Chat, Chat › Code and Build alike; a second way in above it was
+ *  one more row to read. The page is on Everything (Work) and in Ctrl K, and
+ *  can be pinned like any other. */
+export const SIDEBAR_HREFS = ["/chat", "/terminals", "/everything", "/settings"] as const;
 
 /** v1.406.0 (part 5): the automation and admin rooms that must never be
  *  sidebar items (they stay on Everything and in Ctrl K). */
@@ -85,9 +91,11 @@ const GROUP_OF: Readonly<Record<string, SurfaceGroup>> = {
   "/chat": "primary",
   "/terminals": "primary",
   [CODE_VIEW_HREF]: "primary",
-  "/projects": "primary",
   "/everything": "primary",
   "/settings": "primary",
+  // The sidebar's dock icon is its way in (see SIDEBAR_HREFS); listed here so
+  // it is on Everything too, where it can be pinned.
+  "/projects": "work",
   "/agents": "work",
   "/creative": "work",
   "/templates": "work",

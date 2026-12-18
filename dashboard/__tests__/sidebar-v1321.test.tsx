@@ -2,8 +2,8 @@
  * Calm UI redesign S7 — the persistent sidebar (T1, unit half; e2e/t1 runs it
  * in a browser).
  *
- * Four items (Build, Projects, Everything, Settings) and nothing else on a
- * fresh profile; pins (up to three) under them; "New chat" starts one in place
+ * Four items (Chat, Build, Everything, Settings) and nothing else on a
+ * fresh profile (Projects is the icon in the dock at the foot); pins (up to three) under them; "New chat" starts one in place
  * on the chat surface and navigates elsewhere; on the chat surface the CHATS
  * space is the chat page's own thread rail (a portal slot, wide screens
  * only); the phone drawer is the same body; Help lives in the footer menu.
@@ -70,15 +70,34 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("the four items", () => {
-  it("a fresh profile shows exactly Chat, Build, Projects, Everything and Settings", async () => {
+  it("a fresh profile shows exactly Chat, Build, Everything and Settings", async () => {
     render(<AppSidebar />);
     const navEl = screen.getByTestId("sidebar-nav");
     const labels = within(navEl)
       .getAllByRole("link")
       .map((a) => a.textContent);
     // v1.406.0 (part 1 + 5, moved on purpose): Chat leads (its Code switch).
-    expect(labels).toEqual(["Chat", "Build", "Projects", "Everything", "Settings"]);
+    // 2026-12-18 (moved on purpose, the owner): no Projects row; the icon in
+    // the dock at the foot is the way in (the next test).
+    expect(labels).toEqual(["Chat", "Build", "Everything", "Settings"]);
     expect(within(navEl).queryByTestId("sidebar-pins")).toBeNull();
+  });
+
+  it("Projects is reached from the icon at the foot: its panel ends in All projects", async () => {
+    render(<AppSidebar />);
+    expect(screen.queryByTestId("sidebar-nav-projects")).toBeNull();
+    fireEvent.click(await screen.findByTestId("sidebar-dock-projects"));
+    const all = within(screen.getByTestId("sidebar-dock-panel")).getByRole("link", { name: "All projects" });
+    expect(all.getAttribute("href")).toBe("/projects");
+    fireEvent.click(all);
+    expect(screen.getByTestId("sidebar-dock-panel").hidden).toBe(true);
+  });
+
+  it("Projects can be pinned back under the four, like any Everything page", async () => {
+    window.localStorage.setItem(PIN_KEY, JSON.stringify(["/projects"]));
+    render(<AppSidebar />);
+    const pins = await screen.findByTestId("sidebar-pins");
+    expect(within(pins).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/projects"]);
   });
 
   it("pins sit under the four, never among them, and at most three", async () => {
@@ -198,7 +217,7 @@ describe("the phone drawer and the title bar", () => {
       .getAllByRole("link")
       .map((a) => a.textContent);
     // v1.406.0 (part 1 + 5, moved on purpose): Chat leads (its Code switch).
-    expect(labels).toEqual(["Chat", "Build", "Projects", "Everything", "Settings"]);
+    expect(labels).toEqual(["Chat", "Build", "Everything", "Settings"]);
     expect(within(drawer).getByRole("group", { name: /theme/i })).toBeTruthy();
   });
 

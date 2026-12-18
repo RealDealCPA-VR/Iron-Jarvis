@@ -70,16 +70,21 @@ test("T3 — a fresh profile opens to chat with no blocking modal, and the mock 
   await expect(page.getByText(/This is the demo model/).first()).toBeVisible({ timeout: 90_000 });
 });
 
-// v1.406.0 (part 1 + 5, moved on purpose): five items — Chat joined (its
-// Chat | Code switch holds the coding sessions).
-test("T1 — home is a chat: ≤ 5 sidebar items, no dashboard or grid, the composer focused", async ({ page }) => {
+// v1.406.0 (part 1 + 5, moved on purpose): Chat joined (its Chat | Code
+// switch holds the coding sessions). 2026-12-18 (moved on purpose): four
+// items; Projects is the icon in the dock at the sidebar's foot.
+test("T1 — home is a chat: ≤ 4 sidebar items, no dashboard or grid, the composer focused", async ({ page }) => {
   await page.goto("/?new=1");
   const box = composer(page);
   await expect(box).toBeVisible({ timeout: 90_000 });
   await expect(box).toBeFocused();
   const items = page.getByTestId("sidebar-nav").locator('a[data-testid^="sidebar-nav-"]:not([data-pinned])');
-  expect(await items.count()).toBeLessThanOrEqual(5);
-  await expect(items).toHaveText(["Chat", "Build", "Projects", "Everything", "Settings"]);
+  expect(await items.count()).toBeLessThanOrEqual(4);
+  await expect(items).toHaveText(["Chat", "Build", "Everything", "Settings"]);
+  // Projects: the dock's icon, then "All projects" (two clicks from home).
+  await page.getByTestId("sidebar-dock-projects").click();
+  await expect(page.getByTestId("sidebar-projects-all")).toHaveAttribute("href", "/projects");
+  await page.keyboard.press("Escape");
   await expect(page.getByTestId("app-desk")).toHaveCount(0);
   await expect(page.locator('[data-testid^="group-"]')).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Overview" })).toHaveCount(0);

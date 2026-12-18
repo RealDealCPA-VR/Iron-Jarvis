@@ -76,11 +76,20 @@ afterEach(() => {
   hooks.asked = [];
 });
 
-describe("Help leads with the five places", () => {
+describe("Help leads with the sidebar's places", () => {
   it("holds exactly the sidebar's places, in its order", () => {
     expect(HELP_PLACES.map((p) => p.href)).toEqual([...SIDEBAR_HREFS]);
-    expect(HELP_PLACES.map((p) => p.title)).toEqual(["Chat", "Build", "Projects", "Everything", "Settings"]);
+    expect(HELP_PLACES.map((p) => p.title)).toEqual(["Chat", "Build", "Everything", "Settings"]);
     expect(HELP_PLACES[0].desc).toMatch(/Chat \| Code/);
+  });
+
+  // 2026-12-18: Projects is the icon at the sidebar's foot, and Help says so.
+  it("says where Projects is, with a link to it", () => {
+    render(<HelpPage />);
+    const line = screen.getByTestId("help-projects");
+    expect(within(line).getByRole("link", { name: "Projects" }).getAttribute("href")).toBe("/projects");
+    expect(line.textContent).toMatch(/icon at the foot of the sidebar/);
+    expect(line.textContent).toMatch(/All projects/);
   });
 
   it("draws them as links on the Help page", () => {

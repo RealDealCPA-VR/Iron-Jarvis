@@ -8,6 +8,7 @@ import {
   Code2,
   FolderKanban,
   HelpCircle,
+  LayoutGrid,
   MessageSquare,
   MoveUpRight,
   PanelLeftClose,
@@ -38,7 +39,7 @@ import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
  * phone:
  *
  *   ( + New chat )                     the sidebar's one primary action
- *   Chat · Build · Projects · Everything · Settings     five items, never more
+ *   Chat · Build · Everything · Settings     four items, never more
  *   (your pins, up to three)           added on Everything; none by default
  *   THE MODULE'S LIST                  on the chat surface: Chat's own thread
  *                                      list (portaled in, the drawer too);
@@ -49,7 +50,9 @@ import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
  *                                      elsewhere the same grouped chat list
  *                                      (SidebarChats: projects, dots, ages)
  *   [Other tools] [Terminals] [Projects]   the dock: icons; one picked fills
- *                                      the room above them until put away
+ *                                      the room above them until put away.
+ *                                      Projects is ALWAYS there: it is the
+ *                                      sidebar's way to Projects (no row above)
  *   ● Ready · v1.x  (orb)  Help ▾       status, version, Running now, Help (Q17)
  *
  * It replaces v1.318.0's Simple hubs and the Advanced menu (Q2): with these
@@ -72,6 +75,11 @@ export const CHAT_PATHS = ["/", "/chat"];
 /** v1.500.0: Build's route. Its own list (terminals or sessions) fills the
  *  sidebar's list space; it never falls back to the recent chats. */
 export const BUILD_PATHS = ["/terminals"];
+
+/** The Projects page, and the words of the row that opens it from the dock's
+ *  Projects panel (the sidebar has no Projects row of its own). */
+const PROJECTS_HREF = "/projects";
+export const ALL_PROJECTS = "All projects";
 
 /** The arc-reactor brand mark. */
 export function ArcMark({ size = "h-8 w-8" }: { size?: string }) {
@@ -194,26 +202,35 @@ function NavRow({
 }
 
 /** The projects: the active ones, newest first as the daemon lists them, at
- *  most six. The list comes from the same store as the chats (lib/chatList),
- *  so the sidebar reads /projects once, and it reads NO chats (on the chat
- *  surface the page's rail holds them).
+ *  most six, then "All projects" (the Projects page). The list comes from the
+ *  same store as the chats (lib/chatList), so the sidebar reads /projects
+ *  once, and it reads NO chats (on the chat surface the page's rail holds
+ *  them).
  *
  *  2026-12-17 (the owner: "icons only at the bottom"): an icon in the sidebar
  *  dock (components/SidebarDock); picked, the list fills the dock's panel and
- *  a project opened from it puts it back. It replaces v1.537.0's fold. */
+ *  a project opened from it puts it back. It replaces v1.537.0's fold.
+ *
+ *  2026-12-18 (the owner: the icon "should be the primary way a user gets to
+ *  projects"; the Projects row above was taken out of the sidebar's items):
+ *  the icon is drawn with NO projects too, and its panel always ends in "All
+ *  projects", or a person with none (or with more than six) would have no way
+ *  from the sidebar to the page. The list says nothing about being empty: a
+ *  failed read is an empty list here, and the page is where that is told. */
 function SidebarProjects({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname() ?? "";
   const all = useChatProjects();
-  const projects = (all ?? []).filter((p) => p.status !== "archived").slice(0, 6);
-  if (projects.length === 0) return null;
+  const active = (all ?? []).filter((p) => p.status !== "archived");
+  const projects = active.slice(0, 6);
+  const onPage = pathname === PROJECTS_HREF;
   return (
     <DockPart
       info={{
         key: "projects",
         label: "Projects",
         icon: FolderKanban,
-        note: `${projects.length}`,
-        count: projects.length,
+        note: active.length > 0 ? `${active.length}` : "",
+        count: active.length,
         tone: "quiet",
       }}
       inline={(list) => (
@@ -246,6 +263,23 @@ function SidebarProjects({ onNavigate }: { onNavigate?: () => void }) {
             </Link>
           );
         })}
+        <Link
+          href={PROJECTS_HREF}
+          data-testid="sidebar-projects-all"
+          onClick={() => {
+            recordOpen(PROJECTS_HREF);
+            closeDock();
+            onNavigate?.();
+          }}
+          aria-current={onPage ? "page" : undefined}
+          title={surfaceFor(PROJECTS_HREF)?.blurb}
+          className={`flex items-center gap-2 truncate rounded-lg px-2.5 py-1.5 text-[13px] ${
+            onPage ? "text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
+          }`}
+        >
+          <LayoutGrid size={13} className="shrink-0 text-zinc-500" aria-hidden />
+          <span className="truncate">{ALL_PROJECTS}</span>
+        </Link>
       </div>
     </DockPart>
   );

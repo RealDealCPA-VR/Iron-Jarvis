@@ -84,10 +84,13 @@ describe("the surface manifest", () => {
   // v1.406.0 (part 1 + 5, moved on purpose): the cap is FIVE — Chat joined
   // (its Chat | Code switch holds the coding sessions), and the automation
   // and admin rooms are pinned OUT (sidebar-rooms-v1406 has the rest).
-  it("the sidebar has at most five items: Chat, Build, Projects, Everything, Settings", () => {
-    expect(SIDEBAR_HREFS.length).toBeLessThanOrEqual(5);
-    expect([...SIDEBAR_HREFS]).toEqual(["/chat", "/terminals", "/projects", "/everything", "/settings"]);
+  // 2026-12-18 (moved on purpose, the owner): FOUR again. Projects left the
+  // rows (the icon in the sidebar's dock is its way in) and is on Everything.
+  it("the sidebar has at most four items: Chat, Build, Everything, Settings", () => {
+    expect(SIDEBAR_HREFS.length).toBeLessThanOrEqual(4);
+    expect([...SIDEBAR_HREFS]).toEqual(["/chat", "/terminals", "/everything", "/settings"]);
     for (const h of SIDEBAR_HREFS) expect(surfaceFor(h)).toBeTruthy();
+    expect(surfaceFor("/projects")?.group).toBe("work");
   });
 });
 

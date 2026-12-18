@@ -113,13 +113,13 @@ test("Build opens on its terminals and never draws the chat's coding sessions", 
 
 test.describe("1280 px — the sidebar shows the right list per view", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
-  test("Chats in Chat, the coding sessions in Code; the five items", async ({ page }) => {
+  test("Chats in Chat, the coding sessions in Code; the four items", async ({ page }) => {
     await page.goto("/chat");
     const side = page.getByTestId("app-sidebar");
     await expect(side.getByTestId("sidebar-list-heading")).toHaveText(/Chats/, { timeout: 90_000 });
     await expect(side.getByTestId("chat-thread-rail")).toBeVisible({ timeout: 60_000 });
     const items = side.getByTestId("sidebar-nav").locator('a[data-testid^="sidebar-nav-"]:not([data-pinned])');
-    await expect(items).toHaveText(["Chat", "Build", "Projects", "Everything", "Settings"]);
+    await expect(items).toHaveText(["Chat", "Build", "Everything", "Settings"]);
     await page.getByTestId("chat-view-code").click();
     await expect(side.getByTestId("sidebar-list-heading")).toHaveText(/Coding sessions/);
     await expect(side.getByTestId("harness-sidebar")).toBeVisible({ timeout: 60_000 });

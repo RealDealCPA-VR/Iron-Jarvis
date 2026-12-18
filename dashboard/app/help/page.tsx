@@ -44,7 +44,7 @@ import { guideChatPath } from "@/lib/mission";
 import { BUILD_BLURB, CODING_SESSION, CODING_VIEW_NAME } from "@/lib/buildWords";
 import { HELP_GUIDE_EVENT, announceHelpLink, headingSlug, readGuideLink, sectionMatches, textOf } from "@/lib/helpLinks";
 import { FEATURE_ROWS } from "@/lib/featureRows";
-import { HELP_PLACES } from "@/lib/helpPlaces";
+import { HELP_PLACES, HELP_PROJECTS } from "@/lib/helpPlaces";
 import { Card, ErrorNote, LoaderInline, SkeletonRows } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -61,7 +61,7 @@ interface Subsystem {
 const HEALTH_QUESTION = "Something is broken. Can you check what's wrong?";
 
 const SUBSYSTEMS: Subsystem[] = [
-  // The hero surfaces lead (v1.198.0); the five places themselves are the
+  // The hero surfaces lead (v1.198.0); the sidebar's places themselves are the
   // "Where things are" card above (lib/helpPlaces, v1.450.0).
   {
     href: "/chat",
@@ -792,10 +792,11 @@ export default function HelpPage() {
         <AskGuideCard />
       </Reveal>
 
-      {/* v1.450.0: the five places, in the sidebar's order (lib/helpPlaces). */}
+      {/* v1.450.0: the sidebar's places, in its order (lib/helpPlaces); then
+          where Projects is (the icon at the sidebar's foot, 2026-12-18). */}
       <Reveal>
         <Card title="Where things are" icon={<Boxes size={15} />}>
-          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" data-testid="help-places">
+          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="help-places">
             {HELP_PLACES.map((p) => (
               <li key={p.href}>
                 <Link
@@ -808,6 +809,12 @@ export default function HelpPage() {
               </li>
             ))}
           </ul>
+          <p className="mt-3 text-[12px] leading-relaxed text-zinc-500" data-testid="help-projects">
+            <Link href={HELP_PROJECTS.href} className="font-medium text-zinc-300 underline-offset-2 hover:underline">
+              {HELP_PROJECTS.title}
+            </Link>{" "}
+            {HELP_PROJECTS.desc}
+          </p>
           <p className="mt-3 text-[12px] text-zinc-500">
             <Kbd>Ctrl+K</Kbd> finds any page, setting or chat from anywhere.
           </p>

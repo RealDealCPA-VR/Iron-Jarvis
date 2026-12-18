@@ -64,13 +64,16 @@ const CODE_TOOLS = {
   ],
   apps: [],
 };
-const answers = vi.hoisted(() => ({ otherTools: {} as unknown }));
+const answers = vi.hoisted(() => ({
+  otherTools: {} as unknown,
+  projects: [{ id: "p1", name: "Q3 Bookkeeping" }] as { id: string; name: string; status?: string }[],
+}));
 vi.mock("@/lib/api", () => ({
   API_BASE: "",
   ijToken: () => "",
   get: async (path: string) => {
     if (path === "/chat/threads") return { threads: [{ id: "t1", title: "Quarterly numbers", updated_at: new Date().toISOString() }] };
-    if (path === "/projects") return { projects: [{ id: "p1", name: "Q3 Bookkeeping" }] };
+    if (path === "/projects") return { projects: answers.projects };
     if (path === "/work-record/other-tools") return answers.otherTools;
     return {};
   },
@@ -85,6 +88,7 @@ import OtherToolChats from "@/components/chat/OtherToolChats";
 import { HarnessSidebar, terminalsDock, terminalsNote } from "@/components/harness/HarnessSidebar";
 import type { RailPane } from "@/components/terminal/PaneRail";
 import { FIRST_READ_MS } from "@/lib/otherTools";
+import { __resetChatList } from "@/lib/chatList";
 import { resetDock } from "@/lib/sidebarDock";
 import { setChatSlot } from "@/lib/sidebarSlot";
 import { resetSidebarHidden } from "@/lib/sidebarState";
@@ -122,6 +126,8 @@ beforeEach(() => {
   setWide(true);
   setChatSlot(null);
   answers.otherTools = CHAT_TOOLS;
+  answers.projects = [{ id: "p1", name: "Q3 Bookkeeping" }];
+  __resetChatList();
 });
 
 afterEach(() => {
@@ -211,6 +217,36 @@ describe("Other tools and Projects are icons at the foot of the sidebar", () => 
     expect((await screen.findByTestId("sidebar-dock-projects")).getAttribute("aria-expanded")).toBe("false");
     expect(panel().hidden).toBe(true);
     expect(Object.keys(window.localStorage).filter((k) => /fold|dock/i.test(k))).toEqual([]);
+  });
+
+  // 2026-12-18 (the owner: the icon "should be the primary way a user gets to
+  // projects"; the sidebar's Projects row is gone). So the icon is there with
+  // no projects too, and its panel always ends in the way to the page.
+  it("Projects is an icon with no projects too, and its panel leads to the page", async () => {
+    answers.projects = [];
+    render(<AppSidebar />);
+    await afterFirstRead();
+    const projects = await screen.findByTestId("sidebar-dock-projects");
+    expect(projects.getAttribute("aria-label")).toBe("Projects");
+    fireEvent.click(projects);
+    const links = within(panel()).getAllByRole("link");
+    expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["All projects", "/projects"]]);
+    fireEvent.click(links[0]);
+    expect(panel().hidden).toBe(true);
+  });
+
+  it("lists the six newest, counts every active one, and ends in All projects", async () => {
+    answers.projects = [
+      ...Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, name: `Work ${i}` })),
+      { id: "gone", name: "Gone", status: "archived" },
+    ];
+    render(<AppSidebar />);
+    await afterFirstRead();
+    const projects = await screen.findByTestId("sidebar-dock-projects");
+    expect(projects.getAttribute("aria-label")).toBe("Projects · 8");
+    fireEvent.click(projects);
+    const hrefs = within(panel()).getAllByRole("link").map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["/projects/p0", "/projects/p1", "/projects/p2", "/projects/p3", "/projects/p4", "/projects/p5", "/projects"]);
   });
 
   it("on a phone the hidden rail is no dock: the drawer's is", async () => {

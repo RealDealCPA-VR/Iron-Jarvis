@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.765.0 (2026-11-19).*
+holds itself to. Current as of v1.766.0 (2026-11-19).*
 
 ---
 
@@ -18,21 +18,22 @@ load-bearing everywhere: honest errors beat fabricated output, suggest-don't-act
 for anything autonomous, everything reviewable, everything undoable where an
 undo can be captured truthfully.
 
-**The five places.** Everything you do is in one of five places, listed in
-the sidebar (the ☰ menu on a phone):
+**The four places.** The sidebar (the ☰ menu on a phone) lists four places:
 
 - **Chat** — ask anything, attach files, and let it work. Its **Chat | Code**
   switch at the top opens **Code**: coding sessions that write, run and check
   code in a folder you pick.
 - **Build** — your terminals, and the **Code** view that drives your own
   Claude Code, Codex, Pi, OpenCode, Grok or Antigravity.
-- **Projects** — a home for each piece of work: a brief, a folder and saved
-  knowledge every chat and task inside it starts from.
 - **Everything** — every other page (agents, workflows, schedules, memory,
   documents, activity…) with one line each, and **Status**: what is running
   and how the app is doing.
 - **Settings** — models, connections, automation, memory, permissions,
   appearance and system. Search finds any setting by what you would call it.
+
+**Projects** is the folder icon at the foot of the sidebar: your newest
+projects, then **All projects**. A project is a home for one piece of work: a
+brief, a folder and saved knowledge every chat and task inside it starts from.
 
 **Ctrl+K** finds any page, setting or chat from anywhere.
 
@@ -106,8 +107,8 @@ an Undo, like every setting. "Switch model" in Ctrl+K opens the same menu from
 any page.
 
 **4. Everything else is one or two clicks away.** The sidebar holds **New
-chat**, the five places — **Chat**, **Build**, **Projects**, **Everything**,
-**Settings** — your recent chats and your projects. **Everything** lists every other part of
+chat**, the four places — **Chat**, **Build**, **Everything**, **Settings** —
+your recent chats and, at its foot, the **Projects** icon. **Everything** lists every other part of
 the app with one line each; **Ctrl+K** finds any page, any setting, any chat.
 
 **5. The checklist and status.** *Connect your AI*, *Give it your first task*,
@@ -128,6 +129,28 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## Projects is the icon at the foot of the sidebar (v1.766.0)
+
+**One way to Projects, not two.** The sidebar used to show **Projects** twice:
+as a row near the top, and as the folder icon at the bottom left. The row is
+gone. The sidebar's top now reads **Chat**, **Build**, **Everything**,
+**Settings**, and the icon is how you get to your projects, the same in Chat,
+Chat › Code and Build.
+
+**Press the icon.** Your newest projects open just above it (up to six), and
+the last line, **All projects**, opens the Projects page, where you make a new
+one or find an older one. The number beside the icon's name when you point at
+it is how many projects you have. The icon is there before you have made your
+first project, so the way in never disappears.
+
+**Still everywhere else.** Projects is on **Everything** under Work, **Ctrl+K**
+finds it by name, and asking for a project in chat works as before. If you
+liked the row, pin it back: on **Everything**, point at Projects and press
+its pin, and it sits under Settings.
+
+**Nothing to set up.** Your projects, their chats and their files are
+untouched; only the row moved out of the way.
 
 ## Remote is in Chat › Code, and no longer in the plain chat (v1.765.0)
 
@@ -529,6 +552,10 @@ same icon again or go to another page. Every visit starts with icons.
 
 **Nothing else changes.** The lists hold the same things as before, and a
 window you pop out on its own still shows them in full.
+
+Since v1.766.0 the Projects icon is the sidebar's one way to Projects: see
+*Projects is the icon at the foot of the sidebar*.
+
 ## The same easy archiving in Build › Code and your chat lists (v1.760.0)
 
 **Build › Code.** Point at a session and an Archive button appears beside its
