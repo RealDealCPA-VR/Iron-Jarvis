@@ -155,6 +155,19 @@ from there and its folder is never named.
 
 Your own pages still show everything.
 
+**Also fixed.**
+
+- On Windows, Iron Jarvis never sends Windows' Linux layer a command that
+  copies a Linux out, changes how its disk grows, or stops a Linux of your
+  own (only its own small Linux), and the old spelling of "make this the
+  default Linux" is refused like the new one.
+- A folder that holds a coding tool's sign-in is known when it is written
+  through this PC's own drive share (`\\localhost\C$\…`).
+- On Linux and macOS a coding session is never refused for a fence those
+  computers do not have.
+- A stopped agent run's record now always says it was stopped, even when the
+  stop came while the run was saving its own state.
+
 ---
 
 ## The sealed rooms' last loose ends, and a client's folder known by any name in your own chats (v1.763.3)

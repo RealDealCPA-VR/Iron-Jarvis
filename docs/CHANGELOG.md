@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.763.5
+
+**A chat in one client's folder never acts on another client's task.** **Answering a task that waits for its account keeps to this client's work.** In a chat in one client's folder, **Start anyway** or **Wait for the reset** said in words now finds only that client's own tasks: a night task on **Tonight**, and now also a task queued for an agent (its folder, the project it belongs to and the run that queued it decide whose it is).
+
 ## v1.763.3
 
 **The sealed rooms' last loose ends, and a client's folder known by any name in your own chats.** **Every sealed room has limits now.** A room made by Docker or Podman already held everything in it to 4 GB of memory, two processors and 512 programs.
@@ -77,7 +81,3 @@
 ## v1.750.0
 
 **Tonight's plan, across your accounts and your own models.** Before the night starts, **Tonight** (the moon beside **New session** in **Chat › Code**) now shows where each queued task will run: on which of your accounts, on one of your own local models, or after an account's reset.
-
-## v1.749.0
-
-**Asks for your OK go to your phone only when Remote is on.** When a chat or a coding session needs your OK, the ask now waits in Iron Jarvis unless you turn on **Remote**: the switch beside the model name, in chat, in a coding session's message box, on its waiting card and in the new session box.
