@@ -129,6 +129,77 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The sealed rooms' last loose ends: limits in every room, and no coding tool started in a room's copy (v1.763.2)
+
+**Every sealed room has limits now.** A room made by Docker or Podman already
+held everything in it to 4 GB of memory, two processors and 512 programs.
+The other two rooms now have limits too:
+
+- **On Linux, the room bubblewrap makes:** each program in the room may use
+  at most 4 GB of memory, and the room may run at most 512 programs at once
+  (on a PC whose system core is Linux 5.14 or later; on an older one the PC's
+  own limit stays, because there the count would include all your other
+  programs). Where the PC lets Iron Jarvis put a command in a group of its
+  own (systemd, which many Linux PCs use, can do this), the whole command
+  and everything it starts is held to 4 GB of memory, two processors and
+  512 programs together, like a Docker room. Iron Jarvis uses that group
+  only after it has checked that the limits really took hold; where the PC
+  does not allow it, each program still has its own 4 GB, but the memory of
+  all the room's programs together and the processors it uses are not
+  limited. `ironjarvis room-check --bubblewrap`
+  prints which of the two holds on your PC.
+- **On Windows, Iron Jarvis's own small Linux:** each program in the room
+  may use at most 4 GB of memory, and the room may run at most 512 programs
+  at once (where Windows' Linux layer is Linux 5.14 or later, as an up to
+  date one is; an older one keeps its own limit). Windows itself keeps the whole small Linux within its own share
+  of the PC's memory, as it does for any Linux in its Linux layer.
+
+A command that goes past a limit fails in the room, as it would on a PC that
+ran out of memory.
+
+**A small Linux from an older version is not used.** When a version of Iron
+Jarvis uses a newer small Linux than the one your sealed room was set up
+from, that room is not used: Settings and the doctor say *The sealed room was
+set up from an older small Linux than this version of Iron Jarvis uses, so it
+is not used: remove it as the Handbook says (the sealed room on Windows,
+removing it) and set it up again.* Setting it up again over the old one says
+the same, and changes nothing. Night tasks run as before, "Not sealed",
+until you do. Iron Jarvis also never sends Windows' Linux layer a command
+that changes Windows features, removes Linux from Windows, or changes which
+Linux a plain `wsl` opens.
+
+**No coding tool is started in a sealed room's copy from a Build terminal.**
+A Build terminal whose folder is a sealed room's own copy (or a folder inside
+it) does not start a coding tool there from any of its doors: its Launch menu,
+Resume, Open in terminal, or a terminal opened for a tool. It says *This
+folder is a sealed room's own copy, and Claude Code does not run in the
+sealed room yet: it would run here on this PC, outside the room.* and points
+to the session that owns the copy. Until now the pane typed the tool's
+command anyway. A command you type yourself in that terminal is yours and is
+not stopped, including a coding tool's name typed by hand.
+
+**A sign-in is known however its folder is written.** A folder that holds a
+coding tool's sign-in is never put in a sealed room. That now holds when the
+folder is reached through a link or a junction, written in another case on
+Windows, or written in Windows' long form that starts with `\\?\`. Claude
+Code's account file in your home folder (`.claude.json`) counts as a sign-in
+too.
+
+**Not changed.**
+
+- The Auto and Don't ask postures still show the card before the sealed
+  room's setup downloads anything on Windows. This is now proven through the
+  same steps a chat reply takes.
+- When the sealed room's page door cannot carry a connection, the
+  connection now closes instead of waiting for ever, and Iron Jarvis's log
+  says why.
+- Testing models on a folder's past changes at night still runs the
+  folder's check on this PC, not in a sealed room. The rooms are built
+  around a git copy of the folder, which that test's copy does not have, and
+  the check borrows the folder's own `.venv` or `node_modules`. On Windows
+  those are Windows programs, which the small Linux cannot run. This stays
+  open.
+
 ## Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read (v1.763.2)
 
 **Coding work in a client's chat keeps that client's work apart.** More chat
@@ -755,6 +826,9 @@ that name. This deletes only that small Linux (Alpine, the room's two
 programs and nothing of yours: your folders were only lent to it while a
 task ran). Then delete the folder `sealed-room` in Iron Jarvis's own folder,
 so Settings offers the setup again.
+Since v1.763.2 the same steps are how to replace a small Linux made from an
+older base: Iron Jarvis does not use such a room, and says so, until it is
+removed and set up again.
 
 **Known gaps.** Before this release the room was built and checked against
 a stand-in for Windows' own Linux layer, not on a real one: the checks at
@@ -1283,6 +1357,11 @@ folder, with this PC's own programs and your main folder's packages
 read-only) and, in the same breath: *The room was made by bubblewrap, which
 shares this PC's system core with your other programs, so it is weaker than a
 sealed room made by Docker or Podman.*
+
+**Limits.** Since v1.763.2 each program in the room may use at most 4 GB of
+memory, the room at most 512 programs, and, where the PC allows it, the whole
+command at most two processors and 4 GB together (see "The sealed rooms'
+last loose ends").
 
 **How it differs from a Docker room.** Each command starts fresh: a program a
 command leaves running ends with it, and a program a session starts in the
