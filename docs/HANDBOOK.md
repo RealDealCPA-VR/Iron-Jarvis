@@ -135,7 +135,11 @@ job waiting for an answer — one quiet line appears above the chat box, with
 In a chat in one client's folder, **Start anyway** or **Wait for the reset**
 said in words now finds only that client's own tasks: a night task on
 **Tonight**, and now also a task queued for an agent (its folder, the
-project it belongs to and the run that queued it decide whose it is).
+project it belongs to, and the run or the chat that asked for it decide
+whose it is). A task an agent queued from a chat before this version, whose
+chat was not kept with it, is not answered from a chat at all:
+press **Start anyway** or **Wait for the reset** on the task itself, in the
+list of the agents' tasks.
 Another client's task is never answered from there, whether it is named by
 its words or by its id, and it is never named in the list said when nothing
 matches. Until now an agent's queued task of another client could be

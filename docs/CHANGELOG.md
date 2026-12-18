@@ -4,7 +4,7 @@
 
 ## v1.763.5
 
-**A chat in one client's folder never acts on another client's task.** **Answering a task that waits for its account keeps to this client's work.** In a chat in one client's folder, **Start anyway** or **Wait for the reset** said in words now finds only that client's own tasks: a night task on **Tonight**, and now also a task queued for an agent (its folder, the project it belongs to and the run that queued it decide whose it is).
+**A chat in one client's folder never acts on another client's task.** **Answering a task that waits for its account keeps to this client's work.** In a chat in one client's folder, **Start anyway** or **Wait for the reset** said in words now finds only that client's own tasks: a night task on **Tonight**, and now also a task queued for an agent (its folder, the project it belongs to, and the run or the chat that asked for it decide whose it is).
 
 ## v1.763.3
 

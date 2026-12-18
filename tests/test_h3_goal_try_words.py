@@ -326,6 +326,7 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("assignments/dispatcher.py", "_quoted_title"): (_NOT_A_RUN,),
     ("settings/records_build.py", "_agent_task_label"): (_NOT_A_RUN,),
     ("settings/records_build.py", "resolve_answer_task"): (_NOT_A_RUN + " (matched against the user's words)",),
+    ("settings/records_build.py", "_agent_task_place"): (_NOT_A_RUN + " (an agents' queued task's words, for the client wall's named attribution; never shown)",),
     # Next leaps 23-c: the council asked in chat: its card's question (the
     # card's line; the new session's title and the start).
     ("settings/records_build.py", "spend_check"): (_NOT_A_RUN + " (a council card's question)",),

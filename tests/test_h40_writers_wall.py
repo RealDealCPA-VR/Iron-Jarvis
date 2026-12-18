@@ -237,3 +237,59 @@ async def test_setting_aside_an_issue_never_acts_on_nor_names_another_clients_fo
     said = _said(eight)
     assert not eight.ok and str(c.moss) not in said and "Kiln" not in said and OTHER_CLIENTS in said, said
     assert answered == ["gh_lark_7"], answered
+
+
+# --------------------------------------------------------------------------- #
+# An agent's task queued from a CHAT (assign_work: source "agent:chat")
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["saved_chat", "unsaved_chat", "older_row"])
+async def test_a_task_queued_from_another_clients_chat_is_never_answered_nor_named(tmp_path, asked):
+    """H-40 review: assign_work in a chat stores source "agent:chat", with no
+    folder of its own and usually no project. Queued from Mossgiel's chat
+    (a saved chat in Mossgiel's folder, or an unsaved one working there),
+    Larkspur's chat never answers it nor names it. A row queued from a chat
+    before the chat was recorded is never told in a walled chat. Larkspur's
+    own chat-queued task is still answered."""
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    with session_scope(p.engine) as db:
+        db.add(ChatThreadRecord(id="chat_moss", title="Glaze orders",
+                                setup_json=json.dumps({"workspace_dir": str(c.moss)})))
+        db.commit()
+    queue = p.registry.get("assign_work")
+    if asked == "saved_chat":  # the chat decides: the call's own folder is nobody's
+        res = await queue.execute({"agent": "builder", "task": "Glaze the kiln shelf notes"},
+                                  _ctx(p, c.plain, thread_id="chat_moss"))
+        assert res.ok, res.error
+        moss = p.assignments.get(res.data["assignment_id"])
+    elif asked == "unsaved_chat":  # no saved chat: the folder it worked in decides
+        res = await queue.execute({"agent": "builder", "task": "Glaze the kiln shelf notes"}, _ctx(p, c.moss))
+        assert res.ok, res.error
+        moss = p.assignments.get(res.data["assignment_id"])
+    else:
+        moss, _ = p.assignments.create("builder", "Glaze the kiln shelf notes", source="agent:chat")
+    assert moss.source == "agent:chat", moss.source
+    assert p.assignments.set_forecast(moss.id, _agent_held()) is not None
+    res = await queue.execute({"agent": "builder", "task": "Trim the hedge plan"}, _ctx(p, c.lark))
+    lark = p.assignments.get(res.data["assignment_id"])
+    assert p.assignments.set_forecast(lark.id, _agent_held()) is not None
+    tool = p.registry.get("night_task_answer")
+    with _in_larkspur(p, c, "start the kiln task anyway"):
+        by_words = await tool.execute({"task": "kiln shelf", "answer": "start_anyway"}, _ctx(p, c.lark))
+        by_id = await tool.execute({"task": moss.id, "answer": "start_anyway"}, _ctx(p, c.lark))
+        miss = await tool.execute({"task": "zzz", "answer": "start_anyway"}, _ctx(p, c.lark))
+    for one in (by_words, by_id, miss):
+        said = _said(one)
+        assert not one.ok and "kiln" not in said.lower() and "Mossgiel" not in said and moss.id not in said, said
+    assert _choice(p, moss) is None, "a task queued from Mossgiel's chat was answered from Larkspur's"
+    assert "Trim the hedge plan" in miss.error, miss.error
+    with _in_larkspur(p, c, "start the hedge task anyway"):
+        own = await tool.execute({"task": "hedge plan", "answer": "start_anyway"}, _ctx(p, c.lark))
+    assert own.ok and _choice(p, lark) == "anyway", _said(own)

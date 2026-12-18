@@ -2168,7 +2168,10 @@ def _agent_task_place(platform: Any, row: Any, roots: dict[str, str]) -> Any:
     from ..assignments.store import decode_payload
     from . import records_day_wall as DW
 
-    folders = [str(decode_payload(getattr(row, "payload_json", None)).get("workspace_root") or "").strip()]
+    from ..assignments.tools import ASKED_IN_FOLDER, ASKED_IN_THREAD
+
+    payload = decode_payload(getattr(row, "payload_json", None))
+    folders = [str(payload.get(key) or "").strip() for key in ("workspace_root", ASKED_IN_FOLDER)]
     pid = str(getattr(row, "project_id", "") or "").strip()
     if pid:
         if pid not in roots:
@@ -2186,9 +2189,22 @@ def _agent_task_place(platform: Any, row: Any, roots: dict[str, str]) -> Any:
             return DW.Place(unknown=True)
         folders.append(roots[pid])
     source = str(getattr(row, "source", "") or "")
-    runs = [source[len("agent:"):]] if source.startswith("agent:") else []
+    asked_in = str(payload.get(ASKED_IN_THREAD) or "").strip()
+    chats: tuple[str, ...] = ()
+    runs: list[str] = []
+    if source.startswith("agent:"):
+        # H-40 review: queued from a chat ("agent:chat", "agent:build:<id>"),
+        # its chat and the folder it was asked in; a chat's task with
+        # neither recorded (queued before they were) cannot be placed:
+        # never told in a walled chat.
+        chats, by_run = DW.source_place(source[len("agent:"):], asked_in)
+        runs = list(by_run)
+        if source[len("agent:"):] == "chat" and not chats and not any(folders):
+            return DW.Place(unknown=True)
+    if asked_in and asked_in not in chats:
+        chats = (*chats, asked_in)
     runs.append(str(getattr(row, "session_id", "") or ""))
-    return DW.Place(folders=tuple(f for f in folders if f), runs=tuple(r for r in runs if r),
+    return DW.Place(chats=chats, folders=tuple(f for f in folders if f), runs=tuple(r for r in runs if r),
                     text=f"{getattr(row, 'title', '') or ''} \n {getattr(row, 'task', '') or ''}")
 
 

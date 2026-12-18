@@ -70,6 +70,26 @@ def caller_is_remote(engine, session_id: str) -> bool:
         return True
 
 
+
+#: H-40 review: where a task was ASKED, for the client wall (never where it
+#: runs: the dispatcher reads neither key). A chat's turn has no run the wall
+#: can read (``session_id`` "chat"), so its chat and the folder it worked in
+#: are kept on the task; ``records_build._agent_task_place`` reads them.
+ASKED_IN_THREAD, ASKED_IN_FOLDER = "asked_in_thread", "asked_in_folder"
+
+
+def _asked_payload(ctx: ToolContext, local_only: bool) -> dict[str, Any]:
+    """The payload a queued task starts with: Local only (H-1 review 4, only
+    ever ON) and where it was asked. Pure."""
+    out: dict[str, Any] = {"local_only": True} if local_only else {}
+    thread = str(getattr(ctx, "thread_id", "") or "").strip()
+    folder = str(getattr(ctx, "workspace", "") or "").strip()
+    if thread:
+        out[ASKED_IN_THREAD] = thread
+    if folder:
+        out[ASKED_IN_FOLDER] = folder
+    return out
+
 class AssignWorkTool(Tool):
     name = "assign_work"
     description = (
@@ -145,7 +165,7 @@ class AssignWorkTool(Tool):
                 # only chat's turn, whose ``session_id`` is "chat" and so no
                 # run the dispatcher can read) carries Local only itself; the
                 # dispatcher reads it, only ever ON (``payload_local_only``).
-                payload=({"local_only": True} if local_only_now() else None),
+                payload=_asked_payload(ctx, local_only_now()),
                 where=where,
                 where_name=where_name,
             )

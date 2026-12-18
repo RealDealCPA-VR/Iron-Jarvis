@@ -165,15 +165,26 @@ async def test_a_cancel_waits_for_the_runs_own_state_write_on_its_way(platform, 
     from iron_jarvis.core.models import AgentRun, AgentState
 
     on_its_way, landed, go = threading.Event(), threading.Event(), threading.Event()
+    waited_for = threading.Event()
     real_save, real_drain = AgentRuntime._save, AgentRuntime.drain_inflight_state
+
+    def settled_cancelled(engine, run_id) -> bool:
+        with session_scope(engine) as db:
+            row = db.get(AgentRun, run_id)
+            return row is not None and row.state is AgentState.CANCELLED
 
     def save(self, run):
         if run.state is AgentState.RUNNING and not landed.is_set():
             on_its_way.set()
             go.wait(10)
-            # The write is still on its way when the finalizer starts: it
-            # lands a moment after (the finalizer's own write needs far less).
-            time.sleep(0.3)
+            # The write is still on its way when the finalizer starts. It
+            # lands at the worst moment for the row: after the finalizer has
+            # settled it CANCELLED, unless the finalizer waits for this very
+            # write (then it goes at once). No fixed delay: it waits for one
+            # of the two, bounded.
+            for _ in range(500):
+                if waited_for.wait(0.02) or settled_cancelled(self.p.engine, run.id):
+                    break
             real_save(self, run)
             landed.set()
             return
@@ -181,6 +192,8 @@ async def test_a_cancel_waits_for_the_runs_own_state_write_on_its_way(platform, 
 
     async def drain(self, timeout: float = 5.0):
         go.set()  # the finalizer has started: the write goes on its way now
+        if any(not f.done() for f in self._inflight_state):
+            waited_for.set()  # the finalizer waits for the write: it may land now
         await real_drain(self, timeout)
 
     monkeypatch.setattr(AgentRuntime, "_save", save)

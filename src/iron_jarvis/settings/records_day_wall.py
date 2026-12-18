@@ -281,14 +281,14 @@ class DayWall:
         return {sid for sid, ok in zip(ids, self.told(places)) if ok}
 
 
-def rows_told(engine: Any, turn_wall: "tuple[Any, bool]", rows: Iterable[Any], place_of: Any, noun: str, *,
+def rows_told(engine: Any, turn_wall: "tuple[Any, bool]", rows: Iterable[Any], place_for: Any, noun: str, *,
               walled: "DayWall | None" = None) -> "tuple[list[Any], str, int]":
     """H-40 part A: THE one search wall of every chat tool that finds a
     task, session, merge or terminal the user names (to act on it or to say
     it): ``(the rows the turn's client wall allows, in order; the one
     sentence that counts the rest, naming nobody ("" for none); how many
     those are)``. ``turn_wall`` is ``(wall.current(), answers the phone)``
-    read in the turn's own context; ``place_of(row)`` is the row's
+    read in the turn's own context; ``place_for(row)`` is the row's
     :class:`Place` (its folder, and its words for named attribution);
     ``walled`` an already made wall. BLOCKING (the client map); never raises
     (unsure: none told, all counted)."""
@@ -298,7 +298,7 @@ def rows_told(engine: Any, turn_wall: "tuple[Any, bool]", rows: Iterable[Any], p
     turn, phone = turn_wall
     try:
         walled = walled if walled is not None else DayWall.of(engine, turn, phone=phone)
-        verdicts = walled.told([place_of(r) for r in rows])
+        verdicts = walled.told([place_for(r) for r in rows])
         kept = [r for r, ok in zip(rows, verdicts) if ok]
         n = len(rows) - len(kept)
         return kept, walled.left(n, noun), n
