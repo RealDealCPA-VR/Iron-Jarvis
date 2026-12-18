@@ -28,11 +28,12 @@ def _steps(wf: dict, job: str) -> list[dict]:
 
 #: Twenty since H-7 (2026-12-06): twelve shards had grown to 19-29 min each and
 #: one was cancelled at the gate's limit (tests/test_ci_shards_v13703.py keeps
-#: every planned shard under its budget).
-SHARDS = 20
+#: every planned shard under its budget). Thirty since 2026-12-18: the
+#: re-measure planned a shard of twenty at 2,192 measured s, past the 1,650 budget.
+SHARDS = 30
 
 
-def test_both_workflows_run_twenty_python_shards():
+def test_both_workflows_run_the_same_python_shards():
     for name, job in (("release.yml", "python"), ("tests.yml", "backend")):
         j = _yaml(name)["jobs"][job]
         assert j["strategy"]["matrix"]["shard"] == list(range(1, SHARDS + 1)), name
@@ -72,7 +73,7 @@ def test_the_release_flow_rules_name_the_shard_count_the_workflows_run():
     many Python shards the gate runs; it moves with SHARDS, never stays behind."""
     import re
 
-    words = {12: "twelve", 20: "twenty"}
+    words = {12: "twelve", 20: "twenty", 30: "thirty"}
     rules = Path(__file__).resolve().parents[1] / "docs" / "rules" / "ci.md"
     text = rules.read_bytes().decode("utf-8").replace("\r\n", "\n")
     flow = re.search(r"`python` \((\w+) shards since", text)
