@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.763.3
+
+**The sealed rooms' last loose ends, and a client's folder known by any name in your own chats.** **Every sealed room has limits now.** A room made by Docker or Podman already held everything in it to 4 GB of memory, two processors and 512 programs.
+
 ## v1.763.2
 
 **Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read.** **Coding work in a client's chat keeps that client's work apart.** More chat tools now pass the same client wall as **Your day**: what a coding tool says about its protection, the **Tonight** list (and the folders it names for issues and offers), the **Board**'s coding cards, what the night's merge would put on your branches (its preview, its card, what a yes merges, and undoing a merge: with none named, that client's newest), your Build terminals (their list, what they printed, waiting on one and typing into one), and putting back changes picked by their record (as well as by "the last change").
@@ -77,7 +81,3 @@
 ## v1.749.0
 
 **Asks for your OK go to your phone only when Remote is on.** When a chat or a coding session needs your OK, the ask now waits in Iron Jarvis unless you turn on **Remote**: the switch beside the model name, in chat, in a coding session's message box, on its waiting card and in the new session box.
-
-## v1.748.0
-
-**Merge any coding branch the way Merge all merges, and merge from chat.** **From a session's Branch view.** A Chat › Code or Build › Code session that works on a branch of its own now merges the same way **Merge all that passed** merges the night's work.
