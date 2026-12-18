@@ -292,6 +292,22 @@ def _build_scene(tmp_path, monkeypatch):
     return app, p, sid, script
 
 
+async def _turn_noted(p, sid: str) -> None:
+    """H-38 part D (passed only on CI's retry): the reply's stream ends on its
+    done frame, and the turn's own end (its record written, the session no
+    longer running, the turn NOTED for the idle wait,
+    ``routes/build``'s ``note_turn_finished``) runs after it, in the turn's
+    driver. A flush or a press before that finds no noted turn (or a busy
+    session) and keeps nothing. Wait for exactly that: the turn noted and the
+    session idle."""
+    from tests.test_build_sessions_v1367 import until
+
+    def ready() -> bool:
+        return L.status_of(sid)["turns"] == 1 and not L._session_busy(p, sid)
+
+    assert await until(ready), (L.status_of(sid), L._session_busy(p, sid))
+
+
 async def test_a_stretch_the_idle_wait_kept_is_cleared_when_a_later_flush_reflects(tmp_path, monkeypatch,
                                                                                     _library_on):
     from tests.test_build_sessions_v1367 import open_turn
@@ -299,6 +315,7 @@ async def test_a_stretch_the_idle_wait_kept_is_cleared_when_a_later_flush_reflec
     app, p, sid, script = _build_scene(tmp_path, monkeypatch)
     status, raw = await open_turn(app, sid, {"text": "fix add", "turn_id": f"{sid}-a"})
     assert status == 200, raw
+    await _turn_noted(p, sid)
     S.update(p.engine, sid, setup={"account_limit": {"account": "acc-1", "kind": "usage"}})
     L.flush(p, sid)
     await L.drain()
@@ -324,6 +341,7 @@ async def test_the_reflect_button_keeps_a_stretch_at_the_limit_and_clears_it_aft
     app, p, sid, script = _build_scene(tmp_path, monkeypatch)
     status, raw = await open_turn(app, sid, {"text": "fix add", "turn_id": f"{sid}-a"})
     assert status == 200, raw
+    await _turn_noted(p, sid)
     S.update(p.engine, sid, setup={"account_limit": {"account": "acc-1", "kind": "usage"}})
     status, out = await asgi(app, "POST", f"/build/sessions/{sid}/reflect", {})
     assert status == 200 and L._retry_later(out["reason"]), out

@@ -180,6 +180,13 @@ describe("review: a retried round's take-back counts characters the way the daem
     await push("tool_call", { ...EDIT, status: "started" });
     await push("tool_call", { ...EDIT, status: "finished", ok: true });
     await push("token", { text: "Done." });
+    // H-38 part D (passed only on CI's retry): each push waits a fixed 20 ms,
+    // and a slow runner had not drawn the last frames by then. The frames are
+    // drawn in order, so wait for the LAST one ("Done.") before reading.
+    await waitFor(
+      () => expect(within(screen.getByTestId("harness-live")).getByTestId("harness-live-text")).toHaveTextContent(/^Done\.$/),
+      { timeout: 10_000 },
+    );
     const live = screen.getByTestId("harness-live");
     const parts = within(live).getAllByTestId("harness-live-text-part").map((el) => el.textContent ?? "");
     expect(parts.map((t) => t.trim())).toEqual(["Let me look 😀 at the cart.", "The fix."]);
