@@ -129,6 +129,31 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A chat in one client's folder never acts on another client's task (v1.763.5)
+
+**Answering a task that waits for its account keeps to this client's work.**
+In a chat in one client's folder, **Start anyway** or **Wait for the reset**
+said in words now finds only that client's own tasks: a night task on
+**Tonight**, and now also a task queued for an agent (its folder, the
+project it belongs to and the run that queued it decide whose it is).
+Another client's task is never answered from there, whether it is named by
+its words or by its id, and it is never named in the list said when nothing
+matches. Until now an agent's queued task of another client could be
+answered from that chat, and with approvals set to **Don't ask** that
+happened with no card. What is left out is counted in one sentence that
+names nobody:
+
+> 1 queued task from other clients' work was left out of this client's chat.
+
+**A task's place on Tonight counts only this client's tasks.** Moving a
+night task from a client's chat says its place among that client's own
+tasks ("number 1 of 2"), on the card too, and **up** or **down** moves it
+one place among them, past any task of another client's in between.
+
+Your own pages still show everything.
+
+---
+
 ## The sealed rooms' last loose ends, and a client's folder known by any name in your own chats (v1.763.3)
 
 **Every sealed room has limits now.** A room made by Docker or Podman already
@@ -227,7 +252,8 @@ changes picked by their record (as well as by "the last change"). Asking to
 cancel, move or answer a night task, to stop being told about a pull
 request's comments, or to turn a coding session's sealed room on or off finds
 only that client's own tasks and sessions, and never lists another client's
-when nothing matches. What a chat in one client's folder may not be told about
+when nothing matches. (Answering a task queued for an agent did not keep to
+the client's own work until v1.763.5, above.) What a chat in one client's folder may not be told about
 another client's work is left out and counted in one sentence that names
 nobody, and a put-back never undoes another client's change from there. Your
 own pages still show everything.

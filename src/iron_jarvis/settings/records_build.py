@@ -1808,18 +1808,9 @@ def _tasks_told(platform: Any, turn_wall: "tuple[Any, bool]",
     many. BLOCKING (the client map); never raises (unsure: none told)."""
     from . import records_day_wall as DW
 
-    if not tasks:
-        return [], "", 0
-    turn, phone = turn_wall
-    try:
-        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
-        places = [DW.Place(folders=(str(t.get("folder") or ""),), text=str(t.get("words") or "")) for t in tasks]
-        kept = [t for t, ok in zip(tasks, walled.told(places)) if ok]
-        n = len(tasks) - len(kept)
-        return kept, walled.left(n, "night task"), n
-    except Exception:  # noqa: BLE001 — unsure: not told
-        log.warning("night tasks could not be checked against the client wall", exc_info=True)
-        return [], DW.left_out_words(len(tasks), "night task", in_client=False, wall_ok=False), len(tasks)
+    return DW.rows_told(_engine(platform), turn_wall, tasks,
+                        lambda t: DW.Place(folders=(str(t.get("folder") or ""),), text=str(t.get("words") or "")),
+                        "night task")
 
 
 def _folders_told(platform: Any, turn_wall: "tuple[Any, bool] | None", folders: list[str]) -> list[bool]:
@@ -2097,14 +2088,29 @@ class NightTaskMoveTool(_BuildTool):
         )
         if not task_id:
             return ToolResult(ok=False, error=problem)
-        before = await asyncio.to_thread(_queued_ids, self.platform)
+        # H-40 part A: the places this chat is told count ONLY the queued
+        # tasks the turn's client wall allows ("number 1 of 2", never the
+        # other clients' tasks in the count), and "up" / "down" move one
+        # place among THEM (past any it may not see).
+        told = {str(t.get("id") or "") for t in
+                (await asyncio.to_thread(_night_tasks_told, self.platform, None, (N.QUEUED,)))[0]}
+        told.add(task_id)
+        whole = await asyncio.to_thread(_queued_ids, self.platform)
+        before = [i for i in whole if i in told]
 
         def _move() -> list[str]:
-            steps = 1 if to in ("up", "down") else len(before)
             direction = "up" if to in ("top", "up") else "down"
-            for _ in range(max(1, steps)):
+            start = before.index(task_id) if task_id in before else -1
+            if start == (0 if direction == "up" else len(before) - 1):
+                return list(before)  # already there among this chat's tasks: nothing moves
+            for _ in range(max(1, len(whole))):
+                was = _queued_ids(self.platform)
                 N.move_task(_engine(self.platform), task_id, direction)
-            return _queued_ids(self.platform)
+                now = _queued_ids(self.platform)
+                seen = [i for i in now if i in told]
+                if now == was or (to in ("up", "down") and seen.index(task_id) != start):
+                    break
+            return [i for i in _queued_ids(self.platform) if i in told]
 
         try:
             after = await asyncio.to_thread(_move)
@@ -2152,13 +2158,64 @@ def _held_agent_tasks(platform: Any) -> list[Any]:
         return []
 
 
+def _agent_task_place(platform: Any, row: Any, roots: dict[str, str]) -> Any:
+    """H-40 part A: what an agent's queued task is about, for the client
+    wall: the folder it runs in (``payload.workspace_root``, else its
+    project's folder, as the dispatcher and ``orchestrator._project_folder``
+    run it), the run that queued it and the run that last ran it, and its
+    title and words for named attribution. A project that cannot be read is
+    an unknown place (never told). BLOCKING."""
+    from ..assignments.store import decode_payload
+    from . import records_day_wall as DW
+
+    folders = [str(decode_payload(getattr(row, "payload_json", None)).get("workspace_root") or "").strip()]
+    pid = str(getattr(row, "project_id", "") or "").strip()
+    if pid:
+        if pid not in roots:
+            try:
+                from ..core.db import session_scope
+                from ..core.models import Project
+
+                with session_scope(_engine(platform)) as db:
+                    project = db.get(Project, pid)
+                    roots[pid] = str(getattr(project, "root", "") or "").strip() if project is not None else ""
+            except Exception:  # noqa: BLE001 — unsure: never told
+                log.warning("a queued task's project could not be read for the client wall", exc_info=True)
+                roots[pid] = "\0"
+        if roots[pid] == "\0":
+            return DW.Place(unknown=True)
+        folders.append(roots[pid])
+    source = str(getattr(row, "source", "") or "")
+    runs = [source[len("agent:"):]] if source.startswith("agent:") else []
+    runs.append(str(getattr(row, "session_id", "") or ""))
+    return DW.Place(folders=tuple(f for f in folders if f), runs=tuple(r for r in runs if r),
+                    text=f"{getattr(row, 'title', '') or ''} \n {getattr(row, 'task', '') or ''}")
+
+
+def _agent_tasks_told(platform: Any, turn_wall: "tuple[Any, bool]",
+                      rows: list[Any]) -> "tuple[list[Any], str, int]":
+    """H-40 part A: the agents' queued tasks the turn's client wall allows
+    (``records_day_wall.rows_told``, :func:`_agent_task_place`), the one
+    sentence that counts the rest, naming nobody, and how many. BLOCKING;
+    never raises (unsure: none told)."""
+    from . import records_day_wall as DW
+
+    roots: dict[str, str] = {}
+    return DW.rows_told(_engine(platform), turn_wall, rows,
+                        lambda r: _agent_task_place(platform, r, roots), "queued task")
+
+
 def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
     """``(NIGHT or AGENT, id, "")`` for the held task an answer names, else
     ``("", "", one plain sentence)``. By its id (a night task's, or an
     agent's queued task's); else by words from it among the tasks the look
     ahead HOLDS, night and agents' alike (one match: that task; more: say
     which); else as :func:`resolve_night_task` says, which also names the
-    agents' held tasks when nothing matched. Blocking."""
+    agents' held tasks when nothing matched. H-40 part A: night tasks AND
+    agents' queued tasks only among those the turn's client wall allows: a
+    task of another client's work is never answered nor named (by its id,
+    its words or on a miss); it is counted in one sentence that names
+    nobody. Blocking."""
     from ..harness import night as N
 
     ref = " ".join(str(ref or "").split())
@@ -2172,11 +2229,14 @@ def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
     store = _agents_store(platform)
     row = store.get(ref) if store is not None else None
     if row is not None:
+        told_row, left_row, _n = _agent_tasks_told(platform, turn_wall, [row])
+        if not told_row:
+            return "", "", f"No task this chat can see has that id. {left_row}".strip()
         if row.status != "queued":
             return "", "", f"The task {_agent_task_label(row)} is not queued any more."
         return AGENT, row.id, ""
     words = ref.casefold().strip("“”\"'")
-    held_agents = _held_agent_tasks(platform)
+    held_agents, agents_left, _n = _agent_tasks_told(platform, turn_wall, _held_agent_tasks(platform))
     agent_hits = [r for r in held_agents
                   if words in " ".join(f"{r.title or ''} {r.task or ''}".split()).casefold()]
     # H-38 review: only the night tasks the turn's client wall allows.
@@ -2201,6 +2261,8 @@ def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
     if held_agents:
         names = ", ".join(_agent_task_label(r) for r in held_agents[:6])
         problem = f"{problem} Agents' queued tasks that wait for their account: {names}."
+    if agents_left:
+        problem = f"{problem} {agents_left}"
     return "", "", problem
 
 
@@ -3645,19 +3707,10 @@ def walled_session_rows(platform: Any, ref: str, turn_wall: "tuple[Any, bool]") 
     from . import records_day_wall as DW
 
     rows = matching_rows(store.list_rows(_engine(platform)), ref)
-    if not rows:
-        return [], "", 0
-    turn, phone = turn_wall
-    try:
-        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
-        places = [DW.Place(folders=(str(getattr(r, "folder", "") or ""),), text=str(getattr(r, "title", "") or ""))
-                  for r in rows]
-        kept = [r for r, ok in zip(rows, walled.told(places)) if ok]
-        n = len(rows) - len(kept)
-        return kept, walled.left(n, "session"), n
-    except Exception:  # noqa: BLE001 — unsure: not told
-        log.warning("coding sessions could not be checked against the client wall", exc_info=True)
-        return [], DW.left_out_words(len(rows), "session", in_client=False, wall_ok=False), len(rows)
+    return DW.rows_told(_engine(platform), turn_wall, rows,
+                        lambda r: DW.Place(folders=(str(getattr(r, "folder", "") or ""),),
+                                           text=str(getattr(r, "title", "") or "")),
+                        "session")
 
 
 def _turn_wall() -> "tuple[Any, bool]":
@@ -3756,16 +3809,10 @@ def _terminals_told(platform: Any, turn_wall: "tuple[Any, bool]", rows: list[Any
     none). BLOCKING (the client map); never raises (unsure: none told)."""
     from . import records_day_wall as DW
 
-    turn, phone = turn_wall
-    try:
-        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
-        places = [DW.Place(folders=(str(r.get("cwd") or ""),), text=str(r.get("name") or "")) for r in rows]
-        verdicts = walled.told(places)
-        kept = [r for r, ok in zip(rows, verdicts) if ok]
-        return kept, walled.left(len(rows) - len(kept), "terminal")
-    except Exception:  # noqa: BLE001 — unsure: not told
-        log.warning("a Build terminal could not be checked against the client wall", exc_info=True)
-        return [], DW.left_out_words(len(rows), "terminal", in_client=False, wall_ok=False)
+    kept, left, _n = DW.rows_told(_engine(platform), turn_wall, rows,
+                                  lambda r: DW.Place(folders=(str(r.get("cwd") or ""),), text=str(r.get("name") or "")),
+                                  "terminal")
+    return kept, left
 
 
 def _unchecked_words(facts: dict[str, Any], any_check: bool) -> str:
@@ -4342,18 +4389,10 @@ def _threads_told(platform: Any, rows: list[Any]) -> "tuple[list[Any], str]":
     carries it). BLOCKING; never raises (unsure: none told)."""
     from . import records_day_wall as DW
 
-    if not rows:
-        return [], ""
-    turn, phone = _turn_wall()
-    try:
-        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
-        verdicts = walled.told([DW.Place(chats=(str(r.id),), text=str(getattr(r, "title", "") or ""))
-                                for r in rows])
-        kept = [r for r, ok in zip(rows, verdicts) if ok]
-        return kept, walled.left(len(rows) - len(kept), "session")
-    except Exception:  # noqa: BLE001 — unsure: not told
-        log.warning("coding sessions could not be checked against the client wall", exc_info=True)
-        return [], DW.left_out_words(len(rows), "session", in_client=False, wall_ok=False)
+    kept, left, _n = DW.rows_told(_engine(platform), _turn_wall(), rows,
+                                  lambda r: DW.Place(chats=(str(r.id),), text=str(getattr(r, "title", "") or "")),
+                                  "session")
+    return kept, left
 
 
 def pr_session(platform: Any, ctx: Any, ref: Any) -> "tuple[Any, dict[str, str]] | None":

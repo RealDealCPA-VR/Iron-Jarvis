@@ -110,15 +110,10 @@ def _told_infos(engine: Any, infos: list[dict[str, Any]]) -> "tuple[list[dict[st
         return [], ""
     if wall.inherited() is None:
         return list(infos), ""
-    try:
-        turn, phone = _turn_wall()
-        walled = DW.DayWall.of(engine, turn, phone=phone)
-        verdicts = walled.told([DW.Place(folders=(str(i.get("cwd") or ""),), text=str(i.get("name") or ""))
-                                for i in infos])
-        kept = [i for i, ok in zip(infos, verdicts) if ok]
-        return kept, walled.left(len(infos) - len(kept), "terminal")
-    except Exception:  # noqa: BLE001 — unsure: not told
-        return [], DW.left_out_words(len(infos), "terminal", in_client=False, wall_ok=False)
+    kept, left, _n = DW.rows_told(engine, _turn_wall(), infos,
+                                  lambda i: DW.Place(folders=(str(i.get("cwd") or ""),), text=str(i.get("name") or "")),
+                                  "terminal")
+    return kept, left
 
 
 async def _told_pane(mgr: Any, target: str, ctx: ToolContext) -> "tuple[Any, str]":

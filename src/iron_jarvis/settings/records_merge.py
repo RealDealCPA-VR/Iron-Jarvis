@@ -399,22 +399,13 @@ def _landings_told(platform: Any, turn_wall: "tuple[Any, bool]",
     lands = [x for x in out.get("landings") or [] if isinstance(x, dict)]
     if not lands:
         return out, "", 0
-    turn, phone = turn_wall
 
     def text(land: dict[str, Any]) -> str:
         return " \n ".join(str(x.get("title") or "") for k in ("steps", "left", "merged")
                            for x in land.get(k) or [] if isinstance(x, dict))
 
-    try:
-        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
-        verdicts = walled.told([DW.Place(folders=(str(x.get("folder") or ""),), text=text(x)) for x in lands])
-        kept = [x for x, ok in zip(lands, verdicts) if ok]
-        n = len(lands) - len(kept)
-        left = walled.left(n, "merge")
-    except Exception:  # noqa: BLE001 — unsure: not told
-        log.warning("the merge's list could not be checked against the client wall", exc_info=True)
-        kept, n = [], len(lands)
-        left = DW.left_out_words(n, "merge", in_client=False, wall_ok=False)
+    kept, left, n = DW.rows_told(_engine(platform), turn_wall, lands,
+                                 lambda x: DW.Place(folders=(str(x.get("folder") or ""),), text=text(x)), "merge")
     return {**out, "landings": kept}, left, n
 
 
@@ -739,9 +730,11 @@ def _pick_merge(platform: Any, turn_wall: "tuple[Any, bool]", rid: str) -> "tupl
     engine = platform.engine
 
     def told(row: Any) -> bool:
+        from . import records_day_wall as DW
+
         if walled is None:
             return False
-        return bool(walled.told([_merge_place(row)])[0])
+        return bool(DW.rows_told(engine, turn_wall, [row], _merge_place, "merge", walled=walled)[0])
 
     try:
         if rid:
