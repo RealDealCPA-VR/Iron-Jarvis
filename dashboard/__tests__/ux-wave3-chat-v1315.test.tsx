@@ -724,7 +724,11 @@ describe("thread options are reachable on touch (thread-options-invisible-on-tou
     const b = screen.getByRole("button", { name: "Options for Quick question" });
     const row = b.parentElement?.parentElement as HTMLElement;
     const open = within(row).getByTitle("Quick question");
-    expect(classes(open).some((c) => /^pr-(9|10|11|12)$/.test(c))).toBe(true);
+    // v1.760.0: the row's action is two buttons wide (Archive and the ⋯), so
+    // the title keeps clear of both (pr-16, 4rem) on touch; a row with the ⋯
+    // alone keeps pr-9.
+    expect(within(row).queryByRole("button", { name: "Archive Quick question" })).not.toBeNull();
+    expect(classes(open)).toContain("pr-16");
     fireEvent.click(b);
     const menu = await screen.findByRole("menu", { name: /^Options for / });
     for (const label of [/Rename/, /Pin to top/, /Turn into workflow/, /Add to project/, /Delete chat/]) {
