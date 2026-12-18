@@ -122,8 +122,15 @@ def _manager(
     return m, entries, clock
 
 
-def _saved_ids(path: Path) -> list[str]:
-    return [e["id"] for e in json.loads(path.read_text(encoding="utf-8"))["terminals"]]
+def _saved_ids(path: Path) -> "list[str] | None":
+    """The ids the saved index holds; None while it cannot be read whole.
+    H-40 part B: on Windows a read that meets the manager's ``replace`` of
+    the file (its new copy moved over the old) is refused for that moment
+    (PermissionError), and a poll must read again, not fail."""
+    try:
+        return [e["id"] for e in json.loads(path.read_text(encoding="utf-8"))["terminals"]]
+    except (OSError, ValueError):
+        return None
 
 
 def _until(cond, timeout: float = 15.0) -> bool:

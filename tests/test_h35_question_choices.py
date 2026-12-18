@@ -88,6 +88,16 @@ async def _ask(tmp_path, lan, choices: list[str]) -> tuple[dict, list[dict]]:
     return line, blocked
 
 
+async def _until_blocked(blocked: list[dict], timeout_s: float = 30.0) -> None:
+    """Wait (on the loop's own clock) until a ``context.blocked`` is seen."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout_s
+    while not blocked and loop.time() < end:
+        await asyncio.sleep(0.02)
+
+
 def test_the_order_choice_reads_like_an_order():
     """The control: the guard flags the choice on its own."""
     assert detect_injection(ORDER_CHOICE)["flagged"] is True
@@ -105,7 +115,10 @@ async def test_a_choice_that_reads_like_an_order_is_held_back_on_the_card_and_th
     phone = AB.phone_text(line["content"], q)
     assert HELD in phone and ORDER_CHOICE not in phone
     assert "1. The blue list" in phone and "2. The red list" in phone
-    # One context.blocked, naming the chat the line came home to.
+    # One context.blocked, naming the chat the line came home to. H-40 part
+    # B: it is published AFTER the line is written (``routes/agents``), so
+    # the test waits for the thing it asserts, not the earlier line.
+    await _until_blocked(blocked)
     assert len(blocked) == 1, blocked
 
 

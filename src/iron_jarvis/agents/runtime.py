@@ -3300,7 +3300,17 @@ class AgentRuntime:
             # 15-c: the run's From memory list, its ``shaped`` measured on
             # the result it ended with.
             await self._settle_used(run)
-        await asyncio.to_thread(self._save, run)  # v1.226.0: SQLite write off the loop
+        # v1.226.0: SQLite write off the loop. H-40 part B (Linux run
+        # 50200961065: a cancelled run's row stayed un-CANCELLED): a cancel
+        # thrown into this await leaves the write running in its thread, and
+        # it could land AFTER the cancel finalizer settled the row CANCELLED.
+        # Shielded and tracked like the WAITING -> RUNNING restore, so the
+        # finalizer's ``drain_inflight_state`` waits for it first.
+        save = asyncio.ensure_future(asyncio.to_thread(self._save, run))
+        self._inflight_state.add(save)
+        save.add_done_callback(self._inflight_state.discard)
+        save.add_done_callback(lambda t: t.cancelled() or t.exception())
+        await asyncio.shield(save)
         await self.p.event_bus.publish(
             EventType.AGENT_STATE_CHANGED,
             {"run_id": run.id, "from": prev.value, "to": state.value},

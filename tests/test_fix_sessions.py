@@ -151,6 +151,56 @@ async def test_cancel_settles_agent_run(platform):
     assert runs and all(r.state is AgentState.CANCELLED for r in runs)  # no stuck RUNNING
 
 
+async def test_a_cancel_waits_for_the_runs_own_state_write_on_its_way(platform, monkeypatch):
+    """H-40 part B (Linux run 50200961065, ``test_cancel_settles_agent_run``
+    passed only on its retry): the run's RUNNING write is still on its way in
+    its thread when the cancel lands; the finalizer settles the row
+    CANCELLED only after that write, so the write never lands over it."""
+    import threading
+
+    from sqlmodel import select
+
+    from iron_jarvis.agents.runtime import AgentRuntime
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import AgentRun, AgentState
+
+    on_its_way, landed, go = threading.Event(), threading.Event(), threading.Event()
+    real_save, real_drain = AgentRuntime._save, AgentRuntime.drain_inflight_state
+
+    def save(self, run):
+        if run.state is AgentState.RUNNING and not landed.is_set():
+            on_its_way.set()
+            go.wait(10)
+            # The write is still on its way when the finalizer starts: it
+            # lands a moment after (the finalizer's own write needs far less).
+            time.sleep(0.3)
+            real_save(self, run)
+            landed.set()
+            return
+        real_save(self, run)
+
+    async def drain(self, timeout: float = 5.0):
+        go.set()  # the finalizer has started: the write goes on its way now
+        await real_drain(self, timeout)
+
+    monkeypatch.setattr(AgentRuntime, "_save", save)
+    monkeypatch.setattr(AgentRuntime, "drain_inflight_state", drain)
+    gate = asyncio.Event()
+    platform.providers.register("blk4", lambda: BlockingMock(gate))
+    orch = Orchestrator(platform)
+    sess = await orch.create_session("x", AgentType.BUILDER, provider="blk4")
+    task = asyncio.create_task(orch.run_session(sess.id))
+    orch.register_running(sess.id, task)
+    await _until(on_its_way.is_set, what="the run's RUNNING write to be on its way")
+    orch.cancel_session(sess.id)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await _until(landed.is_set, what="the run's RUNNING write to land")
+    with session_scope(platform.engine) as db:
+        runs = list(db.exec(select(AgentRun).where(AgentRun.session_id == sess.id)))
+    assert runs and all(r.state is AgentState.CANCELLED for r in runs), [r.state for r in runs]
+
+
 async def test_delete_removes_workspace_dir(platform):
     orch = Orchestrator(platform)
     s1 = await orch.run("ws delete", AgentType.BUILDER)

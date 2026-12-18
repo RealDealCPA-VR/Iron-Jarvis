@@ -111,6 +111,15 @@ async def reply(svc, sid, text="Done: the button is there.", *, stop="completed"
     await until(lambda: not ET.picturing(sid), timeout=WAIT_S)
 
 
+def _changed_screen(svc, sid, turn_id: str) -> bool:
+    """Does the session's log hold reply ``turn_id``'s record, saying it
+    changed a screen file (what ``not_offered`` reads)?"""
+    live = svc.live[sid]
+    live.log.flush()
+    rec = ET.records_of(live.log.read(0)[0]).get(turn_id)
+    return rec is not None and E.changed_screen(rec)
+
+
 def pictures(svc, sid):
     live = svc.live[sid]
     live.log.flush()
@@ -219,10 +228,19 @@ async def test_show_me_is_refused_in_words_wherever_it_is_not_offered(app, work,
 
     name_page(app, work)
     _PageBackend.watch = work / "App.tsx"
-    svc, row, _drivers = await started(app, monkeypatch, work, "add a sign-up button")
+    svc, row, drivers = await started(app, monkeypatch, work, "add a sign-up button")
     wrote(svc, row.id, work, "App.tsx", "new")
     await reply(svc, row.id)  # t1: changed a screen file, not asked (a mark)
     url = f"/build/app/sessions/{row.id}/evidence"
+
+    def heard(text: str) -> bool:
+        # H-40 part B (Linux run 50200961065: t3 read "changed no screen
+        # file"): a message's pictures are decided as it starts (``ET.begin``,
+        # off the loop) and only then does the tool hear it; a reply that
+        # ends before that has no record. Wait until the tool HEARD it, as
+        # ``started`` does for the first message, not until it runs.
+        return any(text in t for t, _f in drivers[row.id].sent)
+
     async with client(app) as c:
         nobody = await c.post("/build/app/sessions/app_nope/evidence", json={"turn_id": "t1"})
         assert nobody.status_code == 404
@@ -230,6 +248,7 @@ async def test_show_me_is_refused_in_words_wherever_it_is_not_offered(app, work,
         assert unknown.status_code == 404 and unknown.json()["detail"] == BE.NO_REPLY
         await svc.start_turn(row.id, "now say hello", "t2")
         await until(lambda: svc.live[row.id].turn is not None and svc.live[row.id].turn.running, timeout=WAIT_S)
+        await until(lambda: heard("now say hello"), timeout=WAIT_S)
         running = await c.post(url, json={"turn_id": "t1"})
         assert running.status_code == 409 and running.json()["detail"] == BAE.RUNNING
         await reply(svc, row.id, "Hello.")  # t2: changed nothing
@@ -239,8 +258,12 @@ async def test_show_me_is_refused_in_words_wherever_it_is_not_offered(app, work,
         assert no_screen.status_code == 409 and no_screen.json()["detail"] == BE.NO_SCREEN
         await svc.start_turn(row.id, "make it blue", "t3")
         await until(lambda: svc.live[row.id].turn is not None and svc.live[row.id].turn.running, timeout=WAIT_S)
+        await until(lambda: heard("make it blue"), timeout=WAIT_S)
         wrote(svc, row.id, work, "App.tsx", "blue", item="w3")
         await reply(svc, row.id)  # t3: the newest, with a mark
+        # And its record says it changed a screen file (what the refusal
+        # below reads past).
+        await until(lambda: _changed_screen(svc, row.id, "t3"), timeout=WAIT_S)
         FD.save(app.state.platform.engine, str(work), FD.VIEW_PAGE, None)  # forgotten
         no_page = await c.post(url, json={"turn_id": "t3"})
         assert no_page.status_code == 409 and no_page.json()["detail"] == ET.SHOW_ME_NO_PAGE

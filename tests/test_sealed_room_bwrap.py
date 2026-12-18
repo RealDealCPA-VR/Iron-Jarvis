@@ -449,8 +449,15 @@ def test_iron_jarvis_running_as_the_administrator_never_starts_bubblewrap(monkey
     monkeypatch.setattr(RB, "find", lambda: "/usr/bin/bwrap")
     monkeypatch.setattr(doctor, "_ON_LINUX", True)
     started: list[list[str]] = []
+    real_run = RB.procs.run
 
-    def run(argv, **_kw):
+    def run(argv, **kw):
+        # H-40 part B: ``procs.run`` is one function for the whole process;
+        # only bubblewrap's own lines are this test's. Any other start (on
+        # Windows the fence's once-per-process trial, from whatever thread
+        # meets it first) runs as it would and is never counted here.
+        if not any(str(x).endswith("bwrap") for x in argv or ()):
+            return real_run(argv, **kw)
         started.append(list(argv))
         return _done("Inter-|\n face |\n    lo: 0\nij-room-ok\n")
 
@@ -475,12 +482,8 @@ def test_iron_jarvis_running_as_the_administrator_never_starts_bubblewrap(monkey
         assert row["ok"] is False and RB.AS_ADMIN in row["detail"] and row["fix"] == RB.FIX_AS_ADMIN
         assert NR.decide(platform.config, platform.engine, {"folder": "/srv/proj"}) == (None, st.reason)
         checked = R.self_check(bubblewrap=True)
-        # H-39: only bubblewrap's own starts count here: on Windows the
-        # doctor's fence row measures the PC once per process with Windows'
-        # icacls (29-f), which a worker that met no earlier fence test does
-        # through this same ``procs.run``.
-        bwrap_started = [a for a in started if any(str(x).endswith("bwrap") for x in a)]
-        assert checked["ok"] is False and checked["error"] == RB.AS_ADMIN and bwrap_started == []
+        # H-39: only bubblewrap's own starts count here (``run`` above).
+        assert checked["ok"] is False and checked["error"] == RB.AS_ADMIN and started == []
     finally:
         R.reset_for_tests()
 
