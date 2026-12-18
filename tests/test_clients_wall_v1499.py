@@ -734,8 +734,15 @@ def test_only_the_store_reads_client_preferences():
 # Text only, and each wall proven by removing it
 # --------------------------------------------------------------------------- #
 def test_wall_and_names_never_touch_the_disk(scene, monkeypatch):
+    """Text only, with ONE door to the disk (H-39): a folder the text gives
+    no client or waiting owner is also read where it really is, through
+    ``wall.real_folder`` alone (``tests/test_h39_turn_real_folder.py`` pins
+    what it reads; here it answers nothing and records what it was asked)."""
     def boom(*a, **k):
         raise AssertionError("the disk was asked")
+
+    asked: list[str] = []
+    monkeypatch.setattr(wall, "real_folder", lambda f: asked.append(str(f)) or None)
 
     for name in ("stat", "lstat", "listdir", "scandir"):
         monkeypatch.setattr(os, name, boom)
@@ -763,6 +770,15 @@ def test_wall_and_names_never_touch_the_disk(scene, monkeypatch):
             cmap.waiting_of(folder)
             cmap.provisional_of(folder)
             cmap.spans(folder)
+    # The door was asked only about folders the text gives no client or
+    # waiting owner; never about a client's folder named by text. (The disk
+    # calls are put back first, so a failure here can be reported.)
+    monkeypatch.undo()
+    assert asked
+    for folder in asked:
+        owner = wall._text_owner_of_folder(scene.cmap, folder)[0]  # noqa: SLF001
+        assert owner is None or owner.startswith("folder:"), (folder, owner)
+    assert H + r"\2026" not in asked and H + ".ij-worktrees\\x" not in asked
 
 
 def _leaks(scene) -> list[str]:

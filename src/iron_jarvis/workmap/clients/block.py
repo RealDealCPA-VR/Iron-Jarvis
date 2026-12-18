@@ -261,6 +261,13 @@ def client_block_or_raise(platform: Any, *, folder: str, local: bool | None = No
     cmap = store.load_wall_map(engine)
     root = cmap.client_of(folder)
     if root is None:
+        # H-39: the owner's chat opened through a junction or an 8.3 name
+        # into a client's folder is that client's (``wall.real_folder``).
+        from . import wall
+
+        where = wall.real_folder(folder)
+        root = cmap.client_of(where) if where else None
+    if root is None:
         return ""
     name = " ".join(str(root.name or "").split())
     if not name or _safe(f"# Client: {name}") != f"# Client: {name}":

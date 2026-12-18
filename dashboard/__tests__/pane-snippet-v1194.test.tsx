@@ -332,8 +332,13 @@ describe("the pane's snippet call sites (source-pinned)", () => {
   });
 
   it("sends the CLI this pane launched, so the server can format per CLI", () => {
+    // H-39: the launch is typed (and remembered) by typeLaunch, once the
+    // daemon agreed to it; launchCli hands every typed launch to it.
     const launch = pane.indexOf("function launchCli");
-    expect(pane.slice(launch, launch + 500)).toContain("setPaneCli(cli.id)");
+    expect(pane.slice(launch, pane.indexOf("function typeLaunch"))).toContain("typeLaunch(cli, ");
+    const typed = pane.indexOf("function typeLaunch");
+    expect(typed).toBeGreaterThan(-1);
+    expect(pane.slice(typed, typed + 500)).toContain("setPaneCli(cli.id)");
     expect(pane).toMatch(/cli: paneCli,/);
   });
 

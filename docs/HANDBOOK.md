@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## The sealed rooms' last loose ends: limits in every room, and no coding tool started in a room's copy (v1.763.2)
+## The sealed rooms' last loose ends, and a client's folder known by any name in your own chats (v1.763.2)
 
 **Every sealed room has limits now.** A room made by Docker or Podman already
 held everything in it to 4 GB of memory, two processors and 512 programs.
@@ -184,6 +184,15 @@ folder is reached through a link or a junction, written in another case on
 Windows, or written in Windows' long form that starts with `\\?\`. Claude
 Code's account file in your home folder (`.claude.json`) counts as a sign-in
 too.
+
+**A client's folder is known by any name in your own chats.** A chat you
+open in a client's folder through a linked folder (a junction) or by its
+short name is now that client's chat, as when you open it by the name your
+client list uses: it gets the client's preferences, and the work done there
+is that client's, so it is never told in another client's chat. A chat on a
+folder that holds clients' folders, reached the same way, is treated like
+that folder. Iron Jarvis looks up where such a folder really is at most once
+every 30 seconds, and never for a folder on another computer.
 
 **Not changed.**
 
@@ -326,13 +335,10 @@ it offers to make a routine). So it is never told in another client's chat,
 and a suggestion about it is never sent to your phone.
 
 **Not changed.** A link more than one folder deep inside a folder the app
-names is not followed. Your own chat's folder is still read as it is
-written: a chat opened where the client's folder really is gets the
-client's preferences even when your client list names that folder through a
-linked folder or by its short name, but a chat opened through a linked
-folder or a short name your client list does not use gets none of them and
-is treated as a chat outside every client's folder. This was not tried with
-the real Claude desktop or Codex apps.
+names is not followed. This was not tried with the real Claude desktop or
+Codex apps. (Until v1.763.2 your own chat opened through a linked folder or
+a short name your client list does not use got none of the client's
+preferences; see "The sealed rooms' last loose ends".)
 
 ---
 

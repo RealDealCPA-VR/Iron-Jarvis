@@ -9,9 +9,9 @@ client tables cannot be read it fails CLOSED (``TurnWall.ok`` False: the work
 block keeps to this exact folder, memory recall drops every chat passage).
 
 The rule (``may_tell``) is written out in the package docstring
-(``workmap/clients/__init__.py``, "The wall"). Text only: nothing here
+(``workmap/clients/__init__.py``, "The wall"). Text first: nothing here
 touches the disk (pinned with the disk calls patched to raise: :func:`turn_wall`
-and :func:`may_tell`), except the one exception below.
+and :func:`may_tell`), except the two exceptions below.
 
 One addition to the written rule, stricter only: a turn whose folder
 STRICTLY HOLDS a row's owned folder (a waiting home, a folder under a
@@ -26,8 +26,17 @@ its OWN folders also where they really are (``real.real_map``: local folders
 only, once per map), for the owner's walls and another app's alike, because
 the record keeps a folder another app wrote where it really is (H-37 review
 round 3: whatever order the app's record and the owner's client list came
-in). Rows and the turn's own folder are still compared as text, and
-:func:`turn_wall` and :func:`may_tell` never touch the disk.
+in). Rows and the turn's own folder are compared as text FIRST.
+
+H-39 (H-37's fifth review): a folder the text gives no client or waiting
+owner (none, or only a provisional ``folder:`` one) is ALSO read where it
+really is (:func:`real_folder`: ``real.real_path``, remembered
+:data:`REAL_TTL_S`, never on the event loop's own thread, never for another
+computer's path), against the list where it really is. So the owner's own
+chat opened through a junction or an 8.3 name into a client's folder is that
+client's turn (its block, its preferences), and work recorded there is that
+client's, never told in another client's chat. Only an owner the text did not
+find is added: a folder the list names by text never touches the disk.
 
 The turn in flight is a ContextVar, :data:`CURRENT`, mirroring
 ``providers/egress.LOCAL_ONLY`` and ``egress.scoped_frames``: the chat lanes
@@ -46,7 +55,10 @@ otherwise filters with ``may_tell(current(), …)`` (or
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -76,6 +88,65 @@ PASSAGE_RUN = "session"
 
 _CLIENT = "client:"
 _WAITING = "waiting:"
+_FOLDER = "folder:"
+
+#: H-39: how long a folder's real place is remembered (the client list
+#: itself is read again at most every 30 s).
+REAL_TTL_S = 30.0
+#: At most this many folders remembered; past it the memory starts again.
+REAL_MAX = 4096
+_REAL: dict[str, tuple[float, "str | None"]] = {}
+_REAL_LOCK = threading.Lock()
+_now = time.monotonic
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def real_folder(folder: object) -> "str | None":
+    """Where ``folder`` really is (H-37's ``real.real_path``: junctions and
+    links followed, 8.3 names made long), or None when that says nothing new
+    (the same folder as written), cannot be resolved (another computer's, a
+    relative path, an error), or is asked from the event loop's own thread
+    (a read of the disk there would hold every chat: the text answer stands).
+    Remembered :data:`REAL_TTL_S`. BLOCKING (the disk, once per folder per
+    period); never raises."""
+    text = str(folder or "").strip()
+    if not text:
+        return None
+    now = _now()
+    with _REAL_LOCK:
+        got = _REAL.get(text)
+        if got is not None and now - got[0] < REAL_TTL_S:
+            return got[1]
+    if _on_event_loop():
+        return None
+    try:
+        from . import real
+
+        found = real.real_path(text)
+    except Exception:  # noqa: BLE001 — unsure: the text answer stands
+        log.debug("clients: a folder's real place could not be read", exc_info=True)
+        found = None
+    if found and _key(found) == _key(text):
+        found = None
+    with _REAL_LOCK:
+        if len(_REAL) >= REAL_MAX:
+            _REAL.clear()
+        _REAL[text] = (now, found or None)
+    return found or None
+
+
+def forget_real_folders() -> None:
+    """Drop every remembered real place (tests; a changed list is re-read
+    anyway)."""
+    with _REAL_LOCK:
+        _REAL.clear()
 
 
 def _key(folder: object) -> str:
@@ -92,7 +163,25 @@ def _owner_of_folder(cmap: ClientMap, folder: object) -> tuple[str | None, str, 
     confirmed folder, else ``waiting:<id>`` inside a waiting home, else
     ``folder:<key>`` for the first name segment after a Clients-type segment,
     else None. ``home key`` is the owned folder's own key (the confirmed
-    root, the waiting home, the provisional name folder)."""
+    root, the waiting home, the provisional name folder). H-39: when the
+    text finds no client or waiting owner, the folder where it REALLY is
+    (:func:`real_folder`) is asked against the list where it really is, and
+    a client or waiting owner found there is the answer."""
+    found = _text_owner_of_folder(cmap, folder)
+    if found[0] is not None and not str(found[0]).startswith(_FOLDER):
+        return found
+    where = real_folder(folder)
+    if where:
+        from . import real
+
+        again = _text_owner_of_folder(real.real_map(cmap), where)
+        if again[0] is not None and str(again[0]).startswith((_CLIENT, _WAITING)):
+            return again
+    return found
+
+
+def _text_owner_of_folder(cmap: ClientMap, folder: object) -> tuple[str | None, str, ClientRoot | None]:
+    """:func:`_owner_of_folder` by the folder's text alone."""
     key = _key(folder)
     if not key:
         return None, "", None
@@ -227,8 +316,9 @@ def turn_and_map(engine: Any, folder: object, user_text: object) -> tuple[TurnWa
 
 
 def _turn_and_recorded_map(engine: Any, folder: object, user_text: object) -> tuple[TurnWall, ClientMap]:
-    """The turn and the client list AS RECORDED. Text only (never the
-    disk). BLOCKING (``store.load_map``); never raises."""
+    """The turn and the client list AS RECORDED. Text first; a folder the
+    text gives no client or waiting owner is also read where it really is
+    (:func:`real_folder`, H-39). BLOCKING (``store.load_map``); never raises."""
     key = _key(folder)
     try:
         cmap = store.load_map(engine)
@@ -240,6 +330,13 @@ def _turn_and_recorded_map(engine: Any, folder: object, user_text: object) -> tu
     try:
         owner, _home, root = _owner_of_folder(cmap, folder)
         spans = bool(key) and bool(cmap.spans(keys.home_folder(str(folder or "").strip())))
+        if key and not spans and (owner is None or str(owner).startswith(_FOLDER)):
+            # H-39: a folder reached by another name that holds a client's.
+            where = real_folder(folder)
+            if where:
+                from . import real
+
+                spans = bool(real.real_map(cmap).spans(keys.home_folder(where)))
         return (
             TurnWall(
                 owner=owner,
@@ -302,8 +399,9 @@ def turn_wall(engine: Any, folder: object, user_text: object) -> TurnWall:
     cmap.names)`` finds in the OWNER's own words (``_compose_recall_query
     (body.messages)``; for a run, ``session.task``), never the model's. A map
     that cannot be read gives ``ok=False`` with the turn's ``folder_key``.
-    BLOCKING (``store.load_map``, cached); text only (never the disk).
-    NEVER RAISES."""
+    BLOCKING (``store.load_map``, cached); text first (H-39: a folder with
+    no client or waiting owner by text is also read where it really is,
+    :func:`real_folder`). NEVER RAISES."""
     return _turn_and_recorded_map(engine, folder, user_text)[0]
 
 
@@ -341,7 +439,8 @@ def owners_of(
     also counts the waiting names. For a reader that must know WHOSE a row is
     after the wall let it through (v1.547.0, ``workmap/lookup``: a named
     client's recap lines, the phone's stricter rule). None when they cannot
-    be worked out (the caller treats the row as owned). Text only; never
+    be worked out (the caller treats the row as owned). Text first
+    (:func:`real_folder` for a folder with no owner by text); never
     raises."""
     try:
         cmap = cmap if isinstance(cmap, ClientMap) else store.EMPTY_MAP
