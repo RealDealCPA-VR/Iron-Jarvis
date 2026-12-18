@@ -162,6 +162,7 @@ vi.mock("@/components/BrandGlyph", () => ({
 }));
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 import { envelopeUrl, EnvelopeRowControls } from "@/components/connections/EnvelopeCard";
 import { get, post, ApiError } from "@/lib/api";
 
@@ -177,6 +178,14 @@ afterEach(() => {
 });
 
 /* ------------------------------------------------------------------ fixtures */
+
+/** v1.764.1: the model-server card folds its rows; open it before reading one.
+ *  A test that mounts EnvelopeRowControls alone has no card: nothing to open. */
+async function openCustomServers(): Promise<void> {
+  const title = screen.queryByText("Model servers on your network");
+  if (!title) return;
+  await openModelServers(title.closest("#conn-card-custom") as HTMLElement);
+}
 
 function conn(provider: string, over: Record<string, unknown> = {}) {
   return {
@@ -660,6 +669,8 @@ describe("Connections — Measure on a local endpoint row", () => {
     });
     const view = render(<ConnectionsPage />);
 
+    await openCustomServers();
+
     const btn = await screen.findByTestId("measure-fleet-abc-gpt-oss-120b");
     // The chip carries the pre-probe provenance.
     expect(
@@ -710,6 +721,7 @@ describe("Connections — Measure on a local endpoint row", () => {
   it("renders a 400 detail VERBATIM and leaves the button usable", async () => {
     seedEndpoint({});
     render(<ConnectionsPage />);
+    await openCustomServers();
     const btn = await screen.findByTestId("measure-fleet-abc-gpt-oss-120b");
 
     vi.mocked(post).mockRejectedValueOnce(
@@ -726,6 +738,7 @@ describe("Connections — Measure on a local endpoint row", () => {
   it("a 409 shows the detail and honestly stays measuring until completion", async () => {
     seedEndpoint({});
     const view = render(<ConnectionsPage />);
+    await openCustomServers();
     const btn = await screen.findByTestId("measure-fleet-abc-gpt-oss-120b");
 
     vi.mocked(post).mockRejectedValueOnce(
@@ -784,6 +797,8 @@ describe("Connections — config-seeded slots probe their OWN provider", () => {
       ],
     });
     render(<ConnectionsPage />);
+
+    await openCustomServers();
 
     fireEvent.click(await screen.findByTestId("measure-ollama-qwen2.5:14b"));
     await waitFor(() =>
@@ -855,6 +870,7 @@ describe("EnvelopeRowControls — the WS event is not the only exit from Measuri
     render(
       <EnvelopeRowControls provider="fleet-abc" model="gpt-oss-120b" pollMs={20} timeoutMs={5000} />,
     );
+    await openCustomServers();
     const btn = await screen.findByTestId("measure-fleet-abc-gpt-oss-120b");
     // Baseline is taken at click time — wait for the profile to be on screen.
     expect(
@@ -885,6 +901,7 @@ describe("EnvelopeRowControls — the WS event is not the only exit from Measuri
     render(
       <EnvelopeRowControls provider="fleet-abc" model="gpt-oss-120b" pollMs={25} timeoutMs={100} />,
     );
+    await openCustomServers();
     const btn = await screen.findByTestId("measure-fleet-abc-gpt-oss-120b");
     fireEvent.click(btn);
     await waitFor(() => expect(btn.textContent).toBe("Measuring…"));

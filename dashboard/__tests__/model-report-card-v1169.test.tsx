@@ -140,6 +140,7 @@ vi.mock("@/components/BrandGlyph", () => ({
 }));
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 import { TurnReceipt } from "@/components/chat/TurnReceipt";
 
 afterEach(() => {
@@ -158,6 +159,12 @@ interface QRow {
   bar: number;
   min_samples: number;
   clears: boolean;
+}
+
+/** v1.764.1: the model-server card folds its rows; open it before reading one. */
+async function openCustomServers(): Promise<void> {
+  const card = (await screen.findByText("Model servers on your network")).closest("#conn-card-custom") as HTMLElement;
+  await openModelServers(card);
 }
 
 function qrow(over: Partial<QRow>): QRow {
@@ -433,6 +440,7 @@ describe("Connections — fleet endpoints on the custom card", () => {
     });
     render(<ConnectionsPage />);
     // reloadEndpoints() fetches /fleet asynchronously — wait for the row.
+    await openCustomServers();
     const report = await screen.findByTestId("model-report-fleet-abc");
     expect(report.textContent).toContain(
       "avg 0.66 over 7 sessions: below your 0.75 bar, so eligible work routes up",
@@ -466,6 +474,7 @@ describe("Connections — fleet endpoints on the custom card", () => {
       ],
     });
     render(<ConnectionsPage />);
+    await openCustomServers();
     const report = await screen.findByTestId("model-report-fleet-abc");
     expect(report.textContent).toContain(
       "not enough evidence yet (0 of 3 sessions)",
