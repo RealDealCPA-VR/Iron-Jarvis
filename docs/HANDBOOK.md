@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## The sealed rooms' last loose ends, and a client's folder known by any name in your own chats (v1.763.2)
+## The sealed rooms' last loose ends, and a client's folder known by any name in your own chats (v1.763.3)
 
 **Every sealed room has limits now.** A room made by Docker or Podman already
 held everything in it to 4 GB of memory, two processors and 512 programs.
@@ -211,6 +211,8 @@ every 30 seconds, and never for a folder on another computer.
   the check borrows the folder's own `.venv` or `node_modules`. On Windows
   those are Windows programs, which the small Linux cannot run. This stays
   open.
+
+---
 
 ## Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read (v1.763.2)
 
@@ -339,7 +341,7 @@ and a suggestion about it is never sent to your phone.
 
 **Not changed.** A link more than one folder deep inside a folder the app
 names is not followed. This was not tried with the real Claude desktop or
-Codex apps. (Until v1.763.2 your own chat opened through a linked folder or
+Codex apps. (Until v1.763.3 your own chat opened through a linked folder or
 a short name your client list does not use got none of the client's
 preferences; see "The sealed rooms' last loose ends".)
 
@@ -835,7 +837,7 @@ that name. This deletes only that small Linux (Alpine, the room's two
 programs and nothing of yours: your folders were only lent to it while a
 task ran). Then delete the folder `sealed-room` in Iron Jarvis's own folder,
 so Settings offers the setup again.
-Since v1.763.2 the same steps are how to replace a small Linux made from an
+Since v1.763.3 the same steps are how to replace a small Linux made from an
 older base: Iron Jarvis does not use such a room, and says so, until it is
 removed and set up again.
 
@@ -1367,7 +1369,7 @@ read-only) and, in the same breath: *The room was made by bubblewrap, which
 shares this PC's system core with your other programs, so it is weaker than a
 sealed room made by Docker or Podman.*
 
-**Limits.** Since v1.763.2 each program in the room may use at most 4 GB of
+**Limits.** Since v1.763.3 each program in the room may use at most 4 GB of
 memory, the room at most 512 programs (on a Linux core of 5.14 or later, where
 the room's users are kept apart from the PC's), and, where the PC allows it, the whole
 command at most two processors and 4 GB together (see "The sealed rooms'
