@@ -86,6 +86,12 @@ def decide(platform: Any, task: dict[str, Any], now: "datetime | None" = None,
         if task.get("local_only") is True or task.get("try_on"):
             return Decision()
         kept = task.get("forecast") if isinstance(task.get("forecast"), dict) else {}
+        if kept.get(UNREAD_MARK) and kept.get("choice") != F.CHOICE_ANYWAY:
+            # H-38 part C: a wait for an account that could not be read is
+            # read AGAIN on every pass (``line_check``), never left waiting
+            # on a look ahead that knows nothing (a folder with no earlier
+            # night task never learns its size).
+            kept = {}
 
         def look() -> "tuple[str, Any]":
             if plan is not None:
@@ -465,6 +471,58 @@ def planned_look(platform: Any, plan: NightPlan, task: "dict[str, Any]") -> "tup
         return None
 
 
+#: H-38 part C: a night start whose account could not be read waits, said
+#: in one plain sentence ({who}: "Account A's", or "this account's" when even
+#: its name could not be read).
+UNREAD_WORDS = "Iron Jarvis could not read {who} use, so it waited."
+#: Where the user can make it read now (the Connections card's control).
+UNREAD_HOW = "Check usage now, on Connections, reads it again."
+#: The mark on such a wait's kept record (``decide`` reads it again; kept
+#: through ``forecast.KEPT_KEYS`` as the string "account").
+UNREAD_MARK = "unread"
+
+
+def _pressed(task: "dict[str, Any]") -> bool:
+    """H-38 part C: a start the user pressed (the phone's Start, or Start
+    anyway on its held row): never held for a reading. Pure."""
+    from ..providers import forecast as F
+
+    kept = task.get("forecast") if isinstance(task.get("forecast"), dict) else {}
+    return bool(task.get("start_now")) or (kept.get("held") is True and kept.get("choice") == F.CHOICE_ANYWAY)
+
+
+def _ever_read(state: Any) -> bool:
+    """H-38 part C: the account's reading holds a number at all (a window
+    whose reset has passed included: that window began again). Pure."""
+    from collections.abc import Mapping
+
+    if not isinstance(state, Mapping):
+        return False
+    for w in state.get("windows") or []:
+        used = w.get("usedPercent") if isinstance(w, Mapping) else None
+        if isinstance(used, (int, float)) and not isinstance(used, bool):
+            return True
+    return False
+
+
+def _unread(decision: Decision, account: str, name: str, when: datetime) -> Decision:
+    """H-38 part C: the wait for an account whose use could not be read.
+    A MOVE the plan made is SKIPped for this pass (the next pass plans it
+    again); else a HOLD whose kept record has no reset time, no ``choice``
+    and :data:`UNREAD_MARK` (its row: "Waits for your Start anyway, or for a
+    new read that shows room."). Pure."""
+    from ..providers import forecast as F
+
+    who = f"{name}'s" if name else "this account's"
+    words = f"{UNREAD_WORDS.format(who=who)} {UNREAD_HOW}"
+    line: dict[str, Any] = {"from": account, "fromName": name, "words": words, UNREAD_MARK: True}
+    if decision.kind == MOVE:
+        return Decision(kind=SKIP, line=line)
+    keep = {"account": account, "account_name": name, "words": words, "held": True,
+            "held_at": F._iso(when), UNREAD_MARK: "account"}
+    return Decision(kind=HOLD, line=line, keep=keep)
+
+
 def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
                now: "datetime | None" = None) -> "Decision | None":
     """H-36: right before the night pass starts ``task`` on an account (its
@@ -485,28 +543,54 @@ def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
     when it was the plan's move that is refused, ``SKIP``-ped for this pass
     (the next pass plans it from this read). ``line["words"]`` says which
     and why. Measured only: the plan already counted
-    the estimate. BLOCKING (cached reads); never raises (None)."""
+    the estimate.
+
+    H-38 part C: it FAILS CLOSED for a night start: when the account
+    manager is on but its cached list cannot be read, or the account has no
+    reading (no number in any window; a window whose reset has passed began
+    again, so it starts), the task waits (:func:`_unread`),
+    as does a fault here. Never for a start the user pressed
+    (:func:`_pressed`), a local model, Local only, the council, or with the
+    account manager off (Iron Jarvis then reads no account's use: the
+    coding tool's own sign-in and its own limit decide). Exactly 95.0% used
+    is AT the line. BLOCKING (cached reads); never raises."""
+    from ..providers import forecast as F
+
+    if decision.kind not in (START, MOVE) or task.get("local_only") is True or task.get("try_on"):
+        return None
+    pressed = _pressed(task)
+    when = now or F.now_local()
+    account, name = "", ""
     try:
-        from ..providers import forecast as F
         from . import build_accounts as BA
         from . import night as N
 
-        if decision.kind not in (START, MOVE) or task.get("local_only") is True or task.get("try_on"):
-            return None
-        when = now or F.now_local()
         home, picked = planned_account(platform, task)
         account = str(decision.account or "") if decision.kind == MOVE else home
-        if not account:
-            return None
         svc = F._svc(platform)
+        manager_on = bool(svc is not None and getattr(svc, "enabled", False))
         snap = BA.snapshot(svc)
+        if not account:
+            # On no account: a local model or an API key (nothing to read),
+            # the manager off (nothing is read), or its list not read yet.
+            if pressed or not manager_on or snap is not None or not _runs_on_an_account(platform, task):
+                return None
+            return _unread(decision, "", "", when)
         if snap is None:
-            return None
-        peak = BA.peak_percent(snap[1].get(account), when)
-        if peak is None or peak < N.LINE_PERCENT:
-            return None
+            return None if pressed else _unread(decision, account, "", when)
         row = BA.find(svc, account)
-        name = str((row or {}).get("name") or account)
+        name = str((row or {}).get("name") or "")
+        state = snap[1].get(account)
+        peak = BA.peak_percent(state, when)
+        if peak is None:
+            # Every window's reset has passed: its use started again (the
+            # reset IS the room), so it starts. No number at all: unread.
+            if pressed or _ever_read(state):
+                return None
+            return _unread(decision, account, name, when)
+        if peak < N.LINE_PERCENT:
+            return None
+        name = name or account
         rooms = F.rooms(snap[1].get(account), when)
         tight = min(rooms, key=lambda r: r.left) if rooms else None
         if tight is not None:
@@ -542,9 +626,9 @@ def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
             line["resetsAt"] = keep["resets_at"]
         line["words"] = words
         return Decision(kind=HOLD, line=line, keep=keep)
-    except Exception:  # noqa: BLE001 — unsure: it starts as decided (the plan counted the line)
-        log.debug("the night's line check failed", exc_info=True)
-        return None
+    except Exception:  # noqa: BLE001 — unsure: a night start waits (H-38 part C)
+        log.warning("the night's line check failed", exc_info=True)
+        return None if pressed else _unread(decision, account, name, when)
 
 
 def _line_move(platform: Any, snap: Any, svc: Any, task: "dict[str, Any]", home: str, refused: str,

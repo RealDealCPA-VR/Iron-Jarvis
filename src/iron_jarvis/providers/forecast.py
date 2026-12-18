@@ -988,7 +988,10 @@ CHOICES = (CHOICE_ANYWAY, CHOICE_WAIT)
 #: ``read_at``: when the window read its sentence says was made (a held or
 #: moved row says it as a clock time, :func:`shown`); ``held_at``: when this hold
 #: began (kept while a newer read rewrites the words; an Undo checks it).
-KEPT_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice", "read_at", "held_at")
+KEPT_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice", "read_at", "held_at",
+             # H-38 part C: why a night task waits when its account's use
+             # could not be read ("account", ``night_forecast.UNREAD_MARK``).
+             "unread")
 
 
 @dataclass
