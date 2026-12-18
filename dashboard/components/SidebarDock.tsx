@@ -118,7 +118,9 @@ export function SidebarDock({ variant }: { variant: "rail" | "drawer" }) {
       ref={rootRef}
       data-testid="sidebar-dock"
       data-open={openPart?.key ?? undefined}
-      className={`flex flex-col ${variant === "drawer" ? "" : "min-h-0 shrink-0"} ${parts.length > 0 ? "border-t border-white/[0.06]" : ""}`}
+      // No line of its own: the sidebar's foot (AppSidebar) draws the ONE
+      // line above the dock and the status row under it.
+      className={`flex flex-col ${variant === "drawer" ? "" : "min-h-0 shrink-0"}`}
     >
       <section
         id={panelId}
@@ -147,7 +149,7 @@ export function SidebarDock({ variant }: { variant: "rail" | "drawer" }) {
         <div ref={setPanel} data-testid="sidebar-dock-body" className="min-h-0 flex-1 overflow-y-auto pb-1" />
       </section>
       {parts.length > 0 ? (
-        <div role="toolbar" aria-label="More in the sidebar" className="flex shrink-0 items-center gap-1 px-2 py-1.5">
+        <div role="toolbar" aria-label="More in the sidebar" className="flex shrink-0 items-center gap-1 px-2 pt-1.5">
           {parts.map((p) => {
             const on = openPart?.key === p.key;
             const loud = p.tone !== "quiet" && p.count > 0;

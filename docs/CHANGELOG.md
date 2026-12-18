@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.767.0
+
+**The sidebar is one column, with the app's name on screen once.** **The name, once.** The top-left corner used to say **Iron Jarvis** twice: in the bar across the top of the window, and again as a heading in the sidebar right under it.
+
 ## v1.766.0
 
 **Projects is the icon at the foot of the sidebar.** **One way to Projects, not two.** The sidebar used to show **Projects** twice: as a row near the top, and as the folder icon at the bottom left.
@@ -77,7 +81,3 @@
 ## v1.753.0
 
 **On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own.** On a Windows PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
-
-## v1.752.0
-
-**Test the models on this folder's own past changes, at night.** **This folder's record** (the quiet press at the foot of a coding session's model menu) now has a switch at its foot: **Test models on this folder's past changes at night**.

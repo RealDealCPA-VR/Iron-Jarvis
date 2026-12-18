@@ -32,6 +32,7 @@ vi.mock("next/link", () => ({
 }));
 
 import { TitleBar } from "@/components/TitleBar";
+import { SIDEBAR_W_MD, resetSidebarHidden, setSidebarHidden } from "@/lib/sidebarState";
 
 /** The `-webkit-app-region` value React actually put on the node. */
 function appRegion(el: HTMLElement | null | undefined): string | undefined {
@@ -47,6 +48,9 @@ function renderAt(pathname: string, right?: React.ReactNode) {
 afterEach(() => {
   cleanup();
   routerState.pathname = "/";
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  resetSidebarHidden();
 });
 
 describe("TitleBar — chrome", () => {
@@ -141,9 +145,13 @@ describe("TitleBar — page label (longest-prefix over NAV_ENTRIES)", () => {
     expect(screen.queryByText("File Search")).not.toBeInTheDocument();
   });
 
-  it("renders no label on / (the catch-all entry is skipped)", () => {
+  // 2026-12-18 (moved on purpose): home is a chat, so the bar says Chat
+  // there (it said nothing); the catch-all entry's own label is still skipped.
+  it("reads Chat on / (home is a chat; the catch-all entry is skipped)", () => {
     renderAt("/");
     expect(screen.queryByText("Overview")).not.toBeInTheDocument();
+    expect(screen.queryByText("Home")).not.toBeInTheDocument();
+    expect(screen.getByText("Chat")).toBeInTheDocument();
   });
 
   it("renders no label for a route with no nav entry", () => {
@@ -268,6 +276,62 @@ describe("native-overlay theming", () => {
 // was elementFromPoint in a browser: 4/4 probe points inside the open panel);
 // this pin just stops the load-bearing classes from being "cleaned up".
 // ---------------------------------------------------------------------------
+
+// 2026-12-18 (the owner, on a screenshot of the window's top-left corner):
+// "the column line should run all the way to top and then the only thing that
+// remains is a single text of Iron Jarvis / Chat, with the chat switching to
+// whichever mode Iron Jarvis is in, for example Iron Jarvis / Build".
+describe("the lead part is the top of the sidebar's column", () => {
+  const classes = (el: HTMLElement) => el.className.split(/\s+/);
+
+  it("while the sidebar is shown it is the sidebar's width, with its line on the right and none under it", () => {
+    renderAt("/chat");
+    const lead = screen.getByTestId("titlebar-lead");
+    expect(lead.getAttribute("data-column")).toBe("true");
+    expect(classes(lead)).toEqual(expect.arrayContaining([SIDEBAR_W_MD, "md:shrink-0", "md:border-r", "md:border-b-0"]));
+    // The rest of the bar keeps the line under it; the bar itself draws none.
+    const rest = lead.nextElementSibling as HTMLElement;
+    expect(classes(rest)).toContain("border-b");
+    expect(classes(lead.closest("header") as HTMLElement)).not.toContain("border-b");
+  });
+
+  it("with the sidebar hidden it is an ordinary part of the bar again", () => {
+    setSidebarHidden(true);
+    renderAt("/chat");
+    const lead = screen.getByTestId("titlebar-lead");
+    expect(lead.getAttribute("data-column")).toBeNull();
+    expect(classes(lead)).toContain("border-b");
+    expect(classes(lead)).not.toContain(SIDEBAR_W_MD);
+    expect(classes(lead)).not.toContain("md:border-r");
+    expect(screen.queryByRole("button", { name: "Hide the sidebar" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Show the sidebar" })).toBeTruthy();
+  });
+
+  it("carries Hide the sidebar at its right end, from md up, clickable in the drag strip", () => {
+    renderAt("/chat");
+    const lead = screen.getByTestId("titlebar-lead");
+    const hide = screen.getByRole("button", { name: "Hide the sidebar" });
+    expect(lead.lastElementChild).toBe(hide);
+    expect(classes(hide)).toEqual(expect.arrayContaining(["ml-auto", "hidden", "md:grid"]));
+    expect(appRegion(hide)).toBe("no-drag");
+    fireEvent.click(hide);
+    expect(screen.queryByRole("button", { name: "Hide the sidebar" })).toBeNull();
+    expect(screen.getByTestId("titlebar-lead").getAttribute("data-column")).toBeNull();
+  });
+
+  it("names the app once and the place after it: Chat on home and on chat, Build on Build", () => {
+    renderAt("/");
+    expect(screen.getAllByText("Iron Jarvis")).toHaveLength(1);
+    expect(screen.getByTestId("titlebar-crumb").textContent).toBe("/Chat");
+    cleanup();
+    renderAt("/chat");
+    expect(screen.getByTestId("titlebar-crumb").textContent).toBe("/Chat");
+    cleanup();
+    renderAt("/terminals");
+    expect(screen.getByTestId("titlebar-crumb").textContent).toBe("/Build");
+    expect(screen.getByTestId("titlebar-lead").contains(screen.getByTestId("titlebar-crumb"))).toBe(true);
+  });
+});
 
 describe("stacking context", () => {
   it("the bar carries relative z-40 so its flyouts beat page content", () => {

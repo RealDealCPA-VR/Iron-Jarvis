@@ -32,6 +32,15 @@ N s · read 1 file, searched the web" while the answer flows, then the
 reply's own folded line. At 1280 and 390 px, no sideways pan.
 `IJ_LIVE_LINE_OUT=<folder>` writes a screenshot per stage.
 
+`e2e/sidebar-one-column.spec.ts` (v1.767.0) measures the sidebar as ONE
+column: at 1280 px the title bar's lead part ends where the sidebar ends
+(within half a pixel), has the sidebar's right line and no line under it, the
+app's name is in the bar once with the place after it (Chat, then Build), and
+the foot has one line above it and none between the icons and the status row;
+hiding the sidebar makes the lead a plain part of the bar and Show brings the
+column back. At 390 px the bar is plain and nothing pans sideways.
+`IJ_ONE_COLUMN_OUT=<folder>` writes a screenshot per state.
+
 `e2e/chat-waiting-where-you-are.spec.ts` (readiness 12B, G05) parks a chat
 on its approval card (Permissions "Ask first" + the demo model's `write_file`)
 with `window.Notification` recorded: the daemon's preflight allows the

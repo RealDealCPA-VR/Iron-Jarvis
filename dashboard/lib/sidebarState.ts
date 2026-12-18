@@ -6,7 +6,8 @@ import { useSyncExternalStore } from "react";
  * The app has ONE left sidebar. Hiding it takes it off the screen entirely —
  * no strip of icons is left behind — and the content gets the room, like the
  * Claude desktop app. The title bar then shows one small "Show the sidebar"
- * button that brings it back.
+ * button that brings it back. "Hide the sidebar" is in the title bar too, at
+ * the top of the sidebar's column (the sidebar has no heading row of its own).
  *
  * The choice is kept per window: sessionStorage (each window has its own, and
  * it survives a reload). A NEW window starts with the last choice made in any
@@ -18,6 +19,13 @@ import { useSyncExternalStore } from "react";
  */
 
 export const SIDEBAR_HIDDEN_KEY = "ij_sidebar_collapsed";
+
+/** The sidebar's width, and the same width from md up. The title bar's left
+ *  part (components/TitleBar) is exactly this wide while the sidebar is shown,
+ *  so the sidebar's line runs from the top of the window to the bottom as ONE
+ *  column. Written out in full: Tailwind reads class names as text. */
+export const SIDEBAR_W = "w-64";
+export const SIDEBAR_W_MD = "md:w-64";
 
 let hidden: boolean | null = null;
 const subs = new Set<() => void>();

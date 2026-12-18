@@ -11,7 +11,6 @@ import {
   LayoutGrid,
   MessageSquare,
   MoveUpRight,
-  PanelLeftClose,
   Plus,
 } from "lucide-react";
 import { recordOpen } from "@/lib/appTiles";
@@ -30,13 +29,16 @@ import { DockPart, SidebarDock } from "@/components/SidebarDock";
 import { closeDock } from "@/lib/sidebarDock";
 import { announceChatView, useChatSurfaceView } from "@/lib/chatSurface";
 import { CODING_SESSIONS_LIST } from "@/lib/buildWords";
-import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
+import { SIDEBAR_W, useSidebarHidden } from "@/lib/sidebarState";
 
 /**
  * THE CALM SIDEBAR (calm UI redesign S7, AUDIT §4.2, wireframe sidebar.md).
  *
  * One persistent column on a desktop, the same body in the ☰ drawer on a
- * phone:
+ * phone. The column has NO heading row of its own: the title bar's lead part
+ * is its top ("Iron Jarvis / Chat", then "Hide the sidebar"), exactly as wide
+ * as the column, so the app's name is on screen once and the column's line
+ * runs to the window's top edge (components/TitleBar, 2026-12-18):
  *
  *   ( + New chat )                     the sidebar's one primary action
  *   Chat · Build · Everything · Settings     four items, never more
@@ -49,11 +51,13 @@ import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
  *                                      the page's own list portaled in;
  *                                      elsewhere the same grouped chat list
  *                                      (SidebarChats: projects, dots, ages)
+ *   ─────────────────────────────────  ONE line, then the foot: one area
  *   [Other tools] [Terminals] [Projects]   the dock: icons; one picked fills
  *                                      the room above them until put away.
  *                                      Projects is ALWAYS there: it is the
  *                                      sidebar's way to Projects (no row above)
  *   ● Ready · v1.x  (orb)  Help ▾       status, version, Running now, Help (Q17)
+ *                                      (no line between the icons and this row)
  *
  * It replaces v1.318.0's Simple hubs and the Advanced menu (Q2): with these
  * items, Everything and the palette, nothing needs hiding. They come from the
@@ -337,7 +341,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
     { href: "/updates", label: "What's new and updates" },
   ];
   return (
-    <div ref={footerRef} className="relative border-t border-white/[0.06] px-2 py-2">
+    <div ref={footerRef} data-testid="sidebar-footer" className="relative px-2 pb-1.5 pt-0.5">
       <div className="flex items-center gap-2">
         <Link
           href="/everything#status"
@@ -348,7 +352,8 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
           }}
           data-testid="sidebar-status"
           title={online ? "Iron Jarvis is up — open Status" : "Not running — reopen Iron Jarvis"}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1.5 text-[12px] hover:bg-white/[0.04]"
+          // px-2: the dot stands under the dock's first icon (one left edge).
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] hover:bg-white/[0.04]"
         >
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
@@ -584,22 +589,34 @@ export function SidebarBody({
           )}
           <SidebarProjects onNavigate={onNavigate} />
       </div>
-      <SidebarDock variant={variant} />
-      {variant === "drawer" && (
-        // v1.313.0: the theme row lives in the drawer too — a phone has no
-        // other quick way to change the look.
-        <div className="shrink-0 border-t border-white/[0.06] px-4 py-3">
-          <ThemeSwitcher variant="drawer" />
-        </div>
-      )}
-      <SidebarFooter onNavigate={onNavigate} />
+      {/* THE FOOT (the owner, 2026-12-18: the icons and the Ready row were
+          two boxed-off strips; "a singular outlined area so there is only one
+          break"). ONE line above it, none inside: the dock's icons (and the
+          list a picked one opens above them), the drawer's theme row, then
+          status, version, Running now and Help. */}
+      <div
+        data-testid="sidebar-foot"
+        className={`flex flex-col border-t border-white/[0.06] ${variant === "drawer" ? "shrink-0" : "min-h-0 shrink-0"}`}
+      >
+        <SidebarDock variant={variant} />
+        {variant === "drawer" && (
+          // v1.313.0: the theme row lives in the drawer too — a phone has no
+          // other quick way to change the look.
+          <div className="shrink-0 px-4 py-2">
+            <ThemeSwitcher variant="drawer" />
+          </div>
+        )}
+        <SidebarFooter onNavigate={onNavigate} />
+      </div>
     </>
   );
 }
 
 /** The persistent sidebar on a wide screen (md and up). Hidden, it leaves
  *  the screen entirely (v1.500.0): no icon strip, the content takes the room,
- *  and the title bar's "Show the sidebar" brings it back. It stays MOUNTED
+ *  and the title bar's "Show the sidebar" brings it back. Its top is the
+ *  title bar's lead part (the name, the page, "Hide the sidebar"), so it has
+ *  no heading row and starts at New chat. It stays MOUNTED
  *  while hidden (display:none), so a module's list portaled into it keeps its
  *  state and never drops back into the page as a second column. */
 export function AppSidebar() {
@@ -615,24 +632,8 @@ export function AppSidebar() {
       data-testid="app-sidebar"
       data-hidden={hidden ? "true" : undefined}
       aria-label="Sidebar"
-      className={`w-64 shrink-0 flex-col border-r border-white/[0.06] bg-ink-950/40 ${hidden ? "hidden" : "hidden md:flex"}`}
+      className={`${SIDEBAR_W} shrink-0 flex-col border-r border-white/[0.06] bg-ink-950/40 ${hidden ? "hidden" : "hidden md:flex"}`}
     >
-      <div className="flex shrink-0 items-center justify-between px-2 pt-2">
-        <Link href="/" className="flex items-center gap-2 rounded-lg px-1 py-1 text-zinc-100" aria-label="Iron Jarvis — home">
-          <ArcMark size="h-6 w-6" />
-          <span className="text-sm font-semibold tracking-tight">Iron Jarvis</span>
-        </Link>
-        <button
-          type="button"
-          onClick={() => toggleSidebarFromButton(true)}
-          aria-label="Hide the sidebar"
-          title="Hide the sidebar"
-          data-testid="sidebar-hide"
-          className="grid h-8 w-8 place-items-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
-        >
-          <PanelLeftClose size={15} aria-hidden />
-        </button>
-      </div>
       <SidebarBody variant="rail" />
     </aside>
   );

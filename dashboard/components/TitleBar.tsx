@@ -3,11 +3,11 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, PanelLeftOpen, PanelRight, Search, AppWindow } from "lucide-react";
+import { Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Search, AppWindow } from "lucide-react";
 import { labelForPath } from "@/lib/nav";
 import { popoutBridge, type PopoutBridge } from "@/lib/desktopShell";
 import { QUICK_ASK_WINDOW_TITLE, isAnswerWindow } from "@/lib/quickAnswer";
-import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
+import { SIDEBAR_W_MD, toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
 import { CHAT_BESIDE_WORDS, besideShownOn, toggleChatBeside, useChatBesideOpen } from "@/lib/chatBeside";
 
 /** The desktop bridge surface this component uses (preload.js exposes it). */
@@ -93,6 +93,11 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
   // /sessions/abc123) still resolve to their parent entry; "/" and unknown
   // paths deliberately render nothing rather than guessing.
   const pageLabel = useMemo(() => labelForPath(pathname), [pathname]);
+  // The owner (2026-12-18): the bar reads "Iron Jarvis / Chat", the second
+  // word following the place the app is in. Home IS a chat (it has no name of
+  // its own), so it reads Chat, by the Chat page's own label. A pop-out's
+  // window title keeps `pageLabel` (home never pops out).
+  const crumb = useMemo(() => pageLabel ?? (pathname === "/" ? labelForPath("/chat") : null), [pageLabel, pathname]);
 
   // POP-OUT WINDOWS (v1.283.0). The bridge exists only in the desktop shell;
   // read in an effect so the server render and the first client render agree.
@@ -121,6 +126,16 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
   // v1.500.0: the one way back to a hidden sidebar (md and up; a pop-out
   // window has no sidebar). Shown only while it is hidden.
   const sidebarHidden = useSidebarHidden();
+  // The owner (2026-12-18): "the column line should run all the way to top",
+  // with the app's name there ONCE. While the sidebar is shown (md and up; a
+  // pop-out has none) the bar's LEAD part is exactly the sidebar's width and
+  // carries the sidebar's own right line and tint, with no line under it, so
+  // the sidebar and this part read as one column from the window's top edge.
+  // The sidebar draws no heading row of its own: its name is the brand here,
+  // and "Hide the sidebar" sits at this part's right end.
+  // (The bar itself still spans the window: the drag region and the native
+  // buttons' clearance below need its full width.)
+  const column = !sidebarHidden && !isPopout;
 
   // Same shape for search: the command palette owns the query, the results, and
   // the open state. We only knock on its door.
@@ -185,10 +200,24 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
       // dropdown itself claims. The old in-page header carried z-30 for the
       // same reason; 40 keeps the bar's flyouts above all page content while
       // staying under the drawer/palette overlays at z-50.
-      className="relative z-40 flex h-10 shrink-0 select-none items-center border-b border-white/[0.06] bg-ink-950/70 backdrop-blur-xl"
+      // The line under the bar, its tint and its blur are on its two PARTS
+      // (lead, and the rest), so the lead can drop them while it is the top
+      // of the sidebar's column.
+      className="relative z-40 flex h-10 shrink-0 select-none items-center"
     >
-      <div className="flex h-full w-full items-center gap-2 px-2">
-        {/* Left cluster: nav trigger · brand · you-are-here. */}
+      <div className="flex h-full w-full items-stretch">
+        {/* Lead: nav trigger · brand · you-are-here (· hide the sidebar).
+            `min-w-0` and no `shrink-0`: when room runs out the crumb in here
+            truncates, never the search box (see SEARCH below). */}
+        <div
+          data-testid="titlebar-lead"
+          data-column={column ? "true" : undefined}
+          className={`flex h-full min-w-0 items-center gap-2 border-b border-white/[0.06] bg-ink-950/70 pl-2 backdrop-blur-xl ${
+            column
+              ? `${SIDEBAR_W_MD} md:shrink-0 md:border-b-0 md:border-r md:bg-ink-950/40 md:pr-2 md:backdrop-blur-none`
+              : ""
+          }`}
+        >
         {sidebarHidden && !isPopout && (
           <button
             type="button"
@@ -246,15 +275,15 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
           </span>
         </Link>
 
-        {pageLabel && (
+        {crumb && (
           // v1.313.0: the crumb hides below sm — on a phone the page's own h1
           // names the page one line down, and the crumb was being painted over
           // the search box. Still in the DOM (a pop-out's title reads it too).
-          <span className="hidden min-w-0 items-center gap-2 sm:flex">
+          <span className="hidden min-w-0 items-center gap-2 sm:flex" data-testid="titlebar-crumb">
             <span aria-hidden className="text-zinc-700">
               /
             </span>
-            <span className="truncate text-[13px] text-zinc-500">{pageLabel}</span>
+            <span className="truncate text-[13px] text-zinc-500">{crumb}</span>
           </span>
         )}
         {isPopout && (
@@ -268,7 +297,27 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
             own window
           </span>
         )}
+        {column && (
+          // The one way to hide the sidebar (md and up), at the right end of
+          // its column's top. It was the sidebar's own heading row's button;
+          // the test id is kept, lib/sidebarState puts the focus back on it.
+          <button
+            type="button"
+            onClick={() => toggleSidebarFromButton(true)}
+            aria-label="Hide the sidebar"
+            title="Hide the sidebar"
+            data-testid="sidebar-hide"
+            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+            className="ml-auto hidden h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 md:grid"
+          >
+            <PanelLeftClose size={15} aria-hidden />
+          </button>
+        )}
+        </div>
 
+        {/* The rest of the bar: search and the actions. No `min-w-0`: its
+            floor is the search box's floor. */}
+        <div className="flex h-full flex-1 items-center gap-2 border-b border-white/[0.06] bg-ink-950/70 px-2 backdrop-blur-xl">
         {/* SEARCH — the front door. */}
         {/* v1.313.0: on a phone the box collapses to its magnifier — still
             visible, still the same button (one door, one name), but with no
@@ -351,6 +400,7 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
             {right}
           </div>
         )}
+        </div>
       </div>
     </header>
   );

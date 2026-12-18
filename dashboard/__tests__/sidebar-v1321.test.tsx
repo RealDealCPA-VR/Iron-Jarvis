@@ -38,7 +38,7 @@ import { NavDrawer } from "@/components/Sidebar";
 import { TitleBar } from "@/components/TitleBar";
 import { NEW_CHAT_EVENT, setChatSlot, useChatSlot } from "@/lib/sidebarSlot";
 import { PIN_KEY } from "@/lib/surfaces";
-import { resetSidebarHidden } from "@/lib/sidebarState";
+import { SIDEBAR_W, SIDEBAR_W_MD, resetSidebarHidden } from "@/lib/sidebarState";
 
 function setWide(wide: boolean) {
   window.matchMedia = ((q: string) => ({
@@ -110,9 +110,17 @@ describe("the four items", () => {
 
   // v1.500.0 (one sidebar, moved on purpose): hiding no longer leaves an
   // icon strip; the whole column goes (one-sidebar-v1500 pins the rest).
+  // 2026-12-18 (moved on purpose, the owner): "Hide the sidebar" is at the
+  // top of the sidebar's column, which is the title bar's lead part.
   it("hides entirely and remembers it", () => {
-    render(<AppSidebar />);
-    fireEvent.click(screen.getByLabelText("Hide the sidebar"));
+    render(
+      <>
+        <TitleBar />
+        <AppSidebar />
+      </>,
+    );
+    expect(within(screen.getByTestId("app-sidebar")).queryByLabelText("Hide the sidebar")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("titlebar-lead")).getByLabelText("Hide the sidebar"));
     expect(screen.getByTestId("app-sidebar").getAttribute("data-hidden")).toBe("true");
     expect(screen.getByTestId("sidebar-nav-terminals").textContent).toBe("Build");
     expect(window.localStorage.getItem("ij_sidebar_collapsed")).toBe("1");
@@ -188,6 +196,63 @@ describe("the conversation list", () => {
     const projects = await screen.findByTestId("sidebar-projects");
     expect(within(projects).getByRole("link", { name: "Q3 Bookkeeping" }).getAttribute("href")).toBe("/projects/p1");
     expect(projects.textContent).not.toContain("Gone");
+  });
+});
+
+// 2026-12-18 (the owner, on a screenshot): the app's name was on screen twice
+// (the title bar and the sidebar's own heading), and the foot was two
+// boxed-off strips (the icons, then Ready / version / Help).
+describe("one column: no heading of its own, and one foot", () => {
+  it("the sidebar draws no name and no heading row: it starts at New chat", () => {
+    render(<AppSidebar />);
+    const aside = screen.getByTestId("app-sidebar");
+    expect(aside.textContent).not.toContain("Iron Jarvis");
+    expect(within(aside).queryByRole("link", { name: /Iron Jarvis/ })).toBeNull();
+    expect(aside.firstElementChild?.contains(screen.getByTestId("sidebar-new-chat"))).toBe(true);
+  });
+
+  it("the title bar's lead part is exactly the sidebar's width, so the column's line runs to the top", () => {
+    render(
+      <>
+        <TitleBar />
+        <AppSidebar />
+      </>,
+    );
+    expect(SIDEBAR_W_MD).toBe(`md:${SIDEBAR_W}`);
+    const lead = screen.getByTestId("titlebar-lead");
+    const aside = screen.getByTestId("app-sidebar");
+    expect(aside.className.split(/\s+/)).toEqual(expect.arrayContaining([SIDEBAR_W, "border-r"]));
+    expect(lead.className.split(/\s+/)).toEqual(expect.arrayContaining([SIDEBAR_W_MD, "md:border-r", "md:border-b-0"]));
+    // The name is in the lead, once, with the place after it.
+    expect(within(lead).getByText("Iron Jarvis")).toBeTruthy();
+    expect(screen.getAllByText("Iron Jarvis")).toHaveLength(1);
+  });
+
+  it("the icons and the status row are ONE area with one line above it and none inside", async () => {
+    render(<AppSidebar />);
+    const foot = screen.getByTestId("sidebar-foot");
+    const dock = within(foot).getByTestId("sidebar-dock");
+    const footer = within(foot).getByTestId("sidebar-footer");
+    await within(dock).findByTestId("sidebar-dock-projects");
+    expect(within(footer).getByTestId("sidebar-status")).toBeTruthy();
+    // The dock comes first, the status row last; nothing else is in the foot.
+    expect([...foot.children]).toEqual([dock, footer]);
+    const lined = (el: Element) => /(^|\s)border(-[tb])?(\s|$)/.test(el.getAttribute("class") ?? "");
+    expect(lined(foot)).toBe(true);
+    expect(foot.className).toContain("border-t");
+    expect([...foot.querySelectorAll("*")].filter(lined)).toEqual([]);
+  });
+
+  it("the phone drawer's foot is one area too (its theme row sits inside it)", async () => {
+    render(<NavDrawer />);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("ij:toggle-nav"));
+    });
+    const drawer = await screen.findByRole("dialog", { name: "Navigation" });
+    const foot = within(drawer).getByTestId("sidebar-foot");
+    expect(within(foot).getByRole("group", { name: /theme/i })).toBeTruthy();
+    expect(foot.className).toContain("border-t");
+    expect([...foot.children].filter((c) => (c.getAttribute("class") ?? "").includes("border-t"))).toEqual([]);
   });
 });
 

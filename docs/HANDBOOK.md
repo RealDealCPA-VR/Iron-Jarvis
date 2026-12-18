@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.766.1 (2026-11-19).*
+holds itself to. Current as of v1.767.0 (2026-11-19).*
 
 ---
 
@@ -129,6 +129,28 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## The sidebar is one column, with the app's name on screen once (v1.767.0)
+
+**The name, once.** The top-left corner used to say **Iron Jarvis** twice: in
+the bar across the top of the window, and again as a heading in the sidebar
+right under it. Now it is there once, as **Iron Jarvis / Chat**, and the
+second word follows where you are: **Iron Jarvis / Build** on Build,
+**Iron Jarvis / Settings** in Settings. Home is a chat, so it reads Chat.
+
+**One line from top to bottom.** The line on the sidebar's right edge used to
+stop under the top bar. It now runs from the very top of the window to the
+bottom, so the sidebar reads as one column. The button that hides the sidebar
+is where it was, at the column's top right; when the sidebar is hidden, the
+button that brings it back is in the same corner.
+
+**One area at the bottom.** The icons (Other tools, Terminals, Projects) and
+the row with **Ready**, the version, what is running and **Help** used to be
+two strips, each with its own line. They are one area now, with a single line
+above it, and the two rows line up on the left.
+
+**Nothing to set up.** Every button does what it did; only the lines and the
+repeated name are gone. A phone's menu has the same single bottom area.
 
 ## Projects is the icon at the foot of the sidebar (v1.766.0)
 

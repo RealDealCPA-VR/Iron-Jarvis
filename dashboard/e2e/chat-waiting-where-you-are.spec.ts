@@ -194,7 +194,9 @@ test("a / ⇄ /chat remount never pings for the card that comes straight back", 
       await page.waitForTimeout(30);
     }
   })();
-  await page.getByRole("link", { name: "Iron Jarvis — home" }).click();
+  // The app's name is on screen once, in the title bar (the sidebar's own
+  // heading row is gone).
+  await page.getByRole("link", { name: "Iron Jarvis: Home" }).click();
   await page.waitForURL((u) => u.pathname === "/");
   await expect(card(page)).toBeVisible({ timeout: 60_000 });
   await settle(page, 3000);
