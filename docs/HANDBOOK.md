@@ -204,11 +204,13 @@ it offers to make a routine). So it is never told in another client's chat,
 and a suggestion about it is never sent to your phone.
 
 **Not changed.** A link more than one folder deep inside a folder the app
-names is not followed. Which of your work a chat may be told is still
-decided by the chat's own folder as it is written: a chat opened in a
-client's folder by another name than your client list uses gets that
-client's preferences, but is treated as a chat outside every client's
-folder. This was not tried with the real Claude desktop or Codex apps.
+names is not followed. Your own chat's folder is still read as it is
+written: a chat opened where the client's folder really is gets the
+client's preferences even when your client list names that folder through a
+linked folder or by its short name, but a chat opened through a linked
+folder or a short name your client list does not use gets none of them and
+is treated as a chat outside every client's folder. This was not tried with
+the real Claude desktop or Codex apps.
 
 ---
 
