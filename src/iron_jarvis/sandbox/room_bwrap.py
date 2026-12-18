@@ -169,6 +169,58 @@ WEAKER = (
 )
 #: The probe's own line inside the room.
 PROBE_SCRIPT = "cat /proc/net/dev; echo ij-room-ok"
+
+# --------------------------------------------------------------------------- #
+# H-39 (29-c's gap): the room's limits — the Docker room's own numbers
+# (``room.MEMORY_MB``, ``room.CPUS``, ``room.PIDS_LIMIT``)
+# --------------------------------------------------------------------------- #
+
+#: Each program in the room may use at most this much memory (KB, as the
+#: shell's ``ulimit -d`` reads it): the Docker room's 4 GB.
+MEMORY_KB = R.MEMORY_MB * 1024
+#: How many programs (and their threads) the room may run at once: the
+#: Docker room's ``--pids-limit``.
+PROGRAMS = R.PIDS_LIMIT
+#: Inside every room of this kind (bubblewrap's on Linux and the small
+#: Linux's on Windows, which builds its line with :func:`room_argv`), before
+#: the command: each program is held to :data:`MEMORY_KB`, and — where the
+#: Linux core counts a room's programs apart from the PC's (5.14 or later:
+#: before that the count is of ALL the user's programs on the PC, so a busy
+#: desktop could stop the room's) — the room to :data:`PROGRAMS` programs.
+#: Lowering a limit is always allowed; a failure leaves the PC's own (never
+#: a refused command). ``dash`` (Debian's and Ubuntu's ``sh``) names the
+#: process limit ``-p``. Then the same wrapper as every room (``room.WRAPPER``).
+LIMITS_SCRIPT = (
+    f"ulimit -d {MEMORY_KB} 2>/dev/null; "
+    'case "$(uname -r 2>/dev/null)" in [0-4].*|5.[0-9].*|5.1[0-3].*|"") ;; '
+    f"*) ulimit -u {PROGRAMS} 2>/dev/null || ulimit -p {PROGRAMS} 2>/dev/null;; esac; "
+)
+#: The same two limits read back (``dash``, Debian's and Ubuntu's ``sh``,
+#: names the process limit ``-p``; bash and busybox ``-u``).
+LIMITS_READ = "ulimit -d; ulimit -u 2>/dev/null || ulimit -p"
+ROOM_WRAPPER = LIMITS_SCRIPT + R.WRAPPER
+#: The WHOLE room in one of Linux's own resource groups, where this PC lets
+#: Iron Jarvis make one (systemd's manager of the user's own programs, with
+#: memory, processor and process limits handed to it): the Docker room's
+#: three numbers for the command and everything it starts, together.
+SCOPE_PROGRAMS: tuple[str, ...] = ("/usr/bin/systemd-run", "/bin/systemd-run")
+SCOPE_PROPERTIES: tuple[str, ...] = (
+    f"MemoryMax={R.MEMORY_MB}M", f"CPUQuota={R.CPUS * 100}%", f"TasksMax={R.PIDS_LIMIT}",
+)
+#: What a room's resource group must read back for the limits to count as
+#: held (memory in bytes, processes, processor quota and period).
+SCOPE_WANT = (str(R.MEMORY_MB * 1024 * 1024), str(R.PIDS_LIMIT), f"{R.CPUS * 100000} 100000")
+#: Read inside the test scope: the group's own three limits.
+SCOPE_CHECK_SCRIPT = (
+    'c=$(sed -n "s/^0:://p" /proc/self/cgroup); '
+    'cat "/sys/fs/cgroup$c/memory.max" "/sys/fs/cgroup$c/pids.max" "/sys/fs/cgroup$c/cpu.max"'
+)
+SCOPE_TIMEOUT_S = 10.0
+#: The only variables the resource-group program gets (to reach the user's
+#: own manager); ``env -i`` drops them before bubblewrap starts.
+SCOPE_ENV_NAMES: tuple[str, ...] = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+#: How long an answer about the resource group is remembered.
+SCOPE_TTL_S = 600.0
 #: What ``room-check --bubblewrap`` proves (:func:`self_check`; the frozen
 #: build's check, ``scripts/linux_room_check.sh``, requires every one).
 PROOFS: tuple[str, ...] = (
@@ -296,8 +348,9 @@ def room_argv(
     read-only, the session's copy (read-write) and the room's history copy
     the only writable folders of the PC in it, its ``.git`` link READ-ONLY
     over its own place (``git_link``, required), every borrowed folder
-    (``binds``: ``(on this PC, in the room)``) READ-ONLY, and only ``env``'s
-    variables."""
+    (``binds``: ``(on this PC, in the room)``) READ-ONLY, only ``env``'s
+    variables, and the room's own limits before the command
+    (:data:`ROOM_WRAPPER`, H-39)."""
     if not str(git_link or "").strip():
         raise R.RoomRefused(R.LINK_CHANGED)
     for src, dst in [(workspace, R.WORKSPACE), (git_link, f"{R.WORKSPACE}/.git"), (git_dir, R.GIT_DIR), *binds]:
@@ -310,7 +363,7 @@ def room_argv(
     ]
     for src, dst in binds:
         argv += ["--ro-bind", str(src), str(dst)]
-    argv += ["--chdir", str(cwd or R.WORKSPACE), "--", SHELL, "-c", R.WRAPPER, "ij", str(token), str(command)]
+    argv += ["--chdir", str(cwd or R.WORKSPACE), "--", SHELL, "-c", ROOM_WRAPPER, "ij", str(token), str(command)]
     return argv
 
 
@@ -367,6 +420,90 @@ def probe() -> "R.Status | None":
         log.warning("bubblewrap's room could still see these networks: %s", ", ".join(names))
         return R.Status(False, eng, OPEN_NETWORK)
     return R.Status(True, eng, "")
+
+
+_SCOPE: dict[str, Any] = {"at": None, "prefix": None}
+_SCOPE_LOCK = threading.Lock()
+
+
+def scope_env() -> dict[str, str]:
+    """The resource-group program's environment: the room's PATH and only
+    :data:`SCOPE_ENV_NAMES` from the app's own."""
+    env = dict(HOST_ENV)
+    for name in SCOPE_ENV_NAMES:
+        value = os.environ.get(name, "")
+        if value and "\x00" not in value:
+            env[name] = value
+    return env
+
+
+def scope_program() -> str:
+    """systemd-run at a system place (never one found on a PATH), or ""."""
+    return next((p for p in SCOPE_PROGRAMS if os.path.isfile(p)), "")
+
+
+def scope_argv(program: str) -> list[str]:
+    """The start of a room's line that puts the whole room in its own
+    resource group with the Docker room's limits. PURE."""
+    out = [str(program), "--user", "--scope", "--quiet", "--collect"]
+    for prop in SCOPE_PROPERTIES:
+        out += ["-p", prop]
+    return [*out, "--"]
+
+
+def _measure_scope() -> "list[str]":
+    """Can this PC put a room in a resource group that HOLDS the limits?
+    Starts one throwaway group (a shell that reads the group's own limits
+    and ends) and keeps the prefix only when all three read back as asked. []
+    otherwise (no systemd, no manager of the user's own programs, limits not
+    handed to it). BLOCKING, bounded; never raises."""
+    program = scope_program()
+    if not program or as_admin():
+        return []
+    prefix = scope_argv(program)
+    try:
+        r = procs.run([*prefix, SHELL, "-c", SCOPE_CHECK_SCRIPT], timeout=SCOPE_TIMEOUT_S, env=scope_env())
+    except (OSError, ValueError) as exc:
+        log.info("the sealed room's resource group could not be tried: %s", type(exc).__name__)
+        return []
+    got = tuple(ln.strip() for ln in procs.text(r.stdout).splitlines() if ln.strip())
+    if r.timed_out or r.returncode != 0 or got != SCOPE_WANT:
+        log.info("the sealed room's limits are per program only (resource group: %s)",
+                 "slow" if r.timed_out else (R._first_line(procs.text(r.stderr)) or ", ".join(got) or "-"))  # noqa: SLF001
+        return []
+    return prefix
+
+
+def limits_prefix() -> "list[str]":
+    """H-39: the start of every room's line on this PC — the resource group
+    (:func:`scope_argv`) when :func:`_measure_scope` found it holds the
+    limits, else [] (each program still has its own limits inside the room,
+    :data:`LIMITS_SCRIPT`). Remembered :data:`SCOPE_TTL_S`. BLOCKING."""
+    with _SCOPE_LOCK:
+        at, prefix = _SCOPE["at"], _SCOPE["prefix"]
+        if at is not None and prefix is not None and time.monotonic() - at < SCOPE_TTL_S:
+            return list(prefix)
+    prefix = _measure_scope() if on_linux() else []
+    with _SCOPE_LOCK:
+        _SCOPE["at"], _SCOPE["prefix"] = time.monotonic(), list(prefix)
+    return list(prefix)
+
+
+def forget_limits() -> None:
+    with _SCOPE_LOCK:
+        _SCOPE["at"], _SCOPE["prefix"] = None, None
+
+
+def limits_words(prefix: "list[str] | None" = None) -> str:
+    """What holds in this PC's bubblewrap rooms, in plain words."""
+    whole = limits_prefix() if prefix is None else prefix
+    if whole:
+        return (f"Each command and everything it starts may use at most {R.MEMORY_MB // 1024} GB of memory, "
+                f"{R.CPUS} processors and {R.PIDS_LIMIT} programs, like a room made by Docker or Podman.")
+    return (f"Each program in the room may use at most {R.MEMORY_MB // 1024} GB of memory, and the room at most "
+            f"{R.PIDS_LIMIT} programs at once where the PC's Linux core is 5.14 or later; this PC does not let Iron "
+            "Jarvis limit the room as a whole, so the memory of all its programs together and the processors it "
+            "uses are not limited.")
 
 
 def engine() -> "R.Engine":
@@ -722,11 +859,14 @@ class BwrapRoom(R.Room):
             self.started = True
 
     def _line(self, command: str, *, cwd: Any, token: str) -> list[str]:
-        return room_argv(
+        # H-39: the whole room in its own resource group where this PC lets
+        # Iron Jarvis make one (``limits_prefix``); each program's own limits
+        # inside it either way (``room_argv``'s ``ROOM_WRAPPER``).
+        return [*limits_prefix(), *room_argv(
             self._bwrap, env_cmd=env_program(), system=self._system, workspace=self.worktree,
             git_dir=str(self.git_copy), git_link=str(Path(self.worktree) / ".git"), binds=self._binds,
             env=self._env, cwd=self.in_room(cwd), command=str(command), token=token,
-        )
+        )]
 
     def program_argv(self, command: str, *, cwd: Any, token: str) -> list[str]:
         """A BACKGROUND program's line: its own room of this kind (its own
@@ -749,7 +889,7 @@ class BwrapRoom(R.Room):
         if cancelled is not None:
             extra["cancelled"] = cancelled
         began = time.monotonic()
-        r = procs.run(argv, timeout=timeout if timeout is not None else 600.0, env=dict(HOST_ENV), **extra)
+        r = procs.run(argv, timeout=timeout if timeout is not None else 600.0, env=self.program_env(), **extra)
         return SandboxResult(
             stdout=procs.text(r.stdout), stderr=procs.text(r.stderr),
             returncode=r.returncode if r.returncode is not None else -1,
@@ -757,8 +897,11 @@ class BwrapRoom(R.Room):
         )
 
     def program_env(self) -> dict[str, str]:
-        """What a background program's ``env`` and ``bwrap`` start with."""
-        return dict(HOST_ENV)
+        """What a command's (and a background program's) line starts with:
+        the room's PATH, plus only what the resource-group program needs to
+        reach the user's own manager when the line starts with it
+        (:func:`scope_env`; ``env -i`` drops it before bubblewrap)."""
+        return scope_env() if limits_prefix() else dict(HOST_ENV)
 
     def _alive(self) -> bool:
         return self.started
@@ -873,6 +1016,11 @@ def self_check() -> dict[str, Any]:
         in_real_home = sorted(ln.strip() for ln in looked[1:] if ln.strip())
         proofs["home_not_visible"] = own_home_empty and all(n in allowed for n in in_real_home)
         proofs["no_network"] = interfaces(sh("cat /proc/net/dev").stdout) == ["lo"]
+        # H-39: what the room's own limits read inside it (not a proof: a PC
+        # whose Linux core is older than 5.14 keeps its own process limit).
+        lim = [ln.strip() for ln in sh(LIMITS_READ).stdout.splitlines() if ln.strip()]
+        out["limits"] = {"memory_kb": lim[0] if lim else "", "programs": lim[1] if len(lim) > 1 else "",
+                         "whole_room": bool(limits_prefix()), "words": limits_words()}
         marker = f"ij-stop-{token}"
         stopped = sh(f"sleep 120 # {marker}", 30.0,
                      on_spawn=lambda p: (threading.Timer(2.0, lambda: procs.kill_tree(p)).start(), False)[1])
@@ -899,8 +1047,9 @@ def self_check() -> dict[str, Any]:
 
 __all__ = [
     "AS_ADMIN", "BLOCKED", "BwrapRoom", "FIX_AS_ADMIN", "FIX_HOME_IN_SYSTEM", "HOME_IN_SYSTEM", "IN_SYSTEM_FOLDER",
-    "KIND", "LABEL", "LINK_IN_COPY", "NAMES", "NEVER_FLAGS", "NOT_FOUND", "NO_ROOM", "OPEN_NETWORK", "PROOFS",
-    "SLOW", "SYSTEM_DIRS", "UNCHECKED", "WEAKER",
+    "KIND", "LABEL", "LIMITS_SCRIPT", "LINK_IN_COPY", "MEMORY_KB", "NAMES", "NEVER_FLAGS", "NOT_FOUND", "NO_ROOM",
+    "OPEN_NETWORK", "PROGRAMS", "PROOFS", "ROOM_WRAPPER", "SCOPE_PROPERTIES", "SLOW", "SYSTEM_DIRS", "UNCHECKED",
+    "WEAKER", "forget_limits", "limits_prefix", "limits_words", "scope_argv", "scope_env",
     "as_admin", "base_args", "borrowed", "engine", "env_args", "find", "fix_words", "home_misfit",
     "in_system_folder", "interfaces", "misfit", "on_linux", "probe", "probe_argv", "room_argv", "room_env",
     "self_check", "system_mounts", "tool_prefix",

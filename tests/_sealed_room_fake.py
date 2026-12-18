@@ -375,6 +375,10 @@ def _isolate(monkeypatch) -> None:
     # 29-c: the fake engine is THIS test's only room: a real bubblewrap on a
     # Linux runner never stands in when the fake says "not running".
     monkeypatch.setattr(RB, "NAMES", ())
+    # H-39: the resource group's remembered answer as a fresh one, and never
+    # the PC's own systemd-run.
+    monkeypatch.setattr(RB, "SCOPE_PROGRAMS", ())
+    monkeypatch.setattr(RB, "_SCOPE", {"at": None, "prefix": None})
     # Review of 29-c: Iron Jarvis's own folder as THIS test's app notes it
     # (``build_platform`` after this line), put back at the test's end.
     monkeypatch.setattr(R, "_APP_HOME", {"path": ""})

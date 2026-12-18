@@ -327,10 +327,15 @@ def _no_real_bubblewrap_room():
 
     prev = room_bwrap.NAMES
     room_bwrap.NAMES = ()
+    # H-39: nor is the PC's resource-group program (systemd-run) ever tried;
+    # a room's line starts with bubblewrap's own words in every test.
+    prev_scope = room_bwrap.SCOPE_PROGRAMS
+    room_bwrap.SCOPE_PROGRAMS = ()
     try:
         yield
     finally:
         room_bwrap.NAMES = prev
+        room_bwrap.SCOPE_PROGRAMS = prev_scope
 
 
 @pytest.fixture(autouse=True, scope="session")

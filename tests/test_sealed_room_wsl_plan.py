@@ -361,7 +361,7 @@ def test_the_room_line_is_29cs_bubblewrap_with_only_its_own_two_folders():
     assert line[line.index("--tmpfs"):line.index("--tmpfs") + 4] == ["--tmpfs", RW.WSL_LIB, "--seccomp", "3"]
     assert line.index("--seccomp") < line.index("--")  # a bubblewrap option, never the command's
     assert not any(a.startswith(("/mnt/c", "/home", "/root", "/run")) for a in line)
-    assert line[-6:] == ["/bin/sh", "-c", R.WRAPPER, "ij", "0123456789abcdef", "ls -la"]
+    assert line[-6:] == ["/bin/sh", "-c", RB.ROOM_WRAPPER, "ij", "0123456789abcdef", "ls -la"]
     assert line[line.index("--chdir") + 1] == "/workspace/src"
     with pytest.raises(R.RoomRefused):
         RW.room_line("../x", command="ls", cwd="/workspace", token="0123456789abcdef")

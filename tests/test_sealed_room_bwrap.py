@@ -96,7 +96,7 @@ def test_the_room_line_is_pinned():
     assert not any(s == "/" or s.startswith(("/home", "/root", "/run", "/var")) for s in shown), shown
     # an empty /tmp and home; the command last, under the same wrapper as every room
     assert ["--tmpfs", R.ROOM_HOME] == argv[argv.index(R.ROOM_HOME) - 1:argv.index(R.ROOM_HOME) + 1]
-    assert argv[-6:] == ["/bin/sh", "-c", R.WRAPPER, "ij", "t0k", "pytest -q"]
+    assert argv[-6:] == ["/bin/sh", "-c", RB.ROOM_WRAPPER, "ij", "t0k", "pytest -q"]
     assert argv[argv.index("--chdir") + 1] == "/workspace"
 
 
@@ -475,7 +475,12 @@ def test_iron_jarvis_running_as_the_administrator_never_starts_bubblewrap(monkey
         assert row["ok"] is False and RB.AS_ADMIN in row["detail"] and row["fix"] == RB.FIX_AS_ADMIN
         assert NR.decide(platform.config, platform.engine, {"folder": "/srv/proj"}) == (None, st.reason)
         checked = R.self_check(bubblewrap=True)
-        assert checked["ok"] is False and checked["error"] == RB.AS_ADMIN and started == []
+        # H-39: only bubblewrap's own starts count here: on Windows the
+        # doctor's fence row measures the PC once per process with Windows'
+        # icacls (29-f), which a worker that met no earlier fence test does
+        # through this same ``procs.run``.
+        bwrap_started = [a for a in started if any(str(x).endswith("bwrap") for x in a)]
+        assert checked["ok"] is False and checked["error"] == RB.AS_ADMIN and bwrap_started == []
     finally:
         R.reset_for_tests()
 
@@ -1249,6 +1254,14 @@ def test_the_five_proofs_of_room_check_hold_in_a_room_bubblewrap_makes(monkeypat
         "no_network": True, "stop_kills": True, "nothing_left": True,
     }, out
     assert out["ok"] is True
+    # H-39: each program's own memory limit, read INSIDE a real room (the
+    # suite never tries the PC's resource group: ``whole_room`` False here).
+    assert out["limits"]["memory_kb"] == str(RB.MEMORY_KB), out
+    release = os.uname().release
+    major, minor = (int(x) for x in release.split(".")[:2])
+    if (major, minor) >= (5, 14):
+        assert out["limits"]["programs"] == str(RB.PROGRAMS), (release, out)
+    assert out["limits"]["whole_room"] is False and "4 GB" in out["limits"]["words"]
 
 
 async def test_a_night_task_runs_sealed_with_bubblewrap_and_no_docker(tmp_path, monkeypatch):
@@ -1388,3 +1401,142 @@ def test_the_session_tab_says_the_no_door_words_of_the_daemon():
     from iron_jarvis.harness import sealed_session as SS
 
     assert f'"{SS.NO_DOOR_BWRAP}"' in _read("dashboard/lib/sessionRail.ts")
+
+
+# --------------------------------------------------------------------------- #
+# H-39 (29-c's gap): the room's limits — the Docker room's own numbers
+# --------------------------------------------------------------------------- #
+
+
+def test_every_bubblewrap_room_holds_each_program_to_the_docker_rooms_limits():
+    """Inside every room of this kind (bubblewrap's on Linux, and the small
+    Linux's on Windows, whose line is ``room_argv`` too) each program is held
+    to the Docker room's 4 GB, and the room to its 512 programs where the
+    Linux core counts a room's programs apart (5.14 or later), before the
+    same wrapper as every room."""
+    assert RB.MEMORY_KB == R.MEMORY_MB * 1024 == 4194304 and RB.PROGRAMS == R.PIDS_LIMIT == 512
+    assert RB.ROOM_WRAPPER == RB.LIMITS_SCRIPT + R.WRAPPER
+    assert RB.LIMITS_SCRIPT.startswith("ulimit -d 4194304 2>/dev/null; ")
+    assert "*) ulimit -u 512 2>/dev/null || ulimit -p 512 2>/dev/null;; esac; " in RB.LIMITS_SCRIPT
+    for old in ("[0-4].*", "5.[0-9].*", "5.1[0-3].*"):
+        assert old in RB.LIMITS_SCRIPT.split("ulimit -u")[0], old
+    argv = _line()
+    assert argv[argv.index("-c") + 1] == RB.ROOM_WRAPPER  # every command
+    from iron_jarvis.sandbox import room_wsl as RW
+
+    line = RW.room_line("ij-room-x-t1", command="ls", cwd="/workspace", token="0123456789abcdef")
+    assert line[line.index("-c") + 1] == RB.ROOM_WRAPPER  # the small Linux's room too
+    # Docker's and Podman's room keep their own engine limits, unchanged.
+    assert R.WRAPPER.startswith("echo $$")
+
+
+@pytest.mark.skipif(not os.path.isfile("/bin/sh") or os.name == "nt", reason="read by a Linux shell")
+@pytest.mark.parametrize("release,programs", [("6.8.0-51-generic", "512"), ("5.15.0", "512"),
+                                              ("5.14.0-1", "512"), ("5.13.9", "same"), ("5.4.0-200", "same"),
+                                              ("4.19.0", "same")])
+def test_the_limits_read_back_in_a_shell_as_the_linux_core_allows(tmp_path, release, programs):
+    """The limits script under a real shell, with ``uname`` answering each
+    Linux core: 4 GB a program always, 512 programs only from 5.14 on (an
+    older core counts the user's whole PC; the PC's own limit stays)."""
+    import subprocess
+
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "uname").write_text(f"#!/bin/sh\necho {release}\n", encoding="utf-8")
+    os.chmod(fake / "uname", 0o755)
+    env = {"PATH": f"{fake}:/usr/bin:/bin"}
+    before = subprocess.run(["/bin/sh", "-c", "ulimit -u 2>/dev/null || ulimit -p"], capture_output=True, text=True,
+                            env=env, timeout=30).stdout.strip()
+    got = subprocess.run(["/bin/sh", "-c", RB.LIMITS_SCRIPT + RB.LIMITS_READ], capture_output=True,
+                         text=True, env=env, timeout=30).stdout.split()
+    assert got[0] == str(RB.MEMORY_KB), got
+    assert got[1] == (before if programs == "same" else programs), (release, before, got)
+
+
+class _ScopeRun:
+    def __init__(self, out: str = "", rc: int = 0, timed_out: bool = False) -> None:
+        self.calls: list[tuple[list[str], dict]] = []
+        self.answer = _done(out, rc=rc, timed_out=timed_out)
+
+    def __call__(self, argv, **kw):
+        self.calls.append((list(argv), dict(kw)))
+        return self.answer
+
+
+def _scope_world(monkeypatch, run: "_ScopeRun", *, program: str = "/usr/bin/systemd-run") -> None:
+    monkeypatch.setattr(RB, "on_linux", lambda: True)
+    monkeypatch.setattr(RB, "as_admin", lambda: False)
+    monkeypatch.setattr(RB, "scope_program", lambda: program)
+    monkeypatch.setattr(RB, "_SCOPE", {"at": None, "prefix": None})
+    monkeypatch.setattr(RB.procs, "run", run)
+
+
+HELD = "\n".join(RB.SCOPE_WANT) + "\n"
+
+
+def test_the_whole_room_goes_in_a_resource_group_only_where_its_limits_read_back(monkeypatch):
+    """Where systemd's manager of the user's own programs can make a
+    resource group that HOLDS the Docker room's limits (each read back in a
+    throwaway group), every room's line starts in one: 4 GB, two processors
+    and 512 programs for the command and all it starts. Anywhere else the
+    line is bubblewrap's own, and each program keeps its own limits."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+    monkeypatch.setenv("IJ_SOME_OTHER_SETTING", "never-passed-along")
+    run = _ScopeRun(HELD)
+    _scope_world(monkeypatch, run)
+    prefix = RB.limits_prefix()
+    assert prefix == ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=4096M",
+                      "-p", "CPUQuota=200%", "-p", "TasksMax=512", "--"]
+    (argv, kw), = run.calls
+    assert argv[:len(prefix)] == prefix and argv[-1] == RB.SCOPE_CHECK_SCRIPT
+    assert kw["env"] == {"PATH": RB.HOST_ENV["PATH"], "XDG_RUNTIME_DIR": "/run/user/1000"}
+    assert kw["timeout"] == RB.SCOPE_TIMEOUT_S
+    assert RB.SCOPE_WANT == ("4294967296", "512", "200000 100000")
+    assert RB.limits_prefix() == prefix and len(run.calls) == 1  # remembered
+    assert "2 processors and 512 programs" in RB.limits_words()
+    # Each way it does not hold: no group, and the words say what still holds.
+    for out, rc, slow in (("max\nmax\nmax 100000\n", 0, False), (HELD, 1, False), ("", 0, True),
+                          ("4294967296\n512\n", 0, False), ("4294967296\nmax\n200000 100000\n", 0, False)):
+        RB.forget_limits()
+        run.answer = _done(out, rc=rc, timed_out=slow)
+        assert RB.limits_prefix() == [], (out, rc, slow)
+    assert "4 GB of memory" in RB.limits_words() and "not limited" in RB.limits_words()
+    # No systemd-run at a system place: nothing is started to ask.
+    _scope_world(monkeypatch, run, program="")
+    n = len(run.calls)
+    assert RB.limits_prefix() == [] and len(run.calls) == n
+    # Off Linux, or for the administrator, never tried.
+    _scope_world(monkeypatch, run)
+    monkeypatch.setattr(RB, "on_linux", lambda: False)
+    assert RB.limits_prefix() == [] and len(run.calls) == n
+    monkeypatch.setattr(RB, "on_linux", lambda: True)
+    monkeypatch.setattr(RB, "as_admin", lambda: True)
+    assert RB.limits_prefix() == [] and len(run.calls) == n
+
+
+def test_each_command_and_background_program_starts_in_the_rooms_group(monkeypatch, tmp_path):
+    """A room's command and its background program both start with the
+    group's words when it holds (``env -i`` then drops the group's two
+    variables before bubblewrap), and with bubblewrap's own words when not."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+    run = _ScopeRun(HELD)
+    _scope_world(monkeypatch, run)
+    monkeypatch.setattr(RB, "room_argv", lambda *a, **k: ["/usr/bin/env", "-i", "PATH=/usr/bin", "/usr/bin/bwrap",
+                                                          "--", "/bin/sh", "-c", RB.ROOM_WRAPPER, "ij",
+                                                          k["token"], k["command"]])
+    room = RB.BwrapRoom("t1", home=tmp_path / "home", worktree=str(tmp_path / "wt"), branch="ij/t1")
+    room.started = True
+    room.run("pytest -q", cwd=tmp_path / "wt", timeout=30)
+    argv, kw = run.calls[-1]
+    prefix = RB.scope_argv("/usr/bin/systemd-run")
+    assert argv[:len(prefix)] == prefix and argv[len(prefix):len(prefix) + 2] == ["/usr/bin/env", "-i"]
+    assert argv[-1] == "pytest -q" and kw["env"]["XDG_RUNTIME_DIR"] == "/run/user/1000"
+    line = room.program_argv("python -m http.server", cwd=tmp_path / "wt", token="t0k")
+    assert line[:len(prefix)] == prefix and room.program_env()["XDG_RUNTIME_DIR"] == "/run/user/1000"
+    # Where it does not hold: bubblewrap's own line and the room's own PATH only.
+    RB.forget_limits()
+    run.answer = _done("max\nmax\nmax 100000\n")
+    room.run("pytest -q", cwd=tmp_path / "wt", timeout=30)
+    argv, kw = run.calls[-1]
+    assert argv[:2] == ["/usr/bin/env", "-i"] and kw["env"] == RB.HOST_ENV
+    assert room.program_argv("x", cwd=tmp_path / "wt", token="t0k")[:2] == ["/usr/bin/env", "-i"]
