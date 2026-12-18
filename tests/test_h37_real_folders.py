@@ -225,8 +225,11 @@ def test_a_task_whose_record_reads_a_clients_file_through_a_relative_path_keeps_
     assert app_work.held_back(scene.platform, clean, FEE, []) == "", "the control"
     row = _seeded(scene, plain, [({"path": "sub/shared/notes.md"}, "Fee agreed: 4,200.")])
     assert app_work.held_back(scene.platform, row, FEE, []) == "client"
-    cmd = _seeded(scene, plain, [({"command": r"type sub\shared\notes.md"}, "Fee agreed: 4,200.")])
-    assert app_work.held_back(scene.platform, cmd, FEE, []) == "client", "a relative path in a command line"
+    # spelled for the system it runs on: a backslash is no separator on Linux
+    lines = ["cat sub/shared/notes.md"] + ([r"type sub\shared\notes.md"] if os.name == "nt" else [])
+    for line in lines:
+        cmd = _seeded(scene, plain, [({"command": line}, "Fee agreed: 4,200.")])
+        assert app_work.held_back(scene.platform, cmd, FEE, []) == "client", f"a relative path in {line!r}"
 
 
 def test_a_run_folder_that_holds_a_junction_into_a_clients_folder_keeps_the_result(scene, tmp_path, monkeypatch):
