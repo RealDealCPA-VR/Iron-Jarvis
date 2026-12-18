@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it (v1.762.2)
+## A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it (v1.763.1)
 
 **Another app cannot get round the client check by naming a folder another
 way.** When Claude desktop, Claude Code or Codex hands Jarvis a task, asks
