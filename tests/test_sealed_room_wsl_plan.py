@@ -1042,6 +1042,99 @@ async def test_from_chat_set_up_names_the_download_on_its_card_and_starts_the_se
     assert RBT.room_answer_words(None, bwrap="wsl") == f"sealed: {RBT.ROOM_WSL_WORDS}"
 
 
+SET_UP_ASK = "set up the sealed room on this PC"
+
+
+@pytest.mark.timeout(300)
+async def test_under_auto_and_dont_ask_the_setup_still_asks_through_the_chat_lanes(windows, tmp_path,
+                                                                                    monkeypatch):
+    """H-39 (validator V1 on 29-d): the setup's card is proven through the
+    layer that would have dropped it, not by calling the tool. The REAL
+    stream lane under Auto and under Don't ask (``tools/base.spend_checks_for``
+    drops a card marked ``auto_skips`` under Auto and ``dont_ask_skips``
+    under Don't ask) shows the card naming the download; a Deny sets nothing
+    up. The POST lane, which cannot show a card, refuses it under Auto. The
+    model is the only double; the setup's start is recorded, never run."""
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.daemon.chat_turn import run_chat_turn
+    from iron_jarvis.daemon.schemas import ChatBody
+    from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+    from iron_jarvis.providers.router import RouteResult
+    from tests.test_chat_turn_stop_v1241 import _asgi_post, _drive_stream
+
+    started: list = []
+    monkeypatch.setattr(RW.Setup, "start", lambda self: started.append(self.home) or self.view())
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    call = {"answer": "set_up"}
+
+    def model() -> dict:
+        seen: dict = {"tools": []}
+
+        async def stream(**kw):
+            names = [getattr(t, "name", None) or (t.get("name") if isinstance(t, dict) else "")
+                     for t in kw.get("tools") or []]
+            seen["tools"].append(names)
+            if len(seen["tools"]) == 1 and "night_room_set" in names:
+                resp = LLMResponse(text="", tool_calls=[ToolCall(id="s0", name="night_room_set", arguments=call)])
+            else:
+                resp = LLMResponse(text="Done.")
+            yield {"type": "final", "response": resp, "provider": "mock", "model": "mock"}
+
+        monkeypatch.setattr(platform.router, "stream", stream)
+        return seen
+
+    for mode in ("auto", "yolo"):
+        seen = model()
+        cards: list[dict] = []
+
+        async def on_frame(ev, data):
+            if ev == "approval":
+                cards.append(data)
+                status, said = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "deny"})
+                assert status == 200, (mode, status, said)
+
+        body = {"messages": [{"role": "user", "content": SET_UP_ASK}], "auto_tools": True, "approval_mode": mode,
+                "turn_id": f"h39-setup-{mode}"}
+        await _drive_stream(app, body, on_frame)
+        assert seen["tools"] and "night_room_set" in seen["tools"][0], mode
+        assert len(cards) == 1, (mode, cards)
+        assert cards[0]["tool"] == "night_room_set" and cards[0]["cost_note"] == RW.SETUP_WORDS, (mode, cards[0])
+        assert started == [], mode  # a Deny set nothing up
+
+    # The POST lane cannot show a card: under Auto it is refused in words.
+    real_router = platform.router
+
+    class _PostModel:
+        default_provider = "mock"
+
+        def __init__(self) -> None:
+            self.rounds: list[dict] = []
+
+        async def complete(self, **kw):
+            names = [getattr(t, "name", None) or (t.get("name") if isinstance(t, dict) else "")
+                     for t in kw.get("tools") or []]
+            self.rounds.append({"tools": names, "messages": list(kw.get("messages") or [])})
+            if len(self.rounds) == 1 and "night_room_set" in names:
+                return RouteResult(LLMResponse(text="", tool_calls=[ToolCall(id="p0", name="night_room_set",
+                                                                             arguments=call)], usage={}),
+                                   "mock", "mock")
+            return RouteResult(LLMResponse(text="Done.", usage={}), "mock", "mock")
+
+    post = _PostModel()
+    platform.router = post
+    try:
+        await run_chat_turn(platform, {}, ChatBody(messages=[{"role": "user", "content": SET_UP_ASK}],
+                                                   tools=["night_room_set"], approval_mode="auto",
+                                                   thread_id="chat_h39_post"))
+    finally:
+        platform.router = real_router
+    assert post.rounds and "night_room_set" in post.rounds[0]["tools"]
+    told = [m for m in post.rounds[1]["messages"] if getattr(m, "role", "") == "tool"]
+    assert len(told) == 1 and str(told[0].content).startswith("NOT RUN: "), told
+    assert started == []
+
+
 def test_a_download_that_stops_is_said_in_plain_words(windows, monkeypatch):
     import urllib.error
 
