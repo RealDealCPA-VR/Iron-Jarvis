@@ -417,6 +417,13 @@ def test_the_probe_runs_a_real_room_and_says_why_it_was_blocked(monkeypatch):
         answer["r"] = _done(out, err=err)
         st = RB.probe()
         assert st == R.Status(False, BWRAP, RB.UNCHECKED), st
+    # H-39 (validator V1 on 29-c): bubblewrap's own exit code decides too: a
+    # room that printed the loopback alone and its mark but exited non-zero
+    # (a step after the look failed) is not ready.
+    for rc in (1, 2, 125, -9):
+        answer["r"] = _done("Inter-|\n face |\n    lo: 0 0\nij-room-ok\n", err="bwrap: x\n", rc=rc)
+        st = RB.probe()
+        assert st == R.Status(False, BWRAP, RB.BLOCKED), (rc, st)
     answer["r"] = _done(timed_out=True, rc=None)
     assert RB.probe().reason == RB.SLOW.format(s=int(RB.PROBE_TIMEOUT_S))
     monkeypatch.setattr(RB, "find", lambda: None)

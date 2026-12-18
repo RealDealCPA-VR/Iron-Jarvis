@@ -172,7 +172,16 @@ WSL_CONF = (
 NEVER_WSL_ARGS: tuple[str, ...] = (
     "--install", "--update", "--set-default", "--set-default-version", "--set-version", "--enable",
     "--mount", "--manage", "--shutdown", "dism", "Enable-WindowsOptionalFeature", "--unregister",
+    "--uninstall", "--enable-wsl1",
 )
+#: H-39: Windows' Linux layer's SHORT switches that do what a word of
+#: :data:`NEVER_WSL_ARGS` does (``-s`` names the default Linux). Read only in
+#: ``wsl.exe``'s own part of a line, before ``--exec`` / ``-e`` / ``--``:
+#: after it every word belongs to the program run inside the small Linux
+#: (``sh -c``, ``pkill -KILL -f``).
+NEVER_WSL_SHORT: tuple[str, ...] = ("-s",)
+#: Where ``wsl.exe``'s own switches end and the program inside begins.
+_EXEC_SWITCHES: tuple[str, ...] = ("--exec", "-e", "--")
 
 # --------------------------------------------------------------------------- #
 # the room's socket filter (review of 29-d)
@@ -269,6 +278,17 @@ NOT_SET_UP = (
 NOT_MEASURED = "The sealed room was set up, but its checks did not pass ({why}), so it is not used."
 NO_HOME = "Iron Jarvis's own folder is not known yet, so the sealed room cannot be found."
 CHANGED = "its record names another small Linux; set it up again"
+#: H-39: the small Linux was made from a base this version does not pin (an
+#: older one, before an update): never ready, and the setup says how to
+#: remove it (Iron Jarvis never removes it itself).
+OLD_BASE = (
+    "The sealed room was set up from an older small Linux than this version of Iron Jarvis uses, so it is "
+    "not used: remove it as the Handbook says (the sealed room on Windows, removing it) and set it up again."
+)
+OLD_BASE_SETUP = (
+    "Iron Jarvis's own small Linux on this PC was made from an older base than this version uses; remove it "
+    "as the Handbook says (the sealed room on Windows, removing it) and set it up again"
+)
 #: What Settings and the doctor say beside "ready (Iron Jarvis's own small Linux)".
 NOTE = (
     "A small Linux of Iron Jarvis's own, in Windows' own Linux layer: each task's commands see only their own "
@@ -445,12 +465,21 @@ def disk_dir(home: Any) -> Path:
 
 def check_args(argv: "list[str]") -> "list[str]":
     """Refuses a line to Windows' Linux layer that turns anything of Windows
-    on or changes its defaults (:data:`NEVER_WSL_ARGS`). PURE."""
-    for a in argv:
+    on, removes it or changes its defaults (:data:`NEVER_WSL_ARGS` anywhere
+    in the line; :data:`NEVER_WSL_SHORT` in ``wsl.exe``'s own switches,
+    before ``--exec``). PURE."""
+    own = True
+    for i, a in enumerate(argv):
         low = str(a).lower()
         for never in NEVER_WSL_ARGS:
             if low == never.lower() or low.startswith(never.lower() + "="):
                 raise R.RoomRefused("Iron Jarvis never changes Windows' own Linux layer itself.")
+        if own and i > 0:
+            # H-39: ``-s X`` makes X the default Linux (any case: the safe side).
+            if low in NEVER_WSL_SHORT:
+                raise R.RoomRefused("Iron Jarvis never changes Windows' own Linux layer itself.")
+            if low in _EXEC_SWITCHES:
+                own = False
     return argv
 
 
@@ -759,14 +788,29 @@ def write_record(home: Any, record: dict[str, Any]) -> None:
         os.replace(tmp, path)
 
 
-def record_ok(record: "dict[str, Any] | None", home: Any) -> "tuple[bool, str]":
+def base_is_pinned(base: "dict[str, Any] | None", machine: "str | None" = None) -> bool:
+    """H-39: is ``base`` (``{"file", "sha256"}`` as :func:`write_imported`
+    keeps it, or a record's ``base`` / ``base_sha256``) THIS version's pinned
+    base for this processor (:data:`BASES`)? PURE."""
+    try:
+        spec = base_spec(machine)
+    except KeyError:
+        return False
+    got = base or {}
+    return bool(got.get("file")) and got.get("file") == spec["file"] and got.get("sha256") == spec["sha256"]
+
+
+def record_ok(record: "dict[str, Any] | None", home: Any, machine: "str | None" = None) -> "tuple[bool, str]":
     """Did THIS small Linux pass every measurement? ``(True, "")`` only when
-    the record names this home's small Linux and every proof of
-    :data:`PROOFS` is True. PURE."""
+    the record names this home's small Linux, it was made from THIS
+    version's pinned base (:func:`base_is_pinned`: a record of an older base
+    is never ready, H-39) and every proof of :data:`PROOFS` is True. PURE."""
     if not record:
         return False, NOT_SET_UP
     if record.get("distro") != distro_name(home):
         return False, NOT_MEASURED.format(why=CHANGED)
+    if not base_is_pinned({"file": record.get("base"), "sha256": record.get("base_sha256")}, machine):
+        return False, OLD_BASE
     proofs = record.get("proofs") if isinstance(record.get("proofs"), dict) else {}
     failed = [p for p in PROOFS if proofs.get(p) is not True]
     if failed or record.get("ok") is not True:
@@ -1356,6 +1400,10 @@ class Setup:
                     raise SetupRefused(str(exc)) from None
                 if busy:
                     raise SetupRefused(IN_USE.rstrip("."))
+                # H-39: one made from another base is never set up over (its
+                # record would never be ready); the user removes it first.
+                if not base_is_pinned(read_imported(self.home), self.machine):
+                    raise SetupRefused(OLD_BASE_SETUP)
             if not there:
                 self._set(step="download")
                 tar = self._download(spec)
@@ -1401,7 +1449,7 @@ class Setup:
                 record["error"] = str(result["error"])[:300]
             write_record(self.home, record)
             R.forget_status()
-            ok, why = record_ok(record, self.home)
+            ok, why = record_ok(record, self.home, self.machine)
             if ok:
                 self._set(state=DONE, step="", words="The sealed room is ready: every check passed.")
             else:
@@ -1496,10 +1544,10 @@ def reset_for_tests() -> None:
 __all__ = [
     "BASES", "BEING_SET_UP", "CONFIGURE_SCRIPT", "KIND", "LABEL", "LAUNCH", "MEASUREMENTS", "MODEL_NOTE", "MOUNT_SCRIPT", "NAMES",
     "ALLOWED_FAMILIES", "IN_USE", "SECCOMP_FILE", "rooms_in_use", "rooms_mounted", "seccomp_filter", "seccomp_on",
-    "stop_small_linux", "NEVER_WSL_ARGS", "NOTE", "NOT_MEASURED", "NOT_SET_UP", "NO_DOOR", "NO_WSL", "PAGE", "PROOFS", "SEALED",
+    "stop_small_linux", "NEVER_WSL_ARGS", "NEVER_WSL_SHORT", "NOTE", "NOT_MEASURED", "NOT_SET_UP", "NO_DOOR", "NO_WSL", "PAGE", "PROOFS", "SEALED",
     "SETUP_WORDS", "SOURCE", "UNMOUNT_SCRIPT", "WSL_CONF", "Setup", "SetupRefused", "WslRoom",
     "as_user_argv", "b64", "base_spec", "check_args", "check_room_output", "distro_name", "drive_mounts", "engine",
     "find", "import_argv", "read_imported", "write_imported", "launch_argv", "measure", "misfit", "mount", "probe", "probe_line", "read_record",
-    "record_ok", "room_line", "self_check", "setup_for", "setup_view", "unmount", "windows_mounts",
+    "OLD_BASE", "OLD_BASE_SETUP", "base_is_pinned", "record_ok", "room_line", "self_check", "setup_for", "setup_view", "unmount", "windows_mounts",
     "write_record",
 ]

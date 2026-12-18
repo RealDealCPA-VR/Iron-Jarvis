@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -51,8 +52,29 @@ OWN_KEYS = "Iron Jarvis's own keys"
 GITHUB = "the GitHub CLI's sign-in"
 
 
+#: H-39: ``\\?\C:\…`` and ``\\.\C:\…`` (this PC's own drive written the
+#: long way) and ``\\?\UNC\server\share`` (a share written the long way).
+_DEVICE_PREFIX = re.compile(r"^[\\/]{2}[?.][\\/](UNC[\\/])?", re.I)
+
+
+def _plain(text: str) -> str:
+    """A Windows path without its long-way prefix (H-39: one spelling of a
+    folder that ``realpath`` keeps as written), so it compares with the same
+    folder written plainly. Off Windows the text as written. PURE."""
+    if os.name != "nt":
+        return text
+    m = _DEVICE_PREFIX.match(text)
+    if not m:
+        return text
+    rest = text[m.end():]
+    return "\\\\" + rest if m.group(1) else rest
+
+
 def _norm(p: Any) -> str:
-    return os.path.normcase(os.path.normpath(os.path.realpath(str(p))))
+    """Where ``p`` really is (links and junctions followed: ``realpath``),
+    written one way (``normpath``; case folded where the PC folds it:
+    ``normcase``), without a long-way prefix (:func:`_plain`)."""
+    return os.path.normcase(os.path.normpath(os.path.realpath(_plain(str(p)))))
 
 
 def is_or_holds(path: Any, place: Any) -> bool:

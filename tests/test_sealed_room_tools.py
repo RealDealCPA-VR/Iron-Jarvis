@@ -356,6 +356,83 @@ def test_a_copy_that_is_or_holds_a_sign_in_is_never_put_in_a_room(no_sign_ins, m
     assert "the sign-in of one of your accounts" in str(got.value)
 
 
+def _link(link: Path, target: Path) -> bool:
+    """A folder link: a junction on Windows (no rights needed), a symbolic
+    link elsewhere. False where this PC cannot make one."""
+    try:
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, AttributeError, NotImplementedError):
+        return False
+    return link.is_dir()
+
+
+def test_a_sign_in_is_known_where_it_really_is(no_sign_ins, monkeypatch, tmp_path):
+    """H-39 (validator V1 on 29-e: each cut stayed green): the relation reads
+    where a folder REALLY is. A link to the sign-in folder, and a sign-in
+    place given through a link, are the sign-in; with ``realpath`` cut from
+    ``_norm`` both pass as other folders."""
+    signin = tmp_path / "keep" / "codex"
+    signin.mkdir(parents=True)
+    (tmp_path / "proj").mkdir()
+    link = tmp_path / "proj" / "link"
+    if not _link(link, signin):
+        pytest.skip("this PC cannot make a folder link here")
+    home = tmp_path / "users" / "u"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(signin))
+    with pytest.raises(R.RoomRefused) as got:
+        R.check_workspace(link, home)  # a link INTO the sign-in folder
+    assert str(got.value) == "Its copy of the folder holds Codex's sign-in, and no sign-in goes into a sealed room."
+    monkeypatch.setenv("CODEX_HOME", str(link))  # the place itself named through a link
+    with pytest.raises(R.RoomRefused):
+        R.check_workspace(signin, home)
+    assert SI.held(link, known=[("C", str(signin))]) == "C"
+    assert SI.held(signin, known=[("C", str(link))]) == "C"
+    assert SI.held(tmp_path / "proj", known=[("C", str(signin))]) == ""  # a folder holding a LINK is not it
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only a PC that folds the case of names reads two spellings as one")
+def test_a_sign_in_is_known_in_any_case_and_written_the_long_way_on_windows(tmp_path):
+    """H-39: on Windows ``C:\\Work\\KEPT`` and ``c:\\work\\kept`` are one
+    folder (``normcase``; ``realpath`` gives an EXISTING folder its own case,
+    so the pin is a place not made yet), and ``\\\\?\\C:\\…`` is the same
+    folder written the long way (it was not recognised before H-39)."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    # Neither folder exists yet: only normcase makes them one.
+    assert SI.held(str(ws) + "\\kept", known=[("C", str(ws) + "\\KEPT\\SignIn")]) == "C"
+    assert SI.held(str(ws) + "\\KEPT\\signin", known=[("C", str(ws) + "\\kept\\SIGNIN")]) == "C"
+    signin = ws / "signin"
+    signin.mkdir()
+    long_way, dot_way = "\\\\?\\", "\\\\.\\"
+    assert len(long_way) == 4 and long_way.startswith("\\\\?")
+    for path, place in ((long_way + str(signin), str(signin)), (str(signin), long_way + str(signin)),
+                        (long_way + str(ws), str(signin)), (dot_way + str(signin), str(signin))):
+        assert SI.held(path, known=[("C", place)]) == "C", (path, place)
+    assert SI.held(long_way + str(tmp_path / "other"), known=[("C", str(signin))]) == ""
+
+
+def test_claude_codes_account_file_in_the_home_is_a_sign_in(no_sign_ins, monkeypatch, tmp_path):
+    """H-39 (validator V1 on 29-e): Claude Code keeps its account in
+    ``~/.claude.json`` (beside, not inside, its own folder): a copy that IS
+    the home holds it. Cutting that place from ``places`` went green."""
+    users = tmp_path / "users" / "u"
+    (users / "work").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(users))
+    monkeypatch.setenv("USERPROFILE", str(users))
+    assert ("Claude Code's sign-in", os.path.join(str(users), ".claude.json")) in SI.places()
+    with pytest.raises(R.RoomRefused) as got:
+        R.check_workspace(users, tmp_path / "app")
+    assert str(got.value) == ("Its copy of the folder holds Claude Code's sign-in, and no sign-in goes into a "
+                              "sealed room.")
+    assert R.check_workspace(users / "work", tmp_path / "app")  # a folder below the home does not hold it
+
+
 def _made(monkeypatch) -> list[str]:
     made: list[str] = []
     monkeypatch.setattr(R, "guard_host_git", lambda *_a, **_k: made.append("guard"))

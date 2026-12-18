@@ -236,9 +236,14 @@ def windows(monkeypatch, tmp_path):
 
 
 def _measured(home, ok: bool = True, **over) -> None:
+    """A record of this home's small Linux, made from THIS version's pinned
+    base (H-39: a record of another base is never ready)."""
     proofs = {p: True for p in RW.PROOFS}
     proofs.update(over)
-    RW.write_record(home, {"distro": RW.distro_name(home), "ok": ok and all(proofs.values()), "proofs": proofs})
+    spec = RW.base_spec()
+    RW.write_imported(home, spec)
+    RW.write_record(home, {"distro": RW.distro_name(home), "ok": ok and all(proofs.values()), "proofs": proofs,
+                           "base": spec["file"], "base_sha256": spec["sha256"]})
 
 
 def _ready(w) -> None:
@@ -282,8 +287,44 @@ def test_no_line_ever_turns_a_windows_feature_on():
     listed = src.split("NEVER_WSL_ARGS: tuple[str, ...] = (", 1)[1].split(")", 1)[0]
     rest = src.replace(listed, "")
     for never in ("--install", "--update", "--set-default", "--set-version", "--enable", "--shutdown",
-                  "--unregister", "dism", "Enable-WindowsOptionalFeature"):
+                  "--unregister", "--uninstall", "dism", "Enable-WindowsOptionalFeature"):
         assert never not in rest, never
+
+
+#: H-39 (validator V1 on 29-d): lines that change Windows' own Linux layer,
+#: each as wsl.exe reads it. Before the fix ``-s X`` and ``--uninstall`` got
+#: through ``check_args``.
+CHANGES_WINDOWS = [
+    [WSL, "-s", "Ubuntu"],
+    [WSL, "-S", "Ubuntu"],
+    [WSL, "--set-default", "Ubuntu"],
+    [WSL, "--uninstall"],
+    [WSL, "--UNINSTALL"],
+    [WSL, "--install", "--enable-wsl1"],
+    [WSL, "--enable-wsl1"],
+    [WSL, "--distribution", "IronJarvisRoom-abcdef", "-s", "Ubuntu"],
+    [WSL, "--set-default-version", "1"],
+    [WSL, "--SET-VERSION", "Ubuntu", "1"],
+]
+
+
+@pytest.mark.parametrize("argv", CHANGES_WINDOWS, ids=lambda a: " ".join(a[1:]))
+def test_no_switch_that_changes_windows_or_its_default_linux_gets_through(argv):
+    with pytest.raises(R.RoomRefused) as got:
+        RW.check_args(list(argv))
+    assert str(got.value) == "Iron Jarvis never changes Windows' own Linux layer itself."
+
+
+def test_a_short_switch_inside_the_small_linux_is_the_programs_own():
+    """After ``--exec`` every word is the program's inside the small Linux:
+    ``sh -s`` reads its script from its input there and changes nothing of
+    Windows, so the module's own lines still pass."""
+    name = RW.distro_name(Path("x"))
+    for argv in ([WSL, "--distribution", name, "--user", RW.ROOM_USER, "--cd", "/", "--exec", "/bin/sh", "-s"],
+                 [WSL, "-e", "/bin/sh", "-s"], [WSL, "--", "/bin/sh", "-s"], [WSL, "--terminate", name],
+                 [WSL, "--list", "--quiet"], [WSL, "--status"]):
+        assert RW.check_args(list(argv)) == argv
+    assert RW.as_user_argv(WSL, name, "root", RW.MOUNT_SCRIPT)[1] == "--distribution"
 
 
 def test_the_small_linux_has_drives_and_windows_programs_off_and_a_non_root_user():
@@ -453,6 +494,50 @@ def test_ready_only_when_every_measurement_passed(windows, monkeypatch):
     monkeypatch.setattr(R, "_probe", lambda: R.Status(True, DOCKER, ""))
     R.forget_status()
     assert R.status().kind == "container"
+
+
+def test_a_record_of_an_older_base_is_never_ready(windows, monkeypatch):
+    """H-39 (validator V1 on 29-d): ``record_ok`` compares the record's base
+    and its checksum with THIS version's pins; a small Linux measured before
+    an update that pins another base stops being ready, and says how to put
+    it right."""
+    _ready(windows)
+    assert R.status().ready  # the control: this version's base
+    rec = RW.read_record(windows.home)
+    for change in ({"base_sha256": "0" * 64}, {"base": "alpine-minirootfs-3.20.3-x86_64.tar.gz"},
+                   {"base": "", "base_sha256": ""}):
+        RW.write_record(windows.home, {**rec, **change})
+        R.forget_status()
+        st = R.status()
+        assert not st.ready and st.reason == RW.OLD_BASE, change
+        assert RW.record_ok({**rec, **change}, windows.home) == (False, RW.OLD_BASE)
+    old = {k: v for k, v in rec.items() if k not in ("base", "base_sha256")}
+    assert RW.record_ok(old, windows.home) == (False, RW.OLD_BASE)  # a record that names no base
+    # a new pin (this version updated): the same record stops being ready
+    RW.write_record(windows.home, rec)
+    R.forget_status()
+    assert R.status().ready
+    monkeypatch.setitem(RW.BASES, RW.arch(), {**RW.base_spec(), "file": "alpine-minirootfs-3.21.11-x86_64.tar.gz",
+                                              "sha256": "1" * 64})
+    R.forget_status()
+    assert R.status().reason == RW.OLD_BASE
+    assert "Handbook" in RW.OLD_BASE and "set it up again" in RW.OLD_BASE
+
+
+def test_a_setup_over_a_small_linux_of_an_older_base_says_how_to_remove_it(windows, monkeypatch):
+    """The setup never configures or measures a small Linux made from
+    another base (its record would never be ready) and never removes it
+    (``--unregister`` stays refused): it says how the user removes it."""
+    _ready(windows)
+    RW.write_imported(windows.home, {"file": "alpine-minirootfs-3.20.3-x86_64.tar.gz", "sha256": "2" * 64})
+    monkeypatch.setattr(RW, "measure", lambda home, wsl=None, machine=None: pytest.fail("never measured"))
+    job = RW.Setup(windows.home, opener=_opener(b""))
+    job.start()
+    job.wait(30)
+    assert job.view()["state"] == RW.FAILED
+    assert job.view()["words"] == f"The sealed room was not set up: {RW.OLD_BASE_SETUP}.", job.view()
+    assert not any(len(c) > 10 and c[10] == RW.CONFIGURE_SCRIPT for c in windows.fake.calls)
+    assert not any(c[1] in ("--import", "--terminate", "--unregister") for c in windows.fake.calls)
 
 
 def test_the_linux_layer_off_is_said_with_microsofts_page_and_never_set_up(windows):
