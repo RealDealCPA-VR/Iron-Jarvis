@@ -337,3 +337,28 @@ async def test_an_account_that_must_sign_in_again_waits_and_says_so(tonight, rea
     assert reads.made == [] and tonight.started == []
     kept = N.get_task(engine, t["id"])["forecast"]
     assert kept["words"] == f"{UNREAD_A} {UR.SIGN_IN_WORDS} {AGAIN}", kept
+
+
+async def test_a_read_that_answers_but_whose_list_cannot_be_read_after_it_waits(tonight, reads, monkeypatch):  # noqa: F811
+    """H-38 review 2: the read answered, but the account manager's list could
+    not be read after it (``refresh_accounts`` failed: its cache is empty).
+    The list from BEFORE the read, with no number, is never taken for "no
+    window running": the task waits and says so."""
+    from iron_jarvis.harness import night_forecast as NF2
+
+    app = tonight.app
+    engine = app.state.platform.engine
+    t = _seed(app, tonight.tmp)
+    real = NF2._read_now
+
+    def read_now(svc, account_id):
+        got = real(svc, account_id)
+        svc.__dict__["cached_accounts"] = lambda: None
+        return got
+
+    monkeypatch.setattr(NF2, "_read_now", read_now)
+    _after_the_plan(monkeypatch, tonight.svc, "acct-a", AFTER_RESET)
+    await night_routes.night_pass(app.state.d)
+    assert reads.made == ["acct-a"] and tonight.started == [], tonight.started
+    kept = N.get_task(engine, t["id"])["forecast"]
+    assert kept["held"] is True and kept["words"] == f"{UNREAD_A} {NF2.LIST_AFTER_READ} {AGAIN}", kept

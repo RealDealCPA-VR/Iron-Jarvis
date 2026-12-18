@@ -201,6 +201,190 @@ async def test_the_merge_preview_leaves_out_another_clients_landing_and_counts_i
 
 
 # --------------------------------------------------------------------------- #
+# H-38 review 2: night_land and night_land_undo keep the wall too. With nothing
+# ready night_land shows no card and its refusal said the preview of EVERY
+# client; a card's ids held other clients' landings; the Undo with no id took
+# the newest merge of any client.
+# --------------------------------------------------------------------------- #
+
+LEFT_MERGE = "1 merge from other clients' work was left out of this client's chat."
+
+
+def _landings(c, *, ready: bool):
+    def landing(lid, folder, title):
+        step = ({"ready": True, "title": title, "branch": f"ij/{lid}", "commit_count": 1, "file_count": 1,
+                 "added": 2, "removed": 0} if ready else {"ready": False, "title": title,
+                                                          "clash_words": "it clashes."})
+        land = {"id": lid, "folder": str(folder), "into": f"main in {folder}", "steps": [step],
+                "words": "1 ready to merge." if ready else "1 waits.", "ready": 1 if ready else 0}
+        if not ready:
+            land["blocked"] = "Its folder has changes not saved in git."
+        return land
+
+    return {"night": "", "landings": [landing("l_moss", c.moss, "Kiln glaze trials"),
+                                      landing("l_lark", c.lark, "Hedge plan")]}
+
+
+def _looking(monkeypatch, out):
+    from iron_jarvis.settings import records_merge as RM
+
+    async def look(platform, args, *, put_back=False):
+        return json.loads(json.dumps(out)), ""
+
+    monkeypatch.setattr(RM, "_look", look)
+
+
+@pytest.mark.asyncio
+async def test_a_merge_with_nothing_ready_never_names_another_clients_landing(tmp_path, monkeypatch):
+    """The reviewer's probe: no card (nothing ready), so the refusal is the
+    preview itself, and it said Mossgiel's folder and its step's title."""
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    _looking(monkeypatch, _landings(c, ready=False))
+    tool = p.registry.get("night_land")
+    with _in_larkspur(p, c, "merge last night's work"):
+        ctx = _ctx(p, c.lark)
+        check = await tool.spend_check({}, ctx)
+        assert check is not None and check.ask is False, check
+        res = await tool.execute({}, ctx)
+    said = _said(res)
+    assert res.ok is False, said
+    assert "Kiln" not in said and "Mossgiel" not in said, said
+    assert "Hedge plan" in said and LEFT_MERGE in said, said
+
+
+@pytest.mark.asyncio
+async def test_the_merge_card_holds_only_this_clients_landing_and_a_yes_merges_it_alone(tmp_path, monkeypatch):
+    from iron_jarvis.daemon.routes import merge_any as MA
+    from iron_jarvis.settings import records_merge as RM
+    from starlette.responses import JSONResponse
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    _looking(monkeypatch, _landings(c, ready=True))
+    started: list[str] = []
+
+    async def start(d, cards, night, pid, *, leave_fixes=True):
+        started.append(pid)
+        return JSONResponse(status_code=202, content={"merge": {"id": f"land_{pid}"}})
+
+    async def wait(platform, ids):
+        return [{"id": i, "state": "merged", "merged": 1, "base": "main", "words": "Merged 1 into main.",
+                 "steps": [{"local_only": False}]} for i in ids]
+
+    monkeypatch.setattr(MA, "start", start)
+    monkeypatch.setattr(RM, "_wait", wait)
+    tool = p.registry.get("night_land")
+    with _in_larkspur(p, c, "merge last night's work"):
+        ctx = _ctx(p, c.lark)
+        check = await tool.spend_check({}, ctx)
+        assert check is not None and check.ask is True, check
+        card = check.words + json.dumps(check.card or {})
+        assert "Kiln" not in card and "Mossgiel" not in card and "l_moss" not in card, card
+        assert "Hedge plan" in check.words and LEFT_MERGE in check.words, check.words
+        assert [x["id"] for x in check.card["landings"]] == ["l_lark"], check.card
+        res = await tool.execute({}, ctx)
+    assert res.ok, res.error
+    assert started == ["l_lark"], started
+    assert "Kiln" not in _said(res) and "Mossgiel" not in _said(res), _said(res)
+
+
+def _merge_rows(p, c) -> "tuple[str, str]":
+    from datetime import timedelta
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.harness import landing as L
+
+    now = utcnow()
+    lark = L.LandRecord(folder=str(c.lark), base="main", state=L.MERGED, created_at=now - timedelta(hours=2),
+                        steps_json=json.dumps([{"title": "Hedge plan", "state": L.STEP_MERGED}]))
+    # Mossgiel's merge is the NEWER one.
+    moss = L.LandRecord(folder=str(c.moss), base="main", state=L.MERGED, created_at=now - timedelta(hours=1),
+                        steps_json=json.dumps([{"title": "Kiln glaze trials", "state": L.STEP_MERGED}]))
+    with session_scope(p.engine) as db:
+        db.add(lark)
+        db.add(moss)
+        db.commit()
+        return str(lark.id), str(moss.id)
+
+
+def _no_git_view(monkeypatch):
+    """A merge's record as ``_read_record`` reads it, without git."""
+    from iron_jarvis.harness import landing as L
+    from iron_jarvis.settings import records_merge as RM
+
+    def view(engine, rid):
+        rec = L.get_record(engine, rid)
+        if rec is None:
+            return None
+        return {"id": rec.id, "folder": rec.folder, "into": f"main in {rec.folder}", "base": "main",
+                "merged": 1, "night": "", "steps": [{"local_only": False}],
+                "undo": {"how": "put_back", "words": "Put main back where it was."}}
+
+    monkeypatch.setattr(RM, "_read_record", view)
+
+
+@pytest.mark.asyncio
+async def test_undo_a_merge_with_no_id_is_this_clients_newest_and_another_clients_id_is_counted(
+        tmp_path, monkeypatch):
+    from iron_jarvis.settings import records_merge as RM
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    w_lark, w_moss = _merge_rows(p, c)
+    _no_git_view(monkeypatch)
+    tool = p.registry.get("night_land_undo")
+    with _in_larkspur(p, c, "undo the merge"):
+        ctx = _ctx(p, c.lark)
+        check = await tool.spend_check({}, ctx)
+        assert check is not None and check.ask is True, check
+        assert "Larkspur" in check.words and "Mossgiel" not in check.words, check.words
+        assert [v[0] for v in RM._UNDO_CARDS.values()] == [w_lark], RM._UNDO_CARDS
+        RM._UNDO_CARDS.clear()
+        check = await tool.spend_check({"merge_id": w_moss}, ctx)
+        assert check is not None and check.ask is False, check
+        res = await tool.execute({"merge_id": w_moss}, ctx)
+    said = _said(res)
+    assert res.ok is False and res.error == LEFT_MERGE + " Nothing was undone.", said
+    assert "Mossgiel" not in said and "Kiln" not in said, said
+    # On the owner's own screen the newest is Mossgiel's, as before.
+    RM._UNDO_CARDS.clear()
+    with wall.owner_screen():
+        check = await tool.spend_check({}, _ctx(p, c.lark))
+    assert "Mossgiel" in check.words, check.words
+    RM._UNDO_CARDS.clear()
+
+
+@pytest.mark.asyncio
+async def test_undo_a_merge_with_no_id_when_only_another_client_merged_names_nobody(tmp_path, monkeypatch):
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.harness import landing as L
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    w_lark, _w_moss = _merge_rows(p, c)
+    with session_scope(p.engine) as db:
+        db.delete(db.get(L.LandRecord, w_lark))
+        db.commit()
+    _no_git_view(monkeypatch)
+    tool = p.registry.get("night_land_undo")
+    with _in_larkspur(p, c, "undo the merge"):
+        ctx = _ctx(p, c.lark)
+        check = await tool.spend_check({}, ctx)
+        assert check is not None and check.ask is False, check
+        res = await tool.execute({}, ctx)
+    said = _said(res)
+    assert res.ok is False and res.error == LEFT_MERGE + " Nothing was undone.", said
+    assert "Mossgiel" not in said and "Kiln" not in said, said
+
+
+# --------------------------------------------------------------------------- #
 # change_undo by its ids, by one id, and "the last change"
 # --------------------------------------------------------------------------- #
 

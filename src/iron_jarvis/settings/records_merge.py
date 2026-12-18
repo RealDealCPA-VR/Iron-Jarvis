@@ -418,6 +418,27 @@ def _landings_told(platform: Any, turn_wall: "tuple[Any, bool]",
     return {**out, "landings": kept}, left, n
 
 
+async def _look_told(platform: Any, args: Any, *,
+                     put_back: bool = False) -> "tuple[dict[str, Any] | None, str, str]":
+    """H-38 review 2: :func:`_look` THROUGH the turn's client wall
+    (:func:`_landings_told`): ``(out, why, left)``, ``out`` holding only the
+    landings the turn may be told about, ``left`` the one sentence that counts
+    the rest ("" for none). The card, the refusal with no card and the ids a
+    yes merges all come from it. The wall is read in the turn's own context."""
+    from .records_build import _turn_wall
+
+    turn_wall = _turn_wall()
+    out, why = await _look(platform, args, put_back=put_back)
+    if out is None:
+        return None, why, ""
+    out, left, _n = await asyncio.to_thread(_landings_told, platform, turn_wall, out)
+    return out, why, left
+
+
+def _with(words: str, left: str) -> str:
+    return f"{words}\n{left}" if left else words
+
+
 class NightLandTool(Tool):
     """25-c: merge exactly what its card showed (asks every time)."""
 
@@ -440,8 +461,9 @@ class NightLandTool(Tool):
         under its key: the ids of the card it shows, or nothing (23-c review
         4: a card the user denied is never left for a later call)."""
         key = _key(ctx, args)
+        left = ""
         try:
-            out, _why = await _look(self.platform, args)
+            out, _why, left = await _look_told(self.platform, args)
         except Exception:  # noqa: BLE001 — no card: nothing kept, and execute says why
             log.warning("the merge card could not be read", exc_info=True)
             out = None
@@ -452,8 +474,8 @@ class NightLandTool(Tool):
                 _MERGE_CARDS.pop(key, None)
             return SpendCheck(ask=False)
         _keep(_MERGE_CARDS, key, ids)
-        return SpendCheck(ask=True, words=preview_words(out, hide=_withhold()) + "\n" + PUSH_LINE, cost_note="",
-                          once_only=True, attended_only=True, card=card_of(out))
+        return SpendCheck(ask=True, words=_with(preview_words(out, hide=_withhold()) + "\n" + PUSH_LINE, left),
+                          cost_note="", once_only=True, attended_only=True, card=card_of(out))
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         with _LOCK:
@@ -463,7 +485,9 @@ class NightLandTool(Tool):
     async def _run(self, args: dict[str, Any], shown: "list[str] | None") -> ToolResult:
         from ..daemon.routes import merge_any as MA
 
-        out, why = await _look(self.platform, args, put_back=bool(shown))
+        # H-38 review 2: only the landings the turn's client wall allows are
+        # said, compared with the card and merged; the rest are counted.
+        out, why, left = await _look_told(self.platform, args, put_back=bool(shown))
         if out is not None and out.get("emergency_stop"):
             from ..harness.landing import EMERGENCY_ON
 
@@ -471,7 +495,8 @@ class NightLandTool(Tool):
         if not shown:
             if out is None:
                 return ToolResult(ok=False, error=why)
-            return ToolResult(ok=False, error=NO_CARD if _ready(out) else preview_words(out, hide=_withhold()))
+            return ToolResult(ok=False, error=NO_CARD if _ready(out) else _with(preview_words(out, hide=_withhold()),
+                                                                                left))
         if out is None:
             return ToolResult(ok=False, error=why)
         now = _ready(out)
@@ -635,21 +660,102 @@ async def _wait(platform: Any, record_ids: list[str]) -> list[dict[str, Any]]:
     return out
 
 
-def _newest_merge(engine: Any) -> str:
-    """The newest merge that can still be undone (any night or session).
-    BLOCKING."""
+#: How many of the newest merges "undo the merge" looks through for one the
+#: turn's client wall allows.
+_NEWEST_MAX = 50
+
+
+def _newest_merge(engine: Any, told: Any = None) -> "tuple[str, int]":
+    """``(id, passed)``: the newest merge that can still be undone (any night
+    or session) that ``told`` allows (a record -> bool; none: any), and how
+    many newer ones it passed over. BLOCKING."""
     from sqlmodel import select
 
     from ..core.db import session_scope
     from ..harness import landing as L
 
     with session_scope(engine) as db:
-        got = db.exec(
-            select(L.LandRecord.id).where(L.LandRecord.state == L.MERGED).where(
+        rows = list(db.exec(
+            select(L.LandRecord).where(L.LandRecord.state == L.MERGED).where(
                 L.LandRecord.undone_at.is_(None))  # type: ignore[union-attr]
-            .order_by(L.LandRecord.created_at.desc()).limit(1)  # type: ignore[attr-defined]
-        ).first()
-    return str(got or "")
+            .order_by(L.LandRecord.created_at.desc()).limit(1 if told is None else _NEWEST_MAX)  # type: ignore[attr-defined]
+        ).all())
+        for row in rows:
+            db.expunge(row)
+    passed = 0
+    for row in rows:
+        if told is None or told(row):
+            return str(row.id), passed
+        passed += 1
+    return "", passed
+
+
+def _merge_place(row: Any) -> Any:
+    """What the client wall reads of one merge record: the folder it merged
+    in, and its steps' titles (and the stopped one's) for named attribution.
+    Pure."""
+    from . import records_day_wall as DW
+    from ..harness import landing as L
+
+    steps = [s for s in L._loads(getattr(row, "steps_json", ""), []) if isinstance(s, dict)]  # noqa: SLF001
+    stopped = L._loads(getattr(row, "stopped_json", ""), {})  # noqa: SLF001
+    titles = [str(s.get("title") or "") for s in steps] + [str(stopped.get("title") or "")]
+    return DW.Place(folders=(str(getattr(row, "folder", "") or ""),),
+                    text=" \n ".join(t for t in titles if t))
+
+
+def _merge_wall(platform: Any, turn_wall: "tuple[Any, bool]") -> Any:
+    """The turn's ``records_day_wall.DayWall`` (BLOCKING: the client map);
+    ``None`` when it could not be made (unsure: nothing told)."""
+    from . import records_day_wall as DW
+    from .records_build import _engine
+
+    turn, phone = turn_wall
+    try:
+        return DW.DayWall.of(_engine(platform), turn, phone=phone)
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("a merge could not be checked against the client wall", exc_info=True)
+        return None
+
+
+def _merge_left(walled: Any, n: int) -> str:
+    from . import records_day_wall as DW
+
+    if walled is None:
+        return DW.left_out_words(n, "merge", in_client=False, wall_ok=False)
+    return walled.left(n, "merge")
+
+
+def _pick_merge(platform: Any, turn_wall: "tuple[Any, bool]", rid: str) -> "tuple[str, str]":
+    """H-38 review 2: ``(id, held)`` of the merge an Undo acts on, through
+    the turn's client wall. Named by its id: itself, or ``("", <the count>)``
+    when the wall refuses it. None named: the newest merge the turn may be
+    told about, or ``("", <the count>)`` when it passed over only refused
+    ones (``("", "")``: no merge at all). Never names whose work it was.
+    BLOCKING; never raises (unsure: held)."""
+    from ..harness import landing as L
+
+    walled = _merge_wall(platform, turn_wall)
+    engine = platform.engine
+
+    def told(row: Any) -> bool:
+        if walled is None:
+            return False
+        return bool(walled.told([_merge_place(row)])[0])
+
+    try:
+        if rid:
+            row = L.get_record(engine, rid)
+            if row is None:
+                return rid, ""  # the plan says there is no such merge
+            return (rid, "") if told(row) else ("", _merge_left(walled, 1))
+        got, passed = _newest_merge(engine, told)
+    except Exception:  # noqa: BLE001 — unsure: held
+        log.warning("the merge to undo could not be checked against the client wall", exc_info=True)
+        return "", _merge_left(None, 1)
+    if not got and passed:
+        return "", _merge_left(walled, passed)
+    return got, ""
 
 
 class NightLandUndoTool(Tool):
@@ -669,13 +775,18 @@ class NightLandUndoTool(Tool):
 
     async def _plan(self, args: Any) -> "tuple[dict[str, Any] | None, str]":
         from ..daemon.routes import night_land as NL
+        from .records_build import _turn_wall
 
         if _d(self.platform) is None:
             return None, NEEDS_THE_APP
         engine = self.platform.engine
         rid = str((args or {}).get("merge_id") or "").strip()[:80] if isinstance(args, dict) else ""
-        if not rid:
-            rid = await asyncio.to_thread(_newest_merge, engine)
+        # H-38 review 2: the merge passes the TURN's client wall (its folder,
+        # and its steps' titles); "the newest" is the newest it may be told
+        # about. A refused one is never read, named nor undone: counted.
+        rid, held = await asyncio.to_thread(_pick_merge, self.platform, _turn_wall(), rid)
+        if held:
+            return None, f"{held} Nothing was undone."
         if not rid:
             return None, NO_MERGE_YET
         rec = await asyncio.to_thread(_read_record, engine, rid)

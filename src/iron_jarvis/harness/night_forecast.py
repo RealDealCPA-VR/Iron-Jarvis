@@ -479,6 +479,9 @@ UNREAD_WORDS = "Iron Jarvis could not read {who} use, so it waited."
 #: account is read again (``usage_read.read_usage``) when its last read is
 #: older than ``usage_read.IN_USE_EVERY_S`` (H-38 review).
 UNREAD_AGAIN = "It reads again on a later pass."
+#: H-38 review 2: the read answered, but the account manager's list could
+#: not be read after it, so the new number was not seen.
+LIST_AFTER_READ = "Its use was read, but the account list could not be read after it."
 #: The mark on such a wait's kept record (``decide`` reads it again; kept
 #: through ``forecast.KEPT_KEYS`` as the string "account").
 UNREAD_MARK = "unread"
@@ -678,7 +681,14 @@ def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
             why = _read_again(svc, row, account)
             if why is not None:
                 return _unread(decision, account, name, when, why)
-            snap = BA.snapshot(svc) or snap
+            # H-38 review 2: the list AFTER the read. A read that answered
+            # refreshes it (``usage_read.read_usage``); when that refresh
+            # failed the list is empty, and the list from before the read
+            # (no number) is never taken for "no window running": it waits.
+            fresh = BA.snapshot(svc)
+            if fresh is None:
+                return _unread(decision, account, name, when, LIST_AFTER_READ)
+            snap = fresh
             peak = BA.peak_percent(snap[1].get(account), when)
             if peak is None:
                 return None  # it answered, and no window is running
