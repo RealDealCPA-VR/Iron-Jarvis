@@ -129,6 +129,43 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read (v1.762.1)
+
+**Coding work in a client's chat keeps that client's work apart.** More chat
+tools now pass the same client wall as **Your day**: what a coding tool says
+about its protection, the **Tonight** list (and the folders it names for
+issues and offers), the **Board**'s coding cards, the preview of what the
+night's merge would put on your branches, and putting back changes picked by
+their record (as well as by "the last change"). What a chat in one client's
+folder may not be told about another client's work is left out and counted in
+one sentence that names nobody, and a put-back never undoes another client's
+change from there. Your own pages still show everything.
+
+**Adding Notion, Linear or Sentry always asks first.** The card that says
+**Add Notion's extension (hosted by Notion).** now shows in every approval
+setting, **Don't ask** included: allowing it starts the sign-in with the
+company, and that cannot be put back. An address that only looks like the
+company's (for example one with `notion.com` inside another name) is never
+treated as the company's own.
+
+**A night task waits when its account's use cannot be read.** Right before a
+night task starts, its account is read again. If that read fails, or the
+account has no usage figure at all, the task now waits instead of starting
+unseen. (A window whose reset time has passed counts as begun again: that
+is not a wait.) Its row on **Tonight** and its record say so in one sentence:
+
+> Iron Jarvis could not read Account A's use, so it waited. Check usage now,
+> on Connections, reads it again.
+
+It starts by itself at a later pass once a read shows room, or when you press
+**Start anyway**. A task you started from your phone with **Start**, a task
+on your own local model and a **Local only** task never wait for this. With
+**Several accounts** off, Iron Jarvis reads no account's use, so nothing waits
+for it: the coding tool's own sign-in and its own limit decide, as before. An
+account at exactly 95% used counts as at the line.
+
+---
+
 ## A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it (v1.763.1)
 
 **Another app cannot get round the client check by naming a folder another
@@ -473,10 +510,12 @@ do. You can now add one just by asking.
 **Ask for it.** In chat, say `add Notion` (or `add Linear`, `add Sentry`). A
 card asks first: **Add Notion's extension (hosted by Notion). You will sign in
 on Notion's own page.**, with the web address it connects to. Nothing is
-added until you press **Allow once**.
+added until you press **Allow once**. This card shows in every approval
+setting, **Don't ask** included (v1.762.1).
 
-**Sign in.** After you allow it on the chat page, Notion's own sign-in page
-opens in your browser by itself. Press Allow there and come back. The card under the reply
+**Sign in.** After you allow it in chat (the Chat page, **Chat beside**, or
+**Do it here** in Ctrl K), Notion's own sign-in page opens in your browser by
+itself. Press Allow there and come back. The card under the reply
 says **Waiting for your browser** until you do, then **Signed in to Notion.**
 and which of its tools are ready, by name. If the page did not open (a
 blocked pop-up), press **Open Notion's page again**. If the sign-in could not
@@ -489,8 +528,8 @@ kept in the encrypted vault on this PC, and the chat, the model and the card
 never see it. When you add any other extension by its web address and it
 wants a sign-in, nothing opens by itself: the card shows **Sign in with** and
 the company's name, and the page opens when you press it. Asked from the
-browser sidebar, the phone or a task, the page does not open by itself
-either: press **Sign in with Notion** on its row in Tools. Once the extension Notion hosts is added,
+browser sidebar, a Build terminal's chat, the phone or a task, the page does not open by
+itself either: press **Sign in with Notion** on its row in Tools. Once the extension Notion hosts is added,
 asking to connect Notion again says it is already connected and asks for no
 token. Its tools run with the same approvals as any other extension.
 
