@@ -169,6 +169,8 @@ class Door:
                 threading.Thread(target=self._carry, args=(port, conn), daemon=True,
                                  name=f"ij-room-door-{port}-conn").start()
             except Exception:  # noqa: BLE001 — no thread: the place is given back
+                log.warning("the page door could not carry a connection to port %s (no thread)", port,
+                            exc_info=True)
                 self._give_back(port)
                 _close(conn)
 
@@ -194,6 +196,7 @@ class Door:
             proc = procs.spawn(relay_argv(eng.cmd, self.room.name, port), shell=False, env=engine_env(),
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except Exception:  # noqa: BLE001 — no engine, no room: the connection just closes
+            log.warning("the page door could not start its engine client for port %s", port, exc_info=True)
             _close(conn)
             return
         with self._lock:
@@ -236,7 +239,18 @@ class Door:
                     pass
 
         writer = threading.Thread(target=up, daemon=True, name=f"ij-room-door-{port}-up")
-        writer.start()
+        try:
+            writer.start()
+        except Exception:  # noqa: BLE001 — H-39: no thread for this PC's side
+            # Without it nothing would ever end this connection or its engine
+            # client (each waits on the other): both end now, and say why.
+            log.warning("the page door could not carry a connection to port %s (no thread)", port,
+                        exc_info=True)
+            _close(conn)
+            _end(proc)
+            with self._lock:
+                self._live.get(port, set()).discard(proc)
+            return
         try:
             out = proc.stdout
             while True:

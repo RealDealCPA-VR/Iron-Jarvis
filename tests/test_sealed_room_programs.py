@@ -313,7 +313,7 @@ def _serve(body: bytes) -> "tuple[http.server.ThreadingHTTPServer, int]":
     return srv, srv.server_address[1]
 
 
-async def test_the_page_door_carries_a_page_from_the_room_to_this_pc(platform, tmp_path, fake):
+async def test_the_page_door_carries_a_page_from_the_room_to_this_pc(platform, tmp_path, fake, caplog):
     repo = _repo(tmp_path)
     thread = "sealed-door-1"
     srv, inside = _serve(b"PAGE-FROM-THE-ROOM")
@@ -326,9 +326,12 @@ async def test_the_page_door_carries_a_page_from_the_room_to_this_pc(platform, t
         assert outside != inside
         # Its socket is on 127.0.0.1 ONLY.
         assert room._door._socks[inside].getsockname()[0] == "127.0.0.1"
-        got = await asyncio.to_thread(
-            lambda: urllib.request.urlopen(f"http://127.0.0.1:{outside}/", timeout=20).read())
-        assert got == b"PAGE-FROM-THE-ROOM"
+        try:
+            got = await asyncio.to_thread(
+                lambda: urllib.request.urlopen(f"http://127.0.0.1:{outside}/", timeout=20).read())
+        except OSError as exc:
+            pytest.fail(f"the page did not come through the door ({exc!r}): {_door_said(fake, caplog)}")
+        assert got == b"PAGE-FROM-THE-ROOM", _door_said(fake, caplog)
         assert fake.relays() == [inside]  # carried by the engine's exec, to the room's own port
         # The Session tab lists the door, and whether a program listens.
         setup = {R.SWITCH_KEY: True, R.SETUP_KEY: {"image": "alpine:3.20", "deps": [], "at": "x",
@@ -370,7 +373,7 @@ def _ask(sock: socket.socket) -> bytes:
         sock.close()
 
 
-async def test_the_door_carries_at_most_its_cap_of_connections(platform, tmp_path, fake, monkeypatch):
+async def test_the_door_carries_at_most_its_cap_of_connections(platform, tmp_path, fake, monkeypatch, caplog):
     """A BURST of connections (opened back to back, no wait between them)
     starts at most MAX_CONNECTIONS engine clients: the place is taken under
     the door's lock BEFORE a client starts (review 1 of 29-b: the check read
@@ -386,10 +389,61 @@ async def test_the_door_carries_at_most_its_cap_of_connections(platform, tmp_pat
         conns = [socket.create_connection(("127.0.0.1", outside), timeout=30) for _ in range(6)]
         answers = await asyncio.gather(*[asyncio.to_thread(_ask, c) for c in conns])
         carried = [a for a in answers if a]
-        assert len(carried) == 2, [a[:20] for a in answers]
+        assert len(carried) == 2, ([a[:20] for a in answers], _door_said(fake, caplog))
         assert all(a.endswith(b"PAGE") for a in carried)
         assert len(fake.relays()) == 2  # two engine clients, never one per connection
     finally:
+        srv.shutdown()
+
+
+def _door_said(fake, caplog=None) -> str:
+    """H-39: what a door test's failure shows, so a red run on one Linux
+    runner says WHY (v1.744.0's run 49691418876 failed three door tests on
+    both attempts and the log could not tell): the threads this worker runs,
+    the fake engine's last calls and relays, and the door's own warnings."""
+    tail = [r for r in fake.calls()][-8:]
+    said = caplog.text[-3000:] if caplog is not None else ""
+    return f"threads={threading.active_count()} relays={fake.relays()} calls={tail} door_said={said!r}"
+
+
+async def test_a_connection_the_door_cannot_carry_is_closed_and_its_client_ended(platform, tmp_path, fake,
+                                                                                  monkeypatch, caplog):
+    """H-39: when the door cannot start the thread that carries this PC's
+    side of a connection, the connection closes and its engine client ends
+    (before, nothing ever ended either: each waited on the other), its place
+    is given back, and the log says why. One cause seen: a worker that has
+    run out of threads."""
+    repo = _repo(tmp_path)
+    thread = "sealed-door-nothread"
+    srv, inside = _serve(b"PAGE")
+    real_thread = D.threading.Thread
+
+    class NoUpThread(real_thread):
+        def start(self):
+            if str(self.name).endswith("-up"):
+                raise RuntimeError("can't start new thread")
+            return super().start()
+
+    try:
+        room = _seal(platform, thread, repo, ports=[inside])
+        await asyncio.to_thread(room.start)
+        outside = (await asyncio.to_thread(room.door))[inside]
+        monkeypatch.setattr(D.threading, "Thread", NoUpThread)
+        conn = socket.create_connection(("127.0.0.1", outside), timeout=15)
+        try:
+            got = await asyncio.to_thread(conn.recv, 1)
+        except ConnectionResetError:
+            got = b""
+        finally:
+            conn.close()
+        assert got == b"", _door_said(fake, caplog)
+        end = asyncio.get_running_loop().time() + 20
+        while room._door._live.get(inside) or room._door._taken.get(inside):
+            assert asyncio.get_running_loop().time() < end, ("its client still runs", _door_said(fake, caplog))
+            await asyncio.sleep(0.05)
+        assert "could not carry a connection to port" in caplog.text
+    finally:
+        monkeypatch.setattr(D.threading, "Thread", real_thread)
         srv.shutdown()
 
 
@@ -445,7 +499,7 @@ async def test_a_command_that_raises_still_ends_what_it_left_on_the_pc(platform,
     assert R._PC_RUNNING == {}
 
 
-async def test_a_quiet_connection_ends_its_engine_client_too(platform, tmp_path, fake, monkeypatch):
+async def test_a_quiet_connection_ends_its_engine_client_too(platform, tmp_path, fake, monkeypatch, caplog):
     """Review 2 of 29-b (note 6): a connection quiet for IDLE_S is closed AND
     its engine client is ended, even a relay that keeps reading after its
     input closes (busybox nc), so neither the client nor its thread stays."""
@@ -471,9 +525,13 @@ async def test_a_quiet_connection_ends_its_engine_client_too(platform, tmp_path,
         await asyncio.to_thread(room.start)
         outside = (await asyncio.to_thread(room.door))[inside]
         conn = socket.create_connection(("127.0.0.1", outside), timeout=30)
-        got = await asyncio.to_thread(conn.recv, 1)  # b"": the door closed it
-        conn.close()
-        assert got == b""
+        try:
+            got = await asyncio.to_thread(conn.recv, 1)  # b"": the door closed it
+        except OSError as exc:
+            pytest.fail(f"the quiet connection was not closed ({exc!r}): {_door_said(fake, caplog)}")
+        finally:
+            conn.close()
+        assert got == b"", _door_said(fake, caplog)
         end = asyncio.get_running_loop().time() + 20
         while room._door._live.get(inside):
             assert asyncio.get_running_loop().time() < end, "the quiet connection's client still runs"
