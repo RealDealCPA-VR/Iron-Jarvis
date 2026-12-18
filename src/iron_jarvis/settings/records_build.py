@@ -1920,22 +1920,44 @@ def _issue_lines(platform: Any, turn_wall: "tuple[Any, bool] | None" = None) -> 
     return lines, len(refused)
 
 
-def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]") -> tuple[str, str]:
-    """``(task id, "")`` for a night task named by its id or by words its
-    task holds (unique among the tasks in ``states``), else ``("", one
-    plain sentence)``. Blocking."""
+def _night_tasks_told(platform: Any, turn_wall: "tuple[Any, bool] | None",
+                      states: "tuple[str, ...]") -> "tuple[list[dict[str, Any]], str]":
+    """H-38 review: every night task the turn's client wall allows (the
+    writers' search: :func:`_tasks_told`), and the one sentence that counts
+    the OPEN ones (in ``states``) it leaves out ("" for none). ``turn_wall``
+    None: read in the turn's own context (``_turn_wall``; ``to_thread``
+    carries it). BLOCKING; never raises (unsure: none told)."""
     from ..harness import night as N
 
+    every = list(N.list_tasks(_engine(platform)))
+    walled = turn_wall if turn_wall is not None else _turn_wall()
+    told, _left, n = _tasks_told(platform, walled, every)
+    if not n:
+        return told, ""
+    kept = {str(t.get("id") or "") for t in told}
+    open_left = sum(1 for t in every if t.get("state") in states and str(t.get("id") or "") not in kept)
+    return told, (_walled_words(walled, open_left, "night task", platform) if open_left else "")
+
+
+def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]",
+                       turn_wall: "tuple[Any, bool] | None" = None) -> tuple[str, str]:
+    """``(task id, "")`` for a night task named by its id or by words its
+    task holds (unique among the tasks in ``states``), else ``("", one
+    plain sentence)``. H-38 review: only among the tasks the turn's client
+    wall allows (``turn_wall``, else read in the turn's context): a task of
+    another client's folder is never found, acted on nor named, and the
+    open ones left out are counted in one sentence that names nobody.
+    Blocking."""
     ref = " ".join(str(ref or "").split())
     if not ref:
         return "", "Say which night task (its words or its id)."
-    engine = _engine(platform)
-    exact = N.get_task(engine, ref)
+    tasks, left = _night_tasks_told(platform, turn_wall, states)
+    tail_left = f" {left}" if left else ""
+    exact = next((t for t in tasks if str(t.get("id") or "") == ref), None)
     if exact is not None:
         if exact.get("state") not in states:
             return "", _ended_words(exact, _hidden_tasks(platform, [exact]))
         return exact["id"], ""
-    tasks = [t for t in N.list_tasks(engine)]
     words = ref.casefold().strip("“”\"'")
     hits = [t for t in tasks if t.get("state") in states and words in " ".join(str(t.get("words") or "").split()).casefold()]
     if len(hits) == 1:
@@ -1944,15 +1966,17 @@ def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]") ->
     # only work, in a turn that may not hear it, only as one with its id.
     if len(hits) > 1:
         names, tail = _task_names(platform, hits[:6])
-        return "", f"More than one night task matches {_q(ref)}: {names}. Say which one.{tail}"
+        return "", f"More than one night task matches {_q(ref)}: {names}. Say which one.{tail}{tail_left}"
     ended = [t for t in tasks if words in str(t.get("words") or "").casefold()]
     if ended:
         return "", _ended_words(ended[0], _hidden_tasks(platform, ended[:1]))
     open_tasks = [t for t in tasks if t.get("state") in states]
     if not open_tasks:
+        if left:
+            return "", f"No night task matches {_q(ref)}.{tail_left}"
         return "", "Nothing is queued for the night shift."
     names, tail = _task_names(platform, open_tasks[:6])
-    return "", f"No night task matches {_q(ref)}. Tonight's list: {names}.{tail}"
+    return "", f"No night task matches {_q(ref)}. Tonight's list: {names}.{tail}{tail_left}"
 
 
 def _task_names(platform: Any, tasks: list[dict[str, Any]]) -> "tuple[str, str]":
@@ -2141,8 +2165,9 @@ def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
     if not ref:
         return "", "", "Say which task (its words or its id)."
     engine = _engine(platform)
+    turn_wall = _turn_wall()
     if N.get_task(engine, ref) is not None:
-        tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,))
+        tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,), turn_wall=turn_wall)
         return (NIGHT if tid else ""), tid, problem
     store = _agents_store(platform)
     row = store.get(ref) if store is not None else None
@@ -2154,7 +2179,9 @@ def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
     held_agents = _held_agent_tasks(platform)
     agent_hits = [r for r in held_agents
                   if words in " ".join(f"{r.title or ''} {r.task or ''}".split()).casefold()]
-    night_hits = [t for t in N.list_tasks(engine)
+    # H-38 review: only the night tasks the turn's client wall allows.
+    told, _left = _night_tasks_told(platform, turn_wall, (N.QUEUED,))
+    night_hits = [t for t in told
                   if t.get("state") == N.QUEUED and (t.get("forecast") or {}).get("held")
                   and words in " ".join(str(t.get("words") or "").split()).casefold()]
     if len(night_hits) + len(agent_hits) == 1:
@@ -2168,7 +2195,7 @@ def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
         tail = f" {LOCAL_ONLY_TONIGHT}" if hidden else ""
         return "", "", (f"More than one task that waits for its account matches {_q(ref)}: {', '.join(names)}. "
                          f"Say which one.{tail}")
-    tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,))
+    tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,), turn_wall=turn_wall)
     if tid:
         return NIGHT, tid, ""
     if held_agents:
@@ -4306,11 +4333,41 @@ _PR_STATE_WORDS = {
 NO_PR_SESSION = "There is no Chat › Code session with a pull request that matches."
 
 
+def _threads_told(platform: Any, rows: list[Any]) -> "tuple[list[Any], str]":
+    """H-38 review: the Chat › Code session rows (``ChatThreadRecord``) the
+    turn's client wall allows (``records_day_wall.DayWall``: the chat's own
+    folder, ``wall.thread_owners``, and its title for named attribution),
+    and the one sentence that counts the rest, naming nobody ("" for none).
+    The wall is read in the turn's context (``_turn_wall``; ``to_thread``
+    carries it). BLOCKING; never raises (unsure: none told)."""
+    from . import records_day_wall as DW
+
+    if not rows:
+        return [], ""
+    turn, phone = _turn_wall()
+    try:
+        walled = DW.DayWall.of(_engine(platform), turn, phone=phone)
+        verdicts = walled.told([DW.Place(chats=(str(r.id),), text=str(getattr(r, "title", "") or ""))
+                                for r in rows])
+        kept = [r for r, ok in zip(rows, verdicts) if ok]
+        return kept, walled.left(len(rows) - len(kept), "session")
+    except Exception:  # noqa: BLE001 — unsure: not told
+        log.warning("coding sessions could not be checked against the client wall", exc_info=True)
+        return [], DW.left_out_words(len(rows), "session", in_client=False, wall_ok=False)
+
+
 def pr_session(platform: Any, ctx: Any, ref: Any) -> "tuple[Any, dict[str, str]] | None":
     """BLOCKING: ``(row, git facts)`` of the Chat › Code session with a pull
     request that ``ref`` names (its id, or words of its title); with no
     ``ref``, the session this chat IS, else the newest one with a pull
-    request. None when there is none."""
+    request. None when there is none. H-38 review: only among the sessions
+    the turn's client wall allows (:func:`pr_session_told`)."""
+    return pr_session_told(platform, ctx, ref)[0]
+
+
+def pr_session_told(platform: Any, ctx: Any, ref: Any) -> "tuple[tuple[Any, dict[str, str]] | None, str]":
+    """:func:`pr_session` and the one sentence that counts the matching
+    sessions the turn's client wall left out ("" for none). BLOCKING."""
     from sqlmodel import col, select
 
     from ..core.db import session_scope
@@ -4335,10 +4392,14 @@ def pr_session(platform: Any, ctx: Any, ref: Any) -> "tuple[Any, dict[str, str]]
     want = " ".join(str(ref or "").split())
     if want:
         exact = [p for p in found if p[0].id == want]
-        return (exact or [p for p in found if want.lower() in (p[0].title or "").lower()] or [None])[0]
-    here = str(getattr(ctx, "thread_id", "") or "")
-    mine = [p for p in found if here and p[0].id == here]
-    return (mine or found or [None])[0]
+        matching = exact or [p for p in found if want.lower() in (p[0].title or "").lower()]
+    else:
+        here = str(getattr(ctx, "thread_id", "") or "")
+        matching = [p for p in found if here and p[0].id == here] or found
+    told_rows, left = _threads_told(platform, [p[0] for p in matching])
+    told_ids = {r.id for r in told_rows}
+    told = [p for p in matching if p[0].id in told_ids]
+    return (told[0] if told else None), left
 
 
 def _pr_reading_words(rec: "dict[str, Any] | None") -> str:
@@ -4525,9 +4586,9 @@ class PrCommentsQuietTool(_BuildTool):
 
         if not isinstance(args.get("quiet"), bool):
             return ToolResult(ok=False, error="Say whether to stop telling you (quiet) or to tell you again.")
-        found = await asyncio.to_thread(pr_session, self.platform, ctx, args.get("session"))
+        found, left = await asyncio.to_thread(pr_session_told, self.platform, ctx, args.get("session"))
         if found is None:
-            return ToolResult(ok=False, error=NO_PR_SESSION)
+            return ToolResult(ok=False, error=" ".join(x for x in (NO_PR_SESSION, left) if x))
         row, facts = found
         quiet = bool(args["quiet"])
         was = await asyncio.to_thread(set_quiet, _engine(self.platform), row.id, facts, quiet)
@@ -4554,7 +4615,16 @@ class PrCommentsQuietTool(_BuildTool):
 def coding_session(platform: Any, ctx: Any, ref: Any) -> Any:
     """BLOCKING: the Chat › Code session ``ref`` names (its id, or words of its
     title); with no ``ref``, the session this chat IS. None when there is
-    none (never a guess at another session)."""
+    none (never a guess at another session). H-38 review: only among the
+    sessions the turn's client wall allows (:func:`coding_session_told`)."""
+    return coding_session_told(platform, ctx, ref)[0]
+
+
+def coding_session_told(platform: Any, ctx: Any, ref: Any) -> "tuple[Any, str]":
+    """:func:`coding_session` and the one sentence that counts the matching
+    sessions the turn's client wall left out ("" for none): a session of
+    another client's folder is never found, by its id or its words, and is
+    never named in the "more than one" list. BLOCKING."""
     from sqlmodel import col, select
 
     from ..core.db import session_scope
@@ -4567,28 +4637,35 @@ def coding_session(platform: Any, ctx: Any, ref: Any) -> Any:
     with session_scope(_engine(platform)) as db:
         if not want:
             row = db.get(ChatThreadRecord, here) if here else None
-            return row if row is not None and row.surface == BUILD_SURFACE and not is_hidden(row) else None
+            if row is None or row.surface != BUILD_SURFACE or is_hidden(row):
+                return None, ""
+            told, left = _threads_told(platform, [row])
+            return (told[0] if told else None), left
         row = db.get(ChatThreadRecord, want)
         if row is not None and row.surface == BUILD_SURFACE:
             # Next leaps 23-c: a council's hidden host is never found, by its
             # id either (its council is the Build › Code session's).
-            return None if is_hidden(row) else row
+            if is_hidden(row):
+                return None, ""
+            told, left = _threads_told(platform, [row])
+            return (told[0] if told else None), left
         rows = db.exec(
             select(ChatThreadRecord).where(ChatThreadRecord.surface == BUILD_SURFACE)
             .order_by(col(ChatThreadRecord.updated_at).desc()).limit(200)
         ).all()
     # Next leaps 23-c: a council's hidden host is never found by its title.
     found = [r for r in rows if not is_hidden(r) and want.casefold() in (r.title or "").casefold()]
+    found, left = _threads_told(platform, found)
     if len(found) > 1:
         # Review 1 of 29-b: several titles hold the words: NEVER the first of
         # them (the user's yes would change a session they did not mean),
         # unless exactly one title IS the words.
         exact = [r for r in found if (r.title or "").strip().casefold() == want.casefold()]
         if len(exact) == 1:
-            return exact[0]
+            return exact[0], left
         raise SessionAmbiguous(MANY_CODING_SESSIONS.format(
             want=want[:80], names="; ".join(_session_label(r, platform) for r in found[:5])))
-    return found[0] if found else None
+    return (found[0] if found else None), left
 
 
 class SessionAmbiguous(Exception):
@@ -4692,11 +4769,11 @@ class CodingSessionSealedTool(_BuildTool):
         if not isinstance(args.get("on"), bool):
             return ToolResult(ok=False, error="Say whether to turn the sealed room on or off for the session.")
         try:
-            row = await asyncio.to_thread(coding_session, self.platform, ctx, args.get("session"))
+            row, left = await asyncio.to_thread(coding_session_told, self.platform, ctx, args.get("session"))
         except SessionAmbiguous as exc:
             return ToolResult(ok=False, error=str(exc))
         if row is None:
-            return ToolResult(ok=False, error=NO_CODING_SESSION)
+            return ToolResult(ok=False, error=" ".join(x for x in (NO_CODING_SESSION, left) if x))
         on = bool(args["on"])
         was = await asyncio.to_thread(snap_session_sealed, self.platform, row.id)
         try:

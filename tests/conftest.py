@@ -299,6 +299,23 @@ def _no_real_coding_tool():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_real_usage_read():
+    """H-38 review: a night start now READS an account with no usage figure
+    (``usage_read.read_usage``, which starts the account's own Claude Code or
+    Codex). For the whole session that CLI reads as "not installed", as on
+    GitHub; a test's stand-in (monkeypatch of ``_cli_argv``) replaces this
+    for its duration."""
+    from iron_jarvis.iron_proxy import usage_read
+
+    original = usage_read._cli_argv
+    usage_read._cli_argv = lambda vendor: None
+    try:
+        yield
+    finally:
+        usage_read._cli_argv = original
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _no_real_bubblewrap_room():
     """29-c: on Linux with no working Docker or Podman, the sealed room is
     made by bubblewrap (``sandbox/room_bwrap``). For the whole run it is NOT

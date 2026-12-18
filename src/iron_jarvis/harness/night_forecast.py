@@ -475,8 +475,10 @@ def planned_look(platform: Any, plan: NightPlan, task: "dict[str, Any]") -> "tup
 #: in one plain sentence ({who}: "Account A's", or "this account's" when even
 #: its name could not be read).
 UNREAD_WORDS = "Iron Jarvis could not read {who} use, so it waited."
-#: Where the user can make it read now (the Connections card's control).
-UNREAD_HOW = "Check usage now, on Connections, reads it again."
+#: What happens next: every pass checks again, and a Claude Code or Codex
+#: account is read again (``usage_read.read_usage``) when its last read is
+#: older than ``usage_read.IN_USE_EVERY_S`` (H-38 review).
+UNREAD_AGAIN = "It reads again on a later pass."
 #: The mark on such a wait's kept record (``decide`` reads it again; kept
 #: through ``forecast.KEPT_KEYS`` as the string "account").
 UNREAD_MARK = "unread"
@@ -505,16 +507,89 @@ def _ever_read(state: Any) -> bool:
     return False
 
 
-def _unread(decision: Decision, account: str, name: str, when: datetime) -> Decision:
+def _task_vendor(platform: Any, task: "dict[str, Any]") -> str:
+    """The vendor whose CLI the task's model runs on (``claude`` / ``codex``
+    / ``grok``), "" for none or unsure. Cached reads; never raises."""
+    try:
+        from ..daemon.routes.night import _night_pair
+        from . import build_accounts as BA
+
+        provider, _model = _night_pair(platform, task)
+        return BA.vendor_of(platform, provider)
+    except Exception:  # noqa: BLE001 — unsure: "" (it then waits like any other)
+        return ""
+
+
+def _use_is_reported(platform: Any, task: "dict[str, Any]", row: Any) -> bool:
+    """H-38 review: can this account's use be read at all? Only Claude Code's
+    and Codex's (``usage_read.SUPPORTED``: Iron-Proxy learns windows from
+    Claude's headers and Codex's answer, and only their CLIs answer a usage
+    question). A Grok account never has a reading, so there is nothing to
+    wait for: it starts as before. The account's row names its vendor; with
+    no row, the task's model does; unsure reads True (it waits). Never
+    raises."""
+    from ..iron_proxy import usage_read as UR
+
+    vendor = str((row or {}).get("vendor") or "") or _task_vendor(platform, task)
+    return not vendor or vendor in UR.SUPPORTED
+
+
+def _read_now(svc: Any, account: str) -> "dict[str, Any]":
+    """THE seam for one usage read (``usage_read.read_usage``: the account's
+    own CLI asked through ``core.procs``, bounded by ``READ_TIMEOUT_S``, no
+    model call). TESTS replace it: no test starts a real coding tool."""
+    from ..iron_proxy import usage_read as UR
+
+    return UR.read_usage(svc, account)
+
+
+def _read_again(svc: Any, row: Any, account: str) -> "str | None":
+    """H-38 review: an account with no usage figure is READ before a night
+    task waits on it (Iron-Proxy drops a window once its reset has passed,
+    and nothing else reads an idle account). None: a read answered (now, or
+    within ``usage_read.IN_USE_EVERY_S``: never a second child sooner); else
+    the sentence that says why there is no reading (the read's own words,
+    or why none can be made: a sign-in that ended, the account turned off,
+    an account manager that cannot keep the number). BLOCKING (at most one
+    bounded read); never raises."""
+    from ..iron_proxy import usage_read as UR
+    from . import build_accounts as BA
+
+    try:
+        if not UR.can_refresh(row, svc):
+            status = (row or {}).get("status") if isinstance(row, dict) else None
+            if row is None:
+                return UR.UNKNOWN_ACCOUNT
+            if status == BA.NEEDS_SIGN_IN:
+                return UR.SIGN_IN_WORDS
+            if status == BA.OFF:
+                return UR.OFF_WORDS
+            return UR.PROXY_UPDATE
+        last = UR.last_read(account)
+        age = UR._age_s(account)
+        if last is None or age is None or age >= UR.IN_USE_EVERY_S:
+            try:
+                last = _read_now(svc, account)
+            except UR.Refused as exc:
+                return exc.words
+        if last.get("ok"):
+            return None
+        return str(last.get("words") or "") or "The usage could not be read."
+    except Exception:  # noqa: BLE001 — unsure: no reading (it waits)
+        log.debug("reading an account's usage before a night start failed", exc_info=True)
+        return "The usage could not be read."
+
+
+def _unread(decision: Decision, account: str, name: str, when: datetime, why: str = "") -> Decision:
     """H-38 part C: the wait for an account whose use could not be read.
     A MOVE the plan made is SKIPped for this pass (the next pass plans it
     again); else a HOLD whose kept record has no reset time, no ``choice``
     and :data:`UNREAD_MARK` (its row: "Waits for your Start anyway, or for a
-    new read that shows room."). Pure."""
+    new read that shows room."). ``why``: the read's own sentence. Pure."""
     from ..providers import forecast as F
 
     who = f"{name}'s" if name else "this account's"
-    words = f"{UNREAD_WORDS.format(who=who)} {UNREAD_HOW}"
+    words = " ".join(x for x in (UNREAD_WORDS.format(who=who), why, UNREAD_AGAIN) if x)
     line: dict[str, Any] = {"from": account, "fromName": name, "words": words, UNREAD_MARK: True}
     if decision.kind == MOVE:
         return Decision(kind=SKIP, line=line)
@@ -546,14 +621,18 @@ def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
     the estimate.
 
     H-38 part C: it FAILS CLOSED for a night start: when the account
-    manager is on but its cached list cannot be read, or the account has no
-    reading (no number in any window; a window whose reset has passed began
-    again, so it starts), the task waits (:func:`_unread`),
-    as does a fault here. Never for a start the user pressed
-    (:func:`_pressed`), a local model, Local only, the council, or with the
-    account manager off (Iron Jarvis then reads no account's use: the
-    coding tool's own sign-in and its own limit decide). Exactly 95.0% used
-    is AT the line. BLOCKING (cached reads); never raises."""
+    manager is on but its cached list cannot be read, or a Claude Code or
+    Codex account has no number in any window (a cached window whose reset
+    has passed began again, so it starts), the account is READ now
+    (:func:`_read_again`, one bounded read, never two within
+    ``usage_read.IN_USE_EVERY_S``) and the task waits (:func:`_unread`) only
+    when no read answers; a fault here waits too. Never for a start the
+    user pressed (:func:`_pressed`), a Grok account (its use is never
+    reported: :func:`_use_is_reported`), a local model, Local only, the
+    council, or with the account manager off (Iron Jarvis then reads no
+    account's use: the coding tool's own sign-in and its own limit decide).
+    Exactly 95.0% used is AT the line. BLOCKING (cached reads, and at most
+    one bounded usage read); never raises."""
     from ..providers import forecast as F
 
     if decision.kind not in (START, MOVE) or task.get("local_only") is True or task.get("try_on"):
@@ -575,21 +654,34 @@ def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
             # the manager off (nothing is read), or its list not read yet.
             if pressed or not manager_on or snap is not None or not _runs_on_an_account(platform, task):
                 return None
+            if not _use_is_reported(platform, task, None):
+                return None  # Grok: no reading exists to wait for
             return _unread(decision, "", "", when)
         if snap is None:
             # The manager off: nothing is read (an account the user picked
             # included), so nothing waits for a reading.
-            return None if pressed or not manager_on else _unread(decision, account, "", when)
+            if pressed or not manager_on or not _use_is_reported(platform, task, None):
+                return None
+            return _unread(decision, account, "", when)
         row = BA.find(svc, account)
         name = str((row or {}).get("name") or "")
         state = snap[1].get(account)
         peak = BA.peak_percent(state, when)
         if peak is None:
-            # Every window's reset has passed: its use started again (the
-            # reset IS the room), so it starts. No number at all: unread.
-            if pressed or _ever_read(state):
+            # A window in the cache whose reset has passed: its use started
+            # again (the reset IS the room), so it starts. No number at all
+            # (Iron-Proxy drops a window once its reset has passed, or never
+            # heard one): Grok never has one, so it starts; a Claude Code or
+            # Codex account is READ now, and waits only when no read answers.
+            if pressed or _ever_read(state) or not _use_is_reported(platform, task, row):
                 return None
-            return _unread(decision, account, name, when)
+            why = _read_again(svc, row, account)
+            if why is not None:
+                return _unread(decision, account, name, when, why)
+            snap = BA.snapshot(svc) or snap
+            peak = BA.peak_percent(snap[1].get(account), when)
+            if peak is None:
+                return None  # it answered, and no window is running
         if peak < N.LINE_PERCENT:
             return None
         name = name or account

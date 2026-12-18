@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.763.2
+
+**Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read.** **Coding work in a client's chat keeps that client's work apart.** More chat tools now pass the same client wall as **Your day**: what a coding tool says about its protection, the **Tonight** list (and the folders it names for issues and offers), the **Board**'s coding cards, the preview of what the night's merge would put on your branches, your Build terminals (their list, what they printed, waiting on one and typing into one), and putting back changes picked by their record (as well as by "the last change").
+
 ## v1.763.1
 
 **A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it.** **Another app cannot get round the client check by naming a folder another way.** When Claude desktop, Claude Code or Codex hands Jarvis a task, asks for its result, starts a workflow or records a chat, Iron Jarvis now checks the folder where it really is, not only as the app wrote it.
@@ -77,7 +81,3 @@
 ## v1.748.0
 
 **Merge any coding branch the way Merge all merges, and merge from chat.** **From a session's Branch view.** A Chat › Code or Build › Code session that works on a branch of its own now merges the same way **Merge all that passed** merges the night's work.
-
-## v1.747.0
-
-**Search the public list of extensions.** When the extension you want is not in the **Directory**, you can look for it in the official public list of extensions, from the Directory's own search.

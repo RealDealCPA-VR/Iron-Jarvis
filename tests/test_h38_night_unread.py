@@ -20,6 +20,8 @@ real coding tool or model. Time is the fixture's injected clock.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from iron_jarvis.daemon.routes import night as night_routes
@@ -203,3 +205,135 @@ async def test_a_task_of_a_new_folder_waiting_for_a_reading_starts_once_it_is_re
     tonight.svc.states["acct-a"] = ready(window(10.0, read_ago=1))
     await night_routes.night_pass(app.state.d)
     assert [s[0] for s in tonight.started] == [t["id"]], N.get_task(engine, t["id"])["forecast"]
+
+
+# --------------------------------------------------------------------------- #
+# H-38 review: what "no reading" really means, per vendor and per shape
+# --------------------------------------------------------------------------- #
+
+#: The state Iron-Proxy's ``allStates`` hands back for an account whose every
+#: window's reset has passed (``delete st.windows``), and for one it never
+#: heard a number for: no ``windows`` key at all.
+AFTER_RESET = {"status": "ready", "served": 4}
+AGAIN = "It reads again on a later pass."
+
+
+@pytest.fixture()
+def reads(tonight, monkeypatch):
+    """The usage read (``usage_read.read_usage``: Claude Code's or Codex's own
+    answer, 15 s at most) replaced by a stand-in that records each read and
+    answers as told; the in-memory record of reads starts empty. The
+    account manager can keep a read (``plan-usage``)."""
+    from iron_jarvis.iron_proxy import usage_read as UR
+
+    for name in ("_READS", "_READ_MONO", "_OK_AT", "_EMPTY"):
+        monkeypatch.setattr(UR, name, {})
+    tonight.svc.__dict__["has_feature"] = lambda feature: True
+    made: list[str] = []
+    answer = {"ok": True, "words": "Usage checked.", "used": 10.0}
+
+    def read_now(svc, account_id):
+        made.append(account_id)
+        if answer["ok"] and answer["used"] is not None:
+            svc.states[account_id] = ready(window(answer["used"], read_ago=0))
+        return {**UR._remember(account_id, answer["ok"], answer["words"]), "throttled": False}
+
+    monkeypatch.setattr(NF, "_read_now", read_now, raising=False)
+    return SimpleNamespace(made=made, answer=answer)
+
+
+def _after_the_plan(monkeypatch, svc, account: str, state: dict) -> None:
+    real = NF.decide
+
+    def decide(platform, task, now=None, plan=None):
+        out = real(platform, task, now, plan)
+        svc.states[account] = dict(state)
+        return out
+
+    monkeypatch.setattr(NF, "decide", decide)
+
+
+async def test_an_account_shown_with_no_window_after_its_reset_is_read_now_and_starts(tonight, reads, monkeypatch):  # noqa: F811
+    """The review's probe: the shape ``allStates`` really returns after a
+    reset (no ``windows`` key). The account is read now; the read shows
+    room, so the task starts on this pass."""
+    app = tonight.app
+    t = _seed(app, tonight.tmp)
+    _after_the_plan(monkeypatch, tonight.svc, "acct-a", AFTER_RESET)
+    await night_routes.night_pass(app.state.d)
+    assert reads.made == ["acct-a"], reads.made
+    assert [s[0] for s in tonight.started] == [t["id"]], N.get_task(app.state.platform.engine, t["id"])["forecast"]
+
+
+async def test_a_read_that_shows_the_line_reached_does_not_start_there(tonight, reads, monkeypatch):  # noqa: F811
+    app = tonight.app
+    engine = app.state.platform.engine
+    t = _seed(app, tonight.tmp, account="acct-a")
+    reads.answer["used"] = 98.0
+    _after_the_plan(monkeypatch, tonight.svc, "acct-a", AFTER_RESET)
+    await night_routes.night_pass(app.state.d)
+    assert reads.made == ["acct-a"] and tonight.started == [], tonight.started
+    kept = N.get_task(engine, t["id"])["forecast"]
+    assert kept["held"] is True and LINE in kept["words"], kept
+
+
+async def test_a_read_that_answers_with_no_window_running_starts_the_task(tonight, reads, monkeypatch):  # noqa: F811
+    """The vendor answered and no window is running (nothing used since the
+    reset): that IS a reading."""
+    app = tonight.app
+    t = _seed(app, tonight.tmp)
+    reads.answer["used"] = None
+    _after_the_plan(monkeypatch, tonight.svc, "acct-a", AFTER_RESET)
+    await night_routes.night_pass(app.state.d)
+    assert reads.made == ["acct-a"]
+    assert [s[0] for s in tonight.started] == [t["id"]], tonight.started
+
+
+async def test_a_read_that_fails_holds_the_task_says_why_and_is_not_made_again_at_once(tonight, reads, monkeypatch):  # noqa: F811
+    app = tonight.app
+    engine = app.state.platform.engine
+    t = _seed(app, tonight.tmp)
+    reads.answer.update(ok=False, words="Claude Code did not answer in 15 seconds.")
+    _after_the_plan(monkeypatch, tonight.svc, "acct-a", AFTER_RESET)
+    await night_routes.night_pass(app.state.d)
+    assert tonight.started == []
+    kept = N.get_task(engine, t["id"])["forecast"]
+    assert kept["held"] is True and kept["words"] == (
+        f"{UNREAD_A} Claude Code did not answer in 15 seconds. {AGAIN}"), kept
+    # The next pass (seconds later) makes no second read: one at most every
+    # few minutes per account (``usage_read.IN_USE_EVERY_S``).
+    await night_routes.night_pass(app.state.d)
+    assert reads.made == ["acct-a"] and tonight.started == [], reads.made
+
+
+@pytest.mark.parametrize("list_read", [True, False])
+async def test_a_grok_task_never_waits_for_a_reading_grok_never_reports_one(tonight, reads, monkeypatch, list_read):  # noqa: F811
+    """Grok's use is never reported (Iron-Proxy learns windows from Claude's
+    headers and Codex's answer only; ``usage_read.SUPPORTED``): a Grok night
+    task starts as before, with no read and no wait."""
+    from tests.test_next_leaps_46b_forecast import profile
+
+    app = tonight.app
+    tonight.svc.profiles.append(profile("grok-1", "Grok A", 2, provider="xai"))
+    tonight.svc.states["grok-1"] = dict(AFTER_RESET)
+    t = _seed(app, tonight.tmp, provider="grok-cli", model="grok-code", account="grok-1")
+    if not list_read:
+        _unread_after_the_plan(monkeypatch, tonight.svc, "the list")
+    await night_routes.night_pass(app.state.d)
+    assert reads.made == []
+    assert [s[0] for s in tonight.started] == [t["id"]], N.get_task(app.state.platform.engine, t["id"])["forecast"]
+
+
+async def test_an_account_that_must_sign_in_again_waits_and_says_so(tonight, reads, monkeypatch):  # noqa: F811
+    """A Claude Code account whose sign-in ended cannot be read: no read is
+    made, the task waits, and the sentence says what to do."""
+    from iron_jarvis.iron_proxy import usage_read as UR
+
+    app = tonight.app
+    engine = app.state.platform.engine
+    t = _seed(app, tonight.tmp, account="acct-a")
+    _after_the_plan(monkeypatch, tonight.svc, "acct-a", {"status": "unauthenticated"})
+    await night_routes.night_pass(app.state.d)
+    assert reads.made == [] and tonight.started == []
+    kept = N.get_task(engine, t["id"])["forecast"]
+    assert kept["words"] == f"{UNREAD_A} {UR.SIGN_IN_WORDS} {AGAIN}", kept

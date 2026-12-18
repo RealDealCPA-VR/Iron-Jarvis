@@ -92,6 +92,50 @@ def _resolve(mgr, target: str):
     return None
 
 
+def _told_infos(engine: Any, infos: list[dict[str, Any]]) -> "tuple[list[dict[str, Any]], str]":
+    """H-38 review: the Build terminals the turn's client wall allows (the
+    wall read in the turn's own context, ``records_build._turn_wall``; a
+    terminal's folder, and its name for named attribution, as H-36's
+    ``_terminals_told``), and the one sentence that counts the rest, naming
+    nobody ("" for none). No wall set in this context at all
+    (``wall.inherited()`` None: no chat turn or run is in flight, the
+    owner's own call) tells every terminal. BLOCKING (the client map): call
+    it off the event loop (``to_thread`` carries the turn's context). Never
+    raises (unsure: none told)."""
+    from ..settings import records_day_wall as DW
+    from ..settings.records_build import _turn_wall
+    from ..workmap.clients import wall
+
+    if not infos:
+        return [], ""
+    if wall.inherited() is None:
+        return list(infos), ""
+    try:
+        turn, phone = _turn_wall()
+        walled = DW.DayWall.of(engine, turn, phone=phone)
+        verdicts = walled.told([DW.Place(folders=(str(i.get("cwd") or ""),), text=str(i.get("name") or ""))
+                                for i in infos])
+        kept = [i for i, ok in zip(infos, verdicts) if ok]
+        return kept, walled.left(len(infos) - len(kept), "terminal")
+    except Exception:  # noqa: BLE001 — unsure: not told
+        return [], DW.left_out_words(len(infos), "terminal", in_client=False, wall_ok=False)
+
+
+async def _told_pane(mgr: Any, target: str, ctx: ToolContext) -> "tuple[Any, str]":
+    """H-38 review: :func:`_resolve`, among the terminals the turn's client
+    wall allows. ``(session, "")``; or ``(None, the refusal)``: a terminal
+    of another client's folder is not found, and the sentence counts it,
+    naming nobody."""
+    session = _resolve(mgr, target)
+    if session is None:
+        return None, f"no Build terminal named {target!r}"
+    info = session.info()
+    kept, left = await asyncio.to_thread(_told_infos, getattr(ctx, "engine", None), [info])
+    if kept:
+        return session, ""
+    return None, f"no Build terminal named {target!r}. {left}".rstrip()
+
+
 def _view(session, mgr=None) -> dict[str, Any]:
     info = session.info()
     return {
@@ -210,8 +254,11 @@ class PaneListTool(_PaneTool):
         if mgr is None:
             return ToolResult(ok=False, error="the Build module is not available here")
         panes = [_view(mgr.get(i["id"])) for i in mgr.list() if mgr.get(i["id"])]
+        # H-38 review: only the terminals the turn's client wall allows.
+        panes, left = await asyncio.to_thread(_told_infos, getattr(ctx, "engine", None), panes)
         if not panes:
-            return ToolResult(ok=True, output="No Build panes are open.", data={"panes": []})
+            return ToolResult(ok=True, output=" ".join(x for x in ("No Build panes are open.", left) if x),
+                              data={"panes": []})
         lines = [
             f"{p['name'] or p['id']}  [{p['state']}]"
             f"{' ' + (p['agent_cli'] or 'shell')}"
@@ -219,6 +266,8 @@ class PaneListTool(_PaneTool):
             + (f"\n    {p['state_line']}" if p["state_line"] else "")
             for p in panes
         ]
+        if left:
+            lines.append(left)
         return ToolResult(ok=True, output="\n".join(lines), data={"panes": panes})
 
 
@@ -249,9 +298,9 @@ class PaneReadTool(_PaneTool):
         mgr = self.mgr
         if mgr is None:
             return ToolResult(ok=False, error="the Build module is not available here")
-        session = _resolve(mgr, str(args.get("pane") or ""))
+        session, refused = await _told_pane(mgr, str(args.get("pane") or ""), ctx)
         if session is None:
-            return ToolResult(ok=False, error=f"no Build terminal named {args.get('pane')!r}")
+            return ToolResult(ok=False, error=refused)
         want = max(1, min(int(args.get("lines") or 80), 400))
         tail = await asyncio.to_thread(session.output_tail)
         rows = [r for r in tail.splitlines() if r.strip()][-want:]
@@ -382,9 +431,9 @@ class PaneSendTool(_PaneTool):
         mgr = self.mgr
         if mgr is None:
             return ToolResult(ok=False, error="the Build module is not available here")
-        session = _resolve(mgr, str(args.get("pane") or ""))
+        session, refused = await _told_pane(mgr, str(args.get("pane") or ""), ctx)
         if session is None:
-            return ToolResult(ok=False, error=f"no Build terminal named {args.get('pane')!r}")
+            return ToolResult(ok=False, error=refused)
         if not session.alive:
             return ToolResult(ok=False, error="that terminal's shell has exited")
 
@@ -487,9 +536,9 @@ class PaneWaitTool(_PaneTool):
         mgr = self.mgr
         if mgr is None:
             return ToolResult(ok=False, error="the Build module is not available here")
-        session = _resolve(mgr, str(args.get("pane") or ""))
+        session, refused = await _told_pane(mgr, str(args.get("pane") or ""), ctx)
         if session is None:
-            return ToolResult(ok=False, error=f"no Build terminal named {args.get('pane')!r}")
+            return ToolResult(ok=False, error=refused)
         until = str(args.get("until") or "settled").lower()
         wanted = (
             {"idle", "done", "blocked"} if until == "settled" else {until}

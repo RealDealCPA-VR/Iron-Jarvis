@@ -129,17 +129,22 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read (v1.762.2)
+## Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read (v1.763.2)
 
 **Coding work in a client's chat keeps that client's work apart.** More chat
 tools now pass the same client wall as **Your day**: what a coding tool says
 about its protection, the **Tonight** list (and the folders it names for
 issues and offers), the **Board**'s coding cards, the preview of what the
-night's merge would put on your branches, and putting back changes picked by
-their record (as well as by "the last change"). What a chat in one client's
-folder may not be told about another client's work is left out and counted in
-one sentence that names nobody, and a put-back never undoes another client's
-change from there. Your own pages still show everything.
+night's merge would put on your branches, your Build terminals (their list,
+what they printed, waiting on one and typing into one), and putting back
+changes picked by their record (as well as by "the last change"). Asking to
+cancel, move or answer a night task, to stop being told about a pull
+request's comments, or to turn a coding session's sealed room on or off finds
+only that client's own tasks and sessions, and never lists another client's
+when nothing matches. What a chat in one client's folder may not be told about
+another client's work is left out and counted in one sentence that names
+nobody, and a put-back never undoes another client's change from there. Your
+own pages still show everything.
 
 **Adding Notion, Linear or Sentry always asks first.** The card that says
 **Add Notion's extension (hosted by Notion).** now shows in every approval
@@ -149,16 +154,24 @@ company's (for example one with `notion.com` inside another name) is never
 treated as the company's own.
 
 **A night task waits when its account's use cannot be read.** Right before a
-night task starts, its account is read again. If that read fails, or the
-account has no usage figure at all, the task now waits instead of starting
-unseen. (A window whose reset time has passed counts as begun again: that
-is not a wait.) Its row on **Tonight** and its record say so in one sentence:
+night task starts on a Claude Code or Codex account, its use is looked at
+again. When Iron Jarvis has no figure for it (for example the account was
+not used since its limit last reset), it asks that account's own coding tool
+how much is used, the same check as **Check usage now** on Connections, at
+most once every few minutes. If that shows room, the task starts; if it shows
+the account at the 95% line, the task moves or waits as before. Only when no
+figure can be had at all (the check got no answer, the account must sign in
+again, or the account list could not be read) does the task wait instead of
+starting unseen. Its row on **Tonight** and its record say so in one sentence,
+with the reason:
 
-> Iron Jarvis could not read Account A's use, so it waited. Check usage now,
-> on Connections, reads it again.
+> Iron Jarvis could not read Account A's use, so it waited. Claude Code did
+> not answer in 15 seconds. It reads again on a later pass.
 
-It starts by itself at a later pass once a read shows room, or when you press
-**Start anyway**. A task you started from your phone with **Start**, a task
+Every later pass looks again, and the task starts by itself once a figure
+shows room, or when you press **Start anyway**. A Grok account's use is never
+reported, so a Grok night task does not wait for a figure: it starts as
+before. A task started now from your phone or from another computer, a task
 on your own local model and a **Local only** task never wait for this. With
 **Several accounts** off, Iron Jarvis reads no account's use, so nothing waits
 for it: the coding tool's own sign-in and its own limit decide, as before. An
@@ -511,7 +524,7 @@ do. You can now add one just by asking.
 card asks first: **Add Notion's extension (hosted by Notion). You will sign in
 on Notion's own page.**, with the web address it connects to. Nothing is
 added until you press **Allow once**. This card shows in every approval
-setting, **Don't ask** included (v1.762.2).
+setting, **Don't ask** included (v1.763.2).
 
 **Sign in.** After you allow it in chat (the Chat page, **Chat beside**, or
 **Do it here** in Ctrl K), Notion's own sign-in page opens in your browser by
