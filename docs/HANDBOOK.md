@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.762.1 (2026-11-19).*
+holds itself to. Current as of v1.763.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,17 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## No more thick bar under the coding sessions (v1.763.0)
+
+After you archived a coding session, a thick grey bar could appear under the
+list of coding sessions, just above the icons at the foot of the sidebar. It
+was a sideways scrollbar: the short glow around **Archived** stuck out by one
+pixel, so the list could scroll sideways by that one pixel. The glow now stays
+inside its row, and the sidebar's lists never scroll sideways. Nothing to do:
+the bar is gone once the app updates.
 
 ---
 

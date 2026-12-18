@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.763.0
+
+**No more thick bar under the coding sessions.** After you archived a coding session, a thick grey bar could appear under the list of coding sessions, just above the icons at the foot of the sidebar.
+
 ## v1.762.0
 
 **On Windows, a night task the sealed room cannot hold is fenced.** Some projects only run on Windows, so the sealed room (which is Linux inside) cannot hold them, and until now their night tasks ran as you, with nothing around them.
@@ -77,7 +81,3 @@
 ## v1.746.0
 
 **On Linux, the sealed room is ready with nothing to download.** On a Linux PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.
-
-## v1.745.1
-
-**Your day keeps each client's work apart, late answers from another computer are checked, and two works of one name are told apart.** **"What did you do today?" keeps the wall between your clients.** Asked in a chat in one client's folder, the answer tells that client's work and work that is nobody's, and leaves out every other client's: their chats, runs, schedules, workflows, reports and changes.

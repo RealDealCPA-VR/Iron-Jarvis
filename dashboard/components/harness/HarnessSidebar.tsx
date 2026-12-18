@@ -1218,7 +1218,7 @@ export function HarnessSidebar({
           </button>
         </div>
       ) : null}
-      <div data-testid="harness-session-groups" className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+      <div data-testid="harness-session-groups" className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden">
         {listError ? (
           <p role="alert" className="px-2 text-[12px] text-tone-danger">
             {listError}

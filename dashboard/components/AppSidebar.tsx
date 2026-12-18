@@ -502,7 +502,7 @@ export function SidebarBody({
         )}
       </nav>
       <div
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-2"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-2 pb-2"
         data-testid="sidebar-lists"
         data-list={onBuild ? "build" : onChat ? (codeList ? "code" : "chat") : "chats"}
       >

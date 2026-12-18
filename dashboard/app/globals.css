@@ -886,9 +886,14 @@ table {
   background-color: rgb(var(--accent-rgb) / 0.1);
   box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.35), 0 0 18px 2px rgb(var(--accent-rgb) / 0.3);
 }
+/* 2026-12-17 (the owner: "fix the thick bar above Other tools"): the ring
+   sits INSIDE its row (inset 0, never scaled past 1). At inset -1px, or at
+   the old 1.01 peak, the glow stayed one pixel past the coding-session
+   list's edge after an archive, and the list grew a sideways scrollbar.
+   The glow itself is box-shadow, which never makes a box scroll. */
 .archive-ring {
   position: absolute;
-  inset: -1px;
+  inset: 0;
   border-radius: inherit;
   pointer-events: none;
   box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.6), 0 0 14px 2px rgb(var(--accent-rgb) / 0.4);
@@ -905,7 +910,7 @@ table {
 }
 @keyframes archive-ring {
   0% { opacity: 0; transform: scale(0.97); }
-  25% { opacity: 1; transform: scale(1.01); }
+  25% { opacity: 1; transform: scale(1); }
   100% { opacity: 0; transform: scale(1); }
 }
 @keyframes archive-drop-in {
