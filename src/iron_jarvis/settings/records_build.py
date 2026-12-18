@@ -2158,13 +2158,45 @@ def _held_agent_tasks(platform: Any) -> list[Any]:
         return []
 
 
-def _agent_task_place(platform: Any, row: Any, roots: dict[str, str]) -> Any:
+#: H-40 review: links of a retried copy followed back to the task it came from.
+_RETRY_HOPS = 10
+
+
+def _origin_source(platform: Any, row: Any) -> str:
+    """H-40 review: who queued ``row``: its ``source``, or for a retried
+    copy (``retry:<id>``) the source of the task it was copied from, links
+    followed at most :data:`_RETRY_HOPS` (a copy whose original is gone keeps
+    its own). BLOCKING; never raises."""
+    source = str(getattr(row, "source", "") or "")
+    store = _agents_store(platform)
+    seen: set[str] = set()
+    for _ in range(_RETRY_HOPS):
+        if store is None or not source.startswith("retry:"):
+            break
+        old_id = source[len("retry:"):]
+        if old_id in seen:
+            break
+        seen.add(old_id)
+        try:
+            old = store.get(old_id)
+        except Exception:  # noqa: BLE001 — unread: the copy's own source
+            old = None
+        if old is None:
+            break
+        source = str(getattr(old, "source", "") or "")
+    return source
+
+
+def _agent_task_place(platform: Any, row: Any, roots: dict[str, str], older: "set[int] | None" = None) -> Any:
     """H-40 part A: what an agent's queued task is about, for the client
     wall: the folder it runs in (``payload.workspace_root``, else its
     project's folder, as the dispatcher and ``orchestrator._project_folder``
     run it), the run that queued it and the run that last ran it, and its
     title and words for named attribution. A project that cannot be read is
-    an unknown place (never told). BLOCKING."""
+    an unknown place (never told). A task queued from a chat before the
+    chat was kept with it (or a retried copy of one) is an unknown place
+    too, and its ``id(row)`` goes in ``older`` (:func:`_agent_tasks_told`
+    says it in its own words). BLOCKING."""
     from ..assignments.store import decode_payload
     from . import records_day_wall as DW
 
@@ -2188,7 +2220,7 @@ def _agent_task_place(platform: Any, row: Any, roots: dict[str, str]) -> Any:
         if roots[pid] == "\0":
             return DW.Place(unknown=True)
         folders.append(roots[pid])
-    source = str(getattr(row, "source", "") or "")
+    source = _origin_source(platform, row)
     asked_in = str(payload.get(ASKED_IN_THREAD) or "").strip()
     chats: tuple[str, ...] = ()
     runs: list[str] = []
@@ -2200,6 +2232,8 @@ def _agent_task_place(platform: Any, row: Any, roots: dict[str, str]) -> Any:
         chats, by_run = DW.source_place(source[len("agent:"):], asked_in)
         runs = list(by_run)
         if source[len("agent:"):] == "chat" and not chats and not any(folders):
+            if older is not None:
+                older.add(id(row))
             return DW.Place(unknown=True)
     if asked_in and asked_in not in chats:
         chats = (*chats, asked_in)
@@ -2208,17 +2242,62 @@ def _agent_task_place(platform: Any, row: Any, roots: dict[str, str]) -> Any:
                     text=f"{getattr(row, 'title', '') or ''} \n {getattr(row, 'task', '') or ''}")
 
 
+def older_chat_words(n: int) -> str:
+    """H-40 review: the one sentence for ``n`` agents' queued tasks put on
+    the list from a chat before the chat was kept with them (whose work
+    they are cannot be told): what they are and where to answer them,
+    never that they are another client's. Pure."""
+    if n <= 0:
+        return ""
+    what = ("1 queued task was put on the agents' list from a chat before Jarvis kept which chat asked "
+            "for it, so it is not answered from a chat here" if n == 1 else
+            f"{n} queued tasks were put on the agents' list from chats before Jarvis kept which chat asked "
+            "for them, so they are not answered from a chat here")
+    return (f"{what}: press Start anyway or Wait for the reset on the task itself, under Queued in its "
+            "agent's Inbox on the Agents page.")
+
+
 def _agent_tasks_told(platform: Any, turn_wall: "tuple[Any, bool]",
                       rows: list[Any]) -> "tuple[list[Any], str, int]":
     """H-40 part A: the agents' queued tasks the turn's client wall allows
     (``records_day_wall.rows_told``, :func:`_agent_task_place`), the one
     sentence that counts the rest, naming nobody, and how many. BLOCKING;
-    never raises (unsure: none told)."""
+    never raises (unsure: none told).
+
+    H-40 review: a task queued from a chat before the chat was kept with it
+    could be any client's. On a PC with no clients (the client map read and
+    empty) nothing is any client's work, so it is told as before; else it
+    is never told in a chat, and counted apart in :func:`older_chat_words`
+    (never "for clients", which nobody knows). The owner's own page tells
+    every task."""
     from . import records_day_wall as DW
 
+    rows = list(rows or ())
+    if not rows:
+        return [], "", 0
     roots: dict[str, str] = {}
-    return DW.rows_told(_engine(platform), turn_wall, rows,
-                        lambda r: _agent_task_place(platform, r, roots), "queued task")
+    older: set[int] = set()
+    try:
+        places = {id(r): _agent_task_place(platform, r, roots, older) for r in rows}
+    except Exception:  # noqa: BLE001 — unsure: none told
+        log.warning("queued tasks could not be placed for the client wall", exc_info=True)
+        return [], DW.left_out_words(len(rows), "queued task", in_client=False, wall_ok=False), len(rows)
+    engine = _engine(platform)
+    turn, phone = turn_wall
+    walled = DW.DayWall.of(engine, turn, phone=phone)
+    placed = [r for r in rows if id(r) not in older]
+    kept, left, n = DW.rows_told(engine, turn_wall, placed, lambda r: places[id(r)], "queued task", walled=walled)
+    old = [r for r in rows if id(r) in older]
+    if not old:
+        return kept, left, n
+    cmap = walled.cmap
+    no_clients = bool(getattr(walled.turn, "ok", False)) and not getattr(cmap, "confirmed", ()) \
+        and not getattr(cmap, "waiting", ())
+    if walled.open or no_clients:
+        ids = {id(r) for r in kept} | {id(r) for r in old}
+        return [r for r in rows if id(r) in ids], left, n
+    ids = {id(r) for r in kept}
+    return [r for r in rows if id(r) in ids], " ".join(w for w in (left, older_chat_words(len(old))) if w), n + len(old)
 
 
 def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:

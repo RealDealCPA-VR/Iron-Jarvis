@@ -293,3 +293,95 @@ async def test_a_task_queued_from_another_clients_chat_is_never_answered_nor_nam
     with _in_larkspur(p, c, "start the hedge task anyway"):
         own = await tool.execute({"task": "hedge plan", "answer": "start_anyway"}, _ctx(p, c.lark))
     assert own.ok and _choice(p, lark) == "anyway", _said(own)
+
+
+# --------------------------------------------------------------------------- #
+# An older chat-queued task (no chat kept with it): honest words, and a PC
+# with no clients still answers it from chat
+# --------------------------------------------------------------------------- #
+
+FOR_CLIENTS = "for clients"
+
+
+def _older_chat_task(p, words: str, *, retried: bool = False):
+    """A task queued from a chat before the chat was kept with it (source
+    "agent:chat", nothing recorded), or a retried copy of one."""
+    rec, _ = p.assignments.create("builder", words, source="agent:chat")
+    if retried:
+        assert p.assignments.cancel(rec.id) is not None
+        rec = p.assignments.retry(rec.id)
+        assert rec is not None and rec.source.startswith("retry:"), rec
+    assert p.assignments.set_forecast(rec.id, _agent_held()) is not None
+    return rec
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["words", "id"])
+async def test_with_no_clients_an_older_chat_task_is_still_answered_from_chat(tmp_path, by):
+    """H-40 review: on a PC with no clients nothing is any client's work, so
+    a task queued from a chat before the chat was kept is answered from a
+    chat as before, and nobody hears it was left out "for clients"."""
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    plain = tmp_path / "Odd jobs"
+    plain.mkdir()
+    old = _older_chat_task(p, "Glaze the kiln shelf notes")
+    tool = p.registry.get("night_task_answer")
+    with wall.turn_scope(wall.turn_wall(p.engine, str(plain), "start the kiln task anyway")):
+        res = await tool.execute({"task": "kiln shelf" if by == "words" else old.id, "answer": "start_anyway"},
+                                 _ctx(p, plain))
+    said = _said(res)
+    assert res.ok and _choice(p, old) == "anyway", said
+    assert FOR_CLIENTS not in said and OTHER_CLIENTS not in said, said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retried", [False, True])
+async def test_in_a_clients_chat_an_older_chat_task_is_left_out_in_honest_words(tmp_path, retried):
+    """With clients, a task queued from a chat before the chat was kept (or
+    a retried copy of one) could be any client's: it is never answered nor
+    named in a client's chat, and the one sentence says what it is and
+    where to answer it, never that it is "from other clients' work"."""
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    old = _older_chat_task(p, "Glaze the kiln shelf notes", retried=retried)
+    tool = p.registry.get("night_task_answer")
+    with _in_larkspur(p, c, "start the kiln task anyway"):
+        by_words = await tool.execute({"task": "kiln shelf", "answer": "start_anyway"}, _ctx(p, c.lark))
+        by_id = await tool.execute({"task": old.id, "answer": "start_anyway"}, _ctx(p, c.lark))
+    for res in (by_words, by_id):
+        said = _said(res)
+        assert not res.ok and "kiln" not in said.lower() and old.id not in said, said
+        assert RB.older_chat_words(1) in said, said
+        assert OTHER_CLIENTS not in said and FOR_CLIENTS not in said, said
+    assert _choice(p, old) is None, "a task of unknown client was answered from Larkspur's chat"
+
+
+@pytest.mark.asyncio
+async def test_a_runs_task_asked_in_another_clients_chat_is_never_answered(tmp_path):
+    """An agent run queued the task (source agent:<run>) while working for
+    Mossgiel's saved chat; the run's own folder belongs to nobody. The chat
+    it was asked in decides: Larkspur's chat never answers it."""
+    from iron_jarvis.assignments.tools import ASKED_IN_THREAD
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    with session_scope(p.engine) as db:
+        db.add(ChatThreadRecord(id="chat_moss", title="Glaze orders",
+                                setup_json=json.dumps({"workspace_dir": str(c.moss)})))
+        db.commit()
+    moss, _ = p.assignments.create("builder", "Glaze the kiln shelf notes", source="agent:run_nobody",
+                                   payload={ASKED_IN_THREAD: "chat_moss"})
+    assert p.assignments.set_forecast(moss.id, _agent_held()) is not None
+    tool = p.registry.get("night_task_answer")
+    with _in_larkspur(p, c, "start the kiln task anyway"):
+        res = await tool.execute({"task": "kiln shelf", "answer": "start_anyway"}, _ctx(p, c.lark))
+    said = _said(res)
+    assert not res.ok and "kiln" not in said.lower() and OTHER_CLIENTS in said, said
+    assert _choice(p, moss) is None

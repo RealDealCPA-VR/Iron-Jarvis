@@ -137,9 +137,12 @@ said in words now finds only that client's own tasks: a night task on
 **Tonight**, and now also a task queued for an agent (its folder, the
 project it belongs to, and the run or the chat that asked for it decide
 whose it is). A task an agent queued from a chat before this version, whose
-chat was not kept with it, is not answered from a chat at all:
-press **Start anyway** or **Wait for the reset** on the task itself, in the
-list of the agents' tasks.
+chat was not kept with it (or a retried copy of one), could be any client's:
+once you have clients it is not answered from a chat, and the chat says so
+in one sentence that names nobody and says where to answer it: press
+**Start anyway** or **Wait for the reset** on the task itself, under
+**Queued** in its agent's **Inbox** on the **Agents** page. On a PC with no
+clients it is answered from chat as before.
 Another client's task is never answered from there, whether it is named by
 its words or by its id, and it is never named in the list said when nothing
 matches. Until now an agent's queued task of another client could be
