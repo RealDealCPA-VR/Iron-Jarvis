@@ -417,6 +417,24 @@ def test_a_sign_in_is_known_in_any_case_and_written_the_long_way_on_windows(tmp_
     assert SI.held(long_way + str(tmp_path / "other"), known=[("C", str(signin))]) == ""
 
 
+@pytest.mark.skipif(os.name != "nt", reason="an admin share (\\\\localhost\\C$) is a Windows spelling")
+def test_a_sign_in_is_known_through_this_pcs_admin_share_on_windows(tmp_path, monkeypatch):
+    """H-40 part B (the H-39 validator): ``\\\\localhost\\C$\\…`` (and
+    ``127.0.0.1``, this PC's own name, the long-way UNC form) is this PC's
+    own drive: a copy written that way that holds a sign-in is known. Another
+    computer's share is not this PC's."""
+    monkeypatch.setenv("COMPUTERNAME", "KILNPC")
+    signin = tmp_path / "ws" / "signin"
+    signin.mkdir(parents=True)
+    drive, rest = str(signin)[0], str(signin)[3:]
+    for host in ("localhost", "LOCALHOST", "127.0.0.1", "kilnpc"):
+        for path in (f"\\\\{host}\\{drive}$\\{rest}", f"\\\\{host}\\{drive.lower()}$\\{rest}",
+                     f"\\\\?\\UNC\\{host}\\{drive}$\\{rest}"):
+            assert SI.held(path, known=[("C", str(signin))]) == "C", path
+            assert SI.held(str(signin), known=[("C", path)]) == "C", path
+    assert SI._plain(f"\\\\otherpc\\{drive}$\\{rest}").startswith("\\\\otherpc")  # noqa: SLF001
+
+
 def test_claude_codes_account_file_in_the_home_is_a_sign_in(no_sign_ins, monkeypatch, tmp_path):
     """H-39 (validator V1 on 29-e): Claude Code keeps its account in
     ``~/.claude.json`` (beside, not inside, its own folder): a copy that IS

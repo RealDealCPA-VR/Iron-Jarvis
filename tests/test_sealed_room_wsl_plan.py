@@ -305,6 +305,13 @@ CHANGES_WINDOWS = [
     [WSL, "--distribution", "IronJarvisRoom-abcdef", "-s", "Ubuntu"],
     [WSL, "--set-default-version", "1"],
     [WSL, "--SET-VERSION", "Ubuntu", "1"],
+    # H-40 part B (the H-39 validator): these got through before.
+    [WSL, "--setdefault", "Ubuntu"],
+    [WSL, "--export", "Ubuntu", "x.tar"],
+    [WSL, "--set-sparse", "Ubuntu", "true"],
+    [WSL, "--terminate", "Ubuntu"],
+    [WSL, "-t", "Ubuntu"],
+    [WSL, "--terminate"],
 ]
 
 

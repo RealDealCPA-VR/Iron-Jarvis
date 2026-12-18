@@ -57,17 +57,35 @@ GITHUB = "the GitHub CLI's sign-in"
 _DEVICE_PREFIX = re.compile(r"^[\\/]{2}[?.][\\/](UNC[\\/])?", re.I)
 
 
+#: H-40 part B (the H-39 validator): this PC's own drive through its admin
+#: share, ``\\localhost\C$\…`` (also ``127.0.0.1``, ``::1`` and this PC's
+#: own name), is that drive.
+_ADMIN_SHARE = re.compile(r"^[\\/]{2}([^\\/]+)[\\/]([A-Za-z])\$(?:[\\/]|$)")
+
+
+def _this_pc(host: str) -> bool:
+    low = host.strip("[]").lower()
+    own = str(os.environ.get("COMPUTERNAME") or "").lower()
+    return (low in ("localhost", "::1", "0--1.ipv6-literal.net") or bool(re.fullmatch(r"127(\.\d{1,3}){3}", low))
+            or bool(own and low in (own, own + ".")))
+
+
 def _plain(text: str) -> str:
     """A Windows path without its long-way prefix (H-39: one spelling of a
-    folder that ``realpath`` keeps as written), so it compares with the same
-    folder written plainly. Off Windows the text as written. PURE."""
+    folder that ``realpath`` keeps as written), and this PC's admin share
+    as its drive (H-40), so it compares with the same folder written
+    plainly. Off Windows the text as written. PURE but for reading this
+    PC's name."""
     if os.name != "nt":
         return text
     m = _DEVICE_PREFIX.match(text)
-    if not m:
-        return text
-    rest = text[m.end():]
-    return "\\\\" + rest if m.group(1) else rest
+    if m:
+        rest = text[m.end():]
+        text = "\\\\" + rest if m.group(1) else rest
+    share = _ADMIN_SHARE.match(text)
+    if share and _this_pc(share.group(1)):
+        return f"{share.group(2)}:\\" + text[share.end():]
+    return text
 
 
 def _norm(p: Any) -> str:

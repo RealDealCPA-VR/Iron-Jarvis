@@ -173,6 +173,9 @@ NEVER_WSL_ARGS: tuple[str, ...] = (
     "--install", "--update", "--set-default", "--set-default-version", "--set-version", "--enable",
     "--mount", "--manage", "--shutdown", "dism", "Enable-WindowsOptionalFeature", "--unregister",
     "--uninstall", "--enable-wsl1",
+    # H-40 part B, the H-39 validator: the old spelling of --set-default,
+    # copying a Linux out, and changing how its disk grows.
+    "--setdefault", "--export", "--set-sparse",
 )
 #: H-39: Windows' Linux layer's SHORT switches that do what a word of
 #: :data:`NEVER_WSL_ARGS` does (``-s`` names the default Linux). Read only in
@@ -182,6 +185,10 @@ NEVER_WSL_ARGS: tuple[str, ...] = (
 NEVER_WSL_SHORT: tuple[str, ...] = ("-s",)
 #: Where ``wsl.exe``'s own switches end and the program inside begins.
 _EXEC_SWITCHES: tuple[str, ...] = ("--exec", "-e", "--")
+#: H-40 part B: stopping a Linux (``--terminate`` / ``-t``) is let through
+#: only for Iron Jarvis's OWN small Linux (``stop_small_linux``); never the
+#: user's own Linux.
+_STOP_SWITCHES: tuple[str, ...] = ("--terminate", "-t")
 
 # --------------------------------------------------------------------------- #
 # the room's socket filter (review of 29-d)
@@ -486,6 +493,10 @@ def check_args(argv: "list[str]") -> "list[str]":
             # H-39: ``-s X`` makes X the default Linux (any case: the safe side).
             if low in NEVER_WSL_SHORT:
                 raise R.RoomRefused("Iron Jarvis never changes Windows' own Linux layer itself.")
+            if low in _STOP_SWITCHES or low.startswith(_STOP_SWITCHES[0] + "="):
+                name = low.split("=", 1)[1] if "=" in low else (str(argv[i + 1]) if i + 1 < len(argv) else "")
+                if not (_SAFE_NAME.match(name) and name.lower().startswith(DISTRO_PREFIX.lower())):
+                    raise R.RoomRefused("Iron Jarvis never changes Windows' own Linux layer itself.")
             if low in _EXEC_SWITCHES:
                 own = False
     return argv
