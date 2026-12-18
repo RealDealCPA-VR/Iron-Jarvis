@@ -540,6 +540,22 @@ def test_a_setup_over_a_small_linux_of_an_older_base_says_how_to_remove_it(windo
     assert not any(c[1] in ("--import", "--terminate", "--unregister") for c in windows.fake.calls)
 
 
+def test_a_setup_over_a_small_linux_with_no_record_of_its_base_says_so(windows, monkeypatch):
+    """Review of H-39: a registered small Linux whose ``imported.json`` is
+    gone (its sealed-room folder deleted before it was removed) is refused
+    the same way, but in words that do not claim an older base."""
+    _ready(windows)
+    RW.imported_path(windows.home).unlink(missing_ok=True)
+    monkeypatch.setattr(RW, "measure", lambda home, wsl=None, machine=None: pytest.fail("never measured"))
+    job = RW.Setup(windows.home, opener=_opener(b""))
+    job.start()
+    job.wait(30)
+    assert job.view()["state"] == RW.FAILED
+    assert job.view()["words"] == f"The sealed room was not set up: {RW.NO_BASE_SETUP}.", job.view()
+    assert "older base" not in RW.NO_BASE_SETUP and "remove it as the Handbook says" in RW.NO_BASE_SETUP
+    assert not any(c[1] in ("--import", "--terminate", "--unregister") for c in windows.fake.calls)
+
+
 def test_the_linux_layer_off_is_said_with_microsofts_page_and_never_set_up(windows):
     windows.fake.layer = False
     st = R.status()

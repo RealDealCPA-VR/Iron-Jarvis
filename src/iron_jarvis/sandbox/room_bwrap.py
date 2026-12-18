@@ -181,19 +181,32 @@ MEMORY_KB = R.MEMORY_MB * 1024
 #: How many programs (and their threads) the room may run at once: the
 #: Docker room's ``--pids-limit``.
 PROGRAMS = R.PIDS_LIMIT
+#: The shell's own user-namespace map, read inside the room.
+UID_MAP = "/proc/self/uid_map"
+#: That map in the PC's own user namespace (every id to itself): a room
+#: bubblewrap gave no namespace of its own.
+PC_UID_MAP = "0 0 4294967295"
 #: Inside every room of this kind (bubblewrap's on Linux and the small
 #: Linux's on Windows, which builds its line with :func:`room_argv`), before
-#: the command: each program is held to :data:`MEMORY_KB`, and — where the
-#: Linux core counts a room's programs apart from the PC's (5.14 or later:
-#: before that the count is of ALL the user's programs on the PC, so a busy
-#: desktop could stop the room's) — the room to :data:`PROGRAMS` programs.
-#: Lowering a limit is always allowed; a failure leaves the PC's own (never
-#: a refused command). ``dash`` (Debian's and Ubuntu's ``sh``) names the
-#: process limit ``-p``. Then the same wrapper as every room (``room.WRAPPER``).
+#: the command: each program is held to :data:`MEMORY_KB`, and — only where
+#: the Linux core counts the room's programs apart from the PC's — the room
+#: to :data:`PROGRAMS` programs. That needs BOTH a core of 5.14 or later (the
+#: count is per user namespace from then on) AND a user namespace of the
+#: room's own (review of H-39: ``--unshare-all`` only TRIES one, and a
+#: setuid bubblewrap on a PC that refuses unprivileged ones goes on without,
+#: leaving the room in the PC's). Anywhere else the count is ALL the user's
+#: programs on the PC, so a busy desktop could stop the room's: the PC's own
+#: limit stays. Lowering a limit is always allowed; a failure leaves the
+#: PC's own (never a refused command). ``dash`` (Debian's and Ubuntu's
+#: ``sh``) names the process limit ``-p``. Then the same wrapper as every
+#: room (``room.WRAPPER``).
 LIMITS_SCRIPT = (
     f"ulimit -d {MEMORY_KB} 2>/dev/null; "
+    f"ij_a=; ij_b=; ij_c=; read -r ij_a ij_b ij_c ij_x 2>/dev/null < {UID_MAP}; "
     'case "$(uname -r 2>/dev/null)" in [0-4].*|5.[0-9].*|5.1[0-3].*|"") ;; '
-    f"*) ulimit -u {PROGRAMS} 2>/dev/null || ulimit -p {PROGRAMS} 2>/dev/null;; esac; "
+    f'*) case "$ij_a $ij_b $ij_c" in "{PC_UID_MAP}"|"  ") ;; '
+    f"*) ulimit -u {PROGRAMS} 2>/dev/null || ulimit -p {PROGRAMS} 2>/dev/null;; esac;; esac; "
+    "unset ij_a ij_b ij_c ij_x; "
 )
 #: The same two limits read back (``dash``, Debian's and Ubuntu's ``sh``,
 #: names the process limit ``-p``; bash and busybox ``-u``).
@@ -501,7 +514,8 @@ def limits_words(prefix: "list[str] | None" = None) -> str:
         return (f"Each command and everything it starts may use at most {R.MEMORY_MB // 1024} GB of memory, "
                 f"{R.CPUS} processors and {R.PIDS_LIMIT} programs, like a room made by Docker or Podman.")
     return (f"Each program in the room may use at most {R.MEMORY_MB // 1024} GB of memory, and the room at most "
-            f"{R.PIDS_LIMIT} programs at once where the PC's Linux core is 5.14 or later; this PC does not let Iron "
+            f"{R.PIDS_LIMIT} programs at once where the PC's Linux core is 5.14 or later and bubblewrap keeps the "
+            "room's users apart from the PC's (most PCs); this PC does not let Iron "
             "Jarvis limit the room as a whole, so the memory of all its programs together and the processors it "
             "uses are not limited.")
 
@@ -1017,9 +1031,12 @@ def self_check() -> dict[str, Any]:
         proofs["home_not_visible"] = own_home_empty and all(n in allowed for n in in_real_home)
         proofs["no_network"] = interfaces(sh("cat /proc/net/dev").stdout) == ["lo"]
         # H-39: what the room's own limits read inside it (not a proof: a PC
-        # whose Linux core is older than 5.14 keeps its own process limit).
+        # whose Linux core is older than 5.14, or a room with no user
+        # namespace of its own, keeps the PC's process limit).
         lim = [ln.strip() for ln in sh(LIMITS_READ).stdout.splitlines() if ln.strip()]
+        own_map = " ".join(sh(f"cat {UID_MAP} 2>/dev/null").stdout.split()[:3])
         out["limits"] = {"memory_kb": lim[0] if lim else "", "programs": lim[1] if len(lim) > 1 else "",
+                         "own_namespace": bool(own_map) and own_map != PC_UID_MAP,
                          "whole_room": bool(limits_prefix()), "words": limits_words()}
         marker = f"ij-stop-{token}"
         stopped = sh(f"sleep 120 # {marker}", 30.0,
@@ -1048,7 +1065,8 @@ def self_check() -> dict[str, Any]:
 __all__ = [
     "AS_ADMIN", "BLOCKED", "BwrapRoom", "FIX_AS_ADMIN", "FIX_HOME_IN_SYSTEM", "HOME_IN_SYSTEM", "IN_SYSTEM_FOLDER",
     "KIND", "LABEL", "LIMITS_SCRIPT", "LINK_IN_COPY", "MEMORY_KB", "NAMES", "NEVER_FLAGS", "NOT_FOUND", "NO_ROOM",
-    "OPEN_NETWORK", "PROGRAMS", "PROOFS", "ROOM_WRAPPER", "SCOPE_PROPERTIES", "SLOW", "SYSTEM_DIRS", "UNCHECKED",
+    "OPEN_NETWORK", "PC_UID_MAP", "PROGRAMS", "PROOFS", "ROOM_WRAPPER", "SCOPE_PROPERTIES", "SLOW", "SYSTEM_DIRS",
+    "UID_MAP", "UNCHECKED",
     "WEAKER", "forget_limits", "limits_prefix", "limits_words", "scope_argv", "scope_env",
     "as_admin", "base_args", "borrowed", "engine", "env_args", "find", "fix_words", "home_misfit",
     "in_system_folder", "interfaces", "misfit", "on_linux", "probe", "probe_argv", "room_argv", "room_env",

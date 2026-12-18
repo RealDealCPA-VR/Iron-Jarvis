@@ -289,6 +289,14 @@ OLD_BASE_SETUP = (
     "Iron Jarvis's own small Linux on this PC was made from an older base than this version uses; remove it "
     "as the Handbook says (the sealed room on Windows, removing it) and set it up again"
 )
+#: Review of H-39: the same refusal when this home keeps no record of the
+#: base at all (its sealed-room folder was deleted before the small Linux
+#: was removed): it never claims an older base.
+NO_BASE_SETUP = (
+    "Iron Jarvis's own small Linux on this PC has no record of what it was made from (its sealed-room folder "
+    "may have been deleted); remove it as the Handbook says (the sealed room on Windows, removing it) and set "
+    "it up again"
+)
 #: What Settings and the doctor say beside "ready (Iron Jarvis's own small Linux)".
 NOTE = (
     "A small Linux of Iron Jarvis's own, in Windows' own Linux layer: each task's commands see only their own "
@@ -1402,7 +1410,10 @@ class Setup:
                     raise SetupRefused(IN_USE.rstrip("."))
                 # H-39: one made from another base is never set up over (its
                 # record would never be ready); the user removes it first.
-                if not base_is_pinned(read_imported(self.home), self.machine):
+                base = read_imported(self.home)
+                if base is None:
+                    raise SetupRefused(NO_BASE_SETUP)
+                if not base_is_pinned(base, self.machine):
                     raise SetupRefused(OLD_BASE_SETUP)
             if not there:
                 self._set(step="download")
@@ -1548,6 +1559,6 @@ __all__ = [
     "SETUP_WORDS", "SOURCE", "UNMOUNT_SCRIPT", "WSL_CONF", "Setup", "SetupRefused", "WslRoom",
     "as_user_argv", "b64", "base_spec", "check_args", "check_room_output", "distro_name", "drive_mounts", "engine",
     "find", "import_argv", "read_imported", "write_imported", "launch_argv", "measure", "misfit", "mount", "probe", "probe_line", "read_record",
-    "OLD_BASE", "OLD_BASE_SETUP", "base_is_pinned", "record_ok", "room_line", "self_check", "setup_for", "setup_view", "unmount", "windows_mounts",
+    "NO_BASE_SETUP", "OLD_BASE", "OLD_BASE_SETUP", "base_is_pinned", "record_ok", "room_line", "self_check", "setup_for", "setup_view", "unmount", "windows_mounts",
     "write_record",
 ]

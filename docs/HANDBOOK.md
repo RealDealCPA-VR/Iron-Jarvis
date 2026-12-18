@@ -136,9 +136,11 @@ held everything in it to 4 GB of memory, two processors and 512 programs.
 The other two rooms now have limits too:
 
 - **On Linux, the room bubblewrap makes:** each program in the room may use
-  at most 4 GB of memory, and the room may run at most 512 programs at once
-  (on a PC whose system core is Linux 5.14 or later; on an older one the PC's
-  own limit stays, because there the count would include all your other
+  at most 4 GB of memory (memory a program sets aside counts, even before it
+  uses it), and the room may run at most 512 programs at once (on a PC whose
+  system core is Linux 5.14 or later and where bubblewrap keeps the room's
+  users apart from the PC's, as it does on most PCs; elsewhere the PC's own
+  limit stays, because there the count would include all your other
   programs). Where the PC lets Iron Jarvis put a command in a group of its
   own (systemd, which many Linux PCs use, can do this), the whole command
   and everything it starts is held to 4 GB of memory, two processors and
@@ -149,9 +151,10 @@ The other two rooms now have limits too:
   limited. `ironjarvis room-check --bubblewrap`
   prints which of the two holds on your PC.
 - **On Windows, Iron Jarvis's own small Linux:** each program in the room
-  may use at most 4 GB of memory, and the room may run at most 512 programs
-  at once (where Windows' Linux layer is Linux 5.14 or later, as an up to
-  date one is; an older one keeps its own limit). Windows itself keeps the whole small Linux within its own share
+  may use at most 4 GB of memory (memory a program sets aside counts too),
+  and the room may run at most 512 programs at once (where Windows' Linux
+  layer is Linux 5.14 or later, as an up to date one is, and the room's
+  users are kept apart; otherwise its own limit stays). Windows itself keeps the whole small Linux within its own share
   of the PC's memory, as it does for any Linux in its Linux layer.
 
 A command that goes past a limit fails in the room, as it would on a PC that
@@ -1365,7 +1368,8 @@ shares this PC's system core with your other programs, so it is weaker than a
 sealed room made by Docker or Podman.*
 
 **Limits.** Since v1.763.2 each program in the room may use at most 4 GB of
-memory, the room at most 512 programs, and, where the PC allows it, the whole
+memory, the room at most 512 programs (on a Linux core of 5.14 or later, where
+the room's users are kept apart from the PC's), and, where the PC allows it, the whole
 command at most two processors and 4 GB together (see "The sealed rooms'
 last loose ends").
 

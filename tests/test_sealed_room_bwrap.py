@@ -1259,8 +1259,11 @@ def test_the_five_proofs_of_room_check_hold_in_a_room_bubblewrap_makes(monkeypat
     assert out["limits"]["memory_kb"] == str(RB.MEMORY_KB), out
     release = os.uname().release
     major, minor = (int(x) for x in release.split(".")[:2])
-    if (major, minor) >= (5, 14):
+    # Review of H-39: the room's own user namespace, read inside it.
+    assert out["limits"]["own_namespace"] in (True, False), out
+    if (major, minor) >= (5, 14) and out["limits"]["own_namespace"]:
         assert out["limits"]["programs"] == str(RB.PROGRAMS), (release, out)
+    print("room's own user namespace:", out["limits"]["own_namespace"], "core:", release)
     assert out["limits"]["whole_room"] is False and "4 GB" in out["limits"]["words"]
 
 
@@ -1417,8 +1420,8 @@ def test_every_bubblewrap_room_holds_each_program_to_the_docker_rooms_limits():
     assert RB.MEMORY_KB == R.MEMORY_MB * 1024 == 4194304 and RB.PROGRAMS == R.PIDS_LIMIT == 512
     assert RB.ROOM_WRAPPER == RB.LIMITS_SCRIPT + R.WRAPPER
     assert RB.LIMITS_SCRIPT.startswith("ulimit -d 4194304 2>/dev/null; ")
-    assert "*) ulimit -u 512 2>/dev/null || ulimit -p 512 2>/dev/null;; esac; " in RB.LIMITS_SCRIPT
-    for old in ("[0-4].*", "5.[0-9].*", "5.1[0-3].*"):
+    assert "*) ulimit -u 512 2>/dev/null || ulimit -p 512 2>/dev/null;; esac;; esac; " in RB.LIMITS_SCRIPT
+    for old in ("[0-4].*", "5.[0-9].*", "5.1[0-3].*", f'"{RB.PC_UID_MAP}"', RB.UID_MAP):
         assert old in RB.LIMITS_SCRIPT.split("ulimit -u")[0], old
     argv = _line()
     assert argv[argv.index("-c") + 1] == RB.ROOM_WRAPPER  # every command
@@ -1430,24 +1433,78 @@ def test_every_bubblewrap_room_holds_each_program_to_the_docker_rooms_limits():
     assert R.WRAPPER.startswith("echo $$")
 
 
+#: A room's own user namespace as bubblewrap maps it (the user's own id to
+#: itself), and the PC's whole one (every id to itself: no namespace of the
+#: room's own, as under a setuid bubblewrap where the PC refuses one).
+OWN_MAP = "      1000       1000          1\n"
+PC_MAP = "         0          0 4294967295\n"
+
+
+def _posix_sh() -> "str | None":
+    if os.name != "nt":
+        return "/bin/sh" if os.path.isfile("/bin/sh") else None
+    from iron_jarvis.sandbox import git_bash
+
+    found = git_bash.find()
+    return found.path if found else None
+
+
+@pytest.mark.parametrize("release,uid_map,limited", [
+    ("6.8.0-51-generic", OWN_MAP, True), ("5.14.0-1", OWN_MAP, True), ("5.13.9", OWN_MAP, False),
+    ("4.19.0", OWN_MAP, False), ("6.8.0-51-generic", PC_MAP, False), ("5.15.0", PC_MAP, False),
+    ("6.8.0-51-generic", None, False), ("6.8.0-51-generic", "", False),
+])
+def test_the_program_limit_needs_the_rooms_own_user_namespace_on_a_core_of_5_14_or_later(
+        tmp_path, release, uid_map, limited):
+    """Review of H-39: from 5.14 the program limit counts per user namespace,
+    so it is the ROOM's count only where bubblewrap gave the room its own.
+    A setuid bubblewrap on a PC that refuses one (``--unshare-all`` tries,
+    then goes on without) leaves the room in the PC's: there the count is
+    every program the user runs, and the PC's own limit stays. The memory
+    limit holds everywhere. ``ulimit`` and ``uname`` are the shell's own
+    stand-ins here, so the decision runs under any POSIX shell."""
+    import subprocess
+
+    sh = _posix_sh()
+    if sh is None:
+        pytest.skip("no POSIX shell on this PC")
+    assert RB.UID_MAP in RB.LIMITS_SCRIPT and RB.PC_UID_MAP == "0 0 4294967295"
+    fake = tmp_path / "uid_map"
+    if uid_map is not None:
+        fake.write_text(uid_map, encoding="utf-8", newline="\n")
+    script = RB.LIMITS_SCRIPT.replace(RB.UID_MAP, fake.as_posix())
+    stand_ins = f'ulimit() {{ echo "ulimit $*"; }}; uname() {{ echo "{release}"; }}; '
+    got = subprocess.run([sh, "-c", stand_ins + script + "echo end"], capture_output=True, text=True,
+                         timeout=30).stdout.splitlines()
+    assert got[0] == f"ulimit -d {RB.MEMORY_KB}" and got[-1] == "end", got
+    assert (f"ulimit -u {RB.PROGRAMS}" in got) is limited, (release, uid_map, got)
+
+
 @pytest.mark.skipif(not os.path.isfile("/bin/sh") or os.name == "nt", reason="read by a Linux shell")
 @pytest.mark.parametrize("release,programs", [("6.8.0-51-generic", "512"), ("5.15.0", "512"),
                                               ("5.14.0-1", "512"), ("5.13.9", "same"), ("5.4.0-200", "same"),
                                               ("4.19.0", "same")])
-def test_the_limits_read_back_in_a_shell_as_the_linux_core_allows(tmp_path, release, programs):
+@pytest.mark.parametrize("uid_map", [OWN_MAP, PC_MAP])
+def test_the_limits_read_back_in_a_shell_as_the_linux_core_allows(tmp_path, release, programs, uid_map):
     """The limits script under a real shell, with ``uname`` answering each
-    Linux core: 4 GB a program always, 512 programs only from 5.14 on (an
-    older core counts the user's whole PC; the PC's own limit stays)."""
+    Linux core and the room's user namespace its own or the PC's: 4 GB a
+    program always, 512 programs only from 5.14 on AND in a namespace of the
+    room's own (an older core, or the PC's namespace, counts the user's
+    whole PC; the PC's own limit stays)."""
     import subprocess
 
     fake = tmp_path / "bin"
     fake.mkdir()
     (fake / "uname").write_text(f"#!/bin/sh\necho {release}\n", encoding="utf-8")
     os.chmod(fake / "uname", 0o755)
+    (tmp_path / "uid_map").write_text(uid_map, encoding="utf-8")
+    if uid_map == PC_MAP:
+        programs = "same"
     env = {"PATH": f"{fake}:/usr/bin:/bin"}
     before = subprocess.run(["/bin/sh", "-c", "ulimit -u 2>/dev/null || ulimit -p"], capture_output=True, text=True,
                             env=env, timeout=30).stdout.strip()
-    got = subprocess.run(["/bin/sh", "-c", RB.LIMITS_SCRIPT + RB.LIMITS_READ], capture_output=True,
+    script = RB.LIMITS_SCRIPT.replace(RB.UID_MAP, str(tmp_path / "uid_map"))
+    got = subprocess.run(["/bin/sh", "-c", script + RB.LIMITS_READ], capture_output=True,
                          text=True, env=env, timeout=30).stdout.split()
     assert got[0] == str(RB.MEMORY_KB), got
     assert got[1] == (before if programs == "same" else programs), (release, before, got)
