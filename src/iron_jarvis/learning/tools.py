@@ -70,7 +70,7 @@ def client_guard(engine: Any, text: Any) -> tuple[str, str]:
         if not getattr(turn, "ok", True):
             return ("Your clients could not be read, so this preference was not kept; try again in a moment.", "")
         try:
-            cmap = S.load_map(engine)
+            cmap = S.load_wall_map(engine)
         except C.ClientError:
             return ("Your clients could not be read, so this preference was not kept; try again in a moment.", "")
         table = {**dict(getattr(cmap, "names", {}) or {}), **dict(getattr(cmap, "waiting_names", {}) or {})}

@@ -331,7 +331,7 @@ def for_client(platform: Any, client_id: str, status: str) -> "dict[str, Any] | 
     try:
         if engine is None:
             raise RuntimeError("there is no record")
-        cmap = _store.load_map(engine)
+        cmap = _store.load_wall_map(engine)
         refresh_client(engine, cmap, cid)
         with session_scope(engine) as db:
             rows = list(db.exec(
@@ -368,7 +368,7 @@ def one_pass(platform: Any, *, limit: int = PASS_CLIENTS,
     engine = getattr(platform, "engine", None)
     if engine is None:
         return {"looked": 0, "rebuilt": 0, "more": False}
-    cmap = _store.load_map(engine)
+    cmap = _store.load_wall_map(engine)
     ids = sorted({r.client_id for r in cmap.confirmed})
     with ROLLUP_LOCK, session_scope(engine) as db:
         kept = {str(k) for k in db.exec(select(WorkRollup.scope_key).where(WorkRollup.scope == ROLLUP_CLIENT))}

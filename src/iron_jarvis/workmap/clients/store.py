@@ -348,6 +348,23 @@ def load_map(engine: Any) -> ClientMap:
     return cmap
 
 
+def load_wall_map(engine: Any) -> ClientMap:
+    """The client list as EVERY wall reads it: :func:`load_map` where it
+    really is (``real.real_map``: each confirmed folder and waiting home ALSO
+    by its real path, junctions and links followed, 8.3 names made long).
+    The record keeps a folder another app wrote where it really is
+    (``reported._paths``, ``mcpserver/app_work.task_folder``), so a wall that
+    compared it with the list AS RECORDED would find no owner for a client
+    the owner added by a junction or a short name (H-37 review round 4). Only
+    the list's own screens read :func:`load_map` itself
+    (``tests/test_h37_real_folders.py`` names them). BLOCKING (the list's own
+    folders, never another computer's). Raises ``ClientsUnreadable`` as
+    :func:`load_map` does (callers fail closed)."""
+    from .real import real_map
+
+    return real_map(load_map(engine))
+
+
 def _pref_view(r: Any) -> dict[str, Any]:
     try:
         evidence = json.loads(r.evidence_json or "[]")
@@ -1574,6 +1591,7 @@ __all__ = [
     "homes_of",
     "keep_preference",
     "load_map",
+    "load_wall_map",
     "preferences",
     "publish",
     "question_for_turn",

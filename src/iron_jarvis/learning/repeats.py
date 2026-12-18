@@ -1454,7 +1454,7 @@ def reread_work(engine: Any, evidence: dict[str, Any]
                   if isinstance(u, dict) and u.get("work")]
         if not wanted:
             return []
-        cmap = client_store.load_map(engine)
+        cmap = client_store.load_wall_map(engine)
         rows = {str(r["id"]): r for r in lookup.repeat_rows(SimpleNamespace(engine=engine, config=None),
                                                              datetime.now(timezone.utc), ids=wanted)}
         chats = _tool_chat(engine, list(rows.values()))
@@ -1491,7 +1491,7 @@ def owner_now(engine: Any, evidence: dict[str, Any]) -> "str | None":
         from ..workmap.clients import store as client_store
         from ..workmap.clients.wall import session_owners, thread_owners
 
-        cmap = client_store.load_map(engine)
+        cmap = client_store.load_wall_map(engine)
         wanted = [u for u in (evidence.get("units") or []) if isinstance(u, dict)]
         if not wanted:
             return None
@@ -1751,7 +1751,7 @@ def detect(platform: Any, *, now: "datetime | None" = None, night: str = "") -> 
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone.utc)
         since = moment - timedelta(days=WINDOW_DAYS)
-        cmap = client_store.load_map(engine)  # RAISES when unreadable: fail closed
+        cmap = client_store.load_wall_map(engine)  # RAISES when unreadable: fail closed
         # Release 10: the runs the owner asked for are units too (grouped
         # only with runs: ``groups``).
         # 19-c: and the work record's pieces (Build › Code sessions in a

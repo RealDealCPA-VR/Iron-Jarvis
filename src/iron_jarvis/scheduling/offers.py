@@ -295,7 +295,7 @@ def _fixed_plan(platform: Any, found: list) -> "tuple[Any, str]":
         from ..workmap.clients.wall import thread_owners
 
         engine = platform.engine
-        cmap = client_store.load_map(engine)
+        cmap = client_store.load_wall_map(engine)
         ids = list(dict.fromkeys(u.ref for u, _lines, _rows in found))
         folders = thread_owners(engine, cmap, ids)
         if folders is None:

@@ -666,3 +666,117 @@ def test_a_report_kept_where_its_folder_really_is_still_finds_the_coding_tools_c
     assert reported.match_codex([rep], [chat]) == {"x1": rep}
     elsewhere = {**rep, "folder": str(_plain(tmp_path, "Elsewhere"))}
     assert reported.match_codex([elsewhere], [chat]) == {}, "the control"
+
+
+# --------------------------------------------------------------------------- #
+# H-37 review round 4: the record keeps an app's folder where it really is, so
+# EVERY wall that reads the client list itself (a suggestion told in a chat,
+# the phone guard, repeats, offers, the inbox, the client block and page,
+# rollups, standing, the work map and terminal routes) reads it where it
+# really is too (``store.load_wall_map``). Before, a client added by a
+# junction or an 8.3 name owned none of its app's work on those walls.
+# --------------------------------------------------------------------------- #
+def _app_task(tmp_path, monkeypatch, spelling):
+    """Hartleys (kept by ``spelling``) and Bensons; an app's task started in
+    Hartleys' folder by the client list's own spelling, kept where it really
+    is. ``(c, recorded, b, where, other)``."""
+    c, recorded, b = _two_clients(tmp_path, monkeypatch, spelling)
+    where, problem = app_work.task_folder(recorded)
+    assert problem == "" and _same(where, c), "kept where it really is"
+    return c, recorded, b, where, str(_plain(tmp_path, "Elsewhere"))
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_a_suggestion_about_an_apps_task_in_a_client_folder_is_never_told_in_another_clients_chat(
+        tmp_path, monkeypatch, spelling):
+    from types import SimpleNamespace
+
+    from iron_jarvis.inbox import tools as inbox_tools
+
+    _c, recorded, b, where, other = _app_task(tmp_path, monkeypatch, spelling)
+    platform = SimpleNamespace(engine=object())
+
+    def told_in(chat_folder: str) -> list[bool]:
+        items = [{"kind": "noticed", "title": "Quarterly follow-up did not finish", "extra": {"folder": f}}
+                 for f in (other, where)]
+        with wall.turn_scope(wall.turn_wall(platform.engine, chat_folder, "")):
+            inbox_tools.wall_noticed(platform, items)
+        return [not (it.get("extra") or {}).get("walled") for it in items]
+
+    assert told_in(recorded) == [True, True], (spelling, "the control: Hartleys' own chat")
+    assert told_in(str(b)) == [True, False], (spelling, "Bensons' chat")
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_a_suggestion_about_an_apps_task_in_a_client_folder_is_never_sent_to_the_phone(
+        tmp_path, monkeypatch, spelling):
+    from types import SimpleNamespace
+
+    from iron_jarvis.motivation import notice_phone
+
+    _c, _recorded, _b, where, other = _app_task(tmp_path, monkeypatch, spelling)
+    platform = SimpleNamespace(engine=object())
+    ctl = SimpleNamespace(folder=other, title="Weekly garden plan did not finish")
+    assert notice_phone.client_folder(platform, ctl) is False, "the control: nobody's work may be sent"
+    p = SimpleNamespace(folder=where, title="Quarterly follow-up did not finish")
+    assert notice_phone.client_folder(platform, p) is True, (spelling, where)
+
+
+#: The callers that may read the client list AS RECORDED (``store.load_map``
+#: itself), each for a reason that is not "whose is this folder?": the
+#: list's own module, the turn's wall (text, then ``map_for``), the client
+#: settings (they show and change the list as the owner wrote it) and the
+#: sorter (a client's folders as written, to place a file in; its owner
+#: question reads ``real_map``). Every other caller reads
+#: ``store.load_wall_map`` or wraps the list in ``wall.map_for``.
+_RECORDED_READERS = {
+    "workmap/clients/store.py",
+    "workmap/clients/wall.py",
+    "settings/records_clients.py",
+    "documents/sort_memory.py",
+}
+
+
+def test_every_wall_reads_the_client_list_where_it_really_is():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
+    call = re.compile(r"\bload_map\(")
+    found: list[str] = []
+    for f in sorted(root.rglob("*.py")):
+        rel = f.relative_to(root).as_posix()
+        text = f.read_text(encoding="utf-8").replace("\r\n", "\n")
+        for n, line in enumerate(text.split("\n"), 1):
+            if not call.search(line) or line.lstrip().startswith(("#", "def ")):
+                continue
+            if "map_for(" in line or rel in _RECORDED_READERS:
+                continue
+            found.append(f"{rel}:{n}: {line.strip()}")
+    assert found == [], "read the client list through store.load_wall_map:\n" + "\n".join(found)
+
+
+@pytest.mark.parametrize("spelling", ["a junction", "an 8.3 name"])
+def test_a_turn_where_a_client_folder_really_is_gets_the_client_block_saying_each_other_folder_once(
+        scene, tmp_path, monkeypatch, spelling):
+    from iron_jarvis.workmap.clients import block
+
+    holder: dict = {}
+    kept_as = _kept_by(spelling, _plain(tmp_path), holder)
+    c = tmp_path / "Clients Folder Longname" / "Hartleys Holdings Longname"
+    c.mkdir(parents=True)
+    recorded = kept_as(c)
+    # Hartleys' second folder is on the list by the same kind of spelling.
+    second = _plain(tmp_path, "Second Folder Longname")
+    if spelling == "an 8.3 name":
+        second_kept = _short(second)
+    else:
+        _junction(_plain(tmp_path) / "second-as", second)
+        second_kept = str(_plain(tmp_path) / "second-as")
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(
+        confirmed=[(H_ID, "Hartleys", [recorded, second_kept])]))
+    for turn_folder in (str(c), recorded):
+        text = block.client_block_or_raise(scene.platform, folder=turn_folder, local=True)
+        assert "Hartleys" in text, (spelling, turn_folder, text)
+        others = [ln[2:] for ln in text.splitlines() if ln.startswith("- ")]
+        assert others == [second_kept], (spelling, turn_folder, others)

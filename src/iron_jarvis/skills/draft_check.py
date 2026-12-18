@@ -215,7 +215,7 @@ def client_named_any_case(engine: Any, text: Any) -> bool:
     try:
         from ..workmap.clients import store
 
-        cmap = store.load_map(engine)
+        cmap = store.load_wall_map(engine)
         words = _WORD.findall(fold(text))
         tokens = set(words)
         joined = " " + " ".join(words) + " "

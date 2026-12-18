@@ -406,7 +406,7 @@ def _told(engine: Any, rows: list[Any]) -> list[Any]:
     turn = wall.current()
     if not getattr(turn, "ok", False):
         return []
-    cmap = store.load_map(engine)
+    cmap = store.load_wall_map(engine)
     if not isinstance(cmap, store.ClientMap):
         return []
     chats = [r for r in rows if str(r.thread_id or "")]

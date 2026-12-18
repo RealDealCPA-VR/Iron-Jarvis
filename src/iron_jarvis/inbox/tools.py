@@ -216,7 +216,7 @@ def wall_noticed(platform: Any, items: list[dict[str, Any]]) -> None:
         from ..workmap.clients import store, wall
 
         turn = wall.current()
-        cmap = store.load_map(platform.engine)
+        cmap = store.load_wall_map(platform.engine)
         verdicts = [
             wall.may_tell(turn, cmap, folder=str((it.get("extra") or {}).get("folder") or ""),
                           title=str(it.get("title") or ""))
@@ -621,7 +621,7 @@ def _lessons_told(platform: Any, rows: list[dict[str, Any]]) -> list[bool]:
     from ..workmap.clients import store, wall
 
     turn = wall.current()
-    cmap = store.load_map(platform.engine)
+    cmap = store.load_wall_map(platform.engine)
     return [wall.may_tell(turn, cmap, folder=str(r.get("target") or ""), title=str(r.get("title") or ""),
                           snippet=str(r.get("words") or ""))
             for r in rows]

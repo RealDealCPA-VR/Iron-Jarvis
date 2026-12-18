@@ -194,17 +194,21 @@ starting again from the sentence it was on, with the line that says why.
 **What you do.** Nothing.
 
 **In your own chats too.** A chat or task an app recorded in a client's
-folder counts as that client's when Jarvis looks up your work in a chat
-(what you worked on, your day, your work history), however the app named
-the folder and however your client list names it (plainly, through a
-linked folder or by its short name), also when you add the client after the
-app recorded the work. So it is never told in another client's chat.
+folder counts as that client's however the app named the folder and however
+your client list names it (plainly, through a linked folder or by its short
+name), also when you add the client after the app recorded the work. That
+holds when Jarvis looks up your work in a chat (what you worked on, your
+day, your work history), on the client's own page, and in what Jarvis
+brings up on its own (a work notice, a suggestion in Improvements, a repeat
+it offers to make a routine). So it is never told in another client's chat,
+and a suggestion about it is never sent to your phone.
 
 **Not changed.** A link more than one folder deep inside a folder the app
-names is not followed. The folder of your own chat is still compared as it
-is written. A few suggestions Jarvis makes on its own (a repeat it offers to
-make a routine, a work notice) still compare folders as they are written.
-This was not tried with the real Claude desktop or Codex apps.
+names is not followed. Which of your work a chat may be told is still
+decided by the chat's own folder as it is written: a chat opened in a
+client's folder by another name than your client list uses gets that
+client's preferences, but is treated as a chat outside every client's
+folder. This was not tried with the real Claude desktop or Codex apps.
 
 ---
 

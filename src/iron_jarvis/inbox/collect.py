@@ -1368,7 +1368,7 @@ def client_names(engine: Any) -> dict[str, str]:
     try:
         from ..workmap.clients import store
 
-        cmap = store.load_map(engine)
+        cmap = store.load_wall_map(engine)
         return {str(cid): str(v[0]) for cid, v in dict(getattr(cmap, "names", {}) or {}).items() if v}
     except Exception:  # noqa: BLE001 — wording only
         log.debug("inbox: the clients' names could not be read", exc_info=True)

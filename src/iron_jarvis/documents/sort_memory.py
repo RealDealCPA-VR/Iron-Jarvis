@@ -205,9 +205,14 @@ class Clients:
         """``client:<id>``, ``waiting:<id>``, ``folder:<key>``, None for
         nobody's, :data:`UNKNOWN` when it could not be read."""
         try:
+            from ..workmap.clients.real import real_map
             from ..workmap.clients.wall import _owner_of_folder  # noqa: PLC2701 — the wall's one owner rule
 
-            return _owner_of_folder(self.cmap, str(folder))[0]
+            # H-37 review round 4: whose a folder is, against the client list
+            # where it really is (a client added by a junction or a short
+            # name owns its real folder too); ``self.cmap`` stays as written
+            # for the folders a file is placed in (:func:`client_folder_for`).
+            return _owner_of_folder(real_map(self.cmap), str(folder))[0]
         except Exception:  # noqa: BLE001 — unsure: owned by someone unknown
             return self.UNKNOWN
 

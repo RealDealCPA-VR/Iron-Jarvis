@@ -316,7 +316,7 @@ def turn_unit(platform: Any, *, words: str, turn_id: str, thread_id: str, folder
             kinds_in.add(kind)
     unit = Unit(source=CHAT, ref=str(thread_id or ""), start=now.timestamp(), words=" ".join(str(words).split()),
                 tools=tools, kinds_in=frozenset(kinds_in), kinds_out=frozenset(kinds_out))
-    cmap = client_store.load_map(platform.engine)  # RAISES: no line on a guess
+    cmap = client_store.load_wall_map(platform.engine)  # RAISES: no line on a guess
     owner = _owner_key(cmap, folder, unit.words, paths)
     if owner == UNKNOWN_OWNER:
         return None

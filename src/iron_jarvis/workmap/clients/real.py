@@ -27,7 +27,9 @@ the text wall held is ever told because of this module.
 THE RECORD. A chat an app records and a task an app starts keep each folder
 where it really is (:func:`real_path`), never as the app wrote it, and EVERY
 wall, the owner's included, reads the client list where it really is
-(:func:`real_map` through ``wall.turn_and_map`` / ``wall.map_for``). So the
+(:func:`real_map` through ``store.load_wall_map``, ``wall.turn_and_map``
+or ``wall.map_for``; review round 4: every caller but the list's own
+screens, pinned by ``tests/test_h37_real_folders.py``). So the
 work is the client's whichever spelling the owner adds the client by, and
 whether the owner adds it before or after the app wrote (H-37 review round
 3: a spelling chosen against the client list of the moment broke when the

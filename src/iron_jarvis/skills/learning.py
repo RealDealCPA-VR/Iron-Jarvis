@@ -201,7 +201,7 @@ def names_a_client(engine: Any, text: Any, *, allow: str = "") -> bool:
         from ..workmap.clients import names as client_names
         from ..workmap.clients import store as client_store
 
-        cmap = client_store.load_map(engine)
+        cmap = client_store.load_wall_map(engine)
         body = str(text or "")
         size = client_names.NAMED_TEXT_MAX
         step = size - 200  # overlapping pieces: a name across a cut is still read

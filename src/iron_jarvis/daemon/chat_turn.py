@@ -15843,7 +15843,7 @@ def _named_clients(platform: Any, turn: Any) -> "list[dict[str, str]]":
     named = sorted(str(c) for c in (getattr(turn, "named", None) or ()) if c)
     if not named:
         return []
-    table = _store.load_map(platform.engine).names or {}
+    table = _store.load_wall_map(platform.engine).names or {}
     out: list[dict[str, str]] = []
     for cid in named:
         row = table.get(cid)

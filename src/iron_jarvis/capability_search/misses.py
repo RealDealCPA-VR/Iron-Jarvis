@@ -1194,7 +1194,7 @@ def _client_tables(engine: Any) -> _Wall:
     (fail closed)."""
     from ..workmap.clients import store
 
-    return _Wall(store.load_map(engine))
+    return _Wall(store.load_wall_map(engine))
 
 
 #: H-31: the signs that change the direction text is drawn in (embeddings,

@@ -1786,7 +1786,7 @@ def register(app: FastAPI, d) -> None:
             from ...workmap.clients import block as _client_block
             from ...workmap.clients import store as _client_store
 
-            cmap = _client_store.load_map(d.platform.engine)
+            cmap = _client_store.load_wall_map(d.platform.engine)
             started, now = cmap.client_of(folder), cmap.client_of(live)
             if started is None or now is None or started.client_id != now.client_id:
                 return ""
@@ -1834,7 +1834,7 @@ def register(app: FastAPI, d) -> None:
             from ...workmap.block import work_block
             from ...workmap.clients import store as _client_store
 
-            cmap = _client_store.load_map(d.platform.engine)
+            cmap = _client_store.load_wall_map(d.platform.engine)
             started, now = cmap.client_of(folder), cmap.client_of(live)
             if (started is None) != (now is None):
                 return ""

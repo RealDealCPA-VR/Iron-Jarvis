@@ -131,6 +131,18 @@ def _note_told(text: str, told: "list[tuple[str, dict[str, Any]]]", client_id: s
         log.debug("clients: the preferences told could not be listed", exc_info=True)
 
 
+def _real_key(folder: object) -> str:
+    """The wall's key of where ``folder`` really is ("" when it cannot be
+    resolved: the caller then compares the key as written)."""
+    try:
+        from . import real
+
+        rp = real.real_path(str(folder or "").strip())
+    except Exception:  # noqa: BLE001 — unsure: as written
+        return ""
+    return keys.folder_key(keys.home_folder(rp)) if rp else ""
+
+
 def _folder_lines(platform: Any, cmap: Any, root: Any, folder: object, may_local: bool) -> list[str]:
     from ..index import covered
     from ..models import WorkForgotten
@@ -141,8 +153,19 @@ def _folder_lines(platform: Any, cmap: Any, root: Any, folder: object, may_local
     with session_scope(engine) as db:
         gone = [str(k) for k in db.exec(select(WorkForgotten.folder_key)) if k]
     lines = []
+    # H-37 review round 4: ``cmap`` is the list where it really is, so one
+    # folder may be on it twice (as the owner added it, and where it really
+    # is). Each folder is said once, by the owner's spelling (listed first),
+    # and the turn's own folder by either spelling is never said.
+    turn_real = _real_key(folder)
+    said: set[str] = set()
     for other in cmap.roots_of(root.client_id):
-        if other.key == root.key or keys.inside(turn_key, other.key):
+        other_real = _real_key(other.folder or other.key) or other.key
+        if other_real in said:
+            continue
+        said.add(other_real)
+        if (other.key == root.key or keys.inside(turn_key, other.key)
+                or (turn_real and keys.inside(turn_real, other_real))):
             continue  # the turn's own folder
         if any(covered(other.key, g) for g in gone):
             continue  # forgotten: still the client's, never spoken of
@@ -208,7 +231,7 @@ def client_block(platform: Any, *, folder: str, local: bool | None = None) -> st
 
 def client_block_or_raise(platform: Any, *, folder: str, local: bool | None = None) -> str:
     """The client block for a turn whose ``folder`` resolves to a CONFIRMED
-    client (``store.load_map(...).client_of(folder)``); "" otherwise (no
+    client (``store.load_wall_map(...).client_of(folder)``); "" otherwise (no
     folder, no client, a waiting or declined name). RAISES (``ClientsUnreadable``
     or anything else) when the map or the preferences cannot be read: "no
     client here" and "could not read" are never the same answer. BLOCKING.
@@ -235,7 +258,7 @@ def client_block_or_raise(platform: Any, *, folder: str, local: bool | None = No
     engine = getattr(platform, "engine", None)
     if engine is None or not str(folder or "").strip():
         return ""
-    cmap = store.load_map(engine)
+    cmap = store.load_wall_map(engine)
     root = cmap.client_of(folder)
     if root is None:
         return ""

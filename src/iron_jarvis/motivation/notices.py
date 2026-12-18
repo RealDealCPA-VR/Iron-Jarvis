@@ -1735,7 +1735,7 @@ def line_for_turn(
             from ..workmap.clients import wall as _wall
 
             if cmap is None:
-                cmap = _clients.load_map(engine)  # raises when unreadable: no line (fail closed)
+                cmap = _clients.load_wall_map(engine)  # raises when unreadable: no line (fail closed)
             if not _wall.may_tell(turn_wall if turn_wall is not None else _wall.current(), cmap,
                                   folder=p.folder, title=p.title):
                 continue

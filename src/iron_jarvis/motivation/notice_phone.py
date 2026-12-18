@@ -203,7 +203,7 @@ def client_folder(platform: Any, p: ProposalRecord) -> bool:
         from ..workmap.clients import store as _clients
         from ..workmap.clients import wall as _wall
 
-        owners = _wall.owners_of(_clients.load_map(platform.engine), folder=p.folder or "", title=p.title or "",
+        owners = _wall.owners_of(_clients.load_wall_map(platform.engine), folder=p.folder or "", title=p.title or "",
                                  waiting=True)
     except Exception:  # noqa: BLE001 — the map could not be read: a client's, for all we know
         return True

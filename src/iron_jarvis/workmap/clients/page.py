@@ -167,7 +167,7 @@ def clients_list(platform: Any) -> dict[str, Any]:
             rows = list(db.exec(select(WorkClient)))
             folder_rows = list(db.exec(select(WorkClientFolder)))
             groups = _work_groups(db)
-        cmap = store.load_map(engine)
+        cmap = store.load_wall_map(engine)
         counts = {r.id: len(store.preferences(engine, r.id)) for r in rows if r.status == CLIENT_CONFIRMED}
     except ClientsUnreadable:
         raise
@@ -595,7 +595,7 @@ def client_page(platform: Any, client_id: str) -> dict[str, Any]:
 def client_of_folder(platform: Any, folder: str) -> dict[str, Any]:
     """``GET /clients/of?folder=``: ``{client: {id, name} | null}``. Raises
     ``ClientsUnreadable``."""
-    root = store.load_map(_engine(platform)).client_of(folder)
+    root = store.load_wall_map(_engine(platform)).client_of(folder)
     return {"client": {"id": root.client_id, "name": root.name} if root is not None else None}
 
 

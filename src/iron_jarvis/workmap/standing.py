@@ -296,7 +296,7 @@ def for_client(platform: Any, client_id: str, status: str, folders: Iterable[str
         if engine is None:
             raise ClientsUnreadable()
         # The resolver first: a map that cannot be read shows nothing.
-        cmap = _store.load_map(engine)
+        cmap = _store.load_wall_map(engine)
         listed = _work_folders(engine, root_keys)
     except Exception:  # noqa: BLE001 — fail closed: nothing shown, said in words
         log.info("where things stand: the client's folders could not be read", exc_info=True)

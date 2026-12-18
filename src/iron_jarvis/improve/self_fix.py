@@ -383,7 +383,7 @@ def _client_names(engine: Any) -> list[Any]:
     made (fail closed)."""
     from ..workmap.clients import store
 
-    cmap = store.load_map(engine)
+    cmap = store.load_wall_map(engine)
     return [t for t in (getattr(cmap, "names", None), getattr(cmap, "waiting_names", None)) if t]
 
 

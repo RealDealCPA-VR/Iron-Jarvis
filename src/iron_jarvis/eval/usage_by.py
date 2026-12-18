@@ -452,7 +452,7 @@ def _read(platform: Any, days: int, now: datetime) -> _Read:
             parent_of.setdefault(sid, pid)
 
     try:
-        cmap = store.load_map(engine)
+        cmap = store.load_wall_map(engine)
         if not isinstance(cmap, ClientMap):
             raise TypeError("not a client map")
     except Exception:  # noqa: BLE001 — no client is named; folders still read

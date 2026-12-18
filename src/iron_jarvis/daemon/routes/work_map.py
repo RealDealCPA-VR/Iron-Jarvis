@@ -123,7 +123,7 @@ def _with_clients(platform, folders: list[dict[str, Any]]) -> None:
     try:
         from ...workmap.clients import store
 
-        cmap = store.load_map(getattr(platform, "engine", None))
+        cmap = store.load_wall_map(getattr(platform, "engine", None))
     except Exception:  # noqa: BLE001 — the chip is extra
         cmap = None
     from ...workmap import keys as _keys
