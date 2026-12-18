@@ -497,6 +497,31 @@ def set_up_press(
     return (body.account or "").strip() in ("", "default")
 
 
+def sealed_copy_refusal(cli_id: Any, cwd: Any) -> str:
+    """29-e / H-39: the words when a coding tool would start in a sealed
+    room's copy (or a folder inside one), else "". ONE rule for every door
+    of a Build terminal: the Launch catalog (``launch_pane``), a terminal
+    made with a tool named (``POST /terminals`` ``agent_cli`` / ``recipe``)
+    and the pane's own Launch menu and Resume, which tell the daemon what
+    they are about to type (``PATCH /terminals/{id}`` ``agent_cli``) and type
+    it only when it agrees. An entry of the catalog that starts no coding
+    tool (an app's sign-in) is never refused. BLOCKING (small reads)."""
+    from ...hosted.words import SEALED_COPY
+    from ...sandbox.room import in_sealed_copy
+    from ...terminals.ai_clis import launch_entry
+
+    cli = str(cli_id or "").strip().lower()
+    folder = str(cwd or "").strip()
+    if not cli or not folder:
+        return ""
+    cat = launch_entry(cli)
+    if cat is not None and not cat.get("agent_cli", cli):
+        return ""
+    if not in_sealed_copy(folder):
+        return ""
+    return SEALED_COPY.format(label=(cat or {}).get("label") or "this coding tool")
+
+
 def launch_pane(
     platform,
     body: TerminalLaunch,
@@ -601,11 +626,9 @@ def launch_pane(
         # Launch menu, "with Iron Jarvis's tools", the next account, Build ›
         # Code's Open in terminal); ``hosted/service._ensure_process`` is the
         # other start of a tool. BLOCKING, like the rest of this function.
-        from ...hosted.words import SEALED_COPY
-        from ...sandbox.room import in_sealed_copy
-
-        if in_sealed_copy(cwd):
-            raise HTTPException(status_code=409, detail=SEALED_COPY.format(label=cat["label"]))
+        refused = sealed_copy_refusal(cli_id, cwd)
+        if refused:
+            raise HTTPException(status_code=409, detail=refused)
     if accounts is None:
         request = {provider: account} if (provider and account) else {}
         try:
@@ -1074,6 +1097,12 @@ def register(app: FastAPI, d) -> None:
         # is loopback HTTP to Iron-Proxy and must stay off the event loop.
         from ...terminals.pane_accounts import PaneAccountRefused
 
+        # H-39: a terminal made WITH a coding tool named (``agent_cli``, or
+        # the tool a launch recipe sets up) is refused in a sealed room's
+        # copy before anything is made, in the Launch catalog's own words.
+        refused = sealed_copy_refusal(getattr(body, "agent_cli", None) or getattr(body, "recipe", None), body.cwd)
+        if refused:
+            raise HTTPException(status_code=409, detail=refused)
         try:
             session = d.platform.terminals.create(
                 cwd=body.cwd,
@@ -1415,6 +1444,13 @@ def register(app: FastAPI, d) -> None:
         session = d.platform.terminals.get(term_id)
         if session is None:
             raise HTTPException(status_code=404, detail="no such terminal")
+        if body.agent_cli is not None and body.agent_cli.strip():
+            # H-39: the pane's own Launch menu and Resume say what they are
+            # about to type BEFORE typing it; in a sealed room's copy the
+            # answer is no, nothing is recorded, and the pane types nothing.
+            refused = sealed_copy_refusal(body.agent_cli, getattr(session, "cwd", ""))
+            if refused:
+                raise HTTPException(status_code=409, detail=refused)
         if body.name is not None:
             session.pane_name = body.name.strip() or None
         if body.agent_cli is not None:

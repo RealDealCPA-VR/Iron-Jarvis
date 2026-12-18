@@ -739,6 +739,76 @@ def test_a_build_terminal_never_starts_a_coding_tool_in_a_sealed_rooms_copy(tmp_
     assert len(terms.made) == 1  # nothing made in the sealed copy
 
 
+class _FakePane:
+    """A terminal already open in a folder (nothing spawned)."""
+
+    def __init__(self, cwd: Path) -> None:
+        self.id, self.cwd = "term-7", str(cwd)
+        self.agent_cli = self.resume_cli = self.pane_name = self.setup_job = None
+        self.pane_env_extra = None
+
+    def info(self) -> dict:
+        return {"id": self.id, "cwd": self.cwd, "agent_cli": self.agent_cli, "resume_cli": self.resume_cli}
+
+
+class _FakeTerminalsWithPane(_FakeTerminals):
+    def __init__(self, pane: "_FakePane") -> None:
+        super().__init__()
+        self.pane = pane
+
+    def get(self, pid):
+        return self.pane if pid == self.pane.id else None
+
+    def snapshot(self) -> None:
+        pass
+
+    def create(self, **kw):
+        self.made.append(kw)
+        return SimpleNamespace(info=lambda: {"id": "term-new", "cwd": kw.get("cwd")})
+
+
+@pytest.mark.asyncio
+async def test_no_door_of_a_build_terminal_starts_a_coding_tool_in_a_sealed_rooms_copy(app, tmp_path):
+    """H-39 (29-e's gap): besides the Launch catalog, a Build terminal starts
+    a coding tool when it is MADE with one named (``POST /terminals``
+    ``agent_cli`` or ``recipe``) and from the pane's own Launch menu and
+    Resume, which now tell the daemon what they are about to type
+    (``PATCH /terminals/{id}`` ``agent_cli``) and type it only on a yes. In a
+    sealed room's copy each is refused in the catalog's own words and
+    nothing is made or recorded; the same press in the folder before it was
+    sealed goes through (the control)."""
+    wt = _sealed_copy(tmp_path)
+    pane = _FakePane(wt / "sub")
+    terms = _FakeTerminalsWithPane(pane)
+    app.state.platform.terminals = terms
+    c = client(app)
+    try:
+        # The control: not sealed yet.
+        r = await c.post("/terminals", json={"cwd": str(wt), "agent_cli": "claude"})
+        assert r.status_code == 200, r.text
+        r = await c.patch(f"/terminals/{pane.id}", json={"agent_cli": "codex"})
+        assert r.status_code == 200 and pane.agent_cli == "codex", r.text
+        pane.agent_cli = None
+        R.mark_sealed(wt)
+        for body, label in (({"cwd": str(wt), "agent_cli": "claude"}, "Claude Code"),
+                            ({"cwd": str(wt / "sub"), "agent_cli": "codex"}, "Codex"),
+                            ({"cwd": str(wt), "recipe": "claude"}, "Claude Code")):
+            r = await c.post("/terminals", json=body)
+            assert r.status_code == 409, (body, r.text)
+            assert r.json()["detail"] == W.SEALED_COPY.format(label=label), r.text
+        assert len(terms.made) == 1  # nothing made in the sealed copy
+        for cli, label in (("codex", "Codex"), ("claude", "Claude Code")):
+            r = await c.patch(f"/terminals/{pane.id}", json={"agent_cli": cli, "resume_cli": ""})
+            assert r.status_code == 409 and r.json()["detail"] == W.SEALED_COPY.format(label=label), r.text
+        assert pane.agent_cli is None and pane.resume_cli is None  # nothing recorded
+        # A plain terminal, a rename and clearing the tool stay open there.
+        assert (await c.post("/terminals", json={"cwd": str(wt)})).status_code == 200
+        assert (await c.patch(f"/terminals/{pane.id}", json={"name": "notes"})).status_code == 200
+        assert (await c.patch(f"/terminals/{pane.id}", json={"agent_cli": ""})).status_code == 200
+    finally:
+        await c.aclose()
+
+
 @pytest.mark.asyncio
 async def test_open_in_terminal_refuses_a_session_in_a_sealed_rooms_copy(app, tmp_path, monkeypatch):
     """Build › Code's Open in terminal for a session whose folder is a sealed

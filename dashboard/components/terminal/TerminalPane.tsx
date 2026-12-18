@@ -578,6 +578,13 @@ type PendingSnip = {
 };
 
 /** Compact human size for a chip. */
+/** H-39: the daemon's own words when it refused a coding tool in this pane
+ *  (a sealed room's copy: `PATCH /terminals/{id}` answers 409), else null —
+ *  any other failure is not a refusal, and the press goes on as before. */
+export function sealedCopyRefusal(err: unknown): string | null {
+  return err instanceof ApiError && err.status === 409 && err.message ? err.message : null;
+}
+
 export function formatSnipBytes(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0 KB";
   if (n < 1024) return `${Math.round(n)} B`;
@@ -1018,6 +1025,9 @@ export function TerminalPane({
   // --- Launch an installed AI CLI (claude / codex / …) in THIS shell --------
   const [launchOpen, setLaunchOpen] = useState(false);
   const [launchHint, setLaunchHint] = useState<string | null>(null);
+  // H-39: the daemon's words when it refused a coding tool here (a sealed
+  // room's copy). Cleared by the next press.
+  const [launchRefused, setLaunchRefused] = useState<string | null>(null);
   // WHICH CLI THIS PANE IS RUNNING. launchCli has always known it and threw it
   // away after a 5s toast; the snippet route needs it to format the image
   // reference the way that CLI wants to be handed a path (mirrors Creative
@@ -1072,16 +1082,31 @@ export function TerminalPane({
     // Type the launch command WITHOUT a newline — the user presses Enter to
     // actually start it (a last look, same as the AI "Run" suggestion). A
     // shell that is not connected takes nothing, and nothing is recorded.
-    if (!hostRef.current?.send(cli.command)) return;
+    if (!hostRef.current?.isOpen) return;
+    setLaunchRefused(null);
+    // TELL THE DAEMON (v1.217.0) what is about to start: the launch is typed
+    // into an already running shell, so the server never learns otherwise.
+    // H-39: told FIRST — in a sealed room's copy the daemon says no (409, in
+    // its own words) and nothing is typed. Any other failure types as before
+    // (the classifier falls back to sniffing — a worse answer, not a wrong one).
+    patch(`/terminals/${info.id}`, { agent_cli: cli.id }).then(
+      () => typeLaunch(cli, true),
+      (err: unknown) => {
+        const refused = sealedCopyRefusal(err);
+        if (refused) setLaunchRefused(refused);
+        else typeLaunch(cli, false);
+      },
+    );
+  }
+
+  function typeLaunch(cli: AiCli, recorded: boolean) {
+    if (!hostRef.current?.send(cli.command)) {
+      // The shell went away meanwhile: nothing typed, so nothing recorded.
+      if (recorded) patch(`/terminals/${info.id}`, { agent_cli: "" }).catch(() => {});
+      return;
+    }
     setPaneCli(cli.id); // remember it for snippet delivery
-    // …and TELL THE DAEMON (v1.217.0). The launch is typed into an already
-    // running shell, so the server never learns what started — which left the
-    // pane-state classifier's "the catalog knows what it started" path
-    // permanently unreachable and every launched CLI sniffed from scrollback.
     onLaunched?.(cli.id);
-    patch(`/terminals/${info.id}`, { agent_cli: cli.id }).catch(() => {
-      /* the classifier falls back to sniffing — a worse answer, not a wrong one */
-    });
     termRef.current?.focus();
     setLaunchHint(cli.label);
     window.setTimeout(() => setLaunchHint(null), 5000);
@@ -1099,13 +1124,26 @@ export function TerminalPane({
     // The click IS the consent, so this one presses Enter (Launch leaves that
     // to the user). A shell that is not connected takes nothing; the strip
     // stays up so the click can be made again.
-    if (!cli || !command || !hostRef.current?.send(`${command}\r`)) return;
+    if (!cli || !command || !hostRef.current?.isOpen) return;
+    setLaunchRefused(null);
+    // H-39: the daemon is told first; in a sealed room's copy it says no and
+    // nothing is typed. Offline or any other failure types as before (the
+    // classifier sniffs the CLI back from the scrollback).
+    patch(`/terminals/${info.id}`, { agent_cli: cli, resume_cli: "" }).then(
+      () => typeResume(cli, command),
+      (err: unknown) => {
+        const refused = sealedCopyRefusal(err);
+        if (refused) setLaunchRefused(refused);
+        else typeResume(cli, command);
+      },
+    );
+  }
+
+  function typeResume(cli: string, command: string) {
+    if (!hostRef.current?.send(`${command}\r`)) return;
     setResumeGone(true);
     setPaneCli(cli);
     onLaunched?.(cli);
-    patch(`/terminals/${info.id}`, { agent_cli: cli, resume_cli: "" }).catch(() => {
-      /* offline — the classifier sniffs the CLI back from the scrollback */
-    });
     termRef.current?.focus();
   }
 
@@ -2164,6 +2202,22 @@ export function TerminalPane({
       />
       <ContinuedFromLine paneId={info.id} />
       <SignedInStrip paneId={info.id} signedIn={paneSignedIn} />
+      {launchRefused && (
+        <div
+          role="status"
+          data-testid="pane-launch-refused"
+          className="flex min-w-0 shrink-0 items-start gap-2 border-b border-tone-warn/20 bg-tone-warn/[0.06] px-3 py-1 text-[11px] text-tone-warn"
+        >
+          <span className="min-w-0 flex-1 break-words">{launchRefused}</span>
+          <button
+            type="button"
+            onClick={() => setLaunchRefused(null)}
+            className="shrink-0 underline-offset-2 hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {launchHint && (
         <div className="flex shrink-0 items-center gap-2 border-b border-accent/20 bg-accent/[0.06] px-3 py-1 text-[11px] text-accent-soft">
           <CornerDownLeft size={12} /> Press <span className="font-semibold">Enter</span> in the
