@@ -133,9 +133,10 @@ async def test_with_several_accounts_off_nothing_is_read_and_the_task_starts_as_
     coding tool's own sign-in, as before, and its own limit stops it."""
     app = tonight.app
     t = _seed(app, tonight.tmp)
+    picked = _seed(app, tonight.tmp / "picked", account="acct-a")
     tonight.svc.__dict__["enabled"] = False
     await night_routes.night_pass(app.state.d)
-    assert [s[0] for s in tonight.started] == [t["id"]], tonight.started
+    assert sorted(s[0] for s in tonight.started) == sorted([t["id"], picked["id"]]), tonight.started
 
 
 async def test_exactly_95_percent_is_at_the_line_and_94_9_is_not(tonight, monkeypatch):  # noqa: F811

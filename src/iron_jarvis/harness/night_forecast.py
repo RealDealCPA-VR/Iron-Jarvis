@@ -577,7 +577,9 @@ def line_check(platform: Any, task: "dict[str, Any]", decision: Decision,
                 return None
             return _unread(decision, "", "", when)
         if snap is None:
-            return None if pressed else _unread(decision, account, "", when)
+            # The manager off: nothing is read (an account the user picked
+            # included), so nothing waits for a reading.
+            return None if pressed or not manager_on else _unread(decision, account, "", when)
         row = BA.find(svc, account)
         name = str((row or {}).get("name") or "")
         state = snap[1].get(account)
