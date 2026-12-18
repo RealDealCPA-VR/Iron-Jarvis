@@ -2291,8 +2291,13 @@ def _agent_tasks_told(platform: Any, turn_wall: "tuple[Any, bool]",
     if not old:
         return kept, left, n
     cmap = walled.cmap
+    # H-40 review round 3: "no clients" means an EMPTY client map: no
+    # confirmed client (one with no folder too: ``names``), no waiting name.
+    # Then no row has an owner (``may_tell`` rule 2, and the phone rule
+    # finds none), so each older row is told exactly as the wall would.
     no_clients = bool(getattr(walled.turn, "ok", False)) and not getattr(cmap, "confirmed", ()) \
-        and not getattr(cmap, "waiting", ())
+        and not getattr(cmap, "waiting", ()) and not getattr(cmap, "names", None) \
+        and not getattr(cmap, "waiting_names", None)
     if walled.open or no_clients:
         ids = {id(r) for r in kept} | {id(r) for r in old}
         return [r for r in rows if id(r) in ids], left, n

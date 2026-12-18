@@ -385,3 +385,33 @@ async def test_a_runs_task_asked_in_another_clients_chat_is_never_answered(tmp_p
     said = _said(res)
     assert not res.ok and "kiln" not in said.lower() and OTHER_CLIENTS in said, said
     assert _choice(p, moss) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["words", "id"])
+@pytest.mark.parametrize("words", ["Glaze the Mossgiel kiln shelf notes", "Glaze the kiln shelf notes"])
+async def test_a_name_only_client_keeps_an_older_chat_task_out_of_a_plain_chat(tmp_path, by, words):
+    """H-40 review round 3: a confirmed client with no folder is still a
+    client. The PC is not "with no clients", so a task queued from a chat
+    before the chat was kept (whose words name that client or not: it could
+    be that client's either way) is neither answered nor named in a plain
+    folder's chat (by its words, its id, or on a miss); the one sentence
+    says what it is and where to answer it."""
+    from iron_jarvis.workmap.clients import store as client_store
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    client_store.create(p, name="Mossgiel")
+    plain = tmp_path / "Odd jobs"
+    plain.mkdir()
+    old = _older_chat_task(p, words)
+    tool = p.registry.get("night_task_answer")
+    with wall.turn_scope(wall.turn_wall(p.engine, str(plain), "start the kiln task anyway")):
+        res = await tool.execute({"task": "kiln shelf" if by == "words" else old.id, "answer": "start_anyway"},
+                                 _ctx(p, plain))
+        miss = await tool.execute({"task": "nothing like it", "answer": "start_anyway"}, _ctx(p, plain))
+    for r in (res, miss):
+        said = _said(r)
+        assert "mossgiel" not in said.lower() and "kiln" not in said.lower() and old.id not in said, said
+    assert not res.ok and RB.older_chat_words(1) in _said(res), _said(res)
+    assert _choice(p, old) is None, "a name-only client's task was answered from a plain chat"
