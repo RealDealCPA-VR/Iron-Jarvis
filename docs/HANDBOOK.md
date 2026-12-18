@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read (v1.762.1)
+## Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read (v1.762.2)
 
 **Coding work in a client's chat keeps that client's work apart.** More chat
 tools now pass the same client wall as **Your day**: what a coding tool says
@@ -511,7 +511,7 @@ do. You can now add one just by asking.
 card asks first: **Add Notion's extension (hosted by Notion). You will sign in
 on Notion's own page.**, with the web address it connects to. Nothing is
 added until you press **Allow once**. This card shows in every approval
-setting, **Don't ask** included (v1.762.1).
+setting, **Don't ask** included (v1.762.2).
 
 **Sign in.** After you allow it in chat (the Chat page, **Chat beside**, or
 **Do it here** in Ctrl K), Notion's own sign-in page opens in your browser by
