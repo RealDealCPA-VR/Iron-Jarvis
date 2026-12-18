@@ -122,6 +122,7 @@ import {
   reasoningRowFor,
   splitChoice,
 } from "@/components/chat/ModelMenu";
+import { RemoteChip } from "@/components/RemoteChip";
 import { joinUndoByPath, normalizeFsPath, type UndoRowLike } from "@/components/chat/ArtifactsRail";
 import { modelText } from "@/components/ModelRowBits";
 import { companyMenu } from "@/lib/harnessModelMenu";
@@ -4528,7 +4529,12 @@ export function HarnessSession({
             />
           ) : null}
           {asking ? (
-            <p className="px-2 pt-1 text-[11px] text-zinc-600">{dockAskKeyHint(asks[0].kind, asks[0])}</p>
+            // The composer (and its Remote chip) is hidden under the card:
+            // Remote, while the card waits, to answer from your phone.
+            <div data-testid="harness-ask-row" className="flex min-w-0 items-center gap-2 pl-2 pr-1 pt-1">
+              <p className="min-w-0 flex-1 text-[11px] text-zinc-600">{dockAskKeyHint(asks[0].kind, asks[0])}</p>
+              <RemoteChip testId="harness-ask-remote" />
+            </div>
           ) : null}
           {undoAsk ? (
             // v1.420.0 (C2.11): the second press of an Undo.
@@ -4831,6 +4837,8 @@ export function HarnessSession({
                   companies={companies}
                   recordFolder={view.noFolder ? null : view.git?.checkout || view.folder}
                 />
+                {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
+                <RemoteChip testId="harness-remote" />
                 {busy ? (
                   <button
                     type="button"

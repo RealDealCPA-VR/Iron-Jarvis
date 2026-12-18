@@ -73,7 +73,7 @@ export const BELL_SWITCHES: readonly BellSwitch[] = [
       "destinations (Slack, Telegram, email), and you can answer it there. Off: asks wait in Iron " +
       "Jarvis only, and nothing about them is sent. Asks that must be read where they are answered " +
       "(a push, a spend, a page click that pays or sends) never go, on or off. Off until you turn it on. " +
-      "The Remote switch beside the model name changes the same setting.",
+      "The Remote switch beside the model name in a coding session changes the same setting.",
     defaultOn: false,
     where: "phone",
   },

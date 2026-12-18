@@ -287,6 +287,16 @@ describe("the new-session box carries the session composer's own row", () => {
     expect(within(chips).queryByTestId("permission-chip")).toBeNull();
   });
 
+  it("Remote sits in the box's row, after the model and before Send", () => {
+    renderBox();
+    const actions = screen.getByTestId("harness-new-actions");
+    const remote = within(actions).getByTestId("harness-new-remote");
+    const after = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(after(within(actions).getByTestId("model-chip-words"), remote)).toBe(true);
+    expect(after(remote, within(actions).getByTestId("harness-new-send"))).toBe(true);
+    expect(remote).toHaveTextContent("Remote");
+  });
+
   it("is the session's own fit group in HARNESS_FIT_ORDER (the same classes and steps)", () => {
     const s = read("components", "harness", "HarnessStartComposer.tsx");
     expect(s).toContain("useToolbarFit(HARNESS_FIT_ORDER)");

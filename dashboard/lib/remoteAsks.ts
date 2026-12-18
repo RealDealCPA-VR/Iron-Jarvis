@@ -1,5 +1,6 @@
 /**
- * REMOTE: the composer's switch beside the model name.
+ * REMOTE: the coding composers' switch beside the model name (Chat › Code
+ * and Build › Code; the plain chat has none, v1.765.0).
  *
  * While it is ON, an ask for your OK (a chat's, a coding session's, any
  * agent's) also goes to your destinations (Slack, Telegram, email) and can be
@@ -23,7 +24,7 @@ export const REMOTE_SETTING = "remote_asks";
 export const REMOTE_SETUP_HREF = "/settings?section=connections-notifications";
 
 /** How a press with no destination goes to the setup: a plain page load, not
- *  the app router. The chip sits in chat, a coding session and the new-session
+ *  the app router. The chip sits in a coding session and the new-session
  *  box, which are drawn in places with no app router (a pop-out window, and
  *  every test that renders those pages); `useRouter` there throws. The same
  *  seam as `doorNav` in lib/improvements: a test replaces `go`. */

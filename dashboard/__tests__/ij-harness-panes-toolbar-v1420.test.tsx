@@ -305,11 +305,13 @@ describe("fewer controls in one row", () => {
     expect(within(bar).queryByTestId("harness-plan-mode")).toBeNull();
     expect(within(bar).queryByText("Plan first")).toBeNull();
     // The controls the row holds (no team, no reasoning, no meter here):
-    // attach, the permission chip, Try on…, the model chip, Send.
+    // attach, the permission chip, Try on…, the model chip, Remote (v1.765.0), Send.
     const controls = Array.from(bar.querySelectorAll("button, select")).filter(
       (el) => !el.closest('[role="menu"], [role="listbox"], [role="dialog"]'),
     );
-    expect(controls.map((el) => el.getAttribute("data-testid") || el.getAttribute("aria-label") || el.textContent?.trim())).toHaveLength(5);
+    const names = controls.map((el) => el.getAttribute("data-testid") || el.getAttribute("aria-label") || el.textContent?.trim());
+    expect(names).toHaveLength(6);
+    expect(names).toContain("harness-remote");
     // Plan is the permission chip's row.
     fireEvent.click(within(bar).getByTestId("permission-chip"));
     const items = await screen.findAllByTestId("permission-item");

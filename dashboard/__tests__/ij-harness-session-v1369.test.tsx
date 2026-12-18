@@ -347,6 +347,64 @@ describe("the model's own question takes the composer's place", () => {
   });
 });
 
+describe("Remote is in the session's box, and in reach while a card waits", () => {
+  // As the daemon does: the next read says what the last press saved.
+  const SLACK_ONLY = () => ({
+    channels: [{ name: "Slack", builtin: false }],
+    remote_asks: api.calls.some(
+      (c) => c.method === "PUT" && (c.body as { values?: { remote_asks?: boolean } })?.values?.remote_asks === true,
+    ),
+  });
+
+  it("sits in the box's right group, after the model and before Send; no second one without a card", async () => {
+    api.gets["/comm/channels"] = SLACK_ONLY;
+    renderSession();
+    await screen.findByTestId("harness-empty");
+    const group = screen.getByTestId("harness-box-actions");
+    const remote = within(group).getByTestId("harness-remote");
+    const after = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(after(within(group).getByTestId("model-chip-words"), remote)).toBe(true);
+    expect(after(remote, within(group).getByTestId("harness-send"))).toBe(true);
+    await waitFor(() => expect(remote).toHaveAttribute("data-state", "off"));
+    expect(screen.queryByTestId("harness-ask-remote")).toBeNull();
+  });
+
+  it("the waiting card's row has its own, outside the hidden composer, and a press turns Remote on", async () => {
+    api.gets["/comm/channels"] = SLACK_ONLY;
+    const s = controlledStream();
+    fetchMock.mockImplementation(async () => s.response);
+    renderSession();
+    await screen.findByTestId("harness-empty");
+    await send("Set up the project");
+    await act(async () => {
+      s.push("ask_user", {
+        id: "ask1",
+        call_id: "c1",
+        questions: [{ id: "q1", question: "Which framework?", header: "", options: [{ label: "React" }], multi: false }],
+      });
+    });
+    await screen.findByTestId("ask-user-card");
+    const composer = screen.getByTestId("harness-composer");
+    expect(composer).toHaveAttribute("aria-hidden", "true");
+    const remote = within(screen.getByTestId("harness-ask-row")).getByTestId("harness-ask-remote");
+    expect(composer.contains(remote)).toBe(false);
+    await waitFor(() => expect(remote).toHaveAttribute("data-state", "off"));
+    fireEvent.click(remote);
+    await waitFor(() => expect(remote).toHaveAttribute("data-state", "on"));
+    expect(api.calls.filter((c) => c.method === "PUT")).toEqual([
+      { method: "PUT", path: "/settings/values", body: { values: { remote_asks: true } } },
+    ]);
+    await act(async () => {
+      s.push("mcp_resolved", { id: "ask1", kind: "ask_user", outcome: "answered" });
+    });
+    await waitFor(() => expect(screen.queryByTestId("harness-ask-row")).toBeNull());
+    await act(async () => {
+      s.push("done", { reply: "Set up." });
+      s.end();
+    });
+  });
+});
+
 describe("the plan door", () => {
   // v1.402.0 (moved on purpose): the door's Allow reads "Allow and run" (it
   // approves the plan AND the daemon starts carrying it out).

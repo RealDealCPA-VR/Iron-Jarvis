@@ -64,6 +64,7 @@ import {
   reasoningLevelsOf,
   reasoningRowFor,
 } from "@/components/chat/ModelMenu";
+import { RemoteChip } from "@/components/RemoteChip";
 import { TryOnControl } from "@/components/harness/HarnessTryOn";
 import { TeamControl, type KnownMembers } from "@/components/harness/HarnessTeam";
 import {
@@ -1014,6 +1015,8 @@ export function HarnessStartComposer({
                 recordFolder={folder}
               />
             </div>
+            {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
+            <RemoteChip testId="harness-new-remote" />
             <button
               type="button"
               data-testid="harness-new-send"

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.764.1 (2026-11-19).*
+holds itself to. Current as of v1.765.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,21 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Remote is in Chat › Code, and no longer in the plain chat (v1.765.0)
+
+**Remote** (the switch that also sends an ask for your OK to your phone) now
+sits beside the model name in **Chat › Code**: in the new session box, in a
+session's message box, and on the row under a waiting card, where you can
+turn it on and answer from your phone. That is where **Build › Code** already
+had it. The plain chat's message box no longer shows it.
+
+It is still one switch for the whole app: turning it on in either place, or
+with the row **Remote: send asks for my OK to my phone** in
+**Settings › Notifications**, also covers a plain chat's asks. Nothing about
+when an ask is sent changed, and your setting is kept as it was.
 
 ---
 
@@ -1254,9 +1269,10 @@ model.
 ## Asks for your OK go to your phone only when Remote is on (v1.749.0)
 
 When a chat or a coding session needs your OK, the ask now waits in Iron
-Jarvis unless you turn on **Remote**: the switch beside the model name, in
-chat, in a coding session's message box, on its waiting card and in the new
-session box. With Remote on, the ask also goes to your destinations (Slack,
+Jarvis unless you turn on **Remote**: the switch beside the model name, in a
+coding session's message box, on its waiting card and in the new session box
+(**Chat › Code** and **Build › Code**; since v1.765.0 the plain chat has
+none). With Remote on, the ask also goes to your destinations (Slack,
 Telegram, email) and you can answer it there; with Remote off, nothing about
 it is sent. If you have no destination yet, pressing **Remote** opens
 **Settings › Notifications** so you can add one. The same switch is the row

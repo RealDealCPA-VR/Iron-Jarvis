@@ -605,7 +605,6 @@ import {
   modelTriggerOf,
   splitChoice,
 } from "@/components/chat/ModelMenu";
-import { RemoteChip } from "@/components/RemoteChip";
 import { effortBase, effortGroupOf, effortOf, withEffort } from "@/lib/effortVariants";
 import {
   accountAfterPick,
@@ -17925,8 +17924,6 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           chatAccounts={chatAccounts}
                           onConnect={openConnect}
                         />
-                        {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
-                        <RemoteChip testId="chat-remote" />
                         {/* Mic — dictate into the composer (daemon-transcribed in the
                             desktop app, Web Speech in a browser). */}
                         <button

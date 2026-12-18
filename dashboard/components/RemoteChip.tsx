@@ -1,7 +1,9 @@
 "use client";
 
 /**
- * REMOTE: the composer's switch beside the model name (lib/remoteAsks).
+ * REMOTE: the coding composers' switch beside the model name (lib/remoteAsks):
+ * Chat › Code and Build › Code, each in the session's box, on its waiting
+ * card's row and in the new-session box. The plain chat has none (v1.765.0).
  *
  * On: an ask for your OK also goes to your destinations and can be answered
  * there. Off (the default): asks wait in Iron Jarvis only. With no

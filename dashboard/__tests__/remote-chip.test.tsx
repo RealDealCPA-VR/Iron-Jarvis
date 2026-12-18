@@ -1,5 +1,5 @@
 /**
- * REMOTE: the composer's switch beside the model name (lib/remoteAsks,
+ * REMOTE: the coding composers' switch beside the model name (lib/remoteAsks,
  * components/RemoteChip). Off by default; with no destination set up a press
  * opens Settings › Notifications; with one, a press saves `remote_asks`
  * through THE writer (`PUT /settings/values`).
@@ -123,13 +123,22 @@ describe("RemoteChip", () => {
   });
 });
 
-describe("the chip sits beside the model name", () => {
+describe("the chip sits beside the model name, where coding is done", () => {
   const read = (p: string) => readFileSync(join(__dirname, "..", p), "utf-8");
-  it("in the coding session's composer, its waiting card, the new-session box and chat", () => {
+  it("Build › Code: the session's composer, its waiting card and the new-session box", () => {
     const code = read("components/buildCode/BuildCodeView.tsx");
     expect(code).toContain('<RemoteChip testId="code-remote" />');
     expect(code).toContain('<RemoteChip testId="code-ask-remote" />');
     expect(read("components/buildCode/StartComposer.tsx")).toContain('<RemoteChip testId="code-start-remote" />');
-    expect(read("app/chat/page.tsx")).toContain('<RemoteChip testId="chat-remote" />');
+  });
+  it("Chat › Code: the session's composer, its waiting card and the new-session box", () => {
+    // Drawn and pressed in ij-harness-session-v1369 and ij-harness-start-box-v1437.
+    const session = read("components/harness/HarnessSession.tsx");
+    expect(session).toContain('<RemoteChip testId="harness-remote" />');
+    expect(session).toContain('<RemoteChip testId="harness-ask-remote" />');
+    expect(read("components/harness/HarnessStartComposer.tsx")).toContain('<RemoteChip testId="harness-new-remote" />');
+  });
+  it("the plain chat's composer has none (the owner's call: Remote belongs to coding)", () => {
+    expect(read("app/chat/page.tsx")).not.toContain("RemoteChip");
   });
 });

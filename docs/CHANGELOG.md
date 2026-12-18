@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.765.0
+
+**Remote is in Chat › Code, and no longer in the plain chat.** **Remote** (the switch that also sends an ask for your OK to your phone) now sits beside the model name in **Chat › Code**: in the new session box, in a session's message box, and on the row under a waiting card, where you can turn it on and answer from your phone.
+
 ## v1.764.0
 
 **The model servers card is as short as its neighbours.** **On Settings › Connections, the Model servers on your network card now stands as tall as the cards beside it.** It used to list every server you saved, each with its tags, Measure, Delete and measurement lines, so the one card ran several times the height of xAI or OpenRouter next to it.
@@ -77,7 +81,3 @@
 ## v1.751.1
 
 **Failures from outside are checked, undo by a run's time keeps each client's work apart, and Linux builds the newest version before GitHub's list shows it.** **A failure from outside is checked like an answer.** When a tool that reads words from outside (a web page, an extension, another computer, a download) fails, the words it failed with are now handled exactly as its answer would be, in a chat you type in and in one that streams its reply: set apart as words from outside, checked, and held back when they read like an order to Iron Jarvis.
-
-## v1.751.0
-
-**Later chats in the folder know what a recording decided, and recordings can arrive by themselves.** A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches later work in that folder: a week later, a new chat there asked "what did we agree with them?" answers from the meeting's notes, with the time each thing was said.
