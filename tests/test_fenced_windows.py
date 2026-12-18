@@ -1130,6 +1130,21 @@ def test_the_code_hosts_question_fails_closed(monkeypatch, holder, level, refuse
     monkeypatch.setattr(FC, "holder_of", _holder)
     monkeypatch.setattr(procs, "integrity_of", lambda pid: level)
     assert FC.below_medium_caller("127.0.0.1", 50000, 9000) is refused
+    # H-40 part B: and says which, so the code host's log does too.
+    why = FC.below_medium_why("127.0.0.1", 50000, 9000)
+    told = level is not None and holder not in ("unreadable", None, 0)
+    assert why == ("" if not refused else FC.BELOW_MEDIUM if told else FC.HOLDER_UNKNOWN), why
+
+
+def test_the_code_hosts_log_says_which_refusal_it_was():
+    """H-40 part B (the 29-f validator): "below Windows' Medium level" only
+    when the level was read; a holder that could not be told says so."""
+    from iron_jarvis import codehost as CH
+    from iron_jarvis.core import fence_callers as FC
+
+    assert "below Windows' Medium level" in CH.refused_log_line(FC.BELOW_MEDIUM)
+    unknown = CH.refused_log_line(FC.HOLDER_UNKNOWN)
+    assert "could not be told" in unknown and "Medium" not in unknown, unknown
 
 
 def test_the_trial_on_this_pc_fails_when_the_code_host_would_serve_a_fenced_program(monkeypatch):
@@ -1165,6 +1180,25 @@ def test_a_fenced_program_counts_as_fenced_before_it_runs_its_first_instruction(
     finally:
         procs.kill_tree(p)
         procs.release(p)
+
+
+def test_off_windows_an_unread_setup_refuses_nothing_for_a_fence_that_pc_does_not_have(platform, monkeypatch):
+    """H-40 part B (the 29-f validator): off Windows no fence can be made,
+    so a session's stored setup is never read for one and its commands are
+    never refused in words that name a fence (the Windows twin below is
+    Windows-only)."""
+    from iron_jarvis.harness import sessions as S
+
+    calls: list[Any] = []
+
+    def _broken(*a, **k):
+        calls.append(a)
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(S, "get_row", _broken)
+    monkeypatch.setattr(F, "_windows", lambda: False)
+    assert F.fenced_spec("build:unread-off-windows", platform.engine) is None
+    assert calls == [], "the setup was read for a fence this PC cannot have"
 
 
 @pytest.mark.parametrize("tool", ["shell", "process_start"])

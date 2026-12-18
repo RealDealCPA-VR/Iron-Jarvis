@@ -49,6 +49,8 @@ WINDOWS_ONLY: dict[str, tuple[str, ...]] = {
         "test_the_code_hosts_question_fails_closed",
         "test_the_trial_on_this_pc_fails_when_the_code_host_would_serve_a_fenced_program",
         "test_a_fenced_program_counts_as_fenced_before_it_runs_its_first_instruction",
+        # H-40 part B: off Windows the setup is not read for a fence at all.
+        "test_a_coding_session_whose_setup_cannot_be_read_runs_nothing_plainly",
     ),
     # Store apps and their aliases (reparse points under WindowsApps).
     "test_app_alias_v14071.py": (

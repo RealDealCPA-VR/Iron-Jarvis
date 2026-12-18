@@ -207,22 +207,36 @@ class _Log:
                 pass
 
 
-def caller_refused(sock: socket.socket) -> bool:
+def caller_refused(sock: socket.socket) -> str:
     """29-f review 2: is the program holding the other end of this connection
     one the host must refuse? On Windows: one below Medium (a fenced program
     is Low) or one that cannot be told (``core/fence_callers.
-    below_medium_caller``); only the daemon and the desktop, both Medium,
-    ever connect. Off Windows: never. BLOCKING; never raises."""
+    below_medium_why``); only the daemon and the desktop, both Medium,
+    ever connect. Off Windows: never. H-40 part B: the answer is WHY
+    (``"below"`` / ``"unknown"``; "" = served), so the log says which.
+    BLOCKING; never raises."""
     if sys.platform != "win32":
-        return False
+        return ""
     try:
         peer = sock.getpeername()
         own = sock.getsockname()
-        from .core.fence_callers import below_medium_caller
+        from .core.fence_callers import below_medium_why
 
-        return below_medium_caller(peer[0], peer[1], own[1])
+        return below_medium_why(peer[0], peer[1], own[1])
     except Exception:  # noqa: BLE001 — cannot tell: refused
-        return True
+        return "unknown"
+
+
+#: H-40 part B: the log's line for a refused connection, by why.
+REFUSED_LOG = {
+    "below": "a connection from a program below Windows' Medium level was refused",
+    "unknown": "a connection was refused: which program held it, or its level, could not be told",
+}
+
+
+def refused_log_line(why: Any) -> str:
+    """The log's one line for a connection refused for ``why``."""
+    return REFUSED_LOG.get(str(why or ""), REFUSED_LOG["unknown"])
 
 
 def send_frame(sock: socket.socket, header: dict[str, Any], payload: bytes = b"") -> None:
@@ -645,10 +659,11 @@ class Host:
     def serve_conn(self, sock: socket.socket) -> None:
         sock.settimeout(HELLO_WAIT_S)
         conn = Conn(sock, self)
-        if caller_refused(sock):
+        why = caller_refused(sock)
+        if why:
             # 29-f review 2: a fenced program can read this host's record
             # (its token too); it is refused before its hello is read.
-            self.log("a connection from a program below Windows' Medium level was refused")
+            self.log(refused_log_line(why))
             conn.send({"t": "refused", "why": "fenced"})
             conn.flush(1.0)
             conn.close()

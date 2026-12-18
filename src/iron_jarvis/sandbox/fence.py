@@ -242,14 +242,16 @@ def fenced_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
     the session, never on a model argument. BLOCKING when it reads.
     Raises :class:`FenceRefused` when a coding session's stored setup cannot
     be read (review 2): whether it is fenced is unknown, so its command is
-    refused rather than run plainly."""
+    refused rather than run plainly. H-40 part B: off Windows no fence can
+    be made (``label_low`` refuses), so the stored setup is not read and
+    nothing is refused for a fence that PC does not have."""
     thread = _thread_of(session_id)
     if not thread:
         return None
     with _LOCK:
         if thread in _FENCED:
             return _FENCED[thread]
-    if engine is None:
+    if engine is None or not _windows():
         return None
     try:
         from ..harness import sessions as S

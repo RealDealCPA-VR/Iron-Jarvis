@@ -193,6 +193,32 @@ def is_fenced_caller(peer_host: Any, peer_port: Any, server_host: Any, server_po
     return False
 
 
+#: H-40 part B: why :func:`below_medium_why` refuses ("" = served).
+BELOW_MEDIUM = "below"
+HOLDER_UNKNOWN = "unknown"
+
+
+def below_medium_why(peer_host: Any, peer_port: Any, server_port: Any) -> str:
+    """:func:`below_medium_caller` with its reason: ``BELOW_MEDIUM`` when the
+    holder's level was read and is below Medium, ``HOLDER_UNKNOWN`` when the
+    holder or its level could not be told, "" when it is served. Off
+    Windows: "". BLOCKING; never raises."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        pport, sport = int(peer_port or 0), int(server_port or 0)
+        pid = holder_of(peer_host, pport, sport)
+    except Exception:  # noqa: BLE001 — cannot tell who: refused
+        log.warning("who holds a connection could not be read", exc_info=True)
+        return HOLDER_UNKNOWN
+    if not pid:
+        return HOLDER_UNKNOWN
+    level = procs.integrity_of(pid)
+    if level is None:
+        return HOLDER_UNKNOWN
+    return BELOW_MEDIUM if level < procs.MEDIUM_INTEGRITY_RID else ""
+
+
 def below_medium_caller(peer_host: Any, peer_port: Any, server_port: Any) -> bool:
     """True when the program on THIS PC holding the other end of a loopback
     connection runs below Windows' Medium level (every fenced program is
@@ -201,18 +227,7 @@ def below_medium_caller(peer_host: Any, peer_port: Any, server_port: Any) -> boo
     unreadable. For a listener that only Iron Jarvis's own Medium programs
     use (the code host: the daemon and the desktop), so it fails closed and
     needs no fence Job list. Off Windows: False. BLOCKING; never raises."""
-    if sys.platform != "win32":
-        return False
-    try:
-        pport, sport = int(peer_port or 0), int(server_port or 0)
-        pid = holder_of(peer_host, pport, sport)
-    except Exception:  # noqa: BLE001 — cannot tell who: refused
-        log.warning("who holds a connection could not be read", exc_info=True)
-        return True
-    if not pid:
-        return True
-    level = procs.integrity_of(pid)
-    return level is None or level < procs.MEDIUM_INTEGRITY_RID
+    return bool(below_medium_why(peer_host, peer_port, server_port))
 
 
 def scope_is_fenced_caller(scope: Any) -> bool:
@@ -227,5 +242,6 @@ def scope_is_fenced_caller(scope: Any) -> bool:
         return sys.platform == "win32" and procs.fence_active()
 
 
-__all__ = ["REFUSED", "TableUnreadable", "below_medium_caller", "holder_of", "is_fenced_caller",
+__all__ = ["BELOW_MEDIUM", "HOLDER_UNKNOWN", "REFUSED", "TableUnreadable", "below_medium_caller", "below_medium_why",
+           "holder_of", "is_fenced_caller",
            "scope_is_fenced_caller"]
