@@ -149,6 +149,9 @@ names nobody:
 night task from a client's chat says its place among that client's own
 tasks ("number 1 of 2"), on the card too, and **up** or **down** moves it
 one place among them, past any task of another client's in between.
+Setting aside a GitHub issue that waits on **Tonight**, by its number, works
+the same way: an issue waiting in another client's folder is never set aside
+from there and its folder is never named.
 
 Your own pages still show everything.
 

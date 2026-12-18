@@ -201,3 +201,39 @@ async def test_under_dont_ask_a_clients_chat_never_answers_another_clients_task(
     else:
         assert _choice(p, lark) == "anyway", out
         assert "Trim the hedge plan" in out, out
+
+
+# --------------------------------------------------------------------------- #
+# night_issues_set's set_aside: an issue waiting on Tonight, by its number
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_setting_aside_an_issue_never_acts_on_nor_names_another_clients_folder(tmp_path, monkeypatch):
+    """Issue #7 waits in each client's folder: in Larkspur's chat "set aside
+    issue 7" is Larkspur's alone (no "more than one folder" list naming
+    Mossgiel's), and #8, waiting only in Mossgiel's, is never set aside."""
+    from iron_jarvis.daemon.routes import night_issues as NI
+    from iron_jarvis.harness import github_issues as GI
+    from tests.test_h34_day_wall import _app
+
+    _a, p = _app(tmp_path)
+    c = _clients(p, tmp_path)
+    waiting = [{"id": "gh_moss_7", "folder": str(c.moss), "number": 7, "title": "Kiln shelf", "labelled_by": "ana"},
+               {"id": "gh_lark_7", "folder": str(c.lark), "number": 7, "title": "Hedge", "labelled_by": "ana"},
+               {"id": "gh_moss_8", "folder": str(c.moss), "number": 8, "title": "Kiln door", "labelled_by": "ana"}]
+    monkeypatch.setattr(GI, "offers", lambda engine: list(waiting))
+    answered: list[str] = []
+
+    async def answer(d, issue_id, queue):
+        answered.append(issue_id)
+
+    monkeypatch.setattr(NI, "answer_offer", answer)
+    tool = p.registry.get("night_issues_set")
+    with _in_larkspur(p, c, "set aside issue 7"):
+        seven = await tool.execute({"set_aside": 7}, _ctx(p, c.lark))
+        eight = await tool.execute({"set_aside": 8}, _ctx(p, c.lark))
+    assert seven.ok and str(c.lark) in seven.output and str(c.moss) not in _said(seven), _said(seven)
+    said = _said(eight)
+    assert not eight.ok and str(c.moss) not in said and "Kiln" not in said and OTHER_CLIENTS in said, said
+    assert answered == ["gh_lark_7"], answered

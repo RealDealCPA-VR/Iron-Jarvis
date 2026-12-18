@@ -3501,9 +3501,13 @@ OFFER_IN_FOLDERS = "Issue #{n} waits in more than one folder ({folders}). Say wh
 def _waiting_offer(platform: Any, ctx: Any, raw_folder: Any, number: int) -> "tuple[dict[str, Any], str]":
     """``(the offer, "")`` for issue ``number`` waiting on the Tonight list
     (in the folder named, else in whichever folder holds it), or ``({}, one
-    plain sentence)``. Blocking."""
+    plain sentence)``. H-40 part A: only among the offers the turn's client
+    wall allows (``records_day_wall.rows_told``: the offer's folder): an
+    issue waiting in another client's folder is never set aside nor its
+    folder named from this chat; it is counted, naming nobody. Blocking."""
     from ..harness import github_issues as GI
     from ..harness.sessions import folder_key
+    from . import records_day_wall as DW
 
     if not number:
         return {}, GI.BAD_ISSUE
@@ -3513,8 +3517,10 @@ def _waiting_offer(platform: Any, ctx: Any, raw_folder: Any, number: int) -> "tu
         if problem:
             return {}, problem
         waiting = [o for o in waiting if folder_key(str(o.get("folder") or "")) == folder_key(folder)]
+    waiting, left, _n = DW.rows_told(_engine(platform), _turn_wall(), waiting,
+                                     lambda o: DW.Place(folders=(str(o.get("folder") or ""),)), "issue")
     if not waiting:
-        return {}, NO_OFFER.format(n=number)
+        return {}, f"{NO_OFFER.format(n=number)} {left}".strip()
     if len(waiting) > 1:
         return {}, OFFER_IN_FOLDERS.format(n=number, folders="; ".join(str(o.get("folder")) for o in waiting))
     return waiting[0], ""
