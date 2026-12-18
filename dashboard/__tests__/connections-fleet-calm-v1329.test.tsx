@@ -136,6 +136,7 @@ vi.mock("@/components/connections/EnvelopeCard", () => ({
 vi.mock("@/components/BrandGlyph", () => ({ ProviderMark: () => null, BrandGlyph: () => null }));
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 import FleetPage from "@/app/fleet/page";
 import { chatHint, chatLabel, chatTone, isUnchecked, kindLabel, snapStatusLabel } from "@/lib/fleet";
 
@@ -411,6 +412,7 @@ describe("source guard: Connections and Fleet use whole pixels and theme tokens"
 async function savedRows() {
   render(<ConnectionsPage />);
   const card = (await screen.findByText("Model servers on your network")).closest("#conn-card-custom") as HTMLElement;
+  await openModelServers(card);
   await within(card).findByText("Relay anthropic");
   return card;
 }
@@ -474,6 +476,7 @@ describe("Settings > Connections: one quiet chip look on every saved-endpoint ro
     };
     render(<ConnectionsPage />);
     const custom = (await screen.findByText("Model servers on your network")).closest("#conn-card-custom") as HTMLElement;
+    await openModelServers(custom);
     await within(custom).findByText("Relay anthropic");
 
     const expectations: Array<[string, string, string]> = [

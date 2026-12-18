@@ -130,6 +130,7 @@ vi.mock("@/components/connections/EnvelopeCard", () => ({
 vi.mock("@/components/BrandGlyph", () => ({ ProviderMark: () => null, BrandGlyph: () => null }));
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 import { RestHookups } from "@/components/connections/RestHookups";
 import { OFFLINE_TITLE } from "@/lib/offlineWords";
 import {
@@ -231,6 +232,7 @@ describe("G47: the model-server card matches what answers", () => {
     // No "API key" method chip beside "no key needed" (the inherited rule).
     expect(within(c).queryByTestId("conn-card-auth")).toBeNull();
     // The connection IS the endpoint list: it stays, with its add door.
+    await openModelServers(c);
     expect(await within(c).findByTestId("endpoint-row")).toBeInTheDocument();
     expect(within(c).getByRole("button", { name: /Add another model server/ })).toBeInTheDocument();
     // No key to test or disconnect, and no second "default" control.
@@ -349,6 +351,7 @@ describe("G47: a save whose check could not reach the server says so", () => {
     const c = await card();
     await saveEndpoint(c, "http://bxo:1234/v1");
     await waitFor(() => expect(c.querySelector('[data-tone="warn"]')).not.toBeNull());
+    await openModelServers(c);
     fireEvent.click(await within(c).findByTestId("endpoint-row-verify"));
     await waitFor(() => expect(c.querySelector('[data-tone="warn"]')).toBeNull());
   });

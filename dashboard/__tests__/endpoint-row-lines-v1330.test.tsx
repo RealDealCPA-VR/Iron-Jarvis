@@ -134,6 +134,7 @@ vi.mock("@/components/BrandGlyph", () => ({ ProviderMark: () => null, BrandGlyph
 // has to pull apart.
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 import { envelopeUrl } from "@/components/connections/EnvelopeCard";
 
 beforeEach(() => {
@@ -287,6 +288,7 @@ async function mountRows() {
   seedRows();
   render(<ConnectionsPage />);
   const custom = (await screen.findByText("Model servers on your network")).closest("#conn-card-custom") as HTMLElement;
+  await openModelServers(custom);
   // Wait for the thing asserted: the relay's measured chip (an async GET).
   await within(custom).findByTestId("envelope-chip-fleet-relay-fable-claude");
   await within(custom).findByText("Spare box");

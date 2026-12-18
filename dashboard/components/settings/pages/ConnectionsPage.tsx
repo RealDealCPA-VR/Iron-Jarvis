@@ -62,6 +62,11 @@ import {
   isOwnEndpoint,
   unreachableNote,
   answeredWithErrorNote,
+  modelServersCountLine,
+  SHOW_SERVERS,
+  HIDE_SERVERS,
+  readModelServersOpen,
+  writeModelServersOpen,
 } from "@/lib/modelServers";
 import type { Connection, ConnectionTestResult, OAuthStart } from "@/lib/types";
 
@@ -721,6 +726,19 @@ function ConnectionCard({
   // where endpoints are actually managed, so it was missing where it counts.
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  // v1.764.0: the server list is FOLDED by default, so this card stands as
+  // tall as the cards beside it: one line says how many servers are listed,
+  // and Show servers opens the list in place. This browser remembers the
+  // choice (localStorage); read after mount so the server render matches.
+  const [serversOpen, setServersOpen] = useState(false);
+  useEffect(() => {
+    setServersOpen(readModelServersOpen());
+  }, []);
+  function toggleServers() {
+    const next = !serversOpen;
+    setServersOpen(next);
+    writeModelServersOpen(next);
+  }
 
   // v1.449.0 (readiness Wave C, item 24): when THIS card (or one of its
   // saved endpoints) is what answers chats by default, the confirm says so
@@ -1482,9 +1500,28 @@ function ConnectionCard({
               provider — with delete. The add form below always starts empty. */}
           {isCustom && endpoints.length > 0 && (
             <div className="space-y-1.5">
-              <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                Your model servers
-              </span>
+              {/* v1.764.0: the fold line. Folded, this is the card's last
+                  line; open, the rows and the add press follow it. */}
+              <button
+                type="button"
+                onClick={toggleServers}
+                aria-expanded={serversOpen}
+                aria-controls={`model-servers-list-${conn.provider}`}
+                data-testid="model-servers-toggle"
+                className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-1 text-left text-[11px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200"
+              >
+                <ChevronRight
+                  size={14}
+                  aria-hidden
+                  className={`shrink-0 transition-transform ${serversOpen ? "rotate-90" : ""}`}
+                />
+                <span data-testid="model-servers-count" className="font-medium">
+                  {modelServersCountLine(endpoints.length)}
+                </span>
+                <span className="ml-auto shrink-0 text-zinc-500">{serversOpen ? HIDE_SERVERS : SHOW_SERVERS}</span>
+              </button>
+              {serversOpen && (
+              <div id={`model-servers-list-${conn.provider}`} data-testid="model-servers-list" className="space-y-1.5">
               {endpoints.map((ep) => (
                 <div
                   key={ep.id}
@@ -1617,8 +1654,11 @@ function ConnectionCard({
                   {/* The actions start their own line, after every tag. */}
                   <span aria-hidden data-testid="endpoint-row-actions-break" className={ROW_ACTIONS_BREAK} />
                   {/* v1.449.0 (item 24): the default's row says what Delete
-                      does to it, before the press. */}
-                  {epImpact?.id === ep.id && (
+                      does to it, before the press. v1.764.0: said ONCE: when
+                      the card's own actions row already carries the same
+                      sentence (connected with a key, and the default), the
+                      row keeps only its "Delete the default?" confirm. */}
+                  {epImpact?.id === ep.id && !(conn.connected && !ownEndpoint && isDefault) && (
                     <span className="basis-full">
                       <DefaultImpactLine impact={epImpact.impact} testId={`endpoint-default-impact-${ep.id}`} />
                     </span>
@@ -1658,11 +1698,16 @@ function ConnectionCard({
               <p className="text-[10px] leading-relaxed text-zinc-600">
                 Each model server is listed on its own in every model picker.
               </p>
+              </div>
+              )}
             </div>
           )}
 
-          {/* API key */}
+          {/* API key. v1.764.0: on the model-server card with servers listed,
+              the add press and its form sit INSIDE the fold, so the folded
+              card ends at its count line. With no server yet it stays out. */}
           {canKey &&
+            (!isCustom || endpoints.length === 0 || serversOpen) &&
             (!open ? (
               <button
                 onClick={() => setOpen(true)}

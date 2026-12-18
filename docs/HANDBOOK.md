@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.763.5 (2026-11-19).*
+holds itself to. Current as of v1.764.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,31 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## The model servers card is as short as its neighbours (v1.764.0)
+
+**On Settings › Connections, the Model servers on your network card now
+stands as tall as the cards beside it.** It used to list every server you
+saved, each with its tags, Measure, Delete and measurement lines, so the one
+card ran several times the height of xAI or OpenRouter next to it.
+
+- **Folded by default.** The card shows its header, its state, the
+  **Default**, **Test** and **Disconnect** row, and one line that says how many
+  servers are listed, for example **3 model servers**, with **Show servers**
+  beside it. Press the line (or its chevron) and the list opens in place, with
+  every row as before and **Add another model server** under it; **Hide
+  servers** folds it again. This browser remembers your choice, so a list you
+  left open is open the next time. With no server saved yet there is nothing
+  to fold: **Add a model server** stands on the card as before.
+- **Said once.** The sentence that tells you a server of your own is what
+  answers your chats right now, and what Jarvis would use instead, showed
+  twice: once on the card and again in the default server's row. It now shows
+  once, on the card. The row still asks **Delete the default?** before a
+  delete.
+- **What it does not change.** Nothing about your servers, your default or
+  your keys changes. Every press the list had is still there once it is open.
 
 ---
 

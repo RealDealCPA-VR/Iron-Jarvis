@@ -56,3 +56,38 @@ export function answeredWithErrorNote(address: string, error: string): string {
     "Check the model name and the key, then press Verify tools."
   );
 }
+
+/* ---------------------------------------------------------------- folding */
+
+/** v1.764.0: the card's server list is folded by default, so the card stands
+ *  as tall as its neighbours; this browser remembers the choice (localStorage). */
+export const MODEL_SERVERS_OPEN_KEY = "ij_model_servers_open";
+
+/** The one line the folded card shows: how many servers are listed. */
+export function modelServersCountLine(n: number): string {
+  return n === 1 ? "1 model server" : `${n} model servers`;
+}
+
+/** The fold control's words. */
+export const SHOW_SERVERS = "Show servers";
+export const HIDE_SERVERS = "Hide servers";
+
+/** Whether this browser last left the list open. Closed when nothing is saved
+ *  or storage cannot be read (a private window that refuses it). */
+export function readModelServersOpen(): boolean {
+  try {
+    return window.localStorage.getItem(MODEL_SERVERS_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Remember the choice for this browser; a refusal to store is not an error. */
+export function writeModelServersOpen(open: boolean): void {
+  try {
+    if (open) window.localStorage.setItem(MODEL_SERVERS_OPEN_KEY, "1");
+    else window.localStorage.removeItem(MODEL_SERVERS_OPEN_KEY);
+  } catch {
+    /* nothing to remember in */
+  }
+}

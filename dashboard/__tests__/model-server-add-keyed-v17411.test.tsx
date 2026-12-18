@@ -117,6 +117,7 @@ vi.mock("@/components/BrandGlyph", () => ({ ProviderMark: () => null, BrandGlyph
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
 import { MODEL_SERVERS_TITLE } from "@/lib/modelServers";
+import { openModelServers } from "./helpers/modelServersFold";
 
 function customRow(over: Record<string, unknown> = {}) {
   return {
@@ -157,7 +158,9 @@ const SAVED_NODE = {
 
 async function card() {
   render(<ConnectionsPage />);
-  return (await screen.findByText(MODEL_SERVERS_TITLE)).closest("#conn-card-custom") as HTMLElement;
+  const c = (await screen.findByText(MODEL_SERVERS_TITLE)).closest("#conn-card-custom") as HTMLElement;
+  await openModelServers(c);
+  return c;
 }
 
 beforeEach(() => {

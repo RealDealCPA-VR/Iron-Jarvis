@@ -133,6 +133,7 @@ vi.mock("@/components/connections/IronProxyCard", () => ({ IronProxyCard: () => 
 vi.mock("@/components/BrandGlyph", () => ({ ProviderMark: () => null, BrandGlyph: () => null }));
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 
 /**
  * The review of the slot's Delete (v1.449.0, readiness Wave C item 24):
@@ -194,6 +195,7 @@ const customCard = () => document.getElementById("conn-card-custom") as HTMLElem
 
 async function deleteRow(label: string) {
   const card = customCard();
+  await openModelServers(card);
   await waitFor(() => expect(within(card).getAllByTestId("endpoint-row")).toHaveLength(2));
   const row = within(card)
     .getAllByTestId("endpoint-row")

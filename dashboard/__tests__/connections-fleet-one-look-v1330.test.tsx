@@ -143,6 +143,7 @@ import {
 } from "@/components/connections/endpointChip";
 import { IronProxyCard } from "@/components/connections/IronProxyCard";
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 import FleetPage from "@/app/fleet/page";
 import { stateChip, type IronProxyAccount } from "@/lib/ironProxy";
 import { asides, copyPieces } from "./helpers/dashGuard";
@@ -510,6 +511,7 @@ describe("Settings > Connections: secondary actions are calm, each card keeps it
     );
     render(<ConnectionsPage />);
     const custom = (await screen.findByText("Model servers on your network")).closest("#conn-card-custom") as HTMLElement;
+    await openModelServers(custom);
     await within(custom).findByText("Spare box");
     const tags = [
       ...within(custom).getAllByTestId("endpoint-row-protocol"),

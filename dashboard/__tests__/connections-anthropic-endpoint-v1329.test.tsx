@@ -138,6 +138,7 @@ vi.mock("@/components/BrandGlyph", () => ({
 }));
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 
 const PROBE = "/connections/endpoints/models";
 const REFUSED = {
@@ -338,6 +339,7 @@ describe("a saved Anthropic endpoint", () => {
     );
     render(<ConnectionsPage />);
     const card = (await screen.findByText("Model servers on your network")).closest("#conn-card-custom") as HTMLElement;
+    await openModelServers(card);
     await waitFor(() => expect(within(card).getAllByTestId("endpoint-row-protocol")).toHaveLength(1));
     const tag = within(card).getByTestId("endpoint-row-protocol");
     expect(tag.textContent).toBe("Anthropic");

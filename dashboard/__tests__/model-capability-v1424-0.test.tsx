@@ -128,6 +128,7 @@ vi.mock("@/components/connections/EnvelopeCard", () => ({
 vi.mock("@/components/BrandGlyph", () => ({ ProviderMark: () => null, BrandGlyph: () => null }));
 
 import ConnectionsPage from "@/components/settings/pages/ConnectionsPage";
+import { openModelServers } from "./helpers/modelServersFold";
 import FleetPage from "@/app/fleet/page";
 import {
   capabilityOf,
@@ -205,6 +206,7 @@ afterEach(() => cleanup());
 async function endpointCard() {
   render(<ConnectionsPage />);
   const card = (await screen.findByText("Model servers on your network")).closest("#conn-card-custom") as HTMLElement;
+  await openModelServers(card);
   return card;
 }
 

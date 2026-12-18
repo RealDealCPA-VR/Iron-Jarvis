@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.764.0
+
+**The model servers card is as short as its neighbours.** **On Settings › Connections, the Model servers on your network card now stands as tall as the cards beside it.** It used to list every server you saved, each with its tags, Measure, Delete and measurement lines, so the one card ran several times the height of xAI or OpenRouter next to it.
+
 ## v1.763.5
 
 **A chat in one client's folder never acts on another client's task.** **Answering a task that waits for its account keeps to this client's work.** In a chat in one client's folder, **Start anyway** or **Wait for the reset** said in words now finds only that client's own tasks: a night task on **Tonight**, and now also a task queued for an agent (its folder, the project it belongs to, and the run or the chat that asked for it decide whose it is).
@@ -77,7 +81,3 @@
 ## v1.751.0
 
 **Later chats in the folder know what a recording decided, and recordings can arrive by themselves.** A recording you hand to a chat (see *Hand Jarvis a recording*) now reaches later work in that folder: a week later, a new chat there asked "what did we agree with them?" answers from the meeting's notes, with the time each thing was said.
-
-## v1.750.0
-
-**Tonight's plan, across your accounts and your own models.** Before the night starts, **Tonight** (the moon beside **New session** in **Chat › Code**) now shows where each queued task will run: on which of your accounts, on one of your own local models, or after an account's reset.
