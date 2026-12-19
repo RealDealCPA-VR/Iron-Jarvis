@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.768.0 (2026-11-19).*
+holds itself to. Current as of v1.769.0 (2026-11-19).*
 
 ---
 
@@ -127,6 +127,20 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Build › Code has no box around it (v1.769.0)
+
+**Build › Code** used to draw a rounded, outlined box around its whole middle:
+around the start screen ("Start a session with…") and around an open session.
+The box is gone. The start screen now sits on the page the way **Chat › Code**'s
+"What should we build?" does, and an open session keeps only the thin line
+under its title and the line beside its panels (Changes, Usage, Files,
+Session).
+
+**Nothing to set up.** Nothing moved and nothing was renamed: the chips, the
+folder line and the sessions list are where they were.
 
 ---
 

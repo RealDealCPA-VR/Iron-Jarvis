@@ -204,4 +204,20 @@ describe("Build › Code: the sessions list is in the sidebar", () => {
     expect(slot.contains(list)).toBe(false);
     expect(list.getAttribute("data-in-sidebar")).toBeNull();
   });
+
+  // v1.769.0: no card around the stage (the owner's screenshot: a bordered,
+  // filled, rounded box around the start screen that Chat › Code does not
+  // have). Neither the start screen nor an open session draws one.
+  it("the stage draws no card around the start screen or an open session", async () => {
+    setChatSlot(slot);
+    render(<BuildCodeView initialSession={null} onOpenedTerminal={() => {}} />);
+    await screen.findByTestId("code-start");
+    const carded = /(^|\s)(border\S*|bg-\S+|rounded\S*|shadow\S*)(?=\s|$)/;
+    expect(screen.getByTestId("code-stage").className).not.toMatch(carded);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("code-row-a1"));
+    });
+    await waitFor(() => expect(screen.getByTestId("code-row-a1").getAttribute("aria-current")).toBe("true"));
+    expect(screen.getByTestId("code-stage").className).not.toMatch(carded);
+  });
 });

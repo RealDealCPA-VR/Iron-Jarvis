@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.769.0
+
+**Build › Code has no box around it.** **Build › Code** used to draw a rounded, outlined box around its whole middle: around the start screen ("Start a session with…") and around an open session.
+
 ## v1.768.0
 
 **A little more room in the sidebar, and Archived stays at the bottom.** **More room at the top.** **New chat** and everything under it sit a little lower, so the button no longer crowds the **Iron Jarvis / Chat** line above it.
@@ -77,7 +81,3 @@
 ## v1.755.0
 
 **The draft appears in both: in Iron Jarvis and in the app that asked.** With **Let Claude desktop hand Jarvis tasks** turned on, you can say in Claude desktop "ask Jarvis what we decided for Hartley's and draft the follow-up".
-
-## v1.754.0
-
-**OpenAI's voice reads replies, only if you pick it.** Replies read aloud can use OpenAI's voice in place of the natural voice on this PC.

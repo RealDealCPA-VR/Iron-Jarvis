@@ -4147,7 +4147,10 @@ export function BuildCodeView({
         aria-label="Session"
         data-testid="code-stage"
         data-code-fit=""
-        className="min-w-0 flex-1 overflow-hidden rounded-2xl border border-white/[0.06] bg-ink-900/40"
+        // v1.769.0: no card around the stage (no border, no fill, no rounded
+        // corner), the way Chat › Code's middle has none. The session's own
+        // header line and the panes' edge still divide an open session.
+        className="min-w-0 flex-1 overflow-hidden"
         style={{ height: "calc(100vh - 12rem - var(--ij-strip-h, 0px))", minHeight: 480 }}
       >
         {creating || !openId ? (
