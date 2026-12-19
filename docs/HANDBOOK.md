@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.769.0 (2026-11-19).*
+holds itself to. Current as of v1.770.0 (2026-11-19).*
 
 ---
 
@@ -18,7 +18,7 @@ load-bearing everywhere: honest errors beat fabricated output, suggest-don't-act
 for anything autonomous, everything reviewable, everything undoable where an
 undo can be captured truthfully.
 
-**The four places.** The sidebar (the ☰ menu on a phone) lists four places:
+**The three places.** The sidebar (the ☰ menu on a phone) lists three places:
 
 - **Chat** — ask anything, attach files, and let it work. Its **Chat | Code**
   switch at the top opens **Code**: coding sessions that write, run and check
@@ -28,12 +28,14 @@ undo can be captured truthfully.
 - **Everything** — every other page (agents, workflows, schedules, memory,
   documents, activity…) with one line each, and **Status**: what is running
   and how the app is doing.
-- **Settings** — models, connections, automation, memory, permissions,
-  appearance and system. Search finds any setting by what you would call it.
 
 **Projects** is the folder icon at the foot of the sidebar: your newest
 projects, then **All projects**. A project is a home for one piece of work: a
 brief, a folder and saved knowledge every chat and task inside it starts from.
+
+**Settings** is the gear icon beside it: models, connections, automation,
+memory, permissions, appearance and system. Search finds any setting by what
+you would call it.
 
 **Ctrl+K** finds any page, setting or chat from anywhere.
 
@@ -107,8 +109,8 @@ an Undo, like every setting. "Switch model" in Ctrl+K opens the same menu from
 any page.
 
 **4. Everything else is one or two clicks away.** The sidebar holds **New
-chat**, the four places — **Chat**, **Build**, **Everything**, **Settings** —
-your recent chats and, at its foot, the **Projects** icon. **Everything** lists every other part of
+chat**, the three places — **Chat**, **Build**, **Everything** —
+your recent chats and, at its foot, the **Projects** and **Settings** icons. **Everything** lists every other part of
 the app with one line each; **Ctrl+K** finds any page, any setting, any chat.
 
 **5. The checklist and status.** *Connect your AI*, *Give it your first task*,
@@ -127,6 +129,32 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Settings is the gear at the foot of the sidebar (v1.770.0)
+
+**Settings moved down.** The sidebar's top used to read **Chat**, **Build**,
+**Everything**, **Settings**. The **Settings** row is gone. Settings is now
+the gear icon at the bottom left, right beside the **Projects** icon, the
+same on every page and in a phone's menu. The top of the sidebar reads
+**Chat**, **Build**, **Everything**, so your chats and coding sessions start
+one row higher.
+
+**Press the gear.** It opens Settings straight away; there is no list to pick
+from. While you are in Settings the gear is lit. Point at it to read its
+name.
+
+**Still everywhere else.** Settings is on **Everything** under Setup,
+**Ctrl+K** finds it (and any single setting) by name, and asking in chat to
+change a setting works as before. If you liked the row, pin it back: on
+**Everything**, point at Settings and press its pin, and it sits under
+Everything in the sidebar.
+
+**Nothing to set up.** No setting changed and none moved inside Settings.
+The row's small "open in a new window" button went with the row: to have
+Settings in its own window, open it and press the window button at the top
+right of the app.
 
 ---
 
@@ -208,6 +236,10 @@ its pin, and it sits under Settings.
 
 **Nothing to set up.** Your projects, their chats and their files are
 untouched; only the row moved out of the way.
+
+Since v1.770.0 Settings is an icon there too, beside Projects: see *Settings
+is the gear at the foot of the sidebar*. A pinned page now sits under
+Everything.
 
 ## Remote is in Chat › Code, and no longer in the plain chat (v1.765.0)
 

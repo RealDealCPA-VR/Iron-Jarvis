@@ -2,8 +2,8 @@
  * Calm UI redesign S7 — the persistent sidebar (T1, unit half; e2e/t1 runs it
  * in a browser).
  *
- * Four items (Chat, Build, Everything, Settings) and nothing else on a
- * fresh profile (Projects is the icon in the dock at the foot); pins (up to three) under them; "New chat" starts one in place
+ * Three items (Chat, Build, Everything) and nothing else on a fresh profile
+ * (Projects and Settings are the icons at the foot); pins (up to three) under them; "New chat" starts one in place
  * on the chat surface and navigates elsewhere; on the chat surface the CHATS
  * space is the chat page's own thread rail (a portal slot, wide screens
  * only); the phone drawer is the same body; Help lives in the footer menu.
@@ -69,8 +69,8 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
-describe("the four items", () => {
-  it("a fresh profile shows exactly Chat, Build, Everything and Settings", async () => {
+describe("the sidebar's items", () => {
+  it("a fresh profile shows exactly Chat, Build and Everything", async () => {
     render(<AppSidebar />);
     const navEl = screen.getByTestId("sidebar-nav");
     const labels = within(navEl)
@@ -79,7 +79,9 @@ describe("the four items", () => {
     // v1.406.0 (part 1 + 5, moved on purpose): Chat leads (its Code switch).
     // 2026-12-18 (moved on purpose, the owner): no Projects row; the icon in
     // the dock at the foot is the way in (the next test).
-    expect(labels).toEqual(["Chat", "Build", "Everything", "Settings"]);
+    // 2026-12-19 (moved on purpose, the owner): no Settings row; the gear
+    // beside the Projects icon is the way in (the tests after it).
+    expect(labels).toEqual(["Chat", "Build", "Everything"]);
     expect(within(navEl).queryByTestId("sidebar-pins")).toBeNull();
   });
 
@@ -91,6 +93,53 @@ describe("the four items", () => {
     expect(all.getAttribute("href")).toBe("/projects");
     fireEvent.click(all);
     expect(screen.getByTestId("sidebar-dock-panel").hidden).toBe(true);
+  });
+
+  it("Settings is reached from the gear at the foot, beside the Projects icon", async () => {
+    render(<AppSidebar />);
+    expect(screen.queryByTestId("sidebar-nav-settings")).toBeNull();
+    const gear = screen.getByTestId("sidebar-dock-settings");
+    // A link (it opens no panel), named in words, last in the icons' row.
+    expect(gear.tagName).toBe("A");
+    expect(gear.getAttribute("href")).toBe("/settings");
+    expect(gear.getAttribute("aria-label")).toBe("Settings");
+    expect(gear.getAttribute("aria-current")).toBeNull();
+    expect(gear.hasAttribute("aria-expanded")).toBe(false);
+    const projects = await screen.findByTestId("sidebar-dock-projects");
+    expect(gear.parentElement).toBe(projects.parentElement);
+    expect(projects.nextElementSibling).toBe(gear);
+    expect(gear.nextElementSibling).toBeNull();
+    // In the foot, above the status row; never in the rows or the list space.
+    expect(within(screen.getByTestId("sidebar-foot")).getByTestId("sidebar-dock-settings")).toBe(gear);
+    expect(within(screen.getByTestId("sidebar-nav")).queryByRole("link", { name: "Settings" })).toBeNull();
+    expect(within(screen.getByTestId("sidebar-lists")).queryByTestId("sidebar-dock-settings")).toBeNull();
+  });
+
+  it("the gear is drawn before anything else reports to the foot, and says when you are on Settings", () => {
+    nav.pathname = "/settings";
+    render(<AppSidebar />);
+    // Synchronously: no project list has been read yet.
+    const gear = screen.getByTestId("sidebar-dock-settings");
+    expect(gear.getAttribute("aria-current")).toBe("page");
+    cleanup();
+    nav.pathname = "/settings/anything";
+    render(<AppSidebar />);
+    expect(screen.getByTestId("sidebar-dock-settings").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("pressing the gear puts an open list away", async () => {
+    render(<AppSidebar />);
+    fireEvent.click(await screen.findByTestId("sidebar-dock-projects"));
+    expect(screen.getByTestId("sidebar-dock-panel").hidden).toBe(false);
+    fireEvent.click(screen.getByTestId("sidebar-dock-settings"));
+    expect(screen.getByTestId("sidebar-dock-panel").hidden).toBe(true);
+  });
+
+  it("Settings can be pinned back under the rows, like any Everything page", async () => {
+    window.localStorage.setItem(PIN_KEY, JSON.stringify(["/settings"]));
+    render(<AppSidebar />);
+    const pins = await screen.findByTestId("sidebar-pins");
+    expect(within(pins).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/settings"]);
   });
 
   it("Projects can be pinned back under the four, like any Everything page", async () => {
@@ -301,8 +350,25 @@ describe("the phone drawer and the title bar", () => {
       .getAllByRole("link")
       .map((a) => a.textContent);
     // v1.406.0 (part 1 + 5, moved on purpose): Chat leads (its Code switch).
-    expect(labels).toEqual(["Chat", "Build", "Everything", "Settings"]);
+    expect(labels).toEqual(["Chat", "Build", "Everything"]);
     expect(within(drawer).getByRole("group", { name: /theme/i })).toBeTruthy();
+  });
+
+  // 2026-12-19: a phone's way to Settings is the same gear, in the drawer's
+  // foot; pressing it shuts the drawer.
+  it("the drawer has the Settings gear, and pressing it shuts the drawer", async () => {
+    setWide(false);
+    render(<NavDrawer />);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("ij:toggle-nav"));
+    });
+    const drawer = await screen.findByRole("dialog", { name: "Navigation" });
+    const gear = within(drawer).getByTestId("sidebar-dock-settings");
+    expect(gear.getAttribute("href")).toBe("/settings");
+    await act(async () => {
+      fireEvent.click(gear);
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Navigation" })).toBeNull());
   });
 
   it("the ☰ is a phone control (the sidebar is on screen from md up)", () => {

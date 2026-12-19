@@ -86,11 +86,15 @@ describe("the surface manifest", () => {
   // and admin rooms are pinned OUT (sidebar-rooms-v1406 has the rest).
   // 2026-12-18 (moved on purpose, the owner): FOUR again. Projects left the
   // rows (the icon in the sidebar's dock is its way in) and is on Everything.
-  it("the sidebar has at most four items: Chat, Build, Everything, Settings", () => {
+  // 2026-12-19 (moved on purpose, the owner): THREE. Settings left the rows
+  // too (the gear beside the Projects icon is its way in) and is on
+  // Everything, under Setup.
+  it("the sidebar has at most four items: Chat, Build, Everything", () => {
     expect(SIDEBAR_HREFS.length).toBeLessThanOrEqual(4);
-    expect([...SIDEBAR_HREFS]).toEqual(["/chat", "/terminals", "/everything", "/settings"]);
+    expect([...SIDEBAR_HREFS]).toEqual(["/chat", "/terminals", "/everything"]);
     for (const h of SIDEBAR_HREFS) expect(surfaceFor(h)).toBeTruthy();
     expect(surfaceFor("/projects")?.group).toBe("work");
+    expect(surfaceFor("/settings")?.group).toBe("setup");
   });
 });
 

@@ -255,6 +255,19 @@ describe("Other tools and Projects are icons at the foot of the sidebar", () => 
     await afterFirstRead();
     expect(screen.queryByTestId("sidebar-dock-projects")).toBeNull();
   });
+
+  // 2026-12-19: the Settings gear is a link after the parts' icons. It is no
+  // part: it has no panel, and nothing opens when it is pressed.
+  it("the Settings gear comes after the parts' icons and opens no panel", async () => {
+    render(<AppSidebar />);
+    await afterFirstRead();
+    const row = (await screen.findByTestId("sidebar-dock-projects")).parentElement!;
+    const ids = Array.from(row.children).map((el) => el.getAttribute("data-testid"));
+    expect(ids).toEqual(["sidebar-dock-other-tools", "sidebar-dock-projects", "sidebar-dock-settings"]);
+    fireEvent.click(screen.getByTestId("sidebar-dock-settings"));
+    expect(panel().hidden).toBe(true);
+    expect(screen.getByTestId("sidebar-dock").getAttribute("data-open")).toBeNull();
+  });
 });
 
 describe("Chat › Code's Other tools and Terminals report to the same dock", () => {

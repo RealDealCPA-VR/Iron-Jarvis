@@ -8,6 +8,8 @@
  *    above them, the panel the picked part fills. The panel takes the room
  *    while it is open and gives it back when it closes: a press outside the
  *    dock, Escape, the same icon again, or another page.
+ *    After the parts' icons the row draws `after`: a plain way in that opens
+ *    no panel (the Settings gear, 2026-12-19), there with no part too.
  *  - `DockPart` (each part, where its data lives): reports the part's icon
  *    and, while it is open, portals its list into the panel. With no dock in
  *    the window it draws its list inline under a plain heading.
@@ -36,7 +38,16 @@ export function dockTitle(p: Pick<DockPartInfo, "label" | "note">): string {
   return p.note ? `${p.label} · ${p.note}` : p.label;
 }
 
-export function SidebarDock({ variant }: { variant: "rail" | "drawer" }) {
+export function SidebarDock({
+  variant,
+  after,
+}: {
+  variant: "rail" | "drawer";
+  /** Drawn after the parts' icons, in the same row, ALWAYS (with no part
+   *  reporting too): a plain way in that opens no panel. AppSidebar passes
+   *  the Settings gear. */
+  after?: ReactNode;
+}) {
   const dock = useDock();
   const pathname = usePathname() ?? "";
   const view = useChatSurfaceView();
@@ -148,7 +159,7 @@ export function SidebarDock({ variant }: { variant: "rail" | "drawer" }) {
         ) : null}
         <div ref={setPanel} data-testid="sidebar-dock-body" className="min-h-0 flex-1 overflow-y-auto pb-1" />
       </section>
-      {parts.length > 0 ? (
+      {parts.length > 0 || after ? (
         <div role="toolbar" aria-label="More in the sidebar" className="flex shrink-0 items-center gap-1 px-2 pt-1.5">
           {parts.map((p) => {
             const on = openPart?.key === p.key;
@@ -185,6 +196,7 @@ export function SidebarDock({ variant }: { variant: "rail" | "drawer" }) {
               </button>
             );
           })}
+          {after}
         </div>
       ) : null}
     </div>

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.770.0
+
+**Settings is the gear at the foot of the sidebar.** **Settings moved down.** The sidebar's top used to read **Chat**, **Build**, **Everything**, **Settings**.
+
 ## v1.769.0
 
 **Build › Code has no box around it.** **Build › Code** used to draw a rounded, outlined box around its whole middle: around the start screen ("Start a session with…") and around an open session.
@@ -77,7 +81,3 @@
 ## v1.756.0
 
 **Change just the cells you select, type into a cell, and keep charts beside the chat.** The canvas beside the chat now opens a workbook (`.xlsx`, `.xlsm`) and a saved chart too, not only Word documents and markdown files: one Jarvis made or changed opens there by itself, and any other opens when you press its name in the chat's list of files.
-
-## v1.755.0
-
-**The draft appears in both: in Iron Jarvis and in the app that asked.** With **Let Claude desktop hand Jarvis tasks** turned on, you can say in Claude desktop "ask Jarvis what we decided for Hartley's and draft the follow-up".

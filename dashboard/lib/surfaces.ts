@@ -9,8 +9,9 @@ import { CODE_BLURB, CODING_VIEW_NAME } from "@/lib/buildWords";
  *
  * Every place in the app, once, with where it lives in the calm shell:
  *
- *   - the SIDEBAR's items (Chat, Build, Everything, Settings); "New chat" is
- *     an action and the chat list is not counted;
+ *   - the SIDEBAR's items (Chat, Build, Everything); "New chat" is an action
+ *     and the chat list is not counted. Projects and Settings are icons at
+ *     its foot, not rows;
  *   - the EVERYTHING page, which lists every other surface in four columns
  *     (Work, Automations, Knowledge, System) plus the places that become
  *     Settings sections — so any surface is two clicks from home (T2);
@@ -35,8 +36,8 @@ export interface Surface extends NavEntry {
 /** The sidebar's items, in order. v1.406.0 (part 1 + 5, the user's decision
  *  2026-10-29): Chat (with its Chat | Code switch — the coding sessions live
  *  there now), Build (the terminals, and since v1.409.0 its own Code view
- *  for the real Claude Code / Codex), Everything, Settings: the brief's T1
- *  cap of four. Every automation and admin page (agents, goals, workflows,
+ *  for the real Claude Code / Codex), Everything: under the brief's T1 cap
+ *  of four. Every automation and admin page (agents, goals, workflows,
  *  schedules, rules, watchers, fleet, the session board, self-development …)
  *  is NOT here: it is on Everything and in Ctrl K (SIDEBAR_EXCLUDED pins the
  *  list).
@@ -46,8 +47,16 @@ export interface Surface extends NavEntry {
  *  (AppSidebar's SidebarProjects: the newest projects, then "All projects"),
  *  drawn in Chat, Chat › Code and Build alike; a second way in above it was
  *  one more row to read. The page is on Everything (Work) and in Ctrl K, and
- *  can be pinned like any other. */
-export const SIDEBAR_HREFS = ["/chat", "/terminals", "/everything", "/settings"] as const;
+ *  can be pinned like any other.
+ *
+ *  2026-12-19 (the owner: "we should do the exact same with settings so it
+ *  no longer appears at the top column on the left and only shows the gear
+ *  icon on the bottom next to projects"): Settings is NOT a row here either.
+ *  Its way in from the sidebar is the gear beside the Projects icon
+ *  (AppSidebar's SidebarSettings: a link, always drawn, in the rail and the
+ *  phone drawer). The page is on Everything (Setup) and in Ctrl K, and can be
+ *  pinned like any other. */
+export const SIDEBAR_HREFS = ["/chat", "/terminals", "/everything"] as const;
 
 /** v1.406.0 (part 5): the automation and admin rooms that must never be
  *  sidebar items (they stay on Everything and in Ctrl K). */
@@ -92,7 +101,6 @@ const GROUP_OF: Readonly<Record<string, SurfaceGroup>> = {
   "/terminals": "primary",
   [CODE_VIEW_HREF]: "primary",
   "/everything": "primary",
-  "/settings": "primary",
   // The sidebar's dock icon is its way in (see SIDEBAR_HREFS); listed here so
   // it is on Everything too, where it can be pinned.
   "/projects": "work",
@@ -123,6 +131,9 @@ const GROUP_OF: Readonly<Record<string, SurfaceGroup>> = {
   "/self-dev": "system",
   "/updates": "system",
   "/help": "system",
+  // The gear at the sidebar's foot is its way in (see SIDEBAR_HREFS); listed
+  // here so it is on Everything too, where it can be pinned.
+  "/settings": "setup",
   "/connections": "setup",
   "/marketplace": "setup",
   "/secrets": "setup",
@@ -224,7 +235,7 @@ export const EVERYTHING_TAB_EVENT = "ij:everything-tab";
 
 // ── Pins (AUDIT Q11) ─────────────────────────────────────────────────────────
 // Up to three Everything entries the user pins under the sidebar's items.
-// None by default (the four-item cap is measured on a fresh profile). Kept in
+// None by default (the item cap is measured on a fresh profile). Kept in
 // this browser only: a pin is a per-person convenience, not shared state.
 
 export const PIN_KEY = "ij_sidebar_pins";

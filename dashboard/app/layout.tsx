@@ -132,7 +132,7 @@ export default function RootLayout({
               {/* Ambient arc-reactor glow behind everything. */}
               <div className="app-aura pointer-events-none absolute inset-0 -z-10" />
               {/* Calm UI redesign S7: the persistent sidebar (md and up) —
-                  New chat, four items, chats and projects. On a phone the
+                  New chat, its items, chats, and the icons at its foot. On a phone the
                   same body is the ☰ drawer (components/Sidebar.tsx). */}
               <AppSidebar />
               <main className="flex flex-1 flex-col overflow-y-auto">

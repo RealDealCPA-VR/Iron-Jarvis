@@ -273,10 +273,15 @@ def test_the_handbooks_overview_names_the_sidebars_places():
     overview = _section(_lf(HANDBOOK), "What Iron Jarvis is")
     # v1.766.0 (moved on purpose, the owner): four places. Projects is not a
     # sidebar row any more; the overview says where it is instead.
-    assert "**The four places.**" in overview
-    for place in ("Chat", "Build", "Everything", "Settings"):
+    # v1.770.0 (moved on purpose, the owner): three places. Settings is not a
+    # sidebar row either; it is the gear beside the Projects icon.
+    assert "**The three places.**" in overview
+    assert "**The four places.**" not in overview
+    for place in ("Chat", "Build", "Everything"):
         assert f"- **{place}** —" in overview, place
     assert "- **Projects** —" not in overview
+    assert "- **Settings** —" not in overview
+    assert "**Settings** is the gear icon beside it" in overview
     assert "**Projects** is the folder icon at the foot of the sidebar" in overview
     assert "**All projects**" in overview
     assert "Chat | Code" in overview

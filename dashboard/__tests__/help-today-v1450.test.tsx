@@ -2,7 +2,7 @@
  * v1.450.0 (readiness item 41 / ease item 73): Help and the Updates card
  * describe TODAY's app.
  *
- *  1. The Help page leads with the five places, in the sidebar's own order
+ *  1. The Help page leads with the sidebar's places, in the sidebar's own order
  *     (lib/helpPlaces == lib/surfaces SIDEBAR_HREFS): a sixth sidebar place,
  *     or one taken away, turns this red until Help says so too.
  *  2. Its Maintenance link opens System › Maintenance, not the top of Settings.
@@ -79,7 +79,7 @@ afterEach(() => {
 describe("Help leads with the sidebar's places", () => {
   it("holds exactly the sidebar's places, in its order", () => {
     expect(HELP_PLACES.map((p) => p.href)).toEqual([...SIDEBAR_HREFS]);
-    expect(HELP_PLACES.map((p) => p.title)).toEqual(["Chat", "Build", "Everything", "Settings"]);
+    expect(HELP_PLACES.map((p) => p.title)).toEqual(["Chat", "Build", "Everything"]);
     expect(HELP_PLACES[0].desc).toMatch(/Chat \| Code/);
   });
 
@@ -90,6 +90,14 @@ describe("Help leads with the sidebar's places", () => {
     expect(within(line).getByRole("link", { name: "Projects" }).getAttribute("href")).toBe("/projects");
     expect(line.textContent).toMatch(/icon at the foot of the sidebar/);
     expect(line.textContent).toMatch(/All projects/);
+  });
+
+  // 2026-12-19: Settings is the gear beside it, and Help says so.
+  it("says where Settings is, with a link to it", () => {
+    render(<HelpPage />);
+    const line = screen.getByTestId("help-settings");
+    expect(within(line).getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+    expect(line.textContent).toMatch(/gear icon at the foot of the sidebar, beside Projects/);
   });
 
   it("draws them as links on the Help page", () => {

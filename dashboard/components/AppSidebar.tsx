@@ -41,7 +41,7 @@ import { SIDEBAR_W, useSidebarHidden } from "@/lib/sidebarState";
  * runs to the window's top edge (components/TitleBar, 2026-12-18):
  *
  *   ( + New chat )                     the sidebar's one primary action
- *   Chat · Build · Everything · Settings     four items, never more
+ *   Chat · Build · Everything          three items (the cap is four)
  *   (your pins, up to three)           added on Everything; none by default
  *   THE MODULE'S LIST                  on the chat surface: Chat's own thread
  *                                      list (portaled in, the drawer too);
@@ -52,10 +52,13 @@ import { SIDEBAR_W, useSidebarHidden } from "@/lib/sidebarState";
  *                                      elsewhere the same grouped chat list
  *                                      (SidebarChats: projects, dots, ages)
  *   ─────────────────────────────────  ONE line, then the foot: one area
- *   [Other tools] [Terminals] [Projects]   the dock: icons; one picked fills
- *                                      the room above them until put away.
- *                                      Projects is ALWAYS there: it is the
- *                                      sidebar's way to Projects (no row above)
+ *   [Other tools] [Terminals] [Projects] [Settings]   the dock: icons; one
+ *                                      picked fills the room above them until
+ *                                      put away. Projects is ALWAYS there: it
+ *                                      is the sidebar's way to Projects (no
+ *                                      row above). The Settings gear is ALWAYS
+ *                                      there too, last: a link to Settings,
+ *                                      which has no row above either
  *   ● Ready · v1.x  (orb)  Help ▾       status, version, Running now, Help (Q17)
  *                                      (no line between the icons and this row)
  *
@@ -81,7 +84,7 @@ export const CHAT_PATHS = ["/", "/chat"];
 export const BUILD_PATHS = ["/terminals"];
 
 /** The air above New chat (under the title bar's lead part), and above the
- *  module's list (under Settings, or under the pins). Written out in full:
+ *  module's list (under the last row, or under the pins). Written out in full:
  *  Tailwind reads class names as text. */
 export const SIDEBAR_TOP_GAP = "pt-3.5";
 export const SIDEBAR_LIST_GAP = "pt-5";
@@ -90,6 +93,9 @@ export const SIDEBAR_LIST_GAP = "pt-5";
  *  Projects panel (the sidebar has no Projects row of its own). */
 const PROJECTS_HREF = "/projects";
 export const ALL_PROJECTS = "All projects";
+
+/** The Settings page: the gear at the foot (the sidebar has no Settings row). */
+const SETTINGS_HREF = "/settings";
 
 /** The arc-reactor brand mark. */
 export function ArcMark({ size = "h-8 w-8" }: { size?: string }) {
@@ -292,6 +298,42 @@ function SidebarProjects({ onNavigate }: { onNavigate?: () => void }) {
         </Link>
       </div>
     </DockPart>
+  );
+}
+
+/** Settings: the gear at the foot of the sidebar, after the dock's icons
+ *  (2026-12-19, the owner: Settings "no longer appears at the top column on
+ *  the left and only shows the gear icon on the bottom next to projects").
+ *
+ *  A LINK, not a dock part: it opens no panel, it goes to Settings. It is
+ *  drawn whatever the dock holds (SidebarDock's `after`), in the rail and in
+ *  the phone drawer, because the sidebar has no other way to Settings. Its
+ *  name and icon come from the one catalogue (lib/nav through lib/surfaces);
+ *  on Settings it says so (`aria-current`) and is lit, like a row was. */
+function SidebarSettings({ onNavigate }: { onNavigate?: () => void }) {
+  const pathname = usePathname() ?? "";
+  const s = surfaceFor(SETTINGS_HREF);
+  if (!s) return null;
+  const Icon = s.icon;
+  const on = pathname === SETTINGS_HREF || pathname.startsWith(`${SETTINGS_HREF}/`);
+  return (
+    <Link
+      href={SETTINGS_HREF}
+      data-testid="sidebar-dock-settings"
+      aria-label={s.label}
+      aria-current={on ? "page" : undefined}
+      title={s.label}
+      onClick={() => {
+        recordOpen(SETTINGS_HREF);
+        closeDock();
+        onNavigate?.();
+      }}
+      className={`grid h-8 w-8 place-items-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+        on ? "bg-accent/[0.08] text-accent" : "text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200"
+      }`}
+    >
+      <Icon size={15} aria-hidden />
+    </Link>
   );
 }
 
@@ -516,15 +558,15 @@ export function SidebarBody({
     router.push("/chat?new=1");
   }
 
-  const four = SIDEBAR_HREFS.map((h) => surfaceFor(h)).filter((s): s is Surface => !!s);
+  const rows = SIDEBAR_HREFS.map((h) => surfaceFor(h)).filter((s): s is Surface => !!s);
   const pinned = pins.map((h) => surfaceFor(h)).filter((s): s is Surface => !!s && !SIDEBAR_HREFS.includes(s.href as never));
 
   return (
     <>
       {/* 2026-12-18 (the owner: "New chat and everything below it pushed
           down slightly"): a little air under the top bar's lead part
-          (SIDEBAR_TOP_GAP), and more under Settings before the list starts
-          (SIDEBAR_LIST_GAP). */}
+          (SIDEBAR_TOP_GAP), and more under the last row before the list
+          starts (SIDEBAR_LIST_GAP). */}
       <div className={`shrink-0 space-y-1.5 px-2 ${SIDEBAR_TOP_GAP}`} data-testid="sidebar-top">
         {/* AUDIT §8: the sidebar's ONE solid primary action. */}
         <Button
@@ -539,7 +581,7 @@ export function SidebarBody({
         </Button>
       </div>
       <nav aria-label="Main" className="shrink-0 space-y-0.5 px-2 pt-2" data-testid="sidebar-nav">
-        {four.map((s) => (
+        {rows.map((s) => (
           <NavRow key={s.href} s={s} active={rowActive(s.href)} popout={popout} onNavigate={onNavigate} />
         ))}
         {pinned.length > 0 && (
@@ -608,7 +650,7 @@ export function SidebarBody({
         data-testid="sidebar-foot"
         className={`flex flex-col border-t border-white/[0.06] ${variant === "drawer" ? "shrink-0" : "min-h-0 shrink-0"}`}
       >
-        <SidebarDock variant={variant} />
+        <SidebarDock variant={variant} after={<SidebarSettings onNavigate={onNavigate} />} />
         {variant === "drawer" && (
           // v1.313.0: the theme row lives in the drawer too — a phone has no
           // other quick way to change the look.

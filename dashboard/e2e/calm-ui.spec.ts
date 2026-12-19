@@ -73,6 +73,7 @@ test("T3 — a fresh profile opens to chat with no blocking modal, and the mock 
 // v1.406.0 (part 1 + 5, moved on purpose): Chat joined (its Chat | Code
 // switch holds the coding sessions). 2026-12-18 (moved on purpose): four
 // items; Projects is the icon in the dock at the sidebar's foot.
+// 2026-12-19 (moved on purpose): three; Settings is the gear beside it.
 test("T1 — home is a chat: ≤ 4 sidebar items, no dashboard or grid, the composer focused", async ({ page }) => {
   await page.goto("/?new=1");
   const box = composer(page);
@@ -80,11 +81,21 @@ test("T1 — home is a chat: ≤ 4 sidebar items, no dashboard or grid, the comp
   await expect(box).toBeFocused();
   const items = page.getByTestId("sidebar-nav").locator('a[data-testid^="sidebar-nav-"]:not([data-pinned])');
   expect(await items.count()).toBeLessThanOrEqual(4);
-  await expect(items).toHaveText(["Chat", "Build", "Everything", "Settings"]);
+  await expect(items).toHaveText(["Chat", "Build", "Everything"]);
   // Projects: the dock's icon, then "All projects" (two clicks from home).
   await page.getByTestId("sidebar-dock-projects").click();
   await expect(page.getByTestId("sidebar-projects-all")).toHaveAttribute("href", "/projects");
   await page.keyboard.press("Escape");
+  // Settings: the gear right after it, in the same row (one click from home).
+  const side = page.getByTestId("app-sidebar");
+  const gear = side.getByTestId("sidebar-dock-settings");
+  await expect(gear).toBeVisible();
+  await expect(gear).toHaveAttribute("href", "/settings");
+  const pb = (await side.getByTestId("sidebar-dock-projects").boundingBox())!;
+  const gb = (await gear.boundingBox())!;
+  expect(Math.abs(gb.y - pb.y)).toBeLessThanOrEqual(1);
+  expect(gb.x).toBeGreaterThanOrEqual(pb.x + pb.width);
+  expect(gb.x - (pb.x + pb.width)).toBeLessThanOrEqual(8);
   await expect(page.getByTestId("app-desk")).toHaveCount(0);
   await expect(page.locator('[data-testid^="group-"]')).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Overview" })).toHaveCount(0);
@@ -117,6 +128,14 @@ test.describe("T2 — every surface: the palette, and ≤ 2 clicks from home", (
         await page.waitForURL((u) => u.pathname === "/chat", { timeout: 60_000 });
         await page.getByTestId("chat-view-code").click();
         clicks = 2;
+      } else if (s.href === "/settings") {
+        // 2026-12-19: the gear at the sidebar's foot (no Settings row).
+        // `next dev` draws its own badge over that corner, and after a visit
+        // to Settings it reads "1 Issue" (the hydration note in README), wide
+        // enough to lie over the gear. The app has no such badge.
+        await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
+        await page.getByTestId("app-sidebar").getByTestId("sidebar-dock-settings").click();
+        clicks = 1;
       } else if ((SIDEBAR_HREFS as readonly string[]).includes(s.href)) {
         await page.getByTestId(`sidebar-nav-${s.href.slice(1)}`).click();
         clicks = 1;

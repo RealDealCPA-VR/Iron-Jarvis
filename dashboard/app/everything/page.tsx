@@ -3,14 +3,14 @@
 /**
  * EVERYTHING (calm UI redesign S6, AUDIT §4.2 / Q16).
  *
- * The one directory of every surface that is not in the sidebar's four items:
+ * The one directory of every surface that is not one of the sidebar's items:
  * four columns (Work, Automations, Knowledge, System) plus Setup, each entry
  * with one plain line. It replaces the Simple hubs, the Advanced menu, the
  * Overview's tile grid and its admin drawer — and it is why any surface is two
  * clicks from home (sidebar → Everything → the surface), which T2 measures.
  *
  * The list comes from the surface manifest (lib/surfaces.ts), never a copy.
- * A pin (up to three, Q11) puts an entry under the sidebar's four items.
+ * A pin (up to three, Q11) puts an entry under the sidebar's items.
  *
  * v1.353.0 (G66): TIERED. Each column lists its everyday entries first; the
  * developer pages (`Surface.advanced`) sit under the column's "More". Folded,
