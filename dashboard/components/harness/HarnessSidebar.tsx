@@ -683,7 +683,15 @@ function FolderGroup({
  * session (its banner offers Bring back too); its own "Bring back" press puts
  * it back in the list. v1.500.1: its trash can deletes it for good (two
  * presses), as a live row's ⋯ menu does.
+ *
+ * 2026-12-18 (the owner: "pin Archived above the line where the icons are"):
+ * the fold is PINNED under the scrolling list, never inside it, so its
+ * heading stays at the foot of the list's room however few or many sessions
+ * there are (it floated right under the last folder). Open, its rows take at
+ * most `ARCHIVED_ROOM` of the list's room and scroll inside the fold.
  */
+export const ARCHIVED_ROOM = "max-h-[45%]";
+
 function ArchivedFold({
   folders,
   selectedId,
@@ -754,7 +762,10 @@ function ArchivedFold({
     if (err) setProblem(err);
   }
   return (
-    <section data-testid="harness-archived" className="space-y-0.5 pt-1">
+    <section
+      data-testid="harness-archived"
+      className={`flex ${ARCHIVED_ROOM} min-h-0 shrink-0 flex-col gap-0.5`}
+    >
       <button
         ref={headRef}
         type="button"
@@ -764,7 +775,7 @@ function ArchivedFold({
         title={open ? "Fold the archived sessions away" : "Show the archived sessions (Bring back puts one back)"}
         {...(drop ?? {})}
         data-over={drop && dropOver ? "true" : undefined}
-        className={`relative flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] font-medium transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+        className={`relative flex w-full min-w-0 shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] font-medium transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
           drop ? "archive-drop border border-dashed border-white/15 py-1.5 text-zinc-300" : "text-zinc-500"
         }`}
       >
@@ -780,7 +791,7 @@ function ArchivedFold({
         {landed ? <span key={`r${landed}`} data-testid="harness-archived-glow" aria-hidden className="archive-ring" /> : null}
       </button>
       {open ? (
-        <ul data-testid="harness-archived-list" className="space-y-0.5">
+        <ul data-testid="harness-archived-list" className="min-h-0 space-y-0.5 overflow-y-auto overflow-x-hidden">
           {folders.flatMap((f) =>
             f.sessions.map((s) => (
               <li key={s.id} className="group/row relative">
@@ -830,7 +841,7 @@ function ArchivedFold({
         </ul>
       ) : null}
       {problem ? (
-        <p role="alert" className="px-2 text-[12px] text-tone-danger">
+        <p role="alert" className="shrink-0 px-2 text-[12px] text-tone-danger">
           {problem}
         </p>
       ) : null}
@@ -1274,20 +1285,6 @@ export function HarnessSidebar({
             {groupProblem}
           </p>
         ) : null}
-        {archived && onBringBack ? (
-          <ArchivedFold
-            folders={searching ? filterFolders(archived, query) : archived}
-            total={archivedCount(archived)}
-            forceOpen={searching}
-            selectedId={selectedId}
-            onSelect={onSelect}
-            onBringBack={onBringBack}
-            onDelete={onDelete}
-            openRequest={showArchived}
-            drop={dropTarget}
-            dropOver={dropOver}
-          />
-        ) : null}
       </div>
 
       {/* 2026-12-17: while a row or folder is dragged, the one place to drop
@@ -1353,6 +1350,24 @@ export function HarnessSidebar({
             ) : null}
           </div>
         </div>
+      ) : null}
+
+      {/* 2026-12-18: Archived, pinned at the foot of the list's room (in the
+          app's sidebar: just above the line over the icons). Last, so the
+          drop box and the note above point down at it. */}
+      {archived && onBringBack ? (
+        <ArchivedFold
+          folders={searching ? filterFolders(archived, query) : archived}
+          total={archivedCount(archived)}
+          forceOpen={searching}
+          selectedId={selectedId}
+          onSelect={onSelect}
+          onBringBack={onBringBack}
+          onDelete={onDelete}
+          openRequest={showArchived}
+          drop={dropTarget}
+          dropOver={dropOver}
+        />
       ) : null}
 
       {/* v1.530.0: the coding tools running elsewhere (Claude Code, Codex),

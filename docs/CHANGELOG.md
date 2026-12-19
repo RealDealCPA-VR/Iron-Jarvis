@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.768.0
+
+**A little more room in the sidebar, and Archived stays at the bottom.** **More room at the top.** **New chat** and everything under it sit a little lower, so the button no longer crowds the **Iron Jarvis / Chat** line above it.
+
 ## v1.767.0
 
 **The sidebar is one column, with the app's name on screen once.** **The name, once.** The top-left corner used to say **Iron Jarvis** twice: in the bar across the top of the window, and again as a heading in the sidebar right under it.
@@ -77,7 +81,3 @@
 ## v1.754.0
 
 **OpenAI's voice reads replies, only if you pick it.** Replies read aloud can use OpenAI's voice in place of the natural voice on this PC.
-
-## v1.753.0
-
-**On Windows with no Docker, the sealed room is a small Linux of Iron Jarvis's own.** On a Windows PC with no Docker or Podman, night tasks and any coding session you choose can now run in the **sealed room** too.

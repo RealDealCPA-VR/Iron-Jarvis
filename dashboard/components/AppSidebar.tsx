@@ -80,6 +80,12 @@ export const CHAT_PATHS = ["/", "/chat"];
  *  sidebar's list space; it never falls back to the recent chats. */
 export const BUILD_PATHS = ["/terminals"];
 
+/** The air above New chat (under the title bar's lead part), and above the
+ *  module's list (under Settings, or under the pins). Written out in full:
+ *  Tailwind reads class names as text. */
+export const SIDEBAR_TOP_GAP = "pt-3.5";
+export const SIDEBAR_LIST_GAP = "pt-5";
+
 /** The Projects page, and the words of the row that opens it from the dock's
  *  Projects panel (the sidebar has no Projects row of its own). */
 const PROJECTS_HREF = "/projects";
@@ -515,7 +521,11 @@ export function SidebarBody({
 
   return (
     <>
-      <div className="shrink-0 space-y-1.5 px-2 pt-2">
+      {/* 2026-12-18 (the owner: "New chat and everything below it pushed
+          down slightly"): a little air under the top bar's lead part
+          (SIDEBAR_TOP_GAP), and more under Settings before the list starts
+          (SIDEBAR_LIST_GAP). */}
+      <div className={`shrink-0 space-y-1.5 px-2 ${SIDEBAR_TOP_GAP}`} data-testid="sidebar-top">
         {/* AUDIT §8: the sidebar's ONE solid primary action. */}
         <Button
           variant="primary"
@@ -546,11 +556,11 @@ export function SidebarBody({
         data-list={onBuild ? "build" : onChat ? (codeList ? "code" : "chat") : "chats"}
       >
           {onBuild ? (
-            <div className="pt-2" />
+            <div className={SIDEBAR_LIST_GAP} data-testid="sidebar-list-gap" />
           ) : (
           <div
             data-testid="sidebar-list-heading"
-            className="flex items-center gap-1.5 px-2.5 pb-1 pt-3 text-[12px] font-medium text-zinc-500"
+            className={`flex items-center gap-1.5 px-2.5 pb-1 ${SIDEBAR_LIST_GAP} text-[12px] font-medium text-zinc-500`}
           >
             {codeList ? (
               <>

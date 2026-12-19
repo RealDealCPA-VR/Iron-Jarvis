@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.767.0 (2026-11-19).*
+holds itself to. Current as of v1.768.0 (2026-11-19).*
 
 ---
 
@@ -129,6 +129,27 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## A little more room in the sidebar, and Archived stays at the bottom (v1.768.0)
+
+**More room at the top.** **New chat** and everything under it sit a little
+lower, so the button no longer crowds the **Iron Jarvis / Chat** line above
+it. There is also more room under **Settings**, before your list of chats or
+coding sessions starts, so the four places read as one group and the list as
+another.
+
+**Archived stays at the bottom.** In **Chat › Code**, **Archived (N)** used to
+follow the last session in the list, so with only a few sessions it floated
+in the middle of the sidebar. It is now pinned at the bottom of the list, just
+above the line over the icons, and stays there however many sessions you
+have. Press it and the archived sessions open above it, with their own scroll
+if there are many. Your chat list does the same with **Archived (N)**, and on
+other pages with **Archived chats**. **Build › Code** already kept
+**Archived sessions** there.
+
+**Nothing to set up.** Archiving, dragging a row onto Archived, **Show** and
+**Bring back** all work as before; the note that says where something went
+appears just above Archived.
 
 ## The sidebar is one column, with the app's name on screen once (v1.767.0)
 

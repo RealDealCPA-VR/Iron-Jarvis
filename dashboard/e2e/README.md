@@ -39,6 +39,9 @@ app's name is in the bar once with the place after it (Chat, then Build), and
 the foot has one line above it and none between the icons and the status row;
 hiding the sidebar makes the lead a plain part of the bar and Show brings the
 column back. At 390 px the bar is plain and nothing pans sideways.
+v1.768.0: the gap under the bar's lead (12 to 20 px) and under Settings (18
+to 28 px), and Chat › Code's "Archived (N)" pinned within 16 px of the foot's
+line with one session listed and one archived (made through the daemon).
 `IJ_ONE_COLUMN_OUT=<folder>` writes a screenshot per state.
 
 `e2e/chat-waiting-where-you-are.spec.ts` (readiness 12B, G05) parks a chat

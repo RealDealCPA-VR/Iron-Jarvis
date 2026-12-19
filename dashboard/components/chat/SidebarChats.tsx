@@ -91,6 +91,13 @@ function errorWords(e: unknown, fallback: string): string {
 /** The quiet foot row that opens the chat page's Archived view. */
 export const ARCHIVED_CHATS_HREF = "/chat?archived=1";
 
+/** 2026-12-18 (the owner: "pin Archived above the line where the icons
+ *  are"): the list fills the sidebar's list room as a column, its chats
+ *  scroll inside it, and its foot ("Archived chats" last) is pinned under
+ *  them, so the link stays at the bottom of the room however few chats there
+ *  are. */
+const PINNED_FOOT_ROOT = "flex min-h-0 min-w-0 flex-1 flex-col";
+
 function ArchivedChatsLink({
   onNavigate,
   landed = 0,
@@ -115,7 +122,7 @@ function ArchivedChatsLink({
       }}
       {...(drop ?? {})}
       data-over={drop && over ? "true" : undefined}
-      className={`relative mt-1 flex h-7 w-full items-center gap-1.5 rounded-[10px] px-2.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+      className={`relative mt-1 flex h-7 w-full shrink-0 items-center gap-1.5 rounded-[10px] px-2.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
         drop ? "archive-drop text-zinc-300" : "text-zinc-500"
       }`}
     >
@@ -219,8 +226,8 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
       );
     }
     return (
-      <div data-testid="sidebar-recent-chats" className="min-w-0">
-        <p data-testid="sidebar-chats-empty" className="px-2.5 py-1 text-[12px] text-zinc-500">
+      <div data-testid="sidebar-recent-chats" className={PINNED_FOOT_ROOT}>
+        <p data-testid="sidebar-chats-empty" className="min-h-0 flex-1 px-2.5 py-1 text-[12px] text-zinc-500">
           Your chats appear here.
         </p>
         <ArchivedChatsLink onNavigate={onNavigate} />
@@ -228,7 +235,7 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
     );
   }
   return (
-    <div data-testid="sidebar-recent-chats" className="min-w-0">
+    <div data-testid="sidebar-recent-chats" className={PINNED_FOOT_ROOT}>
       {/* `isolate` + `z-[1]` (the v1.313.0 rule): the icon paints OVER the
           field, not under its fill. */}
       <div className="relative isolate mx-1 mb-1.5 mt-0.5">
@@ -255,10 +262,14 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
         />
       </div>
       {search.failed ? (
-        <p role="status" data-testid="sidebar-chat-search-fallback" className="px-2.5 pb-1 text-[12px] leading-relaxed text-zinc-500">
+        <p role="status" data-testid="sidebar-chat-search-fallback" className="shrink-0 px-2.5 pb-1 text-[12px] leading-relaxed text-zinc-500">
           {CHAT_SEARCH_FALLBACK_WORDS}
         </p>
       ) : null}
+      {/* 2026-12-18: the chats scroll in here; what follows this box (a
+          question, a problem, the drop box or the note, then Archived chats)
+          is pinned under it. */}
+      <div data-testid="sidebar-chats-scroll" className="min-h-[6rem] flex-1 overflow-y-auto overflow-x-hidden">
       {shown && shown.length === 0 ? (
         <p className="px-2.5 py-2 text-[12px] leading-relaxed text-zinc-500">
           No chats match “{query.trim()}”.
@@ -317,11 +328,12 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
           }}
         />
       ) : null}
+      </div>
       {busyAsk ? (
         <div
           role="alert"
           data-testid="sidebar-archive-busy"
-          className="mx-1 mt-1.5 space-y-1.5 rounded-[10px] border hairline px-2.5 py-2 text-[12px] leading-relaxed text-zinc-400"
+          className="mx-1 mt-1.5 shrink-0 space-y-1.5 rounded-[10px] border hairline px-2.5 py-2 text-[12px] leading-relaxed text-zinc-400"
         >
           <p>
             “{busyAsk.row.title}” is still working: {busyAsk.running.join(", ")}. Archiving it stops that.
@@ -347,12 +359,12 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
         </div>
       ) : null}
       {problem ? (
-        <p role="alert" data-testid="sidebar-archive-problem" className="px-2.5 pt-1.5 text-[12px] text-tone-danger">
+        <p role="alert" data-testid="sidebar-archive-problem" className="shrink-0 px-2.5 pt-1.5 text-[12px] text-tone-danger">
           {problem}
         </p>
       ) : null}
       {drag.drag && drag.dropProps ? (
-        <div className="mx-1 mt-1.5">
+        <div className="mx-1 mt-1.5 shrink-0">
           <ArchiveDropZone
             testId="sidebar-archive-drop"
             words={dropWords(drag.drag, { noun: "chat" })}
@@ -361,7 +373,7 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
           />
         </div>
       ) : note.note ? (
-        <div className="mx-1 mt-1.5">
+        <div className="mx-1 mt-1.5 shrink-0">
           <ArchivedNote
             key={note.note.at}
             testId="sidebar-archived-note"

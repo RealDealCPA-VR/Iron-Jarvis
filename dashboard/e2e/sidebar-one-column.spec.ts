@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -15,12 +16,16 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  *    and the Ready / version / Help row, and the two rows share a left edge;
  *  - hiding the sidebar makes the lead an ordinary part of the bar again, and
  *    Show brings the column back;
- *  - on a 390 px phone the bar is a plain bar and nothing pans sideways.
+ *  - on a 390 px phone the bar is a plain bar and nothing pans sideways;
+ *  - (v1.768.0) there is air under the top bar and more under Settings, and
+ *    Chat › Code's "Archived (N)" is pinned at the foot of the list's room,
+ *    just above the line over the icons, far below a short list's last row.
  *
  * `IJ_ONE_COLUMN_OUT=<folder>` writes a screenshot per state.
  */
 
 const OUT = process.env.IJ_ONE_COLUMN_OUT || "";
+const DAEMON = `http://127.0.0.1:${process.env.IJ_E2E_DAEMON_PORT || 8807}`;
 
 async function shot(page: Page, name: string) {
   if (!OUT) return;
@@ -131,6 +136,85 @@ test.describe("1280 px", () => {
     const lb2 = await box(lead);
     const sb2 = await box(side);
     expect(Math.abs(lb2.width - sb2.width)).toBeLessThanOrEqual(0.5);
+  });
+});
+
+test.describe("1280 px: air, and Archived pinned", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+  let work = "";
+  test.afterAll(() => {
+    try {
+      if (work) rmSync(work, { recursive: true, force: true });
+    } catch {
+      /* left for the OS */
+    }
+  });
+
+  test("air under the bar and under Settings; Archived sits just above the foot's line", async ({ page, request }) => {
+    work = mkdtempSync(join(tmpdir(), "ij-one-column-e2e-"));
+    const start = async () => {
+      const res = await request.post(`${DAEMON}/build/sessions`, { data: { folder: work } });
+      expect(res.ok()).toBe(true);
+      const id = ((await res.json()) as { id?: string }).id ?? "";
+      expect(id).not.toBe("");
+      return id;
+    };
+    const kept = await start();
+    const gone = await start();
+    expect((await request.post(`${DAEMON}/build/sessions/${gone}/archive`, { data: {} })).ok()).toBe(true);
+
+    await page.goto("/chat");
+    const side = page.getByTestId("app-sidebar");
+    const newChat = side.getByTestId("sidebar-new-chat");
+    await expect(newChat).toBeVisible({ timeout: 90_000 });
+
+    // Air under the top bar's lead part (it was 8 px).
+    const lb = await box(page.getByTestId("titlebar-lead"));
+    const nb = await box(newChat);
+    const top = nb.y - (lb.y + lb.height);
+    expect(top).toBeGreaterThanOrEqual(12);
+    expect(top).toBeLessThanOrEqual(20);
+    // And more under Settings, before the list's heading words (it was 12 px).
+    const heading = side.getByTestId("sidebar-list-heading");
+    const hb = await box(heading);
+    const sb = await box(side.getByTestId("sidebar-nav-settings"));
+    const padTop = await heading.evaluate((el) => parseFloat(getComputedStyle(el).paddingTop));
+    const under = hb.y + padTop - (sb.y + sb.height);
+    expect(under).toBeGreaterThanOrEqual(18);
+    expect(under).toBeLessThanOrEqual(28);
+
+    // Chat › Code: one session in the list, one archived.
+    await page.getByTestId("chat-view-code").click();
+    const row = side.getByTestId(`harness-session-row-${kept}`);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const toggle = side.getByTestId("harness-archived-toggle");
+    await expect(toggle).toHaveText(/Archived \(1\)/);
+    const tb = await box(toggle);
+    const fb = await box(side.getByTestId("sidebar-foot"));
+    const rb = await box(row);
+    // Just above the foot's line...
+    const gap = fb.y - (tb.y + tb.height);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(16);
+    // ...and nowhere near the short list's last row (it sat right under it).
+    expect(tb.y - (rb.y + rb.height)).toBeGreaterThan(150);
+    await shot(page, "5-code-archived-pinned");
+
+    // Open, its rows are still inside the sidebar, above the foot.
+    await toggle.click();
+    const archivedRow = side.getByTestId(`harness-archived-row-${gone}`);
+    await expect(archivedRow).toBeVisible();
+    const ab = await box(archivedRow);
+    expect(ab.y + ab.height).toBeLessThanOrEqual(fb.y + 0.5);
+    const tb2 = await box(toggle);
+    expect(tb2.y).toBeLessThan(ab.y);
+    await shot(page, "6-code-archived-open");
+
+    // A row in the pinned fold still works: Bring back puts the session in
+    // the list again, and with nothing archived the fold is gone.
+    await side.getByTestId(`harness-bring-back-${gone}`).click();
+    await expect(side.getByTestId(`harness-session-row-${gone}`)).toBeVisible({ timeout: 30_000 });
+    await expect(side.getByTestId("harness-archived")).toHaveCount(0);
   });
 });
 

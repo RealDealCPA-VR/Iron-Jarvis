@@ -319,6 +319,24 @@ describe("the note's Show and Bring back", () => {
   });
 });
 
+// 2026-12-18 (the owner, on a screenshot of Chat › Code's list: "Pin archived
+// above the line where the icons are located"). Archived floated right under
+// the last row of a short list; it is pinned under the scrolling list now.
+describe("'Archived (N)' is pinned under the chats", () => {
+  it("is outside the scrolling list, the last thing in the list's room", async () => {
+    H.db.archived.add("t3");
+    render(<ChatPage />);
+    const link = await within(rail()).findByTestId("thread-archived-link");
+    const scroll = within(rail()).getByTestId("thread-rail-scroll");
+    expect(scroll.contains(await row("t1"))).toBe(true);
+    expect(scroll.contains(link)).toBe(false);
+    const foot = within(rail()).getByTestId("thread-archived-foot");
+    expect(foot.contains(link)).toBe(true);
+    expect(foot.className.split(/\s+/)).toContain("shrink-0");
+    expect(rail().lastElementChild).toBe(foot);
+  });
+});
+
 describe("drag to archive", () => {
   it("dragging a row shows the drop target; a drop there archives it", async () => {
     render(<ChatPage />);

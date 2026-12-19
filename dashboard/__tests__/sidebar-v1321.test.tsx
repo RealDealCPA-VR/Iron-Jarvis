@@ -33,7 +33,7 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
-import { AppSidebar } from "@/components/AppSidebar";
+import { AppSidebar, SIDEBAR_LIST_GAP, SIDEBAR_TOP_GAP } from "@/components/AppSidebar";
 import { NavDrawer } from "@/components/Sidebar";
 import { TitleBar } from "@/components/TitleBar";
 import { NEW_CHAT_EVENT, setChatSlot, useChatSlot } from "@/lib/sidebarSlot";
@@ -226,6 +226,25 @@ describe("one column: no heading of its own, and one foot", () => {
     // The name is in the lead, once, with the place after it.
     expect(within(lead).getByText("Iron Jarvis")).toBeTruthy();
     expect(screen.getAllByText("Iron Jarvis")).toHaveLength(1);
+  });
+
+  // 2026-12-18 (the owner, on a screenshot): "New chat and everything below
+  // it pushed down slightly and then below Settings pushed down slightly".
+  it("has air under the top bar and more under Settings, on every page", () => {
+    const pads = (cls: string) => Number(/(?:^|\s)pt-(\d+(?:\.\d+)?)(?:\s|$)/.exec(cls)?.[1] ?? "0");
+    // More than the 2 (8 px) and 3 (12 px) they were.
+    expect(pads(SIDEBAR_TOP_GAP)).toBeGreaterThan(2);
+    expect(pads(SIDEBAR_LIST_GAP)).toBeGreaterThan(3);
+    render(<AppSidebar />);
+    expect(screen.getByTestId("sidebar-top").className.split(/\s+/)).toContain(SIDEBAR_TOP_GAP);
+    expect(screen.getByTestId("sidebar-top").contains(screen.getByTestId("sidebar-new-chat"))).toBe(true);
+    expect(screen.getByTestId("sidebar-list-heading").className.split(/\s+/)).toContain(SIDEBAR_LIST_GAP);
+    cleanup();
+    // Build draws no heading over its list: the same air stands in its place.
+    nav.pathname = "/terminals";
+    render(<AppSidebar />);
+    expect(screen.queryByTestId("sidebar-list-heading")).toBeNull();
+    expect(screen.getByTestId("sidebar-list-gap").className.split(/\s+/)).toContain(SIDEBAR_LIST_GAP);
   });
 
   it("the icons and the status row are ONE area with one line above it and none inside", async () => {

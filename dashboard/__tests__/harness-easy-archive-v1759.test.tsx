@@ -29,7 +29,7 @@ vi.mock("@/lib/api", () => ({
   del: () => Promise.resolve({}),
 }));
 
-import { HarnessSidebar } from "@/components/harness/HarnessSidebar";
+import { ARCHIVED_ROOM, HarnessSidebar } from "@/components/harness/HarnessSidebar";
 import { decodeFolders } from "@/lib/buildSessions";
 import { ARCHIVED_NOTE_MS, archivePlan, archivedNoteWords, dropWords, folderArchiveWords } from "@/lib/harnessArchive";
 
@@ -216,6 +216,42 @@ describe("the note after an archive", () => {
     fireEvent.change(box, { target: { value: "Older" } });
     fireEvent.change(box, { target: { value: "" } });
     expect(screen.queryByTestId("harness-archived-glow")).toBeNull();
+  });
+});
+
+// 2026-12-18 (the owner, on a screenshot of Chat › Code's list: "Pin archived
+// above the line where the icons are located"). Archived floated right under
+// the last row of a short list; it is pinned under the scrolling list now.
+describe("Archived is pinned under the list", () => {
+  const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  it("sits outside the scrolling list, after it, and never gives up its row", () => {
+    render(<HarnessSidebar {...props()} />);
+    const fold = screen.getByTestId("harness-archived");
+    const list = screen.getByTestId("harness-session-groups");
+    expect(list.contains(fold)).toBe(false);
+    expect(fold.parentElement).toBe(list.parentElement);
+    expect(after(list, fold)).toBe(true);
+    expect(fold.className.split(/\s+/)).toEqual(expect.arrayContaining(["shrink-0", "min-h-0", "flex-col", ARCHIVED_ROOM]));
+    expect(screen.getByTestId("harness-archived-toggle").className.split(/\s+/)).toContain("shrink-0");
+  });
+
+  it("open, its rows scroll inside the fold (never sideways), and the list keeps its own scroll", () => {
+    render(<HarnessSidebar {...props()} />);
+    fireEvent.click(screen.getByTestId("harness-archived-toggle"));
+    const rows = screen.getByTestId("harness-archived-list");
+    expect(screen.getByTestId("harness-archived").contains(rows)).toBe(true);
+    expect(rows.className.split(/\s+/)).toEqual(expect.arrayContaining(["min-h-0", "overflow-y-auto", "overflow-x-hidden"]));
+    expect(screen.getByTestId("harness-session-groups").contains(rows)).toBe(false);
+  });
+
+  it("the note and the drop box stand above it, so it is the last thing in the list's room", async () => {
+    const p = props();
+    render(<HarnessSidebar {...p} />);
+    fireEvent.click(screen.getByTestId("harness-row-archive-button-s1"));
+    const note = await screen.findByTestId("harness-archived-note");
+    expect(after(note, screen.getByTestId("harness-archived"))).toBe(true);
+    expect(after(screen.getByTestId("harness-session-groups"), note)).toBe(true);
   });
 });
 

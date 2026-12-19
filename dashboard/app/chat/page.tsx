@@ -14670,7 +14670,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   more; below md the rail is only ever in the phone drawer.)
                   v1.329.0 (G3): in a one-column slot (the phone drawer) it does
                   not scroll at all; the drawer scrolls, once. */}
-              <div className={slotFlows ? "p-0.5" : chatSlot ? "min-h-0 flex-1 overflow-y-auto p-0.5" : "min-h-0 flex-1 overflow-y-auto p-1.5"}>
+              <div
+                data-testid="thread-rail-scroll"
+                className={slotFlows ? "p-0.5" : chatSlot ? "min-h-0 flex-1 overflow-y-auto p-0.5" : "min-h-0 flex-1 overflow-y-auto p-1.5"}
+              >
                 {archivedView ? (
                   /* v1.328.0 (calm chat W3-3): the ARCHIVED view, in the
                      list's place. Every project's archived chats, one plain
@@ -14864,27 +14867,6 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     </button>
                   </p>
                 ) : null}
-                {/* v1.328.0: the way into the Archived view, quiet at the
-                    foot of the list, only while something is archived. */}
-                {!archivedView && archivedThreads.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setArchivedView(true);
-                      void refreshArchived();
-                    }}
-                    data-testid="thread-archived-link"
-                    {...(chatDrag.dropProps ?? {})}
-                    data-over={chatDrag.dropProps && chatDrag.over ? "true" : undefined}
-                    className={`relative mt-2 flex h-7 w-full items-center gap-1.5 rounded-[10px] pl-[22px] pr-2.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
-                      chatDrag.dropProps ? "archive-drop text-zinc-300" : "text-zinc-500"
-                    }`}
-                  >
-                    <LandedIcon landed={archiveLanded} />
-                    Archived ({archivedThreads.length})
-                    <LandedRing landed={archiveLanded} testId="thread-archived-glow" />
-                  </button>
-                ) : null}
               </div>
               {/* v1.760.0: while a chat is dragged, the one place to drop it;
                   after an archive, the note that says where it went. Under
@@ -14922,6 +14904,33 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     }}
                     onClose={chatArchNote.clear}
                   />
+                </div>
+              ) : null}
+              {/* v1.328.0: the way into the Archived view, quiet at the foot
+                  of the list, only while something is archived.
+                  2026-12-18 (the owner: "pin Archived above the line where
+                  the icons are"): PINNED under the scrolling list, last, so
+                  it stays at the foot of the list's room however few chats
+                  there are (it sat right under the last chat). */}
+              {!archivedView && archivedThreads.length > 0 ? (
+                <div className={`shrink-0 pt-1 ${chatSlot ? "px-0.5" : "px-1.5 pb-1"}`} data-testid="thread-archived-foot">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArchivedView(true);
+                      void refreshArchived();
+                    }}
+                    data-testid="thread-archived-link"
+                    {...(chatDrag.dropProps ?? {})}
+                    data-over={chatDrag.dropProps && chatDrag.over ? "true" : undefined}
+                    className={`relative flex h-7 w-full items-center gap-1.5 rounded-[10px] pl-[22px] pr-2.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+                      chatDrag.dropProps ? "archive-drop text-zinc-300" : "text-zinc-500"
+                    }`}
+                  >
+                    <LandedIcon landed={archiveLanded} />
+                    Archived ({archivedThreads.length})
+                    <LandedRing landed={archiveLanded} testId="thread-archived-glow" />
+                  </button>
                 </div>
               ) : null}
             </section>

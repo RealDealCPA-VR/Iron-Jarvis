@@ -179,6 +179,44 @@ describe("the sidebar row's Archive button", () => {
   });
 });
 
+// 2026-12-18 (the owner, on a screenshot of Chat › Code's list: "Pin archived
+// above the line where the icons are located"). Archived floated right under
+// the last row of a short list; it is pinned under the scrolling list now.
+describe("'Archived chats' is pinned under the chats", () => {
+  it("the chats scroll in their own box; the link is outside it, last", async () => {
+    render(<SidebarChats />);
+    await screen.findByTestId("thread-row-t1");
+    const root = screen.getByTestId("sidebar-recent-chats");
+    const scroll = screen.getByTestId("sidebar-chats-scroll");
+    const link = screen.getByTestId("sidebar-archived-chats");
+    expect(root.className.split(/\s+/)).toEqual(expect.arrayContaining(["flex", "flex-1", "flex-col", "min-h-0"]));
+    expect(scroll.className.split(/\s+/)).toEqual(expect.arrayContaining(["flex-1", "overflow-y-auto", "overflow-x-hidden"]));
+    expect(scroll.contains(screen.getByTestId("thread-row-t1"))).toBe(true);
+    expect(scroll.contains(link)).toBe(false);
+    expect(root.lastElementChild).toBe(link);
+    expect(link.className.split(/\s+/)).toContain("shrink-0");
+  });
+
+  it("the note stands between the chats and the link", async () => {
+    render(<SidebarChats />);
+    fireEvent.click(await screen.findByTestId("sidebar-archive-button-t1"));
+    const note = await screen.findByTestId("sidebar-archived-note");
+    const scroll = screen.getByTestId("sidebar-chats-scroll");
+    expect(scroll.contains(note)).toBe(false);
+    expect(scroll.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(note.compareDocumentPosition(screen.getByTestId("sidebar-archived-chats")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("with no chats yet the link is still at the foot", async () => {
+    H.rows = [];
+    render(<SidebarChats />);
+    await screen.findByTestId("sidebar-chats-empty");
+    const root = screen.getByTestId("sidebar-recent-chats");
+    expect(root.className.split(/\s+/)).toEqual(expect.arrayContaining(["flex-1", "flex-col"]));
+    expect(root.lastElementChild).toBe(screen.getByTestId("sidebar-archived-chats"));
+  });
+});
+
 describe("drag to archive in the sidebar", () => {
   it("a drop on the target archives the chat", async () => {
     render(<SidebarChats />);
