@@ -293,6 +293,47 @@ def own_folder(folder: str) -> "tuple[str | None, str | None]":
     )
 
 
+def folder_lost_words(folder: str) -> str:
+    """The sentence a RESUMED run's step fails with when the folder the run
+    started in is gone (review fix): the steps before the pause worked there,
+    so working anywhere else now would split the job across two folders."""
+    return (
+        f"this run works in the folder {folder}, which is not there any more, so this step did not run "
+        "(a run never moves to another folder halfway through); put the folder back and run the workflow again"
+    )
+
+
+def _names_its_own_place(folder: str) -> bool:
+    """Does *folder* name a place of its own (an absolute path), rather than
+    one inside the folder the run works in ("" and relative paths)?"""
+    text = str(folder or "").strip()
+    return bool(text) and (Path(text).is_absolute() or text.startswith(("/", "\\")))
+
+
+def _waits_in_run_folder(step: "Step", scope: dict) -> bool:
+    """Is *step* a "Wait until" a file lands in a folder inside the run's own
+    folder (review fix)? A time, a start or a check needs no folder."""
+    if step.kind != WAIT_KIND:
+        return False
+    until = step.until if isinstance(step.until, dict) else {}
+    part = until.get("file")
+    if not isinstance(part, dict):
+        return False
+    return not _names_its_own_place(render_template(str(part.get("folder") or ""), scope))
+
+
+def run_scratch_folder(run_id: str) -> str:
+    """The ONE scratch folder a run with no folder of its own works in
+    (review fix): named after the whole run id, so a resume after an answer,
+    a wait or a restart finds the folder its earlier steps wrote to, instead
+    of a new empty one. Made when first needed (private to the user where
+    the system allows). BLOCKING (a mkdir)."""
+    safe = "".join(ch for ch in str(run_id) if ch.isalnum() or ch in "-_") or "run"
+    path = Path(tempfile.gettempdir()) / f"ijwf-{safe}"
+    path.mkdir(mode=0o700, exist_ok=True)
+    return str(path)
+
+
 class UnknownStepKind(ValueError):
     """A stored step whose ``kind`` this version does not know. Raised by
     :func:`load_workflow` with a sentence that names the step and the kind."""
@@ -916,6 +957,9 @@ class _RunCtx:
     tool_workspace: Any
     person_started: bool
     completed_chain: Any
+    #: Review fix: set when a resumed run's own folder is gone; each step that
+    #: works in a folder fails in these words instead of working elsewhere.
+    folder_lost: str = ""
 
 
 @dataclass
@@ -1364,6 +1408,9 @@ class WorkflowEngine:
             # schedule's fire), is Local only for its whole life, a resume
             # after its question included (``run_record`` reads this).
             local_only=workflow.local_only is True or _local_only_now(),
+            # Review fix: the folder it starts with is the run's own, so every
+            # resume works there (``_run_def``), whatever the workflow says later.
+            folder=str(workflow.folder or "").strip(),
         )
         with session_scope(self.platform.engine) as db:
             db.add(record)
@@ -1412,13 +1459,17 @@ class WorkflowEngine:
         outputs: dict[str, Any] | None = None,
         session_ids: list[str] | None = None,
         inputs: dict[str, str] | None = None,
+        *,
+        resumed: bool = False,
     ) -> WorkflowRunRecord:
         """Drive *workflow*'s steps (:meth:`_drive_record`); a driver that
         RAISES outside a step ends the run Failed with the reason before the
         exception goes on (v1.505.0, :meth:`_settled_on_raise`).
 
         Leap 06-b: whether the run is a REHEARSAL is read from its record
-        here, once."""
+        here, once. ``resumed`` (review fix): the run carries on after a
+        pause (an answer, a wait, a restart), so its own folder being gone
+        now fails the steps that work in it (:meth:`_drive_record`)."""
         rehearsal = str(getattr(record, "rehearsal_id", "") or "").strip()
         if rehearsal:
             self._rehearsals[record.id] = rehearsal
@@ -1446,7 +1497,8 @@ class WorkflowEngine:
                     record.id,
                     workflow.name,
                     self._drive_record(
-                        record, workflow, start_index, outputs, session_ids, inputs
+                        record, workflow, start_index, outputs, session_ids, inputs,
+                        resumed=resumed,
                     ),
                 )
         finally:
@@ -1566,6 +1618,8 @@ class WorkflowEngine:
         outputs: dict[str, Any] | None = None,
         session_ids: list[str] | None = None,
         inputs: dict[str, str] | None = None,
+        *,
+        resumed: bool = False,
     ) -> WorkflowRunRecord:
         """Drive *workflow*'s steps, updating *record* in place as it goes.
 
@@ -1607,11 +1661,28 @@ class WorkflowEngine:
         workspace_root, folder_note = await asyncio.to_thread(
             self._project_folder, workflow.project_id
         )
+        #: Review fix: the sentence a step that works in a folder fails with
+        #: when the run's own folder went away while it was paused.
+        folder_lost = ""
         if not workspace_root and not folder_note and workflow.folder:
             # Release 11: a workflow saved with a folder works in it (a
             # pinned project's folder wins). A folder that is gone is said on
             # the record, and its steps then find nothing to read.
             workspace_root, folder_note = await asyncio.to_thread(own_folder, workflow.folder)
+            if folder_note and resumed:
+                # Review fix: a run that carries on after a pause never moves
+                # to a stand-in folder halfway through (its earlier steps'
+                # files are in the folder it started in): the steps that work
+                # in a folder fail, in these words, and the record says so.
+                folder_lost = folder_lost_words(workflow.folder)
+                folder_note = folder_lost
+            elif folder_note:
+                # Review fix: the folder was already gone when the run STARTED,
+                # so it works in its scratch folder (the note says so). The
+                # record keeps the folder it ACTUALLY works in, "" = scratch,
+                # so a resume goes on in that same scratch folder instead of
+                # failing over a folder the run never worked in.
+                await self._persist(run_id, folder="")
         # Said ON THE RECORD, before the first step, so a run the user opens
         # mid-way already explains where its files are going — and written
         # UNCONDITIONALLY (v1.231.0, AE16): a resume whose folder is back
@@ -1627,7 +1698,11 @@ class WorkflowEngine:
             if workspace_root:
                 return workspace_root
             if "d" not in _tool_ws:
-                _tool_ws["d"] = tempfile.mkdtemp(prefix=f"ijwf-{run_id[:12]}-")
+                # Review fix: ONE scratch folder per run, found again by its
+                # name, so a resume after an answer, a wait or a restart works
+                # in the scratch folder its earlier steps wrote to (a fresh
+                # ``mkdtemp`` per drive lost them at every pause).
+                _tool_ws["d"] = run_scratch_folder(run_id)
                 if self.rehearsal_of(run_id):
                     # Leap 06-b: a rehearsal's scratch folder goes when its
                     # run ends (:meth:`run_record`); nothing was written in it.
@@ -1663,7 +1738,7 @@ class WorkflowEngine:
             orch=orch, run_id=run_id, workflow=workflow, outputs=outputs,
             session_ids=session_ids, workspace_root=workspace_root,
             tool_workspace=tool_workspace, person_started=person_started,
-            completed_chain=_completed_chain,
+            completed_chain=_completed_chain, folder_lost=folder_lost,
         )
         top = _Frame(prefix="", steps=steps, at=[])
         self._step_runs[run_id] = _leaf_runs(outputs)
@@ -2014,13 +2089,8 @@ class WorkflowEngine:
         idx = int(waiting.get("index", -1))
         step_name = str(waiting.get("step") or "")
         steps_raw = json.loads(record.steps_json or "[]")
-        wf = load_workflow(
-            {
-                "name": record.workflow_name,
-                "steps": steps_raw,
-                "project_id": record.project_id,
-            }
-        )
+        # Review fix: the def AND the folder the run works in (``_run_def``).
+        wf = await asyncio.to_thread(self._run_def, record, steps_raw)
         # Idea 09 (09-a): an ask inside a block names where its definition is
         # (``at``); its answer is folded under its path-qualified key and the
         # run is driven again from the BLOCK, which walks its stored list and
@@ -2125,7 +2195,8 @@ class WorkflowEngine:
                 record.id, status="running", outputs=outputs, waiting_json=""
             )
             return await self.run_record(
-                record, wf, start_index=idx, outputs=outputs, session_ids=session_ids
+                record, wf, start_index=idx, outputs=outputs, session_ids=session_ids,
+                resumed=True,
             )
         if folded.get("status") == "failed" and not folded.get("handled"):
             # halt (or an exhausted retry): the run fails, the tail never ran.
@@ -2134,7 +2205,8 @@ class WorkflowEngine:
             record.id, status="running", outputs=outputs, waiting_json=""
         )
         return await self.run_record(
-            record, wf, start_index=idx + 1, outputs=outputs, session_ids=session_ids
+            record, wf, start_index=idx + 1, outputs=outputs, session_ids=session_ids,
+            resumed=True,
         )
 
     async def _fail_after_park(
@@ -2277,9 +2349,8 @@ class WorkflowEngine:
             raise ValueError("this run's wait could not be reconstructed")
         idx = int(waiting.get("index", -1))
         steps_raw = json.loads(record.steps_json or "[]")
-        wf = load_workflow(
-            {"name": record.workflow_name, "steps": steps_raw, "project_id": record.project_id}
-        )
+        # Review fix: the def AND the folder the run works in (``_run_def``).
+        wf = await asyncio.to_thread(self._run_def, record, steps_raw)
         at = waiting.get("at") if isinstance(waiting.get("at"), list) else None
         if idx < 0 or idx >= len(wf.steps):
             raise ValueError("this run's wait could not be reconstructed")
@@ -2322,14 +2393,51 @@ class WorkflowEngine:
         if at:
             await self._persist(record.id, status="running", outputs=outputs, waiting_json="")
             return await self.run_record(
-                record, wf, start_index=idx, outputs=outputs, session_ids=session_ids
+                record, wf, start_index=idx, outputs=outputs, session_ids=session_ids,
+                resumed=True,
             )
         if out.get("status") == "failed" and not out.get("handled"):
             return await self._fail_after_park(record, wf, idx, outputs, session_ids)
         await self._persist(record.id, status="running", outputs=outputs, waiting_json="")
         return await self.run_record(
-            record, wf, start_index=idx + 1, outputs=outputs, session_ids=session_ids
+            record, wf, start_index=idx + 1, outputs=outputs, session_ids=session_ids,
+            resumed=True,
         )
+
+    def _run_def(self, record: WorkflowRunRecord, steps_raw: Any) -> WorkflowDef:
+        """The def a RESUME drives (after an answer, a wait, a restart),
+        rebuilt from the run's record: its steps, its project and (review
+        fix) the folder of its own it STARTED with (``record.folder``), so its
+        remaining steps work where its earlier ones did, even if the saved
+        workflow was changed meanwhile. A run made before the record kept a
+        folder (NULL) falls back to the saved workflow's folder, the best
+        that is known. BLOCKING for that fallback (one SELECT)."""
+        folder = getattr(record, "folder", None)
+        if folder is None:
+            folder = self._saved_folder(record.workflow_name)
+        return load_workflow(
+            {
+                "name": record.workflow_name,
+                "steps": steps_raw,
+                "project_id": record.project_id,
+                "folder": str(folder or ""),
+            }
+        )
+
+    def _saved_folder(self, name: str) -> str:
+        """The saved workflow *name*'s own folder ("" = none or no such
+        workflow). BLOCKING (one SELECT)."""
+        from sqlmodel import select
+
+        from .models import WorkflowRecord
+
+        try:
+            with session_scope(self.platform.engine) as db:
+                rec = db.exec(select(WorkflowRecord).where(WorkflowRecord.name == name)).first()
+        except Exception:  # noqa: BLE001 — unknown: no folder, as before this fix
+            log.warning("workflow %r: its saved folder could not be read", name, exc_info=True)
+            return ""
+        return str(getattr(rec, "folder", "") or "") if rec is not None else ""
 
     def rebuild_run(
         self, record: WorkflowRunRecord
@@ -2340,18 +2448,14 @@ class WorkflowEngine:
         ``completed`` — the resume point. ``len(steps)`` when everything
         already completed (resuming then just finalizes honestly). Raises
         ``ValueError`` when the record carries no reconstructable steps.
+        The def works in the run's own folder (:meth:`_run_def`). BLOCKING
+        for a run made before the run kept its folder (one SELECT).
         """
         try:
             steps_raw = json.loads(record.steps_json or "[]")
         except (TypeError, ValueError):
             steps_raw = []
-        wf = load_workflow(
-            {
-                "name": record.workflow_name,
-                "steps": steps_raw,
-                "project_id": record.project_id,
-            }
-        )
+        wf = self._run_def(record, steps_raw)
         if not wf.steps:
             raise ValueError("this run's steps could not be reconstructed")
         try:
@@ -2400,7 +2504,7 @@ class WorkflowEngine:
         stopped). Raises the same ``ValueError`` as :meth:`rebuild_run` for an
         unreconstructable record.
         """
-        wf, outputs, session_ids, start = self.rebuild_run(record)
+        wf, outputs, session_ids, start = await asyncio.to_thread(self.rebuild_run, record)
         latest = await asyncio.to_thread(self._get_record, record.id)
         if latest is not None and latest.status in ("cancelling", "cancelled"):
             # A cancel must never be resurrected by a queued resume.
@@ -2416,7 +2520,8 @@ class WorkflowEngine:
             record.id, status="running", finished_at=None, waiting_json=""
         )
         return await self.run_record(
-            record, wf, start_index=start, outputs=outputs, session_ids=session_ids
+            record, wf, start_index=start, outputs=outputs, session_ids=session_ids,
+            resumed=True,
         )
 
     async def _exec_step(
@@ -2439,6 +2544,7 @@ class WorkflowEngine:
         at: "list | None" = None,
         park_index: "int | None" = None,
         block: str = "",
+        folder_lost: str = "",
     ) -> dict:
         """Execute ONE step per its kind; returns its output dict. Raises
         :class:`_AskPark` for ask steps and lets CancelledError propagate.
@@ -2481,6 +2587,15 @@ class WorkflowEngine:
         # Idea 09: a field read from a step's stored JSON that was clipped
         # cannot be read; the step stops and says so, never runs on "".
         unreadable = [] if absent else unreadable_values(step, scope)
+        # Review fix: a resumed run whose own folder is gone runs no step that
+        # works in a folder (an agent, a tool, a wait's look) somewhere else;
+        # the step fails in plain words and its "if this fails" decides.
+        lost = (
+            folder_lost
+            if folder_lost and not absent and not unreadable
+            and (step.kind in ("agent", "tool") or _waits_in_run_folder(step, scope))
+            else ""
+        )
 
         if step.kind == "ask" and not absent and not unreadable:
             question = render_template(
@@ -2493,7 +2608,7 @@ class WorkflowEngine:
 
         attempts = 2 if step.on_failure == "retry" else 1
         out: dict = {}
-        if step.kind == WAIT_KIND and not absent and not unreadable:
+        if step.kind == WAIT_KIND and not absent and not unreadable and not lost:
             # Idea 09 (09-c): a "Wait until" either is already met (or cannot
             # wait), and is a finished step now, or PARKS the run
             # (``_WaitPark``); ``workflows/waits`` carries it on.
@@ -2534,6 +2649,9 @@ class WorkflowEngine:
                 "kind": step.kind,
                 "no_value_for": unreadable,
             }
+        elif lost:
+            attempts = 0
+            out = {"status": "failed", "summary": lost, "kind": step.kind, "folder_lost": True}
         for attempt in range(attempts):
             if step.kind == "tool":
                 out = await self._run_tool_step(
@@ -2665,7 +2783,7 @@ class WorkflowEngine:
                 ctx.orch, ctx.run_id, ctx.workflow, step, i, len(frame.steps),
                 ctx.outputs, ctx.completed_chain(), ctx.workspace_root,
                 ctx.session_ids, ctx.tool_workspace,
-                person_started=ctx.person_started,
+                person_started=ctx.person_started, folder_lost=ctx.folder_lost,
             )
         return await self._exec_step(
             ctx.orch, ctx.run_id, ctx.workflow, step, i, len(frame.steps),
@@ -2674,6 +2792,7 @@ class WorkflowEngine:
             person_started=ctx.person_started,
             key=key, view=_scope_view(ctx.outputs, frame), at=[*frame.at, i],
             park_index=frame.top_index, block=frame.top_name,
+            folder_lost=ctx.folder_lost,
         )
 
     def _only_reads(self, tool_name: str) -> bool:
@@ -2901,6 +3020,11 @@ class WorkflowEngine:
         if isinstance(files, dict):
             folder = render_template(str(files.get("folder") or ""), view).strip()
             pattern = render_template(str(files.get("glob") or ""), view).strip() or "*"
+            if ctx.folder_lost and not _names_its_own_place(folder):
+                # Review fix: a folder named from the run's own folder, which
+                # is gone on this resume, is never listed in a stand-in
+                # (it would work through nothing and say nothing).
+                return [], 0, False, ctx.folder_lost
             listing = Step(
                 name=step.name, kind="tool", tool="list_folder",
                 args={"path": folder, "pattern": pattern, "limit": FOLDER_LIST_CAP},
@@ -4079,6 +4203,8 @@ class WorkflowEngine:
                 rec.waiting_json = fields["waiting_json"]
             if "notes" in fields:
                 rec.notes_json = dumps(list(fields["notes"]))
+            if "folder" in fields:
+                rec.folder = str(fields["folder"] or "")
             db.add(rec)
             db.commit()
             db.refresh(rec)

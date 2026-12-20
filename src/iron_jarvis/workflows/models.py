@@ -79,6 +79,13 @@ class WorkflowRunRecord(SQLModel, table=True):
     #: and a resume after its question, inside a Local only scope. Set only by
     #: ``create_record``. Additive; NULL on an older table reads as off.
     local_only: bool | None = Field(default=False)
+    #: Review fix (release 11's folder): the folder of its own the run was
+    #: STARTED with (``WorkflowRecord.folder`` at that moment; "" = none), so
+    #: a resume after an answer, a wait or a restart works in the same folder
+    #: even if the saved workflow was changed meanwhile. Set only by
+    #: ``WorkflowEngine.create_record``. Additive: NULL on an older table =
+    #: a run made before the run kept it (a resume reads the saved workflow's).
+    folder: str | None = Field(default="")
     started_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
 
