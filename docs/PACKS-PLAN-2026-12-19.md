@@ -23,6 +23,30 @@ one card in plain words. After your yes it is **one plug-in**: one row, one
 switch, one Remove, usable from chat. You never have to know whether it is
 wired as tools, a skill, a memory or a screen. That is Jarvis's job.
 
+## Where it lives (the owner's decision, 2026-12-19)
+
+> "I'd make the plugins door part of the left pane at the top below
+> everything with the appropriate logo next to it. This will allow the user
+> to toggle on or off plugins they added based on the need and project."
+
+So **Plug-ins is a row in the left pane, under Everything, with a plug icon
+beside its name.** The left pane's rows become Chat, Build, Everything,
+Plug-ins. Opening it shows every plug-in you added, each with one switch,
+and the box that adds a new one.
+
+**The switch follows the work.** Each plug-in is on or off for the project
+or folder you are in, so a plug-in you need for one job is not in the way
+of another. One more choice on the row says "on everywhere".
+
+This replaces two things the plan said before: "no new sidebar item", and
+"one box on the Connections page". It also moves "on only in the folders you
+name" from the last release into the first one a user sees.
+
+It runs against the rule the left pane follows today (three rows; Projects
+and Settings were moved out of that column to icons at its foot in v1.766.0
+and v1.770.0). The owner's decision is the newer one; P1 changes that rule,
+its tests and the Help page that names "the three places".
+
 ## What you can plug in
 
 | You point at | For example | What Jarvis works out |
@@ -93,7 +117,7 @@ piece below exists; what is missing is the one door in front of them.
 | Release | What you get | Done when | Keeping it calm |
 |---|---|---|---|
 | **P0. Groundwork** (v1.771.0) | Nothing on screen. One written format for "a plug-in and its parts", and one read that lists everything added to this Jarvis. | Checked on the installed app's real data and inside the packaged program. | No surface. |
-| **P1. The one door** | "Plug in ..." in chat, or one box on the Connections page, takes an address, a file, a folder or an app's name. Jarvis says what it is and sets it up through whichever way already exists (the first, third, fourth and sixth rows above). What it cannot do yet, it says by name: "This is a command-line program. I cannot plug those in yet." Every plug-in is one row with one switch and one Remove. "What have I plugged in?" works in chat. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none set up as the wrong thing, none run before the yes. Remove takes every part away and Undo puts every part back. | One box on a page that exists. The card the app already uses. No new page. |
+| **P1. The one door** | A **Plug-ins** row in the left pane, under Everything, with a plug icon. It lists what you added, each with a switch for the project or folder you are in, and has the box that adds one. "Plug in ..." in chat does the same. The box takes an address, a file, a folder or an app's name. Jarvis says what it is and sets it up through whichever way already exists (the first, third, fourth and sixth rows above). What it cannot do yet, it says by name: "This is a command-line program. I cannot plug those in yet." Every plug-in is one row with one switch and one Remove. "What have I plugged in?" works in chat. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none set up as the wrong thing, none run before the yes. Remove takes every part away and Undo puts every part back. A plug-in switched off for a folder: none of its tools reach a model in that folder's chats, runs, schedules or night work, and all of them do in a folder where it is on. | One new row and one new page, by the owner's decision. The card the app already uses. Nothing else new. |
 | **P2. Any repo that is an extension** | Jarvis works out from the project how it starts, what it brings and what it needs. The card names the exact program and version, how many other packages it installs, and what it can reach. It runs shut in where it can: only the folder you choose, no network unless the card said so. One that must use a program on this PC is marked This PC, and the card says it is not shut in. | Ten real public projects never used for tuning: right program and tools for at least eight, and "I could not work out how to start this" for the rest. A project whose install step writes a marker file: no marker before your yes. A plug-in told to read a file outside its folder is stopped. Every package it installs matches the fingerprint taken when you said yes. | Same card. |
 | **P3. Any repo or script that is not an extension** | A command-line program or a script. Jarvis proposes the few commands worth having ("count pages", "convert to CSV"), sets the project up shut off from the PC, tries each on a practice copy, and shows the card with what the tries did. | Ten real projects never used for tuning: a working tool for at least six. Nothing from the project runs outside the sealed room, before or after your yes. No sealed room on this PC: refused, with the reason. | Same card. |
 | **P4. Any app with a programming interface** | Give the app's address. Jarvis reads the app's own description of its interface, proposes the few calls worth having, and starts with the ones that only read. | Ten real services never used for tuning: a call that works for at least seven. A call that changes something on the service is held back until you allow it. The key is asked for on the secure card only. | Same card. |
@@ -102,7 +126,7 @@ piece below exists; what is missing is the one door in front of them.
 | **P7. A newer version, and the one before** | "A newer version of X exists: 3 files changed." Yes updates. "Put back the version before" works. | Update, then put back: what runs is byte for byte the earlier one. Jarvis never updates by itself. | One notice per plug-in, with "stop this kind". |
 | **P8. Hand a plug-in on** | "Make a plug-in of my month-end setup": several skills, a workflow and a tool leave as one folder you can keep, give away, or send to your paired computer, where it arrives as a card. | No key, no client's name and no path from this PC is in the folder: a test plants each and finds none. | One line in chat with the folder. |
 | **P9. Jarvis suggests what to plug in** | When you ask twice for something Jarvis cannot do, the night review may find something that does it, read it, try it shut in, and leave one suggestion in Improvements with what it would be allowed to touch. | Fifteen real gaps never used for tuning: a working suggestion for at least nine, none asking for more reach than the gap needs. A suggestion never adds itself. | Capped per night like the others. |
-| **P10. Housekeeping** | A plug-in that keeps failing is set aside with one notice. After an app update each one is checked again. A plug-in can be on only in the folders you name. | Five failures in a row switch it off once; the chat that hit it is told by name. One an update broke is off and named, never deleted. | One notice a day at most. |
+| **P10. Housekeeping** | A plug-in that keeps failing is set aside with one notice. After an app update each one is checked again. | Five failures in a row switch it off once; the chat that hit it is told by name. One an update broke is off and named, never deleted. | One notice a day at most. |
 
 ## Three real things, traced (2026-12-19, reading only)
 
@@ -255,7 +279,7 @@ Each has a recommendation, and the plan follows it unless you say otherwise.
 - Loading a plug-in's code into Iron Jarvis or its own pages.
 - A marketplace. A plug-in comes from something you pointed at, Jarvis's
   suggestion, or your paired computer.
-- A new page or sidebar item.
+- Any new page or sidebar item beyond the one Plug-ins row and its page.
 - Opening the context planner, the check-again loop, the model failover
   order or the tool gate to plug-ins. They run on every reply and the trust
   rules stand on them. A plug-in can never add a model provider or move work
@@ -270,7 +294,7 @@ Each has a recommendation, and the plan follows it unless you say otherwise.
 | Jarvis inspects its runtime | P0's one read; from chat in P1. |
 | Finds gaps; designs, builds, tries, installs and manages by itself | P9, with adding kept to one card (C3). |
 | Dependency resolution | What a plug-in needs on the PC is named before anything is added (C1). |
-| Scoped activation, hot reloading | Folders in P10. Added and removed with no restart; never changed under a running chat. |
+| Scoped activation, hot reloading | On or off for each project or folder, from P1 (the Plug-ins row). Added and removed with no restart; never changed under a running chat. |
 | Lifecycle, compatibility testing, transactional rollback | P1 (all parts or none, with Undo), P7 (versions), P10 (checked after every app update). |
 | Fault isolation, least privilege | "How it stays safe", from the first release. |
 | Unify existing mechanisms | One door, one card and one row over the stores that exist. No second registry, no second gate. |
