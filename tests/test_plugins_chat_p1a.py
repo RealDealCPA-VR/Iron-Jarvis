@@ -9,11 +9,13 @@ tool, run it and get a true answer.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
 from iron_jarvis.capability_search import join as J
+from iron_jarvis.core.trust import REMOTE_RUN_DENY, remote_run_keeps
 from iron_jarvis.daemon import doors as D
 from iron_jarvis.kits import inventory as I
 from iron_jarvis.settings import records as R
@@ -24,6 +26,8 @@ from tests.test_kits_inventory_p0 import PLANTED, _seed
 from tests.test_script_power_lanes_v1473 import Model, _body, _call, _post, _stream
 
 pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(300)]
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture()
@@ -46,6 +50,14 @@ def _seeded(app):
     home = Path(platform.config.home)
     save_skill(home / "skills", "Borrowed steps", "From GitHub", "Body.", created_by="github")
     platform.skills.repopulate(home)
+    # A program at the third answer (the seed has "act" and "off").
+    from sqlmodel import Session
+
+    from iron_jarvis.desktop.programs import DesktopApp
+
+    with Session(platform.engine) as db:
+        db.add(DesktopApp(program_path="c:/apps/viewer/viewer.exe", name="Viewer", access="read"))
+        db.commit()
     return platform
 
 
@@ -61,25 +73,63 @@ def test_it_is_a_read_only_tool_chat_can_bring(desk):
     assert app.state.platform.config.permissions.get(RP.NAME) == "allow"
     assert RP.NAME in J.joinable(), "a lookup can bring it (OWN_PLACE)"
     assert D._CATALOG[RP.NAME] == {"href": "/plugins", "label": "Open Plug-ins"}
+    # Its answer names this computer's things: never told to a run another
+    # computer's task started (beside coding_record, memory_used).
+    assert RP.NAME in REMOTE_RUN_DENY and not remote_run_keeps(RP.NAME)
 
 
-@pytest.mark.parametrize("text", [
+ARMS = [
     "what have I plugged in?",
-    "Which plugins do I have",
-    "show me my plug-ins",
-    "what did I add to Jarvis?",
-])
+    "which plugins do I have",
+    "what plug-ins are on",
+    "turn off a plug-in",
+    "show my plugins",
+    "what have I plugged into Jarvis",
+    "what did I add to Jarvis",
+    "is my ledger plugin on?",
+]
+QUIET = [
+    "plug in these numbers into the budget sheet",
+    "I plugged in my laptop and it froze",
+    "is the printer plugged in?",
+    "write me a webpack plugin",
+    "how do I install the pytest-cov plugin",
+    "what did I add to the spreadsheet yesterday?",
+    "what have I installed with pip?",
+    "what did I connect the router to",
+    "summarise this document",
+]
+
+
+@pytest.mark.parametrize("text", ARMS)
 def test_its_words_bring_it_and_a_question_keeps_it(text):
+    assert RP.plugin_tools_for(text) == [RP.NAME], text
     assert RP.NAME in R.record_tools_for(text), text
 
 
-@pytest.mark.parametrize("text", [
-    "plug these numbers into the budget sheet",
-    "summarise this document",
-    "what did I say yesterday?",
-])
+@pytest.mark.parametrize("text", QUIET)
 def test_other_words_do_not(text):
+    assert RP.plugin_tools_for(text) == [], text
     assert RP.NAME not in R.record_tools_for(text), text
+
+
+def test_its_lookup_phrasings_ask_about_plug_ins_not_one_page_of_them():
+    from iron_jarvis.capability_search.phrasings import PHRASINGS
+
+    said = PHRASINGS[RP.NAME]
+    assert len(said) == 8
+    # "which programs can Jarvis use" is the Programs page's question (its
+    # answer is three words, not on or off): never this tool's.
+    assert not any("program" in s for s in said), said
+
+
+def test_the_programs_words_are_the_programs_pages_own():
+    src = (ROOT / "dashboard" / "components" / "settings" / "DesktopPrograms.tsx").read_text(encoding="utf-8")
+    body = src.split("export function accessWords(", 1)[1].split("\n}", 1)[0]
+    assert re.findall(r'access === "(\w+)"\) return "([^"]+)"', body) == [
+        ("act", RP.ACCESS_WORDS["act"]), ("read", RP.ACCESS_WORDS["read"]),
+    ]
+    assert f'return "{RP.ACCESS_WORDS["off"]}";' in body
 
 
 # --------------------------------------------------------------------------- #
@@ -91,11 +141,11 @@ def test_the_answer_is_the_pages_read_in_names_only(desk):
     out = got.output
     assert out.startswith(RP.LEAD)
     for line in (
-        "Extensions:", "- ledger: on", "- resting_ext: off", "- office: on, set up by Iron Jarvis and locked",
+        "Extensions:", "- ledger: on", "- resting_ext: off", "- office: on, comes with Iron Jarvis",
         "Web services:", "- Rates: on",
         "Memory bases:", "- customers: always searched",
-        "Programs on this PC:", "- Ledger: Jarvis may use it", "- notes.exe: Jarvis may not use it",
-        "1 skill came from another tool's folder (listed on the Skills page).",
+        "Programs on this PC:", "- Ledger: May read and act", "- Viewer: May read", "- notes.exe: Switched off",
+        "1 skill came from outside Iron Jarvis (listed on the Skills page).",
         RP.SWITCH_NOTE,
     ):
         assert line in out.splitlines(), (line, out)
@@ -108,8 +158,9 @@ def test_the_answer_is_the_pages_read_in_names_only(desk):
         assert absent not in out, absent
     assert got.data["door"] == "/plugins"
     assert {r["name"] for r in got.data["rows"]} == {
-        "ledger", "resting_ext", "office", "Rates", "customers", "Ledger", "notes.exe",
+        "ledger", "resting_ext", "office", "Rates", "customers", "Ledger", "Viewer", "notes.exe",
     }
+    assert "set up by" not in out
 
 
 def test_nothing_plugged_in_says_so(desk):

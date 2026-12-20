@@ -340,6 +340,10 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         # Next leaps 28-a: this computer's folders and what became of their
         # coding work (their names would leave with the answer).
         "coding_record",
+        # Plug-in plan P1a: what this computer's owner plugged in (the names
+        # of their extensions, web services, memory bases and programs would
+        # leave with the answer).
+        "plugin_list",
         # Next leaps 15-b: what this computer's memory gave a reply (what it
         # names would leave with the answer). Its fix, memory_fix, is on
         # LOW_TRUST_DENY (the two lists are kept apart) and, like every tool

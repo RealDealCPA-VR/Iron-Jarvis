@@ -3,9 +3,10 @@
 "What have I plugged in?" answers from the SAME read as the Plug-ins page
 (``kits/plugged.plugged_in`` over ``kits/inventory.collect``): the
 extensions, web services, memory bases and programs on this PC the user
-added from outside, one line each with whether it is on, and the skills from
-another tool's folder as one count. A store that could not be read is said
-so, never answered as "nothing".
+added from outside, one line each with how it is (a program in the Programs
+page's own words: May read and act, May read, Switched off), and the skills
+from outside Iron Jarvis as one count. A store that could not be read is
+said so, never answered as "nothing".
 
 Names only (no address, command, argument, path or publisher; a program
 never named is told by its file's name). Names are what the user or a maker
@@ -51,6 +52,15 @@ HEADINGS: dict[str, str] = {
     "program": "Programs on this PC",
     "skill": "Skills",
 }
+#: A program's answer in the Programs page's own words. Twin of
+#: ``dashboard/components/settings/DesktopPrograms.tsx`` ``accessWords``
+#: (pinned equal by tests/test_plugins_chat_p1a.py); an answer it does not
+#: know reads as off, as there.
+ACCESS_WORDS: dict[str, str] = {
+    "act": "May read and act",
+    "read": "May read",
+    "off": "Switched off",
+}
 #: Each kind's plural in a sentence.
 PLURAL: dict[str, str] = {
     "extension": "extensions",
@@ -67,10 +77,10 @@ def state_words(row: dict[str, Any]) -> str:
     if kind == "memory_base":
         return "always searched"
     if kind == "program":
-        return "Jarvis may use it" if row["on"] else "Jarvis may not use it"
+        return ACCESS_WORDS.get(str(row.get("access") or ""), ACCESS_WORDS["off"])
     words = "on" if row["on"] else "off"
-    if kind == "extension" and row.get("origin") == "came_with_app":
-        words += ", set up by Iron Jarvis and locked"
+    if row.get("origin") == "came_with_app":
+        words += ", comes with Iron Jarvis"
     return words
 
 
@@ -97,7 +107,7 @@ def report(platform: Any) -> ToolResult:
     if got["skills_elsewhere"]:
         n = got["skills_elsewhere"]
         lines.append(
-            f"{n} skill{'s' if n != 1 else ''} came from another tool's folder (listed on the Skills page)."
+            f"{n} skill{'s' if n != 1 else ''} came from outside Iron Jarvis (listed on the Skills page)."
         )
     gone = [PLURAL[u["kind"]] for u in got["unreadable"]]
     if not rows and not gone and not got["skills_elsewhere"]:
@@ -136,8 +146,8 @@ class PluginListTool(Tool):
     description = (
         "What the user plugged in to Iron Jarvis from outside, from its own records: each extension, "
         "web service, memory base and program on this PC they added, with whether it is on (a memory "
-        "base is always searched; a program says whether Jarvis may use it), and how many skills came "
-        "from another tool's folder. Use it for \"what have I plugged in?\", \"which plugins do I "
+        "base is always searched; a program gives its answer: May read and act, May read or Switched "
+        "off), and how many skills came from outside Iron Jarvis. Use it for \"what have I plugged in?\", \"which plugins do I "
         "have?\", \"is my ledger extension on?\". Names only. Read-only: it switches nothing; the "
         "Plug-ins page switches an extension or a web service on or off."
     )
@@ -157,10 +167,23 @@ def plugin_tools(platform: Any) -> list[Tool]:
 # --------------------------------------------------------------------------- #
 # the words that bring it to a reply (pure, linear)
 # --------------------------------------------------------------------------- #
+#: Quiet when unsure: the lookup (``capability_search/join.OWN_PLACE``) still
+#: brings the tool for a wording these miss. Never a bare "plug in" (a verb:
+#: "plug in these numbers"), a "plugged in" that is not about Jarvis ("is the
+#: printer plugged in?"), or a coding tool's plugin ("a webpack plugin", "the
+#: pytest-cov plugin"). Linear: no quantifier over a quantified group.
 _PLUGIN_WORDS = re.compile(
-    r"\bplug(?:-|\s)?ins?\b"
-    r"|\bplugged\s+in(?:to)?\b"
-    r"|\bwhat\s+(?:have|did)\s+I\s+(?:ever\s+)?(?:add|added|connect|connected|install|installed)\b",
+    # "which plugins do I have", "show my plugins", "what plug-ins are on"
+    r"\b(?:my|which|what|your|all|any)\s+plug-?ins\b"
+    # "is my ledger plugin on?", "turn my plugin off"
+    r"|\bmy\s+plug-?in\b|\bmy\s+[\w-]+\s+plug-?ins?\b"
+    # "turn off a plug-in"
+    r"|\b(?:turn|switch)\s+(?:on|off)\s+(?:a|the|this|that)\s+plug-?in\b"
+    # "what have I plugged in?", "what have I plugged into Jarvis"
+    r"|\bwhat\s+(?:have\s+I|I've|did\s+I)\s+plug(?:ged)?\s+in(?:to)?\b"
+    # "what did I add to Jarvis" (never "…to the spreadsheet")
+    r"|\bwhat\s+(?:have|did)\s+I\s+(?:add|added|connect|connected|install|installed)\s+"
+    r"(?:to|in|into|on)\s+(?:Iron\s+)?Jarvis\b",
     re.IGNORECASE,
 )
 

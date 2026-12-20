@@ -4154,7 +4154,7 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'list everything I added from outside',
         'is my extension turned on',
         'which web services did I add',
-        'which programs can Jarvis use',
+        'turn off one of my plugins',
         'what did I hook up to Jarvis',
         'which add-ons do I have',
     ),
