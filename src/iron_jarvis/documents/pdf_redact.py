@@ -78,6 +78,34 @@ class UnsupportedPdf(RuntimeError):
     """
 
 
+class ValueOnPicture(RuntimeError):
+    """A value to remove sits on a PICTURE on the page — a scanned page with
+    its words laid over it as an invisible layer (a "searchable" scan).
+
+    Deleting the words and painting a box removes the text layer, but the
+    picture underneath still SHOWS the value, and nothing here can prove it
+    does not: the check after writing reads text, not pixels. So nothing is
+    written and the caller refuses in words. It is deliberately NOT an
+    :class:`UnsupportedPdf`: that one sends the caller to the rebuild, and
+    rebuilding a scan from its transcribed words is the thing this package
+    refuses to call a redaction (see ``redact.py``, NO_TEXT_LAYER_ERROR).
+    """
+
+    def __init__(self, pages: list[int]):
+        self.pages = sorted(set(pages))
+        shown = ", ".join(str(p) for p in self.pages[:5])
+        which = f"page {shown}" if len(self.pages) == 1 else f"pages {shown}"
+        super().__init__(
+            f"{which} of this PDF {'is' if len(self.pages) == 1 else 'are'} a "
+            "picture (a scanned page with its words laid over it), and a value "
+            "you asked to remove is on that picture. Taking the words out and "
+            "drawing a black box would still leave the value visible in the "
+            "picture itself, so no redacted copy was made and the original is "
+            "unchanged. Black out the value in the image itself, or use a copy "
+            "of the document that is not a scan."
+        )
+
+
 def _font_is_decodable(font: Any) -> bool:
     """True when a font's string operands decode to matchable characters."""
     try:
@@ -151,6 +179,109 @@ def _word_boxes(path: Path, targets: list[str]) -> dict[int, list[tuple[float, f
     return boxes
 
 
+#: Text render modes that draw nothing (3 = invisible, 7 = invisible + clip).
+#: An OCR word layer over a scanned picture is drawn this way; real text over
+#: a background picture (a slide export, a statement's security pattern) is
+#: not, and is redacted in place as any other page.
+_INVISIBLE_MODES = (3, 7)
+
+
+def _picture_regions(path: Path) -> dict[int, tuple[float, list[tuple[float, float, float, float]]]]:
+    """Per page: ``(page area, [picture rectangles])`` in PDF user space
+    (``x0, y0, x1, y1``, bottom-left origin, the same space as the boxes from
+    :func:`_word_boxes`). Pages that draw no picture are left out.
+
+    pdfplumber reports every image the page draws, including those inside a
+    form XObject and inline images, at the size they are DRAWN.
+    """
+    import pdfplumber
+
+    regions: dict[int, tuple[float, list[tuple[float, float, float, float]]]] = {}
+    with pdfplumber.open(str(path)) as doc:
+        for i, page in enumerate(doc.pages):
+            try:
+                images = list(page.images)
+            except Exception:  # noqa: BLE001 — unknown pictures are assumed present
+                images = None
+            height, width = float(page.height), float(page.width)
+            if images is None:
+                # Could not list the pictures: treat the whole page as one, so
+                # a value on it is never called gone on the strength of a box.
+                regions[i] = (width * height, [(0.0, 0.0, width, height)])
+                continue
+            rects = []
+            for im in images:
+                try:
+                    x0, x1 = float(im["x0"]), float(im["x1"])
+                    top, bottom = float(im["top"]), float(im["bottom"])
+                except Exception:  # noqa: BLE001
+                    x0, x1, top, bottom = 0.0, width, 0.0, height
+                rects.append((x0, height - bottom, x1, height - top))
+            if rects:
+                regions[i] = (width * height, rects)
+    return regions
+
+
+def _boxes_on_picture(
+    page_boxes: list[tuple[float, float, float, float]],
+    region: "tuple[float, list[tuple[float, float, float, float]]] | None",
+) -> bool:
+    """True when one of a value's boxes lies over a picture on the page."""
+    if not region:
+        return False
+    _page_area, pictures = region
+    for bx, by, bw, bh in page_boxes:
+        for x0, y0, x1, y1 in pictures:
+            if min(bx + bw, x1) > max(bx, x0) and min(by + bh, y1) > max(by, y0):
+                return True
+    return False
+
+
+def _render_modes(ops: list[Any]):
+    """Yield ``(instruction, text render mode in force)`` for each instruction.
+    The mode is graphics state: set by ``Tr``, saved by ``q``, restored by ``Q``."""
+    mode = 0
+    stack: list[int] = []
+    for ins in ops:
+        op = str(ins.operator)
+        if op == "q":
+            stack.append(mode)
+        elif op == "Q":
+            mode = stack.pop() if stack else 0
+        elif op == "Tr":
+            try:
+                mode = int(ins.operands[0])
+            except Exception:  # noqa: BLE001 — a bad operand leaves the mode
+                pass
+        yield ins, mode
+
+
+def _draws_invisible_text(ops: list[Any]) -> bool:
+    """True when the page shows any text in an invisible render mode: the
+    signature of an OCR word layer laid over a scanned picture."""
+    return any(
+        str(ins.operator) in _TEXT_OPS and mode in _INVISIBLE_MODES
+        for ins, mode in _render_modes(ops)
+    )
+
+
+def _invisible_value_hits(ops: list[Any], targets: list[str]) -> int:
+    """How many times a target is SHOWN in an invisible render mode on this
+    page — a value in an OCR word layer laid over a picture."""
+    hits = 0
+    for ins, mode in _render_modes(ops):
+        if mode not in _INVISIBLE_MODES or str(ins.operator) not in _TEXT_OPS:
+            continue
+        strings: list[str] = []
+        try:
+            for operand in ins.operands:
+                _operand_strings(operand, strings)
+        except Exception:  # noqa: BLE001 — an odd operand counts as nothing
+            continue
+        hits += sum(1 for text in strings for v in targets if v and v in text)
+    return hits
+
+
 def _rewrite_operands(ops: list[Any], replace: Callable[[str], "tuple[str, int]"]):
     """Apply *replace* to every text operand. Returns (new_ops, hits)."""
     from pikepdf import ContentStreamInstruction, Operator, String
@@ -214,9 +345,10 @@ def redact_pdf(
     style: same-width blanks, a ``[SSN]`` label, or ""). Default is spaces,
     which keeps the surrounding line's spacing closest to the original.
 
-    Raises :class:`UnsupportedPdf` when the fonts cannot be matched, and
-    :class:`RedactionUnverified` when the written file still contains a target.
-    Both leave *dst* absent; the caller chooses what to do instead.
+    Raises :class:`UnsupportedPdf` when the fonts cannot be matched,
+    :class:`ValueOnPicture` when a value sits on a picture (a scanned page),
+    and :class:`RedactionUnverified` when the written file still contains a
+    target. All leave *dst* absent; the caller chooses what to do instead.
     """
     from pikepdf import Pdf, parse_content_stream, unparse_content_stream
 
@@ -240,9 +372,35 @@ def redact_pdf(
                 hits += n
         return text, hits
 
-    boxes = _word_boxes(src, targets) if draw_boxes else {}
+    # Where each value is drawn, and where the pictures are. Both are needed
+    # even without boxes: a value on a picture is still in the picture.
+    boxes = _word_boxes(src, targets)
+    pictures = _picture_regions(src)
 
     with Pdf.open(str(src)) as pdf:
+        # A SEARCHABLE SCAN (a page picture with an invisible word layer over
+        # it) gives up its words to the rewrite below, and its black box covers
+        # nothing the check after writing can read — that check reads text,
+        # not pixels — while the picture still shows the value. Decided by the
+        # TEXT, not the picture's size: visible text over a background picture
+        # is a real digital page and is redacted in place. Checked for every
+        # page before anything is rewritten, whatever the fonts (a scan's word
+        # layer is often a CID font, which would otherwise send the file to
+        # the rebuild).
+        on_picture: list[int] = []
+        page_ops: dict[int, list[Any]] = {}
+        for index, page in enumerate(pdf.pages):
+            if not _boxes_on_picture(boxes.get(index, []), pictures.get(index)):
+                continue
+            try:
+                page_ops[index] = list(parse_content_stream(page))
+            except Exception:  # noqa: BLE001 — the loop below says unreadable
+                continue
+            if _draws_invisible_text(page_ops[index]):
+                on_picture.append(index + 1)
+        if on_picture:
+            raise ValueOnPicture(on_picture)
+
         for index, page in enumerate(pdf.pages):
             if not _page_fonts_decodable(page):
                 raise UnsupportedPdf(
@@ -250,14 +408,21 @@ def redact_pdf(
                     "(embedded CID/Type0 or a symbolic encoding)"
                 )
             try:
-                ops = list(parse_content_stream(page))
+                ops = page_ops.get(index) or list(parse_content_stream(page))
             except Exception as exc:  # noqa: BLE001
                 raise UnsupportedPdf(f"unreadable page content: {exc}") from exc
+            if index in pictures and _invisible_value_hits(ops, targets):
+                # A value in an invisible word layer the word boxes missed, on
+                # a page that shows a picture: the picture may show it.
+                on_picture.append(index + 1)
+                continue
             new_ops, _hits = _rewrite_operands(ops, _replace)
             body = unparse_content_stream(new_ops)
             if draw_boxes and boxes.get(index):
                 body = body + _black_box_ops(boxes[index])
             page.Contents = pdf.make_stream(body)
+        if on_picture:
+            raise ValueOnPicture(on_picture)
         # FORM FIELDS AND NOTES (v1.499.3). A filled field keeps its value in
         # /V and draws it from its own appearance stream, outside the page
         # content above — a filled SSN field survived "verified" redaction.

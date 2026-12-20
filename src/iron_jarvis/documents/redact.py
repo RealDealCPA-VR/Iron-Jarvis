@@ -14,7 +14,9 @@ starting the next were welded into a match: on a real tax return six of seven
 value never spans a line break, so scoping detection costs nothing.
 
 Redaction PRESERVES the document: docx/xlsx/pptx are rewritten in place
-(styles, tables, headers/footers intact — only matched characters change),
+(styles, tables, headers/footers intact — only matched characters change;
+Word and PowerPoint over the XML of EVERY part, then read back, see
+:func:`_redact_office`),
 plain-text formats are string-rewritten, and PDFs are edited IN PLACE by
 ``pdf_redact`` (pikepdf rewrites the content stream so the glyphs are really
 deleted, pdfplumber supplies the geometry for true black boxes, and the written
@@ -451,31 +453,672 @@ def _redact_runs(
     return counts
 
 
-def _redact_docx(src: Path, dst: Path, spans_for) -> dict[str, int]:
-    import docx  # python-docx
+# ------------------------------------------------ Word and PowerPoint files ---
+#
+# A .docx or .pptx is a zip of XML parts, and the text a reader shows lives in
+# MANY of them: the body, every header and footer (first-page and even-page
+# ones too), footnotes, endnotes, comments, text boxes, slides, grouped shapes,
+# speaker notes, charts, and the document properties (author, title, ...).
+# Before this, Word redaction rewrote only python-docx's ``paragraph.runs``,
+# which in python-docx 1.2 holds only a paragraph's DIRECT runs: a value inside
+# a hyperlink, a tracked insertion or a content control, a footnote, a text
+# box, a first-page header or the author field was never touched, while the
+# scan (``readers._read_docx``) DID read hyperlink text and footnotes. The user
+# confirmed values the redactor could not reach, and with nothing rewritten the
+# tool handed back the original file and said "no PII found". PowerPoint had
+# the same gap for grouped shapes and speaker notes.
+#
+# So redaction works on the XML of EVERY part, never on a library's view of
+# it, and the written file is READ BACK (with the scan's own reader and over
+# every part) before it is handed over: a value still present means no copy.
 
-    doc = docx.Document(str(src))
+_W_NSS = (
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    "http://purl.oclc.org/ooxml/wordprocessingml/main",
+)
+_A_NSS = (
+    "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "http://purl.oclc.org/ooxml/drawingml/main",
+)
+_XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+
+def _qtags(nss: tuple[str, ...], *names: str) -> frozenset[str]:
+    return frozenset(f"{{{ns}}}{n}" for ns in nss for n in names)
+
+
+_M_NSS = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "http://purl.oclc.org/ooxml/officeDocument/math",
+)
+_PARA_TAGS = _qtags(_W_NSS, "p") | _qtags(_A_NSS, "p")
+_W_TEXT_TAGS = _qtags(_W_NSS, "t", "delText", "instrText", "delInstrText")
+#: Text element -> the stream it belongs to inside one paragraph. Visible text,
+#: deleted (tracked) text and field codes are matched separately, so a deleted
+#: word between two visible halves of a value does not hide the value.
+_STREAM_OF: dict[str, str] = {
+    **{t: "text" for t in _qtags(_W_NSS, "t") | _qtags(_A_NSS, "t")},
+    **{t: "deleted" for t in _qtags(_W_NSS, "delText")},
+    **{t: "field" for t in _qtags(_W_NSS, "instrText", "delInstrText")},
+    **{t: "math" for t in _qtags(_M_NSS, "t")},
+}
+#: Elements that stand for a character in a paragraph's visible text (what
+#: python-docx's ``paragraph.text`` maps them to), so detection sees the same
+#: text the scan saw.
+_SEPARATORS: dict[str, str] = {
+    **{t: "\t" for t in _qtags(_W_NSS, "tab", "ptab")},
+    **{t: "\n" for t in _qtags(_W_NSS, "br", "cr") | _qtags(_A_NSS, "br")},
+    **{t: "-" for t in _qtags(_W_NSS, "noBreakHyphen")},
+}
+#: Elements OUTSIDE a paragraph whose own text is text a person wrote, and
+#: so is rewritten: document properties (title, author, ...), the company and
+#: part titles in app.xml, custom properties, PowerPoint's comment text. Every
+#: other element's text is structure (``false``, ``left``, a chart formula),
+#: and rewriting a short term inside it would corrupt the file; the read-back
+#: still checks it, so a value left there is refused rather than shipped.
+_DC = "http://purl.org/dc/elements/1.1/"
+_CP = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+_EP = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
+_VT = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
+_PML = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+_TEXT_HOLDERS = frozenset(
+    {f"{{{_DC}}}{n}" for n in ("title", "subject", "creator", "description")}
+    | {f"{{{_CP}}}{n}" for n in ("lastModifiedBy", "keywords", "category", "contentStatus")}
+    | {f"{{{_EP}}}{n}" for n in ("Company", "Manager")}
+    | {f"{{{_VT}}}{n}" for n in ("lpstr", "lpwstr", "bstr")}
+    | {f"{{{_PML}}}text"}
+) | frozenset(_STREAM_OF)
+_CHART_V = f"{{{_CHART}}}v"
+#: Elements whose text is encoded binary: never rewritten, and searched by the
+#: read-back only for values long enough not to turn up by chance.
+_ENCODED_LOCAL = frozenset({"binData", "fldData", "binaryData", "blob"})
+_W_RUN = _qtags(_W_NSS, "r")
+_A_BR = _qtags(_A_NSS, "br")
+_FLD_SIMPLE = _qtags(_W_NSS, "fldSimple")
+_DOC_VAR = _qtags(_W_NSS, "docVar")
+_W_INSTR = tuple(f"{{{ns}}}instr" for ns in _W_NSS)
+_W_VAL = tuple(f"{{{ns}}}val" for ns in _W_NSS)
+_XML_PART_SUFFIXES = (".xml", ".rels", ".vml")
+_ATTR_PERSON_LOCAL = frozenset({"author", "initials", "userId"})
+_W_ALIAS_TAG = _qtags(_W_NSS, "alias", "tag")
+_W_LIST_ITEM = _qtags(_W_NSS, "listItem")
+_W_DISPLAY = tuple(f"{{{ns}}}{n}" for ns in _W_NSS for n in ("displayText", "value"))
+#: Shortest value looked for in a part's raw bytes (see _zip_survivors).
+_RAW_MIN_LEN = 6
+
+
+class _Seg:
+    """One piece of a paragraph's text, with the ``.text`` get/set that
+    :func:`_redact_runs` expects. A separator (tab, line break) reads as its
+    character; a value that runs over one removes it, so nothing of the value
+    is left beside it."""
+
+    __slots__ = ("el", "sep")
+
+    def __init__(self, el: Any, sep: str | None = None) -> None:
+        self.el = el
+        self.sep = sep
+
+    @property
+    def text(self) -> str:
+        return self.sep if self.sep is not None else (self.el.text or "")
+
+    @text.setter
+    def text(self, value: str) -> None:
+        if self.sep is not None and value:
+            # A replacement that STARTS at a separator: it cannot live inside
+            # an empty element, so the separator becomes a text element.
+            self._become_text(value)
+            return
+        if self.sep is not None:
+            if value == "":
+                parent = self.el.getparent()
+                if parent is not None:
+                    if self.el.tail:  # keep any text after it (never in practice)
+                        prev = self.el.getprevious()
+                        if prev is not None:
+                            prev.tail = (prev.tail or "") + self.el.tail
+                        else:
+                            parent.text = (parent.text or "") + self.el.tail
+                    parent.remove(self.el)
+            return
+        self.el.text = value
+        if self.el.tag in _W_TEXT_TAGS:
+            self.el.set(_XML_SPACE, "preserve")  # keep spaces at either end
+
+    def _become_text(self, value: str) -> None:
+        from lxml import etree
+
+        ns = etree.QName(self.el).namespace
+        if self.el.tag in _A_BR:  # a:br sits in the paragraph: add a run
+            holder = etree.Element(f"{{{ns}}}r")
+            t = etree.SubElement(holder, f"{{{ns}}}t")
+        else:  # a Word separator sits in a run: a w:t beside it
+            holder = t = etree.Element(f"{{{ns}}}t")
+            t.set(_XML_SPACE, "preserve")
+        t.text = value
+        holder.tail = self.el.tail
+        self.el.addprevious(holder)
+        parent = self.el.getparent()
+        if parent is not None:
+            parent.remove(self.el)
+        self.el, self.sep = t, None
+
+
+def _owner_paragraph(el: Any) -> Any:
+    for anc in el.iterancestors():
+        if anc.tag in _PARA_TAGS:
+            return anc
+    return None
+
+
+def _standalone_rewritable(el: Any, part_name: str) -> bool:
+    """True for an element outside a paragraph whose own text is a person's
+    words (see :data:`_TEXT_HOLDERS`), a chart's text label, or a value in the
+    form data a content control is bound to."""
+    from lxml import etree
+
+    if el.tag in _TEXT_HOLDERS:
+        return True
+    if el.tag == _CHART_V:  # a chart's text label (series name, category)
+        parent = el.getparent()
+        if parent is not None and etree.QName(parent).localname == "tx":
+            return True
+        return any(
+            isinstance(a.tag, str) and etree.QName(a).localname == "strCache"
+            for a in el.iterancestors()
+        )
+    name = part_name.lower()
+    if name.startswith("customxml/item") and not name.startswith("customxml/itemprops"):
+        # Bound form data: Word refills a content control from here on open,
+        # so a value left here comes back. Leaf values only.
+        return len(el) == 0
+    return False
+
+
+def _text_attr_keys(el: Any) -> list[str]:
+    """Attributes that hold text a person wrote: alt text and names of
+    pictures and shapes, hyperlink tooltips, a simple field's code, a document
+    variable's value, an external link's address (``mailto:`` ...), the
+    authors of comments and tracked changes, WordArt, and a content control's
+    title, tag and list choices."""
+    from lxml import etree
+
+    local = etree.QName(el).localname
+    keys: list[str] = []
+    if local in ("docPr", "cNvPr"):
+        keys += [k for k in ("descr", "title", "name") if k in el.attrib]
+    if local in ("cmAuthor", "author") and "name" in el.attrib:
+        keys.append("name")  # PowerPoint's comment authors (old and new)
+    if local == "textpath" and "string" in el.attrib:
+        keys.append("string")  # WordArt drawn as a shape
+    for k in el.attrib:
+        # Who wrote a comment or a tracked change: w:author, w:initials,
+        # w15:author and w15:userId in people.xml, initials/userId on a
+        # PowerPoint author (a userId can be an email address).
+        if k.rsplit("}", 1)[-1] in _ATTR_PERSON_LOCAL:
+            keys.append(k)
+        elif el.tag in _W_ALIAS_TAG and k in _W_VAL:
+            keys.append(k)  # a content control's title and tag
+        elif el.tag in _W_LIST_ITEM and k in _W_DISPLAY:
+            keys.append(k)  # a content control's list choices
+    if "tooltip" in el.attrib:
+        keys.append("tooltip")
+    for k in el.attrib:
+        if el.tag in _FLD_SIMPLE and k in _W_INSTR:
+            keys.append(k)
+        elif el.tag in _DOC_VAR and k in _W_VAL:
+            keys.append(k)
+        elif k.endswith("}tooltip"):
+            keys.append(k)
+    if local == "Relationship" and el.get("TargetMode") == "External" and "Target" in el.attrib:
+        keys.append("Target")
+    return keys
+
+
+def _xml_layout(root: Any) -> tuple[list[list[_Seg]], list[Any], list[tuple[Any, str]]]:
+    """Split one part's XML into what holds text: per-paragraph streams of
+    segments (in document order), elements whose own text stands alone
+    (document properties, chart labels, comments in PowerPoint, stored data),
+    and text-bearing attributes."""
+    groups: dict[tuple[Any, str], list[_Seg]] = {}
+    standalone: list[Any] = []
+    attrs: list[tuple[Any, str]] = []
+    for el in root.iter():
+        tag = el.tag
+        if not isinstance(tag, str):  # a comment or processing instruction
+            continue
+        for key in _text_attr_keys(el):
+            attrs.append((el, key))
+        stream = _STREAM_OF.get(tag)
+        sep = _SEPARATORS.get(tag)
+        if sep is not None and tag not in _A_BR:
+            # A Word tab or break is text only inside a run: ``w:tab`` is also
+            # a tab-stop setting in a paragraph's properties.
+            parent = el.getparent()
+            if parent is None or parent.tag not in _W_RUN:
+                continue
+        if stream is not None or sep is not None:
+            para = _owner_paragraph(el)
+            if para is not None:
+                key2 = (para, stream or "text")
+                groups.setdefault(key2, []).append(_Seg(el, sep))
+                continue
+            if sep is not None:
+                continue
+        if el.text and el.text.strip():
+            standalone.append(el)
+    return list(groups.values()), standalone, attrs
+
+
+def _rewrite_xml(
+    root: Any, spans_for: Callable[[str], list[_Span]], part_name: str = ""
+) -> dict[str, int]:
+    from urllib.parse import quote
+
     counts: dict[str, int] = {}
-
-    def do_paragraphs(paragraphs) -> None:
-        for par in paragraphs:
-            _merge_counts(counts, _redact_runs(list(par.runs), spans_for))
-
-    def do_tables(tables) -> None:
-        for table in tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    do_paragraphs(cell.paragraphs)
-                    do_tables(cell.tables)  # nested tables
-
-    do_paragraphs(doc.paragraphs)
-    do_tables(doc.tables)
-    for section in doc.sections:
-        for part in (section.header, section.footer):
-            do_paragraphs(part.paragraphs)
-            do_tables(part.tables)
-    doc.save(str(dst))
+    paragraphs, standalone, attrs = _xml_layout(root)
+    for segs in paragraphs:
+        _merge_counts(counts, _redact_runs(segs, spans_for))
+    for el in standalone:
+        if not _standalone_rewritable(el, part_name):
+            continue
+        masked, part = _apply_spans(el.text, spans_for(el.text))
+        if part:
+            el.text = masked
+            if el.tag in _W_TEXT_TAGS:
+                el.set(_XML_SPACE, "preserve")
+            _merge_counts(counts, part)
+    for el, key in attrs:
+        value = el.get(key) or ""
+        masked, part = _apply_spans(value, spans_for(value))
+        if part:
+            if key == "Target":
+                # Still a valid address: "mailto:%E2%96%88..." not raw blocks.
+                masked = quote(masked, safe=":/?#@!$&'()*+,;=%-._~")
+            el.set(key, masked)
+            _merge_counts(counts, part)
     return counts
+
+
+def _xml_parser() -> Any:
+    from lxml import etree
+
+    # No entity expansion and no network: a part is data, never instructions.
+    return etree.XMLParser(
+        resolve_entities=False, no_network=True, huge_tree=True, remove_blank_text=False
+    )
+
+
+def _parse_part(data: bytes) -> Any:
+    from lxml import etree
+
+    try:
+        return etree.fromstring(data, _xml_parser())
+    except Exception:  # noqa: BLE001 — not XML (or not well-formed): a raw part
+        return None
+
+
+def _serialize_part(root: Any) -> bytes:
+    from lxml import etree
+
+    tree = root.getroottree()
+    standalone = tree.docinfo.standalone
+    kwargs: dict[str, Any] = {"xml_declaration": True, "encoding": "UTF-8"}
+    if standalone is not None:
+        kwargs["standalone"] = standalone
+    return etree.tostring(tree, **kwargs)
+
+
+def _is_embedded(name: str) -> bool:
+    return "/embeddings/" in f"/{name.lower()}"
+
+
+def _is_picture(name: str) -> bool:
+    return "/media/" in f"/{name.lower()}"
+
+
+def _is_thumbnail(name: str) -> bool:
+    """The preview picture Office saves (PowerPoint: a picture of slide 1)."""
+    return name.lower().startswith("docprops/thumbnail.")
+
+
+def _drop_thumbnails(entries: list[list[Any]]) -> None:
+    """Remove the preview picture, its package relationship and its content
+    type: it is a picture of the ORIGINAL first page, values included, and
+    Office makes a new one on the next save. *entries* are
+    ``[info, data, root, changed]``."""
+    names = {e[0].filename.lower() for e in entries if _is_thumbnail(e[0].filename)}
+    if not names:
+        return
+    entries[:] = [e for e in entries if e[0].filename.lower() not in names]
+    for entry in entries:
+        info, _data, root, _changed = entry
+        if root is None:
+            continue
+        fname = info.filename.lower()
+        if fname == "_rels/.rels":
+            doomed = [
+                el for el in root
+                if (el.get("Target") or "").lstrip("/").lower() in names
+            ]
+        elif fname == "[content_types].xml":
+            doomed = [
+                el for el in root
+                if (el.get("PartName") or "").lstrip("/").lower() in names
+            ]
+        else:
+            continue
+        for el in doomed:
+            root.remove(el)
+        if doomed:
+            entry[3] = True
+
+
+def _part_label(name: str) -> str:
+    """Plain words for where in the file a part is."""
+    n = name.lower()
+    tail = n.rsplit("/", 1)[-1]
+    if _is_embedded(n):
+        return "an embedded file"
+    if _is_picture(n):
+        return "a picture"
+    if _is_thumbnail(n):
+        return "the file's preview picture"
+    if n.endswith(".rels"):
+        return "a link"
+    if n.startswith("docprops/"):
+        return "the document properties"
+    if n.startswith("customxml/"):
+        return "the document's stored form data"
+    if "/charts/" in n or "/diagrams/" in n:
+        return "a chart or diagram"
+    if n == "word/document.xml":
+        return "the document body"
+    if tail.startswith("header"):
+        return "a header"
+    if tail.startswith("footer"):
+        return "a footer"
+    if tail.startswith("footnotes"):
+        return "the footnotes"
+    if tail.startswith("endnotes"):
+        return "the endnotes"
+    if "comment" in tail:
+        return "the comments"
+    if n.startswith("ppt/notesslides/"):
+        return "the speaker notes"
+    if n.startswith("ppt/slides/slide"):
+        digits = "".join(c for c in tail if c.isdigit())
+        return f"slide {digits}" if digits else "a slide"
+    return "another part of the file"
+
+
+def _xml_texts(root: Any, part_name: str = "") -> tuple[list[str], list[str]]:
+    """Every piece of text a part holds, as the read-back sees it: each
+    paragraph's streams joined, every element's own text (including the ones
+    never rewritten), and the text-bearing attributes. Returns ``(text,
+    guarded)``: the second list is encoded binary (``w:binData``, ``vt:blob``)
+    and structural text that is never rewritten (``false``, ``left``, a chart
+    formula), searched only for values long enough not to turn up there by
+    chance — a two-letter name is in ``false``, and refusing every file over
+    it would make short names impossible to redact."""
+    from lxml import etree
+
+    out: list[str] = []
+    encoded: list[str] = []
+    paragraphs, standalone, attrs = _xml_layout(root)
+    for segs in paragraphs:
+        out.append("".join(s.text for s in segs))
+    for el in standalone:
+        if etree.QName(el).localname in _ENCODED_LOCAL or not _standalone_rewritable(
+            el, part_name
+        ):
+            encoded.append(el.text)
+        else:
+            out.append(el.text)
+    out.extend(el.get(key) or "" for el, key in attrs)
+    return out, encoded
+
+
+def _zip_survivors(data_or_path: Any, needles: list[str], depth: int = 0) -> list[tuple[str, str]]:
+    """``(value, part name)`` for each value still found in an Office zip —
+    over the XML of every part, the raw bytes of every other part, and one
+    level into embedded Office files."""
+    import io
+    import zipfile
+
+    found: list[tuple[str, str]] = []
+    if not needles:
+        return found
+    src = io.BytesIO(data_or_path) if isinstance(data_or_path, bytes) else str(data_or_path)
+    with zipfile.ZipFile(src) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            data = zf.read(info)
+            name = info.filename
+            hay: list[str] = []
+            coded: list[str] = []
+            root = _parse_part(data) if name.lower().endswith(_XML_PART_SUFFIXES) else None
+            if root is not None:
+                plain, enc = _xml_texts(root, name)
+                hay = [h.lower() for h in plain]
+                coded = [h.lower() for h in enc]
+            elif data[:2] == b"PK" and depth < 1:
+                try:
+                    for v, _inner in _zip_survivors(data, needles, depth + 1):
+                        found.append((v, name))
+                except Exception:  # noqa: BLE001 — an unreadable embedded zip
+                    pass
+                continue
+            else:
+                # A picture, a font or an embedded object, as bytes. Short
+                # values are skipped here: a 2-letter name turns up by chance
+                # in any compressed picture, which would refuse every file.
+                raw = data.lower()
+                for v in needles:
+                    if len(v) < _RAW_MIN_LEN:
+                        continue
+                    if v.encode("utf-8") in raw or v.encode("utf-16-le") in raw:
+                        found.append((v, name))
+                continue
+            for v in needles:
+                if any(v in h for h in hay) or (
+                    len(v) >= _RAW_MIN_LEN and any(v in h for h in coded)
+                ):
+                    found.append((v, name))
+    return found
+
+
+def _redact_office(
+    src: Path,
+    dst: Path,
+    spans_for: Callable[[str], list[_Span]],
+    *,
+    confirmed: list[str] | None,
+) -> tuple[dict[str, int], str]:
+    """Redact a .docx or .pptx over EVERY part of the file, then read the
+    written file back and refuse (ValueError, no file left) if any value it
+    was asked to remove is still there. Returns ``(counts, note)``."""
+    import shutil
+    import zipfile
+
+    from .readers import _guard_office_encrypted
+
+    _guard_office_encrypted(src)  # a password-protected file says so plainly
+
+    def style_black(repl: str) -> bool:
+        return bool(repl) and set(repl) == {"█"}
+    kind = "Word" if src.suffix.lower() == ".docx" else "PowerPoint"
+
+    # Every value a span removed, with what replaced it — the read-back list.
+    removed: dict[str, tuple[str, str]] = {}
+
+    def recording(text: str) -> list[_Span]:
+        spans = spans_for(text)
+        for s, e, cat, repl in spans:
+            if e > s:
+                removed.setdefault(text[s:e].lower(), (cat, repl))
+        return spans
+
+    counts: dict[str, int] = {}
+    pictures = embedded = 0
+    # [info, data, parsed root or None, changed]
+    entries: list[list[Any]] = []
+    try:
+        with zipfile.ZipFile(str(src)) as zin:
+            for info in zin.infolist():
+                data = zin.read(info)
+                root = None
+                changed = False
+                if info.filename.lower().endswith(_XML_PART_SUFFIXES):
+                    root = _parse_part(data)
+                    if root is not None:
+                        part = _rewrite_xml(root, recording, info.filename)
+                        if part:
+                            _merge_counts(counts, part)
+                            changed = True
+                entries.append([info, data, root, changed])
+            comment = zin.comment
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"this is not a readable {kind} file ({exc})") from exc
+
+    if counts and confirmed is None and removed:
+        # SECOND, LITERAL PASS (auto-detect only). The patterns found a value
+        # where its label made it one ("SSN: 123456789"); the same digits
+        # elsewhere, unlabelled, are the same value and are removed too —
+        # as the PDF path does — rather than refused by the read-back as a
+        # value that "could not be taken out".
+        labels = [r.lower() for _c, r in removed.values()]
+        literal_values = [v for v in removed if not any(v in lab for lab in labels)]
+        literal_values.sort(key=len, reverse=True)
+
+        def literal(text: str) -> list[_Span]:
+            spans = find_pii_spans(text, only_terms=literal_values)
+            out: list[_Span] = []
+            for s_, e_, cat in spans:
+                rec_cat, repl = removed.get(text[s_:e_].lower(), (cat, ""))
+                if style_black(repl):
+                    repl = "█" * (e_ - s_)
+                out.append((s_, e_, rec_cat, repl))
+            return out
+
+        for entry in entries:
+            if entry[2] is not None:
+                part = _rewrite_xml(entry[2], literal, entry[0].filename)
+                if part:
+                    _merge_counts(counts, part)
+                    entry[3] = True
+
+    if counts:
+        # The preview picture shows the ORIGINAL first page.
+        _drop_thumbnails(entries)
+    for entry in entries:
+        name = entry[0].filename
+        if entry[0].is_dir():
+            continue
+        if _is_embedded(name):
+            embedded += 1
+        elif _is_picture(name) or _is_thumbnail(name):
+            pictures += 1
+
+    try:
+        if counts:
+            with zipfile.ZipFile(str(dst), "w") as zout:
+                zout.comment = comment
+                for info, data, root, changed in entries:
+                    if changed:
+                        data = _serialize_part(root)
+                    copy = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    copy.compress_type = info.compress_type
+                    copy.external_attr = info.external_attr
+                    copy.create_system = info.create_system
+                    copy.comment = info.comment
+                    zout.writestr(copy, data)
+        else:
+            # Nothing was changed: the copy is the original file itself, never
+            # a re-save through a library that drops what it does not model.
+            shutil.copyfile(src, dst)
+    except Exception:
+        dst.unlink(missing_ok=True)
+        raise
+
+    _check_office_output(src, dst, removed, confirmed, kind)
+
+    extra = ""
+    if pictures or embedded:
+        bits = []
+        if pictures:
+            bits.append(f"{pictures} picture{'s' if pictures != 1 else ''}")
+        if embedded:
+            bits.append(f"{embedded} embedded file{'s' if embedded != 1 else ''}")
+        extra = (
+            f" It also holds {' and '.join(bits)}, which are not read or "
+            "redacted here: look at them before sharing."
+        )
+    if not counts:
+        return counts, (
+            "nothing was found to remove, so the copy is identical to the "
+            "original, byte for byte." + extra
+        )
+    return counts, (
+        "redacted throughout the file, including notes, comments and the "
+        "document's properties, and the copy was read back to confirm the "
+        "removed values are gone." + extra
+    )
+
+
+def _check_office_output(
+    src: Path,
+    dst: Path,
+    removed: dict[str, tuple[str, str]],
+    confirmed: list[str] | None,
+    kind: str,
+) -> None:
+    """THE READ-BACK. Re-read *dst* with the scan's own reader and over every
+    part; if a value that was removed — or that the user confirmed — is still
+    there, delete *dst* and refuse in words."""
+    from .readers import extract_text
+
+    needles: dict[str, str] = {v: cat for v, (cat, _r) in removed.items()}
+    for term in confirmed or []:
+        t = (term or "").strip()
+        if len(t) >= 2:  # find_pii_spans ignores shorter terms too
+            needles.setdefault(t.lower(), _categorize_term(t))
+    # A value inside the label put in its place ("ssn" in "[SSN]") cannot be
+    # told apart from the label, so it is not looked for.
+    labels = [r.lower() for _c, r in removed.values()]
+    needles = {v: c for v, c in needles.items() if not any(v in lab for lab in labels)}
+    if not needles:
+        return
+
+    where: list[str] = []
+    try:
+        text = extract_text(dst).lower()
+        survivors = {v for v in needles if v in text}
+        if survivors:
+            where.append("the document text")
+        for v, name in _zip_survivors(dst, list(needles)):
+            survivors.add(v)
+            label = _part_label(name)
+            if label not in where:
+                where.append(label)
+    except Exception as exc:  # noqa: BLE001 — unread is not verified
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            f"the redacted {kind} copy could not be read back to check it, so it "
+            f"was not kept. The original is unchanged. ({type(exc).__name__}: {exc})"
+        ) from exc
+    if not survivors:
+        return
+    dst.unlink(missing_ok=True)
+    cats = sorted({_SCAN_LABELS.get(needles[v], "REDACTED") for v in survivors})
+    raise ValueError(
+        f"{len(survivors)} value(s) you asked to remove ({', '.join(cats)}) are "
+        f"still in the copy, in {', '.join(where)}, where they could not be "
+        "taken out, so no redacted copy was kept. The original is unchanged."
+    )
 
 
 def _redact_xlsx(src: Path, dst: Path, spans_for) -> dict[str, int]:
@@ -495,28 +1138,6 @@ def _redact_xlsx(src: Path, dst: Path, spans_for) -> dict[str, int]:
                         cell.value = masked
                         _merge_counts(counts, part)
     wb.save(str(dst))
-    return counts
-
-
-def _redact_pptx(src: Path, dst: Path, spans_for) -> dict[str, int]:
-    from pptx import Presentation
-
-    prs = Presentation(str(src))
-    counts: dict[str, int] = {}
-
-    def do_text_frame(tf) -> None:
-        for par in tf.paragraphs:
-            _merge_counts(counts, _redact_runs(list(par.runs), spans_for))
-
-    for slide in prs.slides:
-        for shape in slide.shapes:
-            if getattr(shape, "has_text_frame", False):
-                do_text_frame(shape.text_frame)
-            if getattr(shape, "has_table", False):
-                for row in shape.table.rows:
-                    for cell in row.cells:
-                        do_text_frame(cell.text_frame)
-    prs.save(str(dst))
     return counts
 
 
@@ -603,24 +1224,42 @@ def _redact_pdf(src: Path, dst: Path, spans_for) -> tuple[dict[str, int], str]:
         reason = form_unreadable
     elif values:
         try:
-            from .pdf_redact import RedactionUnverified, UnsupportedPdf, redact_pdf
-
-            replacements = {text[s:e]: repl for s, e, _cat, repl in spans if e > s}
-            redact_pdf(
-                src,
-                dst,
-                values=values,
-                replacement=lambda v: replacements.get(v, " " * len(v)),
+            from .pdf_redact import (
+                RedactionUnverified,
+                UnsupportedPdf,
+                ValueOnPicture,
+                redact_pdf,
             )
-            return counts, (
-                "redacted in place — the original pages, form lines and fonts "
-                "are untouched, and the removed text is verified gone from the "
-                "output (not merely covered)."
-            )
-        except (UnsupportedPdf, RedactionUnverified, ImportError) as exc:
+        except ImportError as exc:
             reason = str(exc)
-        except Exception as exc:  # noqa: BLE001 — any surprise falls back too
-            reason = f"{type(exc).__name__}: {exc}"
+        else:
+            replacements = {text[s:e]: repl for s, e, _cat, repl in spans if e > s}
+            try:
+                redact_pdf(
+                    src,
+                    dst,
+                    values=values,
+                    replacement=lambda v: replacements.get(v, " " * len(v)),
+                )
+                return counts, (
+                    "redacted in place — the original pages, form lines and fonts "
+                    "are untouched, and the removed text is verified gone from the "
+                    "output (not merely covered)."
+                )
+            except ValueOnPicture as exc:
+                # A SCANNED PAGE with its words laid over the picture: the
+                # words can be removed but the picture still shows the value,
+                # and the check after writing reads text, not pixels. Neither
+                # the in-place copy ("verified gone" over a box on a picture)
+                # nor the rebuild (a scan rebuilt from its transcribed words,
+                # refused for the same reason as NO_TEXT_LAYER_ERROR) is an
+                # honest redaction, so nothing is handed back.
+                dst.unlink(missing_ok=True)
+                raise ValueError(str(exc)) from exc
+            except (UnsupportedPdf, RedactionUnverified) as exc:
+                reason = str(exc)
+            except Exception as exc:  # noqa: BLE001 — any surprise falls back too
+                reason = f"{type(exc).__name__}: {exc}"
     else:
         reason = ""
 
@@ -657,13 +1296,13 @@ def redact_file(
     spans_for = _make_spans_fn(style, extra_terms, categories, only_terms)
     suffix = src.suffix.lower()
     note = ""
-    if suffix == ".docx":
-        counts = _redact_docx(src, dst, spans_for)
+    if suffix in (".docx", ".pptx"):
+        # Every part of the file, then a read-back that refuses a copy still
+        # holding a removed or confirmed value (see _redact_office).
+        counts, note = _redact_office(src, dst, spans_for, confirmed=only_terms)
     elif suffix == ".xlsx":
         counts = _redact_xlsx(src, dst, spans_for)
         note = "string cells redacted; numeric cells and formulas are untouched"
-    elif suffix == ".pptx":
-        counts = _redact_pptx(src, dst, spans_for)
     elif suffix == ".pdf":
         counts, note = _redact_pdf(src, dst, spans_for)
     elif suffix in _TEXT_SUFFIXES or suffix == "":
@@ -694,11 +1333,12 @@ def redact_file(
             "supported: .docx .xlsx .pptx .pdf and text formats "
             "(.txt .md .csv .tsv .html .json …)"
         )
-    if not counts and suffix != ".pdf":
+    if not counts and suffix not in (".pdf", ".docx", ".pptx"):
         # Nothing was changed: the copy is the original file itself (v1.499.3),
         # never a re-save through a library that can drop what it does not
         # model (an Excel chart, a Word field). The PDF path decides this
-        # itself, because there an unread form is not "nothing found".
+        # itself, because there an unread form is not "nothing found"; Word
+        # and PowerPoint do too, because their copy is read back first.
         import shutil
 
         shutil.copyfile(src, dst)
