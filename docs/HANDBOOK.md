@@ -143,24 +143,31 @@ a phone's menu.
 
 **What it lists.** Everything you added to Iron Jarvis from outside, one row
 each: your extensions, web services, memory bases and programs on this PC,
-with what each one is and where it came from. Skills that came from another
-tool's folder are one line, with a link to **Skills**. What you made here
-(agents, workflows, your own tools and skills) is not listed; it stays on its
-own page.
+with what each one is and where it came from. Skills that came from outside
+Iron Jarvis are one line, with a link to **Skills**. The example web service
+that comes with Iron Jarvis shows here once you have set it up. What you made
+here (agents, workflows, your own tools and skills) is not listed; it stays
+on its own page.
 
 **Switch one off.** An extension or a web service has its on/off switch right
 on its row. It is the same switch as on its own page, so switching it here
 does exactly what it does there, and nothing about it is lost while it is
-off. A memory base is always searched, and a program has three answers (No,
-Read only, Read and act), so their rows say how they are, and **Open Memory**
-or **Open Programs** takes you to where you change them.
+off. If an extension needs more after you switch it on, such as signing in,
+the note says so and **Open Tools** takes you there. A memory base is always
+searched. A program has three answers (No, Read only, Read and act), and its
+row says which one you gave in the Programs page's own words: **May read and
+act**, **May read** or **Switched off**. **Open Memory** or **Open Programs**
+takes you to where you change them.
 
 **Ask in chat.** "What have I plugged in?" gets the same list, in words, with
-a button that opens Plug-ins.
+a button that opens Plug-ins. A task another of your computers started is
+never told this list.
 
 **Nothing to set up.** If you have not added anything yet, the page says so.
 If part of the list cannot be read for a moment, the page says which part,
-instead of showing it as empty.
+instead of showing it as empty. If the list cannot be read again after you
+switch something, the page says so, with **Try again**, rather than showing a
+switch that may be out of date.
 
 ---
 
