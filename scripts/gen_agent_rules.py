@@ -61,7 +61,7 @@ PACKAGE_AREAS: dict[str, list[str]] = {
     "chat": ["capability_search", "checks", "deliverables", "search", "tts_worker.py", "voice.py",
              "voice_g2p.py", "voice_model.py", "voice_speak.py", "voice_wake.py"],
     "ci": ["changelog.py"],
-    "connections": ["connections", "connectors", "integrations", "mcp", "mcpserver"],
+    "connections": ["connections", "connectors", "integrations", "kits", "mcp", "mcpserver"],
     "context": ["context", "repl"],
     "daemon": ["__init__.py", "core", "daemon", "maintenance.py", "platform.py"],
     "dashboard": ["backgrounds", "onboarding"],

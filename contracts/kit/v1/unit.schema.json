@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ironjarvis.invalid/contracts/kit/v1/unit.schema.json",
+  "title": "One thing added to Iron Jarvis",
+  "type": "object",
+  "required": [
+    "kind",
+    "id",
+    "name",
+    "origin",
+    "on",
+    "removable",
+    "plugin"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "enum": [
+        "skill",
+        "workflow",
+        "agent",
+        "tool",
+        "web_service",
+        "memory_base",
+        "program",
+        "extension",
+        "screen"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "origin": {
+      "enum": [
+        "came_with_app",
+        "yours",
+        "jarvis",
+        "elsewhere",
+        "plugin",
+        "not_recorded"
+      ]
+    },
+    "on": {
+      "type": "boolean"
+    },
+    "removable": {
+      "type": "boolean"
+    },
+    "plugin": {
+      "type": "string",
+      "description": "The id of the plug-in that put it there, or empty."
+    }
+  }
+}

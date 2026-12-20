@@ -13,7 +13,7 @@ for every change are in the root `CLAUDE.md`.
 | `codehost.py`, `fsbrowser/`, `git/`, `harness/`, `harness_bench/`, `hosted/`, `terminals/` | `docs/rules/build.md` |
 | `capability_search/`, `checks/`, `deliverables/`, `search/`, `tts_worker.py`, `voice.py`, `voice_g2p.py`, `voice_model.py`, `voice_speak.py`, `voice_wake.py` | `docs/rules/chat.md` |
 | `changelog.py` | `docs/rules/ci.md` |
-| `connections/`, `connectors/`, `integrations/`, `mcp/`, `mcpserver/` | `docs/rules/connections.md` |
+| `connections/`, `connectors/`, `integrations/`, `kits/`, `mcp/`, `mcpserver/` | `docs/rules/connections.md` |
 | `context/`, `repl/` | `docs/rules/context.md` |
 | `__init__.py`, `maintenance.py`, `platform.py` | `docs/rules/daemon.md` |
 | `backgrounds/`, `onboarding/` | `docs/rules/dashboard.md` |

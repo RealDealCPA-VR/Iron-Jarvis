@@ -1,0 +1,631 @@
+{
+  "about": "Examples every implementation of the plug-in contract (plugin.json), version 1, must answer the same way. WRITTEN BY HAND: never regenerate this file from an implementation. Each example gives either 'manifest' (already parsed JSON) or 'text' (the file's exact characters, for the reading rules), and 'expect': the list of {code, where} it must get, in order. An empty list means it is a valid manifest.",
+  "examples": [
+    {
+      "name": "the smallest valid manifest",
+      "manifest": {"contract": 1, "id": "month-end", "name": "Month-end", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills/reconcile"}]},
+      "expect": []
+    },
+    {
+      "name": "every key and every kind",
+      "manifest": {
+        "contract": 1,
+        "id": "month-end",
+        "name": "Month-end",
+        "version": "12.0.3",
+        "description": "",
+        "author": "Someone",
+        "x-notes": {"anything": ["a host ignores this"]},
+        "source": {
+          "kind": "github",
+          "address": "https://github.com/example-owner/example.project_1",
+          "revision": "0123456789abcdef0123456789abcdef01234567",
+          "fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "needs": {
+          "plugins": [{"id": "ledger-tools", "version": ">=1.0.0 <2.0.0"}, {"id": "abc"}],
+          "programs": [{"name": "node", "version": ">=20.0.0 <21.0.0"}, {"name": "uvx"}, {"name": "python3.12", "version": "=3.12.4"}],
+          "packages": {"count": 205, "fingerprint": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}
+        },
+        "reach": {"pc": "this_pc", "places": ["api.example.com", "example.org"]},
+        "logins": "own",
+        "own_pages": [{"name": "Logins", "address": "http://127.0.0.1:8765/"}, {"address": "http://127.0.0.1:9000/help/index.html"}],
+        "units": [
+          {"kind": "skill", "path": "skills/reconcile", "name": "Reconcile the month"},
+          {"kind": "workflow", "path": "workflows/close.json"},
+          {"kind": "agent", "path": "agents/closer.json", "x-why": "kept"},
+          {"kind": "tool", "path": "tools/pdf-pages.json"},
+          {"kind": "web_service", "path": "web_services/rates.json"},
+          {"kind": "memory_base", "path": "memory/customers.json"},
+          {"kind": "program", "path": "programs/ledger-app.json"},
+          {"kind": "extension", "path": "extensions/ledger.JSON"},
+          {"kind": "screen", "path": "pages/help.HTML"}
+        ]
+      },
+      "expect": []
+    },
+    {
+      "name": "an x- key is ignored even when it is named like a grant",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "0.0.1", "x-permissions": {"shell": "allow"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "an id of 40 characters is the longest allowed",
+      "manifest": {"contract": 1, "id": "a234567890123456789012345678901234567890", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "not an object",
+      "manifest": [],
+      "expect": [{"code": "not_an_object", "where": ""}]
+    },
+    {
+      "name": "an empty object misses every required key",
+      "manifest": {},
+      "expect": [
+        {"code": "missing", "where": "/contract"},
+        {"code": "missing", "where": "/id"},
+        {"code": "missing", "where": "/name"},
+        {"code": "missing", "where": "/units"},
+        {"code": "missing", "where": "/version"}
+      ]
+    },
+    {
+      "name": "a contract this host does not implement",
+      "manifest": {"contract": 2, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "contract_unsupported", "where": "/contract"}]
+    },
+    {
+      "name": "the contract as text",
+      "manifest": {"contract": "1", "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/contract"}]
+    },
+    {
+      "name": "true is not the number 1",
+      "manifest": {"contract": true, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/contract"}]
+    },
+    {
+      "name": "an id with a capital and a space",
+      "manifest": {"contract": 1, "id": "Month End", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_id", "where": "/id"}]
+    },
+    {
+      "name": "an id of two characters",
+      "manifest": {"contract": 1, "id": "ab", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_id", "where": "/id"}]
+    },
+    {
+      "name": "an id of 41 characters",
+      "manifest": {"contract": 1, "id": "a2345678901234567890123456789012345678901", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_id", "where": "/id"}]
+    },
+    {
+      "name": "a version with two parts",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_version", "where": "/version"}]
+    },
+    {
+      "name": "a version with a leading zero",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "01.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_version", "where": "/version"}]
+    },
+    {
+      "name": "a version as a number",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": 1, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/version"}]
+    },
+    {
+      "name": "a name of only spaces",
+      "manifest": {"contract": 1, "id": "abc", "name": "   ", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "empty", "where": "/name"}]
+    },
+    {
+      "name": "a name of 81 characters",
+      "manifest": {"contract": 1, "id": "abc", "name": "123456789012345678901234567890123456789012345678901234567890123456789012345678901", "version": "1.0.0", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "too_long", "where": "/name"}]
+    },
+    {
+      "name": "a description that is not text",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "description": ["x"], "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/description"}]
+    },
+    {
+      "name": "a key the contract does not have",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "homepage": "x", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "unknown_key", "where": "/homepage"}]
+    },
+    {
+      "name": "a key's / and ~ are escaped in where",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "a/b~c": 1, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "unknown_key", "where": "/a~1b~0c"}]
+    },
+    {
+      "name": "a plug-in never widens: permissions at the top",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "permissions": {"shell": "allow"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "grants_refused", "where": "/permissions"}]
+    },
+    {
+      "name": "a plug-in never widens: auto-approve on an item, written with a hyphen",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "extension", "path": "e.json", "auto-approve": true}]},
+      "expect": [{"code": "grants_refused", "where": "/units/0/auto-approve"}]
+    },
+    {
+      "name": "a plug-in never widens: capitals do not hide the key",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "Trust_All": true, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "grants_refused", "where": "/Trust_All"}]
+    },
+    {
+      "name": "a plug-in never widens: inside needs",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"always_allow": ["shell"]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "grants_refused", "where": "/needs/always_allow"}]
+    },
+    {
+      "name": "a plug-in holds no secret: a key at the top",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "api_key": "placeholder", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "secret_refused", "where": "/api_key"}]
+    },
+    {
+      "name": "a plug-in holds no secret: on an item",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "extension", "path": "e.json", "env_secrets": {}}]},
+      "expect": [{"code": "secret_refused", "where": "/units/0/env_secrets"}]
+    },
+    {
+      "name": "units is empty",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": []},
+      "expect": [{"code": "empty", "where": "/units"}]
+    },
+    {
+      "name": "units is not a list",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": {"kind": "skill", "path": "s"}},
+      "expect": [{"code": "wrong_type", "where": "/units"}]
+    },
+    {
+      "name": "an item that is not an object",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": ["skills/a"]},
+      "expect": [{"code": "not_an_object", "where": "/units/0"}]
+    },
+    {
+      "name": "an item with no path",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill"}]},
+      "expect": [{"code": "missing", "where": "/units/0/path"}]
+    },
+    {
+      "name": "an item's name is empty",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "s", "name": ""}]},
+      "expect": [{"code": "empty", "where": "/units/0/name"}]
+    },
+    {
+      "name": "a kind the contract does not have is refused, never guessed",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "hook", "path": "hooks/a.json"}]},
+      "expect": [{"code": "unknown_kind", "where": "/units/0/kind"}]
+    },
+    {
+      "name": "a path that climbs out of the plug-in",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills/../../outside"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "an absolute path",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "/skills/a"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a path with a drive",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "C:/skills/a"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a path with a backslash",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills\\a"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a path with a space",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills/my skill"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a path part that ends with a dot",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills/a."}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a path part that starts with a dot",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": ".hidden/a"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a path nine parts deep",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "a/b/c/d/e/f/g/h/i"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a name Windows keeps for a device, as a folder",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills/NUL"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a name Windows keeps for a device, with an extension",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "workflow", "path": "workflows/con.json"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a skill is a folder, not a .json file",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills/a.json"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a workflow is one .json file",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "workflow", "path": "workflows/close"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "the same item twice, in another letter case",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "skill", "path": "skills/a"}, {"kind": "skill", "path": "Skills/A"}]},
+      "expect": [{"code": "duplicate_unit", "where": "/units/1"}]
+    },
+    {
+      "name": "one file listed as two kinds",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "workflow", "path": "x/a.json"}, {"kind": "agent", "path": "x/a.json"}]},
+      "expect": [{"code": "duplicate_unit", "where": "/units/1"}]
+    },
+    {
+      "name": "needs is not an object",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": ["abc"], "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_an_object", "where": "/needs"}]
+    },
+    {
+      "name": "a need with no id",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"plugins": [{"version": "1.0.0"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "missing", "where": "/needs/plugins/0/id"}]
+    },
+    {
+      "name": "a plug-in that needs itself",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"plugins": [{"id": "abc"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "needs_itself", "where": "/needs/plugins/0/id"}]
+    },
+    {
+      "name": "the same plug-in needed twice",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"plugins": [{"id": "ledger"}, {"id": "ledger", "version": ">=2.0.0"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "duplicate_need", "where": "/needs/plugins/1"}]
+    },
+    {
+      "name": "a range with a space after its sign",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"plugins": [{"id": "ledger", "version": ">= 1.0.0"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_range", "where": "/needs/plugins/0/version"}]
+    },
+    {
+      "name": "a caret range is not in the contract",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"plugins": [{"id": "ledger", "version": "^1.0.0"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_range", "where": "/needs/plugins/0/version"}]
+    },
+    {
+      "name": "a range of three comparators",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"plugins": [{"id": "ledger", "version": ">=1.0.0 <2.0.0 <3.0.0"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_range", "where": "/needs/plugins/0/version"}]
+    },
+    {
+      "name": "a program given as a path",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"programs": [{"name": "C:/tools/npx.exe"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_program", "where": "/needs/programs/0/name"}]
+    },
+    {
+      "name": "a program given with an argument",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"programs": [{"name": "npx"}, {"name": "npx -y"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_program", "where": "/needs/programs/1/name"}]
+    },
+    {
+      "name": "a plug-in from GitHub, pinned to one full commit",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://github.com/example-owner/example-project", "revision": "0123456789abcdef0123456789abcdef01234567"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "what was approved is what runs: a GitHub source with no commit",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://github.com/example-owner/example-project"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_pinned", "where": "/source"}]
+    },
+    {
+      "name": "what was approved is what runs: a branch name is not a commit",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://github.com/example-owner/example-project", "revision": "main"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_pinned", "where": "/source/revision"}]
+    },
+    {
+      "name": "what was approved is what runs: a short commit is not a full one",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://github.com/example-owner/example-project", "revision": "0123456"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_pinned", "where": "/source/revision"}]
+    },
+    {
+      "name": "what was approved is what runs: a commit in capitals",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://github.com/example-owner/example-project", "revision": "0123456789ABCDEF0123456789ABCDEF01234567"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_pinned", "where": "/source/revision"}]
+    },
+    {
+      "name": "a GitHub address with a branch in it",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://github.com/example-owner/example-project/tree/main", "revision": "0123456789abcdef0123456789abcdef01234567"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_address", "where": "/source/address"}]
+    },
+    {
+      "name": "a GitHub address that carries a sign-in name",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://someone@github.com/example-owner/example-project", "revision": "0123456789abcdef0123456789abcdef01234567"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_address", "where": "/source/address"}]
+    },
+    {
+      "name": "a GitHub address on another host",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "https://github.com.example.org/a/b", "revision": "0123456789abcdef0123456789abcdef01234567"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_address", "where": "/source/address"}]
+    },
+    {
+      "name": "a GitHub address over http",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "github", "address": "http://github.com/example-owner/example-project", "revision": "0123456789abcdef0123456789abcdef01234567"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_address", "where": "/source/address"}]
+    },
+    {
+      "name": "what was approved is what runs: one file needs its fingerprint",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "file", "address": "calculator.html"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_pinned", "where": "/source"}]
+    },
+    {
+      "name": "one file, with its fingerprint",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "file", "address": "calculator.html", "fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "a folder on this PC needs no pin",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "folder", "address": "C:/Projects/Example Project", "revision": "v1.2.0-beta"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "an app, named by its address",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "app", "address": "https://app.example.com"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "a fingerprint in capitals",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "file", "address": "a.html", "fingerprint": "sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_fingerprint", "where": "/source/fingerprint"}]
+    },
+    {
+      "name": "a fingerprint with no sha256: in front",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "file", "address": "a.html", "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_fingerprint", "where": "/source/fingerprint"}]
+    },
+    {
+      "name": "a source of a kind the contract does not have",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "zip", "address": "a.zip"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "unknown_value", "where": "/source/kind"}]
+    },
+    {
+      "name": "a revision with a space",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "folder", "address": "C:/Projects/Example", "revision": "my version"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_revision", "where": "/source/revision"}]
+    },
+    {
+      "name": "a source that is not an object",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": "https://github.com/example-owner/example-project", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_an_object", "where": "/source"}]
+    },
+    {
+      "name": "a source with no address",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "app"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "missing", "where": "/source/address"}]
+    },
+    {
+      "name": "a source with an empty address",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "app", "address": " "}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "empty", "where": "/source/address"}]
+    },
+    {
+      "name": "a plug-in holds no secret: inside source",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "source": {"kind": "app", "address": "https://app.example.com", "token": "placeholder"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "secret_refused", "where": "/source/token"}]
+    },
+    {
+      "name": "reach: shut in, with one named place",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"pc": "sealed", "places": ["api.example.com"]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "reach: on this PC, no network",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"pc": "this_pc"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "reach of a value the contract does not list",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"pc": "everywhere"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "unknown_value", "where": "/reach/pc"}]
+    },
+    {
+      "name": "reach with no pc",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"places": []}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "missing", "where": "/reach/pc"}]
+    },
+    {
+      "name": "reach is narrow: a place is one whole host name, never a star, a scheme, a port, a capital or a bare word",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"pc": "sealed", "places": ["*", "*.example.com", "https://example.com", "example.com:443", "Example.com", "localhost", "example.com/path", "ok.example.com"]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_place", "where": "/reach/places/0"}, {"code": "bad_place", "where": "/reach/places/1"}, {"code": "bad_place", "where": "/reach/places/2"}, {"code": "bad_place", "where": "/reach/places/3"}, {"code": "bad_place", "where": "/reach/places/4"}, {"code": "bad_place", "where": "/reach/places/5"}, {"code": "bad_place", "where": "/reach/places/6"}]
+    },
+    {
+      "name": "a place that is not text",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"pc": "sealed", "places": [443]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/reach/places/0"}]
+    },
+    {
+      "name": "21 places",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"pc": "sealed", "places": ["a0.example.com", "a1.example.com", "a2.example.com", "a3.example.com", "a4.example.com", "a5.example.com", "a6.example.com", "a7.example.com", "a8.example.com", "a9.example.com", "a10.example.com", "a11.example.com", "a12.example.com", "a13.example.com", "a14.example.com", "a15.example.com", "a16.example.com", "a17.example.com", "a18.example.com", "a19.example.com", "a20.example.com"]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "too_long", "where": "/reach/places"}]
+    },
+    {
+      "name": "a plug-in never widens: inside reach",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "reach": {"pc": "sealed", "allow": ["example.com"]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "grants_refused", "where": "/reach/allow"}]
+    },
+    {
+      "name": "logins kept in Iron Jarvis's vault",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "logins": "vault", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "logins of a value the contract does not list",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "logins": "keychain", "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "unknown_value", "where": "/logins"}]
+    },
+    {
+      "name": "logins says who holds them, it never holds one",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "logins": {"user": "someone"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/logins"}]
+    },
+    {
+      "name": "a page of its own on another computer",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "own_pages": [{"address": "http://192.168.1.5:8765/"}], "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_address", "where": "/own_pages/0/address"}]
+    },
+    {
+      "name": "a page of its own by name, over https, or with no port",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "own_pages": [{"address": "http://localhost:8765/"}, {"address": "https://127.0.0.1:8765/"}, {"address": "http://127.0.0.1/"}, {"address": "http://127.0.0.1:8765/ok"}], "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_address", "where": "/own_pages/0/address"}, {"code": "bad_address", "where": "/own_pages/1/address"}, {"code": "bad_address", "where": "/own_pages/2/address"}]
+    },
+    {
+      "name": "a page of its own whose address carries a question mark",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "own_pages": [{"address": "http://127.0.0.1:8765/?next=http://example.com"}], "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_address", "where": "/own_pages/0/address"}]
+    },
+    {
+      "name": "a page with no address",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "own_pages": [{"name": "Logins"}], "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "missing", "where": "/own_pages/0/address"}]
+    },
+    {
+      "name": "six pages of its own",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "own_pages": [{"address": "http://127.0.0.1:9000/"}, {"address": "http://127.0.0.1:9001/"}, {"address": "http://127.0.0.1:9002/"}, {"address": "http://127.0.0.1:9003/"}, {"address": "http://127.0.0.1:9004/"}, {"address": "http://127.0.0.1:9005/"}], "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "too_long", "where": "/own_pages"}]
+    },
+    {
+      "name": "own_pages is not a list",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "own_pages": {"address": "http://127.0.0.1:8765/"}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/own_pages"}]
+    },
+    {
+      "name": "what it installs: a count below zero",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"packages": {"count": -1, "fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_number", "where": "/needs/packages/count"}]
+    },
+    {
+      "name": "what it installs: a count over the limit",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"packages": {"count": 100001, "fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_number", "where": "/needs/packages/count"}]
+    },
+    {
+      "name": "what it installs: nothing at all is a count of 0",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"packages": {"count": 0, "fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": []
+    },
+    {
+      "name": "what it installs: a count as text",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"packages": {"count": "205", "fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "wrong_type", "where": "/needs/packages/count"}]
+    },
+    {
+      "name": "what it installs: a count with no fingerprint",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"packages": {"count": 205}}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "missing", "where": "/needs/packages/fingerprint"}]
+    },
+    {
+      "name": "a program given as bare text",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"programs": ["npx"]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "not_an_object", "where": "/needs/programs/0"}]
+    },
+    {
+      "name": "the same program needed twice, in another case",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"programs": [{"name": "node", "version": ">=20.0.0"}, {"name": "Node"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "duplicate_need", "where": "/needs/programs/1"}]
+    },
+    {
+      "name": "a program version that is not a full version",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"programs": [{"name": "node", "version": "20"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "bad_range", "where": "/needs/programs/0/version"}]
+    },
+    {
+      "name": "a program with no name",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "needs": {"programs": [{"version": "=20.11.1"}]}, "units": [{"kind": "skill", "path": "s"}]},
+      "expect": [{"code": "missing", "where": "/needs/programs/0/name"}]
+    },
+    {
+      "name": "a saved page is one .html file",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "screen", "path": "pages/help.json"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "a program on this PC is named in one .json file, never brought as a program",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "program", "path": "programs/ledger-app.exe"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "an extension is never a page",
+      "manifest": {"contract": 1, "id": "abc", "name": "A", "version": "1.0.0", "units": [{"kind": "extension", "path": "extensions/ledger.html"}]},
+      "expect": [{"code": "bad_path", "where": "/units/0/path"}]
+    },
+    {
+      "name": "everything wrong at once is all reported, in order",
+      "manifest": {"contract": 1, "id": "X", "name": "ok", "version": "1", "trust": true, "units": [{"kind": "hook", "path": "../x"}]},
+      "expect": [
+        {"code": "bad_id", "where": "/id"},
+        {"code": "grants_refused", "where": "/trust"},
+        {"code": "unknown_kind", "where": "/units/0/kind"},
+        {"code": "bad_path", "where": "/units/0/path"},
+        {"code": "bad_version", "where": "/version"}
+      ]
+    },
+    {
+      "name": "where is sorted as text, so item 10 comes before item 2",
+      "manifest": {
+        "contract": 1, "id": "abc", "name": "A", "version": "1.0.0",
+        "units": [
+          {"kind": "skill", "path": "s0"}, {"kind": "skill", "path": "s1"}, {"kind": "hook", "path": "s2"},
+          {"kind": "skill", "path": "s3"}, {"kind": "skill", "path": "s4"}, {"kind": "skill", "path": "s5"},
+          {"kind": "skill", "path": "s6"}, {"kind": "skill", "path": "s7"}, {"kind": "skill", "path": "s8"},
+          {"kind": "skill", "path": "s9"}, {"kind": "hook", "path": "s10"}
+        ]
+      },
+      "expect": [
+        {"code": "unknown_kind", "where": "/units/10/kind"},
+        {"code": "unknown_kind", "where": "/units/2/kind"}
+      ]
+    },
+    {
+      "name": "reading: the same key twice in one object",
+      "text": "{\"contract\": 1, \"contract\": 1, \"id\": \"abc\", \"name\": \"A\", \"version\": \"1.0.0\", \"units\": [{\"kind\": \"skill\", \"path\": \"s\"}]}",
+      "expect": [{"code": "duplicate_key", "where": ""}]
+    },
+    {
+      "name": "reading: the same key twice in an item",
+      "text": "{\"contract\": 1, \"id\": \"abc\", \"name\": \"A\", \"version\": \"1.0.0\", \"units\": [{\"kind\": \"skill\", \"path\": \"s\", \"path\": \"t\"}]}",
+      "expect": [{"code": "duplicate_key", "where": ""}]
+    },
+    {
+      "name": "reading: keys without quotes are not JSON",
+      "text": "{contract: 1}",
+      "expect": [{"code": "not_json", "where": ""}]
+    },
+    {
+      "name": "reading: NaN is not JSON",
+      "text": "{\"contract\": NaN}",
+      "expect": [{"code": "not_json", "where": ""}]
+    },
+    {
+      "name": "reading: a byte-order mark is not JSON",
+      "text": "\ufeff{\"contract\": 1}",
+      "expect": [{"code": "not_json", "where": ""}]
+    },
+    {
+      "name": "reading: a comment is not JSON",
+      "text": "{\"contract\": 1 /* one */}",
+      "expect": [{"code": "not_json", "where": ""}]
+    },
+    {
+      "name": "reading: valid text is then checked like any manifest",
+      "text": "{\"contract\": 1, \"id\": \"abc\", \"name\": \"A\", \"version\": \"1.0.0\", \"units\": [{\"kind\": \"skill\", \"path\": \"s\"}]}",
+      "expect": []
+    }
+  ]
+}
