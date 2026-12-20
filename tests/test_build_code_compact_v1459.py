@@ -55,7 +55,7 @@ def _row(harness: str):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["pi", "opencode", "grok", "claude-code", "codex"])
+@pytest.mark.parametrize("harness", ["pi", "opencode", "grok", "claude-code", "codex", "antigravity"])
 async def test_the_press_sends_the_tools_own_compact(svc, harness):
     body = await svc.context_view(_row(harness), [])
     assert body["compact"] == {"how": "message", "text": "/compact"}
@@ -63,7 +63,7 @@ async def test_the_press_sends_the_tools_own_compact(svc, harness):
 
 @pytest.mark.asyncio
 async def test_a_tool_never_measured_keeps_its_words(svc):
-    body = await svc.context_view(_row("antigravity"), [])
+    body = await svc.context_view(_row("unknown-tool"), [])
     assert body["compact"]["how"] == "" and "compacts by itself" in body["compact"]["why"]
 
 

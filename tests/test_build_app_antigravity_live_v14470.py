@@ -125,7 +125,9 @@ async def test_the_real_antigravity_runs_an_agent_takes_jarvis_tools_and_lists_i
             assert evs[-1]["type"] == "done" and evs[-1]["stop"] == "completed", evs[-3:]
             req = live.req.read_text(encoding="utf-8")
             assert "LIVEAGENTSENTINEL" in req, "the agent's own prompt reached the model"
-            assert "mcp_iron-jarvis-code_memory_search" in req and "LIVETOOLSENTINEL" in req
+            eager = "mcp_iron-jarvis-code_memory_search" in req and "LIVETOOLSENTINEL" in req
+            lazy = "# iron-jarvis-code" in req and "memory_search" in req  # agy 1.6+ lazy MCP tools
+            assert eager or lazy, "Iron Jarvis's MCP tool reached the model"
             assert JT.takes("antigravity") is True
             methods = [s.get("method") for s in _Mcp.seen if s["m"] == "POST"]
             assert "initialize" in methods and "tools/list" in methods
@@ -167,3 +169,44 @@ async def test_cards_questions_and_reopening_still_work_under_process_per_sessio
     monkeypatch.setattr(A.AntigravityDriver, "argv", argv)
     await walk(live)
     assert argvs and all(A.PER_SESSION_FLAG in a for a in argvs)
+
+
+async def test_agy_161_usage_context_plan_fork_and_compact_live(live):  # noqa: F811
+    """End-to-end verification of agy 1.6.1 ACP upgrades through the real
+    service: live ``usage_update`` context fill, ``update_steps`` -> Plan card,
+    ``session/fork`` branching, and ``/compact``."""
+    plan_call = {"functionCall": {"name": "update_steps", "args": {
+        "steps": [{"title": "Review protocol", "status": "in_progress"},
+                  {"title": "Verify build", "status": "pending"}]
+    }}}
+    app = create_app(str(live.root / "ij"))
+    try:
+        async with client(app) as c:
+            r = await c.post("/build/app/sessions", json={"harness": "antigravity", "folder": str(live.work)})
+            assert r.status_code == 201, r.text
+            sid = r.json()["id"]
+
+            live.answers.write_text(json.dumps([[plan_call], [{"text": "planned it"}]]), encoding="utf-8")
+            evs = await _turn(c, sid, "make a plan")
+            assert evs[-1]["type"] == "done" and evs[-1]["stop"] == "completed"
+            plans = [e for e in evs if e["type"] == "plan"]
+            assert plans and plans[0]["steps"][0] == {"text": "Review protocol", "status": "in_progress"}
+            usage = next(e for e in evs if e["type"] == "usage")
+            assert usage.get("context", {}).get("used", 0) > 0
+            assert usage.get("context", {}).get("window", 0) > 0
+
+            # Branch via ACP session/fork + session/close.
+            fr = await c.post(f"/build/app/sessions/{sid}/fork", json={})
+            assert fr.status_code == 201, fr.text
+            fork_sid = fr.json()["session"]["id"]
+            assert fr.json()["session"]["harness_session_id"]
+
+            # Compact via /compact.
+            live.answers.write_text(json.dumps([[{"text": "compacted summary"}]]), encoding="utf-8")
+            cevs = await _turn(c, sid, "/compact")
+            assert cevs[-1]["type"] == "done" and cevs[-1]["stop"] == "completed"
+
+            # Cleanly delete the forked row.
+            assert (await c.delete(f"/build/app/sessions/{fork_sid}")).status_code in (200, 204)
+    finally:
+        await stop_all(app)

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.774.0
+
+**Antigravity in Build › Code: live context, branching, plans and smoother replies.** Build › Code's Antigravity integration now catches up with Antigravity 1.6 and makes day-to-day sessions feel much smoother.
+
 ## v1.773.0
 
 **Eleven safety fixes from a full code review.** A review of the whole app found eleven serious problems; all are fixed here.
@@ -77,7 +81,3 @@
 ## v1.758.1
 
 **No night task starts on an account at 95%, and the work tools keep each client's work apart.** **Tonight never puts work on an account at 95%.** Iron Jarvis has always started no new work on an account at 95% or more of a usage window.
-
-## v1.758.0
-
-**What your own coding tool says about its protection.** A Build › Code session's **Session** tab now says, under **Where it works**, what your own coding tool itself reported about its own protection: which files its commands may change and whether they reach the network.

@@ -269,6 +269,8 @@ class AcpDriver(Driver):
         self._texts: dict[str, str] = {}
         self._text_open = ""
         self.options: list[dict[str, Any]] = []
+        self.agent_capabilities: dict[str, Any] = {}
+        self.session_capabilities: dict[str, Any] = {}
         self.can_load = False
         self.takes_pictures = True
         #: v1.414.0: ACP ``mcpServers`` entries (Iron Jarvis's own tools for
@@ -352,9 +354,16 @@ class AcpDriver(Driver):
         (Antigravity: its question form, ``elicitation``)."""
         return {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}
 
+    def acp_cwd(self) -> str:
+        """ACP requires an absolute path for ``cwd`` in session requests."""
+        if not self.cwd:
+            return ""
+        return self.cwd if os.path.isabs(self.cwd) else os.path.abspath(self.cwd)
+
     async def initialize(self) -> dict[str, Any]:
         """``initialize`` — Iron Jarvis is not an editor (fs / terminal off).
-        Answers the agent's capabilities and keeps what the driver needs."""
+        Validates ``protocolVersion`` compatibility, keeps negotiated agent
+        and session capabilities, and answers the agent's capabilities."""
         from .. import __version__
 
         got = await self.request("initialize", {
@@ -362,8 +371,17 @@ class AcpDriver(Driver):
             "clientCapabilities": self.client_capabilities(),
             "clientInfo": {"name": "iron-jarvis", "title": "Iron Jarvis", "version": __version__},
         })
+        if isinstance(got, dict):
+            ver = got.get("protocolVersion")
+            if isinstance(ver, int) and not isinstance(ver, bool) and ver != PROTOCOL_VERSION:
+                raise ControlRefused(
+                    f"{self.LABEL} asked for protocol version {ver}, which Iron Jarvis does not support."
+                )
         caps = (got or {}).get("agentCapabilities") if isinstance(got, dict) else {}
         caps = caps if isinstance(caps, dict) else {}
+        self.agent_capabilities = dict(caps)
+        sess_caps = caps.get("sessionCapabilities") if isinstance(caps.get("sessionCapabilities"), dict) else {}
+        self.session_capabilities = dict(sess_caps)
         self.can_load = bool(caps.get("loadSession"))
         prompt_caps = caps.get("promptCapabilities") if isinstance(caps.get("promptCapabilities"), dict) else {}
         self.takes_pictures = bool(prompt_caps.get("image"))
@@ -528,6 +546,10 @@ class AcpDriver(Driver):
             if pick is None:
                 raise AskRefused(f"{self.LABEL} offers no session-wide allow for this one — allow it once.")
         elif decision == "deny":
+            if self._interrupting:
+                # Per ACP spec, a cancelled turn answers pending permission
+                # requests with the ``cancelled`` outcome.
+                return {"jsonrpc": "2.0", "id": ask.native, "result": {"outcome": {"outcome": "cancelled"}}}
             pick = self.deny_option(offered)
             if pick is None:
                 return {"jsonrpc": "2.0", "id": ask.native, "result": {"outcome": {"outcome": "cancelled"}}}
@@ -564,6 +586,9 @@ class AcpDriver(Driver):
             self._on_request(str(method), obj["id"], params)
             return
         if method == "session/update":
+            other = str(params.get("sessionId") or "")
+            if other and self.session_id and other != self.session_id:
+                return
             update = params.get("update") if isinstance(params.get("update"), dict) else {}
             self._on_update(update)
         elif method:
@@ -617,6 +642,9 @@ class AcpDriver(Driver):
     def on_config_update(self, options: Any) -> None:
         """ACP's ``config_option_update`` (a subclass keeps its options)."""
 
+    def on_mode_update(self, mode_id: str) -> None:
+        """ACP's ``current_mode_update`` (agent changed mode)."""
+
     def _on_update(self, u: dict[str, Any]) -> None:
         kind = u.get("sessionUpdate")
         if kind == "available_commands_update":
@@ -640,6 +668,11 @@ class AcpDriver(Driver):
             return
         if kind == "config_option_update":
             self.on_config_update(u.get("configOptions"))
+            return
+        if kind == "current_mode_update":
+            mid = str(u.get("currentModeId") or "").strip()
+            if mid:
+                self.on_mode_update(mid)
             return
         if self._loading or not self.turn_open:
             # A reopened session's replay, or anything outside a message:

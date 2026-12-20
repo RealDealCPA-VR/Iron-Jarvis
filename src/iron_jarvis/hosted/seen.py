@@ -166,7 +166,9 @@ def codex_context(token_usage: Any) -> tuple[int, int] | None:
     return used, window
 
 
-def opencode_context(update: Any) -> tuple[int, int] | None:
+def acp_context(update: Any) -> tuple[int, int] | None:
+    """(tokens used, context window) from an ACP ``usage_update`` notification
+    (OpenCode and Antigravity 1.6+). None when either is missing."""
     if not isinstance(update, dict):
         return None
     used = int(_num(update.get("used")) or 0)
@@ -174,6 +176,9 @@ def opencode_context(update: Any) -> tuple[int, int] | None:
     if used <= 0 or window <= 0:
         return None
     return used, window
+
+
+opencode_context = acp_context
 
 
 def note_windows(driver: Any, windows: list[dict[str, Any]], plan: str = "") -> None:

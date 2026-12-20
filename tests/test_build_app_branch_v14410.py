@@ -468,7 +468,7 @@ async def test_opencode_branches_the_whole_conversation_and_says_so(app, work, m
         assert r.status_code == 409 and r.json()["code"] == "not_offered"
 
 
-@pytest.mark.parametrize("harness", ["grok", "antigravity"])
+@pytest.mark.parametrize("harness", ["grok"])
 async def test_tools_with_no_fork_offer_neither(app, work, harness):
     row = store.create(app.state.platform.engine, harness=harness, folder=str(work), harness_session_id="x-1")
     async with client(app) as c:

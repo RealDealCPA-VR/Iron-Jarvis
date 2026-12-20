@@ -135,6 +135,20 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Antigravity in Build › Code: live context, branching, plans and smoother replies (v1.774.0)
+
+Build › Code's Antigravity integration now catches up with Antigravity 1.6 and makes day-to-day sessions feel much smoother.
+
+**Context and Compact.** Antigravity now reports how full the conversation is, so the Session tab's Context bar updates live after each reply, and **Compact session** works right from the Context menu.
+
+**Branching.** You can now **Branch** an Antigravity conversation from its ⋯ menu to spin off a copy carrying its history, while keeping the original untouched.
+
+**Live plan card and clearer steps.** Antigravity's step checklists now appear directly on the Plan card as it works. Multi-part file edits show all their changes in one diff, file reads link to the line they opened, and search/web/workflow steps show clearer titles.
+
+**Notes while it works, mode sync and typed commands.** Notes you send while Antigravity is working are now marked read reliably on Antigravity 1.6 instead of bouncing back to the message box. If Antigravity switches modes on its own, the mode chip stays in sync, pressing **Stop** cleanly cancels pending permission and question prompts, and typing `/model` or `/effort` updates the session's chips directly.
+
+---
+
 ## Eleven safety fixes from a full code review (v1.773.0)
 
 A review of the whole app found eleven serious problems; all are fixed here.

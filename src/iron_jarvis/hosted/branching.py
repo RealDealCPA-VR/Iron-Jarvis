@@ -52,8 +52,14 @@ MEASURED on this PC (each without a model call unless said):
   ``initialize`` says ``sessionCapabilities.fork``; ``session/fork
   {sessionId, cwd, mcpServers}`` answers a new ``sessionId``. Its ACP code
   forks the WHOLE session (no message id is passed), and ACP has no rewind.
-* **Grok** and **Antigravity**: their ACP ``sessionCapabilities`` have no fork
-  and no rewind (``grok.py``, ``antigravity.py``): neither is offered.
+* **Antigravity 1.6.1** (``agy acp``, scratch home, local stand-in Gemini API):
+  ``initialize`` advertises ``sessionCapabilities.fork`` and ``close``;
+  ``session/fork {sessionId, cwd, mcpServers}`` returns a new persisted
+  ``sessionId`` carrying prior history, and ``session/close`` closes the fork
+  handle cleanly. Whole-session fork only (no message id, no rewind). Older
+  versions without ``sessionCapabilities.fork`` are refused cleanly in words.
+* **Grok**: its ACP ``sessionCapabilities`` have no fork and no rewind
+  (``grok.py``): neither is offered.
 
 Which message is which: a message is named by its ``user`` event's ``at`` (the
 view sends it back; no new key, so the event contract is unchanged), and the
@@ -96,6 +102,7 @@ CLAUDE = "claude-code"
 CODEX = "codex"
 PI = "pi"
 OPENCODE = "opencode"
+ANTIGRAVITY = "antigravity"
 
 #: What each tool can do (``fork`` = Branch from the end; ``fork_at`` = from a
 #: message; ``rewind`` = drop the conversation from a message on).
@@ -104,6 +111,7 @@ CAPS: dict[str, dict[str, bool]] = {
     CODEX: {"fork": True, "fork_at": True, "rewind": True},
     PI: {"fork": True, "fork_at": True, "rewind": True},
     OPENCODE: {"fork": True, "fork_at": False, "rewind": False},
+    ANTIGRAVITY: {"fork": True, "fork_at": False, "rewind": False},
 }
 NONE = {"fork": False, "fork_at": False, "rewind": False}
 
@@ -704,11 +712,15 @@ async def fork(svc: Any, sid: str, at: str = "") -> dict[str, Any]:
                         new_hid = ""
                     # The process now runs the NEW session: it goes (below), and
                     # the next message here starts on the original again.
-                elif row.harness == OPENCODE:
+                elif row.harness in (OPENCODE, ANTIGRAVITY):
+                    sess_caps = getattr(drv, "session_capabilities", None)
+                    if row.harness == ANTIGRAVITY and isinstance(sess_caps, dict) and "fork" not in sess_caps:
+                        raise Refused(NOT_OFFERED_FORK.format(label=lab), 409, code="not_offered")
+                    cwd_val = (drv.acp_cwd() if callable(getattr(drv, "acp_cwd", None)) else "") or row.folder or ""
                     drv._loading = True  # the new session's own updates are not this one's
                     try:
                         res = await drv.request("session/fork", {
-                            "sessionId": row.harness_session_id, "cwd": row.folder or "",
+                            "sessionId": row.harness_session_id, "cwd": cwd_val,
                             "mcpServers": list(getattr(drv, "mcp_servers", []) or []),
                         })
                         new_hid = str((res or {}).get("sessionId") or "") if isinstance(res, dict) else ""
@@ -716,7 +728,7 @@ async def fork(svc: Any, sid: str, at: str = "") -> dict[str, Any]:
                             try:
                                 await drv.request("session/close", {"sessionId": new_hid})
                             except Exception:  # noqa: BLE001 — the fork is saved either way
-                                log.debug("OpenCode did not close a fork", exc_info=True)
+                                log.debug("%s did not close a fork", lab, exc_info=True)
                     finally:
                         drv._loading = False
             except ControlRefused as exc:

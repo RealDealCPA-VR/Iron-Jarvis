@@ -130,6 +130,29 @@ v1.439.0 pins and the opt-in live test pass against 1.5.3). New:
   when the conversation is opened.
 * ``--sandbox`` ("terminal restrictions") is not offered: Build › Code has no
   sandbox choice for any tool. ``--add-dir`` likewise.
+
+RE-MEASURED on agy 1.6.1 (2026-12-20, same isolated scratch setup + local
+stand-in Gemini API):
+
+* ``initialize`` now advertises ``mcpCapabilities: {http: true}`` even without
+  ``--process-per-session``, plus ``sessionCapabilities.fork: {}`` and
+  ``sessionCapabilities.close: {}``. ``session/fork`` creates a persisted
+  conversation carrying prior history, and ``session/close`` closes the fork
+  handle cleanly.
+* ``session/update`` now emits standard ACP ``usage_update`` (``used`` /
+  ``size``, e.g. 127 / 1,048,576) — fed into ``hosted.seen.acp_context`` so
+  the Context meter and Session tab show live context window fill.
+* Live prompts NO LONGER echo ``user_message_chunk`` (matching the ACP spec):
+  a steer note is now marked read when its prompt (or a superseded note prompt)
+  completes cleanly without cancellation/refusal (while keeping echo detection
+  for older 1.5.x servers).
+* ``session/cancel`` with a pending ``session/request_permission`` accepts the
+  ACP-standard ``{outcome: {outcome: "cancelled"}}`` response and completes
+  with ``stopReason: "cancelled"``.
+* ``/compact`` works cleanly over ``session/prompt`` (returns ``end_turn`` +
+  ``usage_update``).
+* ``update_steps`` tool calls carry ``args.steps`` without emitting a separate
+  ACP ``plan`` notification — normalized into Iron Jarvis's live ``plan`` card.
 """
 
 from __future__ import annotations
@@ -167,6 +190,8 @@ OWN = "own"
 #: preset -> Antigravity's ACP mode id (``session/set_mode``). Full access is
 #: its default mode on a process started with ``--dangerously-skip-permissions``.
 MODES: dict[str, str] = {OWN: "default", "edits": "accept-edits", "plan": "plan", "full": "default"}
+#: Reverse map for ACP ``current_mode_update`` notifications.
+MODES_BY_ACP: dict[str, str] = {"default": OWN, "accept-edits": "edits", "plan": "plan"}
 MODE_LABELS: dict[str, str] = {OWN: "Antigravity's own rules"}
 MODE_ABOUT: dict[str, str] = {
     OWN: ("Asks before it runs a command. File changes follow your own Antigravity permission settings — "
@@ -500,16 +525,27 @@ def cached_models(path: Path | None) -> tuple[list[dict[str, Any]], str]:
 _Q_KEY = re.compile(r"^q(\d+)$")
 
 
-def _choices(listed: Any) -> list[dict[str, str]]:
-    return [{"label": clip(o.get("title") or o.get("const") or "", 120), "const": str(o.get("const"))}
-            for o in listed or [] if isinstance(o, dict) and o.get("const") is not None][:20]
+def _choices(listed: Any, *, enum: Any = None, names: Any = None) -> list[dict[str, str]]:
+    if listed:
+        return [{"label": clip(o.get("title") or o.get("const") or "", 120), "const": str(o.get("const"))}
+                for o in listed or [] if isinstance(o, dict) and o.get("const") is not None][:20]
+    if isinstance(enum, list):
+        labels = names if isinstance(names, list) else []
+        out = []
+        for i, val in enumerate(enum[:20]):
+            if val is None:
+                continue
+            lbl = labels[i] if i < len(labels) and labels[i] is not None else val
+            out.append({"label": clip(str(lbl), 120), "const": str(val)})
+        return out
+    return []
 
 
 def form_questions(schema: Any) -> list[dict[str, Any]]:
     """Antigravity's question form -> ``[{key, question, options [{label,
     const}], other, multi}]`` in its own order (``q1``, ``q2``…). A one-answer
-    question lists its choices as ``oneOf``; a MULTI-select one (v1.441.0,
-    review A2) is ``type: "array"`` with ``items.anyOf`` (measured)."""
+    question lists its choices as ``oneOf`` (or ``enum``); a MULTI-select one
+    (v1.441.0, review A2) is ``type: "array"`` with ``items.anyOf`` (measured)."""
     props = (schema or {}).get("properties") if isinstance(schema, dict) else None
     if not isinstance(props, dict):
         return []
@@ -520,9 +556,10 @@ def form_questions(schema: Any) -> list[dict[str, Any]]:
         multi = prop.get("type") == "array"
         if multi:
             items = prop.get("items") if isinstance(prop.get("items"), dict) else {}
-            options = _choices(items.get("anyOf") or items.get("oneOf"))
+            options = _choices(items.get("anyOf") or items.get("oneOf"),
+                               enum=items.get("enum"), names=items.get("enumNames"))
         else:
-            options = _choices(prop.get("oneOf"))
+            options = _choices(prop.get("oneOf"), enum=prop.get("enum"), names=prop.get("enumNames"))
         other = f"{key}_other" if isinstance(props.get(f"{key}_other"), dict) else ""
         out.append({"key": key, "question": clip(prop.get("title") or "", 500), "options": options,
                     "other": other, "multi": multi})
@@ -611,7 +648,8 @@ _BY_NAME = {
     "run_command": "command", "read_file": "read", "view_file": "read", "list_dir": "read",
     "write_file": "write", "edit_file": "edit", "search_web": "web", "read_url_content": "web",
     "grep_search": "search", "find_by_name": "search", "invoke_subagent": "task", "define_subagent": "task",
-    "manage_subagents": "task", "manage_task": "todo", "ask_question": "other", "send_message": "other",
+    "manage_subagents": "task", "run_workflow": "task", "swarm": "task",
+    "manage_task": "todo", "update_steps": "todo", "ask_question": "other", "send_message": "other",
     "schedule": "other",
 }
 
@@ -626,8 +664,10 @@ def _fix_path(path: Any) -> str:
 
 def normalized(update: dict[str, Any]) -> dict[str, Any]:
     """A tool record with Antigravity's own argument names said the shared
-    way (``command``, ``path``) and an edit's diff made from its OWN input
-    (its ``diff`` content block gives a new file an extra blank line)."""
+    way (``command``, ``path``, ``offset``, ``query``, ``pattern``, ``url``)
+    and an edit's diff made from its OWN input (supports both single
+    ``Target``/``Replacement`` and multi-edit ``Edits`` lists; its ``diff``
+    content block gives a new file an extra blank line)."""
     u = dict(update)
     raw = u.get("rawInput") if isinstance(u.get("rawInput"), dict) else (
         u.get("args") if isinstance(u.get("args"), dict) else None)
@@ -638,6 +678,19 @@ def normalized(update: dict[str, Any]) -> dict[str, Any]:
         args["command"] = args["CommandLine"]
     if isinstance(args.get("Path"), str):
         args["path"] = _fix_path(args["Path"])
+    elif not args.get("path"):
+        for k in ("SearchPath", "SearchDirectory", "DirectoryPath", "TargetFile", "AbsolutePath"):
+            if isinstance(args.get(k), str) and args[k]:
+                args["path"] = _fix_path(args[k])
+                break
+    if isinstance(args.get("StartLine"), int) and not isinstance(args.get("StartLine"), bool) and "offset" not in args:
+        args["offset"] = args["StartLine"]
+    if isinstance(args.get("Query"), str) and "query" not in args:
+        args["query"] = args["Query"]
+    if isinstance(args.get("Pattern"), str) and "pattern" not in args:
+        args["pattern"] = args["Pattern"]
+    if isinstance(args.get("Url"), str) and "url" not in args:
+        args["url"] = args["Url"]
     name = str(u.get("name") or "").lower()
     path = args.get("path") or ""
     blocks = [b for b in u.get("content") or [] if isinstance(b, dict) and b.get("type") != "diff"]
@@ -648,11 +701,37 @@ def normalized(update: dict[str, Any]) -> dict[str, Any]:
         blocks.insert(0, {"type": "diff", "path": path, "oldText": args["Target"],
                           "newText": str(args.get("Replacement") or "")})
         u["content"] = blocks
+    elif path and name == "edit_file" and isinstance(args.get("Edits"), list):
+        diffs = [
+            {"type": "diff", "path": path, "oldText": e["Target"],
+             "newText": str(e.get("Replacement") or "")}
+            for e in args["Edits"] if isinstance(e, dict) and isinstance(e.get("Target"), str)
+        ]
+        if diffs:
+            u["content"] = diffs + blocks
     if isinstance(u.get("locations"), list):
         u["locations"] = [{**loc, "path": _fix_path(loc.get("path"))} for loc in u["locations"]
                           if isinstance(loc, dict)]
     u["rawInput"] = args
     return u
+
+
+def _steps_plan(args: dict[str, Any]) -> list[dict[str, str]]:
+    """Antigravity's ``update_steps`` tool args -> normalized ``plan`` steps."""
+    raw = args.get("steps")
+    if not isinstance(raw, list):
+        return []
+    steps: list[dict[str, str]] = []
+    for item in raw[:50]:
+        if not isinstance(item, dict):
+            continue
+        title = clip(item.get("title") or item.get("content") or "", 300)
+        if not title:
+            continue
+        raw_st = str(item.get("status") or "pending").lower()
+        st = {"in_progress": "in_progress", "done": "completed", "completed": "completed"}.get(raw_st, "pending")
+        steps.append({"text": title, "status": st})
+    return steps
 
 
 # --------------------------------------------------------------------------- #
@@ -670,6 +749,10 @@ class AntigravityDriver(AcpDriver):
         self.log_path: str = ""
         #: The service's way to name an untitled session (Antigravity's title).
         self.on_title: Any = None
+        #: The service's way to sync mode when Antigravity emits ``current_mode_update``.
+        self.on_mode: Any = None
+        #: The last checklist emitted from ``update_steps`` (avoid duplicates).
+        self._last_plan: list[dict[str, str]] = []
         #: The prompt whose answer ends the turn: the message's, then each note's.
         self._latest: int | None = None
         #: Notes sent while it works, in order: (ref, text), until echoed.
@@ -703,8 +786,8 @@ class AntigravityDriver(AcpDriver):
         self.reported_mcp: list[dict[str, str]] | None = None
         self._mcp_read: asyncio.Future | None = None
 
-    STATE_SKIP = AcpDriver.STATE_SKIP | frozenset({"on_title", "_fail_read", "on_effort_dropped", "read_mcp",
-                                                    "_mcp_read"})
+    STATE_SKIP = AcpDriver.STATE_SKIP | frozenset({"on_title", "on_mode", "_fail_read", "on_effort_dropped",
+                                                    "read_mcp", "_mcp_read"})
 
     def per_session(self) -> bool:
         """v1.447.0: started with :data:`PER_SESSION_FLAG` — only when Iron
@@ -790,7 +873,7 @@ class AntigravityDriver(AcpDriver):
         caps = await self.initialize()
         servers = self.acp_servers(caps)
         sess_caps = caps.get("sessionCapabilities") if isinstance(caps.get("sessionCapabilities"), dict) else {}
-        params: dict[str, Any] = {"cwd": self.cwd, "mcpServers": servers}
+        params: dict[str, Any] = {"cwd": self.acp_cwd(), "mcpServers": servers}
         if resume and session_id:
             params["sessionId"] = session_id
             if "resume" in sess_caps:
@@ -865,6 +948,36 @@ class AntigravityDriver(AcpDriver):
         """``config_option_update``: the model and ITS thinking levels."""
         self._take_options(options)
 
+    def on_usage_update(self, u: dict[str, Any]) -> None:
+        """ACP's ``usage_update`` (agy 1.6+: live context fill ``used`` /
+        ``size``, plus optional ``cost``)."""
+        from . import seen as _seen
+
+        _seen.note_context(self, _seen.acp_context(u))
+        cost = u.get("cost") if isinstance(u.get("cost"), dict) else {}
+        amount = cost.get("amount")
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+            self._cost = float(amount)
+
+    def on_mode_update(self, mode_id: str) -> None:
+        """ACP's ``current_mode_update``: keep the session's mode in sync if
+        Antigravity switches modes itself (e.g. entering/leaving plan mode).
+        ``default`` never overwrites Full access or a custom agent mode."""
+        from .antigravity_agents import agent_of
+
+        mapped = MODES_BY_ACP.get(mode_id)
+        if not mapped:
+            return
+        if mapped == OWN and (self.mode == "full" or agent_of(self.mode)):
+            return
+        if mapped != self.mode:
+            self.mode = mapped
+            if callable(self.on_mode):
+                try:
+                    self.on_mode(mapped)
+                except Exception:  # noqa: BLE001
+                    log.debug("could not sync Antigravity mode change", exc_info=True)
+
     async def _set_model(self, model: str) -> None:
         try:
             got = await self.request("session/set_config_option",
@@ -905,10 +1018,17 @@ class AntigravityDriver(AcpDriver):
         return _acp_tool_kind(name, acp_kind if acp_kind != "other" else "", by_name={})
 
     def tool_title(self, name: str, kind: str, args: dict[str, Any]) -> str:
-        if str(name or "").lower() == "ask_question":
+        low = str(name or "").lower()
+        if low == "ask_question":
             return "Ask you a question"
-        if str(name or "").lower() == "invoke_subagent":
+        if low == "invoke_subagent":
             return "Hand a task to a helper"
+        if low == "run_workflow":
+            desc = one_line(args.get("Description"), 80)
+            return f"Run workflow: {desc}" if desc else "Run a workflow"
+        if low == "swarm":
+            action = one_line(args.get("action"), 40)
+            return f"Coordinate team ({action})" if action else "Coordinate team"
         from .acp import tool_title as _title
 
         return _title(name, kind, args)
@@ -928,7 +1048,14 @@ class AntigravityDriver(AcpDriver):
         super()._ask(rid, p)
 
     def _tool_update(self, u: dict[str, Any], *, first: bool) -> None:
-        super()._tool_update(normalized(u), first=first)
+        norm = normalized(u)
+        super()._tool_update(norm, first=first)
+        if str(norm.get("name") or "").lower() == "update_steps":
+            raw_in = norm.get("rawInput") if isinstance(norm.get("rawInput"), dict) else {}
+            steps = _steps_plan(raw_in)
+            if steps and steps != self._last_plan:
+                self._last_plan = steps
+                self.emit(make("plan", steps=steps))
 
     # -- questions --------------------------------------------------------------------
     def _on_request(self, method: str, rid: Any, p: dict[str, Any]) -> None:
@@ -960,7 +1087,8 @@ class AntigravityDriver(AcpDriver):
     def prepare_answer(self, ask: Ask, decision: str, message: str, answers: Any) -> dict[str, Any]:
         if ask.kind == "question":
             if decision == "deny":
-                return {"jsonrpc": "2.0", "id": ask.native, "result": {"action": "decline"}}
+                action = "cancel" if self._interrupting else "decline"
+                return {"jsonrpc": "2.0", "id": ask.native, "result": {"action": action}}
             content = form_answer(ask.data.get("questions") or [], answers)
             return {"jsonrpc": "2.0", "id": ask.native, "result": {"action": "accept", "content": content}}
         return super().prepare_answer(ask, decision, message, answers)
@@ -982,6 +1110,7 @@ class AntigravityDriver(AcpDriver):
         self._prompts.clear()
         self._superseded = None
         self._notes.clear()
+        self._last_plan = []
         self._failed_said = ""
         self._fail_read = None
 
@@ -1147,18 +1276,25 @@ class AntigravityDriver(AcpDriver):
         result = fut.result() if exc is None else None
         if rid != self._latest:
             # A prompt a later note superseded: answered end_turn at once, no
-            # usage (measured) — the turn goes on.
+            # usage (measured) — the turn goes on. If this superseded prompt
+            # itself was an earlier steer note and answered cleanly (agy 1.6+
+            # does not echo user_message_chunk), mark it read.
             if rid == self._message_prompt:
                 self._message_prompt = None
             if exc is None and isinstance(result, dict):
                 self._superseded = result
+                if ref:
+                    self._notes = [(r, t) for r, t in self._notes if r != ref]
+                    self.note_read(ref)
             return
+        note_was_refused = False
         if ref and isinstance(exc, ControlRefused):
             # v1.441.0 (review A1): Antigravity refused a NOTE's prompt (a
             # card came in while it went out). Never the reply's failure: the
             # turn goes on under the prompt before it; the note goes back.
             if self._note_refused(rid, ref):
                 return
+            note_was_refused = True
             exc, result = None, dict(self._superseded or {"stopReason": "end_turn"})
         self._message_prompt = None
         if exc is not None:
@@ -1177,6 +1313,15 @@ class AntigravityDriver(AcpDriver):
                 self._stop = "interrupted"
         if self._failed_said and self._stop != "interrupted":
             self._stop = "failed"
+        if not note_was_refused and exc is None and self._stop != "interrupted" and not self._failed_said:
+            # agy 1.6+ does not echo live prompts via ``user_message_chunk``:
+            # any accepted note still waiting when its prompt completes cleanly
+            # was read and processed by Antigravity.
+            if ref:
+                self.note_read(ref)
+            for r, _ in list(self._notes):
+                self.note_read(r)
+            self._notes.clear()
         if self._declined and self._stop == "completed":
             # A Deny ENDS Antigravity's reply (measured: no model call after
             # it) — said, so a short reply never reads as finished work.

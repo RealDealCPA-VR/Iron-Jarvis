@@ -47,6 +47,7 @@ from typing import Any
 
 CLAUDE = "claude-code"
 GROK = "grok"
+ANTIGRAVITY = "antigravity"
 
 #: The typed built-ins that set a chip (both tools).
 SETTINGS: tuple[str, ...] = ("model", "effort")
@@ -129,7 +130,7 @@ def typed_builtin(harness: str, text: Any, commands: list[dict[str, Any]] | None
     """``(name, words)`` when the message is one of the commands done here
     (a setting, a terminal-only Claude Code built-in, a Grok approval
     command); None for anything else (it goes to the tool as before)."""
-    if harness not in (CLAUDE, GROK):
+    if harness not in (CLAUDE, GROK, ANTIGRAVITY):
         return None
     got = parse(text)
     if got is None:
@@ -163,6 +164,9 @@ def menu_rows(harness: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = [dict(r) for r in rows if isinstance(r, dict)]
     if harness == GROK:
         out = [r for r in out if str(r.get("name") or "").lower().lstrip("/") not in GROK_APPROVAL]
+        have = _names(out)
+        out = [dict(r) for r in GROK_SETTING_ROWS if r["name"] not in have] + out
+    elif harness == ANTIGRAVITY:
         have = _names(out)
         out = [dict(r) for r in GROK_SETTING_ROWS if r["name"] not in have] + out
     elif harness == CLAUDE and out:

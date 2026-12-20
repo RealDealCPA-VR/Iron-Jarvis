@@ -597,8 +597,8 @@ def check_effort(harness: str, effort: Any, model: Any = "", pi_rows: list[dict[
 
 #: v1.459.0: the tools whose own compact is a "/compact" MESSAGE (the Session
 #: tab's Context press sends it; every other tool compacts by itself).
-#: Antigravity also lists ``compact`` but was never measured here.
-COMPACTS_BY_MESSAGE = (CLAUDE, CODEX, PI, OPENCODE, GROK)
+#: Antigravity's ``/compact`` was measured on agy 1.6.1.
+COMPACTS_BY_MESSAGE = (CLAUDE, CODEX, PI, OPENCODE, GROK, ANTIGRAVITY)
 #: OpenCode's compact in its `/` menu (it does not list it itself).
 OPENCODE_COMPACT_ROW: dict[str, str] = {
     "name": "compact",
@@ -3417,6 +3417,7 @@ class HostedService:
             # read from it; never the user's ~/.gemini log folder).
             driver.log_path = str(session_dir(self.home, row.id) / A.LOG_NAME)
             driver.on_title = lambda title: self._title_if_untitled(live, title)
+            driver.on_mode = lambda mode: self._mode_from_tool(live, mode)
             driver.on_effort_dropped = lambda effort: self._effort_dropped(live, effort)
         driver.steer_read = lambda ref: self._steer_read(live, ref)
         return driver
@@ -3434,6 +3435,19 @@ class HostedService:
                     live.title = kept
             except Exception:  # noqa: BLE001 — a title is never worth a failure
                 log.debug("could not keep a Code-view session's title", exc_info=True)
+
+        with contextlib.suppress(RuntimeError):
+            asyncio.ensure_future(save())
+
+    def _mode_from_tool(self, live: LiveSession, mode: str) -> None:
+        """The tool switched its own mode (e.g. entering or leaving Plan) —
+        keep the session row in sync so the mode chip reflects reality. Off
+        the loop; never raises."""
+        async def save() -> None:
+            try:
+                await asyncio.to_thread(store.update, self.engine, live.sid, mode=mode)
+            except Exception:  # noqa: BLE001 — a mode sync never fails a turn
+                log.debug("could not keep a Code-view session's mode", exc_info=True)
 
         with contextlib.suppress(RuntimeError):
             asyncio.ensure_future(save())
