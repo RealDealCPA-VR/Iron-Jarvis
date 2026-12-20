@@ -568,9 +568,14 @@ async def test_an_mcp_server_still_offering_tools_is_not_run_natively(tmp_path, 
     text_calls: list = []
     adapter = fake.adapter(runner=_text_runner(text_calls))
     with caplog.at_level(logging.WARNING, logger="ironjarvis.codex_native"):
-        resp = await adapter.complete(system="", messages=[_user()], tools=[])
-        await adapter.complete(system="", messages=[_user()], tools=[])
-    assert resp.text == "answer from the text path"
+        # Review fix (v1.773.0): a server Codex keeps on after Iron Jarvis
+        # switched it off BY NAME would stay on in ``codex exec`` too, so the
+        # call is refused by name instead of falling back to the text path.
+        for _ in range(2):
+            with pytest.raises(ProviderError) as info:
+                await adapter.complete(system="", messages=[_user()], tools=[])
+            assert "plugin_pack" in str(info.value)
+    assert text_calls == [], "nothing went down the text path"
     assert "turn/start" not in [r["msg"].get("method") for r in fake.rows("recv")]
     said = [r for r in caplog.records if "plugin_pack" in r.getMessage()]
     assert len(said) == 1, "said once, not per call"

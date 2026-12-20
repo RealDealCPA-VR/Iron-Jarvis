@@ -113,6 +113,146 @@ BUILTINS_OFF: dict[str, Any] = {
 SANDBOX = "read-only"
 APPROVAL_POLICY = "untrusted"
 
+#: The text-only ``codex exec`` fallback's approval policy. ``codex exec`` is
+#: Codex's OWN agent loop and has no one to ask, so nothing that needs an
+#: approval may run (``never``: a command the read-only sandbox refuses comes
+#: back to the model as a failure; it is never run outside it).
+EXEC_APPROVAL_POLICY = "never"
+
+
+def toml_value(value: Any) -> str:
+    """``value`` as a TOML value for a ``codex -c key=value`` override (Codex
+    parses the part after ``=`` as TOML). Keys of a table are always quoted,
+    so a server name with a dot or a space cannot change the path."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        # A JSON string with every non-ASCII character escaped is a valid TOML
+        # basic string (the same escapes, \uXXXX included).
+        return json.dumps(value, ensure_ascii=True)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(toml_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(
+            f"{json.dumps(str(k), ensure_ascii=True)} = {toml_value(v)}" for k, v in value.items()
+        ) + "}"
+    raise TypeError(f"no TOML spelling for {type(value).__name__}")
+
+
+def exec_lockdown_argv() -> list[str]:
+    """The flags that give the text-only ``codex exec`` fallback the posture
+    the native thread asks for, ON THE COMMAND LINE so they win over the
+    user's ``~/.codex/config.toml`` (review fix: the fallback ran with
+    whatever ``sandbox_mode`` / ``mcp_servers`` the user had set, so an
+    injected line in an attached file could make Codex act by itself, with no
+    card, no record and no Undo):
+
+    * ``--sandbox read-only`` (a flag beats ``sandbox_mode`` in config, its
+      profiles included) and ``approval_policy="never"``;
+    * the switches in :data:`BUILTINS_OFF` that are plain booleans (shell,
+      plugins, apps, browser, agents, ...).
+
+    ONLY the most broadly accepted spellings: the fallback mostly runs on a
+    Codex whose app-server shapes did not match (often not 0.157.0), so no
+    newer flag (``--ephemeral``) and no table- or string-valued override (an
+    older build reads ``[features]`` as name = bool and would refuse its whole
+    config). A Codex that rejects one of these is refused by name
+    (:func:`exec_too_old`), never run without them. The user's MCP servers are
+    switched off by :func:`exec_mcp_off_argv` (names read at call time).
+
+    Verified on codex-cli 0.157.0 with a scratch ``CODEX_HOME`` whose config
+    said ``sandbox_mode = "danger-full-access"``: the run's banner read
+    ``sandbox: read-only`` / ``approval: never``, and ``codex mcp list`` read
+    each named server ``enabled: false``."""
+    argv = ["--sandbox", SANDBOX, "-c", f"approval_policy={toml_value(EXEC_APPROVAL_POLICY)}"]
+    for key, value in BUILTINS_OFF.items():
+        if isinstance(value, bool):
+            argv += ["-c", f"{key}={toml_value(value)}"]
+    # Web search OFF, in both spellings (a read-only Codex that can search can
+    # still send the conversation out in a query): today's mode word and the
+    # older boolean. Both measured as accepted by 0.157.0.
+    argv += ["-c", 'web_search="disabled"', "-c", "tools.web_search=false"]
+    return argv
+
+
+#: The top-level settings :func:`exec_lockdown_argv` and
+#: :func:`exec_mcp_off_argv` override: a config-load failure that names one
+#: of them is a Codex that cannot take the lock-down.
+_OVERRIDE_TOPS = frozenset({"approval_policy", "web_search", "tools", "mcp_servers"} | {
+    key.split(".", 1)[0] for key, value in BUILTINS_OFF.items() if isinstance(value, bool)
+})
+
+
+def exec_mcp_off_argv(mcp_servers: list[str]) -> list[str]:
+    """Every MCP server the user configured, disabled BY NAME for one
+    ``codex exec`` run. Measured on 0.157.0: ``-c mcp_servers={}`` is MERGED
+    into the user's table and switches nothing off; per-name ``enabled =
+    false`` does. A plain name uses the dotted path (``-c
+    mcp_servers.<name>.enabled=false``: only that leaf is set, on any version);
+    a name a dotted path cannot spell (a dot, a space) goes in ONE nested
+    value with quoted keys, which 0.157.0 merges the same way."""
+    names = [n for n in dict.fromkeys(str(n) for n in mcp_servers or []) if n.strip()]
+    plain = [n for n in names if _SAFE.fullmatch(n)]
+    other = [n for n in names if not _SAFE.fullmatch(n)]
+    argv: list[str] = []
+    if other:
+        argv += ["-c", "mcp_servers=" + toml_value({n: {"enabled": False} for n in other})]
+    for name in plain:
+        argv += ["-c", f"mcp_servers.{name}.enabled=false"]
+    return argv
+
+
+#: How clap (Codex's argument parser) says a flag is unknown: clap 4
+#: ("unexpected argument '--x' found") and clap 3 ("Found argument '--x'
+#: which wasn't expected").
+_UNKNOWN_FLAG = re.compile(
+    r"unexpected argument '([^']+)'|Found argument '([^']+)' which wasn't expected"
+)
+
+
+#: How 0.157.0 says a setting has the wrong type (measured with ``-c
+#: web_search=123``: "Error loading config.toml: invalid type: unit variant,
+#: expected string only" then "in `web_search`").
+_CONFIG_REFUSED = re.compile(r"Error loading config[^\n]*:(?:.|\n)*?\bin `([^`]+)`")
+
+
+def exec_too_old(err: str, out: str = "") -> str:
+    """'' unless a failed ``codex exec`` said it does not know one of its
+    flags (a lock-down flag: this Codex predates it), or could not load its
+    settings in one our overrides set; else the refusal. The call is NEVER
+    retried without the lock-down."""
+    said = f"{err or ''}\n{out or ''}"
+    loaded = _CONFIG_REFUSED.search(said)
+    if loaded and loaded.group(1).split(".", 1)[0] in _OVERRIDE_TOPS:
+        where = loaded.group(1)[:60]
+        return (
+            f"{PROVIDER}: this Codex would not take the safety settings Iron Jarvis gives it "
+            f"for text mode (it refused {where!r}). Nothing was run. Update Codex, or check "
+            "that setting in Codex's own settings file, then try again."
+        )
+    match = _UNKNOWN_FLAG.search(said)
+    if not match:
+        return ""
+    flag = next((g for g in match.groups() if g), "")[:60]
+    return (
+        f"{PROVIDER}: this Codex is too old to be run safely in text mode "
+        f"(it does not know {flag!r}). Nothing was run. Update Codex, then try again."
+    )
+
+
+def exec_mcp_still_on(name: str) -> str:
+    """The refusal said when the check before a text-mode run found Codex
+    keeps an extension on despite being told to switch it off."""
+    return (
+        f"{PROVIDER}: this Codex did not switch off the extension {str(name)[:60]!r} for a "
+        "text-mode reply, so Codex could use it by itself, outside Iron Jarvis's approvals "
+        "and records. Nothing was sent to Codex. Update Codex, or switch that extension off "
+        "in Codex's own settings, then try again."
+    )
+
+
 #: Codex's own tool names (0.157.0) and the code-mode pair. A registry tool
 #: with one of these names is offered as ``ij_<name>``.
 RESERVED_NAMES = frozenset({
@@ -340,13 +480,34 @@ def start_problem(result: Any) -> str:
     return ""
 
 
-def mcp_problem(result: Any) -> str:
-    """'' when no MCP server offers a tool on the thread, else the reason."""
+def _mcp_live_name(result: Any) -> "str | None":
+    """The name of the first MCP server that offers tools on the thread."""
     rows = (result or {}).get("data") if isinstance(result, dict) else None
     for row in rows or []:
         if isinstance(row, dict) and row.get("tools"):
-            return f"the MCP server {str(row.get('name') or '?')[:60]!r} still offers tools"
-    return ""
+            return str(row.get("name") or "?")[:60]
+    return None
+
+
+def mcp_problem(result: Any) -> str:
+    """'' when no MCP server offers a tool on the thread, else the reason."""
+    name = _mcp_live_name(result)
+    return "" if name is None else f"the MCP server {name!r} still offers tools"
+
+
+def mcp_refusal(result: Any) -> str:
+    """The refusal said when :func:`mcp_problem` found a server Codex keeps on
+    (review fix). That server stays on for ``codex exec`` too (it was already
+    switched off by name and is still there), so the text-only fallback is
+    NOT taken: Codex could use it by itself, outside every approval."""
+    name = _mcp_live_name(result)
+    which = f"the extension {name!r}" if name and name != "?" else "an extension"
+    return (
+        f"{PROVIDER}: Codex keeps {which} switched on even when Iron Jarvis turns it off, "
+        "so Codex could use it by itself, outside Iron Jarvis's approvals and records. "
+        "Nothing was sent to Codex. Switch that extension off in Codex's own settings, "
+        "then try again."
+    )
 
 
 def turn_start_params(thread_id: str, items: list[dict[str, Any]], effort: str) -> dict[str, Any]:

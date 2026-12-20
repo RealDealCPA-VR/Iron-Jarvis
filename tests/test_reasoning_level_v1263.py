@@ -246,10 +246,15 @@ def test_codex_cli_spells_the_level_as_a_config_override():
     asyncio.run(a.complete(system="s", messages=_msgs(), tools=[], reasoning="high"))
     asyncio.run(a.complete(system="s", messages=_msgs(), tools=[]))
     with_level, without = seen
-    i = with_level.index("-c")
-    assert with_level[i + 1] == "model_reasoning_effort=high"
+
+    def overrides(argv: list[str]) -> list[str]:
+        # Every run also carries the read-only lock-down as ``-c`` overrides
+        # (review fix, v1.773.0), so look for the level among them.
+        return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-c"]
+
+    assert "model_reasoning_effort=high" in overrides(with_level)
     assert with_level[-1] == "-", "the stdin marker stays last"
-    assert "-c" not in without
+    assert not any(o.startswith("model_reasoning_effort=") for o in overrides(without))
 
 
 def test_claude_cli_spells_the_level_as_effort():

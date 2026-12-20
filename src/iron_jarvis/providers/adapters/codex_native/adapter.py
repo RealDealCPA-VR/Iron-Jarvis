@@ -215,10 +215,25 @@ class _Unsupported(Exception):
     """This Codex cannot run the native path (``cache``: a fact about the
     binary, kept as the verdict; else a fact about this start only)."""
 
-    def __init__(self, reason: str, *, cache: bool = True) -> None:
+    def __init__(self, reason: str, *, cache: bool = True, refusal: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
         self.cache = cache
+        #: Review fix: when set, the text-only fallback is NOT safe either (a
+        #: fact the `codex exec` flags cannot change): the call is refused
+        #: with these words instead.
+        self.refusal = refusal
+
+
+class CodexUnsafeRefusal(ProviderError):
+    """The native check found something Codex would run by itself that the
+    ``codex exec`` fallback could not switch off either: refused BY NAME,
+    nothing sent. Not transient, never moved to another provider."""
+
+    no_failover = True
+
+    def __init__(self, words: str) -> None:
+        super().__init__(words, transient=False)
 
 
 class _Missed(Exception):
@@ -576,6 +591,10 @@ class CodexNativeAdapter(LLMAdapter):
                     yield frame
                 return
             except _Unsupported as exc:
+                if exc.refusal:
+                    if _first_time(exc.reason):
+                        log.warning("codex-cli: refused, not run (%s)", exc.reason)
+                    raise CodexUnsafeRefusal(exc.refusal) from None
                 if exc.cache:
                     S.set_verdict(key, False, exc.reason)
                 elif _first_time(exc.reason):
@@ -602,7 +621,9 @@ class CodexNativeAdapter(LLMAdapter):
         from ..prompted_tools import PromptedToolsAdapter
         from ..subprocess_cli import make_codex_cli
 
-        kw: dict[str, Any] = {"model": self.model, "which": self._which}
+        # Review fix: the run is locked down; the servers to switch off come
+        # from Codex's own list, confirmed off before the run (mcp_probe).
+        kw: dict[str, Any] = {"model": self.model, "which": self._which, "mcp_probe": True}
         if self._runner is not None:
             kw["runner"] = self._runner
         adapter: LLMAdapter = make_codex_cli(**kw)
@@ -756,7 +777,10 @@ class CodexNativeAdapter(LLMAdapter):
             raise _Unsupported(f"could not confirm the MCP servers are off: {_rpc_words(listed)}")
         problem = P.mcp_problem(listed.get("result"))
         if problem:
-            raise _Unsupported(problem, cache=False)
+            # Review fix: REFUSED, never the `codex exec` fallback — that
+            # server was already switched off by name and stayed on, so it
+            # would stay on in `codex exec` too, outside every approval.
+            raise _Unsupported(problem, cache=False, refusal=P.mcp_refusal(listed.get("result")))
         S.set_verdict(key, True)
         effort = _effort_on_the_wire(reasoning)
         try:

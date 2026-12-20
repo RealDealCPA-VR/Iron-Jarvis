@@ -35,6 +35,7 @@ not running, or no account: exactly as before. The claude model catalog
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -101,7 +102,9 @@ _STEP_SCHEMA = {
 }
 
 
-def _spawn(argv: list[str], env: dict[str, str] | None = None) -> "subprocess.Popen[str]":
+def _spawn(
+    argv: list[str], env: dict[str, str] | None = None, cwd: str | None = None
+) -> "subprocess.Popen[str]":
     """Start the CLI with its own pipes — the caller owns the handle.
 
     Through ``core.procs.spawn`` (v1.333.0): its own kill-on-close Job on
@@ -115,6 +118,8 @@ def _spawn(argv: list[str], env: dict[str, str] | None = None) -> "subprocess.Po
     popen_kw: dict[str, Any] = {}
     if env is not None:
         popen_kw["env"] = env
+    if cwd is not None:
+        popen_kw["cwd"] = cwd
     return procs.spawn(  # argv list, no shell
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", **popen_kw,
@@ -266,8 +271,21 @@ class SubprocessCliAdapter(LLMAdapter):
         which: Callable[[str], str | None] = _which_cli,
         output_last_message_flag: str | None = None,
         reasoning_argv: Callable[[str], list[str]] | None = None,
+        call_argv: Callable[[str, dict[str, str] | None, bool], list[str]] | None = None,
+        failure_refusal: Callable[[str, str], Exception | None] | None = None,
     ) -> None:
         self.provider = provider
+        #: Review fix: flags that depend on the RUN — ``call_argv(exe, env,
+        #: probe)`` (env None = this app's own; ``probe`` False when a test
+        #: double runs the CLI: then nothing else may be started either) —
+        #: placed before the prompt marker. BLOCKING (it may read files or run
+        #: a bounded check): called off the loop. It may raise a refusal, and
+        #: then nothing runs.
+        self._call_argv = call_argv
+        #: Review fix: a failed run that this CLI's words mark as a REFUSAL
+        #: (e.g. a Codex too old for the lock-down flags) is raised as that,
+        #: never retried on another account and never re-run without them.
+        self._failure_refusal = failure_refusal
         self.model = model
         self._binary = binary
         self._argv_builder = argv_builder
@@ -343,7 +361,12 @@ class SubprocessCliAdapter(LLMAdapter):
         child env; a failure raised as :class:`_AccountRefused` so the caller
         can report it), else exactly the v1.300.0 run."""
         prompt = _flatten(system, messages)
+        env = lease.apply(dict(os.environ)) if lease is not None else None
         argv = [exe] + self._argv_builder(prompt, self.model)
+        if self._call_argv is not None:
+            # Before the temp reply file: a refusal here leaves nothing behind.
+            extra = await asyncio.to_thread(self._call_argv, exe, env, self._runner is None)
+            argv = argv[:-1] + list(extra) + argv[-1:]
         if reasoning and self._reasoning_argv is not None:
             # Flags precede the positional prompt marker (the builder's last arg).
             argv = argv[:-1] + list(self._reasoning_argv(reasoning)) + argv[-1:]
@@ -357,7 +380,6 @@ class SubprocessCliAdapter(LLMAdapter):
             try:
                 # The prompt rides STDIN (never argv): Windows caps a command
                 # line at 32,767 chars, and an extracted-PDF prompt exceeds it.
-                env = lease.apply(dict(os.environ)) if lease is not None else None
                 code, out, err = await _call(self._runner, argv, prompt, env)
             except subprocess.TimeoutExpired as exc:
                 # A wedged CLI is a TRANSIENT failure (typed) — the router should
@@ -373,6 +395,10 @@ class SubprocessCliAdapter(LLMAdapter):
                 timed_out.failed_provider = self.provider  # type: ignore[attr-defined]
                 raise timed_out from exc
             if code != 0:
+                if self._failure_refusal is not None:
+                    refused = self._failure_refusal(err, out)
+                    if refused is not None:
+                        raise refused
                 # v1.234.0: the CLI's own words, mapped to the remedy when it
                 # is a sign-in refusal — and the shared probe hears about it.
                 msg = cli_failure_message(self.provider, self._binary, code, out, err)
@@ -444,7 +470,213 @@ def _codex_argv(_prompt: str, _model: str) -> list[str]:
     # the prompt from STDIN — a big office prompt (extracted PDFs, knowledge)
     # blew Windows' 32,767-char command line as a positional arg (live-hit
     # 2026-07-20: "The command line is too long"). Stdin has no such limit.
-    return ["exec", "--skip-git-repo-check", "-"]
+    # Review fix: `codex exec` is Codex's OWN agent loop, so it is locked down
+    # on the command line (read-only sandbox, approvals never, every built-in
+    # that acts off, ephemeral), which wins over the user's config.toml; the
+    # user's MCP servers are switched off per call (`_codex_call_argv`).
+    from .codex_native import protocol as codex_protocol
+
+    return ["exec", "--skip-git-repo-check", *codex_protocol.exec_lockdown_argv(), "-"]
+
+
+class CodexSettingsUnreadable(ProviderError):
+    """Codex's settings file could not be read, so the extensions (MCP
+    servers) it names cannot be switched off for a ``codex exec`` run: the
+    run is REFUSED, by name, before Codex starts (never run unchecked). Not
+    transient, never moved to another provider (``no_failover``): it is a
+    fact about this PC's Codex, and moving the conversation elsewhere is the
+    user's decision."""
+
+    no_failover = True
+
+    def __init__(self, path: Path, why: str) -> None:
+        super().__init__(
+            f"codex-cli: Iron Jarvis could not read Codex's settings file ({path}: {why}), "
+            "so it cannot make sure the extensions named there stay switched off. "
+            "Nothing was sent to Codex. Fix or remove that file, then try again.",
+            transient=False,
+        )
+
+
+def _codex_home_of(env: "dict[str, str] | None") -> Path:
+    """The Codex home a run with child environment ``env`` uses (None = this
+    app's own environment): ``CODEX_HOME`` when set, else ``~/.codex``
+    (Codex's own rule; an Iron-Proxy account sets or unsets it on the env)."""
+    from .. import codex_models
+
+    source = env if env is not None else os.environ
+    override = (source.get("CODEX_HOME") or "").strip()
+    return Path(override) if override else codex_models.cli_default_home()
+
+
+def _codex_mcp_servers(env: "dict[str, str] | None") -> list[str]:
+    """The MCP server names in the run's ``config.toml`` (none without the
+    file). BLOCKING. Raises :class:`CodexSettingsUnreadable` when the file is
+    there but cannot be read or parsed (Codex itself refuses such a file)."""
+    import tomllib
+
+    from .. import codex_models
+
+    path = _codex_home_of(env) / codex_models.CONFIG_FILE
+    try:
+        if not path.exists():
+            return []
+        if path.stat().st_size > codex_models.MAX_CONFIG_BYTES:
+            raise CodexSettingsUnreadable(path, "the file is too large to check")
+        text = path.read_text(encoding="utf-8-sig")
+    except CodexSettingsUnreadable:
+        raise
+    except (OSError, UnicodeDecodeError):
+        raise CodexSettingsUnreadable(path, "it could not be opened") from None
+    try:
+        cfg = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        # tomllib's words name a line and column, never the file's contents.
+        raise CodexSettingsUnreadable(path, f"it has a mistake: {exc}") from None
+    servers = cfg.get("mcp_servers")
+    if servers is None:
+        return []
+    if not isinstance(servers, dict):
+        raise CodexSettingsUnreadable(path, "its list of extensions is not in the shape Codex reads")
+    return [str(name) for name in servers]
+
+
+class CodexTextModeRefused(ProviderError):
+    """A ``codex exec`` run that could not be locked down (a Codex too old
+    for the flags, or one that keeps an extension on): refused BY NAME,
+    nothing run. Not transient, never moved to another provider."""
+
+    no_failover = True
+
+    def __init__(self, words: str) -> None:
+        super().__init__(words, transient=False)
+
+
+def _codex_failure_refusal(err: str, out: str) -> "Exception | None":
+    from .codex_native import protocol as codex_protocol
+
+    words = codex_protocol.exec_too_old(err, out)
+    return CodexTextModeRefused(words) if words else None
+
+
+#: The bound on one ``codex mcp list --json`` check (it starts no server).
+_MCP_LIST_TIMEOUT_S = 20.0
+#: A check's answer is kept this long for the same binary, home and settings
+#: file (other settings layers can change without touching the file).
+_MCP_CHECK_TTL_S = 600.0
+_MCP_CHECKS: dict[tuple, tuple[float, str, Any]] = {}
+_MCP_CHECKS_LOCK = threading.Lock()
+#: :func:`_mcp_list_json`'s answer for a check that ran out of time.
+_TIMED_OUT = object()
+
+
+def _mcp_list_json(exe: str, env: "dict[str, str] | None", overrides: list[str]) -> Any:
+    """BLOCKING, bounded: ``codex [overrides] mcp list --json`` through
+    ``core/procs`` with the run's own environment, from the same empty
+    folder. The rows, None when this Codex cannot answer (an old build with
+    no ``--json``, an error, an unknown shape), :data:`_TIMED_OUT` on time."""
+    from .codex_native.session import stable_workdir
+
+    try:
+        proc = _spawn([exe, *overrides, "mcp", "list", "--json"], env, cwd=stable_workdir())
+        code, out, _err = _drain(proc, None, _MCP_LIST_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return _TIMED_OUT
+    except OSError:
+        return None
+    if code != 0:
+        return None
+    text = out.strip()
+    begin, finish = text.find("["), text.rfind("]")
+    if begin < 0 or finish < begin:
+        return None
+    try:
+        rows = json.loads(text[begin:finish + 1])
+    except ValueError:
+        return None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("name"), str)
+                                             for r in rows):
+        return None
+    return rows
+
+
+def _check_key(exe: str, env: "dict[str, str] | None") -> tuple:
+    from .codex_native.session import exe_key
+
+    home = _codex_home_of(env)
+    try:
+        st = (home / "config.toml").stat()
+        stamp: Any = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    return (exe_key(exe), os.path.normcase(str(home)), stamp)
+
+
+def _codex_mcp_off(exe: str, env: "dict[str, str] | None", probe: bool) -> list[str]:
+    """The flags that switch off every MCP server this run's Codex would
+    load. With ``probe``: Codex's OWN list (``codex mcp list --json``: every
+    settings layer it merges, not only the user's file), then the same list
+    asked again WITH the flags, which must read every server ``enabled:
+    false`` — else the run is refused by name. A Codex that cannot answer the
+    list (an old build): the user's settings file alone, unconfirmed. Kept per
+    (binary, home, settings file) for :data:`_MCP_CHECK_TTL_S`."""
+    from .codex_native import protocol as codex_protocol
+
+    file_names = _codex_mcp_servers(env)
+    if not probe:
+        return codex_protocol.exec_mcp_off_argv(file_names)
+    key = _check_key(exe, env)
+    now = time.monotonic()
+    with _MCP_CHECKS_LOCK:
+        hit = _MCP_CHECKS.get(key)
+    if hit is not None and now - hit[0] < _MCP_CHECK_TTL_S:
+        kind, value = hit[1], hit[2]
+    else:
+        kind, value, keep = _run_mcp_check(exe, env, file_names)
+        if keep:
+            with _MCP_CHECKS_LOCK:
+                _MCP_CHECKS[key] = (now, kind, value)
+    if kind == "refuse":
+        raise CodexTextModeRefused(value)
+    if kind == "ok":
+        return list(value)
+    return codex_protocol.exec_mcp_off_argv(file_names)  # "file": unconfirmed
+
+
+def _run_mcp_check(
+    exe: str, env: "dict[str, str] | None", file_names: list[str]
+) -> tuple[str, Any, bool]:
+    """(kind, value, keep): ("ok", flags) | ("refuse", words) | ("file", None)."""
+    from .codex_native import protocol as codex_protocol
+
+    listed = _mcp_list_json(exe, env, [])
+    if listed is _TIMED_OUT:
+        return "file", None, False
+    if listed is None:
+        return "file", None, True
+    names = list(dict.fromkeys([str(r["name"]) for r in listed] + list(file_names)))
+    off = codex_protocol.exec_mcp_off_argv(names)
+    if not names:
+        return "ok", off, True
+    again = _mcp_list_json(exe, env, off)
+    if again is _TIMED_OUT or again is None:
+        # The list answered before, so the flags themselves broke it: this
+        # Codex cannot take them, and they cannot be confirmed.
+        return "refuse", codex_protocol.exec_mcp_still_on(names[0]), again is None
+    still_on = [str(r["name"]) for r in again if r.get("enabled") is not False]
+    if still_on:
+        return "refuse", codex_protocol.exec_mcp_still_on(still_on[0]), True
+    return "ok", off, True
+
+
+def _codex_call_argv(exe: str, env: "dict[str, str] | None", probe: bool = True) -> list[str]:
+    """The per-call part of the ``codex exec`` lock-down (BLOCKING: run off
+    the loop): every MCP server this run's Codex would load, switched off by
+    name (:func:`_codex_mcp_off`), and ``-C`` the same empty private folder
+    the app-server uses."""
+    from .codex_native.session import stable_workdir
+
+    return [*_codex_mcp_off(exe, env, probe), "-C", stable_workdir()]
 
 
 def _codex_parse(stdout: str) -> str:
@@ -466,9 +698,20 @@ def _codex_reasoning_argv(level: str) -> list[str]:
     return ["-c", f"model_reasoning_effort={level}"]
 
 
-def make_codex_cli(**kw: Any) -> SubprocessCliAdapter:
+def make_codex_cli(*, mcp_probe: bool = False, **kw: Any) -> SubprocessCliAdapter:
+    """The text-only ``codex exec`` adapter, locked down (review fix).
+    ``mcp_probe``: name the servers to switch off from Codex's OWN list (every
+    settings layer, confirmed off before the run) rather than the user's
+    settings file alone — the native adapter's fallback, the one production
+    caller, turns it on."""
     kw.setdefault("output_last_message_flag", "--output-last-message")
     kw.setdefault("reasoning_argv", _codex_reasoning_argv)
+
+    def call_argv(exe: str, env: "dict[str, str] | None", may_spawn: bool) -> list[str]:
+        return _codex_call_argv(exe, env, mcp_probe and may_spawn)
+
+    kw.setdefault("call_argv", call_argv)
+    kw.setdefault("failure_refusal", _codex_failure_refusal)
     return SubprocessCliAdapter(
         "codex-cli", "codex", _codex_argv, _codex_parse, **kw
     )
