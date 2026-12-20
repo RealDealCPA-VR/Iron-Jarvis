@@ -99,6 +99,11 @@ const ROWS = [
 /** What the page writes as each row's `data-plugin`: a program's name, never its path. */
 const SHOWN = ["ledger", "office", "rates", "customers", "Ledger", "Viewer", "notes.exe"];
 
+/** True when `b` comes after `a` in the page. */
+function after(a: Element, b: Element): boolean {
+  return Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
 function read(over: Record<string, unknown> = {}) {
   return {
     plugins: ROWS,
@@ -261,6 +266,43 @@ describe("the page", () => {
     );
   });
 
+  it("a press never moves a row: its note comes under the list, above the skills line", async () => {
+    H.read = read({ skills_elsewhere: 3, kinds: [{ kind: "web_service", more: true }] });
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    await act(async () => {
+      fireEvent.click(within(list).getByRole("switch", { name: "Use Rates" }));
+    });
+    const note = await screen.findByTestId("plugins-note");
+    expect(note.getAttribute("role")).toBe("status");
+    expect(after(list, note)).toBe(true);
+    expect(after(screen.getByTestId("plugins-more"), note)).toBe(true);
+    expect(after(note, screen.getByTestId("plugins-skills-line"))).toBe(true);
+  });
+
+  it("a press's line out of the window is brought only as far as needed", async () => {
+    const seen: unknown[] = [];
+    const had = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element, arg: unknown) {
+        seen.push([this.getAttribute("data-testid"), arg]);
+      },
+    });
+    try {
+      render(<PluginsPage />);
+      const list = await screen.findByTestId("plugins-list");
+      await act(async () => {
+        fireEvent.click(within(list).getByRole("switch", { name: "Use Rates" }));
+      });
+      await screen.findByTestId("plugins-note");
+      await waitFor(() => expect(seen).toContainEqual(["plugins-said", { block: "nearest" }]));
+    } finally {
+      if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("a press on one row never frees another row's switch mid-request", async () => {
     let release: () => void = () => {};
     H.holdPatch = new Promise<void>((r) => {
@@ -296,6 +338,8 @@ describe("the page", () => {
     });
     const line = await screen.findByTestId("plugins-refresh-failed");
     expect(line.textContent).toContain("The updated list couldn't load.");
+    // Under the list too: it never moves a row.
+    expect(after(within(document.body).getByTestId("plugins-list"), line)).toBe(true);
     expect(screen.queryByTestId("plugins-note")).toBeNull();
     expect(H.posts).toEqual([{ path: "/integrations/rates/enable", body: { enabled: false } }]);
   });

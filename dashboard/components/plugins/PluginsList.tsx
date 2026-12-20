@@ -25,12 +25,21 @@
  * list after it was read; a re-read that fails says so, with Try again,
  * instead of a note over switches that may be out of date. Never on a clock.
  *
+ * A PRESS NEVER MOVES A ROW. The note after a press and the failed-re-read
+ * line are drawn BELOW the list (after the "more" line, before the skills
+ * line), so switching several things off in a row lands each press on the
+ * switch that was there; a line above the list pushed every row down by one
+ * or two lines after the first press. A note out of the window is brought
+ * into view only as far as needed (`scrollIntoView({ block: "nearest" })`:
+ * a visible one moves nothing). The could-not-be-read sentences stay above
+ * the list: they are there from the first paint, never added by a press.
+ *
  * A program's row says its answer in the Programs page's own words
  * (`accessWords`); a program's path (its `id`, what its door takes) is never
  * written into the page.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Plug } from "lucide-react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
@@ -95,6 +104,15 @@ export function PluginsList() {
    *  frees one of these. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
+  /** The lines a press adds, under the list. */
+  const saidRef = useRef<HTMLDivElement | null>(null);
+
+  // A press's line out of the window comes into view as far as needed; one
+  // already visible moves nothing (and a row never moves: it is under them).
+  useEffect(() => {
+    const el = saidRef.current;
+    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
+  }, [note, error]);
 
   /** True when the list was read. */
   const load = useCallback(async (): Promise<boolean> => {
@@ -163,18 +181,6 @@ export function PluginsList() {
           {unreadableWords(u.kind)}
         </p>
       ))}
-      {error && (
-        <LoadFailedLine thing={REFRESH_THING} error={error} onRetry={() => void load()} testId="plugins-refresh-failed" />
-      )}
-      {note && (
-        <p
-          role="status"
-          className={note.warn ? "text-sm text-amber-300/90" : "text-sm text-zinc-400"}
-          data-testid="plugins-note"
-        >
-          {note.text}
-        </p>
-      )}
       {nothing && data.skills_elsewhere === 0 ? (
         <Empty icon={<Plug size={22} />} title={EMPTY_TITLE}>
           {EMPTY_BODY}
@@ -232,6 +238,27 @@ export function PluginsList() {
         <p className="text-xs text-zinc-500" data-testid="plugins-more">
           {MORE_WORDS}
         </p>
+      )}
+      {(error || note) && (
+        <div ref={saidRef} className="space-y-2" data-testid="plugins-said">
+          {error && (
+            <LoadFailedLine
+              thing={REFRESH_THING}
+              error={error}
+              onRetry={() => void load()}
+              testId="plugins-refresh-failed"
+            />
+          )}
+          {note && (
+            <p
+              role="status"
+              className={note.warn ? "text-sm text-amber-300/90" : "text-sm text-zinc-400"}
+              data-testid="plugins-note"
+            >
+              {note.text}
+            </p>
+          )}
+        </div>
       )}
       {data.skills_elsewhere > 0 && (
         <p className="text-sm text-zinc-400" data-testid="plugins-skills-line">
