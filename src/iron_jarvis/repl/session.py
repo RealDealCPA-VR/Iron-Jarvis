@@ -342,7 +342,21 @@ class ReplSession:
     def _spawn(self) -> None:
         """Start the child. BLOCKING — only ever call inside a worker thread."""
         self.workspace.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
+        # Never the daemon's environment verbatim (code review, after
+        # v1.772.0): it holds the install bearer (``IRONJARVIS_TOKEN``, full
+        # owner rights on the daemon's port, past the roster and every
+        # approval) and any provider key. A cell runs model-written code that
+        # a prompt-injected document can steer, and this worker has the
+        # network. ``sandbox.native.child_env`` is the one environment for
+        # model-written code (``run_code`` and ``custom:*`` too):
+        # ``build_env``'s drop list (secrets by name and value, this app's
+        # internals, the vendors' keys; PATH, home, TEMP and the user's own
+        # settings kept) plus the desktop session's display plumbing, so a
+        # cell's ``plt.show()`` still opens on Linux. The isolated worker
+        # below starts from ``build_env`` alone (it may open no window).
+        from ..sandbox.native import child_env
+
+        env = child_env(None)
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         # NOT for correctness — `importlib` swallows a refused `.pyc` write and

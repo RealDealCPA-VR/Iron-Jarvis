@@ -242,6 +242,10 @@ class CommandTool(Tool):
             # window the program opened for the user (`keep_windows`); what a
             # FINISHED call left running hidden lives until this session's
             # run ends (`owned_by` / `procs.end_session`).
+            # The daemon's environment CLEANED (``native.child_env`` ->
+            # ``build_env``): an agent-made tool never gets the install token
+            # or any other secret. Worked out in a worker thread.
+            env = await asyncio.to_thread(child_env, None)
             with procs.owned_by(ctx.session_id):
                 res = await procs.run_async(
                     argv,
@@ -251,7 +255,7 @@ class CommandTool(Tool):
                     # same two fixes as NativeSandbox.run (v1.288.0,
                     # agents-01/-09). `text=True` could empty the output on
                     # one undecodable byte; an inherited stdin parked a prompt.
-                    env=child_env(None),
+                    env=env,
                     timeout=self._timeout,
                     no_window=False,
                     keep_windows=True,
@@ -403,7 +407,8 @@ class ToolCreateTool(Tool):
         "get filled from the call arguments — each value becomes one literal argv "
         "element, so there is no shell and values can't inject commands). Optional "
         "`timeout_seconds`. The definition is persisted and runs under permission "
-        "'custom:<name>'. Example: name 'wc_lines', command ['wc','-l','{file}'], "
+        "'custom:<name>' without this app's keys and sign-ins in its environment. "
+        "Example: name 'wc_lines', command ['wc','-l','{file}'], "
         "parameters [{name:'file',type:'string',required:true}]. "
         # v1.228.0 (audit T6): the OS is part of the spec, evaluated once at
         # registration — a tool is authored FOR this machine, and the model

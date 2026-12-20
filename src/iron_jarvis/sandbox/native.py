@@ -223,10 +223,47 @@ def _as_text(value: object) -> str:
     return str(value)
 
 
+#: The desktop session's plumbing a window needs on Linux: which display,
+#: its X sign-in cookie FILE, the runtime folder, the session bus. Model code
+#: run by ``run_code``, a ``custom:*`` tool and the plain REPL worker keeps
+#: the windows it opens (tkinter, ``plt.show()``, ``webbrowser.open``), but
+#: :func:`build_env`'s name rule drops ``XAUTHORITY`` (AUTH),
+#: ``DBUS_SESSION_BUS_ADDRESS`` / ``XDG_SESSION_TYPE`` / ``DESKTOP_SESSION``
+#: (SESSION): under GNOME / XWayland the window then fails with
+#: "Authorization required". :func:`child_env` puts back exactly these names
+#: from the daemon's own environment, and only a value that does not read as
+#: a secret itself (:func:`secret_value`). ``build_env`` (a Build session)
+#: is unchanged. None of them is set on Windows.
+DISPLAY_SESSION_NAMES: tuple[str, ...] = (
+    "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "DESKTOP_SESSION",
+    "DBUS_SESSION_BUS_ADDRESS",
+)
+
+
 def child_env(base: dict[str, str] | None) -> dict[str, str]:
-    """The environment a command runs with: ``base`` (``None`` = inherit the
-    daemon's) plus ``PYTHONIOENCODING=utf-8`` unless one is already set
-    (v1.288.0, agents-01).
+    """The environment MODEL-WRITTEN code runs with (``run_code``, an
+    agent-made ``custom:*`` tool, the plain REPL worker): ``base`` (``None`` =
+    the daemon's) cleaned by :func:`build_env`, the desktop session's
+    :data:`DISPLAY_SESSION_NAMES` put back from ``base``, plus
+    ``PYTHONIOENCODING=utf-8`` unless one is already set (v1.288.0,
+    agents-01).
+
+    CLEANED, never inherited verbatim (code review, after v1.772.0): the
+    daemon's own environment holds its install bearer (``IRONJARVIS_TOKEN``:
+    full owner rights on 127.0.0.1:8787, past the roster and every
+    approval), the MCP pane token and any provider key it was started with.
+    A prompt-injected document could have the code print them into a tool
+    result or call the daemon with them. :func:`build_env` is the ONE drop
+    list every other spawn of code the user did not type already uses (a
+    Build session's commands, an app pack, an isolated tool script): secrets
+    by name and value, this app's own internals, the vendors' keys; PATH,
+    home, TEMP and the user's own settings stay. Nothing is added back in
+    their place: a script that needs a key does not get one from this app
+    (the tools' descriptions say so). A caller's ``base`` is cleaned too: the
+    credential is the same credential whichever dict it travelled in.
+    BLOCKING (CPU only, a regex per variable): an async caller hops with
+    ``asyncio.to_thread``.
 
     With bytes decoded by :func:`_as_text`, a Python child writing its piped
     stdout in the ANSI page (cp1252: "é" = 0xE9) fails the strict UTF-8 read
@@ -235,11 +272,16 @@ def child_env(base: dict[str, str] | None) -> dict[str, str]:
     cp1252 lacks, like "→", no longer crashes their ``print``). Stdio only:
     ``open()`` defaults are untouched.
 
-    ARGV COMMANDS ONLY (``run_code``, ``custom:*``): their stdin is DEVNULL and
-    their stdout is our pipe. NEVER the ``shell`` tool: a shell line pipes and
+    PIPED CHILDREN ONLY (``run_code``, ``custom:*``, the REPL worker): their
+    stdout is our pipe. NEVER the ``shell`` tool: a shell line pipes and
     redirects, where a forced UTF-8 breaks ``type x.csv | python`` on an ANSI
     byte and makes ``python export.py > out.csv`` write UTF-8 Excel misreads."""
-    env = dict(os.environ if base is None else base)
+    source = os.environ if base is None else base
+    env = build_env(base)
+    for name in DISPLAY_SESSION_NAMES:
+        value = source.get(name)
+        if value and name not in env and not secret_value(str(value)):
+            env[name] = str(value)
     env.setdefault("PYTHONIOENCODING", "utf-8")
     return env
 

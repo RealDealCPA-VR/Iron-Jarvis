@@ -91,15 +91,20 @@ async def _run_captured(argv: list[str], cwd: "Path", timeout: int) -> "tuple[in
     and return ``""`` with exit 0), ``stdin=DEVNULL`` (a ``Read-Host`` or
     ``input()`` reads EOF at once instead of parking on the daemon's
     never-written stdin for the whole timeout), and ``child_env`` (Python
-    children print UTF-8). v1.333.0: through ``procs.run_async`` -- a timeout
+    children print UTF-8; no secret of the daemon's, its install token
+    among them, reaches model-written code). v1.333.0: through ``procs.run_async`` -- a timeout
     kills the script's whole tree, and so does a cancelled await (Stop, a
     tool deadline) instead of leaving it running to its own timeout. A
     script can open a window (tkinter, ``webbrowser.open``), so it gets the
     shell's ``keep_windows`` rule: what shows the user a window survives,
     and what a FINISHED script left running hidden lives until the owning
     session's run ends (``procs.owned_by`` / ``procs.end_session``)."""
+    # Worked out in a worker thread (a regex per variable is not work for the
+    # event loop); ``child_env`` drops the daemon's install token and every
+    # other secret, so model-written code never sees them.
+    env = await asyncio.to_thread(child_env, None)
     res = await procs.run_async(
-        argv, cwd=cwd, env=child_env(None), timeout=timeout,
+        argv, cwd=cwd, env=env, timeout=timeout,
         no_window=False, keep_windows=True,
     )
     res.check_timeout()
@@ -161,7 +166,8 @@ class RunCodeTool(Tool):
         "re-deriving it. Languages: python (needs an interpreter on the machine), "
         "powershell (always available on Windows), bash. Runs inside the "
         "workspace with a timeout; the script is deleted after the run unless "
-        "keep=true (then it stays under scripts/ for ongoing use). Every run is "
+        "keep=true (then it stays under scripts/ for ongoing use). It runs "
+        "without this app's keys and sign-ins in its environment. Every run is "
         "SAVED so the user can find and re-run it later — always pass 'purpose' "
         "(one plain sentence about what this script is for) and a readable "
         "'filename', because they become the script's card in the user's "
