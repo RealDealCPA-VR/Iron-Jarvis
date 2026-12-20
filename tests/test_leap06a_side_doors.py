@@ -476,14 +476,18 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "workflow.waiting event, through _send_chunked_sync): a workflow cannot be "
            "rehearsed yet (06-b), so no rehearsal parks one"),
     ("comm/slack_socket.py", "channel_send"): (
-        1, "the note to a person who mentioned Jarvis in a shared Slack channel that the answer "
-           "comes in the DM: only from that person's own Slack message"),
+        2, "the note to a person who mentioned Jarvis in a shared Slack channel that the answer "
+           "comes in the DM: only from that person's own Slack message; and (v1.773.0) the note "
+           "that a person's own acked message was not answered before the socket stopped "
+           "(_say_not_handled): it quotes only that person's words, never a run's"),
     ("comm/slack_socket.py", "http_client"): (
         3, "opens Slack's socket for the person's incoming messages (the two socket-URL "
            "requests and websockets.connect); sends no run's words"),
     ("comm/slack_socket.py", "direct_send"): (
-        1, "the socket's receipt for each incoming envelope (ws.send of its envelope_id), which "
-           "Slack asks for within 3 seconds; it carries no run's words"),
+        2, "the socket's receipt for each incoming envelope (ws.send of its envelope_id), which "
+           "Slack asks for within 3 seconds; it carries no run's words; and (v1.773.0) the "
+           "send-again note's own send (_say_not_handled's _send_all), started only when the "
+           "socket stops with a person's acked message unanswered, never by a run"),
     ("comm/tools.py", "notify"): (
         1, "the notify tool's own send: a tool that changes things, so registry.invoke holds it "
            "in a rehearsal (test_leap06a_gate)"),
