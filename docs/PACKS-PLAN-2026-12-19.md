@@ -409,11 +409,38 @@ Checked on 2026-12-19, on the changed format:
 fetch one, or run one. "Sealed" on a manifest is a statement a later release
 must enforce and prove.
 
+## P1a: where it stands
+
+Pushed to master as v1.772.0 on 2026-12-20, on the owner's word ("Release
+it"); it reaches users once the release run is green.
+
+- The left pane has a fourth row, **Plug-ins**, under Everything.
+- The page `/plugins` lists what was already added from outside: extensions
+  and web services with the switch they already had, memory bases ("Always
+  searched"), programs with the Programs page's three answers, and skills
+  from outside as one line. A press never moves a row.
+- Chat answers "what have I plugged in?" from the same read (`plugin_list`,
+  read-only).
+- Nothing new is stored or decided. No switching by project, no add box.
+- Checked: an independent review and two rounds of fixes; the installed
+  app's data read-only (every row and on/off agreed with the app); a real
+  browser on a scratch copy, at desktop and phone width; the full suite on
+  GitHub, 35 of 35 parts on the final commit.
+- Not checked: the installed app after the update, light themes, the Linux
+  build, and how often a live model brings the chat answer for wordings the
+  arming words miss.
+- For the next release: a new route must be classed for a paired phone
+  (`phone/census.ALLOWED` or `phone/allowed.REFUSED`); only the full suite
+  catches it. The sidebar browser tests in `dashboard/e2e/` do not run on
+  GitHub: run `calm-ui`, `sidebar-one-column` and `chat-code-switch` by hand
+  after a left-pane change.
+
 ## Start here (for the next session)
 
-1. Check that the v1.771.0 release run went green and was published.
-2. Build P1a from "P1, ready to build", in the worktree
-   `C:\Users\VR\Projects\ij-plugins` (fetch and move onto master first).
-   Then P1b, P1c, P1d, each after its own yes.
+1. Check that the v1.772.0 release run went green and was published, and
+   look at the Plug-ins page in the installed app once it updates.
+2. P1b (on or off by project) is next, after the owner's yes, in the
+   worktree `C:\Users\VR\Projects\ij-plugins` (fetch and move onto master
+   first). Then P1c, P1d, each after its own yes.
 3. Only the owner's repo was walked through with their own project. Their
    app and artifact were walked through with things I picked.
