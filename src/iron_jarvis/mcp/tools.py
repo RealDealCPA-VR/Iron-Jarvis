@@ -875,10 +875,22 @@ STDERR_TAIL_MAX_CHARS = 2000
 
 
 def _mask_text(text: str, limit: int = STDERR_TAIL_MAX_CHARS) -> str:
-    """``text`` with secret VALUES masked (``detections.redact.mask``) and cut
-    to its last ``limit`` characters. Never raises; a non-string reads ""."""
+    """``text`` with secret VALUES masked (``detections.redact.mask``), every
+    address in it with its ``user:pw@`` and its credential-named or
+    secret-shaped query values masked (``client.redact_urls_in``: an
+    extension's address is the vault value and can carry its key,
+    ``?key=…``; review fix 2026-12-20, the second line of defence behind
+    ``HttpTransport``'s own errors; ordinary parameters such as a sign-in
+    link's ``client_id`` / ``redirect_uri`` stay readable), and cut to its
+    last ``limit`` characters. Never raises; a non-string reads ""."""
     if not isinstance(text, str) or not text:
         return ""
+    try:
+        from .client import redact_urls_in
+
+        text = redact_urls_in(text)
+    except Exception:  # noqa: BLE001 — the masker never breaks a diagnostic
+        pass
     try:
         from ..detections.redact import mask
 

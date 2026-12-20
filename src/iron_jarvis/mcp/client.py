@@ -24,6 +24,7 @@ import inspect
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -414,6 +415,209 @@ def _http_401(exc: BaseException) -> "tuple[bool, str]":
     except Exception:  # noqa: BLE001
         header = ""
     return True, str(header)[:2000]
+
+
+#: An address inside free text: ``scheme://`` up to whitespace, a quote or a
+#: bracket (httpx quotes it: ``for url 'https://host/mcp?key=…'``). Trailing
+#: sentence punctuation (``) , ] . ; : ! ?``) is split off by
+#: :func:`_split_trailing` so "(see https://x/?a=b), retry" keeps it.
+_URL_IN_TEXT_RX = re.compile(r"""\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s'"<>`]+""")
+_TRAILING_PUNCT_RX = re.compile(r"[)\],.;:!?]+$")
+_ADDRESS_MASK = "***"
+
+#: A query or fragment parameter NAMED like a credential: its value is masked
+#: wherever an address is shown. Matched on the whole name, case-blind, with
+#: ``-``/``.`` read as ``_``; ``*_token``, ``*_secret``, ``*_key``,
+#: ``*_password``, ``*_signature`` count too (``refresh_token``,
+#: ``client_secret``, ``x_api_key``). Ordinary OAuth parameters
+#: (``client_id``, ``redirect_uri``, ``scope``, ``response_type``, ``state``)
+#: stay readable: a sign-in link a stdio extension prints must still work.
+_SECRET_PARAM_NAMES = frozenset({
+    "key", "apikey", "api_key", "token", "access_token", "secret", "sig",
+    "signature", "auth", "authorization", "password", "passwd", "pwd", "code",
+    "session", "sessionid", "session_id", "jwt", "bearer", "credential",
+    "credentials", "private_key",
+})
+_SECRET_PARAM_SUFFIXES = ("_token", "_secret", "_key", "_password", "_signature", "_sig")
+
+
+def _secret_param(name: str) -> bool:
+    """True when a query/fragment parameter *name* is credential-shaped."""
+    n = str(name or "").strip().lower().replace("-", "_").replace(".", "_")
+    if not n:
+        return False
+    return n in _SECRET_PARAM_NAMES or n.endswith(_SECRET_PARAM_SUFFIXES)
+
+
+def _secret_shaped(value: str, *, long_counts: bool = False) -> bool:
+    """True when *value* reads as a secret by itself: the shared masker
+    (``detections.redact.mask``) changes it, or (``long_counts``) it is a
+    long run of letters AND digits (16+ characters, no spaces), the shape of
+    a key under a parameter name nobody could foresee."""
+    v = str(value or "")
+    if not v:
+        return False
+    try:
+        from ..detections.redact import mask
+
+        if mask(v) != v:
+            return True
+    except Exception:  # noqa: BLE001 — the masker never breaks an error
+        pass
+    if long_counts and len(v) >= 16 and not any(c.isspace() for c in v):
+        return any(c.isalpha() for c in v) and any(c.isdigit() for c in v)
+    return False
+
+
+def _split_trailing(found: str) -> "tuple[str, str]":
+    """``(address, trailing punctuation)`` for an address matched in text."""
+    m = _TRAILING_PUNCT_RX.search(found)
+    if m is None:
+        return found, ""
+    return found[: m.start()], found[m.start():]
+
+
+def _masked_params(raw: str, *, strict: bool) -> str:
+    """A query (or a fragment) with its values masked: every value
+    (``strict``), else only a value under a credential-shaped name
+    (:func:`_secret_param`) or that is secret-shaped itself. A piece with no
+    ``=`` is a value of its own."""
+    shown = []
+    for piece in raw.split("&"):
+        name, eq, value = piece.partition("=")
+        if not eq:
+            hide = strict or _secret_shaped(name)
+            shown.append(_ADDRESS_MASK if hide and name else name)
+            continue
+        hide = strict or _secret_param(name) or _secret_shaped(value)
+        shown.append(f"{name}={_ADDRESS_MASK}" if hide and value else piece)
+    return "&".join(shown)
+
+
+def _rebuild_address(url: str, *, strict: bool) -> str:
+    """*url* with its userinfo always masked and its query and fragment
+    through :func:`_masked_params`; the path through the shared masker.
+    Raises what ``urlsplit`` raises (the callers hide the address then)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    if not parts.scheme:
+        return _ADDRESS_MASK
+    _userinfo, at, hostport = parts.netloc.rpartition("@")
+    netloc = (f"{_ADDRESS_MASK}@" if at else "") + hostport
+    out = f"{parts.scheme}://{netloc}{parts.path}"
+    if parts.query:
+        out += "?" + _masked_params(parts.query, strict=strict)
+    if parts.fragment:
+        if strict:
+            out += f"#{_ADDRESS_MASK}"
+        elif "=" in parts.fragment:
+            out += "#" + _masked_params(parts.fragment, strict=False)
+        else:
+            out += "#" + (_ADDRESS_MASK if _secret_shaped(parts.fragment) else parts.fragment)
+    try:
+        from ..detections.redact import mask
+
+        out = mask(out)
+    except Exception:  # noqa: BLE001 — the masker never breaks an error
+        pass
+    return out
+
+
+def redact_address(url: Any) -> str:
+    """An extension's OWN address fit for an error, a log line or an event:
+    ``scheme://host[:port]/path`` with any ``user:password@`` replaced by
+    ``***@``, EVERY query value by ``***`` (the names stay: ``?key=***``) and
+    a fragment by ``#***``; a path piece the shared masker reads as a secret
+    is masked too. An address it cannot read is ``***``. Never raises.
+
+    The address an extension CONNECTS to is the vault value (``mcp/secrets.
+    resolve_url``): its key can sit in the query (``?key=…``), the userinfo
+    or the path, and httpx names the whole address in its errors."""
+    text = "" if url is None else str(url)
+    if not text:
+        return ""
+    try:
+        return _rebuild_address(text, strict=True)
+    except Exception:  # noqa: BLE001 — an address that cannot be read is hidden
+        return _ADDRESS_MASK
+
+
+def _sub_addresses(text: str, one: Callable[[str], str]) -> str:
+    """Every address in *text* through *one*, its trailing punctuation kept."""
+
+    def _each(match: "re.Match[str]") -> str:
+        address, tail = _split_trailing(match.group(0))
+        try:
+            return one(address) + tail
+        except Exception:  # noqa: BLE001 — an address that cannot be read is hidden
+            return _ADDRESS_MASK + tail
+
+    try:
+        return _URL_IN_TEXT_RX.sub(_each, text)
+    except Exception:  # noqa: BLE001
+        return text
+
+
+def redact_urls_in(text: Any) -> str:
+    """*text* with every address in it masked where it carries a credential:
+    its ``user:password@`` always, and a query or fragment value only under a
+    credential-shaped name (``key``, ``token``, ``secret``, ``sig``,
+    ``password``, ``code``…: :func:`_secret_param`) or that is secret-shaped
+    itself. Ordinary parameters stay readable (a sign-in link a stdio
+    extension prints keeps ``client_id``, ``redirect_uri``, ``scope``,
+    ``state``), and an address with no query, fragment or userinfo is left as
+    written. The second line of defence for every error text an extension's
+    failure becomes (``mcp/tools._mask_text``). Never raises; a non-string
+    reads ""."""
+    if not isinstance(text, str) or not text:
+        return ""
+
+    def _one(address: str) -> str:
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(address)
+        if "@" in parts.netloc or parts.query or parts.fragment:
+            return _rebuild_address(address, strict=False)
+        return address
+
+    return _sub_addresses(text, _one)
+
+
+def _address_pieces(url: str) -> list[str]:
+    """The pieces of *url* that are hidden even OUTSIDE an address in an
+    error's words: its userinfo and password, and a query or fragment value
+    that looks secret (under a credential-shaped name, secret-shaped, or a
+    long run of letters and digits); a path piece the masker reads as a
+    secret. Ordinary values (``readonly=true``, ``format=json``) are not
+    pieces: "true" elsewhere in the words stays "true". As written and
+    percent-decoded, longest first; under 6 characters never counts."""
+    from urllib.parse import quote, unquote, urlsplit
+
+    parts = urlsplit(url)
+    raw: list[str] = []
+    userinfo, at, _host = parts.netloc.rpartition("@")
+    if at:
+        raw += [userinfo, userinfo.partition(":")[2]]
+    for source in (parts.query, parts.fragment):
+        for piece in source.split("&") if source else []:
+            name, eq, value = piece.partition("=")
+            if not eq:
+                value, name = name, ""
+            if _secret_param(name) or _secret_shaped(unquote(value), long_counts=True):
+                raw.append(value)
+    try:
+        from ..detections.redact import mask
+
+        raw += [seg for seg in parts.path.split("/") if seg and mask(seg) != seg]
+    except Exception:  # noqa: BLE001
+        pass
+    found: set[str] = set()
+    for piece in raw:
+        for form in (piece, unquote(piece), quote(unquote(piece), safe="")):
+            if len(form) >= 6:
+                found.add(form)
+    return sorted(found, key=len, reverse=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -2283,7 +2487,7 @@ class HttpTransport:
                             self.label, msg.get("method"), status)
         except Exception as exc:  # noqa: BLE001 — best-effort, see above
             log.warning("could not answer %s's %r request: %s",
-                        self.label, msg.get("method"), exc)
+                        self.label, msg.get("method"), self._scrub(f"{type(exc).__name__}: {exc}"))
 
     def _exchange(
         self,
@@ -2323,7 +2527,7 @@ class HttpTransport:
         stream = getattr(client, "stream", None)
         if callable(stream):
             with stream("POST", self.url, json=payload, headers=headers, timeout=timeout) as response:
-                response.raise_for_status()
+                self._check_status(response)
                 if capture_session:
                     self._capture_session(response)
                 if self._is_sse(response):
@@ -2339,31 +2543,194 @@ class HttpTransport:
                 response.read()
                 return self._parse_body(response, rid, on_request, self.label, on_notification)
         response = client.post(self.url, json=payload, headers=headers, timeout=timeout)
-        response.raise_for_status()
+        self._check_status(response)
         if capture_session:
             self._capture_session(response)
         return self._parse_body(response, rid, on_request, self.label, on_notification)
 
-    def _timed(self, fn: Callable[[], Any], read: float | None) -> Any:
-        """Run ``fn``; an httpx timeout becomes an :class:`MCPError` that NAMES
-        the server and the bound that was hit."""
+    # ------------------------------------------------------------------ #
+    # The address never leaves in an error (review fix, 2026-12-20).
+    #
+    # ``self.url`` is the address the extension CONNECTS to: the vault value
+    # (``mcp/secrets.resolve_url``), which can carry its key (``?key=…``,
+    # ``user:pw@``). httpx names the whole address in its errors ("Client
+    # error '403 Forbidden' for url 'https://host/mcp?key=…'") and keeps it
+    # on ``exc.request.url``; that text became the Tools row, the load
+    # record, the log line, the model's tool result and ``mcp.pack_failed``.
+    # So every httpx error that leaves this transport is REBUILT here, of the
+    # same type (callers read the type and the status: the 401 sign-in flow,
+    # ``brain/tools`` "unreachable"), with words and a request that carry
+    # :func:`redact_address`, never the real one.
+    # ------------------------------------------------------------------ #
+    def _scrub(self, text: Any) -> str:
+        """*text* with this transport's real address hidden. Every address in
+        it on this extension's host goes through :func:`redact_address` (all
+        its values masked: httpx may write the address re-encoded, so it is
+        matched by host, not by its exact text); every other address through
+        :func:`redact_urls_in`. OUTSIDE an address only the secret pieces of
+        the real one (:func:`_address_pieces`) are masked, never an ordinary
+        value: with ``?readonly=true`` the word "true" elsewhere stays.
+        Never raises."""
+        out = "" if text is None else str(text)
+        real = str(self.url or "")
         try:
-            return fn()
-        except Exception as exc:
+            if real:
+                out = out.replace(real, redact_address(real))
+        except Exception:  # noqa: BLE001 — fall through to the address pass
+            pass
+        home = self._origin(real)
+
+        def _one(address: str) -> str:
+            if home and self._origin(address) == home:
+                return redact_address(address)
+            return redact_urls_in(address)
+
+        out = _sub_addresses(out, _one)
+        try:
+            for piece in _address_pieces(real) if real else []:
+                out = out.replace(piece, _ADDRESS_MASK)
+        except Exception:  # noqa: BLE001 — the address pass already ran
+            pass
+        return out
+
+    @staticmethod
+    def _origin(url: str) -> str:
+        """``scheme://host[:port]`` of *url*, lower-cased, without its
+        userinfo; "" when it cannot be read."""
+        try:
+            from urllib.parse import urlsplit
+
+            parts = urlsplit(str(url or ""))
+            hostport = parts.netloc.rpartition("@")[2].lower()
+            return f"{parts.scheme.lower()}://{hostport}" if parts.scheme and hostport else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _safe_request(self, method: str) -> Any:
+        """An ``httpx.Request`` for a rebuilt error's ``request``: to the
+        REDACTED address; when that cannot be built, to the bare
+        ``scheme://host/``; then to a placeholder that names nothing; ``None``
+        only when httpx can build no request at all. Never the real one."""
+        try:
+            import httpx
+        except Exception:  # noqa: BLE001  # pragma: no cover — a dependency
+            return None
+        origin = self._origin(str(self.url or ""))
+        for target in (
+            lambda: redact_address(self.url),
+            lambda: f"{origin}/" if origin else "",
+            lambda: "http://address-hidden.invalid/",
+        ):
+            try:
+                address = target()
+                if address:
+                    return httpx.Request(method or "POST", address)
+            except Exception:  # noqa: BLE001 — try the next, plainer one
+                continue
+        return None
+
+    @staticmethod
+    def _method_of(exc: BaseException) -> str:
+        try:
+            return str(exc.request.method)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — httpx raises when no request is set
+            return "POST"
+
+    def _status_error(self, exc: Any) -> BaseException:
+        """httpx's ``HTTPStatusError`` rebuilt: the same type, the same
+        ``response`` (its status and headers: the 401 sign-in flow reads
+        them), words naming the extension, the status and the REDACTED
+        address. A redirect's target is not named (it is not followed)."""
+        import httpx
+
+        response = getattr(exc, "response", None)
+        code = getattr(response, "status_code", None)
+        reason = str(getattr(response, "reason_phrase", "") or "").strip()
+        address = redact_address(self.url)
+        words = f"{self.label} answered HTTP {code}" + (f" {reason}" if reason else "")
+        if isinstance(code, int) and 300 <= code < 400:
+            words += " (a redirect, which is not followed)"
+        words += f" at {address}"
+        request = self._safe_request(self._method_of(exc))
+        if response is not None:
+            # The answer's own request names the real address: ALWAYS
+            # replaced, with the safe one, or with none when httpx could
+            # build no request at all (reading it then raises, which names
+            # nothing).
+            try:
+                response.request = request
+            except Exception:  # noqa: BLE001
+                pass
+        safe = httpx.HTTPStatusError(words, request=request, response=response)
+        safe._ij_address_hidden = True  # type: ignore[attr-defined]
+        return safe
+
+    def _check_status(self, response: Any) -> None:
+        """``response.raise_for_status()``, its ``HTTPStatusError`` rebuilt
+        by :meth:`_status_error` and raised OUTSIDE the handler, so the
+        original (which names the real address) is not even its context."""
+        failure: BaseException | None = None
+        try:
+            response.raise_for_status()
+        except Exception as exc:  # noqa: BLE001 — only httpx's status error is rebuilt
             try:
                 import httpx
             except ImportError:  # pragma: no cover — httpx is a dependency
-                raise exc from None
-            if isinstance(exc, httpx.ConnectTimeout):
-                raise MCPError(
-                    f"could not connect to {self.label} within {self.connect_timeout:g} s"
-                ) from exc
-            if isinstance(exc, httpx.TimeoutException):
-                bound = "" if read is None else f" within {float(read):g} s"
-                raise MCPError(
-                    f"{self.label} did not respond{bound} ({type(exc).__name__})"
-                ) from exc
-            raise
+                raise
+            if not isinstance(exc, httpx.HTTPStatusError):
+                raise
+            failure = self._status_error(exc)
+        if failure is not None:
+            raise failure
+
+    def _outward(self, exc: BaseException, read: float | None) -> BaseException | None:
+        """What leaves :meth:`_timed` for *exc*: ``None`` = *exc* itself (not
+        an httpx error, or one already rebuilt); else a rebuilt error. A
+        timeout becomes an :class:`MCPError` that NAMES the server and the
+        bound that was hit, its cause the rebuilt httpx error."""
+        try:
+            import httpx
+        except ImportError:  # pragma: no cover — httpx is a dependency
+            return None
+        if isinstance(exc, httpx.HTTPStatusError):
+            if getattr(exc, "_ij_address_hidden", False):
+                return None
+            return self._status_error(exc)
+        if not isinstance(exc, (httpx.HTTPError, httpx.InvalidURL)):
+            return None
+        text = self._scrub(str(exc))
+        safe: BaseException
+        try:
+            if isinstance(exc, httpx.RequestError):
+                safe = type(exc)(text, request=self._safe_request(self._method_of(exc)))
+            else:
+                safe = type(exc)(text)  # type: ignore[call-arg]
+        except Exception:  # noqa: BLE001 — a type that will not rebuild keeps the words
+            safe = MCPError(f"{type(exc).__name__}: {text}")
+        if isinstance(exc, httpx.ConnectTimeout):
+            err = MCPError(f"could not connect to {self.label} within {self.connect_timeout:g} s")
+        elif isinstance(exc, httpx.TimeoutException):
+            bound = "" if read is None else f" within {float(read):g} s"
+            err = MCPError(f"{self.label} did not respond{bound} ({type(exc).__name__})")
+        else:
+            return safe
+        err.__cause__ = safe
+        err.__suppress_context__ = True
+        return err
+
+    def _timed(self, fn: Callable[[], Any], read: float | None) -> Any:
+        """Run ``fn``; an httpx timeout becomes an :class:`MCPError` that NAMES
+        the server and the bound that was hit, and no httpx error leaves with
+        the real address (:meth:`_outward`). The rebuilt error is raised
+        outside the handler: the original is not its context."""
+        failure: BaseException | None = None
+        try:
+            return fn()
+        except Exception as exc:
+            failure = self._outward(exc, read)
+            if failure is None:
+                raise
+        raise failure
 
     def _handshake(self, client: Any, read: float | None, bearer: str = "") -> None:
         """The streamable-HTTP session dance: initialize → capture the session
