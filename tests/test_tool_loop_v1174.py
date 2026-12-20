@@ -1042,6 +1042,44 @@ async def test_a_protected_path_gets_no_cache_identity_at_all(platform, tmp_path
     ) is not None
 
 
+async def test_a_network_path_gets_no_cache_identity_and_opens_nothing(
+    platform, tmp_path, monkeypatch
+):
+    """Review fix (v1.773.0): the cache probe resolved and statted the model's
+    raw path BEFORE the tool's gate, and on Windows resolving ``\\\\host\\share``
+    opens an SMB connection that sends this PC's sign-in hash. A path spelled
+    for another computer gets no identity, and nothing is opened to decide."""
+    import os
+
+    if os.name != "nt":
+        pytest.skip("a network spelling is a Windows path (// is a POSIX path elsewhere)")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    ctx = _ctx(platform, ws)
+    opened: list[str] = []
+    real_resolve, real_stat = Path.resolve, Path.stat
+
+    def trap_resolve(self, *a, **k):
+        if str(self).replace("/", "\\").startswith("\\\\"):
+            opened.append(str(self))
+        return real_resolve(self, *a, **k)
+
+    def trap_stat(self, *a, **k):
+        if str(self).replace("/", "\\").startswith("\\\\"):
+            opened.append(str(self))
+            raise OSError("trapped: a network path was opened")
+        return real_stat(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", trap_resolve)
+    monkeypatch.setattr(Path, "stat", trap_stat)
+    for raw in ("\\\\files.example\\share\\a.pdf", "//files.example/share/a.pdf",
+                "\\\\?\\UNC\\files.example\\share\\a.pdf"):
+        assert await platform.registry._read_cache_key(
+            "read_document", {"path": raw}, ctx
+        ) is None
+    assert opened == [], opened
+
+
 # --- 6c. "NOT READONLY" IS NOT "WROTE SOMETHING" -----------------------------
 
 

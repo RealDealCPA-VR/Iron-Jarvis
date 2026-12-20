@@ -35,6 +35,7 @@ from .base import (
     Tool,
     ToolContext,
     ToolResult,
+    _network_spelling,
     keep_declared_marks,
     replay_safe,
     safe_path,
@@ -2505,6 +2506,12 @@ class ToolRegistry:
         if args.get("paths") is not None:
             # Part 3, Phase 3: a read of SEVERAL files (``read_file(paths=…)``)
             # is never remembered or served — the identity stats one file.
+            return None
+        if os.name == "nt" and _network_spelling(raw):
+            # Review fix (v1.773.0): resolving or statting ``\\host\share``
+            # opens an SMB connection that hands this PC's sign-in hash to that
+            # host — here BEFORE the tool's own gate has looked. A read from
+            # another computer is never remembered; the tool decides alone.
             return None
 
         def _probe() -> tuple[str, int, int]:

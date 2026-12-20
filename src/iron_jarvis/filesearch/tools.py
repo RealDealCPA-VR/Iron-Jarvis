@@ -7,11 +7,12 @@ the platform can register it like the memory/skill tools.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 from ..core.fs_policy import fs_path_allowed, fs_read_ok, is_protected_path
-from ..tools.base import Tool, ToolContext, ToolResult
+from ..tools.base import Tool, ToolContext, ToolResult, _inside_share_workspace, _network_spelling
 from .service import BadSearchPattern, FileSearchService, SearchNotes
 
 
@@ -21,6 +22,16 @@ STAYED_BY_WORDS = (
     "[Searched by the words of the query, not by meaning, in this reply (to have a search by "
     "meaning, the user can ask for one in a message).]"
 )
+
+
+def _in_share_workspace(root: str, ctx: ToolContext) -> bool:
+    """Is *root* inside the session's own workspace when that workspace is
+    itself on a share? Compared as TEXT (``tools/base._inside_share_workspace``,
+    ``safe_path``'s own exception): nothing is resolved or opened."""
+    ws = getattr(ctx, "workspace", None)
+    if not ws:
+        return False
+    return _inside_share_workspace(root, Path(ws), Path(ws))
 
 
 class FileSearchTool(Tool):
@@ -72,6 +83,25 @@ class FileSearchTool(Tool):
         # endpoints: never a protected secrets/key dir, and inside the allowlist
         # when one is configured. Otherwise an agent could search arbitrary roots.
         if root is not None:
+            # Review of v1.772.0: ANOTHER COMPUTER is refused by the TEXT,
+            # before anything touches the disk (``safe_path``'s rule, one
+            # helper). The read gate below canonicalises the root, and the
+            # search resolves and walks it: opening ``\\host\share`` makes
+            # Windows connect to that host and offer it this PC's sign-in, and
+            # the root is the model's own text (a planted instruction can name
+            # one). The user's own folders on a share are searched through the
+            # File Search page's folders; a root inside the session's OWN
+            # workspace on a share is that session's folder, as in ``safe_path``.
+            if os.name == "nt" and _network_spelling(str(root)) and not _in_share_workspace(str(root), ctx):
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        f"'{str(root)[:120]}' is on another computer (a network share or a "
+                        "device path). file_search looks only in folders on this PC, so "
+                        "nothing was searched. Give a folder on this PC, or leave 'root' "
+                        "out to search the usual folders."
+                    ),
+                )
             # v1.356.0 integrate (G81): the read gate's own sentence (it names
             # Settings › Permissions when the user's folders refused, and never
             # the environment variable).

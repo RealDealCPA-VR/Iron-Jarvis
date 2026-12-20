@@ -81,6 +81,116 @@ _PROTECTED_ROOTS: set[Path] = set()
 _PROTECTED_NAME_PREFIXES = (".secrets.key", ".vault.key")
 
 
+def _network_text(path: str | Path) -> bool:
+    r"""Windows only: is *path* SPELLED as a place on another computer or a
+    device (``\\host\share``, ``//host/share``, ``\\?\UNC\host``,
+    ``\\?\GLOBALROOT\…``, ``\\?\Volume{…}``, ``\??\UNC\…``)? The one rule,
+    ``tools/base._network_spelling``, read from the TEXT: nothing is opened.
+    A local drive behind a long-path prefix (``\\?\C:\x``) is not one, and a
+    mapped drive letter (``Z:\``) is not one either: the user mapped it."""
+    if os.name != "nt":
+        return False
+    from ..tools.base import _network_spelling  # lazy: core never loads tools at import
+
+    try:
+        return _network_spelling(os.fspath(path))
+    except TypeError:
+        return False
+
+
+#: The names a share on THIS PC is written with, besides this PC's own name.
+_THIS_PC_HOSTS = frozenset({"localhost", "::1", "0--1.ipv6-literal.net", "0:0:0:0:0:0:0:1"})
+
+
+def _share_form(text: str) -> str:
+    r"""A network spelling in ONE form, by text alone: ``/`` as ``\``, and the
+    long ways in (``\\?\UNC\``, ``\\.\UNC\``, ``\??\UNC\``) as ``\\``. ``..``
+    and ``.`` are folded LEXICALLY (``ntpath.normpath``: it never opens
+    anything, and it never climbs above ``\\host\share``)."""
+    import re
+
+    t = str(text).strip().replace("/", "\\")
+    low = t.lower()
+    for prefix in ("\\\\?\\unc\\", "\\\\.\\unc\\", "\\??\\unc\\"):
+        if low.startswith(prefix):
+            t = "\\\\" + t[len(prefix):]
+            break
+    # Doubled separators (``\\\\server\\share``, as text pasted from an
+    # escaped string) name the same share: two at the start, one elsewhere.
+    lead = "\\\\" if t.startswith("\\\\") else ""
+    t = lead + re.sub(r"\\{2,}", "\\\\", t[len(lead):].lstrip("\\") if lead else t)
+    return os.path.normpath(t)
+
+
+def _share_kind(text: str) -> str:
+    r"""What a network spelling reaches, by its TEXT (Windows only): ``""``
+    for a path that is not one, ``"device"`` for a device path (anything
+    behind ``\\?\``, ``\\.\`` or ``\??\`` that is neither a drive letter nor
+    UNC — ``GLOBALROOT`` can reach the network and a volume name can reach
+    this PC's own disk, and neither can be told apart without opening it),
+    ``"this_pc"`` for a share named by this PC's own name or a loopback
+    address (``\\localhost\C$`` is this PC's C: drive), else ``"network"``.
+    Never opens anything (``socket.gethostname`` reads this PC's own name)."""
+    if not _network_text(text):
+        return ""
+    t = _share_form(text)
+    if t.startswith(("\\\\?\\", "\\\\.\\", "\\??\\")) or not t.startswith("\\\\"):
+        return "device"
+    host = t[2:].split("\\", 1)[0].split("@", 1)[0].casefold().rstrip(".")
+    if not host:
+        return "device"
+    names = set(_THIS_PC_HOSTS)
+    try:
+        import socket
+
+        names.add(socket.gethostname().casefold().rstrip("."))
+    except OSError:  # pragma: no cover - defensive
+        pass
+    names.add(os.environ.get("COMPUTERNAME", "").casefold().rstrip("."))
+    names.discard("")
+    if host in names or (host.startswith("127.") and host.replace(".", "").isdigit()):
+        return "this_pc"
+    return "network"
+
+
+#: The refusal when a path is a DEVICE path (``\\?\GLOBALROOT\…``,
+#: ``\\?\Volume{…}\…``, ``\\.\pipe\…``): what it reaches, this PC's own
+#: disk or another computer, cannot be told without opening it, so it is
+#: refused and the ordinary path is asked for.
+SHARE_REFUSAL = (
+    "That path is written as a device path, which Jarvis does not read. "
+    "Use the folder's ordinary path instead (like C:\\Users\\... or \\\\server\\share\\...)."
+)
+
+
+def _protected_by_text(target: Path) -> bool:
+    r"""Is the network-spelled *target* (already in :func:`_share_form`) one
+    of Iron Jarvis's own protected places, judged from its TEXT only? A share
+    can be this PC's own disk under a name the text cannot reveal (this PC's
+    address on the local network), and the old answer — ``os.stat`` up the
+    path — opened a connection to whatever host the text named. So: a device
+    path is refused outright; a share, on this PC or another computer, is
+    refused only when an admin share (``\\host\C$\rest``, read as
+    ``C:\rest``) lands in a protected folder, or its path holds a protected
+    folder's last two names in a row (``.ironjarvis\secrets``). Refusing
+    another computer's copy of those folders costs nothing; a share on this
+    PC (the office's file server is often the owner's own PC) is read like
+    any other share."""
+    kind = _share_kind(str(target))
+    if kind == "device":
+        return True
+    parts = [p.casefold() for p in str(target)[2:].split("\\") if p]
+    if len(parts) >= 2 and len(parts[1]) == 2 and parts[1][1] == "$" and parts[1][0].isalpha():
+        as_drive = Path(parts[1][0].upper() + ":\\" + "\\".join(parts[2:]))
+        if any(_within(as_drive, root) for root in _PROTECTED_ROOTS):
+            return True
+    for root in _PROTECTED_ROOTS:
+        tail = [p.casefold() for p in root.parts[-2:]]
+        if len(tail) == 2 and any(parts[i : i + 2] == tail for i in range(len(parts) - 1)):
+            return True
+    return False
+
+
 def _canonical(path: str | Path) -> Path:
     """Resolve a path to a canonical form, FIRST stripping Windows device /
     extended-length prefixes that otherwise bypass the protected-root check.
@@ -89,8 +199,17 @@ def _canonical(path: str | Path) -> Path:
     ``is_relative_to`` / string containment against a normal root silently returns
     False while ``open()`` still honors the path — a real protected-root bypass.
     Stripping ``\\\\?\\``, ``\\\\.\\`` and ``\\\\?\\UNC\\`` (and forward-slash
-    variants) before ``resolve()`` makes the anchors line up again."""
+    variants) before ``resolve()`` makes the anchors line up again.
+
+    A NETWORK spelling (``\\\\host\\share``, ``//host/share``,
+    ``\\\\?\\UNC\\…``, a device path) is NEVER resolved: ``resolve()`` opens
+    it, and opening ``\\\\host\\share`` makes Windows connect to that host
+    and offer it this PC's sign-in before any refusal (review of v1.772.0).
+    It is folded by its text alone (:func:`_share_form`); a share's links
+    are not followed."""
     s = os.fspath(path)
+    if os.name == "nt" and _network_text(s):
+        return Path(_share_form(s))
     if os.name == "nt":
         t = s.replace("/", "\\")
         low = t.lower()
@@ -115,11 +234,26 @@ def _within(target: Path, root: Path) -> bool:
     r = os.path.normcase(str(root))
     if t == r or t.startswith(r + os.sep):
         return True
+    # A root written with its trailing separator (``C:\``, and EVERY share
+    # root: pathlib writes ``\\nas\clients`` as ``\\nas\clients\``, and a
+    # mapped ``Z:\`` resolves to it) still holds what is under it (review of
+    # the v1.772.0 fix: a share listed as a readable folder refused every file).
+    seps = "\\/" if os.name == "nt" else "/"
+    r_bare, t_bare = r.rstrip(seps), t.rstrip(seps)
+    if r_bare != r and (t_bare == r_bare or t.startswith(r_bare + os.sep)):
+        return True
     # The string prefix only diverges from a drive-letter root for a Windows UNC /
     # admin-share spelling (\\host\C$\...) — resolve() normalizes everything else.
     # Restrict the (per-ancestor stat) identity walk to that case so normal reads
     # keep the cheap string check.
     if os.name != "nt" or not str(target).startswith("\\\\"):
+        return False
+    # Review of v1.772.0: a target SPELLED as a share or a device is never
+    # stat'ed — ``os.stat(\\host\share\…)`` connects to that host and offers
+    # it this PC's sign-in. Containment of such a spelling is its text alone
+    # (above); whether it is one of Iron Jarvis's own folders is
+    # :func:`_protected_by_text`'s answer, in :func:`is_protected_path`.
+    if _network_text(target) or _network_text(root):
         return False
     try:
         st = os.stat(root)
@@ -461,6 +595,10 @@ def is_protected_path(path: str | Path) -> bool:
         return True  # un-resolvable → treat as protected (fail-closed)
     if any(target.name.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
         return True
+    # A share or a device path (as typed, or as a mapped drive resolved to)
+    # is judged by its TEXT, never opened (review of v1.772.0).
+    if _network_text(target):
+        return _protected_by_text(target)
     if not _PROTECTED_ROOTS:
         return False
     return any(_within(target, root) for root in _PROTECTED_ROOTS)
@@ -561,6 +699,8 @@ def root_problem(
     if not p.is_dir() and (_must_exist or not for_reading):
         return f"folder does not exist on this machine: {root}"
     if for_reading:
+        if _share_kind(str(root)) == "device":
+            return f"{SHARE_REFUSAL} ({root})"
         if is_protected_path(str(p)):
             return f"that folder holds Iron Jarvis's own keys or records, which are never read: {root}"
         env = _env_roots()
@@ -625,6 +765,8 @@ def fs_read_ok(path: str | Path) -> tuple[bool, str]:
     — it never names the environment variable (v1.356.0, G81).
     """
     if is_protected_path(path):
+        if _share_kind(os.fspath(path)) == "device":
+            return False, SHARE_REFUSAL
         return False, "path is a protected secrets/key directory and is not readable"
     why = _read_refusal(path)
     if why:
