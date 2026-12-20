@@ -23,7 +23,8 @@ Improvements inbox's rules, ``inbox/collect.py``, for the same reason):
   kind's ``count`` is the real count and ``more`` is set when it was cut.
 
 BLOCKING (SQLite, and a walk of the skill registry): call it off the event
-loop. Nothing in the running app calls it yet.
+loop. Since P1a the Plug-ins page and chat read it through
+``kits/plugged.plugged_in`` (in a worker thread); nothing else calls it.
 """
 
 from __future__ import annotations

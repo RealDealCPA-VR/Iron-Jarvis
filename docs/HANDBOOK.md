@@ -18,7 +18,7 @@ load-bearing everywhere: honest errors beat fabricated output, suggest-don't-act
 for anything autonomous, everything reviewable, everything undoable where an
 undo can be captured truthfully.
 
-**The three places.** The sidebar (the ☰ menu on a phone) lists three places:
+**The four places.** The sidebar (the ☰ menu on a phone) lists four places:
 
 - **Chat** — ask anything, attach files, and let it work. Its **Chat | Code**
   switch at the top opens **Code**: coding sessions that write, run and check
@@ -28,6 +28,9 @@ undo can be captured truthfully.
 - **Everything** — every other page (agents, workflows, schedules, memory,
   documents, activity…) with one line each, and **Status**: what is running
   and how the app is doing.
+- **Plug-ins** — everything you added from outside: your extensions, web
+  services, memory bases and programs on this PC, each with its on/off switch
+  where it has one.
 
 **Projects** is the folder icon at the foot of the sidebar: your newest
 projects, then **All projects**. A project is a home for one piece of work: a
@@ -109,8 +112,8 @@ an Undo, like every setting. "Switch model" in Ctrl+K opens the same menu from
 any page.
 
 **4. Everything else is one or two clicks away.** The sidebar holds **New
-chat**, the three places — **Chat**, **Build**, **Everything** —
-your recent chats and, at its foot, the **Projects** and **Settings** icons. **Everything** lists every other part of
+chat**, the four places — **Chat**, **Build**, **Everything**,
+**Plug-ins** — your recent chats and, at its foot, the **Projects** and **Settings** icons. **Everything** lists every other part of
 the app with one line each; **Ctrl+K** finds any page, any setting, any chat.
 
 **5. The checklist and status.** *Connect your AI*, *Give it your first task*,
@@ -129,6 +132,35 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Plug-ins: everything you added, in one place (v1.772.0)
+
+**A fourth row.** The sidebar now reads **Chat**, **Build**, **Everything**,
+**Plug-ins**. Plug-ins has the plug icon, right under Everything, the same in
+a phone's menu.
+
+**What it lists.** Everything you added to Iron Jarvis from outside, one row
+each: your extensions, web services, memory bases and programs on this PC,
+with what each one is and where it came from. Skills that came from another
+tool's folder are one line, with a link to **Skills**. What you made here
+(agents, workflows, your own tools and skills) is not listed; it stays on its
+own page.
+
+**Switch one off.** An extension or a web service has its on/off switch right
+on its row. It is the same switch as on its own page, so switching it here
+does exactly what it does there, and nothing about it is lost while it is
+off. A memory base is always searched, and a program has three answers (No,
+Read only, Read and act), so their rows say how they are, and **Open Memory**
+or **Open Programs** takes you to where you change them.
+
+**Ask in chat.** "What have I plugged in?" gets the same list, in words, with
+a button that opens Plug-ins.
+
+**Nothing to set up.** If you have not added anything yet, the page says so.
+If part of the list cannot be read for a moment, the page says which part,
+instead of showing it as empty.
 
 ---
 

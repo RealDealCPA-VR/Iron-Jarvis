@@ -19,7 +19,8 @@ PR that ships it.
 | One piece of work Jarvis does for you: what a chat hands an agent, a step of an objective, a queued task for an agent, a schedule's fire, a task another Jarvis sent | **task**; one attempt at it is a **run** | job, assignment |
 | Anything recall reads | **memory base** | source, memory source, brain, LTM |
 | Anything the app talks to | **connection** | integration, connector |
-| An MCP server (a connection that adds tools) | **extension** | plug-in, pack, tool pack, MCP pack, tool server (v1.455.0) |
+| An MCP server (a connection that adds tools) | **extension** | plug-in (for an extension), pack, tool pack, MCP pack, tool server (v1.455.0) |
+| Anything the user added to Iron Jarvis from outside (an extension, a web service, a memory base, a program on this PC; later an app, a repo or an artifact) | **plug-in**; the left pane's row and its page are **Plug-ins** | Pack (reserved below) (v1.772.0) |
 | The built-in stand-in that answers when no AI model is chosen (provider id `mock`) | **demo model**; what it says is "a scripted demo, not real answers"; under one reply: "Demo answer. No AI model ran." | mock, offline mock, offline demo, offline model, simulated mode |
 | One shell or CLI window on the Build page | **terminal** | pane |
 | The chat page's other view (v1.406.0: the switch at its top reads **Chat \| Code**), where Jarvis writes, runs and checks code in a folder, one conversation per session | the view is **Code**; its list is **Coding sessions**; one of them is a **coding session** | IJ harness, harness, Build session |
@@ -450,6 +451,29 @@ level in chat (`settings/tools._RETIRED_OPTION_WORDS`).
 - **Pack** — reserved for the future staff-export bundle ("hand your setup to
   firm staff as a Pack", decided 2026-07-25). Do not use it for anything else;
   freeing this word was the point of renaming MCP packs away from "pack".
+
+### plug-in comes back, for the whole thing added (v1.772.0)
+
+The owner chose the word on 2026-12-19 (plug-in plan,
+`docs/PACKS-PLAN-2026-12-19.md`): anything the user adds from outside, an
+app, a repo or an artifact, is a **plug-in**, and the left pane's fourth row
+and its page are **Plug-ins**. An **extension** keeps its meaning and may be
+one PART of a plug-in. Two rules keep the canon at one word per thing:
+
+- An extension is never CALLED a plug-in: its own pages, the Tools page
+  first, still say extension (`vocabulary.test.ts`, "no user-visible surface
+  still says plug-in").
+- In the dashboard the word is said only by the Plug-ins row's words
+  (`dashboard/lib/pluginWords.ts`) and its page (`app/plugins/`,
+  `components/plugins/`); the Handbook names the row. The scanner's
+  "plug-in" row is scoped by
+  `isPluginSurface` in `dashboard/__tests__/helpers/retiredWords.ts`. Iron
+  Jarvis's own answers still never say it, except the page's own name
+  ("the Plug-ins page", allowed by name in
+  `tests/test_vocabulary_daemon_answers_v13600.py`).
+
+"Pack" stays reserved and is never shown. In the code a plug-in is a `kit`
+(`src/iron_jarvis/kits/`), because `pack` already means one extension.
 
 ### plug-in → extension (v1.216.0)
 

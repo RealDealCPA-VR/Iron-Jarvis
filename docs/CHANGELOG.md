@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.772.0
+
+**Plug-ins: everything you added, in one place.** **A fourth row.** The sidebar now reads **Chat**, **Build**, **Everything**, **Plug-ins**.
+
 ## v1.770.0
 
 **Settings is the gear at the foot of the sidebar.** **Settings moved down.** The sidebar's top used to read **Chat**, **Build**, **Everything**, **Settings**.
@@ -77,7 +81,3 @@
 ## v1.757.0
 
 **Add Notion from chat, and sign in on Notion's own page.** Some companies run their own extension on the web: Notion, Linear and Sentry do.
-
-## v1.756.0
-
-**Change just the cells you select, type into a cell, and keep charts beside the chat.** The canvas beside the chat now opens a workbook (`.xlsx`, `.xlsm`) and a saved chart too, not only Word documents and markdown files: one Jarvis made or changed opens there by itself, and any other opens when you press its name in the chat's list of files.

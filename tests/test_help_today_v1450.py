@@ -275,9 +275,11 @@ def test_the_handbooks_overview_names_the_sidebars_places():
     # sidebar row any more; the overview says where it is instead.
     # v1.770.0 (moved on purpose, the owner): three places. Settings is not a
     # sidebar row either; it is the gear beside the Projects icon.
-    assert "**The three places.**" in overview
-    assert "**The four places.**" not in overview
-    for place in ("Chat", "Build", "Everything"):
+    # v1.772.0 (moved on purpose, the owner, plug-in plan P1a): four places.
+    # Plug-ins is the fourth row, under Everything.
+    assert "**The four places.**" in overview
+    assert "**The three places.**" not in overview
+    for place in ("Chat", "Build", "Everything", "Plug-ins"):
         assert f"- **{place}** —" in overview, place
     assert "- **Projects** —" not in overview
     assert "- **Settings** —" not in overview
