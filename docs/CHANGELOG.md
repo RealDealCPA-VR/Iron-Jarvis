@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.773.0
+
+**Eleven safety fixes from a full code review.** A review of the whole app found eleven serious problems; all are fixed here.
+
 ## v1.772.0
 
 **Plug-ins: everything you added, in one place.** **A fourth row.** The sidebar now reads **Chat**, **Build**, **Everything**, **Plug-ins**.
@@ -77,7 +81,3 @@
 ## v1.758.0
 
 **What your own coding tool says about its protection.** A Build › Code session's **Session** tab now says, under **Where it works**, what your own coding tool itself reported about its own protection: which files its commands may change and whether they reach the network.
-
-## v1.757.0
-
-**Add Notion from chat, and sign in on Notion's own page.** Some companies run their own extension on the web: Notion, Linear and Sentry do.

@@ -135,6 +135,48 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Eleven safety fixes from a full code review (v1.773.0)
+
+A review of the whole app found eleven serious problems; all are fixed here.
+
+**Redacting Word, PowerPoint and PDF files.** Redaction now reaches every
+part of a Word or PowerPoint file: links, footnotes and endnotes, comments,
+text boxes, tracked changes, every header and footer, speaker notes, grouped
+shapes and the file's properties (author, title). The copy is then read back,
+and if a value you confirmed is still in it, no copy is handed back and the
+answer says where the value was found. A PDF page that is a scanned picture
+with a value on it is refused in plain words: the value would still be
+visible in the picture, so it is never called removed.
+
+**Delete for good.** In Settings › Maintenance, **Delete for good** now deletes
+only the media you cleared on that card. Files a sort set aside (so its Undo
+still works), cleared runs and other set-aside folders are never deleted by it;
+the storage list shows them on their own row, **Set aside in Iron Jarvis's
+trash**. If a file cannot be deleted, the note says how many stayed.
+
+**Code the model writes.** Code run for you (the Python cells, **run_code** and
+tools an agent made) no longer gets this app's own sign-in or your API keys
+from Iron Jarvis's surroundings. A key a script needs goes in the vault.
+
+**Codex.** When Iron Jarvis talks to Codex through its plain text mode, Codex
+runs read-only, with its own tools and your Codex extensions switched off,
+whatever Codex's own settings say. If Codex keeps an extension on anyway, the
+answer names it and nothing is sent.
+
+**The browser.** An address written to look like one site while opening
+another (a backslash or a hidden line break in it) is now read the way the
+browser reads it, so site questions and the list of allowed sites see the real
+site. An address with a name and password before the site is refused.
+
+**Other fixes.** A file search never reaches into another computer's shared
+folder, which could have sent your Windows sign-in to it. An error from an
+extension never shows the key stored in its address. A second Slack message
+sent while Jarvis is still answering the first runs once, not twice. A workflow
+that waits for an answer, a time or a restart carries on in the folder it
+started in; if that folder is gone, the next steps say so and do not run.
+
+---
+
 ## Plug-ins: everything you added, in one place (v1.772.0)
 
 **A fourth row.** The sidebar now reads **Chat**, **Build**, **Everything**,
