@@ -20,7 +20,14 @@
  *
  * A store that could not be read is said so by name and never shown as
  * empty; the empty state shows only when every store was read and nothing
- * was added. Reads once when shown and after each press. Never on a clock.
+ * was added. Reads once when shown and after each press, a refused press
+ * too (the door may have applied it). A press's note shows only once the
+ * list after it was read; a re-read that fails says so, with Try again,
+ * instead of a note over switches that may be out of date. Never on a clock.
+ *
+ * A program's row says its answer in the Programs page's own words
+ * (`accessWords`); a program's path (its `id`, what its door takes) is never
+ * written into the page.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -32,19 +39,23 @@ import { PackSwitch } from "@/components/tools/PackSwitch";
 import { ApiError, get, patch, post } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { packSwitchLabel, packSwitchTitle, switchedNote, type SwitchAnswer } from "@/lib/extensionWords";
+import { accessWords } from "@/components/settings/DesktopPrograms";
 import {
   EMPTY_BODY,
   EMPTY_TITLE,
+  EXTENSION_PAGE,
   KIND_WORDS,
   LOAD_THING,
+  MEMORY_BASE_STATE,
   MORE_WORDS,
   PLACE_WORDS,
   PLUGIN_KINDS,
   PLUGINS_PATH,
+  REFRESH_THING,
   SKILLS_LINK,
   originWords,
+  placeLinkName,
   skillsLine,
-  stateWords,
   unreadableWords,
   webServiceSwitchTitle,
   webServiceSwitchedWords,
@@ -58,6 +69,8 @@ export interface PluginRow {
   name: string;
   origin: string;
   on: boolean;
+  /** A program's answer ("off" | "read" | "act"); null for every other kind. */
+  access?: string | null;
   /** True only where the kind already has an on/off door. */
   switch: boolean;
   /** The page where it is managed. */
@@ -78,16 +91,21 @@ const rowKey = (r: PluginRow) => `${r.kind}:${r.id}`;
 export function PluginsList() {
   const [data, setData] = useState<PluginsRead | null>(null);
   const [error, setError] = useState<FailureLike | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  /** The rows whose press is still on its way: a press on another row never
+   *  frees one of these. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
 
-  const load = useCallback(async () => {
+  /** True when the list was read. */
+  const load = useCallback(async (): Promise<boolean> => {
     try {
       const got = await get<PluginsRead>(PLUGINS_PATH);
       setData(got);
       setError(null);
+      return true;
     } catch (err) {
       setError(failureOf(err));
+      return false;
     }
   }, []);
 
@@ -97,21 +115,33 @@ export function PluginsList() {
 
   /** The kind's OWN door, nothing else. */
   async function flip(row: PluginRow, next: boolean) {
-    setBusy(rowKey(row));
+    const key = rowKey(row);
+    setBusy((prev) => new Set(prev).add(key));
     setNote(null);
+    let said: { text: string; warn: boolean } | null = null;
     try {
       if (row.kind === "extension") {
         const res = await patch<SwitchAnswer>(`/mcp/servers/${encodeURIComponent(row.id)}`, { enabled: next });
-        setNote(switchedNote(row.name, next, res));
+        said = switchedNote(row.name, next, res, EXTENSION_PAGE);
       } else if (row.kind === "web_service") {
         await post(`/integrations/${encodeURIComponent(row.id)}/enable`, { enabled: next });
-        setNote({ text: webServiceSwitchedWords(row.name, next), warn: false });
+        said = { text: webServiceSwitchedWords(row.name, next), warn: false };
       }
-      await load();
     } catch (err) {
+      // A refusal is said in the door's own words; the list is still read
+      // again below (the door may have applied it).
       setNote({ text: err instanceof ApiError ? err.message : String(err), warn: true });
+    }
+    try {
+      // Only a list read after the press may carry its note: a failed
+      // re-read is said by the refresh line instead.
+      if ((await load()) && said) setNote(said);
     } finally {
-      setBusy(null);
+      setBusy((prev) => {
+        const out = new Set(prev);
+        out.delete(key);
+        return out;
+      });
     }
   }
 
@@ -129,10 +159,13 @@ export function PluginsList() {
   return (
     <div className="space-y-4" data-testid="plugins-page">
       {unreadable.map((u) => (
-        <p key={u.kind} className="text-sm text-amber-300/90" data-testid={`plugins-unreadable-${u.kind}`} title={u.reason}>
+        <p key={u.kind} className="text-sm text-amber-300/90" data-testid={`plugins-unreadable-${u.kind}`}>
           {unreadableWords(u.kind)}
         </p>
       ))}
+      {error && (
+        <LoadFailedLine thing={REFRESH_THING} error={error} onRetry={() => void load()} testId="plugins-refresh-failed" />
+      )}
       {note && (
         <p
           role="status"
@@ -159,7 +192,7 @@ export function PluginsList() {
               key={rowKey(r)}
               className="flex items-center justify-between gap-4 px-4 py-3"
               data-testid={`plugin-row-${r.kind}`}
-              data-plugin={r.id}
+              data-plugin={r.kind === "program" ? r.name : r.id}
             >
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-zinc-100">{r.name}</div>
@@ -173,16 +206,21 @@ export function PluginsList() {
                     on={r.on}
                     label={packSwitchLabel(r.name)}
                     title={r.kind === "extension" ? packSwitchTitle(r.on) : webServiceSwitchTitle(r.on)}
-                    busy={busy === rowKey(r)}
+                    busy={busy.has(rowKey(r))}
                     onChange={(next) => void flip(r, next)}
                     testId={`plugin-switch-${r.kind}`}
                   />
                 ) : (
                   <span className="text-xs text-zinc-400" data-testid={`plugin-state-${r.kind}`}>
-                    {stateWords(r.kind, r.on)}
+                    {r.kind === "program" ? accessWords(r.access ?? "off") : MEMORY_BASE_STATE}
                   </span>
                 )}
-                <Link href={r.place} className="text-xs text-accent-soft hover:underline" data-testid="plugin-place">
+                <Link
+                  href={r.place}
+                  aria-label={placeLinkName(r.kind, r.name)}
+                  className="text-xs text-accent-soft hover:underline"
+                  data-testid="plugin-place"
+                >
                   {PLACE_WORDS[r.kind]}
                 </Link>
               </div>

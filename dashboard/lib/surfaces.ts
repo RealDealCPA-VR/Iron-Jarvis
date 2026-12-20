@@ -10,7 +10,8 @@ import { PLUGINS_ALIASES, PLUGINS_BLURB, PLUGINS_HREF, PLUGINS_LABEL } from "@/l
  *
  * Every place in the app, once, with where it lives in the calm shell:
  *
- *   - the SIDEBAR's items (Chat, Build, Everything); "New chat" is an action
+ *   - the SIDEBAR's items (Chat, Build, Everything, Plug-ins since v1.772.0);
+ *     "New chat" is an action
  *     and the chat list is not counted. Projects and Settings are icons at
  *     its foot, not rows;
  *   - the EVERYTHING page, which lists every other surface in four columns

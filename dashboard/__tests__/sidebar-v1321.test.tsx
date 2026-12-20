@@ -2,7 +2,7 @@
  * Calm UI redesign S7 — the persistent sidebar (T1, unit half; e2e/t1 runs it
  * in a browser).
  *
- * Three items (Chat, Build, Everything) and nothing else on a fresh profile
+ * Four items (Chat, Build, Everything, Plug-ins since v1.772.0) and nothing else on a fresh profile
  * (Projects and Settings are the icons at the foot); pins (up to three) under them; "New chat" starts one in place
  * on the chat surface and navigates elsewhere; on the chat surface the CHATS
  * space is the chat page's own thread rail (a portal slot, wide screens

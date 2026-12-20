@@ -77,7 +77,15 @@ export interface SwitchAnswer {
 /** The note after a switch press: off = paused, nothing lost; on = how many
  *  tools came back, or the daemon's own reason it did not start. `warn` is
  *  true only when it was switched on and did not start. */
-export function switchedNote(name: string, on: boolean, res: SwitchAnswer | null | undefined): {
+export function switchedNote(
+  name: string,
+  on: boolean,
+  res: SwitchAnswer | null | undefined,
+  /** Plug-in plan P1a: pressed on a page without the extension's own row
+   *  (Plug-ins): the note ends at that page instead ("on its row in Tools",
+   *  "Open Tools to retry"). Absent: the Tools page's own words. */
+  rowsOn?: string,
+): {
   text: string;
   warn: boolean;
 } {
@@ -93,7 +101,7 @@ export function switchedNote(name: string, on: boolean, res: SwitchAnswer | null
     // no failure, and never "retry" (a Retry cannot sign in).
     const who = res.sign_in.company || "the extension";
     return {
-      text: `"${name}" is on. It signs in on ${who}'s own page: press Sign in with ${who} on its row.`,
+      text: `"${name}" is on. It signs in on ${who}'s own page: press Sign in with ${who} on its row${rowsOn ? ` in ${rowsOn}` : ""}.`,
       warn: false,
     };
   }
@@ -105,7 +113,7 @@ export function switchedNote(name: string, on: boolean, res: SwitchAnswer | null
       .replace(/[\s.]+$/, "")
       .trim();
     return {
-      text: `"${name}" is on, but it didn't start${reason ? `: ${reason}` : ""}. Open its row to retry.`,
+      text: `"${name}" is on, but it didn't start${reason ? `: ${reason}` : ""}. ${rowsOn ? `Open ${rowsOn} to retry.` : "Open its row to retry."}`,
       warn: true,
     };
   }

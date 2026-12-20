@@ -66,9 +66,9 @@ export function originWords(origin: string): string {
     case "yours":
       return "You added it";
     case "came_with_app":
-      return "Set up by Iron Jarvis";
+      return "Comes with Iron Jarvis";
     case "elsewhere":
-      return "From another tool's folder";
+      return "From outside Iron Jarvis";
     case "jarvis":
       return "Made by Jarvis";
     default:
@@ -83,13 +83,19 @@ export const PLACE_WORDS: Readonly<Record<PluginKind, string>> = {
   memory_base: "Open Memory",
   program: "Open Programs",
 };
-
-/** A row with no on/off door: how it is, in its own page's words. */
-export function stateWords(kind: PluginKind, on: boolean): string {
-  if (kind === "memory_base") return "Always searched";
-  if (kind === "program") return on ? "Jarvis may use it" : "Jarvis may not use it";
-  return on ? "On" : "Off";
+/** The same link's name for a screen reader: which row it belongs to (the
+ *  visible words stay PLACE_WORDS). */
+export function placeLinkName(kind: PluginKind, name: string): string {
+  return `${PLACE_WORDS[kind]} for ${name}`;
 }
+/** The page an extension's own presses are on (its row's Open Tools link):
+ *  a switch note that needs one ends there (lib/extensionWords switchedNote). */
+export const EXTENSION_PAGE = "Tools";
+
+/** A memory base's row: how it is, in Memory's words (it has no on/off).
+ *  A program's row says its answer in the Programs page's own words
+ *  (components/settings/DesktopPrograms accessWords). */
+export const MEMORY_BASE_STATE = "Always searched";
 
 /** A web service's switch, on hover (an extension's switch keeps its own
  *  page's words: lib/extensionWords). */
@@ -103,16 +109,17 @@ export function webServiceSwitchedWords(name: string, on: boolean): string {
   return on ? `"${name}" is on.` : `"${name}" is off. Its settings are kept.`;
 }
 
-/** The one quiet line for the skills from elsewhere. */
+/** The one quiet line for the skills from outside Iron Jarvis (another
+ *  tool's folder, GitHub, or a folder the user named: never one source). */
 export function skillsLine(n: number): string {
-  return n === 1 ? "1 skill came from another tool's folder." : `${n} skills came from another tool's folder.`;
+  return n === 1 ? "1 skill came from outside Iron Jarvis." : `${n} skills came from outside Iron Jarvis.`;
 }
 export const SKILLS_LINK = "See them on Skills";
 
 /** Nothing added yet. */
 export const EMPTY_TITLE = "Nothing plugged in yet";
 export const EMPTY_BODY =
-  "When you add an extension, a web service, a memory base or a program on this PC, it shows here with its switch.";
+  "When you add an extension, a web service, a memory base or a program on this PC, it shows here, with its switch where it has one.";
 
 /** A store that could not be read: never shown as empty. */
 export function unreadableWords(kind: string): string {
@@ -123,3 +130,6 @@ export const MORE_WORDS = "Only the first part is listed here; the rest are on t
 
 /** The whole read failed. */
 export const LOAD_THING = "What you plugged in";
+/** A press went through but the list after it could not be read: the
+ *  switches may be out of date (LoadFailedLine adds "Try again"). */
+export const REFRESH_THING = "The updated list";

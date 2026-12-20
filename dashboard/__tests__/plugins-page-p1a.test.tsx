@@ -21,7 +21,11 @@ const H = vi.hoisted(() => ({
   patches: [] as { path: string; body: unknown }[],
   posts: [] as { path: string; body: unknown }[],
   getError: null as Error | null,
+  /** Fail every read after the first. */
+  failLaterGets: false,
   patchError: null as Error | null,
+  patchAnswer: { name: "ledger", changed: true, reloaded: false, note: null } as unknown,
+  holdPatch: null as null | Promise<void>,
 }));
 
 vi.mock("@/lib/api", () => {
@@ -37,12 +41,14 @@ vi.mock("@/lib/api", () => {
     get: vi.fn(async (path: string) => {
       H.gets.push(path);
       if (H.getError) throw H.getError;
+      if (H.failLaterGets && H.gets.length > 1) throw new ApiError("boom", 500);
       return JSON.parse(JSON.stringify(H.read));
     }),
     patch: vi.fn(async (path: string, body: unknown) => {
       H.patches.push({ path, body });
+      if (H.holdPatch) await H.holdPatch;
       if (H.patchError) throw H.patchError;
-      return { name: "ledger", changed: true, reloaded: false, note: null };
+      return H.patchAnswer;
     }),
     post: vi.fn(async (path: string, body: unknown) => {
       H.posts.push({ path, body });
@@ -78,10 +84,20 @@ const ROWS = [
   { kind: "web_service", id: "rates", name: "Rates", origin: "yours", on: true, switch: true, place: "/connections" },
   { kind: "memory_base", id: "customers", name: "customers", origin: "yours", on: true, switch: false, place: "/memory" },
   {
-    kind: "program", id: "c:/apps/notes/notes.exe", name: "notes.exe", origin: "yours", on: false, switch: false,
-    place: "/settings?section=permissions-programs",
+    kind: "program", id: "c:/apps/ledger/ledger.exe", name: "Ledger", origin: "yours", on: true, access: "act",
+    switch: false, place: "/settings?section=permissions-programs",
+  },
+  {
+    kind: "program", id: "c:/apps/viewer/viewer.exe", name: "Viewer", origin: "yours", on: true, access: "read",
+    switch: false, place: "/settings?section=permissions-programs",
+  },
+  {
+    kind: "program", id: "c:/apps/notes/notes.exe", name: "notes.exe", origin: "yours", on: false, access: "off",
+    switch: false, place: "/settings?section=permissions-programs",
   },
 ];
+/** What the page writes as each row's `data-plugin`: a program's name, never its path. */
+const SHOWN = ["ledger", "office", "rates", "customers", "Ledger", "Viewer", "notes.exe"];
 
 function read(over: Record<string, unknown> = {}) {
   return {
@@ -100,7 +116,10 @@ beforeEach(() => {
   H.patches = [];
   H.posts = [];
   H.getError = null;
+  H.failLaterGets = false;
   H.patchError = null;
+  H.patchAnswer = { name: "ledger", changed: true, reloaded: false, note: null };
+  H.holdPatch = null;
 });
 afterEach(() => cleanup());
 
@@ -125,12 +144,38 @@ describe("the page", () => {
     expect(H.gets).toEqual(["/plugins"]);
     expect(screen.getByRole("heading", { name: "Plug-ins" })).toBeTruthy();
     const items = within(list).getAllByRole("listitem");
-    expect(items.map((li) => li.getAttribute("data-plugin"))).toEqual(ROWS.map((r) => r.id));
+    expect(items.map((li) => li.getAttribute("data-plugin"))).toEqual(SHOWN);
     expect(items[0].textContent).toContain("Extension · You added it");
-    expect(items[1].textContent).toContain("Extension · Set up by Iron Jarvis");
+    expect(items[1].textContent).toContain("Extension · Comes with Iron Jarvis");
     expect(items[2].textContent).toContain("Web service · You added it");
     expect(items[3].textContent).toContain("Memory base");
     expect(items[4].textContent).toContain("Program on this PC");
+    // A program's path is never written into the page.
+    expect(document.body.innerHTML).not.toContain("c:/apps");
+  });
+
+  it("a program says its answer in the Programs page's own words", async () => {
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    const said = within(list)
+      .getAllByTestId("plugin-state-program")
+      .map((el) => el.textContent);
+    expect(said).toEqual(["May read and act", "May read", "Switched off"]);
+  });
+
+  it("an answer the Programs page does not know reads off there and here", async () => {
+    H.read = read({ plugins: [{ ...ROWS[4], access: "maybe", on: true }] });
+    render(<PluginsPage />);
+    expect((await screen.findByTestId("plugin-state-program")).textContent).toBe("Switched off");
+  });
+
+  it("each place link is named for its row; the words on screen stay short", async () => {
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    const links = within(list).getAllByTestId("plugin-place");
+    expect(links[0].getAttribute("aria-label")).toBe("Open Tools for ledger");
+    expect(links[0].textContent).toBe("Open Tools");
+    expect(within(list).getByRole("link", { name: "Open Connections for Rates" })).toBeTruthy();
   });
 
   it("draws a switch only where the kind already has one; the others say how they are", async () => {
@@ -138,11 +183,13 @@ describe("the page", () => {
     const list = await screen.findByTestId("plugins-list");
     const items = within(list).getAllByRole("listitem");
     const switches = items.map((li) => within(li).queryAllByRole("switch").length);
-    expect(switches).toEqual([1, 1, 1, 0, 0]);
+    expect(switches).toEqual([1, 1, 1, 0, 0, 0, 0]);
     expect(within(items[3]).getByTestId("plugin-state-memory_base").textContent).toBe("Always searched");
-    expect(within(items[4]).getByTestId("plugin-state-program").textContent).toBe("Jarvis may not use it");
-    expect(within(items[3]).getByRole("link", { name: "Open Memory" }).getAttribute("href")).toBe("/memory");
-    expect(within(items[4]).getByRole("link", { name: "Open Programs" }).getAttribute("href")).toBe(
+    expect(within(items[6]).getByTestId("plugin-state-program").textContent).toBe("Switched off");
+    expect(within(items[3]).getByRole("link", { name: "Open Memory for customers" }).getAttribute("href")).toBe(
+      "/memory",
+    );
+    expect(within(items[6]).getByRole("link", { name: "Open Programs for notes.exe" }).getAttribute("href")).toBe(
       "/settings?section=permissions-programs",
     );
     expect(within(items[0]).getByRole("switch").getAttribute("aria-checked")).toBe("true");
@@ -173,7 +220,7 @@ describe("the page", () => {
     expect(H.patches).toEqual([]);
   });
 
-  it("what a door refuses is said in its own words", async () => {
+  it("what a door refuses is said in its own words, and the list is read again", async () => {
     H.patchError = new ApiError("This extension is locked.", 409);
     render(<PluginsPage />);
     const list = await screen.findByTestId("plugins-list");
@@ -181,13 +228,83 @@ describe("the page", () => {
       fireEvent.click(within(within(list).getAllByRole("listitem")[1]).getByRole("switch"));
     });
     await waitFor(() => expect(screen.getByTestId("plugins-note").textContent).toBe("This extension is locked."));
+    await waitFor(() => expect(H.gets).toHaveLength(2));
+  });
+
+  it("a switch note that needs the extension's own row ends at the Tools page", async () => {
+    H.read = read({ plugins: [{ ...ROWS[0], on: false }] });
+    H.patchAnswer = { reloaded: false, tools_loaded: 0, sign_in: { needed: true, company: "Notion" } };
+    render(<PluginsPage />);
+    const sw = await screen.findByRole("switch", { name: "Use ledger" });
+    await act(async () => {
+      fireEvent.click(sw);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("plugins-note").textContent).toBe(
+        '"ledger" is on. It signs in on Notion\'s own page: press Sign in with Notion on its row in Tools.',
+      ),
+    );
+  });
+
+  it("a switched-on extension that did not start says to open Tools, not a row this page lacks", async () => {
+    H.read = read({ plugins: [{ ...ROWS[0], on: false }] });
+    H.patchAnswer = { reloaded: false, tools_loaded: 0, note: "the program was not found" };
+    render(<PluginsPage />);
+    const sw = await screen.findByRole("switch", { name: "Use ledger" });
+    await act(async () => {
+      fireEvent.click(sw);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("plugins-note").textContent).toBe(
+        '"ledger" is on, but it didn\'t start: the program was not found. Open Tools to retry.',
+      ),
+    );
+  });
+
+  it("a press on one row never frees another row's switch mid-request", async () => {
+    let release: () => void = () => {};
+    H.holdPatch = new Promise<void>((r) => {
+      release = r;
+    });
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    const ledger = within(list).getByRole("switch", { name: "Use ledger" });
+    await act(async () => {
+      fireEvent.click(ledger);
+    });
+    expect((ledger as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(within(list).getByRole("switch", { name: "Use Rates" }));
+    });
+    await waitFor(() => expect(H.gets.length).toBeGreaterThanOrEqual(2));
+    // Rates is done; ledger's press is still on its way.
+    expect((within(list).getByRole("switch", { name: "Use ledger" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      release();
+    });
+    await waitFor(() =>
+      expect((within(list).getByRole("switch", { name: "Use ledger" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+  });
+
+  it("a press whose list could not be read again says so, never a note over a stale switch", async () => {
+    H.failLaterGets = true;
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    await act(async () => {
+      fireEvent.click(within(list).getByRole("switch", { name: "Use Rates" }));
+    });
+    const line = await screen.findByTestId("plugins-refresh-failed");
+    expect(line.textContent).toContain("The updated list couldn't load.");
+    expect(screen.queryByTestId("plugins-note")).toBeNull();
+    expect(H.posts).toEqual([{ path: "/integrations/rates/enable", body: { enabled: false } }]);
   });
 
   it("the skills from elsewhere are one line with a link to Skills, never rows", async () => {
     H.read = read({ skills_elsewhere: 3 });
     render(<PluginsPage />);
     const line = await screen.findByTestId("plugins-skills-line");
-    expect(line.textContent).toContain("3 skills came from another tool's folder.");
+    expect(line.textContent).toContain("3 skills came from outside Iron Jarvis.");
     expect(within(line).getByRole("link").getAttribute("href")).toBe("/skills");
     expect(within(screen.getByTestId("plugins-list")).getAllByRole("listitem")).toHaveLength(ROWS.length);
   });
@@ -197,6 +314,7 @@ describe("the page", () => {
     render(<PluginsPage />);
     const empty = await screen.findByTestId("empty-state");
     expect(empty.textContent).toContain(EMPTY_TITLE);
+    expect(empty.textContent).toContain("with its switch where it has one.");
     expect(screen.queryByTestId("plugins-list")).toBeNull();
   });
 
@@ -210,6 +328,9 @@ describe("the page", () => {
     const line = await screen.findByTestId("plugins-unreadable-extension");
     expect(line.textContent).toBe(unreadableWords("extension"));
     expect(line.textContent).toContain("Your extensions couldn't be read");
+    // No engine word on hover.
+    expect(line.getAttribute("title")).toBeNull();
+    expect(document.body.innerHTML).not.toContain("RuntimeError");
     expect(screen.queryByTestId("empty-state")).toBeNull();
   });
 
