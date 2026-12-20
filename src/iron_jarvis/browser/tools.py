@@ -1633,7 +1633,14 @@ class _ActingTool(_BrowserTool):
             target_label=plan.label,
             target_element=plan.element,
             text=str(args.get("text") or ""),
-            url=str(args.get("url") or ""),
+            # The address the browser will open (cleaned by sent_address), so
+            # the door's word scan reads the path the browser reads: a tab or
+            # backslash in the raw text must not hide "transfer" from it.
+            url=str(
+                (params.get("url") if isinstance(params, dict) else None)
+                or args.get("url")
+                or ""
+            ),
             page_url=plan.page_url,
             page_flagged=tab_is_flagged(getattr(self.browser, "snapshots", None), plan.tab_id),
             request_text=request_text_of(self.browser),
@@ -2662,8 +2669,10 @@ class BrowserCreateTabTool(_ActingTool):
         return "browser_navigate" if str(args.get("url") or "").strip() else self.name
 
     def jarvis_destination(self, args: dict[str, Any]) -> str:
-        """The address :meth:`plan` would open, checked as it checks it."""
-        url = str(args.get("url") or "").strip()
+        """The address :meth:`plan` would open, checked as it checks it
+        (cleaned and checked by ``P.sent_address`` first, so the look before a
+        card judges the address the browser will open)."""
+        url = P.sent_address(args.get("url"))
         if url:
             scheme = P.unsupported_page_scheme(url)
             if scheme:
@@ -2679,7 +2688,9 @@ class BrowserCreateTabTool(_ActingTool):
         # add-ons: a chrome:// tab would open and then be unreadable forever, so
         # the model would hold an id it can never act on and would keep trying.
         self.browser.require(ACCESS_INTERACTIVE)
-        url = str(args.get("url") or "").strip()
+        # The address the browser will open, cleaned the browser's way (and one
+        # that reads as two different sites refused) BEFORE any check below.
+        url = P.sent_address(args.get("url"))
         if url:
             scheme = P.unsupported_page_scheme(url)
             if scheme:

@@ -43,10 +43,10 @@ from __future__ import annotations
 import ipaddress
 from collections.abc import Mapping
 from typing import Any, NotRequired, TypedDict
-from urllib.parse import urlsplit
 
 from ..computeruse.policy import _PASSWORD_AUTOCOMPLETE, _PAYMENT_AUTOCOMPLETE
 from ..core.jsonish import loads_object
+from . import url_host
 from .errors import REMEDIES, BrowserError, BrowserErrorCode, browser_error
 
 PROTOCOL_VERSION = 1
@@ -1593,15 +1593,51 @@ def scroll_params(
     return params
 
 
+#: Said when an address is refused because a browser could read it as another
+#: site than the one the checks read (``url_host.destination``). The address
+#: itself is never repeated: a user name and password can sit in it.
+UNCLEAR_ADDRESS_WORDS = (
+    "Iron Jarvis did not open that address: it has {problem}, so the site it goes to "
+    "cannot be told for sure. Nothing was opened. Use the site's plain address, "
+    "for example https://example.com/page."
+)
+
+
+def sent_address(url: object) -> str:
+    """The address handed to the browser: cleaned the way the browser cleans
+    it (``url_host.clean``: spaces and control characters at the ends, tabs
+    and line breaks anywhere, a ``\\`` read as ``/``), so the address every
+    gate judges is the address that opens. ``""`` for an empty one.
+
+    Raises:
+        BrowserError: ``NAVIGATION_FAILED`` for a web address a browser could
+        read as another site than the checks do: a user name before the
+        site's name (``https://evil.example\\@allowed.example`` once went to
+        evil.example while every check read allowed.example), a ``%`` in the
+        name, a bad port, or no site name at all.
+    """
+    text, problem = url_host.destination(url)
+    if problem:
+        raise BrowserError(
+            BrowserErrorCode.NAVIGATION_FAILED,
+            message=UNCLEAR_ADDRESS_WORDS.format(problem=problem),
+            url="that address",
+        )
+    return text
+
+
 def create_tab_params(url: str | None = None, *, active: bool = True) -> CreateTabParams:
     """Build ``create_tab`` params. An empty ``url`` is omitted, not sent blank.
+
+    The address is cleaned and checked by :func:`sent_address`, so the tab
+    opens at the address every gate judged (raises :class:`BrowserError`).
 
     ``about:blank`` is not substituted for a missing URL: ``about:`` is on
     :data:`UNSUPPORTED_SCHEMES`, so a tab opened that way would be one the add-on
     can never read, and the model would be handed an id it cannot act on.
     """
     params: CreateTabParams = {"active": bool(active)}
-    text = str(url or "").strip()
+    text = sent_address(url)
     if text:
         params["url"] = text
     return params
@@ -1700,9 +1736,11 @@ def navigate_params(url: str, tab_id: int | None = None) -> NavigateParams:
         well as at the tool because this is the last point before the frame
         exists: a ``chrome://`` command that reached the add-on would be dropped
         by Chrome with no response frame at all, and the daemon would report an
-        ``ACTION_TIMEOUT`` for a call that was refused instantly.
+        ``ACTION_TIMEOUT`` for a call that was refused instantly. An address
+        a browser would read as another site than the gates do is refused or
+        cleaned first (:func:`sent_address`).
     """
-    text = str(url or "").strip()
+    text = sent_address(url)
     if not text:
         raise BrowserError(BrowserErrorCode.NAVIGATION_FAILED, url=url)
     scheme = unsupported_page_scheme(text)
@@ -1873,9 +1911,6 @@ def unsupported_page_scheme(url: str) -> str:
 # v1.511.0 (second review B9, B10): where a page is
 # --------------------------------------------------------------------------- #
 
-#: The port a scheme implies, dropped from an origin the way a browser does.
-_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443, "ws": 80, "wss": 443}
-
 
 def page_origin(url: str) -> str:
     """The page's origin as the content script spells it: ``protocol//host``.
@@ -1887,26 +1922,19 @@ def page_origin(url: str) -> str:
     ``data:``, an unparseable string) — the frame then carries no origin and
     the add-on checks nothing it cannot compare.
     """
-    text = str(url or "").strip()
-    if not text:
+    found = url_host.parse(url)
+    scheme = found.scheme
+    if not scheme or found.bad_port:
         return ""
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-    except ValueError:
-        return ""
-    scheme = parts.scheme.lower()
-    if not scheme:
-        return ""
-    host = parts.hostname or ""
+    host = found.host
     if scheme == "file":
         return f"file://{host}"
     if not host:
         return ""
     if ":" in host:
         host = f"[{host}]"
-    if port is not None and port != _DEFAULT_PORTS.get(scheme):
-        return f"{scheme}://{host}:{port}"
+    if found.port is not None:
+        return f"{scheme}://{host}:{found.port}"
     return f"{scheme}://{host}"
 
 
@@ -1966,29 +1994,18 @@ def _loopback_host(host: str) -> bool:
 def _host_and_port(url: str) -> tuple[str, int | None] | None:
     """The host and port a browser would go to for ``url``, or ``None``.
 
-    An address with no ``//`` (``localhost:3000``) is also read as ``http://``
-    the way a person typing it means it."""
-    text = str(url or "").strip()
-    if text.lower().startswith("blob:"):
-        text = text[5:]
-    readings = [text] if "//" in text else [text, f"http://{text}"]
-    for reading in readings:
-        try:
-            parts = urlsplit(reading)
-            port = parts.port
-        except ValueError:
-            continue
-        host = parts.hostname or ""
-        if host:
-            scheme = parts.scheme.lower()
-            return host, port if port is not None else _DEFAULT_PORTS.get(scheme)
-    return None
+    Read the browser's way (``url_host.host_and_port``), never Python's: a
+    ``\\`` ends the site's name there, so ``http://127.0.0.1:8787\\@example.com``
+    is this computer, not example.com. An address with no ``//``
+    (``localhost:3000``) is also read as ``http://`` the way a person typing
+    it means it."""
+    return url_host.host_and_port(url)
 
 
 def local_page_kind(url: str) -> str:
     """``"file"``, ``"loopback"`` or ``""``: whether ``url`` is a page on this
     computer (v1.511.0, B10). Acting there, or going there, always asks."""
-    text = str(url or "").strip()
+    text = url_host.clean(url)
     if not text:
         return ""
     if text.lower().startswith("file:"):
@@ -2229,6 +2246,7 @@ __all__ = [
     "create_tab_params",
     "is_scroll_direction",
     "navigate_params",
+    "sent_address",
     "normalise_target",
     "press_key_params",
     "scroll_params",

@@ -25,11 +25,11 @@ from __future__ import annotations
 import threading
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlsplit
 
 from sqlmodel import Field, Session, SQLModel, select
 
 from ..core.ids import utcnow
+from . import url_host
 
 ACCESS_OFF = "off"
 ACCESS_READ = "read"
@@ -100,14 +100,15 @@ def shown_host(host: str) -> str:
 def host_of(url: str) -> str:
     """The host of ``url`` (lower case, no port, no ``www.`` dropped, H-23:
     in plain letters, :func:`ascii_host`), or "" when it has none
-    (``about:blank``, a ``data:`` page)."""
-    try:
-        parts = urlsplit(str(url or "").strip())
-    except ValueError:
+    (``about:blank``, a ``data:`` page).
+
+    Read the browser's way (``url_host.parse``), never Python's ``urlsplit``:
+    ``https://evil.example\\@allowed.example/`` opens evil.example, so it is
+    evil.example's row that is asked about, never allowed.example's."""
+    found = url_host.parse(url)
+    if found.scheme not in ("http", "https"):
         return ""
-    if parts.scheme not in ("http", "https"):
-        return ""
-    return ascii_host((parts.hostname or "").strip().lower().rstrip("."))
+    return ascii_host(found.host.strip().lower().rstrip("."))
 
 
 def clean_host(raw: str) -> str:
@@ -117,7 +118,7 @@ def clean_host(raw: str) -> str:
     text = str(raw or "").strip().lower()
     if not text:
         return ""
-    if "://" in text:
+    if "://" in url_host.clean(text):
         return host_of(text)
     text = text.split("/", 1)[0].split(":", 1)[0].rstrip(".")
     if not text or any(ch.isspace() for ch in text):
@@ -141,13 +142,9 @@ def unclear_name(raw: str) -> bool:
     text = str(raw or "").strip()
     if not text or clean_host(text):
         return False
-    if "://" in text:
-        try:
-            parts = urlsplit(text)
-            name = parts.hostname or ""
-        except ValueError:
-            return False
-        return parts.scheme in ("http", "https") and bool(name.strip().rstrip("."))
+    if "://" in url_host.clean(text):
+        found = url_host.parse(text)
+        return found.scheme in ("http", "https") and bool(found.host.strip().rstrip("."))
     name = text.lower().split("/", 1)[0].split(":", 1)[0].rstrip(".")
     return bool(name) and not any(ch.isspace() for ch in name)
 

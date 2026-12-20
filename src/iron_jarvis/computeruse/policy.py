@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
 
 from ..tools.base import RiskClass
 from .base import READ_ONLY_KINDS, Action, Page, Selector, match_element
@@ -163,10 +162,21 @@ class ComputerUsePolicy:
     # -- helpers ------------------------------------------------------------
     @staticmethod
     def _host(url: str | None) -> str:
+        """The host a browser would go to for ``url``, lower case, or "".
+
+        Read the browser's way (``browser/url_host``), never Python's
+        ``urlparse``: a ``\\`` ends the site's name in a browser, so
+        ``https://evil.example\\@portal.example/`` opens evil.example and must
+        never match an allowlist entry for portal.example. A bare
+        ``example.com/path`` is read as ``http://``."""
         if not url:
             return ""
-        parsed = urlparse(url if "://" in url else f"http://{url}")
-        return (parsed.hostname or "").lower()
+        # Imported here: ``browser.protocol`` imports this module, so a
+        # module-level import of the browser package would be circular.
+        from ..browser.url_host import host_and_port
+
+        found = host_and_port(url)
+        return found[0] if found is not None else ""
 
     def domain_allowed(self, url: str | None) -> bool:
         host = self._host(url)
