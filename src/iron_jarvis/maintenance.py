@@ -7,6 +7,7 @@ writes a timestamped snapshot under ``<home>/backups`` and prunes old ones.
 """
 
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -17,10 +18,18 @@ from pathlib import Path
 from .core.ids import utcnow
 
 BACKUP_DIRNAME = "backups"
-#: Where a cleared media library waits (v1.256.0, R-01). Clearing MOVES files
-#: here so the press is recoverable; `purge_trash` is the deliberate second
-#: press that actually frees the disk.
+#: Iron Jarvis's own trash. A cleared media library waits here (v1.256.0,
+#: R-01), but so does much else that has a way back (files set aside by
+#: ``files_move``, cleared runs, worktrees, ...): `purge_trash` deletes only
+#: the folders `clear_media` made (`cleared_media_folders`), never the rest.
 TRASH_DIRNAME = "trash"
+#: The sub-folder of ``trash/<stamp>/`` that :func:`clear_media` moves media
+#: into. Its name is the mark: no other writer uses it, so :func:`purge_trash`
+#: can never reach a file another feature set aside with an Undo.
+CLEARED_MEDIA_DIRNAME = "cleared-media"
+#: The storage report's row for everything ELSE in the trash (never cleared
+#: by the media card), so the report's total is still the disk.
+TRASH_KEPT_DIR = "trash-kept"
 _DB_NAME = "ironjarvis.db"
 _BACKUP_GLOB = "ironjarvis-backup-*.tar.gz"
 
@@ -1022,6 +1031,23 @@ def storage_report(home: Path) -> dict:
     rows: list[dict] = []
     for label, dirname in _REPORT_DIRS:
         files, total, newest = _walk_dir(home / dirname)
+        if dirname == TRASH_DIRNAME:
+            # The trash row is what the media card's "Delete for good" deletes
+            # (the same selection as purge_trash); the rest of the trash is a
+            # row of its own, never offered for deletion.
+            m_files, m_total, m_newest = _walk_cleared_media(home)
+            rows.append(
+                {
+                    "label": "Set aside in Iron Jarvis's trash",
+                    "dir": TRASH_KEPT_DIR,
+                    "path": str(home / dirname),
+                    "files": max(0, files - m_files),
+                    "bytes": max(0, total - m_total),
+                    "newest": None,
+                    "clearable": False,
+                }
+            )
+            files, total, newest = m_files, m_total, m_newest
         rows.append(
             {
                 "label": label,
@@ -1125,10 +1151,11 @@ def clear_media(home: Path, older_than_days: int) -> dict:
     ``file_delete`` (created new -> unlink on undo). Neither can reverse "remove
     700 MB of video that already existed": the first would demand a pre-image of
     the very bytes being freed, and the second inverts to UNLINKING, which would
-    destroy rather than restore. So the files move to ``<home>/trash/<stamp>/``
-    keeping their relative paths and the manifest names them. Getting them back
-    is a move; freeing the disk for real is a second, deliberate press
-    (:func:`purge_trash`).
+    destroy rather than restore. So the files move to
+    ``<home>/trash/<stamp>/cleared-media/`` keeping their relative paths and the
+    manifest names them. Getting them back is a move; freeing the disk for real
+    is a second, deliberate press (:func:`purge_trash`), which deletes only
+    these ``cleared-media`` folders.
 
     Only the two media directories every archive already skips are touched —
     never backups, never undo history, never a code workspace, never a project
@@ -1136,7 +1163,7 @@ def clear_media(home: Path, older_than_days: int) -> dict:
     """
     home = Path(home)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    dest_root = home / TRASH_DIRNAME / stamp
+    dest_root = home / TRASH_DIRNAME / stamp / CLEARED_MEDIA_DIRNAME
     cutoff = time.time() - max(0, int(older_than_days)) * 86400.0
     moved = 0
     moved_bytes = 0
@@ -1184,8 +1211,8 @@ def clear_media(home: Path, older_than_days: int) -> dict:
 # wrote. Now the folder MOVES to ``<home>/trash/<stamp>/cleared-runs/<id>/files``
 # and the run's record (its row, its steps, its tool calls and events) is
 # written beside it as ``record.json`` BEFORE a row is deleted. The record is
-# kept 30 days (:func:`sweep_cleared_records`); the files stay until the trash
-# is emptied (:func:`purge_trash`, Settings › Maintenance).
+# kept 30 days (:func:`sweep_cleared_records`); the files stay in the trash
+# (the media card's :func:`purge_trash` deletes only cleared media, never them).
 
 #: The trash sub-folder a cleared run's record and files are moved under.
 CLEARED_RUNS_DIRNAME = "cleared-runs"
@@ -1212,7 +1239,7 @@ def sweep_cleared_records(
 ) -> int:
     """Remove the ``record.json`` of every cleared run moved to the trash more
     than ``days`` ago (D7: records are kept 30 days in the trash). The files a
-    run wrote are NOT removed here; they stay until the trash is emptied. Age
+    run wrote are NOT removed here; they stay in the trash. Age
     is the record's modified time; ``now`` is injectable for tests. Returns the
     number removed. Never raises."""
     root = Path(home) / TRASH_DIRNAME
@@ -1237,17 +1264,156 @@ def sweep_cleared_records(
     return removed
 
 
+def _is_link(p: Path) -> bool:
+    """A symlink or (Windows) junction: never walked into, never deleted through."""
+    try:
+        return p.is_symlink() or p.is_junction()
+    except OSError:
+        return True
+
+
+#: The stamp folder name ``clear_media`` used before ``cleared-media`` existed
+#: (v1.256.0 .. v1.772.0: ``%Y%m%d-%H%M%S``, nothing after it). Writers that
+#: add microseconds (``codex-carry``, ``claude-carry``), a random tail
+#: (``files_move``) or a name (``agents-<slug>-<stamp>``) never match it.
+_LEGACY_MEDIA_STAMP = re.compile(r"\d{8}-\d{6}")
+
+
+def _legacy_media_folders(stamp: Path) -> "list[Path]":
+    """Media an OLDER version cleared, by its exact layout only:
+    ``trash/<YYYYMMDD-HHMMSS>/`` whose every entry is a real folder named for
+    a media folder (``artifacts``, ``creative-thumbs``: ``_MEDIA_DIRS`` has
+    held exactly these since ``clear_media`` first shipped), and nothing else.
+    No other writer into the trash makes a folder of either name directly
+    under a stamp (they use ``moved``, ``cleared-runs``, ``work-folders``,
+    ``accounts``, ``reply-evidence``, ``night-page``, ``page-screenshots``,
+    ``worktree-*``, ``room-*``, ``council*``, ``settle-*``, ``hosted*``,
+    ``code-rewind``, ``code-revert``, ``profile-share``, ``starter-skills``,
+    ``replaced-by-*``, ``downloads``, ``undo``); a stamp that holds anything
+    besides the media folders (another feature's move in the same second)
+    is left alone whole."""
+    if not _LEGACY_MEDIA_STAMP.fullmatch(stamp.name):
+        return []
+    try:
+        kids = sorted(stamp.iterdir())
+    except OSError:
+        return []
+    if not kids:
+        return []
+    for kid in kids:
+        if kid.name not in _MEDIA_DIRS or _is_link(kid) or not kid.is_dir():
+            return []
+    return kids
+
+
+def cleared_media_folders(home: Path) -> "list[Path]":
+    """The folders :func:`clear_media` moved media into: the ONLY part of the
+    trash the media card counts and deletes. ``trash/<stamp>/cleared-media``
+    (this version on), plus the exact older layout
+    (:func:`_legacy_media_folders`).
+
+    Everything else in the trash has another owner and often a pending Undo
+    (``files_move`` sets the user's own files aside in ``trash/<stamp>/moved``;
+    cleared runs, worktrees, agent and work folders, evidence and account
+    folders go there too) and is never selected."""
+    root = Path(home) / TRASH_DIRNAME
+    try:
+        stamps = sorted(root.iterdir())
+    except OSError:
+        return []
+    out: list[Path] = []
+    for stamp in stamps:
+        folder = stamp / CLEARED_MEDIA_DIRNAME
+        if _is_link(stamp):
+            continue
+        try:
+            if not stamp.is_dir():
+                continue
+            if not _is_link(folder) and folder.is_dir():
+                out.append(folder)
+            else:
+                out.extend(_legacy_media_folders(stamp))
+        except OSError:
+            continue
+    return out
+
+
+def _cleared_media_files(home: Path) -> "list[tuple[Path, os.stat_result]]":
+    """Every file in :func:`cleared_media_folders`, with its stat: the one
+    selection both the count (:func:`storage_report`) and the delete
+    (:func:`purge_trash`) use, so the number on the card is the number
+    deleted. A file that vanishes mid-walk is skipped."""
+    found: list[tuple[Path, os.stat_result]] = []
+    for folder in cleared_media_folders(home):
+        for dirpath, dirnames, filenames in os.walk(folder):
+            dirnames[:] = [dn for dn in dirnames if not _is_link(Path(dirpath) / dn)]
+            for fn in filenames:
+                p = Path(dirpath) / fn
+                try:
+                    found.append((p, p.stat()))
+                except OSError:
+                    continue
+    return found
+
+
+def _walk_cleared_media(home: Path) -> "tuple[int, int, float]":
+    """``(files, bytes, newest mtime)`` of what :func:`purge_trash` would delete."""
+    files = _cleared_media_files(home)
+    newest = max((st.st_mtime for _p, st in files), default=0.0)
+    return (len(files), sum(st.st_size for _p, st in files), newest)
+
+
 def purge_trash(home: Path) -> dict:
-    """Delete everything under ``<home>/trash`` for good (R-01).
+    """Delete the media :func:`clear_media` moved to the trash, for good (R-01).
 
     The second press. Until this runs, a cleared library is recoverable by
     moving it back, which is what lets :func:`clear_media` be one confident
     click rather than a warning nobody reads.
+
+    ONLY the folders :func:`cleared_media_folders` selects are touched (the
+    ``cleared-media`` ones, and media an older version cleared, by its exact
+    layout): the rest of the trash holds files other
+    features set aside with a way back, and deleting them would break that
+    Undo. Files are removed one by one and COUNTED as they go, so ``deleted``
+    and ``bytes`` are what actually left the disk; a file that could not be
+    removed is counted in ``failed`` and named in ``errors``, never reported
+    as freed.
     """
     home = Path(home)
-    root = home / TRASH_DIRNAME
-    if not root.is_dir():
-        return {"deleted": 0, "bytes": 0}
-    files, total, _newest = _walk_dir(root)
-    shutil.rmtree(root, ignore_errors=True)
-    return {"deleted": files, "bytes": total}
+    deleted = 0
+    freed = 0
+    failed = 0
+    errors: list[str] = []
+    for path, st in _cleared_media_files(home):
+        try:
+            try:
+                os.unlink(path)
+            except PermissionError:
+                # A read-only file (Windows): clear the flag, then try once more.
+                os.chmod(path, 0o666)
+                os.unlink(path)
+        except FileNotFoundError:
+            continue  # gone already: nothing to free, nothing failed
+        except OSError as exc:
+            failed += 1
+            if len(errors) < 5:
+                errors.append(f"{path.name}: {exc.strerror or exc}")
+            continue
+        deleted += 1
+        freed += st.st_size
+    # Empty folders left behind go too (never a folder with something in it).
+    for folder in cleared_media_folders(home):
+        dirs: list[str] = []
+        for dirpath, dirnames, _filenames in os.walk(folder):
+            dirnames[:] = [dn for dn in dirnames if not _is_link(Path(dirpath) / dn)]
+            dirs.append(dirpath)
+        for dirpath in reversed(dirs):  # deepest first
+            try:
+                os.rmdir(dirpath)
+            except OSError:
+                pass
+        try:  # the stamp folder, when the media was all it held
+            os.rmdir(folder.parent)
+        except OSError:
+            pass
+    return {"deleted": deleted, "bytes": freed, "failed": failed, "errors": errors}

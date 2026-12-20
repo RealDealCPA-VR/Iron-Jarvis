@@ -130,7 +130,10 @@ def test_remove_moves_the_home_to_the_trash_before_the_profile_is_deleted(c, fak
     words = body["words"]
     assert words.startswith('Removed "Work". Its sign-in and conversations were moved to ')
     assert str(moved) in words
-    assert "Delete permanently" in words and "Settings › Maintenance" in words
+    # The media card's "Delete for good" never removes an account folder (it
+    # deletes only cleared media), so the words must not send the user there.
+    assert "stay there until you delete that folder yourself" in words
+    assert "Delete permanently" not in words
 
 
 def test_an_adopted_account_keeps_this_pcs_own_login(c, fake, tmp_path):

@@ -1008,12 +1008,18 @@ def register(app: FastAPI, d) -> None:
             )
             return {"action": action, "ok": True, **res}
         if action == "purge_trash":
-            # The deliberate second press: after this the cleared files are gone.
+            # The deliberate second press: after this the cleared MEDIA is gone.
+            # Only what clear_media put in the trash (its cleared-media folders);
+            # files other features set aside there keep their way back. The
+            # numbers are what actually left the disk; `failed` is what did not.
             from ...maintenance import purge_trash
 
             res = purge_trash(d.platform.config.home)
-            log.warning("purged %d cleared file(s) (%d bytes)", res["deleted"], res["bytes"])
-            return {"action": action, "ok": True, **res}
+            log.warning(
+                "deleted %d cleared media file(s) (%d bytes) for good; %d could not be deleted",
+                res["deleted"], res["bytes"], res["failed"],
+            )
+            return {"action": action, **res, "ok": not res["failed"]}
         if action == "recheck":
             from ...onboarding import doctor as _doctor
 

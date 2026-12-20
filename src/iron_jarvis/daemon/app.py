@@ -735,8 +735,8 @@ async def _event_prune_loop(platform, *, interval_s: float = _EVENT_PRUNE_S) -> 
                         pruned, days,
                     )
             # v1.504.0 (north-star plan 4.2, D7): a cleared run's record is
-            # kept 30 days in the trash, then removed (its files stay until
-            # the trash is emptied).
+            # kept 30 days in the trash, then removed (its files stay in the
+            # trash: the media card's Delete for good never removes them).
             from ..maintenance import sweep_cleared_records
 
             gone = await asyncio.to_thread(sweep_cleared_records, platform.config.home)

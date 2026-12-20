@@ -304,9 +304,10 @@ _THROUGH_LINK = (
     'Nothing was removed: the folder of "{name}" is reached through a link, '
     "so Iron Jarvis will not move or delete it."
 )
-#: How long the trash keeps a folder: it has no clock of its own — files stay
-#: until the user empties it (``maintenance.purge_trash``).
-_TRASH_KEEPS = "They stay there until you press Delete permanently in Settings › Maintenance."
+#: How long the trash keeps a folder: it has no clock of its own, and
+#: ``maintenance.purge_trash`` deletes only cleared media, never a set-aside
+#: account folder, so the folder stays until the user deletes it themselves.
+_TRASH_KEEPS = "They stay there until you delete that folder yourself."
 
 
 class _RemoveRefused(Exception):

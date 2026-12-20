@@ -251,12 +251,25 @@ function StorageReportCard({ disabled, refreshKey }: { disabled: boolean; refres
                 (r.failed ? ` ${r.failed} could not be moved.` : ""),
           );
         } else {
-          const r = await post<{ deleted: number; bytes: number }>("/diagnostics/repair", { action });
-          setNote(
+          // The daemon deletes only the media cleared here (never what other
+          // features set aside in the trash) and counts what really left the
+          // disk; a file it could not delete is said, never claimed freed.
+          const r = await post<{ deleted: number; bytes: number; failed?: number }>("/diagnostics/repair", {
+            action,
+          });
+          const failed = r.failed ?? 0;
+          const done =
             r.deleted === 0
-              ? "There was nothing waiting to be deleted."
-              : `Deleted ${r.deleted} file${r.deleted === 1 ? "" : "s"} for good, freeing ${fmtBytes(r.bytes)}.`,
-          );
+              ? failed
+                ? "Nothing was deleted."
+                : "There was nothing waiting to be deleted."
+              : `Deleted ${r.deleted} file${r.deleted === 1 ? "" : "s"} for good, freeing ${fmtBytes(r.bytes)}.`;
+          const left = failed
+            ? ` ${failed} file${failed === 1 ? "" : "s"} could not be deleted, so ${
+                failed === 1 ? "it is" : "they are"
+              } still in the trash.`
+            : "";
+          setNote(done + left);
         }
         await load();
       } catch (e) {
@@ -270,6 +283,8 @@ function StorageReportCard({ disabled, refreshKey }: { disabled: boolean; refres
 
   const rows = (report?.categories ?? []).filter((c) => c.files > 0 || c.bytes > 0);
   const trash = (report?.categories ?? []).find((c) => c.dir === "trash");
+  // Everything else in Iron Jarvis's trash: never deleted from this card.
+  const kept = (report?.categories ?? []).find((c) => c.dir === "trash-kept");
   const candidates = report?.candidates;
   const days = report?.older_than_days ?? 30;
 
@@ -302,6 +317,14 @@ function StorageReportCard({ disabled, refreshKey }: { disabled: boolean; refres
               </li>
             ))}
         </ul>
+      )}
+
+      {kept && kept.files > 0 && (
+        <p className="mt-2 text-[11px] leading-relaxed text-zinc-500" data-testid="storage-trash-kept-where">
+          {fmtBytes(kept.bytes)} set aside by other parts of Iron Jarvis, kept so they can still be put
+          back, is in {kept.path}. Delete for good never removes it; delete it there yourself once you
+          no longer need it back.
+        </p>
       )}
 
       {report && (
