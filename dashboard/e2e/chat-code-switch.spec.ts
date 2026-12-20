@@ -14,7 +14,8 @@ import { expect, test, type Page } from "@playwright/test";
  *  - Build opens on its terminals (v1.409.0: Build has its own Code | Terminal switch);
  *  - the sidebar holds the right list: Chats in Chat, the coding sessions in
  *    Code (at 1280 px, where the sidebar is on screen);
- *  - the sidebar's items are Chat, Build, Projects, Everything, Settings.
+ *  - the sidebar's items are Chat, Build, Everything, Plug-ins (v1.772.0;
+ *    Projects and Settings are the icons at the foot).
  */
 
 const DAEMON = `http://127.0.0.1:${process.env.IJ_E2E_DAEMON_PORT || 8807}`;
@@ -119,7 +120,7 @@ test.describe("1280 px — the sidebar shows the right list per view", () => {
     await expect(side.getByTestId("sidebar-list-heading")).toHaveText(/Chats/, { timeout: 90_000 });
     await expect(side.getByTestId("chat-thread-rail")).toBeVisible({ timeout: 60_000 });
     const items = side.getByTestId("sidebar-nav").locator('a[data-testid^="sidebar-nav-"]:not([data-pinned])');
-    await expect(items).toHaveText(["Chat", "Build", "Everything"]);
+    await expect(items).toHaveText(["Chat", "Build", "Everything", "Plug-ins"]);
     await page.getByTestId("chat-view-code").click();
     await expect(side.getByTestId("sidebar-list-heading")).toHaveText(/Coding sessions/);
     await expect(side.getByTestId("harness-sidebar")).toBeVisible({ timeout: 60_000 });

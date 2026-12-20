@@ -18,7 +18,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  *    Show brings the column back;
  *  - on a 390 px phone the bar is a plain bar and nothing pans sideways;
  *  - (v1.768.0) there is air under the top bar and more under the last row
- *    (Everything, since Settings became the gear at the foot), and
+ *    (Plug-ins since v1.772.0; Everything before it, once Settings became the
+ *    gear at the foot), and
  *    Chat › Code's "Archived (N)" is pinned at the foot of the list's room,
  *    just above the line over the icons, far below a short list's last row.
  *
@@ -175,11 +176,11 @@ test.describe("1280 px: air, and Archived pinned", () => {
     const top = nb.y - (lb.y + lb.height);
     expect(top).toBeGreaterThanOrEqual(12);
     expect(top).toBeLessThanOrEqual(20);
-    // And more under the last row (Everything), before the list's heading
-    // words (it was 12 px).
+    // And more under the last row (Plug-ins since v1.772.0), before the list's
+    // heading words (it was 12 px).
     const heading = side.getByTestId("sidebar-list-heading");
     const hb = await box(heading);
-    const sb = await box(side.getByTestId("sidebar-nav-everything"));
+    const sb = await box(side.getByTestId("sidebar-nav-plugins"));
     const padTop = await heading.evaluate((el) => parseFloat(getComputedStyle(el).paddingTop));
     const under = hb.y + padTop - (sb.y + sb.height);
     expect(under).toBeGreaterThanOrEqual(18);
