@@ -1,0 +1,222 @@
+/**
+ * Plug-in plan P1a: the Plug-ins row and its page.
+ *
+ *  1. The left pane's fourth row is Plug-ins, directly under Everything, with
+ *     the plug icon; Ctrl K and the page title name it the same.
+ *  2. The page lists what `GET /plugins` read, one row each. A row's switch is
+ *     drawn ONLY where its kind already has an on/off door, and presses that
+ *     door (an extension: PATCH /mcp/servers/{name}; a web service: POST
+ *     /integrations/{id}/enable), nothing else. A memory base and a program
+ *     say how they are in words and link to their own page.
+ *  3. The skills from elsewhere are ONE line linking to Skills.
+ *  4. Nothing added: the empty state. A store that could not be read: said by
+ *     name, and the empty state is NOT drawn.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+const H = vi.hoisted(() => ({
+  read: {} as unknown,
+  gets: [] as string[],
+  patches: [] as { path: string; body: unknown }[],
+  posts: [] as { path: string; body: unknown }[],
+  getError: null as Error | null,
+  patchError: null as Error | null,
+}));
+
+vi.mock("@/lib/api", () => {
+  class ApiError extends Error {
+    status: number;
+    constructor(message: string, status = 500) {
+      super(message);
+      this.status = status;
+    }
+  }
+  return {
+    ApiError,
+    get: vi.fn(async (path: string) => {
+      H.gets.push(path);
+      if (H.getError) throw H.getError;
+      return JSON.parse(JSON.stringify(H.read));
+    }),
+    patch: vi.fn(async (path: string, body: unknown) => {
+      H.patches.push({ path, body });
+      if (H.patchError) throw H.patchError;
+      return { name: "ledger", changed: true, reloaded: false, note: null };
+    }),
+    post: vi.fn(async (path: string, body: unknown) => {
+      H.posts.push({ path, body });
+      return { id: "rates", enabled: false };
+    }),
+  };
+});
+
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+import type React from "react";
+import { Plug } from "lucide-react";
+import PluginsPage from "@/app/plugins/page";
+import { ApiError } from "@/lib/api";
+import { SIDEBAR_HREFS, SURFACES, surfaceFor } from "@/lib/surfaces";
+import { labelForPath } from "@/lib/nav";
+import {
+  EMPTY_TITLE,
+  PLUGINS_HREF,
+  PLUGINS_LABEL,
+  unreadableWords,
+} from "@/lib/pluginWords";
+
+const ROWS = [
+  { kind: "extension", id: "ledger", name: "ledger", origin: "yours", on: true, switch: true, place: "/tools" },
+  { kind: "extension", id: "office", name: "office", origin: "came_with_app", on: true, switch: true, place: "/tools" },
+  { kind: "web_service", id: "rates", name: "Rates", origin: "yours", on: true, switch: true, place: "/connections" },
+  { kind: "memory_base", id: "customers", name: "customers", origin: "yours", on: true, switch: false, place: "/memory" },
+  {
+    kind: "program", id: "c:/apps/notes/notes.exe", name: "notes.exe", origin: "yours", on: false, switch: false,
+    place: "/settings?section=permissions-programs",
+  },
+];
+
+function read(over: Record<string, unknown> = {}) {
+  return {
+    plugins: ROWS,
+    kinds: ["extension", "web_service", "memory_base", "program", "skill"].map((kind) => ({ kind, more: false })),
+    skills_elsewhere: 0,
+    skills_place: "/skills",
+    unreadable: [],
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  H.read = read();
+  H.gets = [];
+  H.patches = [];
+  H.posts = [];
+  H.getError = null;
+  H.patchError = null;
+});
+afterEach(() => cleanup());
+
+describe("the row", () => {
+  it("is the fourth row of the left pane, under Everything, with the plug icon", () => {
+    expect([...SIDEBAR_HREFS]).toEqual(["/chat", "/terminals", "/everything", PLUGINS_HREF]);
+    const s = surfaceFor(PLUGINS_HREF);
+    expect(s?.label).toBe("Plug-ins");
+    expect(s?.icon).toBe(Plug);
+    expect(s?.group).toBe("primary");
+    // Ctrl K reads SURFACES; the crumb names the page the same.
+    expect(SURFACES.filter((x) => x.href === PLUGINS_HREF)).toHaveLength(1);
+    expect(s?.aliases).toContain("plugins");
+    expect(labelForPath(PLUGINS_HREF)).toBe(PLUGINS_LABEL);
+  });
+});
+
+describe("the page", () => {
+  it("lists each thing with what it is and where it came from", async () => {
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    expect(H.gets).toEqual(["/plugins"]);
+    expect(screen.getByRole("heading", { name: "Plug-ins" })).toBeTruthy();
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((li) => li.getAttribute("data-plugin"))).toEqual(ROWS.map((r) => r.id));
+    expect(items[0].textContent).toContain("Extension · You added it");
+    expect(items[1].textContent).toContain("Extension · Set up by Iron Jarvis");
+    expect(items[2].textContent).toContain("Web service · You added it");
+    expect(items[3].textContent).toContain("Memory base");
+    expect(items[4].textContent).toContain("Program on this PC");
+  });
+
+  it("draws a switch only where the kind already has one; the others say how they are", async () => {
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    const items = within(list).getAllByRole("listitem");
+    const switches = items.map((li) => within(li).queryAllByRole("switch").length);
+    expect(switches).toEqual([1, 1, 1, 0, 0]);
+    expect(within(items[3]).getByTestId("plugin-state-memory_base").textContent).toBe("Always searched");
+    expect(within(items[4]).getByTestId("plugin-state-program").textContent).toBe("Jarvis may not use it");
+    expect(within(items[3]).getByRole("link", { name: "Open Memory" }).getAttribute("href")).toBe("/memory");
+    expect(within(items[4]).getByRole("link", { name: "Open Programs" }).getAttribute("href")).toBe(
+      "/settings?section=permissions-programs",
+    );
+    expect(within(items[0]).getByRole("switch").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("an extension's switch presses the extension's own door, then reads again", async () => {
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    const row = within(list).getAllByRole("listitem")[0];
+    await act(async () => {
+      fireEvent.click(within(row).getByRole("switch", { name: "Use ledger" }));
+    });
+    await waitFor(() => expect(H.gets).toHaveLength(2));
+    expect(H.patches).toEqual([{ path: "/mcp/servers/ledger", body: { enabled: false } }]);
+    expect(H.posts).toEqual([]);
+    expect(screen.getByTestId("plugins-note").textContent).toContain('"ledger" is off.');
+  });
+
+  it("a web service's switch presses the web service's own door", async () => {
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    const row = within(list).getAllByRole("listitem")[2];
+    await act(async () => {
+      fireEvent.click(within(row).getByRole("switch", { name: "Use Rates" }));
+    });
+    await waitFor(() => expect(H.gets).toHaveLength(2));
+    expect(H.posts).toEqual([{ path: "/integrations/rates/enable", body: { enabled: false } }]);
+    expect(H.patches).toEqual([]);
+  });
+
+  it("what a door refuses is said in its own words", async () => {
+    H.patchError = new ApiError("This extension is locked.", 409);
+    render(<PluginsPage />);
+    const list = await screen.findByTestId("plugins-list");
+    await act(async () => {
+      fireEvent.click(within(within(list).getAllByRole("listitem")[1]).getByRole("switch"));
+    });
+    await waitFor(() => expect(screen.getByTestId("plugins-note").textContent).toBe("This extension is locked."));
+  });
+
+  it("the skills from elsewhere are one line with a link to Skills, never rows", async () => {
+    H.read = read({ skills_elsewhere: 3 });
+    render(<PluginsPage />);
+    const line = await screen.findByTestId("plugins-skills-line");
+    expect(line.textContent).toContain("3 skills came from another tool's folder.");
+    expect(within(line).getByRole("link").getAttribute("href")).toBe("/skills");
+    expect(within(screen.getByTestId("plugins-list")).getAllByRole("listitem")).toHaveLength(ROWS.length);
+  });
+
+  it("nothing added: the empty state", async () => {
+    H.read = read({ plugins: [] });
+    render(<PluginsPage />);
+    const empty = await screen.findByTestId("empty-state");
+    expect(empty.textContent).toContain(EMPTY_TITLE);
+    expect(screen.queryByTestId("plugins-list")).toBeNull();
+  });
+
+  it("a store that could not be read is said by name and never shown as empty", async () => {
+    H.read = read({
+      plugins: [],
+      kinds: [{ kind: "web_service", more: false }],
+      unreadable: [{ kind: "extension", reason: "RuntimeError" }],
+    });
+    render(<PluginsPage />);
+    const line = await screen.findByTestId("plugins-unreadable-extension");
+    expect(line.textContent).toBe(unreadableWords("extension"));
+    expect(line.textContent).toContain("Your extensions couldn't be read");
+    expect(screen.queryByTestId("empty-state")).toBeNull();
+  });
+
+  it("a read that fails says so and can be tried again", async () => {
+    H.getError = new ApiError("boom", 500);
+    render(<PluginsPage />);
+    const line = await screen.findByTestId("plugins-load-failed");
+    expect(line.textContent).toContain("What you plugged in couldn't load.");
+  });
+});

@@ -38,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { BUILD_BLURB, CHAT_BLURB } from "@/lib/buildWords";
+import { PLUGINS_HREF, PLUGINS_LABEL } from "@/lib/pluginWords";
 
 /**
  * The navigation catalogue — the SINGLE source of truth for "what pages exist".
@@ -751,4 +752,6 @@ const CRUMB_LABELS: Readonly<Record<string, string>> = {
   "/lessons": "Memory",
   // Calm UI redesign S6: the directory of every surface (lib/surfaces.ts).
   "/everything": "Everything",
+  // Plug-in plan P1a: the fourth row of the left pane (lib/surfaces.ts).
+  [PLUGINS_HREF]: PLUGINS_LABEL,
 };

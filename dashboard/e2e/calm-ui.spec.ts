@@ -74,6 +74,8 @@ test("T3 — a fresh profile opens to chat with no blocking modal, and the mock 
 // switch holds the coding sessions). 2026-12-18 (moved on purpose): four
 // items; Projects is the icon in the dock at the sidebar's foot.
 // 2026-12-19 (moved on purpose): three; Settings is the gear beside it.
+// 2026-12-19 (moved on purpose, plug-in plan P1a): four; Plug-ins is the
+// fourth row, under Everything.
 test("T1 — home is a chat: ≤ 4 sidebar items, no dashboard or grid, the composer focused", async ({ page }) => {
   await page.goto("/?new=1");
   const box = composer(page);
@@ -81,7 +83,7 @@ test("T1 — home is a chat: ≤ 4 sidebar items, no dashboard or grid, the comp
   await expect(box).toBeFocused();
   const items = page.getByTestId("sidebar-nav").locator('a[data-testid^="sidebar-nav-"]:not([data-pinned])');
   expect(await items.count()).toBeLessThanOrEqual(4);
-  await expect(items).toHaveText(["Chat", "Build", "Everything"]);
+  await expect(items).toHaveText(["Chat", "Build", "Everything", "Plug-ins"]);
   // Projects: the dock's icon, then "All projects" (two clicks from home).
   await page.getByTestId("sidebar-dock-projects").click();
   await expect(page.getByTestId("sidebar-projects-all")).toHaveAttribute("href", "/projects");

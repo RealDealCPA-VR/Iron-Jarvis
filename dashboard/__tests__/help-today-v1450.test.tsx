@@ -79,7 +79,7 @@ afterEach(() => {
 describe("Help leads with the sidebar's places", () => {
   it("holds exactly the sidebar's places, in its order", () => {
     expect(HELP_PLACES.map((p) => p.href)).toEqual([...SIDEBAR_HREFS]);
-    expect(HELP_PLACES.map((p) => p.title)).toEqual(["Chat", "Build", "Everything"]);
+    expect(HELP_PLACES.map((p) => p.title)).toEqual(["Chat", "Build", "Everything", "Plug-ins"]);
     expect(HELP_PLACES[0].desc).toMatch(/Chat \| Code/);
   });
 

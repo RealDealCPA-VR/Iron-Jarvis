@@ -50,7 +50,13 @@ export const RETIRED: readonly Retired[] = [
   { word: "pack", re: /\bpacks?\b/i, use: "extension (an MCP server); Pack is reserved for the staff bundle" },
   // v1.360.0 integrate (lane 10C note C): VOCABULARY.md retired "plug-in"
   // (v1.216.0) but no row held it, so none of the three scans could see it.
-  { word: "plug-in", re: /\bplug-ins?\b/i, use: "extension" },
+  // Plug-in plan P1a (v1.772.0): "plug-in" now names the WHOLE thing a user
+  // added from outside (an extension may be one part of it), shown only by
+  // the Plug-ins row and page: `isPluginSurface` is the only place it may be
+  // said. Everywhere else, and on every extension page, an extension is never
+  // called a plug-in. Kept a plain row ON PURPOSE: the two Python scans parse
+  // these rows (not the scope), so a daemon sentence still never says it.
+  { word: "plug-in", re: /\bplug-ins?\b/i, use: "extension (a plug-in is only what the Plug-ins page lists)", scope: (f) => !isPluginSurface(f) },
   { word: "connector", re: /\bconnectors?\b/i, use: "connection" },
   { word: "memory source", re: /\bmemory[ -]sources?\b/i, use: "memory base" },
   { word: "brain", re: /\bbrains?\b/i, use: "memory base, or Iron Jarvis" },
@@ -285,6 +291,12 @@ export function isModelServerSurface(file: string): boolean {
     file === "lib/modelServers.ts" ||
     file === "lib/nav.ts"
   );
+}
+
+/** Plug-in plan P1a: the Plug-ins row's words and its page, the only
+ *  dashboard files that may say "plug-in" (VOCABULARY.md). */
+export function isPluginSurface(file: string): boolean {
+  return file === "lib/pluginWords.ts" || file.startsWith("app/plugins/") || file.startsWith("components/plugins/");
 }
 
 /** v1.455.0 (Wave E, item 1): the model-server words, scoped (see above). */

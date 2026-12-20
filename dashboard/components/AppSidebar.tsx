@@ -41,7 +41,7 @@ import { SIDEBAR_W, useSidebarHidden } from "@/lib/sidebarState";
  * runs to the window's top edge (components/TitleBar, 2026-12-18):
  *
  *   ( + New chat )                     the sidebar's one primary action
- *   Chat · Build · Everything          three items (the cap is four)
+ *   Chat · Build · Everything · Plug-ins   four items (the cap; never a fifth)
  *   (your pins, up to three)           added on Everything; none by default
  *   THE MODULE'S LIST                  on the chat surface: Chat's own thread
  *                                      list (portaled in, the drawer too);

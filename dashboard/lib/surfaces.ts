@@ -1,8 +1,9 @@
-import { Code2, House, Layers, LayoutGrid, Moon, Store } from "lucide-react";
+import { Code2, House, Layers, LayoutGrid, Moon, Plug, Store } from "lucide-react";
 import { FEATURE_ROWS, type FeatureRow } from "@/lib/featureRows";
 import { NAV_ENTRIES, NON_RAIL_ENTRIES, type NavEntry } from "@/lib/nav";
 import { CODE_VIEW_HREF } from "@/lib/chatSurface";
 import { CODE_BLURB, CODING_VIEW_NAME } from "@/lib/buildWords";
+import { PLUGINS_ALIASES, PLUGINS_BLURB, PLUGINS_HREF, PLUGINS_LABEL } from "@/lib/pluginWords";
 
 /**
  * THE SURFACE MANIFEST (calm UI redesign S6, AUDIT §4.2-4.3).
@@ -55,8 +56,15 @@ export interface Surface extends NavEntry {
  *  Its way in from the sidebar is the gear beside the Projects icon
  *  (AppSidebar's SidebarSettings: a link, always drawn, in the rail and the
  *  phone drawer). The page is on Everything (Setup) and in Ctrl K, and can be
- *  pinned like any other. */
-export const SIDEBAR_HREFS = ["/chat", "/terminals", "/everything"] as const;
+ *  pinned like any other.
+ *
+ *  2026-12-19 (plug-in plan P1a; the owner, verbatim: "I'd make the plugins
+ *  door part of the left pane at the top below everything with the
+ *  appropriate logo next to it. This will allow the user to toggle on or off
+ *  plugins they added based on the need and project."): Plug-ins is the
+ *  fourth row, directly under Everything, with the plug icon. Four rows is
+ *  the brief's T1 cap: never a fifth. */
+export const SIDEBAR_HREFS = ["/chat", "/terminals", "/everything", PLUGINS_HREF] as const;
 
 /** v1.406.0 (part 5): the automation and admin rooms that must never be
  *  sidebar items (they stay on Everything and in Ctrl K). */
@@ -101,6 +109,8 @@ const GROUP_OF: Readonly<Record<string, SurfaceGroup>> = {
   "/terminals": "primary",
   [CODE_VIEW_HREF]: "primary",
   "/everything": "primary",
+  // Plug-in plan P1a: the fourth row (see SIDEBAR_HREFS).
+  [PLUGINS_HREF]: "primary",
   // The sidebar's dock icon is its way in (see SIDEBAR_HREFS); listed here so
   // it is on Everything too, where it can be pinned.
   "/projects": "work",
@@ -155,6 +165,15 @@ const EXTRA_ENTRIES: NavEntry[] = [
     icon: LayoutGrid,
     aliases: ["all pages", "all tools", "modules", "directory of pages", "more", "apps", "everything else"],
     blurb: "Every part of Iron Jarvis on one page, grouped, each with one line about what it is for.",
+  },
+  {
+    // Plug-in plan P1a: what the user added from outside, each with the
+    // on/off switch its kind already has (lib/pluginWords holds the words).
+    href: PLUGINS_HREF,
+    label: PLUGINS_LABEL,
+    icon: Plug,
+    aliases: PLUGINS_ALIASES,
+    blurb: PLUGINS_BLURB,
   },
   {
     // v1.406.0 (part 1): the chat page's Code view — the coding sessions,

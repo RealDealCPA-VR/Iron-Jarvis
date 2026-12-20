@@ -55,13 +55,14 @@ describe("the sidebar's items", () => {
   // the sidebar's dock is its way in (sidebar-dock.test, sidebar-v1321).
   // 2026-12-19 (moved on purpose, the owner): no Settings row either; the
   // gear beside the Projects icon is its way in (sidebar-v1321).
-  it("are Chat, Build, Everything — and no automation or admin room", () => {
+  // Plug-in plan P1a (moved on purpose, the owner): Plug-ins is the fourth.
+  it("are Chat, Build, Everything, Plug-ins — and no automation or admin room", () => {
     render(<AppSidebar />);
     const navEl = screen.getByTestId("sidebar-nav");
     const hrefs = within(navEl)
       .getAllByRole("link")
       .map((a) => a.getAttribute("href"));
-    expect(hrefs).toEqual(["/chat", "/terminals", "/everything"]);
+    expect(hrefs).toEqual(["/chat", "/terminals", "/everything", "/plugins"]);
     for (const room of SIDEBAR_EXCLUDED) {
       expect(hrefs, room).not.toContain(room);
       expect((SIDEBAR_HREFS as readonly string[]).includes(room), room).toBe(false);

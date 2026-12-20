@@ -70,7 +70,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("the sidebar's items", () => {
-  it("a fresh profile shows exactly Chat, Build and Everything", async () => {
+  it("a fresh profile shows exactly Chat, Build, Everything and Plug-ins", async () => {
     render(<AppSidebar />);
     const navEl = screen.getByTestId("sidebar-nav");
     const labels = within(navEl)
@@ -81,7 +81,9 @@ describe("the sidebar's items", () => {
     // the dock at the foot is the way in (the next test).
     // 2026-12-19 (moved on purpose, the owner): no Settings row; the gear
     // beside the Projects icon is the way in (the tests after it).
-    expect(labels).toEqual(["Chat", "Build", "Everything"]);
+    // 2026-12-19 (moved on purpose, the owner, plug-in plan P1a): Plug-ins is
+    // the fourth row, under Everything.
+    expect(labels).toEqual(["Chat", "Build", "Everything", "Plug-ins"]);
     expect(within(navEl).queryByTestId("sidebar-pins")).toBeNull();
   });
 
@@ -350,7 +352,8 @@ describe("the phone drawer and the title bar", () => {
       .getAllByRole("link")
       .map((a) => a.textContent);
     // v1.406.0 (part 1 + 5, moved on purpose): Chat leads (its Code switch).
-    expect(labels).toEqual(["Chat", "Build", "Everything"]);
+    // Plug-in plan P1a (moved on purpose): Plug-ins is the fourth row.
+    expect(labels).toEqual(["Chat", "Build", "Everything", "Plug-ins"]);
     expect(within(drawer).getByRole("group", { name: /theme/i })).toBeTruthy();
   });
 

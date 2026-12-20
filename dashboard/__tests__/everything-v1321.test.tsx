@@ -89,9 +89,13 @@ describe("the surface manifest", () => {
   // 2026-12-19 (moved on purpose, the owner): THREE. Settings left the rows
   // too (the gear beside the Projects icon is its way in) and is on
   // Everything, under Setup.
-  it("the sidebar has at most four items: Chat, Build, Everything", () => {
+  // 2026-12-19 (moved on purpose, the owner, plug-in plan P1a): FOUR. Plug-ins
+  // is the fourth row, directly under Everything, with the plug icon. The cap
+  // is four: never a fifth.
+  it("the sidebar has at most four items: Chat, Build, Everything, Plug-ins", () => {
     expect(SIDEBAR_HREFS.length).toBeLessThanOrEqual(4);
-    expect([...SIDEBAR_HREFS]).toEqual(["/chat", "/terminals", "/everything"]);
+    expect([...SIDEBAR_HREFS]).toEqual(["/chat", "/terminals", "/everything", "/plugins"]);
+    expect(surfaceFor("/plugins")?.group).toBe("primary");
     for (const h of SIDEBAR_HREFS) expect(surfaceFor(h)).toBeTruthy();
     expect(surfaceFor("/projects")?.group).toBe("work");
     expect(surfaceFor("/settings")?.group).toBe("setup");

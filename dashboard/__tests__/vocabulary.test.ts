@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { ALL_RETIRED, RETIRED, readableCopy, retiredHits, scannedFiles } from "./helpers/retiredWords";
+import { ALL_RETIRED, RETIRED, isPluginSurface, readableCopy, retiredHits, scannedFiles } from "./helpers/retiredWords";
 
 /**
  * One name per concept (v1.113.0).
@@ -108,6 +108,10 @@ describe("MCP servers are 'plug-ins' — 'Pack' is reserved for the staff bundle
     // A half-done rename is worse than either name: the app would say two
     // words for one thing, which is the exact failure this file exists to
     // prevent. Comments and aliases are allowed; rendered strings are not.
+    // Plug-in plan P1a (v1.772.0): "plug-in" now names the whole thing a user
+    // added from outside, on the Plug-ins row and page only (the next test).
+    // These pages, the extension pages first, still never call an extension
+    // a plug-in.
     for (const f of [
       "components/settings/pages/ToolsPage.tsx",
       "components/settings/pages/ConnectionsPage.tsx",
@@ -127,6 +131,34 @@ describe("MCP servers are 'plug-ins' — 'Pack' is reserved for the staff bundle
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*\/\/.*$/gm, "");
       expect(code).not.toMatch(/Plug-in|Plug-ins/);
+    }
+  });
+});
+
+describe("plug-in is said only by the Plug-ins row and page (plug-in plan P1a)", () => {
+  it("the word is retired on every other surface, the extension pages included", () => {
+    const PROBE = 'export const x = "Your Plug-ins are here.";';
+    for (const f of ["lib/pluginWords.ts", "app/plugins/page.tsx", "components/plugins/PluginsList.tsx"]) {
+      expect(isPluginSurface(f), f).toBe(true);
+      expect(retiredHits(f, PROBE).filter((h) => h.word === "plug-in"), f).toEqual([]);
+    }
+    for (const f of [
+      "components/settings/pages/ToolsPage.tsx",
+      "components/tools/PackSwitch.tsx",
+      "lib/extensionWords.ts",
+      "lib/nav.ts",
+      "lib/surfaces.ts",
+      "lib/helpPlaces.ts",
+      "components/AppSidebar.tsx",
+      "app/pluginsx/page.tsx",
+    ]) {
+      expect(isPluginSurface(f), f).toBe(false);
+      expect(retiredHits(f, PROBE).map((h) => h.word), f).toContain("plug-in");
+    }
+  });
+  it("the row, Help and Ctrl K take the word from the one words module", () => {
+    for (const f of ["lib/nav.ts", "lib/surfaces.ts", "lib/helpPlaces.ts"]) {
+      expect(read(f), f).toContain('from "@/lib/pluginWords"');
     }
   });
 });

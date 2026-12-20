@@ -1,0 +1,125 @@
+/**
+ * The Plug-ins row and page's words (plug-in plan P1a,
+ * docs/PACKS-PLAN-2026-12-19.md) — with app/plugins/ and components/plugins/,
+ * the only dashboard files that may say "plug-in" (dashboard/__tests__/helpers/
+ * retiredWords.ts isPluginSurface).
+ *
+ * VOCABULARY.md: a plug-in is anything the user added from OUTSIDE Iron
+ * Jarvis (an extension, a web service, a memory base, a program on this PC);
+ * an extension may be one PART of a plug-in, and an extension's own pages
+ * never call it a plug-in. "Pack" is never shown.
+ *
+ * The owner's decision (2026-12-19), verbatim: "I'd make the plugins door
+ * part of the left pane at the top below everything with the appropriate
+ * logo next to it. This will allow the user to toggle on or off plugins they
+ * added based on the need and project."
+ */
+
+/** The page, and its read (`GET /plugins`, daemon/routes/plugins.py). */
+export const PLUGINS_HREF = "/plugins";
+export const PLUGINS_PATH = "/plugins";
+
+/** The row's and the page's name. */
+export const PLUGINS_LABEL = "Plug-ins";
+/** Ctrl K and Everything's one line (at most 120 characters). */
+export const PLUGINS_BLURB = "Everything you added from outside, each with its on/off switch where it has one.";
+/** What people type for it (Ctrl K). */
+export const PLUGINS_ALIASES: string[] = [
+  "plugins",
+  "plug ins",
+  "add-ons",
+  "what I added",
+  "things I connected",
+  "turn a plugin on or off",
+];
+/** Under the page's title. */
+export const PLUGINS_SUBTITLE =
+  "Everything you added to Iron Jarvis from outside, in one list. Switch one off when you don't need it.";
+/** Help's line for the row. */
+export const PLUGINS_HELP_DESC =
+  "Everything you added from outside — extensions, web services, memory bases, programs — with their switches.";
+
+/** The kinds the page lists, in its order (the read's own order). */
+export type PluginKind = "extension" | "web_service" | "memory_base" | "program";
+export const PLUGIN_KINDS: readonly PluginKind[] = ["extension", "web_service", "memory_base", "program"];
+
+/** What each kind is, in plain words. */
+export const KIND_WORDS: Readonly<Record<PluginKind, string>> = {
+  extension: "Extension",
+  web_service: "Web service",
+  memory_base: "Memory base",
+  program: "Program on this PC",
+};
+
+/** Each kind's plural, in a sentence ("Your extensions couldn't be read"). */
+export const KIND_PLURAL: Readonly<Record<string, string>> = {
+  extension: "Your extensions",
+  web_service: "Your web services",
+  memory_base: "Your memory bases",
+  program: "Your programs on this PC",
+  skill: "Your skills",
+};
+
+/** Where a thing came from (the record's own `origin`). */
+export function originWords(origin: string): string {
+  switch (origin) {
+    case "yours":
+      return "You added it";
+    case "came_with_app":
+      return "Set up by Iron Jarvis";
+    case "elsewhere":
+      return "From another tool's folder";
+    case "jarvis":
+      return "Made by Jarvis";
+    default:
+      return "Where it came from isn't recorded";
+  }
+}
+
+/** The page where each kind is managed, by its own name. */
+export const PLACE_WORDS: Readonly<Record<PluginKind, string>> = {
+  extension: "Open Tools",
+  web_service: "Open Connections",
+  memory_base: "Open Memory",
+  program: "Open Programs",
+};
+
+/** A row with no on/off door: how it is, in its own page's words. */
+export function stateWords(kind: PluginKind, on: boolean): string {
+  if (kind === "memory_base") return "Always searched";
+  if (kind === "program") return on ? "Jarvis may use it" : "Jarvis may not use it";
+  return on ? "On" : "Off";
+}
+
+/** A web service's switch, on hover (an extension's switch keeps its own
+ *  page's words: lib/extensionWords). */
+export function webServiceSwitchTitle(on: boolean): string {
+  return on
+    ? "On: chats and agents can use it. Switch off to pause it without losing its settings."
+    : "Off: it is paused. Switch on to use it again; nothing needs typing again.";
+}
+/** What a web service's switch did, in words. */
+export function webServiceSwitchedWords(name: string, on: boolean): string {
+  return on ? `"${name}" is on.` : `"${name}" is off. Its settings are kept.`;
+}
+
+/** The one quiet line for the skills from elsewhere. */
+export function skillsLine(n: number): string {
+  return n === 1 ? "1 skill came from another tool's folder." : `${n} skills came from another tool's folder.`;
+}
+export const SKILLS_LINK = "See them on Skills";
+
+/** Nothing added yet. */
+export const EMPTY_TITLE = "Nothing plugged in yet";
+export const EMPTY_BODY =
+  "When you add an extension, a web service, a memory base or a program on this PC, it shows here with its switch.";
+
+/** A store that could not be read: never shown as empty. */
+export function unreadableWords(kind: string): string {
+  return `${KIND_PLURAL[kind] ?? "Some of what you added"} couldn't be read just now, so they aren't listed. That doesn't mean there are none.`;
+}
+/** A kind whose read was cut. */
+export const MORE_WORDS = "Only the first part is listed here; the rest are on their own page.";
+
+/** The whole read failed. */
+export const LOAD_THING = "What you plugged in";
