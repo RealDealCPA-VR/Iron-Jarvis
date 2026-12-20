@@ -49,7 +49,7 @@ import asyncio
 import json
 import logging
 import re
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -66,6 +66,15 @@ _CHANNEL_ID_RX = re.compile(r"[CG][A-Z0-9]{6,}")
 _MENTION_RX = re.compile(r"<@[A-Z0-9]+(?:\|[^>]*)?>")
 #: How many ``(channel, ts)`` pairs are remembered to drop Slack's second copy.
 _SEEN_MAX = 256
+#: How many envelope keys (Slack's ``event_id``, else the message's own
+#: ``(type, channel, ts)``) the pump remembers to drop a REDELIVERY: the same
+#: bound as the Events API route's ring (``routes/comm._slack_event_is_new``).
+_DELIVERED_MAX = 2048
+#: When the pump is told to stop (not cancelled), how long it lets envelopes it
+#: already acked finish before it cancels them.
+_DRAIN_S = 30.0
+#: When the pump ends, how long it waits for the work it cancelled to unwind.
+_UNWIND_S = 10.0
 #: R0.3: the one message subtype that is still the person talking — a
 #: message with files. Every other subtype (an edit, a join, a bot's post)
 #: is still dropped.
@@ -128,6 +137,22 @@ def slack_files(event: dict) -> "tuple[list[InboundFile], int]":
         except Exception:  # noqa: BLE001 — one odd entry is one file not opened
             missing += 1
     return out, missing
+
+
+def not_handled_words(texts: "list[str]") -> str:
+    """What a person hears when Jarvis stopped listening to Slack before it
+    started on what they sent (``SlackSocketMode._say_not_handled``)."""
+    if len(texts) > 1:
+        return (f"I stopped listening to Slack before I could answer your last "
+                f"{len(texts)} messages. Send them again if you still want them.")
+    words = " ".join((texts[0] if texts else "").split())
+    if not words:
+        return ("I stopped listening to Slack before I could answer your last "
+                "message. Send it again if you still want it.")
+    if len(words) > 80:
+        words = words[:79].rstrip() + "…"
+    return (f"I stopped listening to Slack before I could answer '{words}'. "
+            "Send it again if you still want it.")
 
 
 def _now() -> str:
@@ -234,6 +259,16 @@ class SlackSocketMode:
         #: destination name -> the bot's own Slack user id ("" = unknown).
         self._bot_user: dict[str, str] = {}
         self._seen: OrderedDict[tuple[str, str], None] = OrderedDict()
+        #: Envelope keys already handed on (``_first_delivery``): Slack
+        #: redelivers an envelope it thinks was not acked in time, with
+        #: ``retry_attempt`` > 0, and a redelivery must never run a turn twice.
+        self._delivered: OrderedDict[tuple[str, str], None] = OrderedDict()
+        #: Per conversation ``(destination, Slack channel, sender)``: the
+        #: envelopes waiting, in arrival order, and the ONE task working them.
+        #: The pump only reads and acks; each conversation's turns run here,
+        #: one at a time, so a long turn never holds up Slack's 3 s ack.
+        self._lanes: dict[tuple[str, str, str], deque[dict]] = {}
+        self._lane_tasks: dict[tuple[str, str, str], asyncio.Task] = {}
         #: v1.229.0: loop-health seam — ``(True, None)`` on a real connect,
         #: ``(False, exc)`` on every drop/refused dial. The daemon used to
         #: record ``slack_socket`` healthy when it ARMED this pump, and the
@@ -363,6 +398,240 @@ class SlackSocketMode:
         while len(self._seen) > _SEEN_MAX:
             self._seen.popitem(last=False)
         return True
+
+    # -- redeliveries and conversations (the pump's two keys) -----------------
+    @staticmethod
+    def _delivery_key(envelope: dict) -> str:
+        """What makes an envelope the SAME delivery when Slack sends it again:
+        Slack's ``event_id`` (one per event, kept on every retry), else the
+        message's own ``(type, subtype, channel, ts)``, else a press's
+        ``action_ts``. Never ``(channel, ts)`` alone: a mention arrives as a
+        ``message`` AND an ``app_mention`` with one ts, two events that
+        ``process_envelope`` tells apart itself (``_first_copy``). "" when
+        nothing identifies it (it is then never dropped here)."""
+        payload = envelope.get("payload")
+        if not isinstance(payload, dict):
+            return ""
+        if envelope.get("type") == "interactive":
+            actions = payload.get("actions") or []
+            action = actions[0] if isinstance(actions, list) and actions else {}
+            action_ts = str((action or {}).get("action_ts") or "") if isinstance(action, dict) else ""
+            if not action_ts:
+                return ""
+            user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+            return f"press:{user.get('id') or ''}:{action_ts}"
+        event_id = str(payload.get("event_id") or "")
+        if event_id:
+            return f"event:{event_id}"
+        event = payload.get("event")
+        if not isinstance(event, dict) or not event.get("ts"):
+            return ""
+        return (
+            f"message:{event.get('type') or ''}:{event.get('subtype') or ''}:"
+            f"{event.get('channel') or ''}:{event.get('ts')}"
+        )
+
+    def _first_delivery(self, name: str, envelope: dict) -> bool:
+        """True the first time this envelope's delivery key is seen on
+        destination ``name``; a redelivery (``retry_attempt`` > 0 of an event
+        already handed on) is False. Bounded, like the Events API's ring."""
+        key = self._delivery_key(envelope)
+        if not key:
+            return True
+        seen = (name, key)
+        if seen in self._delivered:
+            return False
+        self._delivered[seen] = None
+        while len(self._delivered) > _DELIVERED_MAX:
+            self._delivered.popitem(last=False)
+        return True
+
+    @staticmethod
+    def _conversation(envelope: dict) -> tuple[str, str]:
+        """``(Slack channel, sender)`` an envelope belongs to: its turns run in
+        arrival order, one at a time, as the poller's own per-sender lock
+        (``InboundPoller._identity_lock``) would run them."""
+        try:
+            payload = envelope.get("payload") or {}
+            if envelope.get("type") == "interactive":
+                return (
+                    str(((payload.get("channel") or {}).get("id")) or ""),
+                    str(((payload.get("user") or {}).get("id")) or ""),
+                )
+            event = payload.get("event") or {}
+            return (str(event.get("channel") or ""), str(event.get("user") or ""))
+        except Exception:  # noqa: BLE001 - an odd envelope still gets a lane
+            return ("", "")
+
+    def _hand_on(self, name: str, envelope: dict) -> None:
+        """Queue ``envelope`` on its conversation's lane and make sure one task
+        is working that lane. Never awaits: the pump goes straight back to
+        reading (and acking) the socket."""
+        key = (name, *self._conversation(envelope))
+        lane = self._lanes.get(key)
+        if lane is None:
+            lane = self._lanes[key] = deque()
+        lane.append(envelope)
+        if key not in self._lane_tasks:
+            # Held in ``_lane_tasks`` until it ends (never garbage-collected
+            # mid-turn); its own ``finally`` takes it out.
+            self._lane_tasks[key] = asyncio.create_task(
+                self._work_lane(key), name=f"slack-socket-lane-{name}"
+            )
+
+    async def _work_lane(self, key: tuple[str, str, str]) -> None:
+        """Handle one conversation's envelopes in arrival order until none are
+        left. A turn that raises is logged and the next one still runs; a
+        cancel (the pump ended) is :meth:`_cut_lanes`'s, which has already
+        taken what was waiting."""
+        name = key[0]
+        lane = self._lanes.get(key) or deque()
+        try:
+            while lane:
+                envelope = lane.popleft()
+                try:
+                    await self.process_envelope(name, envelope)
+                except Exception:  # noqa: BLE001 — one bad turn ≠ a dead pump
+                    log.exception("slack socket event failed on %r", name)
+        finally:
+            # No await between the empty check and here: an envelope queued
+            # meanwhile would have found this task still in ``_lane_tasks``.
+            # Only this lane's own entries: once cut, a new envelope for the
+            # same conversation has started a lane of its own.
+            if self._lane_tasks.get(key) is asyncio.current_task():
+                del self._lane_tasks[key]
+            if self._lanes.get(key) is lane:
+                del self._lanes[key]
+
+    def _lanes_of(self, name: str) -> list[asyncio.Task]:
+        return [t for k, t in self._lane_tasks.items() if k[0] == name and not t.done()]
+
+    def _cut_lanes(self, name: str) -> tuple[list[asyncio.Task], list[dict]]:
+        """Take every lane of destination ``name`` out at once, cancel its
+        task, and return the tasks and the envelopes that never started. Never
+        awaits, so nothing can join a lane that is being cancelled: an
+        envelope that arrives after this starts a fresh lane."""
+        dropped: list[dict] = []
+        for key in [k for k in self._lanes if k[0] == name]:
+            lane = self._lanes.pop(key)
+            dropped.extend(lane)
+            lane.clear()
+        tasks: list[asyncio.Task] = []
+        for key in [k for k in self._lane_tasks if k[0] == name]:
+            task = self._lane_tasks.pop(key)
+            if not task.done():
+                task.cancel()
+                tasks.append(task)
+        return tasks, dropped
+
+    async def _end_lanes(self, name: str, *, drain: bool) -> None:
+        """The pump for ``name`` is ending: with ``drain`` (told to stop, not
+        cancelled) let what was already acked finish for up to
+        :data:`_DRAIN_S`. Then, ALWAYS (a cancel during that wait included),
+        cut every lane (:meth:`_cut_lanes`), wait up to :data:`_UNWIND_S` for
+        the cancelled turns to unwind, so the next pump never starts beside
+        this one's turns, and tell each person whose acked message never
+        started that it was not answered (:meth:`_say_not_handled`)."""
+        try:
+            if drain:
+                live = self._lanes_of(name)
+                if live:
+                    await asyncio.wait(live, timeout=_DRAIN_S)
+        finally:
+            tasks, dropped = self._cut_lanes(name)
+            if tasks:
+                await asyncio.wait(tasks, timeout=_UNWIND_S)
+            if dropped:
+                log.warning(
+                    "slack socket on %r stopped with %d message(s) not handled",
+                    name, len(dropped),
+                )
+                await self._say_not_handled(name, dropped)
+
+    def _answer_to(self, name: str, ch: Any, envelope: dict) -> "tuple[str, str] | None":
+        """Where an envelope's answer would have gone, and its words:
+        ``(chat_id, text)``, or None when it would not have been answered (a
+        bot, a sender the allowlist refuses, a channel message that only fires
+        rules, the ``message`` copy of a mention elsewhere). The same routing
+        as :meth:`process_envelope` and :meth:`process_press`, read without
+        running anything, so a stranger is never written to."""
+        payload = envelope.get("payload")
+        if not isinstance(payload, dict):
+            return None
+        own = self._own.get(name)
+        if envelope.get("type") == "interactive":
+            if payload.get("type") != "block_actions":
+                return None
+            user = str(((payload.get("user") or {}).get("id")) or "")
+            channel = str(((payload.get("channel") or {}).get("id")) or "")
+            if not user or not ch.is_authorized(user):
+                return None
+            if channel.startswith("D"):
+                return user, ""
+            if own and channel == own:
+                message = payload.get("message") or {}
+                container = payload.get("container") or {}
+                thread = str(message.get("thread_ts") or container.get("thread_ts")
+                             or container.get("message_ts") or message.get("ts") or "")
+                return (f"{channel}|{thread}", "") if thread else None
+            return None
+        if envelope.get("type") != "events_api":
+            return None
+        event = payload.get("event")
+        if not isinstance(event, dict):
+            return None
+        etype = event.get("type")
+        subtype = event.get("subtype")
+        if etype not in ("message", "app_mention") or (subtype and subtype != FILE_SHARE):
+            return None
+        user = str(event.get("user") or "")
+        if not user or event.get("bot_id") or user == self._bot_user.get(name, ""):
+            return None
+        if not ch.is_authorized(user):
+            return None
+        text = self._clean(str(event.get("text") or ""))
+        if event.get("channel_type") == "im":
+            return user, text
+        channel = str(event.get("channel") or "")
+        if own and channel == own:
+            return f"{channel}|{event.get('thread_ts') or event.get('ts') or ''}", text
+        if etype == "app_mention":
+            return user, text
+        return None
+
+    async def _say_not_handled(self, name: str, dropped: list[dict]) -> None:
+        """One short message per conversation whose acked message(s) never
+        started because the pump ended (an app update, a restart, a Slack
+        setting changed): Slack will not send them again, since they were
+        acked, so the person is told to send them again rather than hear
+        nothing. Through the destination's own ``send``, where the answer
+        would have gone; bounded by :data:`_UNWIND_S`; never raises."""
+        ch = self.notifier.get(name)
+        if ch is None:
+            return
+        notices: dict[str, list[str]] = {}
+        for envelope in dropped:
+            try:
+                where = self._answer_to(name, ch, envelope)
+            except Exception:  # noqa: BLE001 - an odd envelope is one notice fewer
+                where = None
+            if where is not None:
+                notices.setdefault(where[0], []).append(where[1])
+        if not notices:
+            return
+        prefix = str(getattr(self.poller, "reply_prefix", "") or "")
+
+        async def _send_all() -> None:
+            for chat_id, texts in notices.items():
+                try:
+                    await asyncio.to_thread(ch.send, prefix + not_handled_words(texts),
+                                            chat_id=chat_id)
+                except Exception:  # noqa: BLE001 - the log line below still lands
+                    log.warning("slack socket on %r: could not say a message was "
+                                "not answered", name, exc_info=True)
+
+        sender = asyncio.create_task(_send_all(), name=f"slack-socket-notice-{name}")
+        await asyncio.wait({sender}, timeout=_UNWIND_S)
 
     @staticmethod
     def _clean(text: str) -> str:
@@ -536,7 +805,16 @@ class SlackSocketMode:
 
     # -- the pump --------------------------------------------------------------
     async def run_channel(self, name: str, app_token: str, *, stop: asyncio.Event) -> None:
-        """Connect + pump envelopes for one channel; reconnects with backoff."""
+        """Connect + pump envelopes for one channel; reconnects with backoff.
+
+        The pump only READS and ACKS: each envelope is acked at once, a
+        redelivery of one already handed on is dropped (``_first_delivery``),
+        and the rest go to their conversation's lane (``_hand_on``), where the
+        turns run one at a time in arrival order. A long turn used to be
+        awaited right here, so nothing else was acked within Slack's 3 s,
+        Slack sent it again, and a second DM ran twice. Lanes outlive a
+        reconnect; when the pump ends they are drained (told to stop) or
+        cancelled (cancelled)."""
         try:
             import websockets
         except Exception as exc:  # pragma: no cover — bundled via uvicorn[standard]
@@ -544,6 +822,14 @@ class SlackSocketMode:
             self._tick(False, exc)
             return
         connect = self._ws_connect or websockets.connect
+        drain = False
+        try:
+            await self._pump(name, app_token, connect, stop=stop)
+            drain = True
+        finally:
+            await self._end_lanes(name, drain=drain)
+
+    async def _pump(self, name: str, app_token: str, connect: Any, *, stop: asyncio.Event) -> None:
         delay = 2.0
         while not stop.is_set():
             try:
@@ -569,16 +855,25 @@ class SlackSocketMode:
                             envelope = json.loads(raw)
                         except Exception:  # noqa: BLE001
                             continue
+                        if not isinstance(envelope, dict):
+                            continue
                         etype = envelope.get("type")
                         if etype == "disconnect":
                             break  # Slack is rotating the socket — reconnect
                         env_id = envelope.get("envelope_id")
-                        if env_id:  # ACK FIRST (3s deadline), then handle
+                        if env_id:  # ACK FIRST (3s deadline), then hand on
                             await ws.send(json.dumps({"envelope_id": env_id}))
-                        try:
-                            await self.process_envelope(name, envelope)
-                        except Exception:  # noqa: BLE001 — one bad event ≠ dead socket
-                            log.exception("slack socket event failed on %r", name)
+                        if not self._first_delivery(name, envelope):
+                            # Slack sent it again (``retry_attempt``): acked
+                            # above so it stops, never run a second time.
+                            _note(name, last_event_at=_now())
+                            log.info(
+                                "slack socket on %r dropped a redelivery (retry %s, %s)",
+                                name, envelope.get("retry_attempt"),
+                                envelope.get("retry_reason") or "no reason",
+                            )
+                            continue
+                        self._hand_on(name, envelope)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — reconnect with backoff
