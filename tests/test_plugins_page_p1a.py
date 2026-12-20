@@ -42,6 +42,16 @@ def seeded(app):
 
     save_skill(Path(platform.config.home) / "skills", "Borrowed steps", "From GitHub", "Body.", created_by="github")
     platform.skills.repopulate(Path(platform.config.home))
+    # Programs at the two answers the seed lacks (it has "act" and "off"),
+    # and one whose saved answer the Programs store does not know.
+    from sqlmodel import Session
+
+    from iron_jarvis.desktop.programs import DesktopApp
+
+    with Session(platform.engine) as db:
+        db.add(DesktopApp(program_path="c:/apps/viewer/viewer.exe", name="Viewer", access="read"))
+        db.add(DesktopApp(program_path="c:/apps/odd/odd.exe", name="Odd", access="maybe"))
+        db.commit()
     return app
 
 
@@ -67,6 +77,7 @@ def test_it_lists_only_what_was_added_from_outside(seeded):
         ("web_service", next(i for k, i in rows if k == "web_service")),
         ("memory_base", "customers"),
         ("program", "c:/apps/ledger/ledger.exe"), ("program", "c:/apps/notes/notes.exe"),
+        ("program", "c:/apps/viewer/viewer.exe"), ("program", "c:/apps/odd/odd.exe"),
     }
     assert [r["name"] for r in body["plugins"] if r["kind"] == "web_service"] == ["Rates"]
     # Made here, or shipped as an example: never a row.
@@ -83,9 +94,59 @@ def test_it_lists_only_what_was_added_from_outside(seeded):
     notes = rows[("program", "c:/apps/notes/notes.exe")]
     assert notes["on"] is False and notes["name"] == "notes.exe"
     assert rows[("program", "c:/apps/ledger/ledger.exe")]["name"] == "Ledger"
+    # Only a program carries an answer.
+    assert {r["access"] for r in body["plugins"] if r["kind"] != "program"} == {None}
     # Names only: nothing planted in an address, command, argument,
     # instruction or publisher reaches the answer.
     assert PLANTED not in str(body)
+
+
+def test_a_program_says_its_real_answer_as_the_programs_page_reads_it(seeded):
+    rows = _rows(_get(seeded))
+    answers = {i: (r["access"], r["on"]) for (k, i), r in rows.items() if k == "program"}
+    assert answers == {
+        "c:/apps/ledger/ledger.exe": ("act", True),
+        "c:/apps/viewer/viewer.exe": ("read", True),
+        "c:/apps/notes/notes.exe": ("off", False),
+        # An answer the store does not know reads off, as on the Programs
+        # page (the inventory alone would call it on).
+        "c:/apps/odd/odd.exe": ("off", False),
+    }
+    # The same answers the Programs page's own read gives.
+    store = {r["program_path"]: r["access"] for r in seeded.state.platform.desktop_programs.all()}
+    assert {i: a for i, (a, _on) in answers.items()} == store
+
+
+def test_the_example_web_service_counts_once_the_user_set_it_up(app):
+    client = TestClient(app)
+    # Pressing Enable alone saves nothing for it: still not set up.
+    assert client.post("/integrations/rest_api/enable", json={"enabled": True}).status_code == 200
+    assert [r for r in _get(app)["plugins"] if r["kind"] == "web_service"] == []
+    # Saved settings make it the user's, as the Connections page reads it.
+    app.state.platform.integrations.configure("rest_api", {"base_url": "https://example.com/api"})
+    (row,) = [r for r in _get(app)["plugins"] if r["kind"] == "web_service"]
+    assert row["id"] == "rest_api" and row["origin"] == "came_with_app"
+    assert row["on"] is True and row["switch"] is True
+    # Its switch is the same door.
+    assert client.post("/integrations/rest_api/enable", json={"enabled": False}).status_code == 200
+    (row,) = [r for r in _get(app)["plugins"] if r["kind"] == "web_service"]
+    assert row["on"] is False
+
+
+@pytest.mark.parametrize("kind,where", [
+    ("program", ("desktop_programs", "all")),
+    ("web_service", ("integrations", "list_status")),
+])
+def test_a_second_read_that_fails_names_its_kind_and_shows_none_of_it(seeded, monkeypatch, kind, where):
+    def boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(getattr(seeded.state.platform, where[0]), where[1], boom)
+    body = _get(seeded)
+    assert body["unreadable"] == [{"kind": kind, "reason": "RuntimeError"}]
+    assert kind not in {r["kind"] for r in body["plugins"]}
+    assert kind not in {k["kind"] for k in body["kinds"]}
+    assert {"extension", "memory_base"} <= {r["kind"] for r in body["plugins"]}
 
 
 def test_a_switch_only_where_the_kind_already_has_an_on_off_door(seeded):
