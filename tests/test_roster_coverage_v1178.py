@@ -539,6 +539,11 @@ _OFF_ROSTER_BY_DESIGN = {
     # chat arms it (settings.records_scoreboard.scoreboard_tools_for). Pinned
     # by tests/test_scoreboard_words.py.
     "coding_record",
+    # Plug-in plan P1a: what the owner plugged in, asked in chat; chat arms it
+    # (settings.records_plugins.plugin_tools_for). An agent run has the
+    # Plug-ins page's read through no roster. Pinned by
+    # tests/test_plugins_chat_p1a.py.
+    "plugin_list",
     # Next leaps 15-b: what memory gave the chat's last reply, and That's
     # wrong on one of its items. Both work on a CHAT's own reply list, so
     # chat arms them (settings.records_memory.memory_tools_for); an agent run

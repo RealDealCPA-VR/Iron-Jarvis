@@ -613,6 +613,9 @@ def default_permissions() -> dict[str, str]:
         # Next leaps 28-a (settings/records_scoreboard): the folder's coding
         # record, per tool and model. Reads only, through the wall.
         "coding_record": "allow",
+        # Plug-in plan P1a (settings/records_plugins): what the user plugged
+        # in from outside, the Plug-ins page's read. Reads only.
+        "plugin_list": "allow",
         # Next leaps 15-b (settings/records_memory): what the last reply was
         # given from memory (reads its own list) and That's wrong (asks; Undo).
         "memory_used": "allow",

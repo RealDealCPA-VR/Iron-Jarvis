@@ -160,6 +160,10 @@ _BENCH = (
 #: Deliberate uses: (file, a piece of the text, why).
 ALLOW: list[tuple[str, str, str]] = [
     ("src/iron_jarvis/daemon/routes/agents.py", "MCP pack ", _VAULT),
+    # Plug-in plan P1a: "Plug-ins" is the left pane's fourth row and its
+    # page's name (VOCABULARY.md: a plug-in is what the user added from
+    # outside). A daemon sentence still never calls an extension a plug-in.
+    ("src/iron_jarvis/settings/records_plugins.py", "on the Plug-ins page", "the Plug-ins page's own name (plug-in plan P1a)"),
     ("src/iron_jarvis/mcp/pack_door.py", "MCP pack ", _VAULT),
     ("src/iron_jarvis/daemon/routes/terminals.py", "embedded in a dashboard shell pane", _MODEL + " (the terminal assist's prompt; pinned by test_build_context_v1280)"),
     ("src/iron_jarvis/daemon/routes/terminals.py", "This pane is ", _MODEL + " (the terminal assist's prompt; pinned by test_build_context_v1280)"),

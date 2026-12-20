@@ -234,6 +234,7 @@
     "pixio_status",
     "pixio_upload",
     "plan_update",
+    "plugin_list",
     "pptx_edit",
     "pr_comments_list",
     "pr_comments_quiet",
@@ -559,6 +560,7 @@
     "pixio_status": "check on a media generation",
     "pixio_upload": "publish a file for a media generation",
     "plan_update": "update its plan",
+    "plugin_list": "list what you plugged in",
     "pptx_edit": "change a file",
     "pr_comments_list": "read the review comments on a pull request",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
@@ -1419,6 +1421,10 @@
       "Updated its plan",
       "Updating its plan"
     ],
+    "plugin_list": [
+      "Listed what you plugged in",
+      "Listing what you plugged in"
+    ],
     "pr_comments_list": [
       "Read the review comments on a pull request",
       "Reading the review comments on a pull request"
@@ -1954,6 +1960,7 @@
     "pixio_status": "",
     "pixio_upload": "",
     "plan_update": "",
+    "plugin_list": "",
     "pptx_edit": "change",
     "pr_comments_list": "",
     "pr_comments_quiet": "",

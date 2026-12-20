@@ -275,6 +275,8 @@ LETS_RUN: dict[str, str] = {
         "release 5); runs no check again and writes nothing"
     ),
     "client_list": _RECORDS,
+    # Plug-in plan P1a: the Plug-ins page's read, from chat.
+    "plugin_list": _RECORDS,
     "code_handoff_check": "waits on a coding helper that code_handoff_start started, and a rehearsal holds that",
     "code_handoff_list": "lists the coding tools and this session's helpers; starts none",
     "code_load": "reads a saved script's source; runs nothing",

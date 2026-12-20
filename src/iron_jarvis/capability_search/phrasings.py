@@ -3778,6 +3778,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'browse saved know-how',
         'which skills do chats call on',
     ),
+    'page_plugins': (
+        'open my plugins page',
+        'where do I turn plugins off',
+        'see everything I added from outside',
+        'switch an extension on or off',
+        'turn off a web service I added',
+        'manage my add-ons in one place',
+        'show all the things I connected',
+        'where are my plugins listed',
+    ),
     'page_programs': (
         'open the programs Jarvis may read',
         'where do I allow Jarvis to read an app',
@@ -4137,6 +4147,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'Ask before it carries out its plan',
         'Require my sign-off before any plan starts',
         'Pause for my approval on the to-do list',
+    ),
+    'plugin_list': (
+        'what have I plugged in',
+        'show me my plugins',
+        'list everything I added from outside',
+        'is my extension turned on',
+        'which web services did I add',
+        'which programs can Jarvis use',
+        'what did I hook up to Jarvis',
+        'which add-ons do I have',
     ),
     'pr_comments_list': (
         'what did the reviewers say on my pull request',

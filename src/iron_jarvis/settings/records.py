@@ -786,6 +786,11 @@ def record_tools_for(
     from .records_scoreboard import scoreboard_tools_for
 
     out += [n for n in scoreboard_tools_for(t) if n not in out]
+    # Plug-in plan P1a: "what have I plugged in?" reads the Plug-ins page's
+    # one read (a reader: a question keeps it).
+    from .records_plugins import plugin_tools_for
+
+    out += [n for n in plugin_tools_for(t) if n not in out]
     # Next leaps 15-b: "what did you use for that?" (memory_used, a reader)
     # and "that's wrong, it is …" (memory_fix, a writer: a question drops it;
     # settings/records_memory keeps its own question guard).
@@ -5814,6 +5819,8 @@ def record_tools(platform: Any) -> list[Tool]:
         *_usage_tools(platform),
         # Next leaps 28-a: the folder's coding record (reads, through the wall).
         *_scoreboard_tools(platform),
+        # Plug-in plan P1a: what the user plugged in (reads the page's read).
+        *_plugin_tools(platform),
         # Next leaps 15-b: what memory gave the last reply, and That's wrong.
         *_memory_tools(platform),
     ]
@@ -5841,6 +5848,12 @@ def _memory_tools(platform: Any) -> list[Tool]:
     from .records_memory import memory_tools
 
     return memory_tools(platform)
+
+
+def _plugin_tools(platform: Any) -> list[Tool]:
+    from .records_plugins import plugin_tools
+
+    return plugin_tools(platform)
 
 
 def _scoreboard_tools(platform: Any) -> list[Tool]:

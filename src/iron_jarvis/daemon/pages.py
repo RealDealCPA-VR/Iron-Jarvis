@@ -209,6 +209,12 @@ PAGES: tuple[Page, ...] = (
     Page("page_everything", "Everything", "/everything",
          "Every part of Iron Jarvis on one page, each with one line about what it is for.",
          routes=("everything",)),
+    # Plug-in plan P1a: the fourth row of the left pane.
+    Page("page_plugins", "Plug-ins", "/plugins",
+         "Everything you added from outside, in one list: your extensions, web services, memory bases and "
+         "programs on this PC, each with its on/off switch where it has one, and the skills from another "
+         "tool's folder.",
+         routes=("plugins",)),
     # --- Settings sections that are places of their own
     Page("page_local_models", "What your local models can do", _section("models-local"),
          "Each local model's measured skills, and which tasks it is trusted with.",
