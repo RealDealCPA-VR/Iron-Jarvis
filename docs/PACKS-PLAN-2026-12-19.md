@@ -117,7 +117,7 @@ piece below exists; what is missing is the one door in front of them.
 | Release | What you get | Done when | Keeping it calm |
 |---|---|---|---|
 | **P0. Groundwork** (v1.771.0) | Nothing on screen. One written format for "a plug-in and its parts", and one read that lists everything added to this Jarvis. | Checked on the installed app's real data and inside the packaged program. | No surface. |
-| **P1. The one door** | A **Plug-ins** row in the left pane, under Everything, with a plug icon. It lists what you added, each with a switch for the project or folder you are in, and has the box that adds one. "Plug in ..." in chat does the same. The box takes an address, a file, a folder or an app's name. Jarvis says what it is and sets it up through whichever way already exists (the first, third, fourth and sixth rows above). What it cannot do yet, it says by name: "This is a command-line program. I cannot plug those in yet." Every plug-in is one row with one switch and one Remove. "What have I plugged in?" works in chat. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none set up as the wrong thing, none run before the yes. Remove takes every part away and Undo puts every part back. A plug-in switched off for a folder: none of its tools reach a model in that folder's chats, runs, schedules or night work, and all of them do in a folder where it is on. | One new row and one new page, by the owner's decision. The card the app already uses. Nothing else new. |
+| **P1. The one door** (four small releases, P1a to P1d: see "P1, ready to build") | A **Plug-ins** row in the left pane, under Everything, with a plug icon. It lists what you added, each with a switch for the project or folder you are in, and has the box that adds one. "Plug in ..." in chat does the same. The box takes an address, a file, a folder or an app's name. Jarvis says what it is and sets it up through whichever way already exists (the first, third, fourth and sixth rows above). What it cannot do yet, it says by name: "This is a command-line program. I cannot plug those in yet." Every plug-in is one row with one switch and one Remove. "What have I plugged in?" works in chat. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none set up as the wrong thing, none run before the yes. Remove takes every part away and Undo puts every part back. A plug-in switched off for a folder: none of its tools reach a model in that folder's chats, runs, schedules or night work, and all of them do in a folder where it is on. | One new row and one new page, by the owner's decision. The card the app already uses. Nothing else new. |
 | **P2. Any repo that is an extension** | Jarvis works out from the project how it starts, what it brings and what it needs. The card names the exact program and version, how many other packages it installs, and what it can reach. It runs shut in where it can: only the folder you choose, no network unless the card said so. One that must use a program on this PC is marked This PC, and the card says it is not shut in. | Ten real public projects never used for tuning: right program and tools for at least eight, and "I could not work out how to start this" for the rest. A project whose install step writes a marker file: no marker before your yes. A plug-in told to read a file outside its folder is stopped. Every package it installs matches the fingerprint taken when you said yes. | Same card. |
 | **P3. Any repo or script that is not an extension** | A command-line program or a script. Jarvis proposes the few commands worth having ("count pages", "convert to CSV"), sets the project up shut off from the PC, tries each on a practice copy, and shows the card with what the tries did. | Ten real projects never used for tuning: a working tool for at least six. Nothing from the project runs outside the sealed room, before or after your yes. No sealed room on this PC: refused, with the reason. | Same card. |
 | **P4. Any app with a programming interface** | Give the app's address. Jarvis reads the app's own description of its interface, proposes the few calls worth having, and starts with the ones that only read. | Ten real services never used for tuning: a call that works for at least seven. A call that changes something on the service is held back until you allow it. The key is asked for on the secure card only. | Same card. |
@@ -127,6 +127,74 @@ piece below exists; what is missing is the one door in front of them.
 | **P8. Hand a plug-in on** | "Make a plug-in of my month-end setup": several skills, a workflow and a tool leave as one folder you can keep, give away, or send to your paired computer, where it arrives as a card. | No key, no client's name and no path from this PC is in the folder: a test plants each and finds none. | One line in chat with the folder. |
 | **P9. Jarvis suggests what to plug in** | When you ask twice for something Jarvis cannot do, the night review may find something that does it, read it, try it shut in, and leave one suggestion in Improvements with what it would be allowed to touch. | Fifteen real gaps never used for tuning: a working suggestion for at least nine, none asking for more reach than the gap needs. A suggestion never adds itself. | Capped per night like the others. |
 | **P10. Housekeeping** | A plug-in that keeps failing is set aside with one notice. After an app update each one is checked again. | Five failures in a row switch it off once; the chat that hit it is told by name. One an update broke is off and named, never deleted. | One notice a day at most. |
+
+## P1, ready to build
+
+P1 is too large for one release, so it is four. Each one is complete by
+itself, changes something you can see, and can be the last thing built for
+a while with nothing left half done. Each needs its own yes.
+
+| Release | What you notice, doing nothing differently | Done when |
+|---|---|---|
+| **P1a. The row and the page** | A **Plug-ins** row under Everything, with a plug icon. Its page lists what you already added from outside: your extensions, web services, memory bases and programs on this PC, each with the switch it has today, and one quiet line for skills that came from elsewhere. "What have I plugged in?" works in chat. | The page and the chat answer list the same things the app's own pages list, on the installed app's real data. The row is one click from home. |
+| **P1b. On or off by project** | Each row's switch is for the project or folder you are in; a small menu on the page picks which one. "On everywhere" stays the starting point, so nothing changes until you switch something. From chat: "turn X off for this project". | Off for one folder: none of its tools are offered to a model, and a call to one is refused and recorded, in that folder's chats, agent runs, coding sessions, schedules and night work. On in another folder: all of them work. Proven through the tool gate itself. |
+| **P1c. The box that reads** | The box on the page, and "plug in ..." in chat, take an address, a file, a folder or an app's name. Jarvis says what it is and what it would give, on one card. Nothing is set up or run yet; the card says so. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none run, none fetched beyond reading. |
+| **P1d. The box that adds** | The card's yes sets the thing up through the way that already exists (an app in the Directory, an extension whose start is known, a program on this PC, a skill or workflow file). It becomes one row. Remove takes every part away, and Undo puts every part back. What cannot be added yet is refused by name. | None of the thirty set up as the wrong thing. All parts or none. Remove then Undo: every part is back, byte for byte. |
+
+**What each one touches** (for whoever builds it):
+
+- **P1a.** Daemon: one read route (new `daemon/routes/plugins.py`,
+  calling `kits.inventory.collect` off the event loop) and one chat tool,
+  listed in the feature lookup (`capability_search/`). Dashboard:
+  `lib/surfaces.ts` (`SIDEBAR_HREFS` gains `/plugins`), `lib/nav.ts`,
+  `lib/helpPlaces.ts`, `components/AppSidebar.tsx`, new
+  `app/plugins/page.tsx`. Words: `VOCABULARY.md` and
+  `__tests__/helpers/retiredWords.ts` (plug-in is no longer retired; it means
+  the whole thing a user added). Rules: the four-row entry in
+  `docs/rules/dashboard.md`. Tests that pin three rows today and must change
+  in the same release: `sidebar-v1321`, `sidebar-dock.test`,
+  `sidebar-rooms-v1406`, `everything-v1321`, `help-today-v1450`,
+  `e2e/calm-ui.spec.ts` (T1, T2), `tests/test_help_today_v1450.py`. A
+  Handbook section. The switches call the doors that exist
+  (`mcp/pack_door.set_pack_enabled` and the like); no new behaviour.
+- **P1b.** Read first: nothing narrows tools by project today. An
+  extension's switch is one flag for the whole app (`mcp/tools.pack_enabled`),
+  and a tool call knows its folder (`ctx.workspace`) while sessions, chats
+  and workflows carry `project_id`. So: one small table (which thing, which
+  project or folder, on or off; no row means "as everywhere"), read in ONE
+  place, the tool registry's gate (`tools/registry.invoke`), and in the step
+  that builds a turn's tool list so the model is not offered what would be
+  refused. Coding sessions are handed extensions through `hosted/`: that
+  hand-off must read the same table. The risk to settle before writing code:
+  whether every way work starts (both chat lanes, agent runs, schedules,
+  night work, coding sessions) carries its project or folder to the gate.
+  Where one does not, "as everywhere" applies and the page says so.
+- **P1c.** A reader with no model call for the easy cases (a GitHub address,
+  a file's type, a folder's contents, a name in the Directory), and one
+  model call to describe the rest, with the thing's text handled as data. The
+  card is the approval card the app already has. It writes a `plugin.json`
+  (P0's format) and nothing else.
+- **P1d.** One new table for a plug-in and its parts (the `kit` record).
+  Each part goes in through the door its kind has today, so that door's
+  rules hold. Remove is a move, never a delete, recorded so Undo can put
+  every part back.
+
+**How it is built, so a stop loses nothing.**
+
+- One release at a time, in the order above. No release depends on an
+  unfinished one.
+- Work is committed on the branch after every step that passes its tests,
+  so stopping at any point leaves a branch that still passes.
+- A doer builds and a separate reviewer checks (the `ij-lane` way), on a
+  model no larger than Opus; the main session only checks the result.
+- Before each release starts, the session reads how much usage is left. If
+  there is not room to finish that release with its review, it does not
+  start it, and says so.
+- Tests on this PC are only the files a release touches; the full suite
+  runs on GitHub on the branch before the push.
+
+**Nothing is waiting on the owner for P1a to P1d** except the yes for each.
+C1 (downloading Node or Python) is needed for P2, not before.
 
 ## Three real things, traced (2026-12-19, reading only)
 
@@ -334,8 +402,8 @@ Checked on 2026-12-19, on the changed format:
 - Inside a packaged build from the branch: its own Python gives all 114
   examples the answer they name, and the packaged daemon starts on a
   scratch folder and port with no start-up error.
-- Not checked before the push: the full suite on GitHub (it runs as the
-  release's gate) and the Linux build.
+- The full suite on GitHub passed on the branch before the push (35 of 35
+  parts). The Linux build was not checked.
 
 **What P0 does not do.** It describes a plug-in. It does not shut one in,
 fetch one, or run one. "Sealed" on a manifest is a statement a later release
@@ -344,7 +412,8 @@ must enforce and prove.
 ## Start here (for the next session)
 
 1. Check that the v1.771.0 release run went green and was published.
-2. P1 (the one door) is the first release a user notices. It needs its own
-   yes, and C1 answered before P2.
+2. Build P1a from "P1, ready to build", in the worktree
+   `C:\Users\VR\Projects\ij-plugins` (fetch and move onto master first).
+   Then P1b, P1c, P1d, each after its own yes.
 3. Only the owner's repo was walked through with their own project. Their
    app and artifact were walked through with things I picked.

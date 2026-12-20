@@ -5167,6 +5167,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import improvements as _improvements_routes
 
     _improvements_routes.register(app, d)
+    # Plug-in plan P1a: what the user plugged in from outside, in one read
+    # (the Plug-ins page and chat's answer).
+    from .routes import plugins as _plugins_routes
+
+    _plugins_routes.register(app, d)
     # Next leaps 18-b: Undo this change and Keep it on a result that may be
     # making things worse (its result on Improvements names them).
     from .routes import change_results as _change_results_routes
