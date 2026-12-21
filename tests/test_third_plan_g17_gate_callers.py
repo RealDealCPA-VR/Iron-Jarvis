@@ -277,6 +277,13 @@ SITES: dict[tuple[str, str], Site] = {
         must_call=(("WorkflowEngine._run_tool_step", "_own_check_refusal"),),
         cards=(NO_GRANT, KEY_ONLY),
     ),
+    # Plug-in plan P5: a sealed screen's jarvis:ask reads spend_checks_for via
+    # _screen_own_check_refusal and passes no session_allow.
+    ("kits/screens.py", "handle_screen_ask"): Site(
+        (READS,), lanes=("_screen_own_check_refusal",),
+        must_call=(("handle_screen_ask", "_screen_own_check_refusal"),),
+        cards=(NO_GRANT,),
+    ),
 }
 
 #: ``X.invoke(`` calls that are NOT a tool registry: (file, function) -> why.
@@ -338,8 +345,9 @@ def test_every_registry_invoke_is_in_the_table_and_no_entry_is_stale():
     # schedule's recorded task (next leaps 07-b, ``browser/replay.fire``);
     # 16 and 17 since a folder plan's Confirm and its "Sort it into
     # documents" (idea 31-b); 18 since a schedule's saved desktop task (next
-    # leaps 35-c, ``desktop/replay.fire``).
-    assert sum(registry_sites.values()) == 18
+    # leaps 35-c, ``desktop/replay.fire``); 19 since a sealed screen's
+    # ``jarvis:ask`` (plug-in plan P5, ``kits/screens.handle_screen_ask``).
+    assert sum(registry_sites.values()) == 19
 
 
 @pytest.mark.parametrize("key", sorted(SITES), ids=lambda k: f"{k[0]}::{k[1]}")

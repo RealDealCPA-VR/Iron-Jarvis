@@ -214,18 +214,18 @@ export function ProviderMark({
   return <BrandSvg brand={brand} size={size} />;
 }
 
-/** Accent tints for apps without a Simple Icons entry (trademark-removed or
- *  specialized practice tools), so every Popular plug-ins row has a crisp,
- *  consistent geometric badge instead of a raw emoji. */
-const MONOGRAM_TONE: Readonly<Record<string, { label: string; bg: string; fg: string }>> = {
-  slack: { label: "SL", bg: "bg-fuchsia-500/15 border-fuchsia-400/25", fg: "text-fuchsia-300" },
-  microsoft_365: { label: "M3", bg: "bg-sky-500/15 border-sky-400/25", fg: "text-sky-300" },
-  onedrive: { label: "OD", bg: "bg-blue-500/15 border-blue-400/25", fg: "text-blue-300" },
-  taxdome: { label: "TD", bg: "bg-indigo-500/15 border-indigo-400/25", fg: "text-indigo-300" },
-  karbon: { label: "KB", bg: "bg-violet-500/15 border-violet-400/25", fg: "text-violet-300" },
-  sharefile: { label: "SF", bg: "bg-teal-500/15 border-teal-400/25", fg: "text-teal-300" },
-  docusign: { label: "DS", bg: "bg-amber-500/15 border-amber-400/25", fg: "text-amber-300" },
-  pixio: { label: "PX", bg: "bg-rose-500/15 border-rose-400/25", fg: "text-rose-300" },
+/** Brand hex colors for apps without a Simple Icons entry (trademark-removed
+ *  or specialized practice tools), rendered through `displayFill` so every
+ *  Popular plug-ins row has a crisp, light- and dark-theme-safe badge. */
+const MONOGRAM_HEX: Readonly<Record<string, { label: string; hex: string }>> = {
+  slack: { label: "SL", hex: "E01E5A" },
+  microsoft_365: { label: "M3", hex: "0078D4" },
+  onedrive: { label: "OD", hex: "0364B8" },
+  taxdome: { label: "TD", hex: "6366F1" },
+  karbon: { label: "KB", hex: "8B5CF6" },
+  sharefile: { label: "SF", hex: "14B8A6" },
+  docusign: { label: "DS", hex: "F59E0B" },
+  pixio: { label: "PX", hex: "F43F5E" },
 };
 
 /**
@@ -245,17 +245,18 @@ export function BrandBadge({ id, name }: { id: string; name: string }) {
       </span>
     );
   }
-  const tone = MONOGRAM_TONE[id] ?? {
-    label: (name.replace(/[^A-Za-z0-9]/g, "").slice(0, 2) || "PL").toUpperCase(),
-    bg: "bg-white/[0.06] border-white/[0.12]",
-    fg: "text-zinc-200",
-  };
+  const entry = MONOGRAM_HEX[id];
+  const label =
+    entry?.label ??
+    (name.replace(/[^A-Za-z0-9]/g, "").slice(0, 2) || "PL").toUpperCase();
+  const fill = entry ? displayFill(entry.hex) : THEME_INK;
   return (
     <span
       aria-hidden="true"
-      className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border text-xs font-semibold tracking-tight ${tone.bg} ${tone.fg}`}
+      className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-white/[0.1] bg-white/[0.04] text-xs font-semibold tracking-tight text-zinc-100"
+      style={fill === THEME_INK ? undefined : { color: fill }}
     >
-      {tone.label}
+      {label}
     </span>
   );
 }

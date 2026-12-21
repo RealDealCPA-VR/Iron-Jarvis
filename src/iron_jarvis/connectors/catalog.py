@@ -1149,7 +1149,6 @@ def signin_launches() -> list[dict[str, str]]:
 def connector_dict(c: Connector) -> dict:
     """The catalog half of a connector as JSON (status is merged in by the
     service). Never includes secrets."""
-    verified, verified_note = verified_info(c)
     return {
         "id": c.id,
         "name": c.name,
@@ -1174,10 +1173,6 @@ def connector_dict(c: Connector) -> dict:
         # how it differs ("" for every other card) — the Directory folds it.
         "built_in": c.built_in,
         "built_in_note": c.built_in_note,
-        # Plug-in plan P1a.5: publisher name and honest trust indicator.
-        "maker": connector_maker(c),
-        "verified": verified,
-        "verified_note": verified_note,
     }
 
 

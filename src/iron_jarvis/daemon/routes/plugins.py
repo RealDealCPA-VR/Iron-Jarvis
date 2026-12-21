@@ -27,6 +27,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from ...core.failures import plain_failure
+
 
 class ScopeBody(BaseModel):
     kind: str
@@ -93,7 +95,7 @@ def register(app: FastAPI, d) -> None:
                 body.enabled,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=plain_failure("That scope could not be saved.", exc))
 
     @app.post("/plugins/inspect")
     async def plugins_inspect(body: InspectBody) -> dict[str, Any]:
@@ -114,7 +116,7 @@ def register(app: FastAPI, d) -> None:
                 approved=body.approved,
             )
         except KitLifecycleError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=plain_failure("That item could not be added.", exc))
 
     @app.post("/plugins/{kit_id}/remove")
     async def plugins_remove(kit_id: str) -> dict[str, Any]:
@@ -125,7 +127,7 @@ def register(app: FastAPI, d) -> None:
             return await asyncio.to_thread(remove_and_stage_undo, d.platform, kit_id)
         except KitLifecycleError as exc:
             status = 404 if exc.code == "not_found" else 400
-            raise HTTPException(status_code=status, detail=str(exc))
+            raise HTTPException(status_code=status, detail=plain_failure("That item could not be removed.", exc))
 
     @app.post("/plugins/undo/{undo_id}")
     async def plugins_undo(undo_id: str) -> dict[str, Any]:
@@ -136,7 +138,7 @@ def register(app: FastAPI, d) -> None:
             return await asyncio.to_thread(undo_remove, d.platform, undo_id)
         except KitLifecycleError as exc:
             status = 404 if exc.code == "not_found" else 400
-            raise HTTPException(status_code=status, detail=str(exc))
+            raise HTTPException(status_code=status, detail=plain_failure("That removal could not be undone.", exc))
 
     @app.get("/plugins/{kit_id}/screen")
     async def plugins_screen(
@@ -149,9 +151,9 @@ def register(app: FastAPI, d) -> None:
         try:
             html, csp = await asyncio.to_thread(read_saved_screen, d.platform.config.home, kit_id, name)
         except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
+            raise HTTPException(status_code=404, detail=plain_failure("That screen was not found.", exc))
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=plain_failure("That screen address is not valid.", exc))
         if format == "json":
             return {"html": html, "csp": csp}
         return HTMLResponse(
@@ -184,7 +186,7 @@ def register(app: FastAPI, d) -> None:
                 approved=body.approved,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=plain_failure("That reach setting is not valid.", exc))
 
     @app.post("/plugins/{kit_id}/rollback")
     async def plugins_rollback(kit_id: str) -> dict[str, Any]:
@@ -195,7 +197,10 @@ def register(app: FastAPI, d) -> None:
             return await asyncio.to_thread(rollback_version, d.platform.config.home, kit_id)
         except KitLifecycleError as exc:
             status = 404 if exc.code in ("not_found", "no_previous_version") else 400
-            raise HTTPException(status_code=status, detail=str(exc))
+            raise HTTPException(
+                status_code=status,
+                detail=plain_failure("The previous version could not be restored.", exc),
+            )
 
     @app.post("/plugins/export")
     async def plugins_export(body: ExportBundleBody) -> dict[str, Any]:
@@ -213,7 +218,7 @@ def register(app: FastAPI, d) -> None:
                 extensions=body.extensions,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=plain_failure("That bundle could not be exported.", exc))
 
     @app.post("/plugins/notices/dismiss")
     async def plugins_dismiss_notice(body: DismissNoticeBody) -> dict[str, Any]:

@@ -122,6 +122,27 @@ def read_saved_screen(home: Path | str, kit_id: str, screen_name: str | None = N
     return target.read_text(encoding="utf-8", errors="replace"), SAVED_PAGE_CSP
 
 
+async def _screen_own_check_refusal(
+    platform: Any,
+    tool_name: str,
+    args: dict[str, Any],
+    ctx: Any,
+) -> str:
+    """Honour a tool's own spend/file-guard check before a sealed screen can
+    invoke it: any call whose own check asks is refused, never run."""
+    from types import SimpleNamespace
+
+    from ..tools.base import spend_checks_for
+
+    call = SimpleNamespace(name=tool_name, arguments=args)
+    checks = await spend_checks_for(platform.registry, [call], ctx)
+    check = checks.get(id(call))
+    if check is None or not getattr(check, "ask", False):
+        return ""
+    reason = str(getattr(check, "reason", "") or getattr(check, "question", "") or "needs your approval").strip()
+    return f"`{tool_name}` requires approval in chat ({reason}) — not run from a sealed screen."
+
+
 async def handle_screen_ask(
     platform: Any,
     kit_id: str,
@@ -132,7 +153,8 @@ async def handle_screen_ask(
 ) -> dict[str, Any]:
     """Route a sealed screen's ``jarvis:ask`` request through the real tool gate.
 
-    Never bypasses ``ToolRegistry.invoke`` or ``PermissionEngine``.
+    Honours ``spend_checks_for`` and never bypasses ``ToolRegistry.invoke`` or
+    ``PermissionEngine`` (passes no ``session_allow``).
     """
     from ..tools.base import ToolContext
 
@@ -142,6 +164,7 @@ async def handle_screen_ask(
     if kit is None or not kit.get("enabled", False):
         return {"ok": False, "error": f"'{kit_id}' is not enabled."}
 
+    clean_args = args if isinstance(args, dict) else {}
     ctx = ToolContext(
         workspace=Path(platform.config.workspace),
         session_id=f"screen:{kit_id}",
@@ -151,11 +174,14 @@ async def handle_screen_ask(
         engine=platform.engine,
         cannot_ask=True,
     )
+    own_refusal = await _screen_own_check_refusal(platform, tool_name, clean_args, ctx)
     res = await platform.registry.invoke(
         tool_name,
-        args if isinstance(args, dict) else {},
+        clean_args,
         ctx,
         platform.permissions,
+        deny_reason=own_refusal,
+        deny_label="needs approval" if own_refusal else "permission denied",
         allowed_names=allowed_tools,
     )
     return {

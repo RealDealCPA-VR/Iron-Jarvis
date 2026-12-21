@@ -92,6 +92,7 @@ ALLOWED: dict[str, str] = {
     "DELETE /projects/{project_id}": "no record kind brings a removed project back yet",
     "DELETE /projects/{project_id}/knowledge/{knowledge_id}": "no record kind yet",
     "DELETE /templates/{prompt_id}": "a saved prompt; no record kind yet",
+    "POST /plugins/{kit_id}/remove": "moves the kit folder into kits/.trash/ with byte-for-byte Undo via POST /plugins/undo/{undo_id}",
 }
 
 

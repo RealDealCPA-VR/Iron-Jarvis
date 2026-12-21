@@ -342,7 +342,7 @@ export function PluginsList() {
           {notices.map((n, idx) => (
             <div
               key={`${n.kind}:${n.id}:${idx}`}
-              className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3.5 py-2.5 text-xs text-amber-200"
+              className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/10 px-3.5 py-2.5 text-xs text-amber-200"
             >
               <span className="flex items-center gap-2">
                 <AlertTriangle size={14} className="shrink-0" aria-hidden />

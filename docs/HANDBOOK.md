@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.779.0 (2026-11-19).*
+holds itself to. Current as of v1.780.0 (2026-11-19).*
 
 ---
 

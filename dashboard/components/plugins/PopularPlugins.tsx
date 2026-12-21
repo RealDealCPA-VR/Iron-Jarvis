@@ -265,7 +265,7 @@ export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
               {item.connected ? (
                 <span
                   data-testid={`popular-added-${item.id}`}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-[11px] font-medium text-emerald-300"
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-400/25 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-300"
                 >
                   <Check size={12} aria-hidden />
                   {POPULAR_ADDED_BADGE}
@@ -333,7 +333,7 @@ export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
             <p className="text-sm text-zinc-300 leading-relaxed">{selected.unlocks || selected.blurb}</p>
 
             {selected.verified && selected.verified_note && (
-              <div className="flex items-center gap-2 rounded-lg border border-emerald-400/20 bg-emerald-400/[0.06] px-3 py-2 text-xs text-emerald-300">
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-400/25 bg-emerald-400/[0.06] px-3 py-2 text-xs text-emerald-300">
                 <ShieldCheck size={14} className="shrink-0" aria-hidden />
                 <span>{selected.verified_note}</span>
               </div>
@@ -353,7 +353,7 @@ export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
             )}
 
             {selected.needs && (
-              <p className="rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs text-amber-200/90">
+              <p className="rounded-lg border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-xs text-amber-200/90">
                 {selected.needs}
               </p>
             )}
