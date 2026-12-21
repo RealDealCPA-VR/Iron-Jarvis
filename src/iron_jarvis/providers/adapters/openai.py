@@ -381,10 +381,7 @@ class OpenAIAdapter(LLMAdapter):
         if self._http is None:
             import httpx  # lazy: keep import cost off the offline path
 
-            # Budgeted local endpoints (30B/70B prefill + non-streaming complete)
-            # need headroom past 60s; hosted providers keep the 60s default.
-            read_timeout = 180.0 if (self._reply_budget is not None and self._endpoint != _ENDPOINT) else 60.0
-            self._http = httpx.AsyncClient(timeout=read_timeout)
+            self._http = httpx.AsyncClient(timeout=60.0)
         return self._http
 
     def probe_headers(self) -> dict[str, str]:

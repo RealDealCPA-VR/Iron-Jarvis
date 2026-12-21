@@ -39,7 +39,6 @@
  * written into the page.
  */
 
-import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, FolderKanban, Lock, Monitor, Plug, Plus, RotateCcw, Shield, Trash2, Undo2 } from "lucide-react";
@@ -48,16 +47,11 @@ import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
 import { PopularPlugins, type PopularPluginItem } from "@/components/plugins/PopularPlugins";
 import { PluginAddBox } from "@/components/plugins/PluginAddBox";
-import type { PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
+import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
 import { ApiError, get, patch, post } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { packSwitchLabel, packSwitchTitle, switchedNote, type SwitchAnswer } from "@/lib/extensionWords";
 import { accessWords } from "@/lib/programWords";
-
-const PluginScreenFrame = dynamic(
-  () => import("@/components/plugins/PluginScreenFrame").then((m) => ({ default: m.PluginScreenFrame })),
-  { ssr: false },
-);
 import {
   EMPTY_BODY,
   EMPTY_TITLE,

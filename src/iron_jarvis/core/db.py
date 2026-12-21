@@ -191,8 +191,6 @@ _HOT_INDEXES = (
     ("ix_chatoldermessage_thread_seq", "chatoldermessage", "thread_id, seq"),
     ("ix_eventrecord_session_created", "eventrecord", "session_id, created_at"),
     ("ix_eventrecord_type_created", "eventrecord", "type, created_at"),
-    ("ix_session_status", "session", "status"),
-    ("ix_session_agent_name", "session", "agent_name"),
     ("ix_chatturnrecord_status", "chatturnrecord", "status"),
     ("ix_chatturnrecord_home_started", "chatturnrecord", "home, started_at"),
 )

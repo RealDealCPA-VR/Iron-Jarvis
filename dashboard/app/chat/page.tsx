@@ -291,10 +291,7 @@ import {
   type SettledClientQuestions,
 } from "@/lib/clients";
 import { ReplyRating, type ReplyRatingValue } from "@/components/chat/ReplyRating";
-const ConfigCards = dynamic(
-  () => import("@/components/chat/ConfigCards").then((m) => ({ default: m.ConfigCards })),
-  { ssr: false },
-);
+import { ConfigCards } from "@/components/chat/ConfigCards";
 import { SecretPasteNotice } from "@/components/chat/SecretPasteNotice";
 import {
   applySettledCards,
@@ -324,10 +321,7 @@ import { ChatNextStepBox } from "@/components/chat/NextStepBox";
 import { chatNextStep, chatReplyFacts } from "@/lib/nextStep";
 import { getDeviceId } from "@/lib/device";
 import { NEW_CHAT_EVENT, closeChatSlot, useChatSlot } from "@/lib/sidebarSlot";
-const ChatCodeSurface = dynamic(
-  () => import("@/components/chat/ChatCodeSurface").then((m) => ({ default: m.ChatCodeSurface })),
-  { ssr: false },
-);
+import { ChatCodeSurface } from "@/components/chat/ChatCodeSurface";
 import {
   applySettled,
   decodeSuggestion,
@@ -678,6 +672,7 @@ import { BranchPicker } from "@/components/chat/BranchPicker";
 import { REPLY_ACTION_BTN, REPLY_ACTION_SQUARE } from "@/components/chat/replyActions";
 import { ReplyFixRequest } from "@/components/chat/ReplyFixRequest";
 import { QuoteSelection } from "@/components/chat/QuoteSelection";
+import { RegenerateMenu } from "@/components/chat/RegenerateMenu";
 import { insertQuote, quoteBlock } from "@/lib/quote";
 import { takePageContext, type PageContext } from "@/lib/pageContext";
 import { useRunStream, type UseRunStream } from "@/lib/useRunStream";
@@ -685,10 +680,6 @@ import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 const ConversationMap = dynamic(
   () => import("@/components/chat/ConversationMap").then((m) => ({ default: m.ConversationMap })),
-  { ssr: false },
-);
-const RegenerateMenu = dynamic(
-  () => import("@/components/chat/RegenerateMenu").then((m) => ({ default: m.RegenerateMenu })),
   { ssr: false },
 );
 import ThreadGroups, { GROUP_LIMIT, ShowOlderChats, ThreadSnippet } from "@/components/chat/ThreadGroups";

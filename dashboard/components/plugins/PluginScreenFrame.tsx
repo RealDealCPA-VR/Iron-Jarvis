@@ -127,20 +127,14 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
         {loadErr ? (
           <div className="grid flex-1 place-items-center p-6 text-sm text-rose-400">{loadErr}</div>
         ) : isSaved ? (
-          htmlDoc === null ? (
-            <div className="grid flex-1 place-items-center bg-zinc-950 p-6 text-xs text-zinc-400">
-              Loading screen…
-            </div>
-          ) : (
-            <iframe
-              title={screen.name}
-              srcDoc={htmlDoc}
-              sandbox="allow-scripts"
-              referrerPolicy="no-referrer"
-              className="h-full w-full flex-1 bg-zinc-950"
-              data-testid="plugin-screen-iframe"
-            />
-          )
+          <iframe
+            title={screen.name}
+            srcDoc={htmlDoc ?? ""}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            className="h-full w-full flex-1 bg-zinc-950"
+            data-testid="plugin-screen-iframe"
+          />
         ) : (
           <iframe
             title={screen.name}
