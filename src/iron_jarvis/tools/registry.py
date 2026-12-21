@@ -1063,7 +1063,14 @@ class ToolRegistry:
             _log.debug("ranking an app's tools failed", exc_info=True)
             return pool[:limit]
 
-    def specs(self, allowed: list[str] | None = None) -> list[dict[str, Any]]:
+    def specs(
+        self,
+        allowed: list[str] | None = None,
+        *,
+        project_id: str | None = None,
+        workspace: str | Path | None = None,
+        home: Path | str | None = None,
+    ) -> list[dict[str, Any]]:
         tools = list(self._tools.values())
         if allowed is not None:
             allow = set(allowed)
@@ -1075,6 +1082,12 @@ class ToolRegistry:
                 or (wild and t.name in self._custom)
                 or (mcp_wild and t.name in self._mcp)
             ]
+        # Plug-in plan P1b: omit extensions switched off for this project/folder
+        # so the model is never offered a tool that would be refused.
+        if home is not None and (project_id or workspace):
+            from ..kits.scope import filter_tools_for_context
+
+            tools = filter_tools_for_context(home, tools, project_id=project_id, workspace=workspace)
         # ADVERTISE-TIME HEALTH (v1.205.0): a custom tool whose program is no
         # longer installed is not offered to models — every model-facing
         # catalog (both chat lanes, the agent runtime, decompose) builds
@@ -1280,6 +1293,36 @@ class ToolRegistry:
             _no_phone = await _held_for_pc(name, args, getattr(ctx, "engine", None))
             if _no_phone:
                 deny_reason, deny_label = _no_phone, "held for your PC"
+
+        # Plug-in plan P1b + P6: ONE authoritative gate for per-project switches
+        # and reach / Local-only boundaries. Refusals go through the standard
+        # deny path below so every blocked call is recorded in the ledger.
+        if not deny_reason:
+            _home = getattr(getattr(ctx, "config", None), "home", None)
+            if _home:
+                from ..kits.scope import check_tool_allowed as _check_scope
+                from ..kits.reach import check_tool_reach as _check_reach
+
+                _scope_deny = _check_scope(
+                    _home,
+                    name,
+                    tool,
+                    args if isinstance(args, dict) else None,
+                    project_id=getattr(ctx, "project_id", None),
+                    workspace=getattr(ctx, "workspace", None),
+                )
+                if _scope_deny:
+                    deny_reason, deny_label = _scope_deny, "switched off for this project"
+                else:
+                    _reach_deny = _check_reach(
+                        _home,
+                        name,
+                        tool,
+                        args if isinstance(args, dict) else None,
+                        local_only=bool(getattr(ctx, "local_only", False)),
+                    )
+                    if _reach_deny:
+                        deny_reason, deny_label = _reach_deny, "outside allowed reach"
 
         # `_store_as` (v1.159.0): put the RESULT IN A VARIABLE instead of in the
         # context window.

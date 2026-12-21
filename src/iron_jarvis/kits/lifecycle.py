@@ -51,6 +51,8 @@ from .contract import (
 MANIFEST_FILE = "plugin.json"
 STATE_FILE = "state.json"
 KITS_DIR = "kits"
+TRASH_DIR = ".trash"
+UNDO_META_FILE = ".undo.json"
 
 
 class KitLifecycleError(ValueError):
@@ -437,17 +439,75 @@ def remove_kit(
     *,
     platform: Any = None,
 ) -> dict[str, Any]:
-    """Remove an installed plug-in kit from ``<home>/kits/<id>/``. Disables
-    declared components first when ``platform`` is provided."""
-    kit_dir, manifest, _state = _read_installed(home, kit_id, revalidate=False)
+    """Remove an installed plug-in kit by MOVING ``<home>/kits/<id>/`` into
+    ``<home>/kits/.trash/<undo_id>/`` so Undo can restore every file
+    byte-for-byte. Disables declared components first when ``platform`` is
+    provided."""
+    kit_dir, manifest, state = _read_installed(home, kit_id, revalidate=False)
+    was_enabled = bool(state.get("enabled", False))
     toggled = _toggle_platform_components(platform, manifest, enabled=False)
-    shutil.rmtree(kit_dir)
+
+    trash_root = _kits_root(home) / TRASH_DIR
+    trash_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    undo_id = f"{kit_id}__{stamp}"
+    trash_entry = trash_root / undo_id
+    trash_kit_dest = trash_entry / "kit"
+    trash_entry.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(kit_dir), str(trash_kit_dest))
+    _write_json_atomic(
+        trash_entry / UNDO_META_FILE,
+        {
+            "undo_id": undo_id,
+            "id": kit_id,
+            "version": str(manifest.get("version") or ""),
+            "was_enabled": was_enabled,
+            "removed_at": _utc_now(),
+        },
+    )
     return {
         "id": kit_id,
         "version": str(manifest.get("version") or ""),
         "removed": True,
+        "undo_id": undo_id,
         "toggled_units": toggled,
     }
+
+
+def restore_kit(
+    home: Path | str,
+    undo_id: str,
+    *,
+    platform: Any = None,
+) -> dict[str, Any]:
+    """Undo a prior :func:`remove_kit`, moving every file back byte-for-byte
+    and restoring enabled state."""
+    clean_undo = str(undo_id or "").strip()
+    if not clean_undo or "/" in clean_undo or "\\" in clean_undo or ".." in clean_undo:
+        raise KitLifecycleError("invalid_undo", "Invalid undo identifier.")
+    trash_root = (_kits_root(home) / TRASH_DIR).resolve()
+    entry_dir = (trash_root / clean_undo).resolve()
+    if not pathcase.within(entry_dir, trash_root) or not entry_dir.is_dir():
+        raise KitLifecycleError("not_found", f"Nothing found to restore for '{clean_undo}'.")
+    meta_path = entry_dir / UNDO_META_FILE
+    staged_kit = entry_dir / "kit"
+    if not meta_path.is_file() or not staged_kit.is_dir():
+        raise KitLifecycleError("corrupt_undo", "Saved restore snapshot is incomplete.")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    kit_id = _validate_kit_id(meta.get("id"))
+    dest_dir = _safe_kit_dir(home, kit_id)
+    if dest_dir.exists():
+        raise KitLifecycleError("already_exists", f"'{kit_id}' is already installed.")
+    shutil.move(str(staged_kit), str(dest_dir))
+    shutil.rmtree(entry_dir, ignore_errors=True)
+    _, manifest, state = _read_installed(home, kit_id, revalidate=True)
+    toggled: list[dict[str, Any]] = []
+    if meta.get("was_enabled"):
+        toggled = _toggle_platform_components(platform, manifest, enabled=True)
+    out = _record_from(manifest, state, dest_dir)
+    out["restored"] = True
+    out["toggled_units"] = toggled
+    return out
 
 
 def get_installed_kit(home: Path | str, kit_id: str) -> dict[str, Any] | None:
@@ -488,10 +548,12 @@ __all__ = [
     "KitLifecycleError",
     "MANIFEST_FILE",
     "STATE_FILE",
+    "TRASH_DIR",
     "disable_kit",
     "enable_kit",
     "get_installed_kit",
     "install_kit",
     "list_installed_kits",
     "remove_kit",
+    "restore_kit",
 ]

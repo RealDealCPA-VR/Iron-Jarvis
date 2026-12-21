@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.779.0
+
+**Plug-ins: Popular plug-ins grid, per-project switches, one inspect-and-add door, sealed screens and Undo.** The **Plug-ins** page now brings together discovery, project scoping, safe inspection, sealed screens, reach controls, version rollback, portable bundles, and automatic housekeeping.
+
 ## v1.774.0
 
 **Antigravity in Build › Code: live context, branching, plans and smoother replies.** Build › Code's Antigravity integration now catches up with Antigravity 1.6 and makes day-to-day sessions feel much smoother.
@@ -77,7 +81,3 @@
 ## v1.759.0
 
 **Archive a session with one press, or drag it away, and see where it went.** **Every session has its own Archive button.** In **Chat › Code**'s list, point at a session and an Archive button appears beside it; it lights up softly as you point at it.
-
-## v1.758.1
-
-**No night task starts on an account at 95%, and the work tools keep each client's work apart.** **Tonight never puts work on an account at 95%.** Iron Jarvis has always started no new work on an account at 95% or more of a usage window.

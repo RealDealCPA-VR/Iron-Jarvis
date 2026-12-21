@@ -46,6 +46,7 @@ from .lifecycle import (
     install_kit,
     list_installed_kits,
     remove_kit,
+    restore_kit,
 )
 
 __all__ = [
@@ -63,5 +64,6 @@ __all__ = [
     "list_installed_kits",
     "parse_manifest",
     "remove_kit",
+    "restore_kit",
     "validate_manifest",
 ]

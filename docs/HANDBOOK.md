@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.778.0 (2026-11-19).*
+holds itself to. Current as of v1.779.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,20 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Plug-ins: Popular plug-ins grid, per-project switches, one inspect-and-add door, sealed screens and Undo (v1.779.0)
+
+The **Plug-ins** page now brings together discovery, project scoping, safe inspection, sealed screens, reach controls, version rollback, portable bundles, and automatic housekeeping.
+
+**Popular plug-ins below your list.** Directly beneath what you already added, a two-column **Popular plug-ins** section lists curated apps (with a **Practice & Accounting** tab for QuickBooks Online, Xero, TaxDome, Karbon, ShareFile, and DocuSign) and a **Show all →** link to the full Directory and public extension list. Each row shows an offline-bundled brand badge, an honest verified indicator where Iron Jarvis checked or pinned the server, a one-line summary, and a **`+`** press that connects or signs in right on the page.
+
+**On or off by project.** Pick a project from the scope menu at the top of Plug-ins to switch extensions or web services on or off for that project or folder while leaving **Everywhere** intact. Switched-off tools are neither offered to models nor allowed to run in that folder across chats and agent runs.
+
+**Inspect before adding, Remove with Undo.** Paste a GitHub address, folder path, local file, OpenAPI spec, or app name into the box on Plug-ins to inspect it read-only first — nothing runs or installs before your approval. Removing an installed bundle moves it aside rather than deleting it, with one-click **Undo** that restores every file byte for byte.
+
+**Sealed screens, reach controls, rollback, scrubbed bundles and housekeeping.** Saved mini-apps open in a sealed frame (`sandbox="allow-scripts"`, no network or sign-in access) while plug-in localhost pages reach only their own address; reach levels (**Sealed**, **May reach**, **This PC**) enforce folder, host, and Local-only rules and require explicit approval to widen; updates keep a byte-for-byte snapshot for **Put back previous version**; exported bundles scrub secrets, confirmed client names, and local PC paths before writing; and five consecutive failures switch a broken item off once with a quiet notice rather than stalling future work.
 
 ---
 

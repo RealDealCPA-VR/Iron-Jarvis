@@ -1,25 +1,21 @@
-"""The Plug-ins page's route (plug-in plan P1a, ``docs/PACKS-PLAN-2026-12-19.md``).
+"""Routes for the Plug-ins page (plug-in plan P1a–P10, ``docs/PACKS-PLAN-2026-12-19.md``).
 
-* ``GET /plugins`` → ``{plugins, kinds, skills_elsewhere, skills_place,
-  unreadable}``: what the user added to Iron Jarvis from outside, from the
-  ONE read (``kits/plugged.plugged_in`` over ``kits/inventory.collect``).
+* ``GET /plugins`` (optional ``?project=...``) — one read over everything
+  added from outside, plus Popular discovery entries, installed kits, screens,
+  housekeeping notices, and pending suggestions.
+* ``PATCH /plugins/scope`` — P1b per-project / per-folder on/off override.
+* ``POST /plugins/inspect`` — P1c/P2/P3/P4 read-only target inspection.
+* ``POST /plugins/add`` — P1d transactional add after explicit approval.
+* ``POST /plugins/{kit_id}/remove`` — P1d reversible move-to-trash remove.
+* ``POST /plugins/undo/{undo_id}`` — P1d byte-for-byte Undo restore.
+* ``GET /plugins/{kit_id}/screen`` — P5 sealed HTML screen served with strict CSP.
+* ``POST /plugins/{kit_id}/screen-ask`` — P5 route screen ask through ToolRegistry.
+* ``PATCH /plugins/{kind}/{item_id}/reach`` — P6 reach level control.
+* ``POST /plugins/{kit_id}/rollback`` — P7 byte-for-byte previous version rollback.
+* ``POST /plugins/export`` — P8 privacy-scrubbed portable bundle export.
+* ``POST /plugins/notices/dismiss`` — P10 dismiss housekeeping notice.
 
-  - ``plugins``: ``[{kind, id, name, origin, on, switch, place}]``, kinds
-    ``extension``, ``web_service``, ``memory_base``, ``program`` in that
-    order. ``switch`` is true only where the kind already has an on/off door
-    (an extension: ``PATCH /mcp/servers/{name}``; a web service: ``POST
-    /integrations/{id}/enable``); the page presses that door and nothing
-    else. ``place`` is the page where the thing is managed.
-  - ``kinds``: ``[{kind, more}]`` for each store that WAS read; ``more`` when
-    the read was cut.
-  - ``skills_elsewhere``: how many skills came from another tool's folder
-    (one line on the page, never a row each); ``skills_place`` is the Skills
-    page.
-  - ``unreadable``: ``[{kind, reason}]`` for a store that could not be read
-    (``reason`` is the error's type). Never answered as "nothing added".
-
-A read only: nothing is decided or written here. The inventory is BLOCKING
-(SQLite), so it runs in a worker thread.
+All blocking disk/SQLite calls run off the event loop via ``asyncio.to_thread``.
 """
 
 from __future__ import annotations
@@ -27,14 +23,201 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+
+class ScopeBody(BaseModel):
+    kind: str
+    id: str
+    scope: str
+    enabled: bool | None = None
+
+
+class InspectBody(BaseModel):
+    target: str = ""
+
+
+class AddBody(BaseModel):
+    target: str
+    approved: bool = False
+
+
+class ReachBody(BaseModel):
+    level: str
+    hosts: list[str] = Field(default_factory=list)
+    folder: str = ""
+    approved: bool = False
+
+
+class ScreenAskBody(BaseModel):
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExportBundleBody(BaseModel):
+    name: str
+    description: str = ""
+    out_dir: str
+    skills: list[str] = Field(default_factory=list)
+    workflows: list[str] = Field(default_factory=list)
+    extensions: list[str] = Field(default_factory=list)
+
+
+class DismissNoticeBody(BaseModel):
+    kind: str
+    id: str
 
 
 def register(app: FastAPI, d) -> None:
-    """Attach the route to *app*; ``d`` is the create_app deps object."""
+    """Attach the routes to *app*; ``d`` is the create_app deps object."""
 
     @app.get("/plugins")
-    async def plugins_list() -> dict[str, Any]:
+    async def plugins_list(project: str | None = Query(default=None)) -> dict[str, Any]:
         from ...kits.plugged import plugged_in
 
-        return await asyncio.to_thread(plugged_in, d.platform)
+        return await asyncio.to_thread(plugged_in, d.platform, project=project)
+
+    @app.patch("/plugins/scope")
+    async def plugins_set_scope(body: ScopeBody) -> dict[str, Any]:
+        from ...kits.scope import set_project_scope
+
+        try:
+            return await asyncio.to_thread(
+                set_project_scope,
+                d.platform.config.home,
+                body.kind,
+                body.id,
+                body.scope,
+                body.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/plugins/inspect")
+    async def plugins_inspect(body: InspectBody) -> dict[str, Any]:
+        from ...kits.inspect import inspect_target
+
+        return await asyncio.to_thread(inspect_target, body.target, d.platform)
+
+    @app.post("/plugins/add")
+    async def plugins_add(body: AddBody) -> dict[str, Any]:
+        from ...kits.door import add_from_target
+        from ...kits.lifecycle import KitLifecycleError
+
+        try:
+            return await asyncio.to_thread(
+                add_from_target,
+                d.platform,
+                body.target,
+                approved=body.approved,
+            )
+        except KitLifecycleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/plugins/{kit_id}/remove")
+    async def plugins_remove(kit_id: str) -> dict[str, Any]:
+        from ...kits.door import remove_and_stage_undo
+        from ...kits.lifecycle import KitLifecycleError
+
+        try:
+            return await asyncio.to_thread(remove_and_stage_undo, d.platform, kit_id)
+        except KitLifecycleError as exc:
+            status = 404 if exc.code == "not_found" else 400
+            raise HTTPException(status_code=status, detail=str(exc))
+
+    @app.post("/plugins/undo/{undo_id}")
+    async def plugins_undo(undo_id: str) -> dict[str, Any]:
+        from ...kits.door import undo_remove
+        from ...kits.lifecycle import KitLifecycleError
+
+        try:
+            return await asyncio.to_thread(undo_remove, d.platform, undo_id)
+        except KitLifecycleError as exc:
+            status = 404 if exc.code == "not_found" else 400
+            raise HTTPException(status_code=status, detail=str(exc))
+
+    @app.get("/plugins/{kit_id}/screen")
+    async def plugins_screen(
+        kit_id: str,
+        name: str | None = Query(default=None),
+        format: str | None = Query(default=None),
+    ) -> Any:
+        from ...kits.screens import read_saved_screen
+
+        try:
+            html, csp = await asyncio.to_thread(read_saved_screen, d.platform.config.home, kit_id, name)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if format == "json":
+            return {"html": html, "csp": csp}
+        return HTMLResponse(
+            content=html,
+            headers={
+                "Content-Security-Policy": csp,
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.post("/plugins/{kit_id}/screen-ask")
+    async def plugins_screen_ask(kit_id: str, body: ScreenAskBody) -> dict[str, Any]:
+        from ...kits.screens import handle_screen_ask
+
+        return await handle_screen_ask(d.platform, kit_id, body.tool, body.args)
+
+    @app.patch("/plugins/{kind}/{item_id}/reach")
+    async def plugins_set_reach(kind: str, item_id: str, body: ReachBody) -> dict[str, Any]:
+        from ...kits.reach import set_reach
+
+        try:
+            return await asyncio.to_thread(
+                set_reach,
+                d.platform.config.home,
+                kind,
+                item_id,
+                body.level,
+                hosts=body.hosts,
+                folder=body.folder,
+                approved=body.approved,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/plugins/{kit_id}/rollback")
+    async def plugins_rollback(kit_id: str) -> dict[str, Any]:
+        from ...kits.lifecycle import KitLifecycleError
+        from ...kits.versions import rollback_version
+
+        try:
+            return await asyncio.to_thread(rollback_version, d.platform.config.home, kit_id)
+        except KitLifecycleError as exc:
+            status = 404 if exc.code in ("not_found", "no_previous_version") else 400
+            raise HTTPException(status_code=status, detail=str(exc))
+
+    @app.post("/plugins/export")
+    async def plugins_export(body: ExportBundleBody) -> dict[str, Any]:
+        from ...kits.bundle import export_bundle
+
+        try:
+            return await asyncio.to_thread(
+                export_bundle,
+                d.platform,
+                body.name,
+                body.description,
+                body.out_dir,
+                skills=body.skills,
+                workflows=body.workflows,
+                extensions=body.extensions,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/plugins/notices/dismiss")
+    async def plugins_dismiss_notice(body: DismissNoticeBody) -> dict[str, Any]:
+        from ...kits.housekeeping import dismiss_notice
+
+        removed = await asyncio.to_thread(dismiss_notice, d.platform.config.home, body.kind, body.id)
+        return {"dismissed": removed}

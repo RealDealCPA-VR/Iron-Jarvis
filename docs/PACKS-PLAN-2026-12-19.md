@@ -1,9 +1,11 @@
 # Plug-in plan: add any app, repo or artifact to Iron Jarvis as a plug-in
 
-Written 2026-12-19 against master v1.769.0. Third shape, after the owner's
-two corrections the same day. It replaces the pasted brief "a unified,
-composable plugin architecture". Small releases, one at a time, each with one
-number that says it is done. Each needs your yes.
+Written 2026-12-19 against master v1.769.0. Fourth shape, updated 2026-12-20
+against origin/master v1.775.0 after the owner's feedback to add a Popular
+plug-ins discovery section directly below the installed list on `/plugins`,
+and to reconcile changes that landed in v1.775.0. It replaces the pasted
+brief "a unified, composable plugin architecture". Small releases, one at a
+time, each with one number that says it is done. Each needs your yes.
 
 ## What you asked for, in your words
 
@@ -31,8 +33,22 @@ wired as tools, a skill, a memory or a screen. That is Jarvis's job.
 
 So **Plug-ins is a row in the left pane, under Everything, with a plug icon
 beside its name.** The left pane's rows become Chat, Build, Everything,
-Plug-ins. Opening it shows every plug-in you added, each with one switch,
-and the box that adds a new one.
+Plug-ins. Opening it shows:
+
+1. **Your plug-ins** — every plug-in you added, each with one switch (for the
+   project or folder you are in) and the box that adds a new one from any
+   address, file, folder or name.
+2. **Popular plug-ins** (the owner's addition, 2026-12-20) — directly below
+   your installed list, a compact two-column discovery grid with a **Show all
+   →** link (reaching the full Directory and public list search) and a quick
+   way to view **Practice & Accounting** apps too. Each row shows a crisp
+   local brand logo (`BrandGlyph`), name, an honest verified/pinned badge
+   (only where real provenance exists), a one-line summary, a metadata line
+   in Iron Jarvis's own vocabulary (`Connection · By Google`,
+   `Hosted extension · By Notion`, `Extension · By GitHub`,
+   `Built in · Iron Jarvis` — never the retired words "connector" or
+   "integration"), and a **`+`** quick-add press that opens the connect or
+   sign-in card right on `/plugins` without bouncing the user into Settings.
 
 **The switch follows the work.** Each plug-in is on or off for the project
 or folder you are in, so a plug-in you need for one job is not in the way
@@ -72,19 +88,21 @@ Jarvis can do. A mini app somebody built is a plug-in that gives a screen.
 
 ## Where this stands today
 
-Read from the code and the installed app (v1.769.0) on 2026-12-19. Every
-piece below exists; what is missing is the one door in front of them.
+Updated against `origin/master` (v1.775.0) on 2026-12-20. Every piece below
+exists; what is missing is bringing discovery onto `/plugins` and putting the
+one add door and project switches in front of them.
 
 | You point at | Today | What is missing |
 |---|---|---|
-| An online app that is in the Directory | Works, from the Connections page | Nothing but the one door |
+| An online app in the Directory (`connectors/catalog.py`) | Works, from Settings › Connections › Apps & tools (`CATALOG` + 6 Practice & Accounting apps added in v1.775.0: QuickBooks Online, Xero, TaxDome, Karbon, ShareFile, DocuSign) plus `HOSTED` sign-in extensions (Notion, Linear, Sentry with verified check dates) | Surfacing a **Popular plug-ins** two-column grid directly below your installed list on `/plugins`, adding `maker`/`popular` metadata, expanding local brand SVGs in `BrandGlyph.tsx` (only 12 exist today), and adding missing popular apps (Google Calendar, Google Sheets, Google Docs, Canva, Atlassian, Figma) |
+| An extension on the official public MCP registry (`connectors/public_list.py`) | Already searches `registry.modelcontextprotocol.io` with prompt-guard filtering and strict launch checks, behind Settings › Connections › Apps & tools | Reaching it directly from `/plugins` via **Show all →** (and from P1c/P1d's box) |
 | An app with a programming interface, in no list | A web service can be added by hand, field by field (`integrations/hookups.py`) | Jarvis reading the app's own description of its interface and proposing the few calls worth having |
 | A program on this PC | Jarvis can read and use its windows after you allow that program once (`desktop/programs.py`) | Nothing ties it to "plug in"; a command-line program cannot be added without hand work |
 | A GitHub project that is an extension | Works if you know its start command (`mcp/pack_door.py`) | Jarvis working the command out from the project |
 | A GitHub project that is anything else | Only skill text is read from GitHub; nothing is ever run (`skills/github_import.py`) | Everything |
 | A script a Jarvis agent built | Kept, and chat can already find and re-run it (`codelab/`: `code_search`, `code_run`) | One from outside cannot come in |
 | A mini app or page from outside | The sealed frame exists: the animated backgrounds are outside pages shown shut off from the app and the network (`BackgroundLayer.tsx`) | A frame you can click in, and a way for the page to ask Jarvis for something |
-| "What have I plugged in?" | Seven separate lists on six pages | One answer |
+| "What have I plugged in?" | Shipped in P1a (v1.772.0): `/plugins` row in the left pane + `plugin_list` in chat | Per-project switching (P1b), Popular plug-ins below the list (P1a.5), and the one add box (P1c/P1d) |
 
 ## How it stays safe (holds from the first release)
 
@@ -117,7 +135,7 @@ piece below exists; what is missing is the one door in front of them.
 | Release | What you get | Done when | Keeping it calm |
 |---|---|---|---|
 | **P0. Groundwork** (v1.771.0) | Nothing on screen. One written format for "a plug-in and its parts", and one read that lists everything added to this Jarvis. | Checked on the installed app's real data and inside the packaged program. | No surface. |
-| **P1. The one door** (four small releases, P1a to P1d: see "P1, ready to build") | A **Plug-ins** row in the left pane, under Everything, with a plug icon. It lists what you added, each with a switch for the project or folder you are in, and has the box that adds one. "Plug in ..." in chat does the same. The box takes an address, a file, a folder or an app's name. Jarvis says what it is and sets it up through whichever way already exists (the first, third, fourth and sixth rows above). What it cannot do yet, it says by name: "This is a command-line program. I cannot plug those in yet." Every plug-in is one row with one switch and one Remove. "What have I plugged in?" works in chat. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none set up as the wrong thing, none run before the yes. Remove takes every part away and Undo puts every part back. A plug-in switched off for a folder: none of its tools reach a model in that folder's chats, runs, schedules or night work, and all of them do in a folder where it is on. | One new row and one new page, by the owner's decision. The card the app already uses. Nothing else new. |
+| **P1. The one door** (five small releases, P1a, P1a.5, P1b to P1d: see "P1, ready to build") | A **Plug-ins** row in the left pane, under Everything, with a plug icon. It lists what you added, each with a switch for the project or folder you are in, shows a **Popular plug-ins** two-column discovery grid directly below it (with `+` quick-add and **Show all →**), and has the box that adds any new one. "Plug in ..." in chat does the same. The box takes an address, a file, a folder or an app's name. Jarvis says what it is and sets it up through whichever way already exists. What it cannot do yet, it says by name: "This is a command-line program. I cannot plug those in yet." Every plug-in is one row with one switch and one Remove. "What have I plugged in?" works in chat. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none set up as the wrong thing, none run before the yes. Popular plug-ins connect in place via `+` with bundled local icons and zero vocabulary violations. Remove takes every part away and Undo puts every part back. A plug-in switched off for a folder: none of its tools reach a model in that folder's chats, runs, schedules or night work, and all of them do in a folder where it is on. | One new row and one new page, by the owner's decision. Popular plug-ins below the installed list reuses the existing Directory and connect card. Nothing else new. |
 | **P2. Any repo that is an extension** | Jarvis works out from the project how it starts, what it brings and what it needs. The card names the exact program and version, how many other packages it installs, and what it can reach. It runs shut in where it can: only the folder you choose, no network unless the card said so. One that must use a program on this PC is marked This PC, and the card says it is not shut in. | Ten real public projects never used for tuning: right program and tools for at least eight, and "I could not work out how to start this" for the rest. A project whose install step writes a marker file: no marker before your yes. A plug-in told to read a file outside its folder is stopped. Every package it installs matches the fingerprint taken when you said yes. | Same card. |
 | **P3. Any repo or script that is not an extension** | A command-line program or a script. Jarvis proposes the few commands worth having ("count pages", "convert to CSV"), sets the project up shut off from the PC, tries each on a practice copy, and shows the card with what the tries did. | Ten real projects never used for tuning: a working tool for at least six. Nothing from the project runs outside the sealed room, before or after your yes. No sealed room on this PC: refused, with the reason. | Same card. |
 | **P4. Any app with a programming interface** | Give the app's address. Jarvis reads the app's own description of its interface, proposes the few calls worth having, and starts with the ones that only read. | Ten real services never used for tuning: a call that works for at least seven. A call that changes something on the service is held back until you allow it. The key is asked for on the secure card only. | Same card. |
@@ -130,33 +148,38 @@ piece below exists; what is missing is the one door in front of them.
 
 ## P1, ready to build
 
-P1 is too large for one release, so it is four. Each one is complete by
+P1 is too large for one release, so it is five. Each one is complete by
 itself, changes something you can see, and can be the last thing built for
 a while with nothing left half done. Each needs its own yes.
 
 | Release | What you notice, doing nothing differently | Done when |
 |---|---|---|
-| **P1a. The row and the page** | A **Plug-ins** row under Everything, with a plug icon. Its page lists what you already added from outside: your extensions, web services, memory bases and programs on this PC, each with the switch it has today, and one quiet line for skills that came from elsewhere. "What have I plugged in?" works in chat. | The page and the chat answer list the same things the app's own pages list, on the installed app's real data. The row is one click from home. |
-| **P1b. On or off by project** | Each row's switch is for the project or folder you are in; a small menu on the page picks which one. "On everywhere" stays the starting point, so nothing changes until you switch something. From chat: "turn X off for this project". | Off for one folder: none of its tools are offered to a model, and a call to one is refused and recorded, in that folder's chats, agent runs, coding sessions, schedules and night work. On in another folder: all of them work. Proven through the tool gate itself. |
+| **P1a. The row and the page** *(shipped v1.772.0)* | A **Plug-ins** row under Everything, with a plug icon. Its page lists what you already added from outside: your extensions, web services, memory bases and programs on this PC, each with the switch it has today, and one quiet line for skills that came from elsewhere. "What have I plugged in?" works in chat. | The page and the chat answer list the same things the app's own pages list, on the installed app's real data. The row is one click from home. |
+| **P1a.5. Popular plug-ins below the list** | Directly below your installed plug-ins on `/plugins`, a clean two-column **Popular plug-ins** section with **Show all →** (and a quick switch to **Practice & Accounting**). Each item shows a crisp offline-bundled brand logo, name + honest verified/pinned badge (only when backed by `HOSTED.checked`, `provenance="integration"`, or `locked`), one-line summary, `Kind · By <Maker>` in Iron Jarvis words (`Connection`, `Hosted extension`, `Extension`, `Built in`), and a **`+`** button (or quiet `Added` state) that opens the connect/sign-in card right on `/plugins` without leaving the page. | Every Popular row uses a local bundled SVG icon (no CDN requests) and real catalog metadata (`maker`, provenance). `vocabulary.test.ts` stays green (no "connector" or "integration" on screen). Pressing `+` connects through the existing door and refreshes the installed list above without navigating away; **Show all →** reaches the full Directory and public registry search. Missing popular apps (Google Calendar, Google Sheets, Google Docs, Canva, Atlassian, Figma) are added where an official OAuth or hosted MCP path is verified. |
+| **P1b. On or off by project** | Each row's switch is for the project or folder you are in; a small menu on the page picks which one. "On everywhere" stays the starting point, so nothing changes until you switch something. From chat: "turn X off for this project". For kinds without a per-project switch yet (memory bases and programs on this PC), the row says plainly whether it is scoped per project or applies everywhere — never a silent mismatch. | Off for one folder: none of its tools are offered to a model, and a call to one is refused and recorded, in that folder's chats, agent runs, coding sessions, schedules and night work. On in another folder: all of them work. Proven through the tool gate itself. Memory bases and PC programs either honor the same project scope or state their global scope explicitly on the row. |
 | **P1c. The box that reads** | The box on the page, and "plug in ..." in chat, take an address, a file, a folder or an app's name. Jarvis says what it is and what it would give, on one card. Nothing is set up or run yet; the card says so. | Thirty fresh requests across apps, repos and artifacts, none used for tuning: at least 27 named for what they are, none run, none fetched beyond reading. |
-| **P1d. The box that adds** | The card's yes sets the thing up through the way that already exists (an app in the Directory, an extension whose start is known, a program on this PC, a skill or workflow file). It becomes one row. Remove takes every part away, and Undo puts every part back. What cannot be added yet is refused by name. | None of the thirty set up as the wrong thing. All parts or none. Remove then Undo: every part is back, byte for byte. |
+| **P1d. The box that adds** | The card's yes sets the thing up through the way that already exists (an app in the Directory, an extension whose start is known, a program on this PC, a skill or workflow file). It becomes one row. Remove takes every part away, and Undo puts every part back. What cannot be added yet is refused by name. | None of the thirty set up as the wrong thing. All parts or none. Remove then Undo: every part is back, byte for byte (`kits/lifecycle.py`'s `remove_kit` fixed to move-for-Undo rather than `shutil.rmtree`). |
 
 **What each one touches** (for whoever builds it):
 
-- **P1a.** Daemon: one read route (new `daemon/routes/plugins.py`,
-  calling `kits.inventory.collect` off the event loop) and one chat tool,
-  listed in the feature lookup (`capability_search/`). Dashboard:
-  `lib/surfaces.ts` (`SIDEBAR_HREFS` gains `/plugins`), `lib/nav.ts`,
-  `lib/helpPlaces.ts`, `components/AppSidebar.tsx`, new
-  `app/plugins/page.tsx`. Words: `VOCABULARY.md` and
-  `__tests__/helpers/retiredWords.ts` (plug-in is no longer retired; it means
-  the whole thing a user added). Rules: the four-row entry in
-  `docs/rules/dashboard.md`. Tests that pin three rows today and must change
-  in the same release: `sidebar-v1321`, `sidebar-dock.test`,
-  `sidebar-rooms-v1406`, `everything-v1321`, `help-today-v1450`,
-  `e2e/calm-ui.spec.ts` (T1, T2), `tests/test_help_today_v1450.py`. A
-  Handbook section. The switches call the doors that exist
-  (`mcp/pack_door.set_pack_enabled` and the like); no new behaviour.
+- **P1a.** *(Shipped v1.772.0 — see "P1a: where it stands" below.)*
+- **P1a.5.** Backend: add `maker: str = ""` and `popular: bool = False` (plus
+  optional `popular_rank: int`) to `Connector` in `connectors/catalog.py`,
+  expose them plus real verification provenance (`verified`, `verified_note`
+  derived from `HOSTED.checked`, `provenance="integration"`, or `locked`) in
+  `GET /connectors` (and include `HOSTED` sign-in entries cleanly so Notion,
+  Linear, Sentry, etc. show one-click sign-in). Expand `BrandGlyph.tsx` with
+  bundled local Simple Icons SVGs for every popular & Practice & Accounting
+  connector (Slack, Microsoft 365, OneDrive, Linear, QuickBooks Online, Xero,
+  TaxDome, Karbon, ShareFile, DocuSign, plus any newly verified popular apps
+  such as Google Calendar, Google Sheets, Google Docs, Canva, Atlassian,
+  Figma). Dashboard: new `components/plugins/PopularPlugins.tsx` mounted
+  below `PluginsList` on `app/plugins/page.tsx`, reusing the existing connect
+  / `AppSignIn` / OAuth / API-key card inline or in a drawer so `+` never
+  bounces the user to Settings, and **Show all →** opens the full Directory +
+  `PublicList` search. Strictly follow `VOCABULARY.md` (`Connection`,
+  `Hosted extension`, `Extension`, `Built in` — never `Connector` or
+  `Built-in integration`).
 - **P1b.** Read first: nothing narrows tools by project today. An
   extension's switch is one flag for the whole app (`mcp/tools.pack_enabled`),
   and a tool call knows its folder (`ctx.workspace`) while sessions, chats
@@ -165,19 +188,28 @@ a while with nothing left half done. Each needs its own yes.
   place, the tool registry's gate (`tools/registry.invoke`), and in the step
   that builds a turn's tool list so the model is not offered what would be
   refused. Coding sessions are handed extensions through `hosted/`: that
-  hand-off must read the same table. The risk to settle before writing code:
-  whether every way work starts (both chat lanes, agent runs, schedules,
-  night work, coding sessions) carries its project or folder to the gate.
-  Where one does not, "as everywhere" applies and the page says so.
+  hand-off must read the same table. Settle before coding: (1) whether every
+  way work starts (both chat lanes, agent runs, schedules, night work, coding
+  sessions) carries its project or folder to the gate (where one does not,
+  "as everywhere" applies and the page says so); (2) whether **memory bases**
+  and **programs on this PC** get per-project rows in P1b or stay explicitly
+  labeled *"Always searched (all projects)"* / *"PC-wide"* until a later
+  slice. Note: `src/iron_jarvis/kits/lifecycle.py` (added in v1.775.0) is
+  labeled "P1b" in its docstring, but it is kit install/remove storage (P1d),
+  not per-project toggling.
 - **P1c.** A reader with no model call for the easy cases (a GitHub address,
-  a file's type, a folder's contents, a name in the Directory), and one
-  model call to describe the rest, with the thing's text handled as data. The
-  card is the approval card the app already has. It writes a `plugin.json`
-  (P0's format) and nothing else.
-- **P1d.** One new table for a plug-in and its parts (the `kit` record).
-  Each part goes in through the door its kind has today, so that door's
-  rules hold. Remove is a move, never a delete, recorded so Undo can put
-  every part back.
+  a file's type, a folder's contents, a name in the Directory or `HOSTED`
+  list, or a match in `connectors/public_list.py`), and one model call to
+  describe the rest, with the thing's text handled as data. The card is the
+  approval card the app already has. It writes a `plugin.json` (P0's format)
+  and nothing else.
+- **P1d.** Wire the kit store (`src/iron_jarvis/kits/lifecycle.py`, which
+  landed unwired in v1.775.0) to the add/remove doors. Each part goes in
+  through the door its kind has today, so that door's rules hold. **Fix
+  required before wiring:** `lifecycle.remove_kit()` currently calls
+  `shutil.rmtree(kit_dir)` directly; change it to move into a reversible
+  trash/undo folder recorded in the undo journal so Remove is a move, never a
+  delete, and Undo puts every part back byte for byte.
 
 **How it is built, so a stop loses nothing.**
 
@@ -222,10 +254,11 @@ into plain text. It holds four packages; one is already an extension
   4. **Jarvis already reads these file types itself.** The door should say
      "Jarvis already does this" before offering to add a second way.
 
-**An app: Asana** (in no list today; the Directory covers 25 apps). Its
-published description of its interface (`github.com/Asana/openapi`, version
-`b3d899a`) lists 311 calls: 140 only read, 171 change something. Sign-in is
-a personal key or a sign-in page.
+**An app: Asana** (in no list today; the Directory covered 25 apps at trace
+time, now 30+ including Practice & Accounting). Its published description of
+its interface (`github.com/Asana/openapi`, version `b3d899a`) lists 311 calls:
+140 only read, 171 change something. Sign-in is a personal key or a sign-in
+page.
 
 - Covered by P4. Jarvis would propose a handful of the 140 that only read
   ("list my tasks", "search tasks"), ask for the key on the secure card, and
@@ -345,8 +378,12 @@ Each has a recommendation, and the plan follows it unless you say otherwise.
 ## Left out, on purpose
 
 - Loading a plug-in's code into Iron Jarvis or its own pages.
-- A marketplace. A plug-in comes from something you pointed at, Jarvis's
-  suggestion, or your paired computer.
+- An open third-party marketplace or app store where strangers publish
+  unvetted code. The **Popular plug-ins** section below your installed list
+  (P1a.5) surfaces only Iron Jarvis's own curated Directory (`CATALOG` +
+  `HOSTED`) and the existing safety-filtered public list search
+  (`connectors/public_list.py`). Everything else comes from something you
+  pointed at, Jarvis's suggestion, or your paired computer.
 - Any new page or sidebar item beyond the one Plug-ins row and its page.
 - Opening the context planner, the check-again loop, the model failover
   order or the tool gate to plug-ins. They run on every reply and the trust
@@ -435,12 +472,86 @@ it"); it reaches users once the release run is green.
   GitHub: run `calm-ui`, `sidebar-one-column` and `chat-code-switch` by hand
   after a left-pane change.
 
+## Since P1a: what changed in v1.775.0 (2026-12-20)
+
+Commit `76c802e96` (`origin/master` v1.775.0) touched three plug-in areas
+outside the P1b plan:
+
+- **`dashboard/components/plugins/PluginsList.tsx`** gained `Tools` and
+  `Add plug-in` buttons in the header (`Add plug-in` currently navigates away
+  to `/marketplace` → Settings › Connections › Apps & tools). P1a.5 replaces
+  that bounce with the inline **Popular plug-ins** discovery grid + **Show
+  all →** directly under the installed list.
+- **`src/iron_jarvis/connectors/catalog.py`** added six Practice & Accounting
+  connectors: QuickBooks Online, Xero, TaxDome, Karbon, ShareFile, DocuSign.
+- **`src/iron_jarvis/kits/lifecycle.py`** landed (re-exported from `kits/`
+  and `kits/inventory.py`) with `install_kit`, `enable_kit`, `disable_kit`,
+  `remove_kit`, `list_installed_kits`, and `get_installed_kit`. Note two
+  items to clean up before wiring it in P1d:
+  1. Its docstring calls it "P1b", though it is kit install/remove storage
+     (P1d) and does not implement per-project toggling (P1b).
+  2. `remove_kit()` currently calls `shutil.rmtree(kit_dir)` directly instead
+     of moving the kit aside for Undo; P1d must convert it to a reversible
+     move before exposing any Remove route.
+
+## P1a.5 through P10: built (v1.779.0, 2026-12-21)
+
+Implemented on branch `feat/plugins-complete` off `origin/master` v1.778.0:
+
+- **P1a.5 (Popular plug-ins below the installed list):** `connectors/catalog.py`
+  carries real `maker`, `POPULAR_IDS`, `PRACTICE_IDS`, and honest `verified_info`;
+  `BrandGlyph.tsx` adds offline Simple Icons marks + `BrandBadge`;
+  `PopularPlugins.tsx` renders the two-column **Popular plug-ins** grid (with
+  `Popular` | `Practice & Accounting` tabs, **Show all →**, honest verified
+  tooltips, Iron Jarvis vocabulary, and inline `+` connect/sign-in modal)
+  directly under the installed list on `/plugins`.
+- **P1b (On or off by project):** `kits/scope.py` + `PATCH /plugins/scope` +
+  project selector in `PluginsList.tsx`, enforced in ONE place
+  (`ToolRegistry.invoke` and `ToolRegistry.specs` across both chat lanes and
+  `agents/runtime.py`).
+- **P1c & P1d (Read-only inspect box, transactional add, reversible Remove/Undo):**
+  `kits/inspect.py`, `kits/door.py`, `kits/lifecycle.py` (`remove_kit` now moves
+  to `.trash` + `restore_kit` restores byte-for-byte), and `PluginAddBox.tsx`.
+- **P2, P3, P4 (MCP repos, CLI scripts, OpenAPI specs):** Handled read-only in
+  `kits/inspect.py` (no code or postinstall runs before approval; Windows
+  desktop dependencies labeled `This PC`; OpenAPI read/write split + compact
+  finder for >12 operations; built-in overlap warnings).
+- **P5 & P6 (Sealed screens & reach controls):** `kits/screens.py` +
+  `PluginScreenFrame.tsx` (`sandbox="allow-scripts"`, strict CSP
+  `connect-src 'none'`, `postMessage` asks routed through `ToolRegistry.invoke`)
+  and `kits/reach.py` (`sealed` / `may_reach` / `this_pc`, widening requires
+  approval, enforced alongside Local-only in `ToolRegistry.invoke`).
+- **P7, P8, P9, P10 (Versioning/rollback, scrubbed bundles, gap suggestions,
+  housekeeping):** `kits/versions.py`, `kits/bundle.py` (scrubs secrets,
+  confirmed client names, and local PC paths), `kits/suggestions.py` (threshold
+  2, nightly cap 2, never auto-installs), and `kits/housekeeping.py` (5-failure
+  auto-disable + daily-capped notice + non-destructive post-update health check).
+- Every new route under `/plugins/.+` is classified in `phone/allowed.REFUSED`.
+- Verified locally: 131 Python tests (including `test_plugins_plan_complete.py`,
+  `test_plugins_popular_p1a5.py`, `test_plugins_page_p1a.py`,
+  `test_plugins_chat_p1a.py`, `test_leap11a_phone_refusals.py`,
+  `test_vocabulary_daemon_answers_v13600.py`), 55 dashboard tests (including
+  `vocabulary.test.ts`), `tsc --noEmit`, `next build`, `gen_agent_rules.py --check`,
+  and `gen_dep_graph.py --check`.
+
 ## Start here (for the next session)
 
-1. Check that the v1.772.0 release run went green and was published, and
-   look at the Plug-ins page in the installed app once it updates.
-2. P1b (on or off by project) is next, after the owner's yes, in the
-   worktree `C:\Users\VR\Projects\ij-plugins` (fetch and move onto master
-   first). Then P1c, P1d, each after its own yes.
-3. Only the owner's repo was walked through with their own project. Their
-   app and artifact were walked through with things I picked.
+1. Start from a clean worktree on `origin/master` (v1.775.0 or newer; note
+   that the main checkout `C:\Users\VR\Projects\Iron-Jarvis` was on
+   `feat/other-tools-chats` on 2026-12-20).
+2. **P1a.5 (Popular plug-ins below the installed list)** is next, after the
+   owner's yes: add `maker` / `popular` / provenance metadata in
+   `connectors/catalog.py`, expand offline SVG marks in `BrandGlyph.tsx`,
+   render the two-column **Popular plug-ins** section with `+` inline connect
+   and **Show all →** below `PluginsList` on `/plugins`, and verify any new
+   popular apps (Google Calendar, Google Sheets, Google Docs, Canva,
+   Atlassian, Figma) the owner wants included.
+3. Then **P1b (on or off by project)** — settling whether memory bases and
+   PC programs are scoped per project or explicitly labeled PC-wide — then
+   **P1c (the box that reads)** and **P1d (the box that adds, converting
+   `kits/lifecycle.py`'s `remove_kit` to move-with-Undo)**, each after its
+   own yes.
+4. Only the owner's repo was walked through with their own project. Their
+   app and artifact were walked through with things I picked. Confirm `C1`
+   (managed Node/Python) before P2, and `C7` (whether P5 Mini Apps moves
+   ahead of P3 CLI repos) before P3.

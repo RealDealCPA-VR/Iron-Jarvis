@@ -41,10 +41,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Plug, Plus } from "lucide-react";
+import { AlertTriangle, FolderKanban, Lock, Monitor, Plug, Plus, RotateCcw, Shield, Trash2, Undo2 } from "lucide-react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
+import { PopularPlugins, type PopularPluginItem } from "@/components/plugins/PopularPlugins";
+import { PluginAddBox } from "@/components/plugins/PluginAddBox";
+import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
 import { ApiError, get, patch, post } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { packSwitchLabel, packSwitchTitle, switchedNote, type SwitchAnswer } from "@/lib/extensionWords";
@@ -57,11 +60,18 @@ import {
   LOAD_THING,
   MEMORY_BASE_STATE,
   MORE_WORDS,
+  OPEN_SCREEN_BUTTON,
   PLACE_WORDS,
   PLUGIN_KINDS,
   PLUGINS_PATH,
+  REACH_LABELS,
   REFRESH_THING,
+  REMOVE_BUTTON,
+  ROLLBACK_BUTTON,
+  SCOPE_ALL_PROJECTS,
+  SCOPE_PROJECT_LABEL,
   SKILLS_LINK,
+  UNDO_REMOVE_BUTTON,
   originWords,
   placeLinkName,
   skillsLine,
@@ -78,12 +88,35 @@ export interface PluginRow {
   name: string;
   origin: string;
   on: boolean;
+  global_on?: boolean;
+  scoped?: boolean;
   /** A program's answer ("off" | "read" | "act"); null for every other kind. */
   access?: string | null;
   /** True only where the kind already has an on/off door. */
   switch: boolean;
   /** The page where it is managed. */
   place: string;
+  reach?: string | null;
+  reach_hosts?: string[];
+}
+
+export interface InstalledKitRow {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+  units: { kind: string; name: string; path: string }[];
+  reach: string;
+  reach_hosts?: string[];
+  has_previous_version?: boolean;
+}
+
+export interface PluginNoticeRow {
+  kind: string;
+  id: string;
+  message: string;
+  created_at: string;
 }
 
 /** `GET /plugins`. */
@@ -93,6 +126,12 @@ export interface PluginsRead {
   skills_elsewhere: number;
   skills_place: string;
   unreadable: { kind: string; reason: string }[];
+  popular?: PopularPluginItem[];
+  projects?: { id: string; name: string }[];
+  project?: string;
+  kits?: InstalledKitRow[];
+  screens?: PluginScreenInfo[];
+  notices?: PluginNoticeRow[];
 }
 
 const rowKey = (r: PluginRow) => `${r.kind}:${r.id}`;
@@ -100,10 +139,14 @@ const rowKey = (r: PluginRow) => `${r.kind}:${r.id}`;
 export function PluginsList() {
   const [data, setData] = useState<PluginsRead | null>(null);
   const [error, setError] = useState<FailureLike | null>(null);
+  /** Selected project id for per-project switches ("" = Everywhere). */
+  const [project, setProject] = useState<string>("");
   /** The rows whose press is still on its way: a press on another row never
    *  frees one of these. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
+  const [undoBanner, setUndoBanner] = useState<{ undoId: string; name: string } | null>(null);
+  const [openScreen, setOpenScreen] = useState<PluginScreenInfo | null>(null);
   /** The lines a press adds, under the list. */
   const saidRef = useRef<HTMLDivElement | null>(null);
 
@@ -115,9 +158,13 @@ export function PluginsList() {
   }, [note, error]);
 
   /** True when the list was read. */
-  const load = useCallback(async (): Promise<boolean> => {
+  const load = useCallback(async (proj?: string): Promise<boolean> => {
+    const targetProject = proj !== undefined ? proj : project;
+    const url = targetProject
+      ? `${PLUGINS_PATH}?project=${encodeURIComponent(targetProject)}`
+      : PLUGINS_PATH;
     try {
-      const got = await get<PluginsRead>(PLUGINS_PATH);
+      const got = await get<PluginsRead>(url);
       setData(got);
       setError(null);
       return true;
@@ -125,20 +172,31 @@ export function PluginsList() {
       setError(failureOf(err));
       return false;
     }
-  }, []);
+  }, [project]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  /** The kind's OWN door, nothing else. */
+  /** The kind's OWN door (or per-project scope when a project is selected). */
   async function flip(row: PluginRow, next: boolean) {
     const key = rowKey(row);
     setBusy((prev) => new Set(prev).add(key));
     setNote(null);
     let said: { text: string; warn: boolean } | null = null;
     try {
-      if (row.kind === "extension") {
+      if (project) {
+        await patch("/plugins/scope", {
+          kind: row.kind,
+          id: row.id,
+          scope: project,
+          enabled: next,
+        });
+        said = {
+          text: `"${row.name}" is ${next ? "on" : "off"} for this project.`,
+          warn: false,
+        };
+      } else if (row.kind === "extension") {
         const res = await patch<SwitchAnswer>(`/mcp/servers/${encodeURIComponent(row.id)}`, { enabled: next });
         said = switchedNote(row.name, next, res, EXTENSION_PAGE);
       } else if (row.kind === "web_service") {
@@ -163,6 +221,50 @@ export function PluginsList() {
     }
   }
 
+  async function removeInstalledKit(kit: InstalledKitRow) {
+    setNote(null);
+    try {
+      const res = await post<{ undo_id?: string }>(`/plugins/${encodeURIComponent(kit.id)}/remove`, {});
+      if (res?.undo_id) {
+        setUndoBanner({ undoId: res.undo_id, name: kit.name });
+      }
+      await load();
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : "Could not remove plug-in.", warn: true });
+    }
+  }
+
+  async function undoRemovedKit() {
+    if (!undoBanner) return;
+    try {
+      await post(`/plugins/undo/${encodeURIComponent(undoBanner.undoId)}`, {});
+      setUndoBanner(null);
+      await load();
+      setNote({ text: `Put "${undoBanner.name}" back.`, warn: false });
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : "Could not undo removal.", warn: true });
+    }
+  }
+
+  async function rollbackInstalledKit(kit: InstalledKitRow) {
+    try {
+      const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/rollback`, {});
+      await load();
+      setNote({ text: `Put "${kit.name}" back to version ${res?.version || "before"}.`, warn: false });
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : "Could not restore previous version.", warn: true });
+    }
+  }
+
+  async function dismissNotice(n: PluginNoticeRow) {
+    try {
+      await post("/plugins/notices/dismiss", { kind: n.kind, id: n.id });
+      await load();
+    } catch {
+      // ignore dismiss errors
+    }
+  }
+
   if (!data) {
     return error ? (
       <LoadFailedLine thing={LOAD_THING} error={error} onRetry={() => void load()} testId="plugins-load-failed" />
@@ -178,25 +280,104 @@ export function PluginsList() {
   const rows = [...data.plugins].sort((a, b) => PLUGIN_KINDS.indexOf(a.kind) - PLUGIN_KINDS.indexOf(b.kind));
   const nothing = rows.length === 0 && unreadable.length === 0;
 
+  const projects = data.projects ?? [];
+  const kits = data.kits ?? [];
+  const screens = data.screens ?? [];
+  const notices = data.notices ?? [];
+
   return (
-    <div className="space-y-4" data-testid="plugins-page">
-      <div className="flex flex-wrap items-center justify-end gap-2" data-testid="plugins-actions">
-        <Link
-          href="/tools"
-          data-testid="plugins-open-tools"
-          className="btn-ghost btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-        >
-          Tools
-        </Link>
-        <Link
-          href="/marketplace"
-          data-testid="plugins-add"
-          className="btn-accent btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-        >
-          <Plus size={14} aria-hidden />
-          Add plug-in
-        </Link>
+    <div className="space-y-5" data-testid="plugins-page">
+      <div className="flex flex-wrap items-center justify-between gap-2" data-testid="plugins-actions">
+        <div className="flex items-center gap-2">
+          {projects.length > 0 && (
+            <label className="inline-flex items-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 py-1 text-xs text-zinc-300">
+              <FolderKanban size={13} className="text-zinc-400" aria-hidden />
+              <span>{SCOPE_PROJECT_LABEL}</span>
+              <select
+                value={project}
+                onChange={(e) => {
+                  const nextProj = e.target.value;
+                  setProject(nextProj);
+                  void load(nextProj);
+                }}
+                aria-label="Project scope"
+                data-testid="plugins-project-select"
+                className="bg-transparent text-zinc-100 focus:outline-none"
+              >
+                <option value="" className="bg-zinc-900 text-zinc-100">
+                  {SCOPE_ALL_PROJECTS}
+                </option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id} className="bg-zinc-900 text-zinc-100">
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Link
+            href="/tools"
+            data-testid="plugins-open-tools"
+            className="btn-ghost btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            Tools
+          </Link>
+          <Link
+            href="/marketplace"
+            data-testid="plugins-add"
+            className="btn-accent btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            <Plus size={14} aria-hidden />
+            Add plug-in
+          </Link>
+        </div>
       </div>
+
+      <PluginAddBox onAdded={() => void load()} />
+
+      {notices.length > 0 && (
+        <div className="space-y-2" data-testid="plugins-notices">
+          {notices.map((n, idx) => (
+            <div
+              key={`${n.kind}:${n.id}:${idx}`}
+              className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3.5 py-2.5 text-xs text-amber-200"
+            >
+              <span className="flex items-center gap-2">
+                <AlertTriangle size={14} className="shrink-0" aria-hidden />
+                <span>{n.message}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void dismissNotice(n)}
+                className="shrink-0 text-amber-300/80 hover:text-amber-100 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {undoBanner && (
+        <div
+          role="status"
+          data-testid="plugins-undo-banner"
+          className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3.5 py-2.5 text-xs text-zinc-200"
+        >
+          <span>Removed &ldquo;{undoBanner.name}&rdquo;.</span>
+          <button
+            type="button"
+            onClick={() => void undoRemovedKit()}
+            data-testid="plugins-undo-btn"
+            className="inline-flex items-center gap-1 font-medium text-accent-soft hover:underline"
+          >
+            <Undo2 size={13} aria-hidden />
+            {UNDO_REMOVE_BUTTON}
+          </button>
+        </div>
+      )}
       {unreadable.map((u) => (
         <p key={u.kind} className="text-sm text-amber-300/90" data-testid={`plugins-unreadable-${u.kind}`}>
           {unreadableWords(u.kind)}
@@ -288,6 +469,73 @@ export function PluginsList() {
             {SKILLS_LINK}
           </Link>
         </p>
+      )}
+      {kits.length > 0 && (
+        <section className="space-y-2.5 pt-2" data-testid="plugins-kits-section">
+          <h2 className="text-sm font-semibold text-zinc-200">Installed bundles &amp; screens</h2>
+          <ul className="divide-y divide-white/5 rounded-xl border border-white/10">
+            {kits.map((kit) => {
+              const kitScreen = screens.find((s) => s.kit_id === kit.id);
+              return (
+                <li
+                  key={kit.id}
+                  data-testid={`plugin-kit-${kit.id}`}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium text-zinc-100">{kit.name}</span>
+                      <span className="text-[11px] text-zinc-500">v{kit.version}</span>
+                      <span className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                        {kit.reach === "sealed" ? <Lock size={10} aria-hidden /> : <Shield size={10} aria-hidden />}
+                        {REACH_LABELS[kit.reach] ?? kit.reach}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-zinc-400">{kit.description}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {kitScreen && (
+                      <button
+                        type="button"
+                        onClick={() => setOpenScreen(kitScreen)}
+                        data-testid={`plugin-open-screen-${kit.id}`}
+                        className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
+                      >
+                        <Monitor size={13} aria-hidden />
+                        {OPEN_SCREEN_BUTTON}
+                      </button>
+                    )}
+                    {kit.has_previous_version && (
+                      <button
+                        type="button"
+                        onClick={() => void rollbackInstalledKit(kit)}
+                        className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
+                      >
+                        <RotateCcw size={12} aria-hidden />
+                        {ROLLBACK_BUTTON}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void removeInstalledKit(kit)}
+                      data-testid={`plugin-remove-${kit.id}`}
+                      className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-rose-400"
+                    >
+                      <Trash2 size={12} aria-hidden />
+                      {REMOVE_BUTTON}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+      {data.popular && data.popular.length > 0 && (
+        <PopularPlugins items={data.popular} onConnected={() => void load()} />
+      )}
+      {openScreen && (
+        <PluginScreenFrame screen={openScreen} onClose={() => setOpenScreen(null)} />
       )}
     </div>
   );

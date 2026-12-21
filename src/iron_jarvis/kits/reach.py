@@ -1,0 +1,324 @@
+"""Plug-in reach levels and enforcement (plug-in plan P6,
+``docs/PACKS-PLAN-2026-12-19.md``).
+
+Three clear levels:
+* ``sealed``    — folder-only (when a folder is bound), zero network access.
+* ``may_reach`` — allowed to reach ONLY the exact hostnames approved on the card
+                  (whole lower-case hostnames, never wildcards or "everywhere").
+* ``this_pc``   — may interact with programs on this PC (not shut in; clearly
+                  disclosed on the approval card and row).
+
+Rules:
+* Widening reach (e.g., ``sealed`` -> ``may_reach``, adding a host, or changing
+  to ``this_pc``) ALWAYS requires explicit approval (``approved=True``).
+* A ``Local only`` turn refuses any network-reaching extension or web service
+  by name.
+* A ``sealed`` plug-in attempting network access or escaping its bound folder
+  is stopped at the tool gate and named in the refusal.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from ..core import pathcase
+from .contract import _PLACE_RX
+from .scope import extension_name_for_tool, web_service_id_for_tool
+
+REACH_REL = Path("kits") / "reach.json"
+REACH_LEVELS: tuple[str, ...] = ("sealed", "may_reach", "this_pc")
+_LEVEL_RANK: dict[str, int] = {"sealed": 0, "may_reach": 1, "this_pc": 2}
+_URL_RX = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+_PATH_ARG_KEYS = frozenset({"path", "file", "file_path", "filepath", "dir", "directory", "folder", "root", "target", "src", "dst"})
+
+_LOCK = threading.RLock()
+_CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, Any]]] = {}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _reach_path(home: Path | str) -> Path:
+    return Path(home) / REACH_REL
+
+
+def _read_store(home: Path | str) -> dict[str, Any]:
+    path = _reach_path(home)
+    key = str(path)
+    with _LOCK:
+        try:
+            st = path.stat()
+            sig: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        hit = _CACHE.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+        if sig is None:
+            data: dict[str, Any] = {"version": 1, "entries": {}}
+        else:
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                data = loaded if isinstance(loaded, dict) and isinstance(loaded.get("entries"), dict) else {"version": 1, "entries": {}}
+            except (OSError, ValueError):
+                data = {"version": 1, "entries": {}}
+        _CACHE[key] = (sig, data)
+        return data
+
+
+def _write_store(home: Path | str, data: dict[str, Any]) -> None:
+    path = _reach_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".reach.{os.getpid()}.{threading.get_ident()}.tmp"
+    encoded = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    with _LOCK:
+        try:
+            tmp.write_text(encoded, encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        _CACHE.pop(str(path), None)
+
+
+def _validate_hosts(hosts: list[str] | tuple[str, ...]) -> list[str]:
+    clean: list[str] = []
+    seen: set[str] = set()
+    for raw in hosts:
+        h = str(raw or "").strip().lower()
+        if not h or "*" in h or h in ("everywhere", "all", "any") or not _PLACE_RX.fullmatch(h):
+            raise ValueError(f"Invalid host '{raw}': name an exact domain (never a wildcard or 'everywhere').")
+        if h not in seen:
+            seen.add(h)
+            clean.append(h)
+    return clean
+
+
+def _item_key(kind: str, item_id: str) -> str:
+    return f"{kind}:{item_id}"
+
+
+def get_reach(home: Path | str, kind: str, item_id: str) -> dict[str, Any] | None:
+    """Return stored reach policy for ``(kind, item_id)``, or None if unset."""
+    entries = _read_store(home).get("entries") or {}
+    rec = entries.get(_item_key(kind, item_id))
+    return dict(rec) if isinstance(rec, dict) else None
+
+
+def list_reaches(home: Path | str) -> dict[str, dict[str, Any]]:
+    entries = _read_store(home).get("entries") or {}
+    return {k: dict(v) for k, v in entries.items() if isinstance(v, dict)}
+
+
+def is_widening(current: dict[str, Any] | None, level: str, hosts: list[str], folder: str) -> bool:
+    """True when changing from *current* to *(level, hosts, folder)* grants
+    more access than before — which ALWAYS requires an approval card."""
+    if current is None:
+        return level != "sealed" or bool(hosts)
+    cur_level = str(current.get("level") or "sealed")
+    if _LEVEL_RANK.get(level, 0) > _LEVEL_RANK.get(cur_level, 0):
+        return True
+    cur_hosts = set(current.get("hosts") or [])
+    if set(hosts) - cur_hosts:
+        return True
+    cur_folder = str(current.get("folder") or "").strip()
+    if cur_folder and not folder:
+        return True
+    if cur_folder and folder and not pathcase.same(Path(folder), Path(cur_folder)) and not pathcase.within(Path(folder), Path(cur_folder)):
+        return True
+    return False
+
+
+def set_reach(
+    home: Path | str,
+    kind: str,
+    item_id: str,
+    level: str,
+    *,
+    hosts: list[str] | tuple[str, ...] = (),
+    folder: str = "",
+    approved: bool = False,
+) -> dict[str, Any]:
+    """Set or narrow a plug-in's reach level.
+
+    Widening reach without ``approved=True`` refuses cleanly and returns
+    ``{"needs_approval": True, ...}`` so the UI can show an approval card.
+    """
+    if level not in REACH_LEVELS:
+        raise ValueError(f"Unsupported reach level '{level}'. Choose one of: sealed, may_reach, this_pc.")
+    clean_id = str(item_id or "").strip()
+    if not clean_id:
+        raise ValueError("Item id is required.")
+    clean_hosts = _validate_hosts(hosts) if hosts else []
+    if level == "sealed" and clean_hosts:
+        raise ValueError("A Sealed policy cannot allow network hosts.")
+    if level == "may_reach" and not clean_hosts:
+        raise ValueError("A May reach policy must name at least one exact host.")
+    clean_folder = str(folder or "").strip()
+    if clean_folder:
+        try:
+            clean_folder = str(Path(clean_folder).resolve())
+        except OSError:
+            pass
+
+    ik = _item_key(kind, clean_id)
+    with _LOCK:
+        store = json.loads(json.dumps(_read_store(home)))
+        entries = store.setdefault("entries", {})
+        current = entries.get(ik)
+        if is_widening(current, level, clean_hosts, clean_folder) and not approved:
+            return {
+                "needs_approval": True,
+                "changed": False,
+                "kind": kind,
+                "id": clean_id,
+                "current": current or {"level": "sealed", "hosts": [], "folder": ""},
+                "requested": {"level": level, "hosts": clean_hosts, "folder": clean_folder},
+                "reason": "Widening what this item may reach requires explicit approval.",
+            }
+        rec = {
+            "level": level,
+            "hosts": clean_hosts,
+            "folder": clean_folder,
+            "updated_at": _utc_now(),
+        }
+        entries[ik] = rec
+        _write_store(home, store)
+    return {
+        "needs_approval": False,
+        "changed": True,
+        "kind": kind,
+        "id": clean_id,
+        **rec,
+    }
+
+
+def clear_reach(home: Path | str, kind: str, item_id: str) -> None:
+    ik = _item_key(kind, str(item_id or "").strip())
+    with _LOCK:
+        store = json.loads(json.dumps(_read_store(home)))
+        entries = store.get("entries")
+        if isinstance(entries, dict) and ik in entries:
+            entries.pop(ik, None)
+            _write_store(home, store)
+
+
+def _extract_hosts(args: dict[str, Any] | None) -> list[str]:
+    if not isinstance(args, dict):
+        return []
+    hosts: list[str] = []
+
+    def _walk(val: Any) -> None:
+        if isinstance(val, str):
+            for match in _URL_RX.findall(val):
+                parsed = urlparse(match)
+                if parsed.hostname:
+                    hosts.append(parsed.hostname.lower())
+        elif isinstance(val, dict):
+            for v in val.values():
+                _walk(v)
+        elif isinstance(val, list):
+            for v in val:
+                _walk(v)
+
+    _walk(args)
+    return hosts
+
+
+def _extract_paths(args: dict[str, Any] | None) -> list[str]:
+    if not isinstance(args, dict):
+        return []
+    paths: list[str] = []
+    for k, v in args.items():
+        if str(k).lower() in _PATH_ARG_KEYS and isinstance(v, str) and v.strip():
+            paths.append(v.strip())
+    return paths
+
+
+def check_tool_reach(
+    home: Path | str | None,
+    tool_name: str,
+    tool: Any,
+    args: dict[str, Any] | None,
+    *,
+    local_only: bool = False,
+) -> str | None:
+    """Enforce P6 reach policy and Local-only network refusal at ``ToolRegistry.invoke``.
+
+    Returns a plain-English refusal naming the item if blocked, else ``None``.
+    """
+    if not home:
+        return None
+    ext = extension_name_for_tool(tool_name, tool)
+    ws_id = web_service_id_for_tool(tool_name, args)
+    kind = "extension" if ext else ("web_service" if ws_id else "")
+    item_id = ext or ws_id or ""
+    if not kind or not item_id:
+        return None
+
+    policy = get_reach(home, kind, item_id)
+    # Local only blocks any remote / network-reaching extension or web service by name.
+    if local_only:
+        is_remote_tool = bool(getattr(tool, "remote_http", False)) or kind == "web_service"
+        if is_remote_tool or (policy is not None and policy.get("level") == "may_reach" and policy.get("hosts")):
+            return f"'{item_id}' reaches the network and cannot run in Local only mode."
+        if _extract_hosts(args):
+            return f"'{item_id}' tried to reach a network address during Local only mode and was stopped."
+
+    if policy is None:
+        return None
+
+    level = str(policy.get("level") or "sealed")
+    allowed_hosts = {str(h).lower() for h in (policy.get("hosts") or [])}
+    bound_folder = str(policy.get("folder") or "").strip()
+
+    # Check network hosts in arguments.
+    arg_hosts = _extract_hosts(args)
+    if level == "sealed" and arg_hosts:
+        return f"'{item_id}' is Sealed (no network access), so reaching {arg_hosts[0]} was stopped."
+    if level == "may_reach" and arg_hosts:
+        disallowed = [h for h in arg_hosts if h not in allowed_hosts]
+        if disallowed:
+            return (
+                f"'{item_id}' may only reach {', '.join(sorted(allowed_hosts))}; "
+                f"reaching {disallowed[0]} was stopped."
+            )
+
+    # Check folder confinement when bound to a folder (Sealed or May reach).
+    if bound_folder and level in ("sealed", "may_reach"):
+        bound_path = Path(bound_folder).resolve()
+        for raw_p in _extract_paths(args):
+            candidate = Path(raw_p)
+            if not candidate.is_absolute():
+                candidate = (bound_path / candidate).resolve()
+            else:
+                try:
+                    candidate = candidate.resolve()
+                except OSError:
+                    pass
+            if not (pathcase.same(candidate, bound_path) or pathcase.within(candidate, bound_path)):
+                return f"'{item_id}' is limited to its allowed folder; reading or writing outside that folder was stopped."
+
+    return None
+
+
+__all__ = [
+    "REACH_LEVELS",
+    "check_tool_reach",
+    "clear_reach",
+    "get_reach",
+    "is_widening",
+    "list_reaches",
+    "set_reach",
+]

@@ -98,9 +98,140 @@ def _program_access(platform: Any) -> dict[str, str]:
     return {str(r["program_path"]): str(r["access"]) for r in store.all()}
 
 
-def plugged_in(platform: Any) -> dict[str, Any]:
+def _popular_entries(platform: Any) -> list[dict[str, Any]]:
+    """Curated Popular & Practice discovery entries for the two-column grid
+    below the installed list on /plugins (plug-in plan P1a.5).
+
+    Reads only static catalog entries plus whether each id is already
+    configured on this platform — never secrets or user file paths.
+    """
+    from ..connectors.catalog import (
+        CATALOG,
+        HOSTED,
+        POPULAR_IDS,
+        PRACTICE_IDS,
+        connector_dict,
+        connector_maker,
+        verified_info,
+    )
+
+    by_id = {c.id: c for c in CATALOG}
+    hosted_by_id = {c.id: c for c in HOSTED}
+
+    mcp_names: set[str] = set()
+    try:
+        for srv in getattr(platform.config, "mcp_servers", None) or []:
+            n = str(srv.get("name") or "").strip()
+            if n:
+                mcp_names.add(n)
+    except Exception:  # noqa: BLE001
+        pass
+
+    connected_providers: set[str] = set()
+    oauth_configured: set[str] = set()
+    try:
+        conns = getattr(platform, "connections", None)
+        if conns is not None:
+            for item in conns.list_all():
+                pid = str(item.get("provider") or "")
+                if item.get("connected"):
+                    connected_providers.add(pid)
+                if item.get("oauth_client_configured"):
+                    oauth_configured.add(pid)
+    except Exception:  # noqa: BLE001
+        pass
+
+    def _entry(cid: str, group: str) -> dict[str, Any] | None:
+        hosted = hosted_by_id.get(cid)
+        cat = by_id.get(cid)
+        # Prefer HOSTED sign-in entry when available (Notion, Linear, Sentry)
+        # so one click starts OAuth sign-in instead of asking for a pasted token.
+        src = hosted if hosted is not None else cat
+        if src is None:
+            return None
+        d = connector_dict(src)
+        is_hosted = hosted is not None
+        if src.connect_via == "mcp":
+            is_connected = cid in mcp_names or (bool(src.tools_id) and src.tools_id in mcp_names)
+        else:
+            is_connected = bool(src.provider and src.provider in connected_providers)
+        if is_hosted:
+            kind_label = "Hosted extension"
+        elif src.connect_via == "mcp":
+            kind_label = "Extension"
+        elif src.connect_via in ("oauth", "api_key"):
+            kind_label = "Connection"
+        else:
+            kind_label = "Built in"
+        verified, verified_note = verified_info(src)
+        needs = src.needs
+        if src.connect_via == "oauth" and src.provider in oauth_configured:
+            needs = ""
+        return {
+            "id": src.id,
+            "name": src.name,
+            "category": src.category,
+            "group": group,
+            "glyph": src.glyph,
+            "blurb": src.blurb,
+            "unlocks": src.unlocks,
+            "maker": connector_maker(src),
+            "kind_label": kind_label,
+            "verified": verified,
+            "verified_note": verified_note,
+            "connect_via": src.connect_via,
+            "hosted": is_hosted,
+            "hosted_url": src.url if is_hosted else "",
+            "connected": is_connected,
+            "fields": d["fields"],
+            "needs": needs,
+            "scopes": d["scopes"],
+            "provider": src.provider,
+            "docs_url": src.docs_url,
+            "locked": bool(src.locked),
+            "has_signin": bool(src.signin_args) or is_hosted,
+        }
+
+    out: list[dict[str, Any]] = []
+    for cid in POPULAR_IDS:
+        row = _entry(cid, "popular")
+        if row is not None:
+            out.append(row)
+    for cid in PRACTICE_IDS:
+        row = _entry(cid, "practice")
+        if row is not None:
+            out.append(row)
+    return out
+
+
+def _projects_list(platform: Any) -> list[dict[str, str]]:
+    """Available projects for the per-project scope selector on /plugins."""
+    out: list[dict[str, str]] = []
+    try:
+        store = getattr(platform, "projects", None)
+        if store is not None and hasattr(store, "list_all"):
+            for p in store.list_all():
+                pid = str(p.get("id") or "") if isinstance(p, dict) else str(getattr(p, "id", "") or "")
+                pname = str(p.get("name") or "") if isinstance(p, dict) else str(getattr(p, "name", "") or "")
+                if pid and pname:
+                    out.append({"id": pid, "name": pname})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
     """The rows, the count of skills from outside Iron Jarvis, and the stores
     that could not be read. Never raises."""
+    from .housekeeping import list_notices
+    from .lifecycle import list_installed_kits
+    from .reach import get_reach
+    from .scope import get_override
+    from .screens import list_screens
+    from .suggestions import list_suggestions
+    from .versions import list_previous_versions
+
+    home = getattr(getattr(platform, "config", None), "home", None)
     inv = collect(platform)
     read = {k["kind"]: k for k in inv["kinds"]}
     unreadable = list(inv["unreadable"])
@@ -129,26 +260,63 @@ def plugged_in(platform: Any) -> dict[str, Any]:
         for unit in inv["units"]:
             if unit["kind"] != kind or not _added(unit, set_up):
                 continue
-            on = bool(unit["on"])
+            global_on = bool(unit["on"])
             answer = None
             name = unit["name"]
             if kind == "program":
                 name = program_name(unit["name"], unit["id"])
                 answer = access.get(unit["id"], "off")
-                on = answer != "off"
+                global_on = answer != "off"
+            scoped_override = (
+                get_override(home, kind, unit["id"], project_id=project, workspace=project)
+                if (home and project)
+                else None
+            )
+            effective_on = scoped_override if scoped_override is not None else global_on
+            reach_rec = get_reach(home, kind, unit["id"]) if home else None
             rows.append({
                 "kind": kind,
                 "id": unit["id"],
                 "name": name,
                 "origin": unit["origin"],
-                "on": on,
+                "on": effective_on,
+                "global_on": global_on,
+                "scoped": scoped_override is not None,
                 "access": answer,
                 "switch": kind in SWITCH_KINDS,
                 "place": PLACE[kind],
+                "reach": reach_rec["level"] if reach_rec else None,
+                "reach_hosts": list(reach_rec.get("hosts") or []) if reach_rec else [],
             })
     skills_elsewhere = sum(
         1 for u in inv["units"] if u["kind"] == "skill" and u["origin"] == "elsewhere"
     )
+    installed_kits: list[dict[str, Any]] = []
+    screens: list[dict[str, Any]] = []
+    notices: list[dict[str, Any]] = []
+    suggestions: list[dict[str, Any]] = []
+    if home:
+        try:
+            for k in list_installed_kits(home):
+                kid = k["id"]
+                reach_rec = get_reach(home, "kit", kid)
+                installed_kits.append({
+                    "id": kid,
+                    "name": k["name"],
+                    "version": k["version"],
+                    "description": k["description"],
+                    "enabled": bool(k["enabled"]),
+                    "units": k["units"],
+                    "reach": reach_rec["level"] if reach_rec else "sealed",
+                    "reach_hosts": list(reach_rec.get("hosts") or []) if reach_rec else [],
+                    "has_previous_version": bool(list_previous_versions(home, kid)),
+                })
+            screens = list_screens(home)
+            notices = list_notices(home)
+            suggestions = list_suggestions(home, status="pending")
+        except Exception:  # noqa: BLE001
+            pass
+
     wanted = (*LISTED_KINDS, "skill")
     return {
         "plugins": rows,
@@ -158,6 +326,13 @@ def plugged_in(platform: Any) -> dict[str, Any]:
         "skills_elsewhere": skills_elsewhere,
         "skills_place": PLACE["skill"],
         "unreadable": [u for u in unreadable if u["kind"] in wanted],
+        "popular": _popular_entries(platform),
+        "projects": _projects_list(platform),
+        "project": project or "",
+        "kits": installed_kits,
+        "screens": screens,
+        "notices": notices,
+        "suggestions": suggestions,
     }
 
 

@@ -16824,7 +16824,16 @@ async def run_chat_turn(
         # flag; the vault read is off the loop and bounded.
         if MEDIA_TOOL in armed and await media_service_ready(d.platform) is False:
             _media_unready = True
-        tool_specs = (d.platform.registry.specs(armed) if armed else []) + [
+        tool_specs = (
+            d.platform.registry.specs(
+                armed,
+                project_id=getattr(body, "project_id", None),
+                workspace=getattr(body, "workspace", None),
+                home=d.platform.config.home,
+            )
+            if armed
+            else []
+        ) + [
             _ESCALATE_SPEC,
             _WORKFLOW_DRAFT_SPEC,
         ]

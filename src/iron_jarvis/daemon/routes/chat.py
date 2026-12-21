@@ -5939,7 +5939,12 @@ async def chat_stream(
             if tool_ceiling is None or spec["name"] in tool_ceiling
         ]
         tool_specs = (
-            d.platform.registry.specs(armed + ask_armed)
+            d.platform.registry.specs(
+                armed + ask_armed,
+                project_id=getattr(body, "project_id", None),
+                workspace=getattr(body, "workspace", None),
+                home=d.platform.config.home,
+            )
             if (armed or ask_armed)
             else []
         ) + _exit_specs

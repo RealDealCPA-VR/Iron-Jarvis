@@ -133,3 +133,38 @@ export const LOAD_THING = "What you plugged in";
 /** A press went through but the list after it could not be read: the
  *  switches may be out of date (LoadFailedLine adds "Try again"). */
 export const REFRESH_THING = "The updated list";
+
+// --- P1a.5: Popular plug-ins discovery grid below the installed list ---
+export const POPULAR_HEADING = "Popular plug-ins";
+export const POPULAR_SHOW_ALL = "Show all";
+export const POPULAR_TAB_POPULAR = "Popular";
+export const POPULAR_TAB_PRACTICE = "Practice & Accounting";
+export const POPULAR_ADDED_BADGE = "Added";
+export const POPULAR_ADD_LABEL = (name: string) => `Add ${name}`;
+export const POPULAR_CONNECT_BTN = "Connect";
+export const POPULAR_SIGNIN_BTN = "Add & sign in";
+export const POPULAR_OPEN_DIRECTORY = "Set up in Directory";
+
+// --- P1b: Per-project scoping ---
+export const SCOPE_ALL_PROJECTS = "Everywhere";
+export const SCOPE_PROJECT_LABEL = "Scope";
+export const SCOPE_MEMORY_GLOBAL = "Always searched (all projects)";
+export const SCOPE_PROGRAM_GLOBAL = "Applies on this PC";
+
+// --- P1c–P1d: Inspect & add box, Remove & Undo ---
+export const ADD_BOX_PLACEHOLDER = "Paste a GitHub repo, folder path, file, or app name…";
+export const ADD_BOX_BUTTON = "Inspect";
+export const ADD_CONFIRM_BUTTON = "Add plug-in";
+export const REMOVE_BUTTON = "Remove";
+export const UNDO_REMOVE_BUTTON = "Undo";
+
+// --- P5–P10: Screens, Reach, Versions, Export, Housekeeping ---
+export const REACH_LABELS: Readonly<Record<string, string>> = {
+  sealed: "Sealed",
+  this_pc: "This PC (not shut in)",
+  may_reach: "May reach",
+};
+export const OPEN_SCREEN_BUTTON = "Open screen";
+export const EXPORT_BUNDLE_BUTTON = "Export bundle";
+export const CHECK_UPDATES_BUTTON = "Check updates";
+export const ROLLBACK_BUTTON = "Put back previous version";

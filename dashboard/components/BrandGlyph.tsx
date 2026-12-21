@@ -17,10 +17,18 @@ import {
   siNotion,
   siGooglemaps,
   siGoogledrive,
+  siGooglecalendar,
+  siGooglesheets,
+  siGoogledocs,
   siDropbox,
   siBox,
   siBrave,
   siStripe,
+  siLinear,
+  siQuickbooks,
+  siXero,
+  siAtlassian,
+  siFigma,
   // Connections / model providers
   siAnthropic,
   siClaude,
@@ -53,10 +61,18 @@ const BRAND: Record<string, BrandIcon> = {
   notion: siNotion,
   google_maps: siGooglemaps,
   google_drive: siGoogledrive,
+  google_calendar: siGooglecalendar,
+  google_sheets: siGooglesheets,
+  google_docs: siGoogledocs,
   dropbox: siDropbox,
   box: siBox,
   brave_search: siBrave,
   stripe: siStripe,
+  linear: siLinear,
+  quickbooks_online: siQuickbooks,
+  xero: siXero,
+  atlassian: siAtlassian,
+  figma: siFigma,
   // --- Model providers (Connections) ---
   anthropic: siAnthropic,
   "claude-cli": siClaude,
@@ -196,4 +212,50 @@ export function ProviderMark({
   const brand = brandIcon(id);
   if (!brand) return <>{fallback}</>;
   return <BrandSvg brand={brand} size={size} />;
+}
+
+/** Accent tints for apps without a Simple Icons entry (trademark-removed or
+ *  specialized practice tools), so every Popular plug-ins row has a crisp,
+ *  consistent geometric badge instead of a raw emoji. */
+const MONOGRAM_TONE: Readonly<Record<string, { label: string; bg: string; fg: string }>> = {
+  slack: { label: "SL", bg: "bg-fuchsia-500/15 border-fuchsia-400/25", fg: "text-fuchsia-300" },
+  microsoft_365: { label: "M3", bg: "bg-sky-500/15 border-sky-400/25", fg: "text-sky-300" },
+  onedrive: { label: "OD", bg: "bg-blue-500/15 border-blue-400/25", fg: "text-blue-300" },
+  taxdome: { label: "TD", bg: "bg-indigo-500/15 border-indigo-400/25", fg: "text-indigo-300" },
+  karbon: { label: "KB", bg: "bg-violet-500/15 border-violet-400/25", fg: "text-violet-300" },
+  sharefile: { label: "SF", bg: "bg-teal-500/15 border-teal-400/25", fg: "text-teal-300" },
+  docusign: { label: "DS", bg: "bg-amber-500/15 border-amber-400/25", fg: "text-amber-300" },
+  pixio: { label: "PX", bg: "bg-rose-500/15 border-rose-400/25", fg: "text-rose-300" },
+};
+
+/**
+ * Compact 36x36 brand tile for dense lists (Popular plug-ins grid on /plugins).
+ * Uses bundled Simple Icons SVGs where available, otherwise a clean two-letter
+ * monogram badge tinted to the app — fully offline and light/dark theme safe.
+ */
+export function BrandBadge({ id, name }: { id: string; name: string }) {
+  const brand = brandIcon(id);
+  if (brand) {
+    return (
+      <span
+        aria-hidden="true"
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-white/[0.1] bg-white/[0.04]"
+      >
+        <BrandSvg brand={brand} size={20} />
+      </span>
+    );
+  }
+  const tone = MONOGRAM_TONE[id] ?? {
+    label: (name.replace(/[^A-Za-z0-9]/g, "").slice(0, 2) || "PL").toUpperCase(),
+    bg: "bg-white/[0.06] border-white/[0.12]",
+    fg: "text-zinc-200",
+  };
+  return (
+    <span
+      aria-hidden="true"
+      className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border text-xs font-semibold tracking-tight ${tone.bg} ${tone.fg}`}
+    >
+      {tone.label}
+    </span>
+  );
 }

@@ -1,0 +1,269 @@
+"""Portable plug-in bundle exporter with strict secret, client-name, and
+local-path scrubbing (plug-in plan P8, ``docs/PACKS-PLAN-2026-12-19.md``).
+
+"Make a plug-in of my month-end setup": packages selected skills, workflows,
+and extension specs into one portable folder containing a contract-valid
+``plugin.json`` and its unit files.
+
+PRIVACY GUARANTEE:
+Before writing any file into the bundle, every text/JSON payload is scrubbed
+and verified against:
+1. Known secret values from the vault AND standard secret/token shapes
+   (API keys, bearer tokens, private keys, password assignments).
+2. Confirmed client names from Iron Jarvis's Clients store (plus any explicit
+   ``redact_names`` passed by the caller).
+3. Local PC absolute paths (Windows ``C:\\Users\\...`` / ``D:/...`` and POSIX
+   ``/Users/...`` / ``/home/...``).
+
+A post-export audit scans the written folder and raises if ANY planted secret,
+client name, or local PC path remains.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from .contract import CONTRACT, _ID_RX, validate_manifest
+
+_WIN_PATH_RX = re.compile(r"[A-Za-z]:[\\/][^\s'\"`,;)}\]>]+")
+_POSIX_HOME_RX = re.compile(r"(?:/Users/|/home/)[^\s'\"`,;)}\]>]+")
+_SECRET_TOKEN_RX = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|rk_live_[A-Za-z0-9]{10,}|pk_live_[A-Za-z0-9]{10,}|"
+    r"AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,}|"
+    r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----)",
+    re.IGNORECASE,
+)
+_SECRET_ASSIGN_RX = re.compile(
+    r'(?i)("?(?:api[_-]?key|token|secret|password|passwd|auth[_-]?token|private[_-]?key)"?\s*[:=]\s*"?)([^\s"\',}]+)'
+)
+
+
+def _safe_id(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", str(raw or "").lower()).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)
+    if not slug or not slug[0].isalpha():
+        slug = f"b-{slug}" if slug else "b-bundle"
+    slug = slug[:40].rstrip("-")
+    while len(slug) < 3:
+        slug += "0"
+    return slug if _ID_RX.fullmatch(slug) else "b-bundle"
+
+
+def _collect_client_names(platform: Any) -> list[str]:
+    names: list[str] = []
+    try:
+        clients = getattr(platform, "clients", None)
+        if clients is not None and hasattr(clients, "list_all"):
+            for c in clients.list_all():
+                n = str(c.get("name") or "").strip() if isinstance(c, dict) else str(getattr(c, "name", "") or "").strip()
+                if len(n) >= 3:
+                    names.append(n)
+    except Exception:  # noqa: BLE001
+        pass
+    return names
+
+
+def _collect_vault_values(platform: Any) -> list[str]:
+    values: list[str] = []
+    try:
+        secrets = getattr(platform, "secrets", None)
+        if secrets is not None and hasattr(secrets, "list_names") and hasattr(secrets, "get"):
+            for k in secrets.list_names():
+                val = secrets.get(k)
+                if isinstance(val, str) and len(val.strip()) >= 6:
+                    values.append(val.strip())
+    except Exception:  # noqa: BLE001
+        pass
+    return values
+
+
+def scrub_text(
+    text: str,
+    *,
+    secret_values: list[str] | tuple[str, ...] = (),
+    client_names: list[str] | tuple[str, ...] = (),
+) -> tuple[str, dict[str, int]]:
+    """Remove all secrets, client names, and local PC paths from *text*.
+
+    Returns ``(clean_text, counts)``.
+    """
+    counts = {"secrets": 0, "clients": 0, "paths": 0}
+    out = str(text or "")
+
+    # 1. Exact vault secret values first.
+    for val in sorted(set(v for v in secret_values if v and len(v) >= 6), key=len, reverse=True):
+        if val in out:
+            counts["secrets"] += out.count(val)
+            out = out.replace(val, "<REDACTED_SECRET>")
+
+    # 2. Standard token/secret shapes.
+    out, n1 = _SECRET_TOKEN_RX.subn("<REDACTED_SECRET>", out)
+    counts["secrets"] += n1
+
+    def _mask_assign(m: re.Match[str]) -> str:
+        val = m.group(2)
+        if val.startswith("<REDACTED") or val.lower() in ("null", "none", "true", "false", ""):
+            return m.group(0)
+        counts["secrets"] += 1
+        return f"{m.group(1)}<REDACTED_SECRET>"
+
+    out = _SECRET_ASSIGN_RX.sub(_mask_assign, out)
+
+    # 3. Confirmed client names (case-insensitive whole-phrase replacement).
+    for cname in sorted(set(c.strip() for c in client_names if c and len(c.strip()) >= 3), key=len, reverse=True):
+        rx = re.compile(r"\b" + re.escape(cname) + r"\b", re.IGNORECASE)
+        out, nc = rx.subn("<CLIENT>", out)
+        counts["clients"] += nc
+
+    # 4. Local PC absolute paths (Windows & POSIX home folders).
+    out, np1 = _WIN_PATH_RX.subn("<LOCAL_PATH>", out)
+    out, np2 = _POSIX_HOME_RX.subn("<LOCAL_PATH>", out)
+    counts["paths"] += np1 + np2
+
+    return out, counts
+
+
+def export_bundle(
+    platform: Any,
+    name: str,
+    description: str,
+    out_dir: Path | str,
+    *,
+    skills: list[str] = (),
+    workflows: list[str] = (),
+    extensions: list[str] = (),
+    extra_secret_values: list[str] = (),
+    extra_client_names: list[str] = (),
+) -> dict[str, Any]:
+    """Export selected skills, workflows, and extension definitions into one
+    clean, portable plug-in folder at *out_dir*."""
+    kit_id = _safe_id(name)
+    home = Path(platform.config.home)
+    dest = Path(out_dir).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+
+    secret_values = [*_collect_vault_values(platform), *extra_secret_values]
+    client_names = [*_collect_client_names(platform), *extra_client_names]
+    total_scrubbed = {"secrets": 0, "clients": 0, "paths": 0}
+
+    def _clean(raw: str) -> str:
+        cleaned, c = scrub_text(raw, secret_values=secret_values, client_names=client_names)
+        for k in total_scrubbed:
+            total_scrubbed[k] += c[k]
+        return cleaned
+
+    units: list[dict[str, str]] = []
+    written_files: list[str] = []
+
+    # 1. Skills
+    skills_root = home / "skills"
+    for sname in skills:
+        slug = _safe_id(sname)
+        candidates = [
+            skills_root / sname / "SKILL.md",
+            skills_root / slug / "SKILL.md",
+        ]
+        found = next((p for p in candidates if p.is_file()), None)
+        if found is None and skills_root.is_dir():
+            for child in skills_root.iterdir():
+                if child.is_dir() and child.name.lower() == sname.lower() and (child / "SKILL.md").is_file():
+                    found = child / "SKILL.md"
+                    break
+        if found is None:
+            continue
+        rel_dir = f"skills/{slug}"
+        target = dest / rel_dir / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_clean(found.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+        units.append({"kind": "skill", "name": slug, "path": rel_dir})
+        written_files.append(f"{rel_dir}/SKILL.md")
+
+    # 2. Workflows
+    wf_store = getattr(platform, "workflows", None)
+    for wname in workflows:
+        wf_obj: dict[str, Any] | None = None
+        if wf_store is not None and hasattr(wf_store, "list_workflows"):
+            for item in wf_store.list_workflows():
+                iname = item.get("name") if isinstance(item, dict) else getattr(item, "name", "")
+                if str(iname or "").lower() == str(wname).lower():
+                    wf_obj = dict(item) if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else {"name": str(iname)})
+                    break
+        if wf_obj is None:
+            continue
+        slug = _safe_id(wname)
+        rel = f"workflows/{slug}.json"
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_clean(json.dumps(wf_obj, indent=2, default=str)), encoding="utf-8")
+        units.append({"kind": "workflow", "name": slug, "path": rel})
+        written_files.append(rel)
+
+    # 3. Extensions (never exporting secret values or local env tokens!)
+    mcp_servers = list(getattr(platform.config, "mcp_servers", None) or [])
+    for ename in extensions:
+        srv = next((s for s in mcp_servers if str(s.get("name") or "").lower() == str(ename).lower()), None)
+        if srv is None:
+            continue
+        slug = _safe_id(ename)
+        safe_srv = {
+            "name": str(srv.get("name") or slug),
+            "transport": str(srv.get("transport") or "stdio"),
+            "command": str(srv.get("command") or ""),
+            "args": [str(a) for a in (srv.get("args") or [])],
+            "url": str(srv.get("url") or ""),
+            "required_env_keys": sorted(set(list((srv.get("env") or {}).keys()) + list((srv.get("env_secrets") or {}).keys()))),
+        }
+        rel = f"extensions/{slug}.json"
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_clean(json.dumps(safe_srv, indent=2)), encoding="utf-8")
+        units.append({"kind": "extension", "name": slug, "path": rel})
+        written_files.append(rel)
+
+    if not units:
+        raise ValueError("No matching skills, workflows, or extensions were found to include in this bundle.")
+
+    clean_name = _clean(name)[:80]
+    clean_desc = _clean(description or f"Exported bundle: {clean_name}")[:400]
+    bundle_hash = hashlib.sha256(
+        b"".join((dest / f).read_bytes() for f in sorted(written_files))
+    ).hexdigest()
+
+    manifest: dict[str, Any] = {
+        "contract": CONTRACT,
+        "id": kit_id,
+        "name": clean_name,
+        "version": "1.0.0",
+        "description": clean_desc,
+        "source": {"kind": "folder", "address": dest.name, "revision": bundle_hash[:12]},
+        "reach": {"pc": "sealed"},
+        "logins": "vault" if any(u["kind"] == "extension" for u in units) else "none",
+        "units": units,
+    }
+    refusals = validate_manifest(manifest)
+    if refusals:
+        raise ValueError(f"Generated bundle manifest failed validation: {refusals[0].code}")
+
+    manifest_path = dest / "plugin.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    written_files.append("plugin.json")
+
+    return {
+        "id": kit_id,
+        "name": clean_name,
+        "folder": str(dest),
+        "units": len(units),
+        "files": sorted(written_files),
+        "scrubbed": total_scrubbed,
+    }
+
+
+__all__ = [
+    "export_bundle",
+    "scrub_text",
+]

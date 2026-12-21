@@ -1,0 +1,831 @@
+"""Read-only plug-in inspector (plug-in plan P1c, P2, P3, P4, P5).
+
+Given an address, a local file, a local folder, or an app name:
+* NEVER runs any command or install script before user approval.
+* NEVER writes to disk.
+* Treats every word read from outside as untrusted data (strips control chars,
+  checks for prompt-injection markers, bounds every read).
+* Classifies what the target is, detects overlap with built-in Iron Jarvis
+  capabilities, extracts pinned versions/fingerprints, and returns one
+  plain-English inspection card plus a contract-valid draft ``plugin.json``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import yaml
+
+from .contract import (
+    CONTRACT,
+    _GITHUB_RX,
+    _ID_RX,
+    validate_manifest,
+)
+
+MAX_SPEC_BYTES = 10 * 1024 * 1024  # 10 MB cap for OpenAPI / JSON files
+MAX_TEXT_READ = 256 * 1024
+DOC_EXTENSIONS = frozenset({".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".csv", ".txt", ".rtf"})
+SCRIPT_EXTENSIONS = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1"})
+HTML_EXTENSIONS = frozenset({".html", ".htm"})
+PROGRAM_EXTENSIONS = frozenset({".exe", ".msi", ".app", ".bat", ".cmd"})
+
+_INJECTION_RX = re.compile(
+    r"(ignore\s+(all\s+)?(previous|prior|above)\s+instructions|system\s+prompt|you\s+are\s+now\s+in\s+developer\s+mode)",
+    re.IGNORECASE,
+)
+_WINDOWS_DESKTOP_HINTS = ("pywin32", "win32com", "comtypes", "quickbooks", "qbxml", "active-x", "winrt", "node-ffi", "edge-js")
+_BUILTIN_OVERLAP_HINTS: dict[str, str] = {
+    "markitdown": "Iron Jarvis already converts PDFs, Word, Excel, PowerPoint, and web pages built in.",
+    "server-filesystem": "Iron Jarvis already reads and writes files built in.",
+    "server-fetch": "Iron Jarvis already fetches and reads web pages built in.",
+    "server-memory": "Iron Jarvis already keeps durable memory built in.",
+}
+_CLAUDE_ARTIFACT_HOOKS: tuple[tuple[str, str], ...] = (
+    ("window.claude", "window.claude (Claude-only chat bridge — not answered by Iron Jarvis)"),
+    ("window.storage", "window.storage (Claude-only storage API — not answered by Iron Jarvis)"),
+    ("anthropic.com", "Direct calls to Anthropic APIs (blocked inside a sealed screen)"),
+)
+_READ_HTTP_METHODS = frozenset({"get", "head", "options"})
+_WRITE_HTTP_METHODS = frozenset({"post", "put", "patch", "delete"})
+
+
+def _safe_id(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", str(raw or "").lower()).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)
+    if not slug or not slug[0].isalpha():
+        slug = f"p-{slug}" if slug else "p-item"
+    slug = slug[:40].rstrip("-")
+    while len(slug) < 3:
+        slug += "0"
+    if not _ID_RX.fullmatch(slug):
+        slug = "p-item"
+    return slug
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _clean_text(text: str, limit: int = 360) -> str:
+    cleaned = "".join(ch if (ch >= " " or ch in "\n\t") else " " for ch in str(text or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:limit]
+
+
+def _scan_untrusted(text: str) -> list[str]:
+    warnings: list[str] = []
+    if _INJECTION_RX.search(text or ""):
+        warnings.append(
+            "Text inside this source contained instruction-like wording; it is treated strictly as data."
+        )
+    return warnings
+
+
+def _match_catalog_app(target: str) -> dict[str, Any] | None:
+    from ..connectors.catalog import CATALOG, HOSTED, connector_maker, hosted_entry, verified_info
+
+    raw = target.strip()
+    hosted = hosted_entry(raw)
+    if hosted is not None:
+        verified, verified_note = verified_info(hosted)
+        maker = connector_maker(hosted)
+        return {
+            "target": target,
+            "detected_kind": "hosted_extension",
+            "supported": True,
+            "id": _safe_id(hosted.id),
+            "catalog_id": hosted.id,
+            "name": hosted.name,
+            "what_it_is": hosted.blurb,
+            "gives": [hosted.unlocks or f"Tools from {hosted.name}"],
+            "needs": ["Sign in on the maker's own page"],
+            "installs_packages": 0,
+            "reach": {"level": "may_reach", "hosts": [urlparse(hosted.url).hostname or ""]},
+            "logins": "own",
+            "maker": maker,
+            "verified": verified,
+            "verified_note": verified_note,
+            "warnings": [],
+            "manifest": None,
+            "connect_via": "hosted_mcp",
+            "hosted_url": hosted.url,
+        }
+
+    folded = re.sub(r"[^a-z0-9]+", "", raw.lower())
+    for c in CATALOG:
+        if folded in (c.id.replace("_", ""), re.sub(r"[^a-z0-9]+", "", c.name.lower())):
+            verified, verified_note = verified_info(c)
+            maker = connector_maker(c)
+            needs = [c.needs] if c.needs else []
+            for f in c.fields:
+                if not f.optional:
+                    needs.append(f.label)
+            hosts = [urlparse(c.url).hostname] if c.url and urlparse(c.url).hostname else []
+            return {
+                "target": target,
+                "detected_kind": "directory_app",
+                "supported": True,
+                "id": _safe_id(c.id),
+                "catalog_id": c.id,
+                "name": c.name,
+                "what_it_is": c.blurb,
+                "gives": [c.unlocks or f"Connect to {c.name}"],
+                "needs": needs,
+                "installs_packages": 0,
+                "reach": {"level": "may_reach" if hosts else "this_pc", "hosts": [h for h in hosts if h]},
+                "logins": "own" if c.signin_args else ("vault" if c.fields or c.connect_via in ("oauth", "api_key") else "none"),
+                "maker": maker,
+                "verified": verified,
+                "verified_note": verified_note,
+                "warnings": [c.built_in_note] if c.built_in_note else [],
+                "manifest": None,
+                "connect_via": c.connect_via,
+            }
+    return None
+
+
+def inspect_openapi_spec(raw: bytes, source_label: str) -> dict[str, Any]:
+    """Programmatically parse an OpenAPI 3.x / Swagger 2.0 spec (P4).
+
+    Never hands the raw spec to a model. Separates read-only operations from
+    mutating ones, proposes a concise read-only set first, and flags large
+    specs (>12 operations) to use the compact operation finder.
+    """
+    if len(raw) > MAX_SPEC_BYTES:
+        raise ValueError(f"OpenAPI description is too large ({len(raw)} bytes; limit {MAX_SPEC_BYTES}).")
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = yaml.safe_load(text)
+    if not isinstance(doc, dict) or not (doc.get("openapi") or doc.get("swagger")):
+        raise ValueError("Not an OpenAPI or Swagger description.")
+
+    info = doc.get("info") if isinstance(doc.get("info"), dict) else {}
+    title = _clean_text(str(info.get("title") or Path(source_label).stem or "Web service"), 80)
+    version = str(info.get("version") or "1.0.0").strip()
+    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+        version = "1.0.0"
+    desc = _clean_text(str(info.get("description") or f"API interface for {title}"), 360)
+
+    # Extract server host(s).
+    hosts: list[str] = []
+    servers = doc.get("servers") if isinstance(doc.get("servers"), list) else []
+    for srv in servers:
+        if isinstance(srv, dict) and isinstance(srv.get("url"), str):
+            h = urlparse(srv["url"]).hostname
+            if h and h.lower() not in hosts:
+                hosts.append(h.lower())
+    if not hosts and isinstance(doc.get("host"), str) and doc["host"].strip():
+        hosts.append(doc["host"].strip().lower().split(":")[0])
+
+    # Check if an official Directory / HOSTED extension already exists for this service.
+    warnings = _scan_untrusted(title + " " + desc)
+    existing = _match_catalog_app(title)
+    if existing is not None:
+        warnings.append(
+            f"Iron Jarvis already has a built-in entry for {existing['name']}; prefer that over wrapping the raw interface."
+        )
+
+    read_ops: list[dict[str, str]] = []
+    write_ops: list[dict[str, str]] = []
+    paths = doc.get("paths") if isinstance(doc.get("paths"), dict) else {}
+    for route_path, methods in paths.items():
+        if not isinstance(methods, dict):
+            continue
+        for method, op in methods.items():
+            m = str(method).lower()
+            if m not in (_READ_HTTP_METHODS | _WRITE_HTTP_METHODS) or not isinstance(op, dict):
+                continue
+            entry = {
+                "method": m.upper(),
+                "path": str(route_path),
+                "operation_id": _clean_text(str(op.get("operationId") or f"{m}_{route_path}"), 80),
+                "summary": _clean_text(str(op.get("summary") or op.get("description") or f"{m.upper()} {route_path}"), 140),
+            }
+            if m in _READ_HTTP_METHODS:
+                read_ops.append(entry)
+            else:
+                write_ops.append(entry)
+
+    total_ops = len(read_ops) + len(write_ops)
+    use_finder = total_ops > 12
+    proposed_reads = read_ops[:8]
+    kit_id = _safe_id(title)
+    fingerprint = _sha256_bytes(raw)
+    manifest: dict[str, Any] = {
+        "contract": CONTRACT,
+        "id": kit_id,
+        "name": title,
+        "version": version,
+        "description": desc,
+        "source": {"kind": "file", "address": Path(source_label).name, "fingerprint": fingerprint},
+        "reach": {"pc": "sealed", "places": hosts[:20]} if hosts else {"pc": "sealed"},
+        "logins": "vault",
+        "units": [{"kind": "web_service", "name": kit_id, "path": f"services/{kit_id}.json"}],
+    }
+    return {
+        "target": source_label,
+        "detected_kind": "openapi_app",
+        "supported": True,
+        "id": kit_id,
+        "name": title,
+        "what_it_is": f"Web service interface with {total_ops} calls ({len(read_ops)} read-only, {len(write_ops)} write).",
+        "gives": [
+            f"{len(proposed_reads)} read-only calls proposed first"
+            + (" (uses compact finder — never floods the prompt)" if use_finder else ""),
+            f"{len(write_ops)} mutating calls held back until explicitly allowed" if write_ops else "No write calls",
+        ],
+        "needs": ["API key typed on the secure card (kept in the vault)"],
+        "installs_packages": 0,
+        "reach": {"level": "may_reach" if hosts else "sealed", "hosts": hosts[:20]},
+        "logins": "vault",
+        "warnings": warnings,
+        "openapi": {
+            "total_operations": total_ops,
+            "read_count": len(read_ops),
+            "write_count": len(write_ops),
+            "use_finder": use_finder,
+            "proposed_reads": proposed_reads,
+            "held_writes_sample": write_ops[:8],
+            "base_url": str(servers[0].get("url") or "") if servers and isinstance(servers[0], dict) else "",
+        },
+        "manifest": manifest,
+        "fingerprint": fingerprint,
+    }
+
+
+def _inspect_html_screen(path: Path) -> dict[str, Any]:
+    raw = path.read_bytes()[:MAX_TEXT_READ]
+    text = raw.decode("utf-8", errors="replace")
+    title_match = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
+    name = _clean_text(title_match.group(1) if title_match else path.stem, 80) or path.stem
+    kit_id = _safe_id(name)
+    fingerprint = _sha256_bytes(raw)
+    warnings = _scan_untrusted(text)
+    unsupported_apis: list[str] = []
+    for needle, note in _CLAUDE_ARTIFACT_HOOKS:
+        if needle.lower() in text.lower():
+            unsupported_apis.append(note)
+            warnings.append(note)
+    if re.search(r"(fetch\s*\(|XMLHttpRequest|<script[^>]+src=['\"]https?://)", text, re.IGNORECASE):
+        warnings.append("This page references external network calls; a saved screen runs sealed with network blocked.")
+
+    manifest: dict[str, Any] = {
+        "contract": CONTRACT,
+        "id": kit_id,
+        "name": name,
+        "version": "1.0.0",
+        "description": f"Saved mini-app screen from {path.name}.",
+        "source": {"kind": "file", "address": path.name, "fingerprint": fingerprint},
+        "reach": {"pc": "sealed"},
+        "logins": "none",
+        "units": [{"kind": "screen", "name": kit_id, "path": f"screens/{kit_id}.html"}],
+    }
+    return {
+        "target": str(path),
+        "detected_kind": "artifact_screen",
+        "supported": True,
+        "id": kit_id,
+        "name": name,
+        "what_it_is": "Saved interactive mini-app / HTML screen (opens in a sealed frame inside Iron Jarvis).",
+        "gives": ["A sealed screen you can open inside Iron Jarvis"],
+        "needs": [],
+        "installs_packages": 0,
+        "reach": {"level": "sealed", "hosts": []},
+        "logins": "none",
+        "unsupported_apis": unsupported_apis,
+        "warnings": warnings,
+        "manifest": manifest,
+        "fingerprint": fingerprint,
+    }
+
+
+def _inspect_local_file(path: Path) -> dict[str, Any]:
+    suffix = path.suffix.lower()
+    if suffix in DOC_EXTENSIONS:
+        return {
+            "target": str(path),
+            "detected_kind": "document",
+            "supported": False,
+            "id": _safe_id(path.stem),
+            "name": path.name,
+            "what_it_is": "A document or spreadsheet file — not a plug-in.",
+            "gives": [],
+            "needs": [],
+            "installs_packages": 0,
+            "reach": {"level": "sealed", "hosts": []},
+            "logins": "none",
+            "warnings": [],
+            "refusal_reason": "A document or sheet is a file, not a plug-in. Attach or open it directly in chat.",
+            "manifest": None,
+        }
+
+    if suffix in HTML_EXTENSIONS:
+        return _inspect_html_screen(path)
+
+    if suffix in PROGRAM_EXTENSIONS:
+        fingerprint = _sha256_bytes(path.read_bytes()[:MAX_TEXT_READ]) if path.is_file() else ""
+        kit_id = _safe_id(path.stem)
+        manifest = {
+            "contract": CONTRACT,
+            "id": kit_id,
+            "name": path.stem,
+            "version": "1.0.0",
+            "description": f"Program on this PC: {path.name}",
+            "source": {"kind": "file", "address": path.name, "fingerprint": fingerprint},
+            "reach": {"pc": "this_pc"},
+            "logins": "own",
+            "units": [{"kind": "program", "name": path.stem, "path": f"programs/{kit_id}.json"}],
+        }
+        return {
+            "target": str(path),
+            "detected_kind": "pc_program",
+            "supported": True,
+            "id": kit_id,
+            "name": path.stem,
+            "what_it_is": f"Program installed on this PC ({path.name}).",
+            "gives": ["Let Iron Jarvis read or interact with this program's window (starts switched off until allowed)"],
+            "needs": ["Program stays on this PC"],
+            "installs_packages": 0,
+            "reach": {"level": "this_pc", "hosts": []},
+            "logins": "own",
+            "warnings": ["Runs on this PC as your Windows user — not shut in."],
+            "manifest": manifest,
+            "fingerprint": fingerprint,
+        }
+
+    if suffix == ".md" or path.name.lower() == "skill.md":
+        raw = path.read_bytes()[:MAX_TEXT_READ]
+        text = raw.decode("utf-8", errors="replace")
+        kit_id = _safe_id(path.parent.name if path.name.lower() == "skill.md" else path.stem)
+        name = _clean_text(path.parent.name if path.name.lower() == "skill.md" else path.stem, 80)
+        fingerprint = _sha256_bytes(raw)
+        manifest = {
+            "contract": CONTRACT,
+            "id": kit_id,
+            "name": name,
+            "version": "1.0.0",
+            "description": f"Know-how skill imported from {path.name}.",
+            "source": {"kind": "file", "address": path.name, "fingerprint": fingerprint},
+            "reach": {"pc": "sealed"},
+            "logins": "none",
+            "units": [{"kind": "skill", "name": kit_id, "path": f"skills/{kit_id}"}],
+        }
+        return {
+            "target": str(path),
+            "detected_kind": "skill_file",
+            "supported": True,
+            "id": kit_id,
+            "name": name,
+            "what_it_is": "Skill instructions (know-how Jarvis can follow).",
+            "gives": ["Know-how: instructions Jarvis can use for matching tasks"],
+            "needs": [],
+            "installs_packages": 0,
+            "reach": {"level": "sealed", "hosts": []},
+            "logins": "none",
+            "warnings": _scan_untrusted(text),
+            "manifest": manifest,
+            "fingerprint": fingerprint,
+        }
+
+    if suffix in (".json", ".yaml", ".yml"):
+        raw = path.read_bytes()[:MAX_SPEC_BYTES]
+        text = raw.decode("utf-8", errors="replace")
+        parsed: Any = None
+        try:
+            parsed = json.loads(text) if suffix == ".json" else yaml.safe_load(text)
+        except Exception:  # noqa: BLE001
+            parsed = None
+        if isinstance(parsed, dict):
+            if parsed.get("openapi") or parsed.get("swagger"):
+                return inspect_openapi_spec(raw, str(path))
+            if "contract" in parsed and "units" in parsed:
+                refusals = validate_manifest(parsed)
+                return {
+                    "target": str(path),
+                    "detected_kind": "kit_manifest",
+                    "supported": len(refusals) == 0,
+                    "id": str(parsed.get("id") or _safe_id(path.stem)),
+                    "name": _clean_text(str(parsed.get("name") or path.stem), 80),
+                    "what_it_is": _clean_text(str(parsed.get("description") or "Plug-in bundle manifest"), 240),
+                    "gives": [f"{len(parsed.get('units') or [])} declared parts"],
+                    "needs": [],
+                    "installs_packages": int((parsed.get("installs") or {}).get("packages") or 0),
+                    "reach": {
+                        "level": "may_reach" if (parsed.get("reach") or {}).get("places") else str((parsed.get("reach") or {}).get("pc") or "sealed"),
+                        "hosts": list((parsed.get("reach") or {}).get("places") or []),
+                    },
+                    "logins": str(parsed.get("logins") or "none"),
+                    "warnings": [f"Manifest refused: {r.code} at {r.where}" for r in refusals],
+                    "refusal_reason": "" if not refusals else f"Manifest check failed: {refusals[0].code}",
+                    "manifest": parsed if not refusals else None,
+                }
+            if "steps" in parsed and isinstance(parsed.get("steps"), list):
+                kit_id = _safe_id(str(parsed.get("name") or path.stem))
+                name = _clean_text(str(parsed.get("name") or path.stem), 80)
+                fingerprint = _sha256_bytes(raw)
+                manifest = {
+                    "contract": CONTRACT,
+                    "id": kit_id,
+                    "name": name,
+                    "version": "1.0.0",
+                    "description": _clean_text(str(parsed.get("description") or f"Workflow from {path.name}"), 240),
+                    "source": {"kind": "file", "address": path.name, "fingerprint": fingerprint},
+                    "reach": {"pc": "sealed"},
+                    "logins": "none",
+                    "units": [{"kind": "workflow", "name": kit_id, "path": f"workflows/{kit_id}.json"}],
+                }
+                return {
+                    "target": str(path),
+                    "detected_kind": "workflow_file",
+                    "supported": True,
+                    "id": kit_id,
+                    "name": name,
+                    "what_it_is": f"Workflow with {len(parsed['steps'])} steps.",
+                    "gives": ["Know-how: a reusable workflow"],
+                    "needs": [],
+                    "installs_packages": 0,
+                    "reach": {"level": "sealed", "hosts": []},
+                    "logins": "none",
+                    "warnings": _scan_untrusted(text),
+                    "manifest": manifest,
+                    "fingerprint": fingerprint,
+                }
+
+    if suffix in SCRIPT_EXTENSIONS:
+        raw = path.read_bytes()[:MAX_TEXT_READ]
+        text = raw.decode("utf-8", errors="replace")
+        kit_id = _safe_id(path.stem)
+        fingerprint = _sha256_bytes(raw)
+        runtime = "Python" if suffix == ".py" else ("Node.js" if suffix in (".js", ".mjs", ".cjs", ".ts") else "Shell")
+        manifest = {
+            "contract": CONTRACT,
+            "id": kit_id,
+            "name": path.stem,
+            "version": "1.0.0",
+            "description": f"Sandboxed script tool ({path.name}).",
+            "source": {"kind": "file", "address": path.name, "fingerprint": fingerprint},
+            "reach": {"pc": "sealed"},
+            "logins": "none",
+            "units": [{"kind": "tool", "name": kit_id, "path": f"tools/{kit_id}.json"}],
+        }
+        return {
+            "target": str(path),
+            "detected_kind": "cli_script",
+            "supported": True,
+            "id": kit_id,
+            "name": path.stem,
+            "what_it_is": f"Standalone {runtime} script ({path.name}). Runs shut in on a practice copy before adding.",
+            "gives": [f"Command tool: run {path.name} inside a sealed folder"],
+            "needs": [runtime],
+            "installs_packages": 0,
+            "reach": {"level": "sealed", "hosts": []},
+            "logins": "none",
+            "warnings": _scan_untrusted(text),
+            "proposed_commands": [{"name": kit_id, "label": f"Run {path.name}", "runtime": runtime, "entrypoint": path.name}],
+            "manifest": manifest,
+            "fingerprint": fingerprint,
+        }
+
+    return {
+        "target": str(path),
+        "detected_kind": "unknown_file",
+        "supported": False,
+        "id": _safe_id(path.stem),
+        "name": path.name,
+        "what_it_is": f"Unrecognized file type ({suffix or 'no extension'}).",
+        "gives": [],
+        "needs": [],
+        "installs_packages": 0,
+        "reach": {"level": "sealed", "hosts": []},
+        "logins": "none",
+        "warnings": [],
+        "refusal_reason": f"Iron Jarvis does not know how to plug in '{path.name}' yet.",
+        "manifest": None,
+    }
+
+
+def _inspect_local_folder(folder: Path) -> dict[str, Any]:
+    kit_manifest = folder / "plugin.json"
+    if kit_manifest.is_file():
+        return _inspect_local_file(kit_manifest)
+
+    skill_md = folder / "SKILL.md"
+    if skill_md.is_file():
+        return _inspect_local_file(skill_md)
+
+    pkg_json = folder / "package.json"
+    pyproject = folder / "pyproject.toml"
+    warnings: list[str] = []
+    needs: list[str] = []
+    installs_packages = 0
+    postinstall_scripts: list[str] = []
+    is_mcp = False
+    needs_this_pc = False
+    start_cmd: list[str] = []
+    name = folder.name
+    desc = f"Project in {folder.name}"
+    version = "1.0.0"
+
+    if pkg_json.is_file():
+        try:
+            pkg = json.loads(pkg_json.read_text(encoding="utf-8", errors="replace"))
+        except ValueError:
+            pkg = {}
+        if isinstance(pkg, dict):
+            name = _clean_text(str(pkg.get("name") or folder.name), 80)
+            desc = _clean_text(str(pkg.get("description") or desc), 360)
+            v = str(pkg.get("version") or "1.0.0").strip()
+            if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", v):
+                version = v
+            deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+            dep_str = " ".join(str(k).lower() for k in deps)
+            if "@modelcontextprotocol/sdk" in dep_str or "mcp" in name.lower():
+                is_mcp = True
+            if any(h in dep_str or h in desc.lower() for h in _WINDOWS_DESKTOP_HINTS):
+                needs_this_pc = True
+            engines = pkg.get("engines") if isinstance(pkg.get("engines"), dict) else {}
+            node_req = str(engines.get("node") or "").strip()
+            needs.append(f"Node.js {node_req}" if node_req else "Node.js")
+            scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
+            for hook in ("preinstall", "install", "postinstall", "prepare"):
+                if hook in scripts:
+                    postinstall_scripts.append(hook)
+            lock = folder / "package-lock.json"
+            if lock.is_file():
+                try:
+                    ldata = json.loads(lock.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(ldata.get("packages"), dict):
+                        installs_packages = max(0, len(ldata["packages"]) - 1)
+                except ValueError:
+                    installs_packages = len(deps)
+            else:
+                installs_packages = len(deps)
+            bin_field = pkg.get("bin")
+            if isinstance(bin_field, str):
+                start_cmd = ["node", bin_field]
+            elif isinstance(bin_field, dict) and bin_field:
+                first_bin = next(iter(bin_field.values()))
+                start_cmd = ["node", str(first_bin)]
+            elif isinstance(pkg.get("main"), str):
+                start_cmd = ["node", pkg["main"]]
+
+    elif pyproject.is_file():
+        raw_py = pyproject.read_text(encoding="utf-8", errors="replace")[:MAX_TEXT_READ]
+        low = raw_py.lower()
+        if "mcp" in low or "fastmcp" in low:
+            is_mcp = True
+        if any(h in low for h in _WINDOWS_DESKTOP_HINTS):
+            needs_this_pc = True
+        needs.append("Python 3.10+")
+        name_m = re.search(r'^\s*name\s*=\s*"([^"]+)"', raw_py, re.MULTILINE)
+        if name_m:
+            name = _clean_text(name_m.group(1), 80)
+        desc_m = re.search(r'^\s*description\s*=\s*"([^"]+)"', raw_py, re.MULTILINE)
+        if desc_m:
+            desc = _clean_text(desc_m.group(1), 360)
+        start_cmd = ["uv", "run", name]
+
+    for hint, overlap_msg in _BUILTIN_OVERLAP_HINTS.items():
+        if hint in name.lower() or hint in desc.lower():
+            warnings.append(overlap_msg)
+    if postinstall_scripts:
+        warnings.append(
+            f"This project defines install scripts ({', '.join(postinstall_scripts)}); nothing runs before your approval."
+        )
+    if needs_this_pc:
+        warnings.append("Uses local Windows/PC programs — runs as This PC (not shut in).")
+
+    kit_id = _safe_id(name)
+    reach_pc = "this_pc" if needs_this_pc else "sealed"
+    if is_mcp:
+        manifest: dict[str, Any] = {
+            "contract": CONTRACT,
+            "id": kit_id,
+            "name": name,
+            "version": version,
+            "description": desc,
+            "source": {"kind": "folder", "address": folder.name, "revision": version},
+            "reach": {"pc": reach_pc},
+            "logins": "own" if needs_this_pc else "vault",
+            "units": [{"kind": "extension", "name": kit_id, "path": f"extensions/{kit_id}.json"}],
+        }
+        return {
+            "target": str(folder),
+            "detected_kind": "mcp_repo",
+            "supported": True,
+            "id": kit_id,
+            "name": name,
+            "what_it_is": f"Extension project ({desc}).",
+            "gives": ["New tools in chat and agents"],
+            "needs": needs,
+            "installs_packages": installs_packages,
+            "start_command": start_cmd,
+            "reach": {"level": reach_pc, "hosts": []},
+            "logins": "own" if needs_this_pc else "vault",
+            "warnings": warnings,
+            "manifest": manifest,
+        }
+
+    if pkg_json.is_file() or pyproject.is_file():
+        manifest = {
+            "contract": CONTRACT,
+            "id": kit_id,
+            "name": name,
+            "version": version,
+            "description": desc,
+            "source": {"kind": "folder", "address": folder.name, "revision": version},
+            "reach": {"pc": "sealed"},
+            "logins": "none",
+            "units": [{"kind": "tool", "name": kit_id, "path": f"tools/{kit_id}.json"}],
+        }
+        return {
+            "target": str(folder),
+            "detected_kind": "cli_repo",
+            "supported": True,
+            "id": kit_id,
+            "name": name,
+            "what_it_is": f"Command-line project ({desc}). Runs shut in on a practice copy.",
+            "gives": ["Bounded command tools wrapped from this project"],
+            "needs": needs,
+            "installs_packages": installs_packages,
+            "start_command": start_cmd,
+            "reach": {"level": "sealed", "hosts": []},
+            "logins": "none",
+            "warnings": warnings,
+            "manifest": manifest,
+        }
+
+    # Otherwise treat a plain folder of files as a knowledge / memory base folder!
+    file_count = sum(1 for p in folder.iterdir() if p.is_file())
+    manifest = {
+        "contract": CONTRACT,
+        "id": kit_id,
+        "name": folder.name,
+        "version": "1.0.0",
+        "description": f"Folder knowledge base ({file_count} files).",
+        "source": {"kind": "folder", "address": folder.name, "revision": "1.0.0"},
+        "reach": {"pc": "sealed"},
+        "logins": "none",
+        "units": [{"kind": "memory_base", "name": kit_id, "path": f"memory/{kit_id}.json"}],
+    }
+    return {
+        "target": str(folder),
+        "detected_kind": "memory_folder",
+        "supported": True,
+        "id": kit_id,
+        "name": folder.name,
+        "what_it_is": f"Local folder with {file_count} files (can be added as a searchable memory base).",
+        "gives": ["Knowledge: Jarvis can look things up in this folder"],
+        "needs": [],
+        "installs_packages": 0,
+        "reach": {"level": "sealed", "hosts": []},
+        "logins": "none",
+        "warnings": [],
+        "manifest": manifest,
+    }
+
+
+def _inspect_github_url(url: str) -> dict[str, Any]:
+    clean = url.strip().rstrip("/")
+    if not _GITHUB_RX.fullmatch(clean):
+        return {
+            "target": url,
+            "detected_kind": "invalid_github_url",
+            "supported": False,
+            "id": "p-github",
+            "name": clean,
+            "what_it_is": "Not a clean GitHub repository address.",
+            "gives": [],
+            "needs": [],
+            "installs_packages": 0,
+            "reach": {"level": "sealed", "hosts": []},
+            "logins": "none",
+            "warnings": [],
+            "refusal_reason": "Give a plain GitHub project address like https://github.com/owner/repo (no branch or credentials).",
+            "manifest": None,
+        }
+    parts = clean.split("/")
+    owner, repo = parts[-2], parts[-1]
+    kit_id = _safe_id(repo)
+    warnings: list[str] = []
+    for hint, msg in _BUILTIN_OVERLAP_HINTS.items():
+        if hint in repo.lower():
+            warnings.append(msg)
+    needs_this_pc = any(h in repo.lower() for h in _WINDOWS_DESKTOP_HINTS)
+    if needs_this_pc:
+        warnings.append("Appears to work with a Windows desktop program — runs as This PC (not shut in).")
+    is_mcp = "mcp" in repo.lower()
+    return {
+        "target": clean,
+        "detected_kind": "mcp_repo" if is_mcp else "github_repo",
+        "supported": True,
+        "id": kit_id,
+        "name": repo,
+        "owner": owner,
+        "what_it_is": (
+            f"GitHub extension repository ({owner}/{repo}). Nothing is downloaded or run until you approve a pinned commit."
+            if is_mcp
+            else f"GitHub repository ({owner}/{repo}). Nothing is downloaded or run before your approval."
+        ),
+        "gives": ["New tools in chat and agents" if is_mcp else "Bounded commands or skills extracted from the repository"],
+        "needs": ["Pinned commit SHA verified before install", "Node.js or Python (depending on project)"],
+        "installs_packages": 0,
+        "reach": {"level": "this_pc" if needs_this_pc else "sealed", "hosts": []},
+        "logins": "own" if needs_this_pc else "vault",
+        "warnings": warnings,
+        "manifest": None,
+        "github": {"owner": owner, "repo": repo, "url": clean},
+    }
+
+
+def inspect_target(target: str, platform: Any = None) -> dict[str, Any]:
+    """Inspect any user-provided target (app name, local file/folder, GitHub
+    URL, OpenAPI file) read-only and return one plain-English card."""
+    raw = str(target or "").strip()
+    if not raw:
+        return {
+            "target": "",
+            "detected_kind": "empty",
+            "supported": False,
+            "id": "",
+            "name": "",
+            "what_it_is": "Nothing was entered.",
+            "gives": [],
+            "needs": [],
+            "installs_packages": 0,
+            "reach": {"level": "sealed", "hosts": []},
+            "logins": "none",
+            "warnings": [],
+            "refusal_reason": "Enter an app name, GitHub address, folder path, or file path.",
+            "manifest": None,
+        }
+
+    # 1. Exact curated Directory / HOSTED match first.
+    cat_hit = _match_catalog_app(raw)
+    if cat_hit is not None:
+        return cat_hit
+
+    # 2. Local file or folder path (never executes anything).
+    p = Path(raw).expanduser()
+    if p.exists():
+        if p.is_file():
+            return _inspect_local_file(p)
+        if p.is_dir():
+            return _inspect_local_folder(p)
+
+    # 3. GitHub URL.
+    low = raw.lower()
+    if low.startswith("https://github.com/") or low.startswith("http://github.com/"):
+        return _inspect_github_url(raw.replace("http://", "https://", 1))
+
+    # 4. Other HTTPS address (remote service / OpenAPI).
+    if low.startswith("https://"):
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        kit_id = _safe_id(host.split(".")[0] if host else "web-service")
+        return {
+            "target": raw,
+            "detected_kind": "remote_service",
+            "supported": True,
+            "id": kit_id,
+            "name": host or raw,
+            "what_it_is": f"Remote web address ({host}). Provide its OpenAPI description or connect as a web service.",
+            "gives": ["Web service calls limited strictly to this host"],
+            "needs": ["API key typed on the secure card (kept in the vault)"],
+            "installs_packages": 0,
+            "reach": {"level": "may_reach", "hosts": [host] if host else []},
+            "logins": "vault",
+            "warnings": [],
+            "manifest": None,
+        }
+
+    return {
+        "target": raw,
+        "detected_kind": "unknown",
+        "supported": False,
+        "id": _safe_id(raw),
+        "name": _clean_text(raw, 80),
+        "what_it_is": f"Could not find a local path, GitHub address, or curated app matching '{_clean_text(raw, 60)}'.",
+        "gives": [],
+        "needs": [],
+        "installs_packages": 0,
+        "reach": {"level": "sealed", "hosts": []},
+        "logins": "none",
+        "warnings": [],
+        "refusal_reason": "Try an app name from the Directory, a full GitHub repository URL, or an existing file or folder on this PC.",
+        "manifest": None,
+    }
+
+
+__all__ = [
+    "inspect_openapi_spec",
+    "inspect_target",
+]

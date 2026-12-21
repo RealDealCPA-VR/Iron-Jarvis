@@ -4223,7 +4223,12 @@ class AgentRuntime:
         for _st in sort_rule_tools(session):
             if _st not in armed_names and self.p.registry.get(_st) is not None:
                 armed_names.append(_st)
-        tool_specs = self.p.registry.specs(armed_names)
+        tool_specs = self.p.registry.specs(
+            armed_names,
+            project_id=getattr(session, "project_id", None),
+            workspace=getattr(session, "workspace", None),
+            home=self.p.config.home,
+        )
         if _jarvis_tools:
             tool_specs = _unattended.run_specs(tool_specs)
         # v1.377.0 (IJ harness part 2 Phase 6): a HELPER of a Build session

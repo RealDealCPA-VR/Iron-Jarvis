@@ -162,6 +162,90 @@ class Connector:
     # and S256. The plan's risk for idea 45: no well-known entry ships
     # without one (``test_every_hosted_entry_carries_the_date_it_was_checked``).
     checked: str = ""
+    # -- plug-in plan P1a.5: who publishes or maintains this app/server, shown
+    # as "By <maker>" in the Popular plug-ins grid below /plugins.
+    maker: str = ""
+
+
+#: Real maker / publisher names for every curated catalog & hosted entry.
+MAKER_BY_ID: dict[str, str] = {
+    "github": "GitHub",
+    "postgres": "PostgreSQL",
+    "filesystem": "Iron Jarvis",
+    "sentry": "Sentry",
+    "slack": "Slack",
+    "gmail": "Google",
+    "microsoft_365": "Microsoft",
+    "notion": "Notion",
+    "google_maps": "Google",
+    "google_drive": "Google",
+    "onedrive": "Microsoft",
+    "dropbox": "Dropbox",
+    "box": "Box",
+    "fetch": "Iron Jarvis",
+    "brave_search": "Brave",
+    "memory": "Iron Jarvis",
+    "sequential_thinking": "Iron Jarvis",
+    "stripe": "Stripe",
+    "quickbooks_online": "Intuit",
+    "xero": "Xero",
+    "taxdome": "TaxDome",
+    "karbon": "Karbon",
+    "sharefile": "ShareFile",
+    "docusign": "DocuSign",
+    "pixio": "Pixio",
+    "linear": "Linear",
+    "browser_addon": "Iron Jarvis",
+    "git": "Model Context Protocol",
+    "everything": "Model Context Protocol",
+    "playwright": "Microsoft",
+}
+
+#: Ordered popular entries shown in the two-column Popular plug-ins grid below
+#: the installed list on /plugins (plug-in plan P1a.5).
+POPULAR_IDS: tuple[str, ...] = (
+    "google_drive",
+    "gmail",
+    "microsoft_365",
+    "slack",
+    "notion",
+    "github",
+    "linear",
+    "sentry",
+    "stripe",
+    "dropbox",
+    "onedrive",
+    "box",
+)
+
+#: Practice & Accounting entries shown in the second tab of the discovery grid.
+PRACTICE_IDS: tuple[str, ...] = (
+    "quickbooks_online",
+    "xero",
+    "taxdome",
+    "karbon",
+    "sharefile",
+    "docusign",
+)
+
+
+def connector_maker(c: "Connector") -> str:
+    """Who publishes or runs this entry ("Google", "Microsoft", "Notion", ...)."""
+    return c.maker or MAKER_BY_ID.get(c.id, "")
+
+
+def verified_info(c: "Connector") -> tuple[bool, str]:
+    """Honest trust indicator derived strictly from real catalog metadata:
+    pinned locked installs, live-checked hosted servers, or the maker's own
+    official server. Never a decorative badge."""
+    maker = connector_maker(c) or c.name
+    if c.locked:
+        return True, "Pinned by Iron Jarvis for client data"
+    if c.sign_in and c.checked:
+        return True, f"Official server by {maker} · Checked {c.checked}"
+    if c.provenance == "integration":
+        return True, f"Official server by {maker}"
+    return False, ""
 
 
 #: v1.358.0 (lane 8D): what works with nothing to connect, in the words the
@@ -1065,6 +1149,7 @@ def signin_launches() -> list[dict[str, str]]:
 def connector_dict(c: Connector) -> dict:
     """The catalog half of a connector as JSON (status is merged in by the
     service). Never includes secrets."""
+    verified, verified_note = verified_info(c)
     return {
         "id": c.id,
         "name": c.name,
@@ -1089,6 +1174,10 @@ def connector_dict(c: Connector) -> dict:
         # how it differs ("" for every other card) — the Directory folds it.
         "built_in": c.built_in,
         "built_in_note": c.built_in_note,
+        # Plug-in plan P1a.5: publisher name and honest trust indicator.
+        "maker": connector_maker(c),
+        "verified": verified,
+        "verified_note": verified_note,
     }
 
 
