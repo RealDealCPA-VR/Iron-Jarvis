@@ -478,6 +478,7 @@ PHONE_HELD_TOOLS: dict[str, str] = {
     "app_switch": _APPS_WORDS,
     "mcp_server_add": _APPS_WORDS,
     "web_service_add": _APPS_WORDS,
+    "plugin_scope_set": _APPS_WORDS,
     # where a model's words are sent
     "model_server_add": _MODEL_SERVERS_WORDS,
     "model_server_default": _MODEL_SERVERS_WORDS,

@@ -540,10 +540,11 @@ _OFF_ROSTER_BY_DESIGN = {
     # by tests/test_scoreboard_words.py.
     "coding_record",
     # Plug-in plan P1a: what the owner plugged in, asked in chat; chat arms it
-    # (settings.records_plugins.plugin_tools_for). An agent run has the
-    # Plug-ins page's read through no roster. Pinned by
-    # tests/test_plugins_chat_p1a.py.
-    "plugin_list",
+    # Plug-in plan P1a–P1c: chat's read-only list & inspect and per-project
+    # switch, armed by chat (settings.records_plugins.*). An agent run never
+    # inspects or flips plug-in scopes. Pinned by tests/test_plugins_chat_p1a.py
+    # and tests/test_plugins_real_wiring.py.
+    "plugin_list", "plugin_inspect", "plugin_scope_set",
     # Next leaps 15-b: what memory gave the chat's last reply, and That's
     # wrong on one of its items. Both work on a CHAT's own reply list, so
     # chat arms them (settings.records_memory.memory_tools_for); an agent run

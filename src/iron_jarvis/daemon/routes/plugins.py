@@ -76,6 +76,14 @@ class DismissSuggestionBody(BaseModel):
     id: str
 
 
+class UpdateKitBody(BaseModel):
+    approved: bool = False
+
+
+class MuteUpdatesBody(BaseModel):
+    muted: bool = True
+
+
 def register(app: FastAPI, d) -> None:
     """Attach the routes to *app*; ``d`` is the create_app deps object."""
 
@@ -191,6 +199,52 @@ def register(app: FastAPI, d) -> None:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That reach setting is not valid.", exc))
+
+    @app.post("/plugins/{kit_id}/check-update")
+    async def plugins_check_update(kit_id: str) -> dict[str, Any]:
+        from ...kits.lifecycle import KitLifecycleError
+        from ...kits.versions import check_source_update
+
+        try:
+            return await asyncio.to_thread(check_source_update, d.platform.config.home, kit_id)
+        except KitLifecycleError as exc:
+            status = 404 if exc.code in ("not_found", "no_source", "source_missing") else 400
+            raise HTTPException(
+                status_code=status,
+                detail=plain_failure("Updates could not be checked right now.", exc),
+            )
+
+    @app.post("/plugins/{kit_id}/update")
+    async def plugins_update(kit_id: str, body: UpdateKitBody) -> dict[str, Any]:
+        from ...kits.lifecycle import KitLifecycleError
+        from ...kits.versions import apply_source_update
+
+        try:
+            return await asyncio.to_thread(
+                apply_source_update,
+                d.platform,
+                kit_id,
+                approved=body.approved,
+            )
+        except KitLifecycleError as exc:
+            status = 404 if exc.code in ("not_found", "no_source", "source_missing") else 400
+            raise HTTPException(
+                status_code=status,
+                detail=plain_failure("That update could not be applied.", exc),
+            )
+
+    @app.post("/plugins/{kit_id}/mute-updates")
+    async def plugins_mute_updates(kit_id: str, body: MuteUpdatesBody) -> dict[str, Any]:
+        from ...kits.lifecycle import KitLifecycleError
+        from ...kits.versions import mute_update_notices
+
+        try:
+            return await asyncio.to_thread(mute_update_notices, d.platform.config.home, kit_id, body.muted)
+        except KitLifecycleError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=plain_failure("Update notice preference could not be saved.", exc),
+            )
 
     @app.post("/plugins/{kit_id}/rollback")
     async def plugins_rollback(kit_id: str) -> dict[str, Any]:

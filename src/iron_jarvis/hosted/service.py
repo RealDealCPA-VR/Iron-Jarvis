@@ -3356,7 +3356,15 @@ class HostedService:
             else:
                 await asyncio.to_thread(p.write, obj)
 
-        driver = self._new_driver(live, row, write, rules_note=rules_note, acp_servers=connection.acp_servers)
+        from ..kits.scope import filter_mcp_servers_for_context
+
+        scoped_acp_servers = filter_mcp_servers_for_context(
+            self.home,
+            list(connection.acp_servers),
+            project_id=getattr(row, "project_id", None),
+            workspace=row.folder,
+        )
+        driver = self._new_driver(live, row, write, rules_note=rules_note, acp_servers=scoped_acp_servers)
         # v1.441.0: a Claude Code branch made here (or a rewind not yet sent)
         # rides its command line until its next message lands.
         await asyncio.to_thread(BR.prepare_driver, self.home, row, driver)

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.783.0
+
+**Plug-ins: real add/remove/Undo doors, working project scope, reach approval, local updates and export.** This release wires every Plug-ins control end-to-end and fixes seven live issues from v1.782.0.
+
 ## v1.781.0
 
 **Faster local AI, lighter pages, and zero-sign-in local cloud folders.** This release keeps every screen looking and working the same while making local models, startup, search, and plug-in setup noticeably faster and easier.
@@ -77,7 +81,3 @@
 ## v1.761.0
 
 **Other tools, Terminals and Projects are icons at the foot of the sidebar.** **Three icons instead of three lists.** At the bottom of the sidebar, just above **Ready**, **Other tools**, **Terminals** and **Projects** now sit side by side as small icons.
-
-## v1.760.0
-
-**The same easy archiving in Build › Code and your chat lists.** **Build › Code.** Point at a session and an Archive button appears beside its **⋯**, lighting up softly as you point at it.

@@ -1315,12 +1315,15 @@ class ToolRegistry:
                 if _scope_deny:
                     deny_reason, deny_label = _scope_deny, "switched off for this project"
                 else:
+                    from ..providers.egress import current_scope as _egress_scope
+
+                    _is_local_only = bool(getattr(ctx, "local_only", False)) or bool(_egress_scope().on)
                     _reach_deny = _check_reach(
                         _home,
                         name,
                         tool,
                         args if isinstance(args, dict) else None,
-                        local_only=bool(getattr(ctx, "local_only", False)),
+                        local_only=_is_local_only,
                     )
                     if _reach_deny:
                         deny_reason, deny_label = _reach_deny, "outside allowed reach"
@@ -1988,6 +1991,7 @@ class ToolRegistry:
                         "extension",
                         str(mcp_server),
                         str(result.error or "tool error"),
+                        platform=getattr(self, "_platform", None),
                     )
                 except Exception:  # noqa: BLE001 — housekeeping never breaks a call
                     pass

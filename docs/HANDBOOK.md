@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.782.0 (2026-11-19).*
+holds itself to. Current as of v1.783.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,18 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Plug-ins: real add/remove/Undo doors, working project scope, reach approval, local updates and export (v1.783.0)
+
+This release wires every Plug-ins control end-to-end and fixes seven live issues from v1.782.0.
+
+**Per-project switches and real reach controls.** The **Scope** menu on **Plug-ins** now lists your real projects, and memory bases and PC programs state plainly when they apply everywhere. Changing how far a plug-in, extension, or web service may reach offers the three real levels (**Sealed**, **May reach** with exact hostnames, and **This PC**), opens an approval card before widening, and enforces both item and kit reach policies alongside **Local only** in the tool gate.
+
+**Real add, remove, and byte-for-byte Undo.** Adding a hosted extension, local extension repo, memory folder, workflow file, skill, OpenAPI web service, PC program, saved HTML screen, or exported bundle now wires into its real store atomically; **Remove** archives every part and **Undo** puts every part back. Targets without a runnable importer yet (such as uncloned GitHub links or standalone scripts) now say so plainly on the preview card.
+
+**Updates, privacy-scrubbed export, sealed screens, and chat tools.** Local plug-ins can now check for source changes, apply an approved update, mute notices, or put back the previous version without false Windows line-ending diffs. **Export bundle** is reachable right from **Plug-ins**, scrubs real vault secrets, client names, and local paths, and runs a post-export leak check before finishing. Sealed screens verify their iframe source and return tool answers to the page, `post_update_check` keeps healthy kits enabled on app upgrades, repeated extension failures actually switch the extension off, repeated missing capabilities feed capped suggestions, and chat gains read-only `plugin_inspect` and approval-gated `plugin_scope_set`.
 
 ---
 

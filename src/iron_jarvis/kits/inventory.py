@@ -81,6 +81,8 @@ def skill_origin(source: str, created_by: str) -> str:
         return "jarvis"
     if created_by == "github":
         return "elsewhere"
+    if created_by == "plugin":
+        return "plugin"
     return "not_recorded"
 
 
@@ -172,10 +174,22 @@ def _programs(platform: Any) -> list[dict[str, Any]]:
 
 
 def _screens(platform: Any) -> list[dict[str, Any]]:
-    """Saved pages shown inside Iron Jarvis. No store holds one before P5, so
-    there is nothing to read and nothing to get wrong: the kind is listed with
-    a count of zero, never left out."""
-    return []
+    """Saved pages installed via plug-in kits (names/ids only — never paths or URLs)."""
+    home = getattr(getattr(platform, "config", None), "home", None)
+    if not home:
+        return []
+    out: list[dict[str, Any]] = []
+    for kit in list_installed_kits(home):
+        kid = str(kit.get("id") or "")
+        on = bool(kit.get("enabled", True))
+        for unit in kit.get("units") or []:
+            if unit.get("kind") != "screen":
+                continue
+            uname = str(unit.get("name") or kit.get("name") or kid)
+            rec = _unit("screen", f"{kid}:{uname}", uname, "plugin", on=on, removable=True)
+            rec["plugin"] = kid
+            out.append(rec)
+    return out
 
 
 def _extensions(platform: Any) -> list[dict[str, Any]]:

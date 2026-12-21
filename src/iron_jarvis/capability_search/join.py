@@ -167,9 +167,11 @@ OWN_PLACE = frozenset({
     # Next leaps 28-a: the folder's coding record (settings/records_scoreboard),
     # armed by its words through records.record_tools_for.
     "coding_record",
-    # Plug-in plan P1a: what the user plugged in (settings/records_plugins),
-    # armed by its words through records.record_tools_for.
+    # Plug-in plan P1a–P1c: what the user plugged in, read-only inspect, and
+    # per-project scope switch (settings/records_plugins).
     "plugin_list",
+    "plugin_inspect",
+    "plugin_scope_set",
     # Next leaps 15-b: what memory gave the last reply (settings/records_memory),
     # armed by its words through records.record_tools_for.
     "memory_used",

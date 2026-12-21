@@ -56,6 +56,21 @@ def _safe_id(raw: str) -> str:
 
 def _collect_client_names(platform: Any) -> list[str]:
     names: list[str] = []
+    engine = getattr(platform, "engine", None)
+    if engine is not None:
+        try:
+            from ..workmap.clients.store import load_map
+
+            cmap = load_map(engine)
+            for table in (cmap.names, cmap.waiting_names):
+                for cname, _sig, aliases in table.values():
+                    if isinstance(cname, str) and len(cname.strip()) >= 3:
+                        names.append(cname.strip())
+                    for alias in aliases or ():
+                        if isinstance(alias, str) and len(alias.strip()) >= 3:
+                            names.append(alias.strip())
+        except Exception:  # noqa: BLE001
+            pass
     try:
         clients = getattr(platform, "clients", None)
         if clients is not None and hasattr(clients, "list_all"):
@@ -65,15 +80,24 @@ def _collect_client_names(platform: Any) -> list[str]:
                     names.append(n)
     except Exception:  # noqa: BLE001
         pass
-    return names
+    return list(dict.fromkeys(names))
 
 
 def _collect_vault_values(platform: Any) -> list[str]:
     values: list[str] = []
     try:
         secrets = getattr(platform, "secrets", None)
-        if secrets is not None and hasattr(secrets, "list_names") and hasattr(secrets, "get"):
-            for k in secrets.list_names():
+        if secrets is not None and hasattr(secrets, "get"):
+            secret_names: list[str] = []
+            if hasattr(secrets, "list"):
+                for item in secrets.list() or ():
+                    if isinstance(item, dict) and item.get("name"):
+                        secret_names.append(str(item["name"]))
+                    elif isinstance(item, str) and item:
+                        secret_names.append(item)
+            elif hasattr(secrets, "list_names"):
+                secret_names = [str(k) for k in (secrets.list_names() or ()) if k]
+            for k in secret_names:
                 val = secrets.get(k)
                 if isinstance(val, str) and len(val.strip()) >= 6:
                     values.append(val.strip())
@@ -183,16 +207,40 @@ def export_bundle(
         units.append({"kind": "skill", "name": slug, "path": rel_dir})
         written_files.append(f"{rel_dir}/SKILL.md")
 
-    # 2. Workflows
+    # 2. Workflows (SQLite WorkflowStore first, mock platform.workflows fallback)
+    all_workflows: list[dict[str, Any]] = []
+    engine = getattr(platform, "engine", None)
+    if engine is not None:
+        try:
+            from ..workflows.store import WorkflowStore
+
+            for rec in WorkflowStore(engine).list():
+                try:
+                    steps = json.loads(rec.steps_json or "[]")
+                except ValueError:
+                    steps = []
+                all_workflows.append({
+                    "name": rec.name,
+                    "description": rec.description or "",
+                    "steps": steps,
+                })
+        except Exception:  # noqa: BLE001
+            pass
     wf_store = getattr(platform, "workflows", None)
+    if not all_workflows and wf_store is not None and hasattr(wf_store, "list_workflows"):
+        for item in wf_store.list_workflows():
+            if isinstance(item, dict):
+                all_workflows.append(dict(item))
+            elif hasattr(item, "model_dump"):
+                all_workflows.append(item.model_dump())
+            else:
+                all_workflows.append({"name": str(getattr(item, "name", "") or "")})
     for wname in workflows:
         wf_obj: dict[str, Any] | None = None
-        if wf_store is not None and hasattr(wf_store, "list_workflows"):
-            for item in wf_store.list_workflows():
-                iname = item.get("name") if isinstance(item, dict) else getattr(item, "name", "")
-                if str(iname or "").lower() == str(wname).lower():
-                    wf_obj = dict(item) if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else {"name": str(iname)})
-                    break
+        for item in all_workflows:
+            if str(item.get("name") or "").lower() == str(wname).lower():
+                wf_obj = item
+                break
         if wf_obj is None:
             continue
         slug = _safe_id(wname)
@@ -253,6 +301,21 @@ def export_bundle(
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     written_files.append("plugin.json")
 
+    # Post-export privacy audit: verify zero secrets, client names, or local PC paths remain.
+    leaks = _audit_exported_files(
+        dest,
+        written_files,
+        secret_values=secret_values,
+        client_names=client_names,
+    )
+    if leaks:
+        for rel in written_files:
+            try:
+                (dest / rel).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise ValueError(f"Export aborted: privacy audit found unredacted data ({', '.join(leaks[:3])}).")
+
     return {
         "id": kit_id,
         "name": clean_name,
@@ -261,6 +324,39 @@ def export_bundle(
         "files": sorted(written_files),
         "scrubbed": total_scrubbed,
     }
+
+
+def _audit_exported_files(
+    dest: Path,
+    rel_files: list[str],
+    *,
+    secret_values: list[str] | tuple[str, ...] = (),
+    client_names: list[str] | tuple[str, ...] = (),
+) -> list[str]:
+    """Scan every written bundle file for unredacted secrets, clients, or local paths."""
+    leaks: list[str] = []
+    client_rxs = [
+        (cname, re.compile(r"\b" + re.escape(cname.strip()) + r"\b", re.IGNORECASE))
+        for cname in set(c.strip() for c in client_names if c and len(c.strip()) >= 3)
+    ]
+    for rel in rel_files:
+        p = dest / rel
+        if not p.is_file():
+            continue
+        content = p.read_text(encoding="utf-8", errors="replace")
+        for val in secret_values:
+            if val and len(val) >= 6 and val in content:
+                leaks.append(f"secret in {rel}")
+                break
+        if _SECRET_TOKEN_RX.search(content):
+            leaks.append(f"token pattern in {rel}")
+        for _cname, rx in client_rxs:
+            if rx.search(content):
+                leaks.append(f"client name in {rel}")
+                break
+        if _WIN_PATH_RX.search(content) or _POSIX_HOME_RX.search(content):
+            leaks.append(f"local path in {rel}")
+    return leaks
 
 
 __all__ = [

@@ -4174,4 +4174,5 @@ def build_platform(
     )
 
     _config_tools_platform.append(platform)  # the settings tools' forwarder (S3)
+    registry._platform = platform  # P10 housekeeping circuit-breaker hook
     return platform

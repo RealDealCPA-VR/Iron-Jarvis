@@ -103,7 +103,10 @@ def _file_hashes(directory: Path) -> dict[str, str]:
     for p in sorted(directory.rglob("*")):
         if p.is_file() and p.name != STATE_FILE:
             rel = p.relative_to(directory).as_posix()
-            hashes[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+            raw = p.read_bytes()
+            if rel == MANIFEST_FILE:
+                raw = raw.replace(b"\r\n", b"\n")
+            hashes[rel] = hashlib.sha256(raw).hexdigest()
     return hashes
 
 
@@ -184,6 +187,8 @@ def apply_update(
             files=files,
             enabled=bool(cur_state.get("enabled", True)),
             replace=True,
+            source_path=str(cur_state.get("source_path") or ""),
+            side_effects=list(cur_state.get("side_effects") or []) or None,
         )
     rec["previous_version"] = prev_ver
     rec["snapshot_id"] = snap_dir.name
@@ -241,8 +246,129 @@ def rollback_version(
     }
 
 
+def _bump_patch(version: str) -> str:
+    parts = str(version or "1.0.0").split(".")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        return f"{parts[0]}.{parts[1]}.{int(parts[2]) + 1}"
+    return "1.0.1"
+
+
+def _candidate_from_source(home: Path | str, kit_id: str) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Re-inspect an installed kit's recorded local ``source_path`` read-only
+    and build the candidate manifest + unit files."""
+    from .inspect import inspect_target
+
+    kit_dir = _safe_kit_dir(home, kit_id)
+    if not kit_dir.is_dir():
+        raise KitLifecycleError("not_found", f"'{kit_id}' is not installed.")
+    cur_manifest = json.loads((kit_dir / MANIFEST_FILE).read_text(encoding="utf-8"))
+    cur_state = json.loads((kit_dir / STATE_FILE).read_text(encoding="utf-8"))
+    src_raw = str(cur_state.get("source_path") or "").strip()
+    if not src_raw:
+        raise KitLifecycleError("no_source", f"'{kit_id}' does not record a local source path to check.")
+    src_path = Path(src_raw)
+    if not src_path.exists():
+        raise KitLifecycleError("source_missing", f"Original source for '{kit_id}' is no longer at its saved location.")
+
+    report = inspect_target(str(src_path))
+    cand_manifest = report.get("manifest")
+    if not isinstance(cand_manifest, dict):
+        raise KitLifecycleError("invalid_source", f"Source for '{kit_id}' is no longer valid.")
+
+    # Preserve installed kit id so diff/update stays pinned to this kit.
+    cand_manifest = json.loads(json.dumps(cand_manifest))
+    cand_manifest["id"] = kit_id
+    kind = report.get("detected_kind")
+    bundle_root = src_path.parent if (kind == "kit_manifest" and src_path.is_file()) else src_path
+    cand_files: dict[str, bytes] = {}
+    for unit in cand_manifest.get("units") or []:
+        ukind = str(unit["kind"])
+        rel = str(unit["path"])
+        if ukind == "screen":
+            p = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
+            if p.is_file():
+                cand_files[rel] = p.read_bytes()
+        elif ukind == "skill":
+            p = (bundle_root / Path(*rel.split("/")) / "SKILL.md") if kind == "kit_manifest" else (src_path if src_path.is_file() else src_path / "SKILL.md")
+            if p.is_file():
+                cand_files[f"{rel}/SKILL.md"] = p.read_bytes()
+        elif ukind == "workflow":
+            p = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
+            if p.is_file():
+                cand_files[rel] = p.read_bytes()
+        else:
+            existing = kit_dir / Path(*rel.split("/"))
+            if existing.is_file():
+                cand_files[rel] = existing.read_bytes()
+
+    # If file contents changed while version stayed the same (e.g., an updated saved HTML file),
+    # bump the patch version so the update diff and rollback snapshot carry distinct versions.
+    cur_hashes = _file_hashes(kit_dir)
+    files_changed = any(
+        hashlib.sha256(raw).hexdigest() != cur_hashes.get(rel)
+        for rel, raw in cand_files.items()
+    )
+    if files_changed and str(cand_manifest.get("version") or "") == str(cur_manifest.get("version") or ""):
+        cand_manifest["version"] = _bump_patch(str(cur_manifest.get("version") or "1.0.0"))
+    return cand_manifest, cand_files
+
+
+def check_source_update(home: Path | str, kit_id: str) -> dict[str, Any]:
+    """Compare an installed local kit against its saved source path (read-only)."""
+    cand_manifest, cand_files = _candidate_from_source(home, kit_id)
+    return diff_against_installed(home, kit_id, cand_manifest, cand_files)
+
+
+def apply_source_update(
+    platform: Any,
+    kit_id: str,
+    *,
+    approved: bool = False,
+) -> dict[str, Any]:
+    """Snapshot the installed version and apply an approved update from its local source."""
+    home = Path(platform.config.home)
+    cand_manifest, cand_files = _candidate_from_source(home, kit_id)
+    res = apply_update(home, kit_id, cand_manifest, files=cand_files, approved=approved)
+    if res.get("needs_approval"):
+        return res
+    # Refresh any wired skill or workflow side-effects from the updated unit bytes.
+    for unit in cand_manifest.get("units") or []:
+        ukind = str(unit["kind"])
+        rel = str(unit["path"])
+        if ukind == "skill" and f"{rel}/SKILL.md" in cand_files:
+            try:
+                from ..skills.loader import save_skill
+
+                raw_text = cand_files[f"{rel}/SKILL.md"].decode("utf-8", errors="replace")
+                save_skill(
+                    home / "skills",
+                    str(cand_manifest.get("name") or kit_id),
+                    str(cand_manifest.get("description") or kit_id),
+                    raw_text,
+                    created_by="plugin",
+                )
+                if hasattr(getattr(platform, "skills", None), "repopulate"):
+                    platform.skills.repopulate(home)
+            except Exception:  # noqa: BLE001
+                pass
+        elif ukind == "workflow" and rel in cand_files and getattr(platform, "engine", None) is not None:
+            try:
+                from ..workflows.store import WorkflowStore
+                from .door import _parse_workflow_payload
+
+                wf_name, wf_desc, wf_steps = _parse_workflow_payload(
+                    cand_files[rel], str(unit.get("name") or kit_id), Path(rel).suffix.lower()
+                )
+                WorkflowStore(platform.engine).save(wf_name, wf_steps, description=wf_desc)
+            except Exception:  # noqa: BLE001
+                pass
+    return res
+
+
 __all__ = [
+    "apply_source_update",
     "apply_update",
+    "check_source_update",
     "diff_against_installed",
     "is_muted",
     "list_previous_versions",

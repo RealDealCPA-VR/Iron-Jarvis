@@ -142,17 +142,24 @@ def record_failure(
         notice_text = ""
 
         if fails >= FAILURE_THRESHOLD and not rec.get("auto_disabled"):
-            _disable_on_platform(platform, kind, item_id)
-            rec["auto_disabled"] = True
-            rec["auto_disabled_at"] = _utc_now(now_ts)
-            disabled_now = True
+            actually_disabled = True if platform is None else _disable_on_platform(platform, kind, item_id)
+            if actually_disabled:
+                rec["auto_disabled"] = True
+                rec["auto_disabled_at"] = _utc_now(now_ts)
+                disabled_now = True
 
             last_notice_ts = float(rec.get("last_notice_ts") or 0.0)
             if (now_ts - last_notice_ts) >= NOTICE_COOLDOWN_S:
-                notice_text = (
-                    f"'{item_id}' failed {fails} times in a row and was switched off "
-                    f"(last error: {clean_reason}). Its files and settings were kept."
-                )
+                if actually_disabled:
+                    notice_text = (
+                        f"'{item_id}' failed {fails} times in a row and was switched off "
+                        f"(last error: {clean_reason}). Its files and settings were kept."
+                    )
+                else:
+                    notice_text = (
+                        f"'{item_id}' failed {fails} times in a row and could not be switched off automatically "
+                        f"(last error: {clean_reason}). Check its settings on Tools."
+                    )
                 rec["last_notice_ts"] = now_ts
                 notices = list(store.get("notices") or [])
                 notices.append({
@@ -230,7 +237,7 @@ def post_update_check(
                 try:
                     raw = manifest_path.read_bytes()
                     data, parse_ref = parse_manifest(raw)
-                    if parse_ref is not None or data is None:
+                    if parse_ref or data is None:
                         broken_reason = "unreadable manifest"
                     else:
                         refusals = validate_manifest(data)

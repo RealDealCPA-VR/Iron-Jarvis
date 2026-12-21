@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Lock, Monitor, X } from "lucide-react";
 import { get, post } from "@/lib/api";
 
@@ -32,6 +32,7 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
   const [askStatus, setAskStatus] = useState<string | null>(null);
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const isSaved = screen.kind !== "own_page";
 
   useEffect(() => {
@@ -59,20 +60,46 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
 
   useEffect(() => {
     function onMessage(ev: MessageEvent) {
+      const frameWin = iframeRef.current?.contentWindow;
+      if (!frameWin || ev.source !== frameWin) return;
       const msg = ev.data;
       if (!msg || typeof msg !== "object" || msg.type !== "jarvis:ask") return;
       const tool = typeof msg.tool === "string" ? msg.tool : "";
       const args = msg.args && typeof msg.args === "object" ? msg.args : {};
+      const reqId = typeof msg.id === "string" || typeof msg.id === "number" ? msg.id : undefined;
       if (!tool) return;
       void (async () => {
         try {
-          const res = await post<{ ok: boolean; output?: string; error?: string }>(
+          const res = await post<{ ok: boolean; output?: string; error?: string; data?: unknown }>(
             `/plugins/${encodeURIComponent(screen.kit_id)}/screen-ask`,
             { tool, args },
           );
           setAskStatus(res.ok ? `Ran ${tool}` : res.error || `${tool} was refused`);
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              type: "jarvis:answer",
+              id: reqId,
+              ok: Boolean(res.ok),
+              output: res.output ?? "",
+              error: res.error ?? "",
+              data: res.data ?? null,
+            },
+            "*",
+          );
         } catch (err) {
-          setAskStatus(err instanceof Error ? err.message : "Action could not run");
+          const errMsg = err instanceof Error ? err.message : "Action could not run";
+          setAskStatus(errMsg);
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              type: "jarvis:answer",
+              id: reqId,
+              ok: false,
+              output: "",
+              error: errMsg,
+              data: null,
+            },
+            "*",
+          );
         }
       })();
     }
@@ -128,6 +155,7 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
           <div className="grid flex-1 place-items-center p-6 text-sm text-rose-400">{loadErr}</div>
         ) : isSaved ? (
           <iframe
+            ref={iframeRef}
             title={screen.name}
             srcDoc={htmlDoc ?? ""}
             sandbox="allow-scripts"
@@ -137,6 +165,7 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
           />
         ) : (
           <iframe
+            ref={iframeRef}
             title={screen.name}
             src={screen.url}
             sandbox="allow-scripts allow-forms allow-same-origin"

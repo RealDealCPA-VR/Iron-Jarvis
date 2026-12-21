@@ -153,6 +153,8 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         "memory_write",
         # Next leaps 15-b: That's wrong changes memory every later run reads.
         "memory_fix",
+        # Plug-in plan P1b: per-project switches change which tools run.
+        "plugin_scope_set",
         "ltm_append",
         "notebook",
         "memory_propose",
@@ -344,6 +346,7 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         # of their extensions, web services, memory bases and programs would
         # leave with the answer).
         "plugin_list",
+        "plugin_inspect",
         # Next leaps 15-b: what this computer's memory gave a reply (what it
         # names would leave with the answer). Its fix, memory_fix, is on
         # LOW_TRUST_DENY (the two lists are kept apart) and, like every tool

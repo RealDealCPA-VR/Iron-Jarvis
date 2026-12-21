@@ -1864,9 +1864,17 @@ def keep_run_miss(platform: Any, session_id: str, *, words: Any, local_only: boo
         return None
     from .extensions import directory_for
 
-    return keep(engine, words=words, query=record["query"], kind=kind, entry_id=entry_id, unknown=unknown,
+    kept = keep(engine, words=words, query=record["query"], kind=kind, entry_id=entry_id, unknown=unknown,
                 thread_id=str(session_id), surface="run", local_only=local_only, now=now,
                 extensions=directory_for(platform, record["query"], unknown), seen=seen)
+    if not local_only and record.get("query") and getattr(getattr(platform, "config", None), "home", None):
+        try:
+            from ..kits.suggestions import record_capability_gap
+
+            record_capability_gap(platform.config.home, str(record["query"]))
+        except Exception:  # noqa: BLE001
+            pass
+    return kept
 
 
 __all__ = [

@@ -493,6 +493,7 @@ def _team_lead(spec: dict[str, Any], session_team: Any) -> dict[str, Any]:
 def model_specs(
     registry: Any, plan: ToolPlan, *, shell_description: str = "", bash_description: str = "",
     team_first: tuple[str, ...] = (), session_team: Any = None, start_note: str = "",
+    project_id: str | None = None, workspace: Any = None, home: Any = None,
 ) -> list[dict[str, Any]]:
     """What the model is shown: the dialect's tools, then the pass-through
     real tools as the registry describes them. ``shell_description``
@@ -544,7 +545,12 @@ def model_specs(
         except Exception:  # noqa: BLE001 — a registry double without names()
             registered = []
         reachable = gate | set(plan.offered_names)
-        for s in registry.specs(list(plan.passthrough)):
+        for s in registry.specs(
+            list(plan.passthrough),
+            project_id=project_id,
+            workspace=workspace,
+            home=home,
+        ):
             if shell_description and s.get("name") == "shell":
                 s = {**s, "description": shell_description}
             if start_note and s.get("name") == "process_start":
@@ -1450,6 +1456,8 @@ class HarnessTurn:
     # -- tools -------------------------------------------------------------- #
 
     def specs(self, registry: Any) -> list[dict[str, Any]]:
+        _plat = getattr(registry, "_platform", None)
+        _home = getattr(getattr(_plat, "config", None), "home", None)
         return model_specs(
             registry, self.plan, shell_description=self.shell_description,
             bash_description=self.bash_description,
@@ -1458,6 +1466,8 @@ class HarnessTurn:
             team_first=self.team_first if self.team_section else (),
             # v1.403.0: a coding session's team names its own workers.
             session_team=getattr(self.team, "team", None) if self.team is not None else None,
+            workspace=getattr(self.layer, "root", None),
+            home=_home,
         )
 
     def translate_calls(

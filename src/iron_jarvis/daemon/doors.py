@@ -180,8 +180,10 @@ _CATALOG: dict[str, dict[str, str]] = {
     "usage_report": {"href": "/usage", "label": "Open Usage"},
     # Next leaps 28-a: the coding record is in a coding session's model menu.
     "coding_record": {"href": "/chat?view=code", "label": "Open Chat › Code"},
-    # Plug-in plan P1a: what you plugged in, and each one's switch.
+    # Plug-in plan P1a–P1c: what you plugged in, and each one's switch.
     "plugin_list": {"href": "/plugins", "label": "Open Plug-ins"},
+    "plugin_inspect": {"href": "/plugins", "label": "Open Plug-ins"},
+    "plugin_scope_set": {"href": "/plugins", "label": "Open Plug-ins"},
     # Next leaps 15-b: what is not brought up again is listed on Memory.
     "memory_fix": {"href": "/memory", "label": "Open Memory"},
 }

@@ -41,7 +41,21 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, FolderKanban, Lock, Monitor, Plug, Plus, RotateCcw, Shield, Trash2, Undo2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Download,
+  FolderKanban,
+  Lock,
+  Monitor,
+  Plug,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Trash2,
+  Undo2,
+  X,
+} from "lucide-react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
@@ -53,8 +67,10 @@ import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { packSwitchLabel, packSwitchTitle, switchedNote, type SwitchAnswer } from "@/lib/extensionWords";
 import { accessWords } from "@/lib/programWords";
 import {
+  CHECK_UPDATES_BUTTON,
   EMPTY_BODY,
   EMPTY_TITLE,
+  EXPORT_BUNDLE_BUTTON,
   EXTENSION_PAGE,
   KIND_WORDS,
   LOAD_THING,
@@ -69,6 +85,8 @@ import {
   REMOVE_BUTTON,
   ROLLBACK_BUTTON,
   SCOPE_ALL_PROJECTS,
+  SCOPE_MEMORY_GLOBAL,
+  SCOPE_PROGRAM_GLOBAL,
   SCOPE_PROJECT_LABEL,
   SKILLS_LINK,
   UNDO_REMOVE_BUTTON,
@@ -110,6 +128,26 @@ export interface InstalledKitRow {
   reach: string;
   reach_hosts?: string[];
   has_previous_version?: boolean;
+  can_check_updates?: boolean;
+}
+
+interface ReachModalState {
+  kind: "kit" | "extension" | "web_service";
+  id: string;
+  name: string;
+  currentLevel: string;
+  level: "sealed" | "may_reach" | "this_pc";
+  hostsInput: string;
+  needsApproval: boolean;
+  reason: string;
+}
+
+interface UpdateCheckState {
+  kitId: string;
+  has_update: boolean;
+  available_version: string;
+  changed_count: number;
+  notice: string;
 }
 
 export interface PluginNoticeRow {
@@ -157,6 +195,21 @@ export function PluginsList() {
   const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
   const [undoBanner, setUndoBanner] = useState<{ undoId: string; name: string } | null>(null);
   const [openScreen, setOpenScreen] = useState<PluginScreenInfo | null>(null);
+  const [reachModal, setReachModal] = useState<ReachModalState | null>(null);
+  const [reachBusy, setReachBusy] = useState(false);
+  const [reachErr, setReachErr] = useState<string | null>(null);
+  const [updateChecks, setUpdateChecks] = useState<Record<string, UpdateCheckState>>({});
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportName, setExportName] = useState("");
+  const [exportDesc, setExportDesc] = useState("");
+  const [exportDir, setExportDir] = useState("");
+  const [exportSkills, setExportSkills] = useState("");
+  const [exportWorkflows, setExportWorkflows] = useState("");
+  const [exportExtensions, setExportExtensions] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  const [openCatalogId, setOpenCatalogId] = useState<string | null>(null);
+  const [prefillTarget, setPrefillTarget] = useState<string>("");
   /** The lines a press adds, under the list. */
   const saidRef = useRef<HTMLDivElement | null>(null);
 
@@ -305,19 +358,191 @@ export function PluginsList() {
     }
   }
 
-  async function changeKitReach(kit: InstalledKitRow, level: string) {
+  async function submitReachChange(
+    kind: "kit" | "extension" | "web_service",
+    id: string,
+    name: string,
+    currentLevel: string,
+    nextLevel: "sealed" | "may_reach" | "this_pc",
+    hosts: string[],
+    approved: boolean,
+  ) {
     setNote(null);
+    setReachErr(null);
+    setReachBusy(true);
     try {
-      await patch(`/plugins/kit/${encodeURIComponent(kit.id)}/reach`, {
-        level,
-        hosts: kit.reach_hosts ?? [],
-        approved: true,
-      });
+      const res = await patch<{ needs_approval?: boolean; reason?: string; changed?: boolean }>(
+        `/plugins/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/reach`,
+        {
+          level: nextLevel,
+          hosts: nextLevel === "may_reach" ? hosts : [],
+          approved,
+        },
+      );
+      if (res?.needs_approval) {
+        setReachModal({
+          kind,
+          id,
+          name,
+          currentLevel,
+          level: nextLevel,
+          hostsInput: hosts.join(", "),
+          needsApproval: true,
+          reason: res.reason || "Widening what this plug-in may reach requires your approval.",
+        });
+        return;
+      }
+      setReachModal(null);
       if (await load()) {
-        setNote({ text: `"${kit.name}" reach updated to ${REACH_LABELS[level] ?? level}.`, warn: false });
+        setNote({ text: `"${name}" reach updated to ${REACH_LABELS[nextLevel] ?? nextLevel}.`, warn: false });
       }
     } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : "Could not change reach.", warn: true });
+      const msg = err instanceof ApiError ? err.message : "Could not change reach.";
+      if (reachModal) {
+        setReachErr(msg);
+      } else {
+        setNote({ text: msg, warn: true });
+      }
+    } finally {
+      setReachBusy(false);
+    }
+  }
+
+  function requestReachChange(
+    kind: "kit" | "extension" | "web_service",
+    id: string,
+    name: string,
+    currentLevel: string,
+    currentHosts: string[],
+    rawLevel: string,
+  ) {
+    const level: "sealed" | "may_reach" | "this_pc" =
+      rawLevel === "may_reach" || rawLevel === "this_pc" ? rawLevel : "sealed";
+    if (level === "may_reach") {
+      setReachErr(null);
+      setReachModal({
+        kind,
+        id,
+        name,
+        currentLevel,
+        level,
+        hostsInput: currentHosts.join(", "),
+        needsApproval: true,
+        reason: "Name the exact hostnames this plug-in may reach (never wildcards).",
+      });
+      return;
+    }
+    void submitReachChange(kind, id, name, currentLevel, level, [], false);
+  }
+
+  async function checkKitUpdates(kit: InstalledKitRow) {
+    setNote(null);
+    try {
+      const res = await post<{
+        has_update?: boolean;
+        available_version?: string;
+        changed_count?: number;
+        notice?: string;
+      }>(`/plugins/${encodeURIComponent(kit.id)}/check-update`, {});
+      if (res?.has_update) {
+        setUpdateChecks((prev) => ({
+          ...prev,
+          [kit.id]: {
+            kitId: kit.id,
+            has_update: true,
+            available_version: res.available_version || kit.version,
+            changed_count: Number(res.changed_count || 0),
+            notice: res.notice || `Update available (${res.available_version || "newer"}).`,
+          },
+        }));
+      } else {
+        setUpdateChecks((prev) => {
+          const next = { ...prev };
+          delete next[kit.id];
+          return next;
+        });
+        setNote({ text: `"${kit.name}" is already up to date.`, warn: false });
+      }
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : "Could not check for updates.", warn: true });
+    }
+  }
+
+  async function applyKitUpdate(kit: InstalledKitRow) {
+    setNote(null);
+    try {
+      const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/update`, {
+        approved: true,
+      });
+      setUpdateChecks((prev) => {
+        const next = { ...prev };
+        delete next[kit.id];
+        return next;
+      });
+      if (await load()) {
+        setNote({ text: `Updated "${kit.name}" to version ${res?.version || "latest"}.`, warn: false });
+      }
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : "Could not apply update.", warn: true });
+    }
+  }
+
+  async function muteKitUpdates(kit: InstalledKitRow) {
+    try {
+      await post(`/plugins/${encodeURIComponent(kit.id)}/mute-updates`, { muted: true });
+      setUpdateChecks((prev) => {
+        const next = { ...prev };
+        delete next[kit.id];
+        return next;
+      });
+      setNote({ text: `Muted update notices for "${kit.name}".`, warn: false });
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : "Could not save update preference.", warn: true });
+    }
+  }
+
+  async function submitExportBundle(e: React.FormEvent) {
+    e.preventDefault();
+    if (exportBusy) return;
+    const splitCsv = (raw: string) =>
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    setExportBusy(true);
+    setExportErr(null);
+    try {
+      const res = await post<{
+        folder?: string;
+        units?: number;
+        scrubbed?: { secrets?: number; clients?: number; paths?: number };
+      }>("/plugins/export", {
+        name: exportName.trim(),
+        description: exportDesc.trim(),
+        out_dir: exportDir.trim(),
+        skills: splitCsv(exportSkills),
+        workflows: splitCsv(exportWorkflows),
+        extensions: splitCsv(exportExtensions),
+      });
+      setExportOpen(false);
+      setExportName("");
+      setExportDesc("");
+      setExportDir("");
+      setExportSkills("");
+      setExportWorkflows("");
+      setExportExtensions("");
+      const sc = res?.scrubbed;
+      const scrubSummary = sc
+        ? ` Scrubbed ${sc.secrets ?? 0} secret(s), ${sc.clients ?? 0} client name(s), and ${sc.paths ?? 0} path(s).`
+        : "";
+      setNote({
+        text: `Exported ${res?.units ?? 0} item(s) to ${res?.folder || "your folder"}.${scrubSummary}`,
+        warn: false,
+      });
+    } catch (err) {
+      setExportErr(err instanceof ApiError ? err.message : "Could not export bundle.");
+    } finally {
+      setExportBusy(false);
     }
   }
 
@@ -374,6 +599,18 @@ export function PluginsList() {
           )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setExportErr(null);
+              setExportOpen(true);
+            }}
+            data-testid="plugins-export-open"
+            className="btn-ghost btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            <Download size={13} aria-hidden />
+            {EXPORT_BUNDLE_BUTTON}
+          </button>
           <Link
             href="/tools"
             data-testid="plugins-open-tools"
@@ -392,7 +629,11 @@ export function PluginsList() {
         </div>
       </div>
 
-      <PluginAddBox onAdded={() => void load()} />
+      <PluginAddBox
+        onAdded={() => void load()}
+        onOpenCatalogApp={(cid) => setOpenCatalogId(cid)}
+        prefillTarget={prefillTarget}
+      />
 
       {notices.length > 0 && (
         <div className="space-y-2" data-testid="plugins-notices">
@@ -419,25 +660,41 @@ export function PluginsList() {
 
       {suggestions.length > 0 && (
         <div className="space-y-2" data-testid="plugins-suggestions">
-          {suggestions.map((s) => (
-            <div
-              key={s.id}
-              className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-white/[0.03] px-3.5 py-2.5 text-xs text-zinc-300"
-            >
-              <span className="min-w-0 truncate">
-                <span className="font-medium text-zinc-100">{s.name}</span>
-                {s.blurb ? ` — ${s.blurb}` : ""}
-              </span>
-              <button
-                type="button"
-                onClick={() => void dismissSuggestion(s)}
-                data-testid={`plugin-suggestion-dismiss-${s.id}`}
-                className="shrink-0 text-zinc-400 hover:text-zinc-100 hover:underline"
+          {suggestions.map((s) => {
+            const inPopular = (data.popular ?? []).some((p) => p.id === s.catalog_id);
+            return (
+              <div
+                key={s.id}
+                className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-white/[0.03] px-3.5 py-2.5 text-xs text-zinc-300"
               >
-                Dismiss
-              </button>
-            </div>
-          ))}
+                <span className="min-w-0 truncate">
+                  <span className="font-medium text-zinc-100">{s.name}</span>
+                  {s.blurb ? ` — ${s.blurb}` : ""}
+                </span>
+                <div className="flex shrink-0 items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (inPopular) setOpenCatalogId(s.catalog_id);
+                      else setPrefillTarget(s.name);
+                    }}
+                    data-testid={`plugin-suggestion-add-${s.id}`}
+                    className="font-medium text-accent-soft hover:underline"
+                  >
+                    {inPopular ? "Connect" : "Inspect"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void dismissSuggestion(s)}
+                    data-testid={`plugin-suggestion-dismiss-${s.id}`}
+                    className="text-zinc-400 hover:text-zinc-100 hover:underline"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -509,6 +766,34 @@ export function PluginsList() {
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-3">
+                {r.switch && (r.kind === "extension" || r.kind === "web_service") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cur = (r.reach === "may_reach" || r.reach === "this_pc" ? r.reach : "sealed") as
+                        | "sealed"
+                        | "may_reach"
+                        | "this_pc";
+                      setReachErr(null);
+                      setReachModal({
+                        kind: r.kind as "extension" | "web_service",
+                        id: r.id,
+                        name: r.name,
+                        currentLevel: r.reach || "default",
+                        level: cur,
+                        hostsInput: (r.reach_hosts ?? []).join(", "),
+                        needsApproval: false,
+                        reason: "Choose how far this plug-in may reach.",
+                      });
+                    }}
+                    data-testid={`plugin-row-reach-${r.kind}-${r.id}`}
+                    title="Change reach"
+                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-white/20 hover:text-zinc-200"
+                  >
+                    {r.reach === "sealed" ? <Lock size={10} aria-hidden /> : <Shield size={10} aria-hidden />}
+                    <span>{r.reach ? (REACH_LABELS[r.reach] ?? r.reach) : "Reach"}</span>
+                  </button>
+                )}
                 {r.switch ? (
                   <PackSwitch
                     on={r.on}
@@ -520,7 +805,13 @@ export function PluginsList() {
                   />
                 ) : (
                   <span className="text-xs text-zinc-400" data-testid={`plugin-state-${r.kind}`}>
-                    {r.kind === "program" ? accessWords(r.access ?? "off") : MEMORY_BASE_STATE}
+                    {r.kind === "program"
+                      ? project
+                        ? `${accessWords(r.access ?? "off")} · ${SCOPE_PROGRAM_GLOBAL}`
+                        : accessWords(r.access ?? "off")
+                      : project
+                        ? SCOPE_MEMORY_GLOBAL
+                        : MEMORY_BASE_STATE}
                   </span>
                 )}
                 <Link
@@ -576,71 +867,120 @@ export function PluginsList() {
           <ul className="divide-y divide-white/5 rounded-xl border border-white/10">
             {kits.map((kit) => {
               const kitScreen = screens.find((s) => s.kit_id === kit.id);
+              const upd = updateChecks[kit.id];
               return (
                 <li
                   key={kit.id}
                   data-testid={`plugin-kit-${kit.id}`}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  className="space-y-2 px-4 py-3"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-zinc-100">{kit.name}</span>
-                      <span className="text-[11px] text-zinc-500">v{kit.version}</span>
-                      <label className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-400">
-                        {kit.reach === "sealed" ? <Lock size={10} aria-hidden /> : <Shield size={10} aria-hidden />}
-                        <select
-                          value={kit.reach}
-                          aria-label={`Reach for ${kit.name}`}
-                          data-testid={`plugin-reach-select-${kit.id}`}
-                          onChange={(e) => void changeKitReach(kit, e.target.value)}
-                          className="bg-transparent text-zinc-300 focus:outline-none"
-                        >
-                          <option value="sealed" className="bg-zinc-900 text-zinc-100">
-                            {REACH_LABELS.sealed}
-                          </option>
-                          <option value="folder" className="bg-zinc-900 text-zinc-100">
-                            {REACH_LABELS.folder}
-                          </option>
-                          <option value="may_reach" className="bg-zinc-900 text-zinc-100">
-                            {REACH_LABELS.may_reach}
-                          </option>
-                        </select>
-                      </label>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-zinc-100">{kit.name}</span>
+                        <span className="text-[11px] text-zinc-500">v{kit.version}</span>
+                        <label className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                          {kit.reach === "sealed" ? <Lock size={10} aria-hidden /> : <Shield size={10} aria-hidden />}
+                          <select
+                            value={kit.reach === "may_reach" || kit.reach === "this_pc" ? kit.reach : "sealed"}
+                            aria-label={`Reach for ${kit.name}`}
+                            data-testid={`plugin-reach-select-${kit.id}`}
+                            onChange={(e) =>
+                              requestReachChange(
+                                "kit",
+                                kit.id,
+                                kit.name,
+                                kit.reach,
+                                kit.reach_hosts ?? [],
+                                e.target.value,
+                              )
+                            }
+                            className="bg-transparent text-zinc-300 focus:outline-none"
+                          >
+                            <option value="sealed" className="bg-zinc-900 text-zinc-100">
+                              {REACH_LABELS.sealed}
+                            </option>
+                            <option value="may_reach" className="bg-zinc-900 text-zinc-100">
+                              {REACH_LABELS.may_reach}
+                            </option>
+                            <option value="this_pc" className="bg-zinc-900 text-zinc-100">
+                              {REACH_LABELS.this_pc}
+                            </option>
+                          </select>
+                        </label>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-zinc-400">{kit.description}</p>
                     </div>
-                    <p className="mt-0.5 truncate text-xs text-zinc-400">{kit.description}</p>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {kitScreen && (
+                        <button
+                          type="button"
+                          onClick={() => setOpenScreen(kitScreen)}
+                          data-testid={`plugin-open-screen-${kit.id}`}
+                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
+                        >
+                          <Monitor size={13} aria-hidden />
+                          {OPEN_SCREEN_BUTTON}
+                        </button>
+                      )}
+                      {kit.can_check_updates && (
+                        <button
+                          type="button"
+                          onClick={() => void checkKitUpdates(kit)}
+                          data-testid={`plugin-check-update-${kit.id}`}
+                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
+                        >
+                          <RefreshCw size={12} aria-hidden />
+                          {CHECK_UPDATES_BUTTON}
+                        </button>
+                      )}
+                      {kit.has_previous_version && (
+                        <button
+                          type="button"
+                          onClick={() => void rollbackInstalledKit(kit)}
+                          data-testid={`plugin-rollback-${kit.id}`}
+                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
+                        >
+                          <RotateCcw size={12} aria-hidden />
+                          {ROLLBACK_BUTTON}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void removeInstalledKit(kit)}
+                        data-testid={`plugin-remove-${kit.id}`}
+                        className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-rose-400"
+                      >
+                        <Trash2 size={12} aria-hidden />
+                        {REMOVE_BUTTON}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {kitScreen && (
-                      <button
-                        type="button"
-                        onClick={() => setOpenScreen(kitScreen)}
-                        data-testid={`plugin-open-screen-${kit.id}`}
-                        className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
-                      >
-                        <Monitor size={13} aria-hidden />
-                        {OPEN_SCREEN_BUTTON}
-                      </button>
-                    )}
-                    {kit.has_previous_version && (
-                      <button
-                        type="button"
-                        onClick={() => void rollbackInstalledKit(kit)}
-                        className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
-                      >
-                        <RotateCcw size={12} aria-hidden />
-                        {ROLLBACK_BUTTON}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void removeInstalledKit(kit)}
-                      data-testid={`plugin-remove-${kit.id}`}
-                      className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-rose-400"
+                  {upd?.has_update && (
+                    <div
+                      data-testid={`plugin-update-banner-${kit.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 py-2 text-xs text-zinc-300"
                     >
-                      <Trash2 size={12} aria-hidden />
-                      {REMOVE_BUTTON}
-                    </button>
-                  </div>
+                      <span>{upd.notice}</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void muteKitUpdates(kit)}
+                          className="text-zinc-400 hover:text-zinc-200 hover:underline"
+                        >
+                          Stop notices
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void applyKitUpdate(kit)}
+                          data-testid={`plugin-apply-update-${kit.id}`}
+                          className="btn-accent btn-sm text-xs"
+                        >
+                          Apply update
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -648,10 +988,258 @@ export function PluginsList() {
         </section>
       )}
       {data.popular && data.popular.length > 0 && (
-        <PopularPlugins items={data.popular} onConnected={() => void load()} />
+        <PopularPlugins
+          items={data.popular}
+          onConnected={() => void load()}
+          openCatalogId={openCatalogId}
+          onOpenedCatalog={() => setOpenCatalogId(null)}
+        />
       )}
       {openScreen && (
         <PluginScreenFrame screen={openScreen} onClose={() => setOpenScreen(null)} />
+      )}
+      {reachModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plugin-reach-title"
+          data-testid="plugin-reach-dialog"
+          onClick={(ev) => {
+            if (ev.target === ev.currentTarget && !reachBusy) setReachModal(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-zinc-950/95 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="plugin-reach-title" className="text-sm font-semibold text-zinc-100">
+                  Reach for {reachModal.name}
+                </h3>
+                <p className="mt-1 text-xs text-zinc-400">{reachModal.reason}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !reachBusy && setReachModal(null)}
+                aria-label="Close reach dialog"
+                className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+              >
+                <X size={15} aria-hidden />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-200">Reach level</span>
+                <select
+                  value={reachModal.level}
+                  onChange={(e) =>
+                    setReachModal((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            level: (e.target.value === "may_reach" || e.target.value === "this_pc"
+                              ? e.target.value
+                              : "sealed") as "sealed" | "may_reach" | "this_pc",
+                          }
+                        : null,
+                    )
+                  }
+                  data-testid="plugin-reach-modal-level"
+                  className="w-full rounded-lg border border-white/[0.12] bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-accent/60 focus:outline-none"
+                >
+                  <option value="sealed">{REACH_LABELS.sealed}</option>
+                  <option value="may_reach">{REACH_LABELS.may_reach}</option>
+                  <option value="this_pc">{REACH_LABELS.this_pc}</option>
+                </select>
+              </label>
+              {reachModal.level === "may_reach" && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-zinc-200">Allowed hostnames</span>
+                  <input
+                    type="text"
+                    value={reachModal.hostsInput}
+                    onChange={(e) =>
+                      setReachModal((prev) => (prev ? { ...prev, hostsInput: e.target.value } : null))
+                    }
+                    placeholder="api.example.com"
+                    data-testid="plugin-reach-modal-hosts"
+                    className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                  />
+                  <span className="block text-[11px] text-zinc-500">
+                    Comma-separated exact domains (no wildcards).
+                  </span>
+                </label>
+              )}
+              {reachModal.level === "this_pc" && (
+                <p className="rounded-lg border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                  This PC means the plug-in is not shut in and may interact with programs on this computer.
+                </p>
+              )}
+              {reachErr && (
+                <p role="alert" className="text-xs text-rose-400" data-testid="plugin-reach-error">
+                  {reachErr}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setReachModal(null)}
+                disabled={reachBusy}
+                className="btn-ghost btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={reachBusy}
+                data-testid="plugin-reach-approve"
+                onClick={() => {
+                  const hosts = reachModal.hostsInput
+                    .split(",")
+                    .map((h) => h.trim())
+                    .filter(Boolean);
+                  void submitReachChange(
+                    reachModal.kind,
+                    reachModal.id,
+                    reachModal.name,
+                    reachModal.currentLevel,
+                    reachModal.level,
+                    hosts,
+                    true,
+                  );
+                }}
+                className="btn-accent btn-sm"
+              >
+                {reachBusy ? "Saving…" : "Approve reach change"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {exportOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plugin-export-title"
+          data-testid="plugins-export-dialog"
+          onClick={(ev) => {
+            if (ev.target === ev.currentTarget && !exportBusy) setExportOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-zinc-950/95 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="plugin-export-title" className="text-sm font-semibold text-zinc-100">
+                  {EXPORT_BUNDLE_BUTTON}
+                </h3>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Exports selected skills, workflows, and extensions into one folder with secrets, client names, and local paths scrubbed out.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !exportBusy && setExportOpen(false)}
+                aria-label="Close export dialog"
+                className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+              >
+                <X size={15} aria-hidden />
+              </button>
+            </div>
+            <form onSubmit={(e) => void submitExportBundle(e)} className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-200">Bundle name</span>
+                <input
+                  type="text"
+                  required
+                  value={exportName}
+                  onChange={(e) => setExportName(e.target.value)}
+                  placeholder="Month-end setup"
+                  data-testid="plugins-export-name"
+                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-200">Destination folder</span>
+                <input
+                  type="text"
+                  required
+                  value={exportDir}
+                  onChange={(e) => setExportDir(e.target.value)}
+                  placeholder="C:\Users\You\Documents\month-end-bundle"
+                  data-testid="plugins-export-dir"
+                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-200">Description (optional)</span>
+                <input
+                  type="text"
+                  value={exportDesc}
+                  onChange={(e) => setExportDesc(e.target.value)}
+                  placeholder="Reusable workflow and skills"
+                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-200">Skills (comma-separated)</span>
+                <input
+                  type="text"
+                  value={exportSkills}
+                  onChange={(e) => setExportSkills(e.target.value)}
+                  placeholder="month-end, reconcile"
+                  data-testid="plugins-export-skills"
+                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-200">Workflows (comma-separated)</span>
+                <input
+                  type="text"
+                  value={exportWorkflows}
+                  onChange={(e) => setExportWorkflows(e.target.value)}
+                  placeholder="close-books"
+                  data-testid="plugins-export-workflows"
+                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-200">Extensions (comma-separated)</span>
+                <input
+                  type="text"
+                  value={exportExtensions}
+                  onChange={(e) => setExportExtensions(e.target.value)}
+                  placeholder="ledger"
+                  data-testid="plugins-export-extensions"
+                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                />
+              </label>
+              {exportErr && (
+                <p role="alert" className="text-xs text-rose-400" data-testid="plugins-export-error">
+                  {exportErr}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setExportOpen(false)}
+                  disabled={exportBusy}
+                  className="btn-ghost btn-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={exportBusy}
+                  data-testid="plugins-export-submit"
+                  className="btn-accent btn-sm"
+                >
+                  {exportBusy ? "Exporting…" : EXPORT_BUNDLE_BUTTON}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

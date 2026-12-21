@@ -1,27 +1,144 @@
 """Unified transactional plug-in add / remove / undo door (plug-in plan P1d).
 
-Every part goes through its own existing door (skills, workflows, screens,
-PC programs, extensions, web services) inside an all-or-nothing transaction:
-if any part fails, everything registered earlier in the same call is rolled
-back cleanly. Remove ALWAYS moves files into reversible trash so Undo puts
-every part back byte-for-byte.
+Every part goes through its own existing door (hosted MCP packs, local MCP
+repos, skills, workflows in SQLite, LTM memory bases, REST web services, PC
+programs, saved HTML screens, and portable ``plugin.json`` bundles) inside an
+all-or-nothing transaction: if any part fails, everything registered earlier in
+the same call is rolled back cleanly. Remove ALWAYS moves files and snapshots
+side-effects into reversible trash so Undo puts every part back byte-for-byte.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from .inspect import inspect_target
 from .lifecycle import (
+    KITS_DIR,
+    TRASH_DIR,
+    UNDO_META_FILE,
     KitLifecycleError,
     install_kit,
     remove_kit,
     restore_kit,
 )
-from .reach import clear_reach, set_reach
+from .reach import clear_reach, get_reach, set_reach
 from .scope import clear_all_scopes_for_item
+
+
+def _make_mcp_body(
+    *,
+    name: str,
+    transport: str = "stdio",
+    url: str = "",
+    command: str = "",
+    args: list[str] | None = None,
+    cwd: str = "",
+) -> Any:
+    from ..daemon.schemas import McpServerBody
+
+    return McpServerBody(
+        name=name,
+        transport=transport,
+        url=url,
+        command=command,
+        args=list(args or []),
+        cwd=cwd,
+    )
+
+
+def _register_memory_folder(platform: Any, name: str, folder_path: str) -> str:
+    """Register a local folder as a live markdown LTM source via the real store."""
+    import httpx
+
+    from ..ltm.sources import CustomSourceStore, connector_from_record
+
+    store = CustomSourceStore(platform.engine)
+    rec = store.add(name, "markdown", path=folder_path)
+    try:
+        conn = connector_from_record(
+            rec,
+            secret_resolver=platform.secrets.get,
+            http_factory=lambda: httpx.Client(timeout=30),
+            credential_resolver=getattr(getattr(platform, "connections", None), "credential", None),
+            embedder=(
+                getattr(platform, "embedder", None)
+                or getattr(getattr(platform, "memory", None), "embedder", None)
+            ),
+        )
+        platform.ltm.register(conn)
+    except Exception:
+        store.remove(rec.name)
+        raise
+    return rec.name
+
+
+def _unregister_memory_folder(platform: Any, name: str) -> None:
+    from ..ltm.sources import CustomSourceStore
+
+    CustomSourceStore(platform.engine).remove(name)
+    ltm = getattr(platform, "ltm", None)
+    if ltm is not None and hasattr(ltm, "deregister"):
+        ltm.deregister(name)
+
+
+def _parse_workflow_payload(raw: bytes, fallback_name: str, suffix: str) -> tuple[str, str, list[dict[str, Any]]]:
+    text = raw.decode("utf-8", errors="replace")
+    parsed = json.loads(text) if suffix == ".json" else yaml.safe_load(text)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("steps"), list):
+        raise ValueError("Workflow file must contain a 'steps' list.")
+    wf_name = str(parsed.get("name") or fallback_name).strip() or fallback_name
+    wf_desc = str(parsed.get("description") or "").strip()
+    steps = [dict(s) for s in parsed["steps"] if isinstance(s, dict)]
+    if not steps:
+        raise ValueError("Workflow file has no valid steps.")
+    return wf_name, wf_desc, steps
+
+
+def _rollback_side_effects(platform: Any, home: Path, effects: list[dict[str, Any]]) -> None:
+    """Undo side-effects registered earlier in a failed add transaction."""
+    for eff in reversed(effects):
+        kind = eff.get("kind")
+        try:
+            if kind == "skill":
+                sdir = Path(str(eff.get("dir") or ""))
+                if sdir.is_dir():
+                    shutil.rmtree(sdir, ignore_errors=True)
+                if hasattr(getattr(platform, "skills", None), "repopulate"):
+                    platform.skills.repopulate(home)
+            elif kind == "workflow" and getattr(platform, "engine", None) is not None:
+                from ..workflows.store import WorkflowStore
+
+                WorkflowStore(platform.engine).remove(str(eff.get("name") or ""))
+            elif kind == "memory_base" and getattr(platform, "engine", None) is not None:
+                _unregister_memory_folder(platform, str(eff.get("name") or ""))
+            elif kind == "web_service":
+                from ..integrations.hookups import remove_hookup
+
+                remove_hookup(platform, str(eff.get("id") or ""))
+            elif kind == "extension":
+                from ..mcp.pack_door import remove_pack
+
+                remove_pack(platform, str(eff.get("name") or ""))
+            elif kind == "program" and getattr(platform, "engine", None) is not None:
+                from sqlmodel import select
+
+                from ..core.db import session_scope
+                from ..desktop.programs import DesktopApp, clean_path
+
+                p_key = clean_path(eff.get("path") or "")
+                with session_scope(platform.engine) as db:
+                    row = db.exec(select(DesktopApp).where(DesktopApp.program_path == p_key)).first()
+                    if row is not None:
+                        db.delete(row)
+                        db.commit()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def add_from_target(
@@ -31,7 +148,7 @@ def add_from_target(
     approved: bool = False,
 ) -> dict[str, Any]:
     """Inspect *target* and, once ``approved=True``, install its kit and wire
-    its supported parts atomically through their existing doors."""
+    its supported parts atomically through their real existing doors."""
     report = inspect_target(target, platform=platform)
     if not report.get("supported"):
         raise KitLifecycleError(
@@ -45,18 +162,19 @@ def add_from_target(
     home = Path(platform.config.home)
     manifest = report.get("manifest")
 
-    # Curated Directory / HOSTED apps route directly through the existing catalog/sign-in doors.
+    # Curated HOSTED sign-in extensions route directly through pack_door.add_pack.
     if kind == "hosted_extension" and report.get("hosted_url"):
-        from ..mcp.pack_door import add_pack
+        from ..mcp.pack_door import PackDoorError, add_pack
 
-        add_pack(
-            platform,
-            {
-                "name": report["catalog_id"],
-                "transport": "http",
-                "url": report["hosted_url"],
-            },
+        body = _make_mcp_body(
+            name=str(report["catalog_id"]),
+            transport="http",
+            url=str(report["hosted_url"]),
         )
+        try:
+            add_pack(platform, body, replace=True)
+        except PackDoorError as exc:
+            raise KitLifecycleError("pack_error", exc.detail) from exc
         return {
             "added": True,
             "kind": "extension",
@@ -77,78 +195,201 @@ def add_from_target(
     if not isinstance(manifest, dict):
         raise KitLifecycleError(
             "not_ready",
-            f"'{report['name']}' needs additional setup (pinned commit or connection settings) before it can be added.",
+            f"'{report['name']}' needs additional setup before it can be added.",
         )
 
-    # Stage unit files from the local source file/folder.
-    unit_files: dict[str, bytes] = {}
     src_path = Path(target).expanduser()
-    registered_rollback: list[tuple[str, Any]] = []
+    bundle_root = src_path.parent if (kind == "kit_manifest" and src_path.is_file()) else src_path
+    unit_files: dict[str, bytes] = {}
+    side_effects: list[dict[str, Any]] = []
 
     try:
         for unit in manifest.get("units") or []:
-            ukind = unit["kind"]
-            rel = unit["path"]
-            if ukind == "screen" and src_path.is_file():
-                unit_files[rel] = src_path.read_bytes()
-            elif ukind == "skill":
-                skill_src = src_path if src_path.is_file() else (src_path / "SKILL.md")
-                if skill_src.is_file():
-                    unit_files[f"{rel}/SKILL.md"] = skill_src.read_bytes()
-                    from ..skills.loader import save_skill
+            ukind = str(unit["kind"])
+            rel = str(unit["path"])
+            uname = str(unit.get("name") or report["name"])
 
-                    raw_skill = skill_src.read_text(encoding="utf-8", errors="replace")
-                    save_skill(
-                        home / "skills",
-                        report["name"],
-                        manifest.get("description") or report["name"],
-                        raw_skill,
-                        created_by="plugin",
-                    )
-                    registered_rollback.append(("skill", report["name"]))
-            elif ukind == "workflow" and src_path.is_file():
-                raw_wf = src_path.read_bytes()
+            if ukind == "screen":
+                scr_src = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
+                if not scr_src.is_file():
+                    raise KitLifecycleError("missing_file", f"Screen file '{rel}' was not found.")
+                unit_files[rel] = scr_src.read_bytes()
+
+            elif ukind == "skill":
+                if kind == "kit_manifest":
+                    skill_src = bundle_root / Path(*rel.split("/")) / "SKILL.md"
+                else:
+                    skill_src = src_path if src_path.is_file() else (src_path / "SKILL.md")
+                if not skill_src.is_file():
+                    raise KitLifecycleError("missing_file", f"Skill file for '{uname}' was not found.")
+                raw_bytes = skill_src.read_bytes()
+                unit_files[f"{rel}/SKILL.md"] = raw_bytes
+                from ..skills.loader import save_skill
+
+                raw_skill = raw_bytes.decode("utf-8", errors="replace")
+                saved_path = save_skill(
+                    home / "skills",
+                    uname if kind == "kit_manifest" else report["name"],
+                    manifest.get("description") or uname,
+                    raw_skill,
+                    created_by="plugin",
+                )
+                if hasattr(getattr(platform, "skills", None), "repopulate"):
+                    platform.skills.repopulate(home)
+                side_effects.append({
+                    "kind": "skill",
+                    "name": uname if kind == "kit_manifest" else report["name"],
+                    "dir": str(saved_path.parent),
+                    "slug": saved_path.parent.name,
+                })
+
+            elif ukind == "workflow":
+                wf_src = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
+                if not wf_src.is_file():
+                    raise KitLifecycleError("missing_file", f"Workflow file '{rel}' was not found.")
+                raw_wf = wf_src.read_bytes()
                 unit_files[rel] = raw_wf
-                wf_dir = home / "workflows"
-                wf_dir.mkdir(parents=True, exist_ok=True)
-                wf_dest = wf_dir / src_path.name
-                if not wf_dest.exists():
-                    wf_dest.write_bytes(raw_wf)
-                    registered_rollback.append(("workflow_file", wf_dest))
+                wf_name, wf_desc, wf_steps = _parse_workflow_payload(raw_wf, uname, wf_src.suffix.lower())
+                if getattr(platform, "engine", None) is not None:
+                    from ..workflows.store import WorkflowStore
+
+                    WorkflowStore(platform.engine).save(wf_name, wf_steps, description=wf_desc)
+                    side_effects.append({
+                        "kind": "workflow",
+                        "name": wf_name,
+                        "description": wf_desc,
+                        "steps": wf_steps,
+                    })
+
             elif ukind == "web_service":
+                openapi_meta = report.get("openapi") or {}
+                base_url = str(openapi_meta.get("base_url") or "").strip()
+                if not base_url:
+                    raise KitLifecycleError(
+                        "missing_base_url",
+                        f"'{report['name']}' does not declare a server URL (servers[0].url), so it cannot be registered as a web service yet.",
+                    )
                 svc_payload = {
                     "id": report["id"],
                     "name": report["name"],
-                    "openapi": report.get("openapi") or {},
+                    "openapi": openapi_meta,
                 }
                 unit_files[rel] = (json.dumps(svc_payload, indent=2) + "\n").encode("utf-8")
+                from ..integrations.hookups import add_hookup
+
+                iid = add_hookup(
+                    platform,
+                    name=report["name"],
+                    base_url=base_url,
+                    description=str(manifest.get("description") or report["what_it_is"]),
+                )
+                side_effects.append({
+                    "kind": "web_service",
+                    "id": iid,
+                    "name": report["name"],
+                    "base_url": base_url,
+                    "description": str(manifest.get("description") or report["what_it_is"]),
+                })
+
+            elif ukind == "memory_base":
+                folder_abs = str(src_path.resolve())
+                meta = {"id": report["id"], "name": report["name"], "path": folder_abs}
+                unit_files[rel] = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
+                if getattr(platform, "engine", None) is not None and getattr(platform, "ltm", None) is not None:
+                    src_name = _register_memory_folder(platform, report["id"], folder_abs)
+                    side_effects.append({
+                        "kind": "memory_base",
+                        "name": src_name,
+                        "path": folder_abs,
+                    })
+
+            elif ukind == "extension":
+                from ..mcp.pack_door import PackDoorError, add_pack
+
+                if kind == "kit_manifest":
+                    ext_src = bundle_root / Path(*rel.split("/"))
+                    if not ext_src.is_file():
+                        raise KitLifecycleError("missing_file", f"Extension file '{rel}' was not found.")
+                    raw_ext = ext_src.read_bytes()
+                    unit_files[rel] = raw_ext
+                    ext_cfg = json.loads(raw_ext.decode("utf-8", errors="replace"))
+                    pack_name = str(ext_cfg.get("name") or uname)
+                    transport = str(ext_cfg.get("transport") or "stdio")
+                    body = _make_mcp_body(
+                        name=pack_name,
+                        transport=transport,
+                        url=str(ext_cfg.get("url") or ""),
+                        command=str(ext_cfg.get("command") or ""),
+                        args=[str(a) for a in (ext_cfg.get("args") or [])],
+                    )
+                    # Imported bundle extensions start switched off so the user can review/fill any keys first.
+                    try:
+                        add_pack(platform, body, enabled=False)
+                    except PackDoorError as exc:
+                        raise KitLifecycleError("pack_error", exc.detail) from exc
+                    side_effects.append({"kind": "extension", "name": pack_name})
+                else:
+                    start_cmd = list(report.get("start_command") or [])
+                    if not start_cmd:
+                        raise KitLifecycleError("no_start_command", f"Could not work out how to start '{report['name']}'.")
+                    entrypoint_ready = bool(report.get("entrypoint_ready", True))
+                    ext_meta = {
+                        "id": report["id"],
+                        "name": report["name"],
+                        "command": start_cmd[0],
+                        "args": start_cmd[1:],
+                        "cwd": str(src_path.resolve()),
+                    }
+                    unit_files[rel] = (json.dumps(ext_meta, indent=2) + "\n").encode("utf-8")
+                    body = _make_mcp_body(
+                        name=report["id"],
+                        transport="stdio",
+                        command=str(start_cmd[0]),
+                        args=[str(a) for a in start_cmd[1:]],
+                        cwd=str(src_path.resolve()),
+                    )
+                    try:
+                        add_pack(platform, body, enabled=entrypoint_ready)
+                    except PackDoorError as exc:
+                        raise KitLifecycleError("pack_error", exc.detail) from exc
+                    side_effects.append({"kind": "extension", "name": report["id"]})
+
             elif ukind == "program":
                 prog_payload = {"name": report["name"], "program_path": str(src_path)}
                 unit_files[rel] = (json.dumps(prog_payload, indent=2) + "\n").encode("utf-8")
                 if getattr(platform, "desktop_programs", None) is not None:
                     platform.desktop_programs.register_off(str(src_path), name=report["name"])
-                    registered_rollback.append(("program", str(src_path)))
+                    side_effects.append({"kind": "program", "path": str(src_path), "name": report["name"]})
+
             else:
-                meta = {"id": report["id"], "name": report["name"], "target": str(src_path)}
-                unit_files[rel] = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
+                raise KitLifecycleError(
+                    "unsupported_unit",
+                    f"Component kind '{ukind}' cannot be wired automatically yet.",
+                )
 
-        rec = install_kit(home, manifest, files=unit_files, enabled=True)
+        rec = install_kit(
+            home,
+            manifest,
+            files=unit_files,
+            enabled=True,
+            source_path=str(src_path.resolve()) if src_path.exists() else "",
+            side_effects=side_effects,
+        )
 
-        # Record initial reach policy (most closed level that works).
+        # Record initial reach policy (most closed level that works) on kit AND its extension/web_service units.
         reach_info = report.get("reach") or {}
         level = str(reach_info.get("level") or "sealed")
         hosts = list(reach_info.get("hosts") or [])
         if level == "may_reach" and not hosts:
             level = "sealed"
-        set_reach(
-            home,
-            "kit",
-            rec["id"],
-            level,
-            hosts=hosts,
-            folder=str(src_path) if src_path.is_dir() else "",
-            approved=True,
-        )
+        bound_folder = str(src_path.resolve()) if src_path.is_dir() else ""
+        set_reach(home, "kit", rec["id"], level, hosts=hosts, folder=bound_folder, approved=True)
+        for eff in side_effects:
+            if eff.get("kind") == "extension" and eff.get("name"):
+                set_reach(home, "extension", str(eff["name"]), level, hosts=hosts, folder=bound_folder, approved=True)
+            elif eff.get("kind") == "web_service" and eff.get("id"):
+                set_reach(home, "web_service", str(eff["id"]), level, hosts=hosts, folder="", approved=True)
+
         return {
             "added": True,
             "kind": "kit",
@@ -158,36 +399,197 @@ def add_from_target(
             "kit": rec,
         }
     except Exception:
-        # All-or-nothing rollback.
-        for rkind, rval in reversed(registered_rollback):
-            try:
-                if rkind == "skill":
-                    slug = str(rval).lower().replace(" ", "-")
-                    skill_dir = home / "skills" / slug
-                    if skill_dir.is_dir():
-                        import shutil
-
-                        shutil.rmtree(skill_dir, ignore_errors=True)
-                elif rkind == "workflow_file" and isinstance(rval, Path):
-                    rval.unlink(missing_ok=True)
-            except Exception:  # noqa: BLE001
-                pass
+        _rollback_side_effects(platform, home, side_effects)
         raise
 
 
 def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
-    """Remove an installed kit via reversible move, clearing scopes/reach."""
+    """Remove an installed kit via reversible move, archiving all registered
+    side-effects so Undo puts every part back byte-for-byte."""
+    from .lifecycle import get_installed_kit
+
     home = Path(platform.config.home)
+    installed = get_installed_kit(home, kit_id)
+    effects: list[dict[str, Any]] = list((installed or {}).get("side_effects") or [])
+
     out = remove_kit(home, kit_id, platform=platform)
+    undo_id = str(out["undo_id"])
+    trash_entry = home / KITS_DIR / TRASH_DIR / undo_id
+    staged_effects: list[dict[str, Any]] = []
+
+    for idx, eff in enumerate(effects):
+        ekind = eff.get("kind")
+        snap = dict(eff)
+        try:
+            if ekind == "skill":
+                sdir = Path(str(eff.get("dir") or ""))
+                if sdir.is_dir():
+                    dest = trash_entry / "side_effects" / f"skill_{idx}"
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(sdir), str(dest))
+                    snap["trashed_dir"] = str(dest)
+                    if hasattr(getattr(platform, "skills", None), "repopulate"):
+                        platform.skills.repopulate(home)
+            elif ekind == "workflow" and getattr(platform, "engine", None) is not None:
+                from ..workflows.store import WorkflowStore
+
+                wstore = WorkflowStore(platform.engine)
+                wname = str(eff.get("name") or "")
+                existing = wstore.get(wname)
+                if existing is not None:
+                    snap["description"] = existing.description or ""
+                    try:
+                        snap["steps"] = json.loads(existing.steps_json or "[]")
+                    except ValueError:
+                        pass
+                    wstore.remove(wname)
+            elif ekind == "memory_base" and getattr(platform, "engine", None) is not None:
+                _unregister_memory_folder(platform, str(eff.get("name") or ""))
+            elif ekind == "web_service":
+                from ..integrations.hookups import remove_hookup
+
+                sid = str(eff.get("id") or "")
+                try:
+                    remove_hookup(platform, sid)
+                except KeyError:
+                    pass
+                clear_all_scopes_for_item(home, "web_service", sid)
+                clear_reach(home, "web_service", sid)
+            elif ekind == "extension":
+                from ..mcp.pack_door import PackDoorError, remove_pack
+
+                ename = str(eff.get("name") or "")
+                servers = list(getattr(platform.config, "mcp_servers", None) or [])
+                prev_cfg = next((dict(s) for s in servers if isinstance(s, dict) and s.get("name") == ename), None)
+                if prev_cfg is not None:
+                    snap["mcp_cfg"] = prev_cfg
+                    try:
+                        remove_pack(platform, ename)
+                    except PackDoorError:
+                        pass
+                clear_all_scopes_for_item(home, "extension", ename)
+                clear_reach(home, "extension", ename)
+            elif ekind == "program" and getattr(platform, "engine", None) is not None:
+                from sqlmodel import select
+
+                from ..core.db import session_scope
+                from ..desktop.programs import DesktopApp, clean_path
+
+                p_key = clean_path(eff.get("path") or "")
+                with session_scope(platform.engine) as db:
+                    row = db.exec(select(DesktopApp).where(DesktopApp.program_path == p_key)).first()
+                    if row is not None:
+                        snap["prev_access"] = row.access
+                        db.delete(row)
+                        db.commit()
+        except Exception:  # noqa: BLE001
+            pass
+        staged_effects.append(snap)
+
+    prev_kit_reach = get_reach(home, "kit", kit_id)
+    if staged_effects or prev_kit_reach:
+        meta_path = trash_entry / UNDO_META_FILE
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if staged_effects:
+                meta["side_effects"] = staged_effects
+            if prev_kit_reach:
+                meta["kit_reach"] = prev_kit_reach
+            meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
     clear_all_scopes_for_item(home, "extension", kit_id)
     clear_reach(home, "kit", kit_id)
     return out
 
 
 def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
-    """Restore a previously removed kit byte-for-byte."""
+    """Restore a previously removed kit and all its registered side-effects byte-for-byte."""
+    from ..core import pathcase
+
+    clean_undo = str(undo_id or "").strip()
+    if not clean_undo or "/" in clean_undo or "\\" in clean_undo or ".." in clean_undo:
+        raise KitLifecycleError("invalid_undo", "Invalid undo identifier.")
     home = Path(platform.config.home)
-    return restore_kit(home, undo_id, platform=platform)
+    trash_root = (home / KITS_DIR / TRASH_DIR).resolve()
+    trash_entry = (trash_root / clean_undo).resolve()
+    if not pathcase.within(trash_entry, trash_root):
+        raise KitLifecycleError("invalid_undo", "Invalid undo identifier.")
+    meta_path = trash_entry / UNDO_META_FILE
+    staged_effects: list[dict[str, Any]] = []
+    saved_kit_reach: dict[str, Any] | None = None
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            staged_effects = list(meta.get("side_effects") or [])
+            if isinstance(meta.get("kit_reach"), dict):
+                saved_kit_reach = dict(meta["kit_reach"])
+        except (OSError, ValueError):
+            staged_effects = []
+
+    # Move skill folders back BEFORE restore_kit deletes trash_entry.
+    for eff in staged_effects:
+        if eff.get("kind") == "skill" and eff.get("trashed_dir") and eff.get("dir"):
+            src = Path(str(eff["trashed_dir"]))
+            dest = Path(str(eff["dir"]))
+            if src.is_dir() and not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dest))
+
+    out = restore_kit(home, clean_undo, platform=platform)
+
+    if saved_kit_reach and out.get("id"):
+        try:
+            set_reach(
+                home,
+                "kit",
+                str(out["id"]),
+                str(saved_kit_reach.get("level") or "sealed"),
+                hosts=list(saved_kit_reach.get("hosts") or []),
+                folder=str(saved_kit_reach.get("folder") or ""),
+                approved=True,
+            )
+        except ValueError:
+            pass
+
+    # Restore non-filesystem side-effects (skills registry, workflows, LTM, hookups, MCP packs, programs).
+    for eff in staged_effects:
+        ekind = eff.get("kind")
+        try:
+            if ekind == "skill":
+                if hasattr(getattr(platform, "skills", None), "repopulate"):
+                    platform.skills.repopulate(home)
+            elif ekind == "workflow" and getattr(platform, "engine", None) is not None:
+                from ..workflows.store import WorkflowStore
+
+                WorkflowStore(platform.engine).save(
+                    str(eff.get("name") or ""),
+                    list(eff.get("steps") or []),
+                    description=str(eff.get("description") or ""),
+                )
+            elif ekind == "memory_base" and getattr(platform, "engine", None) is not None and eff.get("path"):
+                _register_memory_folder(platform, str(eff.get("name") or ""), str(eff["path"]))
+            elif ekind == "web_service" and eff.get("base_url"):
+                from ..integrations.hookups import add_hookup
+
+                add_hookup(
+                    platform,
+                    name=str(eff.get("name") or ""),
+                    base_url=str(eff["base_url"]),
+                    description=str(eff.get("description") or ""),
+                )
+            elif ekind == "extension" and isinstance(eff.get("mcp_cfg"), dict):
+                from ..mcp.pack_door import install_config
+
+                install_config(platform, dict(eff["mcp_cfg"]))
+            elif ekind == "program" and getattr(platform, "desktop_programs", None) is not None and eff.get("path"):
+                platform.desktop_programs.register_off(str(eff["path"]), name=str(eff.get("name") or ""))
+                prev_access = str(eff.get("prev_access") or "off")
+                if prev_access != "off":
+                    platform.desktop_programs.set_access(str(eff["path"]), prev_access)
+        except Exception:  # noqa: BLE001
+            pass
+
+    return out
 
 
 __all__ = [

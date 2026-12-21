@@ -113,7 +113,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
     encoded = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     try:
-        tmp.write_text(encoded, encoding="utf-8")
+        tmp.write_bytes(encoded.encode("utf-8"))
         os.replace(tmp, path)
     except Exception:
         if tmp.exists():
@@ -192,6 +192,16 @@ def _record_from(manifest: dict[str, Any], state: dict[str, Any], kit_dir: Path)
         if isinstance(reach, dict)
         else {"pc": "sealed", "places": []}
     )
+    raw_own_pages = manifest.get("own_pages") or []
+    own_pages: list[dict[str, str]] = []
+    for entry in raw_own_pages:
+        if isinstance(entry, dict) and entry.get("address"):
+            own_pages.append({
+                "name": str(entry.get("name") or ""),
+                "address": str(entry["address"]),
+            })
+        elif isinstance(entry, str) and entry.strip():
+            own_pages.append({"name": "", "address": entry.strip()})
     return {
         "id": str(manifest["id"]),
         "name": str(manifest["name"]),
@@ -201,9 +211,12 @@ def _record_from(manifest: dict[str, Any], state: dict[str, Any], kit_dir: Path)
         "enabled": bool(state.get("enabled", False)),
         "installed_at": str(state.get("installed_at") or ""),
         "updated_at": str(state.get("updated_at") or ""),
+        "source_path": str(state.get("source_path") or ""),
+        "side_effects": list(state.get("side_effects") or []),
         "path": str(kit_dir.resolve()),
         "reach": effective_reach,
         "logins": str(manifest.get("logins") or "none"),
+        "own_pages": own_pages,
         "units": [
             {
                 "kind": str(u["kind"]),
@@ -307,6 +320,8 @@ def install_kit(
     files: Mapping[str, str | bytes] | None = None,
     enabled: bool = True,
     replace: bool = False,
+    source_path: str = "",
+    side_effects: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Validate and install a plug-in kit manifest under ``<home>/kits/<id>/``.
 
@@ -373,6 +388,8 @@ def install_kit(
         "enabled": bool(enabled),
         "installed_at": installed_at,
         "updated_at": now,
+        **({"source_path": str(source_path)} if source_path else {}),
+        **({"side_effects": list(side_effects)} if side_effects else {}),
     }
     _write_json_atomic(kit_dir / MANIFEST_FILE, data)
     _write_json_atomic(kit_dir / STATE_FILE, state)
@@ -392,6 +409,7 @@ def enable_kit(
     was_enabled = bool(state.get("enabled", False))
     now = _utc_now()
     new_state = {
+        **state,
         "id": kit_id,
         "version": str(manifest["version"]),
         "enabled": True,
@@ -419,6 +437,7 @@ def disable_kit(
     was_enabled = bool(state.get("enabled", False))
     now = _utc_now()
     new_state = {
+        **state,
         "id": kit_id,
         "version": str(manifest["version"]),
         "enabled": False,

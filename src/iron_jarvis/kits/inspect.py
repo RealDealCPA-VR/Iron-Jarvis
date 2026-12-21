@@ -479,10 +479,10 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
         return {
             "target": str(path),
             "detected_kind": "cli_script",
-            "supported": True,
+            "supported": False,
             "id": kit_id,
             "name": path.stem,
-            "what_it_is": f"Standalone {runtime} script ({path.name}). Runs shut in on a practice copy before adding.",
+            "what_it_is": f"Standalone {runtime} script ({path.name}).",
             "gives": [f"Command tool: run {path.name} inside a sealed folder"],
             "needs": [runtime],
             "installs_packages": 0,
@@ -490,7 +490,8 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
             "logins": "none",
             "warnings": _scan_untrusted(text),
             "proposed_commands": [{"name": kit_id, "label": f"Run {path.name}", "runtime": runtime, "entrypoint": path.name}],
-            "manifest": manifest,
+            "refusal_reason": f"Standalone {runtime} scripts cannot be plugged in as sealed tools yet. Add it as a custom tool on Tools or run it from Build.",
+            "manifest": None,
             "fingerprint": fingerprint,
         }
 
@@ -606,6 +607,17 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
     kit_id = _safe_id(name)
     reach_pc = "this_pc" if needs_this_pc else "sealed"
     if is_mcp:
+        entrypoint_ready = True
+        if len(start_cmd) >= 2 and start_cmd[0] == "node":
+            ep = (folder / start_cmd[1]).resolve()
+            if not ep.is_file():
+                entrypoint_ready = False
+                warnings.append(
+                    f"Entrypoint '{start_cmd[1]}' was not found yet — build the project before switching it on."
+                )
+        elif not start_cmd:
+            entrypoint_ready = False
+            warnings.append("Could not determine a start command from package.json or pyproject.toml.")
         manifest: dict[str, Any] = {
             "contract": CONTRACT,
             "id": kit_id,
@@ -620,7 +632,7 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
         return {
             "target": str(folder),
             "detected_kind": "mcp_repo",
-            "supported": True,
+            "supported": bool(start_cmd),
             "id": kit_id,
             "name": name,
             "what_it_is": f"Extension project ({desc}).",
@@ -628,31 +640,22 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
             "needs": needs,
             "installs_packages": installs_packages,
             "start_command": start_cmd,
+            "entrypoint_ready": entrypoint_ready,
             "reach": {"level": reach_pc, "hosts": []},
             "logins": "own" if needs_this_pc else "vault",
             "warnings": warnings,
-            "manifest": manifest,
+            "refusal_reason": "" if start_cmd else "Could not work out how to start this extension from package.json or pyproject.toml.",
+            "manifest": manifest if start_cmd else None,
         }
 
     if pkg_json.is_file() or pyproject.is_file():
-        manifest = {
-            "contract": CONTRACT,
-            "id": kit_id,
-            "name": name,
-            "version": version,
-            "description": desc,
-            "source": {"kind": "folder", "address": folder.name, "revision": version},
-            "reach": {"pc": "sealed"},
-            "logins": "none",
-            "units": [{"kind": "tool", "name": kit_id, "path": f"tools/{kit_id}.json"}],
-        }
         return {
             "target": str(folder),
             "detected_kind": "cli_repo",
-            "supported": True,
+            "supported": False,
             "id": kit_id,
             "name": name,
-            "what_it_is": f"Command-line project ({desc}). Runs shut in on a practice copy.",
+            "what_it_is": f"Command-line project ({desc}).",
             "gives": ["Bounded command tools wrapped from this project"],
             "needs": needs,
             "installs_packages": installs_packages,
@@ -660,7 +663,8 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
             "reach": {"level": "sealed", "hosts": []},
             "logins": "none",
             "warnings": warnings,
-            "manifest": manifest,
+            "refusal_reason": "Command-line projects that are not extensions cannot be plugged in automatically yet.",
+            "manifest": None,
         }
 
     # Otherwise treat a plain folder of files as a knowledge / memory base folder!
@@ -726,21 +730,22 @@ def _inspect_github_url(url: str) -> dict[str, Any]:
     return {
         "target": clean,
         "detected_kind": "mcp_repo" if is_mcp else "github_repo",
-        "supported": True,
+        "supported": False,
         "id": kit_id,
         "name": repo,
         "owner": owner,
         "what_it_is": (
-            f"GitHub extension repository ({owner}/{repo}). Nothing is downloaded or run until you approve a pinned commit."
+            f"GitHub extension repository ({owner}/{repo}). Nothing is downloaded or run."
             if is_mcp
-            else f"GitHub repository ({owner}/{repo}). Nothing is downloaded or run before your approval."
+            else f"GitHub repository ({owner}/{repo}). Nothing is downloaded or run."
         ),
-        "gives": ["New tools in chat and agents" if is_mcp else "Bounded commands or skills extracted from the repository"],
-        "needs": ["Pinned commit SHA verified before install", "Node.js or Python (depending on project)"],
+        "gives": ["New tools in chat and agents" if is_mcp else "Skills or extensions once cloned locally"],
+        "needs": ["Local clone on this PC (or import a skill on Skills)"],
         "installs_packages": 0,
         "reach": {"level": "this_pc" if needs_this_pc else "sealed", "hosts": []},
         "logins": "own" if needs_this_pc else "vault",
         "warnings": warnings,
+        "refusal_reason": "Direct GitHub repo installs are not wired yet. Clone this repository to a folder on this PC and paste its folder path here, or import a skill on Skills.",
         "manifest": None,
         "github": {"owner": owner, "repo": repo, "url": clean},
     }
@@ -794,16 +799,17 @@ def inspect_target(target: str, platform: Any = None) -> dict[str, Any]:
         return {
             "target": raw,
             "detected_kind": "remote_service",
-            "supported": True,
+            "supported": False,
             "id": kit_id,
             "name": host or raw,
-            "what_it_is": f"Remote web address ({host}). Provide its OpenAPI description or connect as a web service.",
+            "what_it_is": f"Remote web address ({host}).",
             "gives": ["Web service calls limited strictly to this host"],
-            "needs": ["API key typed on the secure card (kept in the vault)"],
+            "needs": ["An OpenAPI (.json/.yaml) file or manual setup in Connections"],
             "installs_packages": 0,
             "reach": {"level": "may_reach", "hosts": [host] if host else []},
             "logins": "vault",
             "warnings": [],
+            "refusal_reason": "Paste a local OpenAPI (.json/.yaml) file path here, or add this address under Settings › Connections.",
             "manifest": None,
         }
 

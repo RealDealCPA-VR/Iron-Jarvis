@@ -32,7 +32,10 @@ vi.mock("@/lib/api", () => {
     }),
     patch: vi.fn(async (path: string, body: unknown) => {
       H.patches.push({ path, body });
-      return { ok: true };
+      if (path.endsWith("/reach") && body && typeof body === "object" && !(body as { approved?: boolean }).approved) {
+        return { needs_approval: true, changed: false, reason: "Widening requires approval." };
+      }
+      return { ok: true, changed: true };
     }),
     post: vi.fn(async (path: string, body: unknown) => {
       H.posts.push({ path, body });
@@ -40,6 +43,14 @@ vi.mock("@/lib/api", () => {
       if (path === "/plugins/add") return { added: true, name: "Tax Calc" };
       if (path.endsWith("/remove")) return { removed: true, undo_id: "tax-calc__123" };
       if (path.startsWith("/plugins/undo/")) return { restored: true };
+      if (path.endsWith("/check-update")) {
+        return { has_update: true, available_version: "1.0.1", changed_count: 1, notice: "A newer version exists (1.0.1): 1 file changed." };
+      }
+      if (path.endsWith("/update")) return { version: "1.0.1" };
+      if (path === "/plugins/export") {
+        return { folder: "C:/out/month-end", units: 2, scrubbed: { secrets: 1, clients: 1, paths: 1 } };
+      }
+      if (path.endsWith("/screen-ask")) return { ok: true, output: "answer ok", data: { n: 42 } };
       return { ok: true };
     }),
   };
@@ -79,6 +90,7 @@ beforeEach(() => {
         units: [{ kind: "screen", name: "tax-calc", path: "screens/tax-calc.html" }],
         reach: "sealed",
         has_previous_version: true,
+        can_check_updates: true,
       },
     ],
     screens: [
@@ -167,5 +179,91 @@ describe("Plug-ins P1b-P10 UI controls", () => {
       fireEvent.click(screen.getByTestId("plugins-undo-btn"));
     });
     expect(H.posts).toContainEqual({ path: "/plugins/undo/tax-calc__123", body: {} });
+  });
+
+  it("reach dropdown offers sealed/may_reach/this_pc (no invalid folder) and requires approval dialog when widening", async () => {
+    render(<PluginsPage />);
+    const reachSel = (await screen.findByTestId("plugin-reach-select-tax-calc")) as HTMLSelectElement;
+    const vals = Array.from(reachSel.options).map((o) => o.value);
+    expect(vals).toEqual(["sealed", "may_reach", "this_pc"]);
+
+    // Switching to may_reach opens the host + approval dialog rather than blindly sending approved: true.
+    fireEvent.change(reachSel, { target: { value: "may_reach" } });
+    const dlg = await screen.findByTestId("plugin-reach-dialog");
+    expect(dlg).toBeTruthy();
+    expect(H.patches).toEqual([]);
+
+    fireEvent.change(screen.getByTestId("plugin-reach-modal-hosts"), { target: { value: "api.example.com" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("plugin-reach-approve"));
+    });
+    expect(H.patches).toContainEqual({
+      path: "/plugins/kit/tax-calc/reach",
+      body: { level: "may_reach", hosts: ["api.example.com"], approved: true },
+    });
+  });
+
+  it("PluginScreenFrame verifies message source and posts jarvis:answer back to the iframe", async () => {
+    render(<PluginsPage />);
+    fireEvent.click(await screen.findByTestId("plugin-open-screen-tax-calc"));
+    const iframe = screen.getByTestId("plugin-screen-iframe") as HTMLIFrameElement;
+
+    const postedBack: unknown[] = [];
+    const fakeFrameWin = { postMessage: (msg: unknown) => postedBack.push(msg) } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeFrameWin });
+
+    // Message from a foreign source MUST be ignored.
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "jarvis:ask", id: "x", tool: "read_file", args: {} }, source: window }));
+    });
+    expect(H.posts.filter((p) => p.path.endsWith("/screen-ask"))).toEqual([]);
+
+    // Message from this iframe's contentWindow routes to screen-ask and replies via postMessage.
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "jarvis:ask", id: "req-1", tool: "plugin_list", args: {} }, source: fakeFrameWin }));
+    });
+    expect(H.posts).toContainEqual({ path: "/plugins/tax-calc/screen-ask", body: { tool: "plugin_list", args: {} } });
+    expect(postedBack).toContainEqual({
+      type: "jarvis:answer",
+      id: "req-1",
+      ok: true,
+      output: "answer ok",
+      error: "",
+      data: { n: 42 },
+    });
+  });
+
+  it("supports P7 Check updates -> Apply update and P8 Export bundle dialog", async () => {
+    render(<PluginsPage />);
+    const checkBtn = await screen.findByTestId("plugin-check-update-tax-calc");
+    await act(async () => {
+      fireEvent.click(checkBtn);
+    });
+    expect(await screen.findByTestId("plugin-update-banner-tax-calc")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("plugin-apply-update-tax-calc"));
+    });
+    expect(H.posts).toContainEqual({ path: "/plugins/tax-calc/update", body: { approved: true } });
+
+    fireEvent.click(screen.getByTestId("plugins-export-open"));
+    expect(await screen.findByTestId("plugins-export-dialog")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("plugins-export-name"), { target: { value: "Month End" } });
+    fireEvent.change(screen.getByTestId("plugins-export-dir"), { target: { value: "C:/out/month-end" } });
+    fireEvent.change(screen.getByTestId("plugins-export-skills"), { target: { value: "close-books" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("plugins-export-submit"));
+    });
+    expect(H.posts).toContainEqual({
+      path: "/plugins/export",
+      body: {
+        name: "Month End",
+        description: "",
+        out_dir: "C:/out/month-end",
+        skills: ["close-books"],
+        workflows: [],
+        extensions: [],
+      },
+    });
   });
 });

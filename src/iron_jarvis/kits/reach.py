@@ -34,6 +34,7 @@ from .scope import extension_name_for_tool, web_service_id_for_tool
 
 REACH_REL = Path("kits") / "reach.json"
 REACH_LEVELS: tuple[str, ...] = ("sealed", "may_reach", "this_pc")
+REACH_KINDS: frozenset[str] = frozenset({"extension", "web_service", "kit"})
 _LEVEL_RANK: dict[str, int] = {"sealed": 0, "may_reach": 1, "this_pc": 2}
 _URL_RX = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _PATH_ARG_KEYS = frozenset({"path", "file", "file_path", "filepath", "dir", "directory", "folder", "root", "target", "src", "dst"})
@@ -155,6 +156,8 @@ def set_reach(
     Widening reach without ``approved=True`` refuses cleanly and returns
     ``{"needs_approval": True, ...}`` so the UI can show an approval card.
     """
+    if kind not in REACH_KINDS:
+        raise ValueError(f"Unsupported kind '{kind}'. Choose one of: extension, web_service, kit.")
     if level not in REACH_LEVELS:
         raise ValueError(f"Unsupported reach level '{level}'. Choose one of: sealed, may_reach, this_pc.")
     clean_id = str(item_id or "").strip()
@@ -246,6 +249,50 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
     return paths
 
 
+def _kit_id_for_unit(home: Path | str, kind: str, item_id: str, kit_ids: list[str]) -> str | None:
+    """Return the first kit id in *kit_ids* that owns ``(kind, item_id)``."""
+    if not kit_ids:
+        return None
+    try:
+        from .lifecycle import get_installed_kit
+
+        target_low = item_id.casefold()
+        for kid in kit_ids:
+            if kid.casefold() == target_low:
+                return kid
+            kit = get_installed_kit(home, kid)
+            if kit is None:
+                continue
+            for u in kit.get("units") or []:
+                if u.get("kind") == kind and str(u.get("name") or "").casefold() == target_low:
+                    return kid
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _effective_policies(home: Path | str, kind: str, item_id: str) -> list[dict[str, Any]]:
+    """Collect direct item policy plus owning kit policy (zero kit disk I/O
+    unless ``reach.json`` actually holds at least one ``kit:*`` entry)."""
+    entries = _read_store(home).get("entries") or {}
+    out: list[dict[str, Any]] = []
+    direct = entries.get(_item_key(kind, item_id))
+    if isinstance(direct, dict):
+        out.append(dict(direct))
+    kit_ids = [
+        k[len("kit:"):]
+        for k, v in entries.items()
+        if k.startswith("kit:") and isinstance(v, dict)
+    ]
+    if kit_ids:
+        kit_id = _kit_id_for_unit(home, kind, item_id, kit_ids)
+        if kit_id:
+            kit_pol = entries.get(_item_key("kit", kit_id))
+            if isinstance(kit_pol, dict):
+                out.append(dict(kit_pol))
+    return out
+
+
 def check_tool_reach(
     home: Path | str | None,
     tool_name: str,
@@ -267,48 +314,52 @@ def check_tool_reach(
     if not kind or not item_id:
         return None
 
-    policy = get_reach(home, kind, item_id)
+    policies = _effective_policies(home, kind, item_id)
     # Local only blocks any remote / network-reaching extension or web service by name.
     if local_only:
         is_remote_tool = bool(getattr(tool, "remote_http", False)) or kind == "web_service"
-        if is_remote_tool or (policy is not None and policy.get("level") == "may_reach" and policy.get("hosts")):
+        any_net_policy = any(p.get("level") == "may_reach" and p.get("hosts") for p in policies)
+        if is_remote_tool or any_net_policy:
             return f"'{item_id}' reaches the network and cannot run in Local only mode."
         if _extract_hosts(args):
             return f"'{item_id}' tried to reach a network address during Local only mode and was stopped."
 
-    if policy is None:
+    if not policies:
         return None
 
-    level = str(policy.get("level") or "sealed")
-    allowed_hosts = {str(h).lower() for h in (policy.get("hosts") or [])}
-    bound_folder = str(policy.get("folder") or "").strip()
-
-    # Check network hosts in arguments.
     arg_hosts = _extract_hosts(args)
-    if level == "sealed" and arg_hosts:
-        return f"'{item_id}' is Sealed (no network access), so reaching {arg_hosts[0]} was stopped."
-    if level == "may_reach" and arg_hosts:
-        disallowed = [h for h in arg_hosts if h not in allowed_hosts]
-        if disallowed:
-            return (
-                f"'{item_id}' may only reach {', '.join(sorted(allowed_hosts))}; "
-                f"reaching {disallowed[0]} was stopped."
-            )
+    arg_paths = _extract_paths(args)
 
-    # Check folder confinement when bound to a folder (Sealed or May reach).
-    if bound_folder and level in ("sealed", "may_reach"):
-        bound_path = Path(bound_folder).resolve()
-        for raw_p in _extract_paths(args):
-            candidate = Path(raw_p)
-            if not candidate.is_absolute():
-                candidate = (bound_path / candidate).resolve()
-            else:
-                try:
-                    candidate = candidate.resolve()
-                except OSError:
-                    pass
-            if not (pathcase.same(candidate, bound_path) or pathcase.within(candidate, bound_path)):
-                return f"'{item_id}' is limited to its allowed folder; reading or writing outside that folder was stopped."
+    for policy in policies:
+        level = str(policy.get("level") or "sealed")
+        allowed_hosts = {str(h).lower() for h in (policy.get("hosts") or [])}
+        bound_folder = str(policy.get("folder") or "").strip()
+
+        # Check network hosts in arguments.
+        if level == "sealed" and arg_hosts:
+            return f"'{item_id}' is Sealed (no network access), so reaching {arg_hosts[0]} was stopped."
+        if level == "may_reach" and arg_hosts:
+            disallowed = [h for h in arg_hosts if h not in allowed_hosts]
+            if disallowed:
+                return (
+                    f"'{item_id}' may only reach {', '.join(sorted(allowed_hosts))}; "
+                    f"reaching {disallowed[0]} was stopped."
+                )
+
+        # Check folder confinement when bound to a folder (Sealed or May reach).
+        if bound_folder and level in ("sealed", "may_reach"):
+            bound_path = Path(bound_folder).resolve()
+            for raw_p in arg_paths:
+                candidate = Path(raw_p)
+                if not candidate.is_absolute():
+                    candidate = (bound_path / candidate).resolve()
+                else:
+                    try:
+                        candidate = candidate.resolve()
+                    except OSError:
+                        pass
+                if not (pathcase.same(candidate, bound_path) or pathcase.within(candidate, bound_path)):
+                    return f"'{item_id}' is limited to its allowed folder; reading or writing outside that folder was stopped."
 
     return None
 

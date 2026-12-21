@@ -30,7 +30,7 @@ SKILL_FILE = "SKILL.md"
 #: SKILL.md (no provenance keys) ever reads as.
 #: v1.464.0: "starter" (a starter bundle the user loaded: Iron Jarvis's own
 #: words) and "github" (loaded from a GitHub repository: somebody else's).
-CREATED_BY_VALUES = ("user", "agent", "proposal", "recording", "starter", "github")
+CREATED_BY_VALUES = ("user", "agent", "proposal", "recording", "starter", "github", "plugin")
 
 
 def slugify(name: str) -> str:

@@ -229,6 +229,24 @@ def _popular_entries(platform: Any) -> list[dict[str, Any]]:
 def _projects_list(platform: Any) -> list[dict[str, str]]:
     """Available projects for the per-project scope selector on /plugins."""
     out: list[dict[str, str]] = []
+    engine = getattr(platform, "engine", None)
+    if engine is not None:
+        try:
+            from sqlmodel import select
+
+            from ..core.db import session_scope
+            from ..core.models import Project
+
+            with session_scope(engine) as db:
+                rows = list(db.exec(select(Project.id, Project.name).order_by(Project.name)))
+            for pid, pname in rows:
+                s_id = str(pid or "").strip()
+                s_name = str(pname or "").strip()
+                if s_id and s_name:
+                    out.append({"id": s_id, "name": s_name})
+            return out
+        except Exception:  # noqa: BLE001
+            pass
     try:
         store = getattr(platform, "projects", None)
         if store is not None and hasattr(store, "list_all"):
@@ -332,6 +350,7 @@ def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
                     "reach": reach_rec["level"] if reach_rec else "sealed",
                     "reach_hosts": list(reach_rec.get("hosts") or []) if reach_rec else [],
                     "has_previous_version": bool(list_previous_versions(home, kid)),
+                    "can_check_updates": bool(k.get("source_path")),
                 })
             screens = list_screens(home)
             notices = list_notices(home)

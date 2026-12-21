@@ -61,11 +61,13 @@ export interface PopularPluginItem {
 interface PopularPluginsProps {
   items: readonly PopularPluginItem[];
   onConnected: () => Promise<void> | void;
+  openCatalogId?: string | null;
+  onOpenedCatalog?: () => void;
 }
 
 type TabKey = "popular" | "practice";
 
-export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
+export function PopularPlugins({ items, onConnected, openCatalogId, onOpenedCatalog }: PopularPluginsProps) {
   const [tab, setTab] = useState<TabKey>("popular");
   const [selected, setSelected] = useState<PopularPluginItem | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -100,6 +102,23 @@ export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
     setErr(null);
     setDoneMsg(null);
   }
+
+  useEffect(() => {
+    if (!openCatalogId) return;
+    const found = items.find((i) => i.id === openCatalogId);
+    if (!found) return;
+    if (found.group === "practice") setTab("practice");
+    else setTab("popular");
+    const initial: Record<string, string> = {};
+    for (const f of found.fields ?? []) {
+      initial[f.name] = f.options && f.options.length > 0 ? f.options[0].value : "";
+    }
+    setValues(initial);
+    setErr(null);
+    setDoneMsg(null);
+    setSelected(found);
+    onOpenedCatalog?.();
+  }, [openCatalogId, items, onOpenedCatalog]);
 
   useEffect(() => {
     if (!selected) return;

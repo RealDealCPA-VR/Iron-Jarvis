@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Lock, Plus, Search, Shield, X } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
 import {
@@ -28,19 +28,27 @@ export interface InspectionReport {
 
 interface PluginAddBoxProps {
   onAdded: () => Promise<void> | void;
+  onOpenCatalogApp?: (catalogId: string) => void;
+  prefillTarget?: string;
 }
 
 /**
  * The one box that reads first, shows one plain-English card, and adds only
  * after your yes (plug-in plan P1c + P1d, docs/PACKS-PLAN-2026-12-19.md).
  */
-export function PluginAddBox({ onAdded }: PluginAddBoxProps) {
+export function PluginAddBox({ onAdded, onOpenCatalogApp, prefillTarget }: PluginAddBoxProps) {
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [report, setReport] = useState<InspectionReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [addedMsg, setAddedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (prefillTarget && prefillTarget.trim()) {
+      setTarget(prefillTarget.trim());
+    }
+  }, [prefillTarget]);
 
   async function inspect(e: React.FormEvent) {
     e.preventDefault();
@@ -65,12 +73,15 @@ export function PluginAddBox({ onAdded }: PluginAddBoxProps) {
     setAdding(true);
     setError(null);
     try {
-      const res = await post<{ added?: boolean; name?: string; needs_connect_card?: boolean }>(
+      const res = await post<{ added?: boolean; name?: string; needs_connect_card?: boolean; catalog_id?: string }>(
         "/plugins/add",
         { target: report.target, approved: true },
       );
       if (res?.needs_connect_card) {
-        setAddedMsg(`Find ${report.name} in Popular plug-ins below or the Directory to enter its settings.`);
+        if (res.catalog_id && onOpenCatalogApp) {
+          onOpenCatalogApp(res.catalog_id);
+        }
+        setAddedMsg(`Open ${report.name} in Popular plug-ins below or the Directory to enter its settings.`);
       } else {
         setAddedMsg(`${res?.name || report.name} was added.`);
       }

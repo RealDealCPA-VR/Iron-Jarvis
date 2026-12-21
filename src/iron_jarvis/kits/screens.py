@@ -79,14 +79,20 @@ def list_screens(home: Path | str) -> list[dict[str, Any]]:
                     "sandbox": "allow-scripts",
                 })
         own_pages = kit.get("own_pages") or (kit.get("manifest") or {}).get("own_pages") or []
-        for idx, page_url in enumerate(own_pages):
-            if _OWN_PAGE_RX.fullmatch(str(page_url)):
+        for idx, page_entry in enumerate(own_pages):
+            if isinstance(page_entry, dict):
+                page_url = str(page_entry.get("address") or "").strip()
+                page_name = str(page_entry.get("name") or "").strip()
+            else:
+                page_url = str(page_entry or "").strip()
+                page_name = ""
+            if _OWN_PAGE_RX.fullmatch(page_url):
                 screens.append({
                     "kit_id": kit_id,
-                    "name": f"{kit['name']} page" if idx == 0 else f"{kit['name']} page {idx + 1}",
+                    "name": page_name or (f"{kit['name']} page" if idx == 0 else f"{kit['name']} page {idx + 1}"),
                     "kind": "own_page",
-                    "url": str(page_url),
-                    "csp": own_page_csp(str(page_url)),
+                    "url": page_url,
+                    "csp": own_page_csp(page_url),
                     "sandbox": "allow-scripts allow-forms allow-same-origin",
                 })
     return screens

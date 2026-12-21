@@ -6186,12 +6186,22 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
             # only, nothing is fetched).
             from ..capability_search.extensions import directory_for
 
-            return _misses.keep(
+            kept = _misses.keep(
                 d.platform.engine, words=words, query=query, kind=kind, entry_id=entry_id, unknown=unknown,
                 thread_id=str(getattr(body, "thread_id", "") or ""), surface=surface, local_only=local_only,
                 extensions=directory_for(d.platform, query, unknown), seen=seen,
                 also_hide=owner if seen is None else (),
             )
+            # Plug-in plan P9: feed repeated non-local capability misses into
+            # capped, suggest-only plug-in recommendations (never auto-installs).
+            if not local_only and query:
+                try:
+                    from ..kits.suggestions import record_capability_gap
+
+                    record_capability_gap(d.platform.config.home, query)
+                except Exception:  # noqa: BLE001 — suggestions never affect a reply
+                    pass
+            return kept
 
         return await asyncio.wait_for(asyncio.to_thread(_keep), timeout=MISS_KEEP_S)
     except asyncio.TimeoutError:
