@@ -34,6 +34,44 @@ def _in_share_workspace(root: str, ctx: ToolContext) -> bool:
     return _inside_share_workspace(root, Path(ws), Path(ws))
 
 
+def _walled_results(results: list[dict[str, Any]], engine: Any) -> list[dict[str, Any]]:
+    """THE CLIENT WALL over file_search hits: a hit whose file path or snippet
+    belongs to another client is left out of this turn
+    (``workmap.clients.wall.may_tell``). The owner's own screens are not
+    walled, and a context with no database has no client record to wall by.
+    Fails closed (empty list) when the turn failed closed or the client record
+    cannot be read. BLOCKING (call via ``asyncio.to_thread``). Never raises."""
+    if not results:
+        return results
+    try:
+        from ..workmap.clients import store as client_store
+        from ..workmap.clients import wall
+
+        if wall.on_owner_screen():
+            return results
+        turn = wall.current()
+        if not turn.ok:
+            return []
+        if engine is None:
+            return results
+        cmap = client_store.load_wall_map(engine)
+        out: list[dict[str, Any]] = []
+        for r in results:
+            path = str(r.get("path") or "")
+            snippet = str(r.get("text") or "")
+            if wall.may_tell(
+                turn,
+                cmap,
+                folder=wall.parent_folder(path),
+                files=[path],
+                snippet=snippet,
+            ):
+                out.append(r)
+        return out
+    except Exception:  # noqa: BLE001 — unsure: no file hit
+        return []
+
+
 class FileSearchTool(Tool):
     """Search configured roots by name (glob/substring), content (regex), or semantics."""
 
@@ -150,6 +188,12 @@ class FileSearchTool(Tool):
             for r in results
             if not is_protected_path(r.get("path", "")) and fs_path_allowed(r.get("path", ""))
         ]
+        # Enforce the Client Wall off the event loop (asyncio.to_thread copies
+        # ContextVars including workmap.clients.wall.CURRENT / OWNER_SCREEN).
+        if results:
+            results = await asyncio.to_thread(
+                _walled_results, results, getattr(ctx, "engine", None)
+            )
 
         lines: list[str] = []
         for r in results:

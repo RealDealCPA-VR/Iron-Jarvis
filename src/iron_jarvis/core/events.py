@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
@@ -730,6 +732,137 @@ def event_is_local_only(event: Any, engine: Any = None) -> bool:
         return False
 
 
+#: Bounded background queue defaults for non-blocking EventBus handlers (P0-6).
+DEFAULT_DELIVERY_QUEUE_MAX = 256
+#: Short adaptive fast-path grace wait (seconds) when a delivery worker is idle
+#: and has not recently observed slow I/O. Sub-millisecond in-memory doubles
+#: finish immediately before ``EventBus.publish()`` returns, while slow/hanging
+#: endpoints (>25 ms, e.g. 2s–10s network calls) return promptly and complete
+#: asynchronously in the background. Once busy or marked slow, subsequent
+#: publishes skip the wait completely (0 ms).
+_FAST_DELIVERY_GRACE_S = 0.025
+#: Idle daemon worker exits automatically so short-lived platforms and tests
+#: never leak background threads or pin engines in memory.
+_WORKER_IDLE_EXIT_S = 5.0
+
+
+class EventDeliveryWorker:
+    """Bounded FIFO background worker for non-blocking EventBus delivery
+    handlers (outbound webhooks, phone notifications)."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        maxsize: int = DEFAULT_DELIVERY_QUEUE_MAX,
+        grace_s: float = _FAST_DELIVERY_GRACE_S,
+        idle_exit_s: float = _WORKER_IDLE_EXIT_S,
+    ) -> None:
+        self._name = name
+        self._maxsize = max(1, int(maxsize))
+        self._grace_s = max(0.0, float(grace_s))
+        self._idle_exit_s = max(0.1, float(idle_exit_s))
+        self._lock = threading.Lock()
+        self._has_work = threading.Condition(self._lock)
+        self._idle = threading.Condition(self._lock)
+        self._queue: deque[tuple[Callable[[], Any], threading.Event]] = deque()
+        self._thread: threading.Thread | None = None
+        self._in_flight = False
+        self._recently_slow = False
+        self._closed = False
+        self._dropped = 0
+
+    def submit(self, job: Callable[[], Any]) -> bool:
+        done = threading.Event()
+        with self._lock:
+            if self._closed:
+                return False
+            should_wait = (
+                self._grace_s > 0.0
+                and not self._in_flight
+                and not self._queue
+                and not self._recently_slow
+            )
+            if len(self._queue) >= self._maxsize:
+                _old_job, old_done = self._queue.popleft()
+                old_done.set()
+                self._dropped += 1
+                if self._dropped == 1 or self._dropped % 50 == 0:
+                    logger.warning(
+                        "%s queue full (%d); dropped oldest pending delivery (%d total)",
+                        self._name,
+                        self._maxsize,
+                        self._dropped,
+                    )
+            self._queue.append((job, done))
+            if self._thread is None or not self._thread.is_alive():
+                t = threading.Thread(target=self._run, name=self._name, daemon=True)
+                self._thread = t
+                t.start()
+            self._has_work.notify()
+        if should_wait and not done.wait(timeout=self._grace_s):
+            with self._lock:
+                self._recently_slow = True
+        return True
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                while not self._queue and not self._closed:
+                    if not self._has_work.wait(timeout=self._idle_exit_s):
+                        if not self._queue:
+                            if self._thread is threading.current_thread():
+                                self._thread = None
+                            return
+                if not self._queue:
+                    if self._thread is threading.current_thread():
+                        self._thread = None
+                    self._idle.notify_all()
+                    return
+                job, done = self._queue.popleft()
+                self._in_flight = True
+            started = time.monotonic()
+            try:
+                job()
+            except Exception:  # noqa: BLE001 — background delivery never kills worker
+                logger.warning("%s background delivery failed", self._name, exc_info=True)
+            finally:
+                elapsed = time.monotonic() - started
+                done.set()
+                with self._lock:
+                    self._in_flight = False
+                    if self._grace_s > 0.0 and elapsed >= self._grace_s:
+                        self._recently_slow = True
+                    elif not self._queue:
+                        self._recently_slow = False
+                    if not self._queue:
+                        self._idle.notify_all()
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._lock:
+            while self._queue or self._in_flight:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._idle.wait(timeout=remaining)
+            return True
+
+    def close(self, timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        drained = self.flush(timeout=timeout)
+        with self._lock:
+            self._closed = True
+            self._has_work.notify_all()
+            thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            remaining = max(0.0, deadline - time.monotonic())
+            thread.join(timeout=remaining)
+        return drained
+
+    shutdown = close
+
+
 class EventBus:
     def __init__(self, history_size: int = 1000) -> None:
         self._subscribers: set[asyncio.Queue[Event]] = set()
@@ -819,6 +952,25 @@ class EventBus:
         return event
 
     @staticmethod
+    def _invoke_handler(handler: Callable[[Event], None], event: Event) -> None:
+        """Invoke *handler* for *event*.
+
+        Handlers whose underlying method advertises ``_eventbus_async_method``
+        (e.g. :meth:`Notifier.on_event`, :meth:`OutboundWebhooks.on_event`) are
+        dispatched via their non-blocking background queue so slow network I/O
+        cannot stall :meth:`publish`, while direct calls to ``on_event`` remain
+        synchronous for unit tests and callers inspecting return values.
+        """
+        owner = getattr(handler, "__self__", None)
+        func = getattr(handler, "__func__", None)
+        if owner is not None and func is not None:
+            async_name = getattr(func, "_eventbus_async_method", None)
+            if async_name:
+                getattr(owner, async_name)(event)
+                return
+        handler(event)
+
+    @staticmethod
     def _run_handlers(handlers: "list[Callable[[Event], None]]", event: Event) -> None:
         """Run every sync handler for one event, in registration order, on the
         calling (worker) thread. A raising handler is logged and the rest still
@@ -826,11 +978,78 @@ class EventBus:
         _drop_build_turn_scope()
         for handler in handlers:
             try:
-                handler(event)
+                EventBus._invoke_handler(handler, event)
             except Exception:
                 logger.warning(
                     "event handler %r failed for %s", handler, event.type, exc_info=True
                 )
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait for any background delivery handlers and buffered event writes
+        registered on this bus to drain. Returns ``True`` when all drained
+        within *timeout* seconds."""
+        ok = True
+        seen_owners: set[int] = set()
+        seen_engines: set[int] = set()
+        for handler in list(self._handlers):
+            owner = getattr(handler, "__self__", None)
+            if owner is not None and id(owner) not in seen_owners:
+                seen_owners.add(id(owner))
+                flush_fn = getattr(owner, "flush", None)
+                if callable(flush_fn):
+                    try:
+                        if flush_fn(timeout=timeout) is False:
+                            ok = False
+                    except Exception:
+                        logger.warning("event handler flush failed for %r", owner, exc_info=True)
+                        ok = False
+            for cell in getattr(handler, "__closure__", None) or ():
+                try:
+                    val = cell.cell_contents
+                except ValueError:
+                    continue
+                if hasattr(val, "_ironjarvis_event_batcher") and id(val) not in seen_engines:
+                    seen_engines.add(id(val))
+                    try:
+                        val._ironjarvis_event_batcher.flush()
+                    except Exception:
+                        logger.warning("event batcher flush failed", exc_info=True)
+                        ok = False
+        return ok
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Flush and cleanly shut down background delivery handlers attached to
+        this bus."""
+        ok = True
+        seen_owners: set[int] = set()
+        seen_engines: set[int] = set()
+        for handler in list(self._handlers):
+            owner = getattr(handler, "__self__", None)
+            if owner is not None and id(owner) not in seen_owners:
+                seen_owners.add(id(owner))
+                stop_fn = getattr(owner, "close", None) or getattr(owner, "shutdown", None)
+                if callable(stop_fn):
+                    try:
+                        if stop_fn(timeout=timeout) is False:
+                            ok = False
+                    except Exception:
+                        logger.warning("event handler shutdown failed for %r", owner, exc_info=True)
+                        ok = False
+            for cell in getattr(handler, "__closure__", None) or ():
+                try:
+                    val = cell.cell_contents
+                except ValueError:
+                    continue
+                if hasattr(val, "_ironjarvis_event_batcher") and id(val) not in seen_engines:
+                    seen_engines.add(id(val))
+                    try:
+                        val._ironjarvis_event_batcher.flush()
+                    except Exception:
+                        logger.warning("event batcher flush failed", exc_info=True)
+                        ok = False
+        return ok
+
+    shutdown = close
 
     @staticmethod
     def _enqueue(queue: "asyncio.Queue[Event]", event: Event) -> None:
@@ -854,7 +1073,7 @@ class EventBus:
         stays for callers that dispatch a single handler.)"""
         def _run() -> None:
             _drop_build_turn_scope()
-            handler(event)
+            EventBus._invoke_handler(handler, event)
 
         try:
             await asyncio.to_thread(_run)

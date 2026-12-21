@@ -86,6 +86,75 @@ def _told_only(told: Any, entries: list[Any], asked: list[tuple[str, str, str, s
     return [e for e, yes in zip(entries, verdicts) if yes is True]
 
 
+def _wall_only(
+    engine: Any,
+    entries: list[Any],
+    asked: list[tuple[str, str, str, str]],
+) -> list[Any]:
+    """THE CLIENT WALL over recent-activity entries (runs, chats, coding
+    sessions): when the turn in flight is client-scoped, spanning, outside, or
+    failed closed, gate each ``(kind, id, folder, line)`` through
+    ``workmap.clients.wall.may_tell`` (including work-record folders/files) so
+    another client's activity never bleeds into this turn. Un-walled non-client
+    turns and the owner's own screens pass through unchanged. Fails closed on
+    any error. Never raises."""
+    if not entries:
+        return []
+    try:
+        from ..workmap.clients import wall
+
+        if wall.on_owner_screen():
+            return entries
+        turn = wall.current()
+        if not turn.ok:
+            return []
+        if turn.owner is None and not turn.spans and not turn.outside:
+            return entries
+        if engine is None:
+            return entries
+        from ..workmap.clients import store as client_store
+
+        cmap = client_store.load_wall_map(engine)
+        run_ids = [rid for kind, rid, _f, _ln in asked if kind == KIND_RUN and rid]
+        chat_ids = [cid for kind, cid, _f, _ln in asked if kind == KIND_CHAT and cid]
+        code_ids = [cid for kind, cid, _f, _ln in asked if kind == KIND_CODING and cid]
+        run_folders = wall.session_owners(engine, cmap, run_ids) if run_ids else {}
+        chat_folders = wall.thread_owners(engine, cmap, chat_ids) if chat_ids else {}
+        if run_folders is None or chat_folders is None:
+            return []
+        run_files = wall.work_files(engine, wall.PASSAGE_RUN, run_ids) if run_ids else {}
+        chat_code_ids = chat_ids + code_ids
+        chat_files = wall.work_files(engine, wall.PASSAGE_CHAT, chat_code_ids) if chat_code_ids else {}
+        if run_files is None or chat_files is None:
+            return []
+        kept: list[Any] = []
+        for entry, (kind, ref, explicit_folder, line) in zip(entries, asked):
+            if kind == KIND_RUN:
+                folder = (run_folders.get(ref) or "") if ref else ""
+                folder = folder or explicit_folder
+                files = run_files.get(ref, ()) if ref else ()
+            elif kind == KIND_CHAT:
+                folder = (chat_folders.get(ref) or "") if ref else ""
+                folder = folder or explicit_folder
+                files = chat_files.get(ref, ()) if ref else ()
+            else:
+                folder = explicit_folder
+                files = chat_files.get(ref, ()) if ref else ()
+            if wall.may_tell(
+                turn,
+                cmap,
+                folder=folder,
+                title=line,
+                files=files,
+                snippet=line,
+            ):
+                kept.append(entry)
+        return kept
+    except Exception:  # noqa: BLE001 — unsure: none is listed
+        log.debug("recent activity: the client wall could not be read", exc_info=True)
+        return []
+
+
 #: Leap 06-a: a REHEARSAL's run line says so instead of its closing words.
 REHEARSED_LINE = "(a rehearsal: nothing was changed)"
 
@@ -250,7 +319,7 @@ def extra_entries(
         log.debug("recent coding sessions for the project could not be read", exc_info=True)
     if told is not None:
         return _told_only(told, out, asked)
-    return out
+    return _wall_only(engine, out, asked)
 
 
 def recent_lines(
@@ -280,6 +349,16 @@ def recent_lines(
     if told is not None:
         base = _told_only(told, base, [
             (KIND_RUN, str(getattr(s, "id", "") or ""), "", line) for s, (_when, line) in zip(run_list, base)
+        ])
+    else:
+        base = _wall_only(engine, base, [
+            (
+                KIND_RUN,
+                str(getattr(s, "id", "") or ""),
+                str(getattr(s, "workspace_path", "") or ""),
+                line,
+            )
+            for s, (_when, line) in zip(run_list, base)
         ])
     extras = extra_entries(
         engine, project_id, platform=platform, exclude_thread=exclude_thread, now=now,

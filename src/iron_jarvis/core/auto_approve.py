@@ -509,9 +509,10 @@ def _reaches_out(name: str, tool: Any) -> bool:
 def _acts_for_you(name: str, tool: Any) -> bool:
     """A tool that acts in the user's REAL browser, desktop, a live terminal,
     a running program or a persistent interpreter: the deny floor's members
-    other than the two command tools (whose COMMAND is read instead), plus
-    the computer-use / desktop family."""
-    if name in COMMAND_TOOLS:
+    other than the command tools and one-shot code runners (whose COMMAND or
+    CODE is read instead), plus the computer-use / desktop family."""
+    _inspected = COMMAND_TOOLS | {"run_code", "code_run"}
+    if name in _inspected:
         return False
     if name in _floor_tools():
         return True
@@ -520,7 +521,7 @@ def _acts_for_you(name: str, tool: Any) -> bool:
         perm = str(tool.perm_key()) if tool is not None else ""
     except Exception:  # noqa: BLE001
         perm = ""
-    if perm and perm in _floor_tools() and perm not in COMMAND_TOOLS:
+    if perm and perm in _floor_tools() and perm not in _inspected:
         return True
     low = str(name or "").lower()
     if low.startswith(("computer_", "desktop_", "computeruse", "browser_")) and not _read_only(tool):

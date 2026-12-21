@@ -261,6 +261,56 @@ async def test_convert_csv_xlsx_csv_roundtrip(tmp_path):
         assert [list(r) for r in csv.reader(f)] == rows
 
 
+async def test_convert_xlsx_to_csv_evaluates_unsaved_formulas(tmp_path):
+    """P0-8: a workbook written by a program (never saved by Excel) has no
+    cached formula results, so openpyxl data_only=True yields None. Converting
+    it to CSV must populate formula cells via excel_recalc.fill_rows instead
+    of emitting blank cells."""
+    from openpyxl import Workbook, load_workbook
+
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    src = ws_dir / "unsaved_formulas.xlsx"
+    wb = Workbook()
+    sheet = wb.active
+    sheet.title = "Budget"
+    sheet.append(["Item", "Qty", "Price", "Total"])
+    sheet.append(["Alpha", 3, 10, "=B2*C2"])
+    sheet.append(["Beta", 4, 25, "=B3*C3"])
+    sheet.append(["Grand Total", "", "", "=SUM(D2:D3)"])
+    wb.save(src)
+    wb.close()
+
+    # Premise check: openpyxl data_only=True sees None for unsaved formulas.
+    raw_wb = load_workbook(str(src), read_only=True, data_only=True)
+    try:
+        raw_rows = [list(r) for r in raw_wb["Budget"].iter_rows(values_only=True)]
+    finally:
+        raw_wb.close()
+    assert raw_rows[1][3] is None and raw_rows[3][3] is None
+
+    ctx = _ctx(ws_dir)
+    tool = _tool("convert_document")
+    res = await tool.execute({"source": "unsaved_formulas.xlsx", "target": "budget.csv"}, ctx)
+    assert res.ok, res.error
+
+    with (ws_dir / "budget.csv").open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[0] == ["Item", "Qty", "Price", "Total"]
+    assert rows[1] == ["Alpha", "3", "10", "30"]
+    assert rows[2] == ["Beta", "4", "25", "100"]
+    assert rows[3] == ["Grand Total", "", "", "130"]
+
+    # xlsx -> xlsx still keeps the formulas intact.
+    res_copy = await tool.execute({"source": "unsaved_formulas.xlsx", "target": "copy.xlsx"}, ctx)
+    assert res_copy.ok, res_copy.error
+    copied = load_workbook(str(ws_dir / "copy.xlsx"), data_only=False)
+    try:
+        assert copied.active["D4"].value == "=SUM(D2:D3)"
+    finally:
+        copied.close()
+
+
 async def test_convert_docx_to_pdf(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()

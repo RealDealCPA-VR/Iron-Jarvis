@@ -255,7 +255,7 @@ def test_reset_while_a_turn_runs_is_refused_and_the_conversation_is_kept(tmp_pat
         ]
 
 
-def _hold_the_tidy_up(monkeypatch) -> tuple[Gate, threading.Event]:
+def _hold_the_tidy_up(monkeypatch, *, hold_on_call: int = 1) -> tuple[Gate, threading.Event]:
     """Y-1: park the stream lane's tidy-up, which runs AFTER its `done` (or its
     error): the lane's REAL usage write runs, then the reply's task waits on a
     gate the test trips. ``held`` says it is parked there. Every later turn
@@ -264,11 +264,14 @@ def _hold_the_tidy_up(monkeypatch) -> tuple[Gate, threading.Event]:
 
     tidy, held = Gate(), threading.Event()
     real_settle = chat_turn.settle_usage_writes
+    calls = {"n": 0}
 
     async def settle_then_hold(pending, *, turn_id=""):
+        calls["n"] += 1
         await real_settle(pending, turn_id=turn_id)
-        held.set()
-        await tidy.wait()
+        if calls["n"] >= hold_on_call:
+            held.set()
+            await tidy.wait()
 
     monkeypatch.setattr(chat_turn, "settle_usage_writes", settle_then_hold)
     return tidy, held
@@ -304,7 +307,10 @@ def test_a_reset_right_after_the_end_is_shown_is_not_refused(tmp_path, monkeypat
     SQLite's lock in half-second spells (the same gap failed Release runs
     45004669025 and 45004019420). Here the tidy-up is HELD, so the Reset
     certainly lands inside it, and goes through the real refusing layer."""
-    tidy, held = _hold_the_tidy_up(monkeypatch)
+    # P0-8: the stream lane settles usage BEFORE `done` and runs its fallback
+    # settle in `finally` after `done` / `error`; park on the `finally` call so
+    # the Reset still lands during post-end tidy-up.
+    tidy, held = _hold_the_tidy_up(monkeypatch, hold_on_call=2 if end == "done" else 1)
     with RealApp(tmp_path, monkeypatch, access="read_only") as app:
         app.pair()
         if end == "done":

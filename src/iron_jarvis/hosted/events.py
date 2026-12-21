@@ -333,6 +333,7 @@ class EventLog:
         self._io = threading.Lock()  # one writer at a time
         self._wake = threading.Event()
         self._stop = False
+        self._park = False
         self._lines: int | None = None
         self._thread: threading.Thread | None = None
         #: v1.418.0 review: steps whose first update-while-written is in the
@@ -369,6 +370,7 @@ class EventLog:
                 self._partial_logged.discard(item)
         with self._lock:
             self._pending.append(row)
+            self._park = False
             if self._thread is None and not self._stop:
                 self._thread = threading.Thread(
                     target=self._run, name=f"hosted-log-{self.dir.name}", daemon=True
@@ -378,14 +380,28 @@ class EventLog:
 
     def _run(self) -> None:
         while True:
-            self._wake.wait(timeout=5.0)
+            woke = self._wake.wait(timeout=5.0)
             self._wake.clear()
-            if self._stop and not self._pending:
-                return
+            if (self._stop or self._park) and not self._pending:
+                with self._lock:
+                    if (self._stop or self._park) and not self._pending:
+                        if self._thread is threading.current_thread():
+                            self._thread = None
+                        return
             self.flush()
-            if self._stop:
+            if self._stop or self._park:
                 self.flush()
-                return
+                with self._lock:
+                    if (self._stop or self._park) and not self._pending:
+                        if self._thread is threading.current_thread():
+                            self._thread = None
+                        return
+            if not woke:
+                with self._lock:
+                    if not self._pending and not self._failing:
+                        if self._thread is threading.current_thread():
+                            self._thread = None
+                        return
             # Batch: let deltas arriving together share a write.
             time.sleep(FLUSH_EVERY_S)
 
@@ -495,13 +511,35 @@ class EventLog:
         log.warning("could not write a Code-view session's events; kept to try again", exc_info=True)
         self.append(make("notice", text=SAVE_FAILED))
 
+    def stop_writer(self) -> None:
+        """Flush queued rows and stop the background writer thread without
+        permanently closing the log (a later :meth:`append` lazily restarts
+        it). BLOCKING, bounded."""
+        with self._lock:
+            t = self._thread
+            if t is not None:
+                self._park = True
+        if t is not None:
+            self._wake.set()
+            t.join(timeout=5)
+            with self._lock:
+                if self._thread is t and not t.is_alive():
+                    self._thread = None
+                if not self._pending:
+                    self._park = False
+        self.flush()
+
     def close(self) -> None:
         """Write what is queued and stop the writer (BLOCKING, bounded)."""
-        self._stop = True
+        with self._lock:
+            self._stop = True
+            t = self._thread
         self._wake.set()
-        t = self._thread
         if t is not None:
             t.join(timeout=5)
+        with self._lock:
+            if self._thread is t and (t is None or not t.is_alive()):
+                self._thread = None
         self.flush()
 
     def _count_lines(self) -> int:

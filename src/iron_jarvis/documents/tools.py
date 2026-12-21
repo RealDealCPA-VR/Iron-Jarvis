@@ -1205,15 +1205,26 @@ def _xlsx_content(source: Path, *, keep_sheets: bool) -> Any:
         filename=str(source), read_only=True, data_only=not keep_sheets
     )
     try:
-        sheets = {
-            ws.title: [
-                ["" if c is None else c for c in row]
-                for row in ws.iter_rows(values_only=True)
-            ]
+        raw_sheets = {
+            ws.title: [list(row) for row in ws.iter_rows(values_only=True)]
             for ws in wb.worksheets
         }
     finally:
         wb.close()
+    if not keep_sheets:
+        # P0-8: workbooks written by programs (never saved by Excel) have no
+        # cached formula values, so data_only=True reads None. Work out any
+        # unsaved formulas before turning remaining blanks into "".
+        from .excel_recalc import fill_rows, has_formulas
+
+        if has_formulas(source):
+            for title, rows in raw_sheets.items():
+                if any(c is None for r in rows for c in r):
+                    fill_rows(source, title, rows, first_row=1, first_col=1)
+    sheets = {
+        title: [["" if c is None else c for c in row] for row in rows]
+        for title, rows in raw_sheets.items()
+    }
     if keep_sheets and len(sheets) > 1:
         return {"sheets": sheets}
     return [row for rows in sheets.values() for row in rows]

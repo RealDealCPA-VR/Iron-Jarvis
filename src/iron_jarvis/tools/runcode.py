@@ -18,8 +18,11 @@ chat is the explicit consent).
 from __future__ import annotations
 
 import asyncio
+import logging
+import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +30,8 @@ from typing import Any, Callable
 from ..core import procs
 from ..sandbox.native import _as_text, child_env
 from .base import Reversibility, Tool, ToolContext, ToolResult
+
+logger = logging.getLogger(__name__)
 
 #: ``(name, language, code, session_id, exit_code, output, purpose) -> None``
 #: — the durable sink for executed scripts (wired to the Code Lab store in
@@ -80,7 +85,22 @@ def script_argv(language: str, script: "Path") -> list[str]:
     return ["bash", str(script)]
 
 
-async def _run_captured(argv: list[str], cwd: "Path", timeout: int) -> "tuple[int, str, str]":
+def _linux_script_command(language: str, rel_posix: str) -> str:
+    """Command string to execute ``rel_posix`` inside a Linux sealed room or
+    Docker container mounted at the workspace."""
+    quoted = shlex.quote(rel_posix)
+    if language == "python":
+        return f"if command -v python3 >/dev/null 2>&1; then python3 {quoted}; else python {quoted}; fi"
+    return f"bash {quoted}"
+
+
+async def _run_captured(
+    argv: list[str],
+    cwd: "Path",
+    timeout: int,
+    *,
+    fence: "dict[str, Any] | None" = None,
+) -> "tuple[int, str, str]":
     """Run ``argv`` and return ``(returncode, stdout, stderr)`` as text -- the
     ONE capture both script paths share (v1.288.0, agents-01/-09). Raises
     ``subprocess.TimeoutExpired`` on a timeout, as it always has.
@@ -103,9 +123,16 @@ async def _run_captured(argv: list[str], cwd: "Path", timeout: int) -> "tuple[in
     # event loop); ``child_env`` drops the daemon's install token and every
     # other secret, so model-written code never sees them.
     env = await asyncio.to_thread(child_env, None)
+    extra: dict[str, Any] = {}
+    if fence is not None:
+        from ..sandbox import fence as _fence
+
+        fenced = await asyncio.to_thread(_fence.run_args, fence, env)
+        env = fenced["env"]
+        extra["low_integrity"] = True
     res = await procs.run_async(
         argv, cwd=cwd, env=env, timeout=timeout,
-        no_window=False, keep_windows=True,
+        no_window=False, keep_windows=True, **extra,
     )
     res.check_timeout()
     # Decoded in a worker thread: scoring a large non-UTF-8 output is not
@@ -233,6 +260,229 @@ class RunCodeTool(Tool):
         except Exception:  # noqa: BLE001 — bookkeeping never breaks the task
             pass
 
+    @staticmethod
+    def _write_script(ws: Path, lang: str, code: str, keep: bool, raw_name: str) -> Path:
+        folder = ws / ("scripts" if keep else ".scratch")
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = "".join(ch for ch in raw_name if ch.isalnum() or ch in "._-").strip(
+            "._"
+        ) or f"run_{int(time.time())}"
+        suffix = _LANGS[lang]["suffix"]
+        script = folder / (stem if stem.endswith(suffix) else stem + suffix)
+        script.write_text(code, encoding="utf-8")
+        return script
+
+    async def _finish(
+        self,
+        rc: int,
+        out: str,
+        err: str,
+        *,
+        lang: str,
+        code: str,
+        script: Path,
+        keep: bool,
+        ctx: ToolContext,
+        purpose: str,
+        confinement: "str | None" = None,
+    ) -> ToolResult:
+        combined = out + (("\n[stderr]\n" + err) if err.strip() else "")
+        if len(combined) > _MAX_OUTPUT:
+            combined = combined[:_MAX_OUTPUT] + f"\n[output clipped at {_MAX_OUTPUT} chars]"
+        kept_rel = f"scripts/{script.name}" if keep else None
+        # The script file is gone (or dies with the workspace) — persist the
+        # SOURCE so it stays browsable + re-runnable from the Artifacts page.
+        await asyncio.to_thread(  # v1.226.0: SQLite write off the loop
+            self._record,
+            script.stem, lang, code, ctx, rc, combined,
+            purpose=purpose,
+        )
+        header = f"exit {rc}" + (f" · kept {kept_rel}" if kept_rel else " · script discarded")
+        data: dict[str, Any] = {"exit_code": rc, "kept": kept_rel, "language": lang}
+        if confinement is not None:
+            data["confinement"] = confinement
+        return ToolResult(
+            ok=rc == 0,
+            output=f"{header}\n{combined}".strip(),
+            error=None if rc == 0 else f"script exited {rc}: {err.strip()[:400] or out.strip()[:400]}",
+            data=data,
+        )
+
+    async def _run_in_sealed_room(
+        self,
+        lang: str,
+        code: str,
+        ws: Path,
+        keep: bool,
+        raw_name: str,
+        timeout: int,
+        purpose: str,
+        ctx: ToolContext,
+        spec: dict[str, Any],
+    ) -> ToolResult:
+        """Run ``run_code`` inside the session's sealed room (``sandbox/room``).
+        Never falls back to host execution; PowerShell is refused cleanly since
+        the sealed room is Linux."""
+        from ..sandbox import room as R
+        from ..sandbox.shell_tool import CONFINEMENT_ROOM, CONFINEMENT_ROOM_REFUSED
+
+        def _refusal(words: str) -> ToolResult:
+            return ToolResult(
+                ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED}, error=words
+            )
+
+        if lang == "powershell":
+            return _refusal(
+                "Nothing was run: this session runs in a sealed Linux room, so "
+                "PowerShell scripts cannot run here — use language 'python' or 'bash' instead."
+            )
+
+        script = self._write_script(ws, lang, code, keep, raw_name)
+        rel = script.relative_to(ws).as_posix()
+        command = _linux_script_command(lang, rel)
+        _lock = threading.Lock()
+        _box: dict[str, Any] = {"proc": None, "cancelled": False}
+
+        def _published(proc: Any) -> bool:
+            with _lock:
+                _box["proc"] = proc
+                return bool(_box["cancelled"])
+
+        def _was_cancelled() -> bool:
+            with _lock:
+                return bool(_box["cancelled"])
+
+        home = getattr(getattr(ctx, "config", None), "home", None)
+
+        def _go() -> Any:
+            try:
+                return R.run_sealed(
+                    ctx.session_id, spec, command, cwd=ws, timeout=timeout, home=home,
+                    engine=getattr(ctx, "engine", None), on_spawn=_published, cancelled=_was_cancelled,
+                )
+            except R.RoomRefused as exc:
+                return str(exc)
+
+        try:
+            with procs.owned_by(ctx.session_id):
+                got = await asyncio.to_thread(_go)
+        except asyncio.CancelledError:
+            with _lock:
+                _box["cancelled"] = True
+                proc = _box["proc"]
+            if proc is not None:
+                try:
+                    await asyncio.shield(asyncio.to_thread(procs.kill_tree, proc))
+                except asyncio.CancelledError:
+                    pass
+            raise
+        finally:
+            if not keep:
+                script.unlink(missing_ok=True)
+
+        if isinstance(got, str):
+            logger.warning("a sealed session's run_code was refused: its room could not start")
+            return _refusal(R.REFUSED.format(why=got.rstrip(".")))
+        if got.timed_out:
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": CONFINEMENT_ROOM},
+                error=f"script timed out after {timeout}s",
+            )
+        return await self._finish(
+            got.returncode, got.stdout, got.stderr,
+            lang=lang, code=code, script=script, keep=keep, ctx=ctx, purpose=purpose,
+            confinement=CONFINEMENT_ROOM,
+        )
+
+    async def _run_in_docker(
+        self,
+        lang: str,
+        code: str,
+        ws: Path,
+        keep: bool,
+        raw_name: str,
+        timeout: int,
+        purpose: str,
+        ctx: ToolContext,
+        *,
+        sandbox: Any = None,
+        image: "str | None" = None,
+        confinement: str = "sandbox",
+        tryout_rid: str = "",
+    ) -> ToolResult:
+        """Run ``run_code`` inside a Docker container (either configured
+        ``sandbox_runtime="docker"`` / low-trust isolation, or a skill tryout
+        room)."""
+        from ..sandbox.docker_runtime import DockerSandbox
+        from ..sandbox.policy import SandboxPolicy
+
+        if sandbox is None:
+            policy = SandboxPolicy.from_config(getattr(getattr(ctx, "config", None), "sandbox", {}))
+            if tryout_rid:
+                policy = SandboxPolicy(
+                    internet="deny", memory_mb=policy.memory_mb,
+                    cpu_seconds=policy.cpu_seconds, timeout_s=policy.timeout_s,
+                )
+            sandbox = DockerSandbox(policy, image=image) if image else DockerSandbox(policy)
+
+        script = self._write_script(ws, lang, code, keep, raw_name)
+        rel = script.relative_to(ws).as_posix()
+        command = _linux_script_command(lang, rel)
+        _lock = threading.Lock()
+        _box: dict[str, Any] = {"proc": None, "cancelled": False}
+
+        def _published(proc: Any) -> bool:
+            with _lock:
+                _box["proc"] = proc
+                return bool(_box["cancelled"])
+
+        def _was_cancelled() -> bool:
+            with _lock:
+                return bool(_box["cancelled"])
+
+        seams: dict[str, Any] = (
+            {"on_spawn": _published, "cancelled": _was_cancelled}
+            if type(sandbox).run is DockerSandbox.run else {}
+        )
+        try:
+            with procs.owned_by(ctx.session_id):
+                got = await asyncio.to_thread(
+                    sandbox.run, command, cwd=ws, timeout=timeout, **seams
+                )
+        except asyncio.CancelledError:
+            with _lock:
+                _box["cancelled"] = True
+                proc = _box["proc"]
+            if proc is not None:
+                try:
+                    await asyncio.shield(asyncio.to_thread(procs.kill_tree, proc))
+                except asyncio.CancelledError:
+                    pass
+            raise
+        finally:
+            if not keep:
+                script.unlink(missing_ok=True)
+
+        if tryout_rid:
+            from ..skills import tryout as _tryout
+
+            if _tryout.is_room_failure(got):
+                _tryout.note_room_failure(tryout_rid)
+        if got.timed_out:
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": confinement},
+                error=f"script timed out after {timeout}s",
+            )
+        return await self._finish(
+            got.returncode, got.stdout, got.stderr,
+            lang=lang, code=code, script=script, keep=keep, ctx=ctx, purpose=purpose,
+            confinement=confinement,
+        )
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         lang = str(args.get("language", "")).strip().lower()
         code = str(args.get("code") or "")
@@ -244,17 +494,152 @@ class RunCodeTool(Tool):
             return ToolResult(ok=False, error="code is required")
         keep = bool(args.get("keep"))
         timeout = min(max(int(args.get("timeout_s") or 60), 1), _MAX_TIMEOUT)
-
-        ws = Path(ctx.workspace)
-        folder = ws / ("scripts" if keep else ".scratch")
-        folder.mkdir(parents=True, exist_ok=True)
         raw_name = str(args.get("filename") or "").strip()
-        stem = "".join(ch for ch in raw_name if ch.isalnum() or ch in "._-").strip(
-            "._"
-        ) or f"run_{int(time.time())}"
-        suffix = _LANGS[lang]["suffix"]
-        script = folder / (stem if stem.endswith(suffix) else stem + suffix)
-        script.write_text(code, encoding="utf-8")
+        purpose = str(args.get("purpose") or "").strip()
+        ws = Path(ctx.workspace)
+
+        # 1. Skill tryouts run only inside the tryout's sealed room.
+        rid = str(getattr(ctx, "rehearsal_id", "") or "")
+        if rid.startswith("tryout-"):
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM, CONFINEMENT_ROOM_REFUSED
+            from ..skills import tryout as _tryout
+
+            image = _tryout.room_image(rid)
+            if not image:
+                return ToolResult(
+                    ok=False, output="",
+                    data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                    error="Nothing was run: a skill's try runs commands only in the sealed room.",
+                )
+            if lang == "powershell":
+                return ToolResult(
+                    ok=False, output="",
+                    data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                    error=(
+                        "Nothing was run: a skill's try runs only in the Linux sealed room, "
+                        "so PowerShell scripts cannot run here — use language 'python' or 'bash' instead."
+                    ),
+                )
+            return await self._run_in_docker(
+                lang, code, ws, keep, raw_name, timeout, purpose, ctx,
+                image=image, confinement=CONFINEMENT_ROOM, tryout_rid=rid,
+            )
+
+        # 2. Sealed room / Windows fence (same checks as SandboxedShellTool).
+        from ..harness.command_env import is_build_call
+
+        build_now = is_build_call(ctx.session_id)
+        fence: "dict[str, Any] | None" = None
+        if build_now:
+            from ..sandbox import fence as _fence
+            from ..sandbox import room as R
+
+            spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+            if spec is not None:
+                return await self._run_in_sealed_room(
+                    lang, code, ws, keep, raw_name, timeout, purpose, ctx, spec
+                )
+            try:
+                fence = await asyncio.to_thread(_fence.fenced_spec, ctx.session_id, getattr(ctx, "engine", None))
+            except _fence.FenceRefused as exc:
+                return ToolResult(
+                    ok=False, output="",
+                    data={"confinement": _fence.CONFINEMENT_REFUSED},
+                    error=_fence.REFUSED.format(why=str(exc).strip().rstrip(".")),
+                )
+
+        # 3. Docker confinement when configured (`sandbox_runtime == "docker"`)
+        #    or mandatory isolation (`_isolate`).
+        config = getattr(ctx, "config", None)
+        prefer = getattr(config, "sandbox_runtime", "native") or "native"
+        must_isolate = bool(args.get("_isolate")) if isinstance(args, dict) else False
+        if must_isolate and prefer != "docker":
+            prefer = "docker"
+        if prefer == "docker" and (fence is None or must_isolate):
+            from ..core.trust import LOW_TRUST_SHELL_REFUSAL
+            from ..sandbox.manager import SandboxManager
+            from ..sandbox.native import NativeSandbox
+            from ..sandbox.policy import SandboxPolicy
+            from ..sandbox.shell_tool import CONFINEMENT_SANDBOX
+
+            policy = SandboxPolicy.from_config(getattr(config, "sandbox", {}))
+            sandbox = await asyncio.to_thread(SandboxManager(policy, prefer="docker").get)
+            if isinstance(sandbox, NativeSandbox):
+                if must_isolate:
+                    return ToolResult(
+                        ok=False, output="",
+                        data={"confinement": "refused", "low_trust": True},
+                        error=LOW_TRUST_SHELL_REFUSAL,
+                    )
+                return ToolResult(
+                    ok=False, output="",
+                    data={"confinement": "refused"},
+                    error=(
+                        "Nothing was run: sandbox runtime is set to Docker, "
+                        "but Docker/Podman is not reachable on this machine."
+                    ),
+                )
+            if lang == "powershell":
+                return ToolResult(
+                    ok=False, output="",
+                    data={"confinement": "refused"},
+                    error=(
+                        "Nothing was run: PowerShell scripts cannot run in the Docker Linux "
+                        "sandbox — use language 'python' or 'bash' instead."
+                    ),
+                )
+            return await self._run_in_docker(
+                lang, code, ws, keep, raw_name, timeout, purpose, ctx,
+                sandbox=sandbox, confinement=CONFINEMENT_SANDBOX,
+            )
+
+        # 4. Native (or Windows-fenced) host execution.
+        # Guard against a sealed room turning on concurrently for a build session.
+        pc_token: "int | None" = 0
+        _room_lock = threading.Lock()
+        _room_box: dict[str, Any] = {"proc": None, "cancelled": False, "room_on": False}
+        if build_now:
+            from ..sandbox import room as _room
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED, ROOM_TURNED_ON
+
+            def _stop_for_room() -> None:
+                with _room_lock:
+                    _room_box["cancelled"] = True
+                    _room_box["room_on"] = True
+                    proc_now = _room_box["proc"]
+                if proc_now is not None:
+                    procs.kill_tree(proc_now)
+
+            pc_token = _room.pc_command_begin(ctx.session_id, _stop_for_room)
+            if pc_token is None:
+                spec_late = await asyncio.to_thread(
+                    _room.sealed_spec, ctx.session_id, getattr(ctx, "engine", None)
+                )
+                if spec_late is not None:
+                    return await self._run_in_sealed_room(
+                        lang, code, ws, keep, raw_name, timeout, purpose, ctx, spec_late
+                    )
+                pc_token = _room.pc_command_begin(ctx.session_id, _stop_for_room)
+                if pc_token is None:
+                    return ToolResult(
+                        ok=False, output="",
+                        data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                        error=ROOM_TURNED_ON,
+                    )
+
+        def _sweep_after() -> None:
+            from ..harness.command_env import build_session_of
+            from ..harness.sealed_session import end_pc_work
+            from ..sandbox import room as _room
+
+            _room.pc_command_end(ctx.session_id, pc_token)
+            try:
+                if _room.sealed_spec(ctx.session_id, getattr(ctx, "engine", None)) is not None:
+                    end_pc_work(build_session_of(ctx.session_id))
+            except Exception:  # noqa: BLE001 — never hides the script's own result
+                logger.warning("what a script left on the PC could not be checked", exc_info=True)
+
+        script = self._write_script(ws, lang, code, keep, raw_name)
 
         # Shared with the Code Lab re-run endpoint, so interpreter detection
         # (and the honest "no Python on a frozen install" message) can never
@@ -263,13 +648,71 @@ class RunCodeTool(Tool):
             argv = script_argv(lang, script)
         except ScriptRunFailed as exc:
             script.unlink(missing_ok=True)
+            if build_now:
+                await asyncio.shield(asyncio.to_thread(_sweep_after))
             return ToolResult(ok=False, error=str(exc))
+
+        from ..sandbox import fence as _fence
 
         try:
             # What a finished script leaves running (a server it started on
             # purpose) belongs to this session until its run ends.
             with procs.owned_by(ctx.session_id):
-                rc, out, err = await _run_captured(argv, ws, timeout)
+                if build_now:
+                    env = await asyncio.to_thread(child_env, None)
+                    extra: dict[str, Any] = {}
+                    if fence is not None:
+                        fenced = await asyncio.to_thread(_fence.run_args, fence, env)
+                        env = fenced["env"]
+                        extra["low_integrity"] = True
+
+                    def _published(proc: Any) -> bool:
+                        with _room_lock:
+                            _room_box["proc"] = proc
+                            return bool(_room_box["cancelled"])
+
+                    def _was_cancelled() -> bool:
+                        with _room_lock:
+                            return bool(_room_box["cancelled"])
+
+                    try:
+                        res = await asyncio.to_thread(
+                            procs.run,
+                            argv,
+                            cwd=ws,
+                            env=env,
+                            timeout=timeout,
+                            no_window=False,
+                            keep_windows=True,
+                            on_spawn=_published,
+                            cancelled=_was_cancelled,
+                            **extra,
+                        )
+                    except asyncio.CancelledError:
+                        with _room_lock:
+                            _room_box["cancelled"] = True
+                            proc = _room_box["proc"]
+                        if proc is not None:
+                            try:
+                                await asyncio.shield(asyncio.to_thread(procs.kill_tree, proc))
+                            except asyncio.CancelledError:
+                                pass
+                        raise
+                    res.check_timeout()
+                    rc, out, err = await asyncio.to_thread(
+                        lambda: (res.returncode, _as_text(res.stdout), _as_text(res.stderr))
+                    )
+                else:
+                    rc, out, err = await _run_captured(argv, ws, timeout, fence=fence)
+        except (procs.FenceRefused, _fence.FenceRefused) as exc:
+            if not keep:
+                script.unlink(missing_ok=True)
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": _fence.CONFINEMENT_REFUSED},
+                error=_fence.REFUSED.format(why=str(exc).strip().rstrip(".")),
+            )
         except subprocess.TimeoutExpired:
             if not keep:
                 script.unlink(missing_ok=True)
@@ -286,22 +729,22 @@ class RunCodeTool(Tool):
         finally:
             if not keep:
                 script.unlink(missing_ok=True)
+            if build_now:
+                await asyncio.shield(asyncio.to_thread(_sweep_after))
 
-        combined = out + (("\n[stderr]\n" + err) if err.strip() else "")
-        if len(combined) > _MAX_OUTPUT:
-            combined = combined[:_MAX_OUTPUT] + f"\n[output clipped at {_MAX_OUTPUT} chars]"
-        kept_rel = f"scripts/{script.name}" if keep else None
-        # The script file is gone (or dies with the workspace) — persist the
-        # SOURCE so it stays browsable + re-runnable from the Artifacts page.
-        await asyncio.to_thread(  # v1.226.0: SQLite write off the loop
-            self._record,
-            script.stem, lang, code, ctx, rc, combined,
-            purpose=str(args.get("purpose") or "").strip(),
-        )
-        header = f"exit {rc}" + (f" · kept {kept_rel}" if kept_rel else " · script discarded")
-        return ToolResult(
-            ok=rc == 0,
-            output=f"{header}\n{combined}".strip(),
-            error=None if rc == 0 else f"script exited {rc}: {err.strip()[:400] or out.strip()[:400]}",
-            data={"exit_code": rc, "kept": kept_rel, "language": lang},
+        if _room_box.get("room_on"):
+            from ..sandbox.shell_tool import ROOM_TURNED_ON
+
+            return ToolResult(
+                ok=False,
+                output=out or "",
+                data={"confinement": "native", "stopped_by_room": True},
+                error=ROOM_TURNED_ON,
+            )
+
+        confinement = _fence.CONFINEMENT if fence is not None else None
+        return await self._finish(
+            rc, out, err,
+            lang=lang, code=code, script=script, keep=keep, ctx=ctx, purpose=purpose,
+            confinement=confinement,
         )

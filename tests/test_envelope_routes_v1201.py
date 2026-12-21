@@ -36,9 +36,10 @@ STAMP = "2026-08-22T00:00:00+00:00"
 #: What the ONE oracle answers True for today — used to parametrize the
 #: trusted-GET pin. The route itself never derives a set; it consults
 #: ``providers.is_trusted_provider`` (defect 4: two oracles drift).
+#: ``opencode-cli`` is excluded because it runs strictly on local hardware.
 TRUSTED_TODAY = sorted(
     set(API_PROVIDERS)
-    | {"claude-cli", "codex-cli", "grok-cli", "opencode-cli", "mock"}
+    | {"claude-cli", "codex-cli", "grok-cli", "mock"}
 )
 
 

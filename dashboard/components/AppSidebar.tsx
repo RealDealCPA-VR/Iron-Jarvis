@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AppWindow,
+  ChevronRight,
   Code2,
   FolderKanban,
   HelpCircle,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { recordOpen } from "@/lib/appTiles";
 import { popoutBridge, type PopoutBridge } from "@/lib/desktopShell";
+import { onPhoneDoor } from "@/lib/phoneDoor";
 import { useDaemon } from "@/lib/daemon";
 import { useChatProjects } from "@/lib/chatList";
 import { NEW_CHAT_EVENT, claimChatSlot, releaseChatSlot } from "@/lib/sidebarSlot";
@@ -96,6 +98,22 @@ export const ALL_PROJECTS = "All projects";
 
 /** The Settings page: the gear at the foot (the sidebar has no Settings row). */
 const SETTINGS_HREF = "/settings";
+
+/** Pages served by the paired phone's door (`phone/allowed.PHONE_PAGES`). */
+const PHONE_READY_PATHS = new Set(["/", "/chat"]);
+
+function isPhoneReadyHref(href: string): boolean {
+  const path = (href.split(/[?#]/, 1)[0] || "/").replace(/\/+$/, "") || "/";
+  return PHONE_READY_PATHS.has(path);
+}
+
+function useOnPhoneDoor(): boolean {
+  const [phone, setPhone] = useState(false);
+  useEffect(() => {
+    setPhone(onPhoneDoor());
+  }, []);
+  return phone;
+}
 
 /** The arc-reactor brand mark. */
 export function ArcMark({ size = "h-8 w-8" }: { size?: string }) {
@@ -346,7 +364,7 @@ function SidebarSettings({ onNavigate }: { onNavigate?: () => void }) {
  *  (components/RunningNow.tsx) on the Help menu's surface. One popover at a
  *  time; Escape or a press outside closes it (Escape gives focus back to the
  *  orb); following a row closes it (and the phone drawer). */
-function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => void; phoneDoor?: boolean }) {
   const { online, health } = useDaemon();
   const version = health?.version;
   const [helpOpen, setHelpOpen] = useState(false);
@@ -388,32 +406,48 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
     { href: `/chat?ask=${encodeURIComponent("@guide ")}`, label: "Ask the Guide" },
     { href: "/updates", label: "What's new and updates" },
   ];
+  const visibleHelp = phoneDoor ? help.filter((h) => isPhoneReadyHref(h.href)) : help;
+  const statusContent = (
+    <>
+      <span
+        className={`h-2 w-2 shrink-0 rounded-full ${
+          online ? "bg-tone-success shadow-[0_0_8px_2px_rgb(var(--tone-success)/0.45)]" : "bg-zinc-600"
+        }`}
+        aria-hidden
+      />
+      <span className="truncate">
+        <span className={online ? "text-zinc-300" : "text-zinc-500"}>{online ? "Ready" : "Not running"}</span>
+        <span className="font-mono text-zinc-600">{version ? ` · v${version}` : ""}</span>
+      </span>
+    </>
+  );
   return (
     <div ref={footerRef} data-testid="sidebar-footer" className="relative px-2 pb-1.5 pt-0.5">
       <div className="flex items-center gap-2">
-        <Link
-          href="/everything#status"
-          onClick={() => {
-            // Same-page hash links change no route: tell the page too.
-            window.dispatchEvent(new CustomEvent(EVERYTHING_TAB_EVENT, { detail: "status" }));
-            onNavigate?.();
-          }}
-          data-testid="sidebar-status"
-          title={online ? "Iron Jarvis is up — open Status" : "Not running — reopen Iron Jarvis"}
-          // px-2: the dot stands under the dock's first icon (one left edge).
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] hover:bg-white/[0.04]"
-        >
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${
-              online ? "bg-tone-success shadow-[0_0_8px_2px_rgb(var(--tone-success)/0.45)]" : "bg-zinc-600"
-            }`}
-            aria-hidden
-          />
-          <span className="truncate">
-            <span className={online ? "text-zinc-300" : "text-zinc-500"}>{online ? "Ready" : "Not running"}</span>
-            <span className="font-mono text-zinc-600">{version ? ` · v${version}` : ""}</span>
-          </span>
-        </Link>
+        {phoneDoor ? (
+          <div
+            data-testid="sidebar-status"
+            title={online ? "Iron Jarvis is up" : "Not running — reopen Iron Jarvis on your PC"}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-[12px]"
+          >
+            {statusContent}
+          </div>
+        ) : (
+          <Link
+            href="/everything#status"
+            onClick={() => {
+              // Same-page hash links change no route: tell the page too.
+              window.dispatchEvent(new CustomEvent(EVERYTHING_TAB_EVENT, { detail: "status" }));
+              onNavigate?.();
+            }}
+            data-testid="sidebar-status"
+            title={online ? "Iron Jarvis is up — open Status" : "Not running — reopen Iron Jarvis"}
+            // px-2: the dot stands under the dock's first icon (one left edge).
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] hover:bg-white/[0.04]"
+          >
+            {statusContent}
+          </Link>
+        )}
         <MoodOrb
           onPress={() => {
             setHelpOpen(false);
@@ -462,7 +496,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
           aria-label="Help"
           className="absolute bottom-12 left-2 right-2 z-50 rounded-xl border border-white/10 bg-ink-900/95 p-1 shadow-xl backdrop-blur-xl"
         >
-          {help.map((h) => (
+          {visibleHelp.map((h) => (
             <Link
               key={h.href}
               role="menuitem"
@@ -476,9 +510,15 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
               {h.label}
             </Link>
           ))}
-          <div className="px-3 py-1.5 text-[11px] text-zinc-500">
-            <kbd className="rounded border border-white/10 px-1 font-sans">Ctrl K</kbd> searches everything
-          </div>
+          {phoneDoor ? (
+            <div className="px-3 py-1.5 text-[11px] text-zinc-500">
+              Help and guides, and Updates, open on your PC.
+            </div>
+          ) : (
+            <div className="px-3 py-1.5 text-[11px] text-zinc-500">
+              <kbd className="rounded border border-white/10 px-1 font-sans">Ctrl K</kbd> searches everything
+            </div>
+          )}
           <a
             role="menuitem"
             href="https://github.com/RealDealCPA-VR/Iron-Jarvis/blob/master/DEPLOY.md"
@@ -506,6 +546,8 @@ export function SidebarBody({
   const router = useRouter();
   const popout = usePopout();
   const pins = usePins();
+  const phoneDoor = useOnPhoneDoor();
+  const [pcOpen, setPcOpen] = useState(false);
   const onChat = CHAT_PATHS.includes(pathname);
   // v1.500.0: Build's list (terminals or sessions) is the page's own, portaled
   // into the same slot as Chat's; the sidebar draws no heading over it (the
@@ -560,6 +602,14 @@ export function SidebarBody({
 
   const rows = SIDEBAR_HREFS.map((h) => surfaceFor(h)).filter((s): s is Surface => !!s);
   const pinned = pins.map((h) => surfaceFor(h)).filter((s): s is Surface => !!s && !SIDEBAR_HREFS.includes(s.href as never));
+  const phoneRows = phoneDoor ? rows.filter((s) => isPhoneReadyHref(s.href)) : rows;
+  const phonePins = phoneDoor ? pinned.filter((s) => isPhoneReadyHref(s.href)) : pinned;
+  const pcOnlyRows = phoneDoor
+    ? [...rows, ...pinned, surfaceFor(PROJECTS_HREF), surfaceFor(SETTINGS_HREF)].filter(
+        (s, idx, arr): s is Surface =>
+          !!s && !isPhoneReadyHref(s.href) && arr.findIndex((x) => x?.href === s.href) === idx,
+      )
+    : [];
 
   return (
     <>
@@ -581,14 +631,51 @@ export function SidebarBody({
         </Button>
       </div>
       <nav aria-label="Main" className="shrink-0 space-y-0.5 px-2 pt-2" data-testid="sidebar-nav">
-        {rows.map((s) => (
+        {phoneRows.map((s) => (
           <NavRow key={s.href} s={s} active={rowActive(s.href)} popout={popout} onNavigate={onNavigate} />
         ))}
-        {pinned.length > 0 && (
+        {phonePins.length > 0 && (
           <div className="mt-1 space-y-0.5 border-t border-white/[0.05] pt-1" data-testid="sidebar-pins">
-            {pinned.map((s) => (
+            {phonePins.map((s) => (
               <NavRow key={s.href} s={s} active={rowActive(s.href)} popout={popout} onNavigate={onNavigate} pinned />
             ))}
+          </div>
+        )}
+        {phoneDoor && pcOnlyRows.length > 0 && (
+          <div className="mt-1 border-t border-white/[0.05] pt-1" data-testid="sidebar-pc-only">
+            <button
+              type="button"
+              data-testid="sidebar-pc-only-toggle"
+              aria-expanded={pcOpen}
+              onClick={() => setPcOpen((o) => !o)}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-300"
+            >
+              <ChevronRight
+                size={13}
+                aria-hidden
+                className={`shrink-0 transition-transform ${pcOpen ? "rotate-90" : ""}`}
+              />
+              <span>On your PC</span>
+            </button>
+            {pcOpen && (
+              <div className="mt-0.5 space-y-0.5 pb-1" data-testid="sidebar-pc-only-list">
+                <p className="px-2.5 py-1 text-[11px] text-zinc-500">These pages open on your PC.</p>
+                {pcOnlyRows.map((s) => {
+                  const Icon = s.icon;
+                  return (
+                    <div
+                      key={s.href}
+                      data-testid={`sidebar-pc-item-${s.href.slice(1)}`}
+                      title={`${s.label} — Open this on your PC`}
+                      className="flex items-center gap-3 rounded-lg px-2.5 py-1.5 text-[13px] text-zinc-500"
+                    >
+                      <Icon size={15} strokeWidth={2} className="shrink-0 text-zinc-600" aria-hidden />
+                      <span className="truncate">{s.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </nav>
@@ -639,7 +726,7 @@ export function SidebarBody({
           {onBuild || codeList ? null : (
             <OtherToolChats onNavigate={onNavigate} go={(href) => router.push(href)} />
           )}
-          <SidebarProjects onNavigate={onNavigate} />
+          {phoneDoor ? null : <SidebarProjects onNavigate={onNavigate} />}
       </div>
       {/* THE FOOT (the owner, 2026-12-18: the icons and the Ready row were
           two boxed-off strips; "a singular outlined area so there is only one
@@ -650,7 +737,7 @@ export function SidebarBody({
         data-testid="sidebar-foot"
         className={`flex flex-col border-t border-white/[0.06] ${variant === "drawer" ? "shrink-0" : "min-h-0 shrink-0"}`}
       >
-        <SidebarDock variant={variant} after={<SidebarSettings onNavigate={onNavigate} />} />
+        <SidebarDock variant={variant} after={phoneDoor ? null : <SidebarSettings onNavigate={onNavigate} />} />
         {variant === "drawer" && (
           // v1.313.0: the theme row lives in the drawer too — a phone has no
           // other quick way to change the look.
@@ -658,7 +745,7 @@ export function SidebarBody({
             <ThemeSwitcher variant="drawer" />
           </div>
         )}
-        <SidebarFooter onNavigate={onNavigate} />
+        <SidebarFooter onNavigate={onNavigate} phoneDoor={phoneDoor} />
       </div>
     </>
   );

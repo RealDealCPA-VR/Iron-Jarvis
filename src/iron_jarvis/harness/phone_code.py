@@ -216,12 +216,21 @@ def where_words(path: str) -> str:
     return "/".join(parts[-2:]) if parts else str(path or "")
 
 
+def _ts(value: Any) -> float:
+    """UTC epoch seconds for recency sorting (naive datetimes treated as UTC)."""
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    dt = _instant(value)
+    return dt.timestamp() if dt is not None else 0.0
+
+
 def used_folders(engine: Any) -> list[dict[str, str]]:
     """The folders the user has used in Iron Jarvis, newest use first:
-    coding sessions' folders (the folder the user picked, never a branch's
-    worktree), active projects' roots, earlier night tasks' folders. Each
-    ``{path, name, key}`` with its ONE display name (``sessions.folder_names``).
-    BLOCKING; never raises ([])."""
+    coding sessions' folders — both Chat › Code and Build › Code (the folder
+    the user picked, never a branch's worktree) — earlier night tasks' folders,
+    and active projects' roots. Each ``{path, name, key}`` with its ONE display
+    name (``sessions.folder_names``). BLOCKING; never raises ([])."""
     try:
         from sqlmodel import select
 
@@ -241,11 +250,12 @@ def used_folders(engine: Any) -> list[dict[str, str]]:
 
         T = ChatThreadRecord
         with session_scope(engine) as db:
+            coding_entries: list[tuple[float, str]] = []
             rows = db.exec(
-                select(T.setup_json).where(T.surface == BUILD_SURFACE)
+                select(T.setup_json, T.updated_at).where(T.surface == BUILD_SURFACE)
                 .order_by(T.updated_at.desc())  # type: ignore[union-attr]
             ).all()
-            for raw in rows:
+            for raw, updated_at in rows:
                 try:
                     setup = json.loads(raw) if raw else {}
                 except (TypeError, ValueError):
@@ -253,7 +263,29 @@ def used_folders(engine: Any) -> list[dict[str, str]]:
                 if not isinstance(setup, dict):
                     continue
                 facts = facts_of(setup) or {}
-                add(facts.get("checkout") or setup.get("workspace_dir"))
+                picked = str(facts.get("checkout") or setup.get("workspace_dir") or "").strip()
+                if picked:
+                    coding_entries.append((_ts(updated_at), picked))
+            try:
+                from ..hosted import session_git as SG
+                from ..hosted.models import HostedSessionRecord
+
+                H = HostedSessionRecord
+                hosted_rows = db.exec(
+                    select(H.folder, H.git_json, H.no_folder, H.council_of, H.updated_at)
+                    .order_by(H.updated_at.desc())  # type: ignore[union-attr]
+                ).all()
+                for folder, git_json, no_folder, council_of, updated_at in hosted_rows:
+                    if no_folder or str(council_of or "").strip():
+                        continue
+                    picked = SG.checkout_from(folder, git_json).strip()
+                    if picked:
+                        coding_entries.append((_ts(updated_at), picked))
+            except Exception:  # noqa: BLE001 — minimal DBs may not have the hosted table
+                log.debug("Build › Code folders could not be read", exc_info=True)
+            coding_entries.sort(key=lambda item: item[0], reverse=True)
+            for _stamp, path in coding_entries:
+                add(path)
             for folder in db.exec(
                 select(NightTaskRecord.folder).order_by(NightTaskRecord.created_at.desc())  # type: ignore[union-attr]
             ).all():

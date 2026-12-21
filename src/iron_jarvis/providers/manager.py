@@ -364,6 +364,14 @@ class ProviderManager:
         #: ``fleet-peer-…`` provider, kept after it went (set by
         #: ``fleet.registry.register_providers``; see :meth:`peer_name`).
         self.peer_name_of: "Callable[[str], str] | None" = None
+        #: Optional live fleet sampler (wired by the daemon so Auto / local
+        #: routing dynamically inspect actual active local models without
+        #: hardcoding). Read-only cached snapshots; never a network call.
+        self.fleet_sampler: Any = None
+        #: Optional callable/bool returning whether local-first preference
+        #: (``config.prefer_local_when_capable``) is enabled for one-shot
+        #: ``get("auto")`` calls.
+        self.prefer_local: "Callable[[], bool] | bool | None" = None
         self._factories: dict[str, AdapterFactory] = {}
         self._cache: dict[tuple[str, str | None], LLMAdapter] = {}
         self.register("mock", lambda model=None: MockLLMAdapter())
@@ -1013,21 +1021,48 @@ class ProviderManager:
             or self.available("ollama")
             or self.available("custom")
             or self.available("grok-cli")
+            or self.available("opencode-cli")
+            or self.has_available_real_endpoint()
         )
 
     #: When Auto routing is the default, a ONE-SHOT utility caller (skill apply,
     #: terminal assist, intake, …) may ask for the "auto" pseudo-provider without
     #: a request to classify. Resolve it to the cheapest available REAL provider
-    #: (flat-rate CLIs / local first), so those callers just work instead of
-    #: KeyError-ing. The router's per-request auto path is unaffected — it never
-    #: calls get("auto").
+    #: (flat-rate CLIs / active local hardware first), so those callers just work
+    #: instead of KeyError-ing or falling back to mock. The router's per-request
+    #: auto path is unaffected — it never calls get("auto").
     _AUTO_DEFAULT_ORDER = (
-        "claude-cli", "codex-cli", "ollama", "custom", "openrouter",
-        "google", "openai", "anthropic", "xai",
+        "claude-cli", "codex-cli", "grok-cli",
+        "ollama", "custom", "opencode-cli",
+        "openrouter", "google", "openai", "anthropic", "xai",
     )
 
+    def _prefer_local_on(self) -> bool:
+        pref = self.prefer_local
+        if callable(pref):
+            try:
+                return bool(pref())
+            except Exception:  # noqa: BLE001
+                return False
+        return bool(pref)
+
     def _auto_concrete_default(self) -> tuple[str, "str | None"]:
+        from ..fleet.registry import may_pick_by_itself
+
+        fleet = self.runtime_provider_names()
+        ordered: list[str] = []
         for p in self._AUTO_DEFAULT_ORDER:
+            ordered.append(p)
+            if p == "opencode-cli":
+                ordered.extend(fleet)
+        for p in sorted(self._factories):
+            if p != "mock" and p not in ordered and may_pick_by_itself(p):
+                ordered.append(p)
+        if self._prefer_local_on():
+            locals_first = [p for p in ordered if is_local_provider(p)]
+            others = [p for p in ordered if not is_local_provider(p)]
+            ordered = locals_first + others
+        for p in ordered:
             if self.available(p):
                 return (p, None)  # the provider's own default model
         return ("mock", None)
@@ -1073,13 +1108,18 @@ class ProviderManager:
         Cloud/CLI providers (and the offline mock) are trusted BY
         CONSTRUCTION — never probed, zero loop-bending. Derived from this
         file's own taxonomy rather than a second string list that can drift:
-        ``API_PROVIDERS`` is the hosted-API set, every subscription/terminal
-        CLI is registered under a ``*-cli`` name (grok-cli, claude-cli,
-        codex-cli, opencode-cli), and ``mock`` must be trusted so the offline
-        suite and the first-run demo see zero envelope behavior. Everything
-        else (ollama/custom/fleet-*/runtime registrations) is a local endpoint
-        the quick battery may measure."""
+        ``API_PROVIDERS`` is the hosted-API set, subscription/hosted terminal
+        CLIs are registered under a ``*-cli`` name (grok-cli, claude-cli,
+        codex-cli), and ``mock`` must be trusted so the offline suite and the
+        first-run demo see zero envelope behavior. ``opencode-cli`` is
+        EXCLUDED because in Iron Jarvis it runs strictly on the user's own
+        local hardware (``LOCAL_PROVIDERS``), so its models keep local
+        capability envelopes and guided mode. Everything else
+        (ollama/custom/opencode-cli/fleet-*/runtime registrations) is a local
+        endpoint the quick battery may measure."""
         n = (name or "").strip()
+        if n.lower() == "opencode-cli":
+            return False
         return n in API_PROVIDERS or n == "mock" or n.endswith("-cli")
 
     def capability_profile(self, provider: str, model: str) -> CapabilityProfile:

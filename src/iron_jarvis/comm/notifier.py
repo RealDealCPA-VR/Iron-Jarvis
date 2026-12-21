@@ -8,6 +8,7 @@ message whenever a *subscribed* event type fires (e.g. ``review.requested``,
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import threading
@@ -15,7 +16,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Iterator
 
-from ..core.events import EventType
+from ..core.events import EventDeliveryWorker, EventType
 from .base import Channel
 
 log = logging.getLogger(__name__)
@@ -1334,6 +1335,10 @@ def phone_home(session_id: Any, engine: Any) -> str:
     return origin[len("comm:"):].strip() if origin.startswith("comm:") else ""
 
 
+#: Bounded background queue size for EventBus-triggered notifications (P0-6).
+MAX_PENDING_NOTIFICATIONS = 256
+
+
 class Notifier:
     def __init__(
         self,
@@ -1367,6 +1372,12 @@ class Notifier:
         #: chat turn, held until the turn ends (:meth:`_said_at_turn_end`).
         self._turn_failures: dict[str, tuple[Any, dict]] = {}
         self._turn_lock = threading.Lock()
+        #: Bounded background worker used when dispatched from EventBus (P0-6)
+        #: so slow Telegram/Slack/Discord HTTP calls never stall ``publish``.
+        self._worker = EventDeliveryWorker(
+            name="ij-notifier-delivery",
+            maxsize=MAX_PENDING_NOTIFICATIONS,
+        )
 
     # -- channel management ---------------------------------------------
     def add_channel(self, name: str, channel: Channel) -> None:
@@ -1767,3 +1778,39 @@ class Notifier:
         # the link that opens its page in Iron Jarvis on a paired phone
         # (Local only work: its title line, and the link).
         return self.notify_linked(self._formatter(_title_only(event)), targets, self.link_for(event, targets))
+
+    def enqueue_event(self, event: Any) -> bool:
+        """Non-blocking EventBus entry point (P0-6): pre-filters irrelevant
+        events synchronously (preserving ``schedule_fire`` scope) and hands
+        delivery to the bounded background worker so slow channel I/O never
+        stalls ``EventBus.publish()``.
+        """
+        etype = _event_field(event, "type")
+        if etype not in self.event_types or etype == EventType.IMPROVEMENT_NIGHT_REVIEW:
+            return False
+        if etype in RUN_OUTCOME_EVENTS and in_schedule_fire():
+            return False
+        if (
+            not self._channels
+            and "_fan_out" not in self.__dict__
+            and "notify" not in self.__dict__
+        ):
+            return False
+        ctx = contextvars.copy_context()
+        return self._worker.submit(lambda: ctx.run(self.on_event, event))
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait for all queued background notifications to complete."""
+        return self._worker.flush(timeout=timeout)
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Flush queued notifications and stop the background delivery worker."""
+        return self._worker.close(timeout=timeout)
+
+    shutdown = close
+
+
+# Tell EventBus to route ``event_bus.add_handler(notifier.on_event)`` through
+# the non-blocking ``enqueue_event`` worker while keeping direct calls to
+# ``notifier.on_event(event)`` synchronous.
+Notifier.on_event._eventbus_async_method = "enqueue_event"  # type: ignore[attr-defined]

@@ -2839,11 +2839,11 @@ class HostedService:
 
     async def archive(self, sid: str, archived: bool = True) -> dict[str, Any]:
         row = await self._row(sid)
-        live = self._live(row)
         if not archived:
             # v1.453.0: the summary written at archive time stays with it.
             row = await asyncio.to_thread(store.update, self.engine, sid, archived_at=None)
             return self._with_live(store.view(row))
+        live = self._live(row)
         # v1.453.0: never while work runs in the background — the stop below
         # would end it (Claude Code's helpers and background commands, Pi's
         # run of its own, a reply the tool writes by itself).
@@ -2871,6 +2871,13 @@ class HostedService:
             # the folder it ran in, so unarchiving must find it at the
             # same path (only a real delete may remove an empty one).
             row = await asyncio.to_thread(store.update, self.engine, sid, archived_at=utcnow())
+            evicted = False
+            async with live.lock:
+                if self.live.get(sid) is live:
+                    self.live.pop(sid, None)
+                    evicted = True
+            if evicted:
+                await asyncio.to_thread(live.log.close)
         finally:
             live.claim = ""
         out = self._with_live(store.view(row))
@@ -4949,41 +4956,87 @@ class HostedService:
         """Stop every process idle longer than its limit (:data:`IDLE_S`;
         v1.422.0: 60 minutes for the session the user looks at), unless its
         tool still runs a program it started that serves (:mod:`.programs`)
-        — and say what a stop ended."""
+        — and say what a stop ended. Also evict inactive (non-running)
+        sessions idle longer than :data:`IDLE_S` from :attr:`live` and close
+        their event-log writer threads so idle sessions do not leak memory or
+        background threads."""
         now = self.clock() if now is None else now
+        self._evict_turns()
         stopped = []
         due: list[tuple[LiveSession, float]] = []
+        evict_candidates: list[LiveSession] = []
         for live in list(self.live.values()):
             quiet = now - max(live.last_active, live.last_heard)
             if live.running and not live.busy and not live.keeps_working(now) and quiet >= IDLE_S:
                 due.append((live, quiet))
             else:
                 live.keeping = None  # not at risk: nothing to say on its row
-        if not due:
-            return stopped
-        # v1.422.0 (B4): ONE read of every due session's tree, off the loop
-        # and bounded (only sessions past the 15 minutes are ever read).
-        readings = await PG.read_many([lv for lv, _ in due])
-        for live, _was in due:
-            quiet = now - max(live.last_active, live.last_heard)
-            if not live.running or live.busy or live.keeps_working(now) or quiet < IDLE_S:
-                continue  # it changed while the trees were read (a message came)
-            if live.lock.locked() or live.starting or live.opening:
-                # v1.512.0 (second review H2): a start or a stop of it is under
-                # way — looked at again next minute; one slow start never holds
-                # up the pass.
+                if (
+                    not live.running
+                    and not live.busy
+                    and not live.starting
+                    and not live.opening
+                    and not live.lock.locked()
+                    and not live.keeps_working(now)
+                    and quiet >= IDLE_S
+                    and (live.looked_at == float("-inf") or now - live.looked_at >= IDLE_S)
+                ):
+                    evict_candidates.append(live)
+        if due:
+            # v1.422.0 (B4): ONE read of every due session's tree, off the loop
+            # and bounded (only sessions past the 15 minutes are ever read).
+            readings = await PG.read_many([lv for lv, _ in due])
+            for live, _was in due:
+                quiet = now - max(live.last_active, live.last_heard)
+                if not live.running or live.busy or live.keeps_working(now) or quiet < IDLE_S:
+                    continue  # it changed while the trees were read (a message came)
+                if live.lock.locked() or live.starting or live.opening:
+                    # v1.512.0 (second review H2): a start or a stop of it is under
+                    # way — looked at again next minute; one slow start never holds
+                    # up the pass.
+                    continue
+                verdict = PG.decide(live, readings.get(live.sid), quiet=quiet, now=now, base=IDLE_S)
+                if verdict.keep:
+                    continue
+                # v1.512.0 (H2): under the session's lock (free: just looked, no
+                # wait since) — a message sent during this stop waits for it, then
+                # starts a process of its own; this stop never ends that message.
+                await self._stop_process(live)
+                live.stopped_why = "idle"  # v1.417.0 (C4.7): said at the next start
+                live.stopped_after_s = verdict.after_s or IDLE_S
+                self._said_stopped(live, list(verdict.programs), why=verdict.why, after_s=verdict.after_s)
+                live.last_active = live.last_heard = now
+                stop_writer = getattr(live.log, "stop_writer", None)
+                if callable(stop_writer):
+                    await asyncio.to_thread(stop_writer)
+                stopped.append(live.sid)
+        for live in evict_candidates:
+            if (
+                live.running
+                or live.busy
+                or live.starting
+                or live.opening
+                or live.lock.locked()
+                or live.keeps_working(now)
+            ):
                 continue
-            verdict = PG.decide(live, readings.get(live.sid), quiet=quiet, now=now, base=IDLE_S)
-            if verdict.keep:
-                continue
-            # v1.512.0 (H2): under the session's lock (free: just looked, no
-            # wait since) — a message sent during this stop waits for it, then
-            # starts a process of its own; this stop never ends that message.
-            await self._stop_process(live)
-            live.stopped_why = "idle"  # v1.417.0 (C4.7): said at the next start
-            live.stopped_after_s = verdict.after_s or IDLE_S
-            self._said_stopped(live, list(verdict.programs), why=verdict.why, after_s=verdict.after_s)
-            stopped.append(live.sid)
+            evicted = False
+            async with live.lock:
+                quiet = now - max(live.last_active, live.last_heard)
+                if (
+                    self.live.get(live.sid) is live
+                    and not live.running
+                    and not live.busy
+                    and not live.starting
+                    and not live.opening
+                    and not live.keeps_working(now)
+                    and quiet >= IDLE_S
+                    and (live.looked_at == float("-inf") or now - live.looked_at >= IDLE_S)
+                ):
+                    self.live.pop(live.sid, None)
+                    evicted = True
+            if evicted:
+                await asyncio.to_thread(live.log.close)
         return stopped
 
     def _said_stopped(self, live: LiveSession, programs: list[Any], *, why: str, after_s: float = 0.0) -> None:

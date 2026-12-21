@@ -9667,7 +9667,7 @@ async def chat_stream(
             if _code:
                 _r_resp = None
                 _r_route = ("", "")
-                _reset_sent = False
+                _rewrite_chunks: list[str] = []
                 _call_t0 = time.perf_counter()  # v1.390.0 (Timeline)
                 try:
                     async with contextlib.aclosing(_frames_until_stop(_bounded_frames(
@@ -9694,16 +9694,15 @@ async def chat_stream(
                             if ftype == "text":
                                 txt = frame.get("text") or ""
                                 if txt:
-                                    if not _reset_sent:
-                                        # W3-1: the leaked text goes; the
-                                        # rewrite's tokens replace it.
-                                        _reset_sent = True
-                                        yield _sse("reset", {"reason": "language"})
-                                    yield _sse("token", {"text": txt})
-                            elif ftype == "reset" and _reset_sent:
-                                # A failover inside the rewrite: its partial
-                                # text goes too.
-                                yield _sse("reset", {"reason": frame.get("reason", "")})
+                                    # P0-8: buffer rewrite tokens until
+                                    # `_rewrite_verdict` accepts them so a
+                                    # rejected or failed rewrite never flashes
+                                    # on screen.
+                                    _rewrite_chunks.append(txt)
+                            elif ftype == "reset":
+                                # A failover inside the rewrite drops its
+                                # buffered partial text.
+                                _rewrite_chunks.clear()
                             elif ftype == "final":
                                 _r_resp = frame.get("response")
                                 _r_route = (
@@ -9733,6 +9732,14 @@ async def chat_stream(
                         # v1.323.0: an ADOPTED rewrite is the reply now — its
                         # ending is the one that counts.
                         _truncated = _chat_turn._truncated_by(_r_resp)
+                        # W3-1 + P0-8: the leaked text goes and the accepted
+                        # rewrite's tokens replace it.
+                        yield _sse("reset", {"reason": "language"})
+                        if _rewrite_chunks:
+                            for _rc in _rewrite_chunks:
+                                yield _sse("token", {"text": _rc})
+                        else:
+                            yield _sse("token", {"text": reply_text})
         except BaseException:
             # The awaits between the last billed round and the COMPLETED row
             # below (each may call a model): a Stop delivered HERE drops
@@ -10283,6 +10290,10 @@ async def chat_stream(
             done_frame["checked"] = _checked
             if _second.get("double_check"):
                 done_frame["double_check"] = _second["double_check"]
+        # P0-8: wait for the turn's usage row BEFORE yielding `done` so clients
+        # reading usage immediately on `done` see this turn's numbers (the
+        # `finally` below remains the fallback for errors, stops and disconnects).
+        await _chat_turn.settle_usage_writes(_usage_pending, turn_id=_usage_turn)
         yield _sse("done", done_frame)
 
     # v1.312.0: the prep above ran AS the stream's first frames (the 400/404

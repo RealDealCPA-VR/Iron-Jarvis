@@ -111,10 +111,13 @@ def _fleet(model="qwen3:30b", context_length=32_768):
 
 def test_capability_profile_trusted_for_every_api_cli_and_mock_provider(tmp_path):
     mgr = ProviderManager(envelope_home=tmp_path)
-    cli_names = sorted(n for n in mgr._factories if n.endswith("-cli"))
-    # The manager's OWN registrations, not a list this test invented — if a
-    # CLI provider is added it must land in the trusted set automatically.
-    assert set(cli_names) >= {"grok-cli", "claude-cli", "codex-cli", "opencode-cli"}
+    cli_names = sorted(
+        n for n in mgr._factories if n.endswith("-cli") and n != "opencode-cli"
+    )
+    # The manager's OWN registrations, not a list this test invented — hosted
+    # subscription CLIs land in the trusted set automatically, while
+    # opencode-cli runs strictly on local hardware and keeps local envelopes.
+    assert set(cli_names) >= {"grok-cli", "claude-cli", "codex-cli"}
     for name in (*API_PROVIDERS, *cli_names, "mock"):
         profile = mgr.capability_profile(name, "whatever-model")
         assert profile.source == "trusted", name
@@ -123,6 +126,7 @@ def test_capability_profile_trusted_for_every_api_cli_and_mock_provider(tmp_path
         # Trusted = zero loop-bending by construction.
         assert profile.max_tools() is None, name
         assert not profile.needs_decomposition(), name
+    assert mgr.capability_profile("opencode-cli", "ollama/qwen3:32b").source == "default"
 
 
 def test_trusted_wins_even_over_a_stored_measured_profile(tmp_path):
@@ -147,9 +151,9 @@ def test_is_trusted_provider_is_the_public_single_oracle(tmp_path):
     future CLI. Pins the method's existence, name, and verdicts."""
     mgr = ProviderManager(envelope_home=tmp_path)
     for name in (*API_PROVIDERS, "grok-cli", "claude-cli", "codex-cli",
-                 "opencode-cli", "some-future-cli", "mock"):
+                 "some-future-cli", "mock"):
         assert mgr.is_trusted_provider(name) is True, name
-    for name in ("ollama", "custom", "fleet-x", "fleet-workstation", "", "auto"):
+    for name in ("ollama", "custom", "opencode-cli", "fleet-x", "fleet-workstation", "", "auto"):
         assert mgr.is_trusted_provider(name) is False, name
 
 

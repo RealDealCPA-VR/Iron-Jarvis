@@ -78,8 +78,8 @@ _DEFAULT_RANK = 2
 #: Tie-break preference among equally-cheap models for the SUGGESTED routing
 #: model: a flat-rate CLI or a local model first, then metered minis.
 _SUGGEST_PREFERENCE = (
-    "claude-cli", "codex-cli", "ollama", "custom", "openrouter",
-    "google", "openai", "anthropic", "xai",
+    "claude-cli", "codex-cli", "grok-cli", "ollama", "custom", "opencode-cli",
+    "openrouter", "google", "openai", "anthropic", "xai",
 )
 
 
@@ -119,36 +119,172 @@ def _real(connected: Iterable[Any]) -> list[tuple[str, str]]:
     return out
 
 
+def _snapshot_models_by_provider(provider_manager: Any) -> dict[str, list[str]]:
+    """Active/live model ids per provider from cached fleet sampler snapshots
+    (no network I/O). For servers that distinguish loaded vs installed models
+    (e.g. Ollama ``loaded=True``), prefer the models currently loaded in VRAM;
+    otherwise return all listed models on non-offline nodes."""
+    sampler = getattr(provider_manager, "fleet_sampler", None)
+    if sampler is None:
+        return {}
+    snapshots_fn = getattr(sampler, "snapshots", None)
+    if not callable(snapshots_fn):
+        return {}
+    out: dict[str, list[str]] = {}
+    try:
+        snaps = list(snapshots_fn() or ())
+    except Exception:  # noqa: BLE001
+        return {}
+    for snap in snaps:
+        if getattr(snap, "status", None) == "offline":
+            continue
+        node = getattr(snap, "node", None)
+        nid = str(getattr(node, "id", "") or getattr(snap, "id", "") or "").strip()
+        if not nid:
+            continue
+        entries = list(getattr(snap, "models", None) or ())
+        if not entries:
+            continue
+        loaded = [
+            str(getattr(e, "id", "") or "").strip()
+            for e in entries
+            if getattr(e, "loaded", None) is True and str(getattr(e, "id", "") or "").strip()
+        ]
+        chosen = loaded or [
+            str(getattr(e, "id", "") or "").strip()
+            for e in entries
+            if str(getattr(e, "id", "") or "").strip()
+        ]
+        if not chosen:
+            continue
+        uniq = list(dict.fromkeys(chosen))
+        out[f"fleet-{nid}"] = uniq
+        if nid in ("ollama", "custom"):
+            out[nid] = uniq
+    return out
+
+
+def _adapter_model(provider: str, provider_manager: Any) -> str:
+    """Best-effort live/default model name from *provider_manager*'s adapter."""
+    try:
+        from .egress import default_model_of
+
+        return str(default_model_of(provider, provider_manager) or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def connected_real_models(provider_manager: Any, config: Any) -> list[dict]:
     """Live pool of connected, real (non-mock) ``{provider, model}`` options that
     Auto routes among + derives its tiers from. Shared by the platform's
-    ``auto_route`` and the ``/routing`` endpoint so both see the same set."""
+    ``auto_route``, ``local_models``/``local_ladder``, and the ``/routing``
+    endpoint so all surfaces dynamically see the same active models."""
     from ..agents.dynamic import available_models
     from ..fleet.registry import may_pick_by_itself
 
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
-    for m in available_models():
-        p, mm = m.get("provider"), m.get("model")
-        try:
-            # Next leaps 42-a review round 5: Auto picks by itself, so never a
-            # model a paired computer shares.
-            if p == "mock" or not may_pick_by_itself(str(p or "")) or not provider_manager.available(p):
-                continue
-        except Exception:  # noqa: BLE001 — a probe failure just skips that entry
-            continue
-        key = (str(p), str(mm))
+
+    def _add(provider: str, model: str) -> None:
+        p = str(provider or "").strip()
+        mm = str(model or "").strip()
+        if not p or p == "mock" or not may_pick_by_itself(p):
+            return
+        key = (p, mm)
         if key in seen:
-            continue
+            return
         seen.add(key)
         out.append({"provider": p, "model": mm})
-    try:
-        if getattr(config, "ollama_base_url", None) and provider_manager.available("ollama"):
-            out.append({"provider": "ollama", "model": config.ollama_model})
-        if getattr(config, "custom_base_url", None) and provider_manager.available("custom"):
-            out.append({"provider": "custom", "model": config.custom_model or "default"})
-    except Exception:  # noqa: BLE001
-        pass
+
+    def _avail(provider: str) -> bool:
+        try:
+            return bool(provider_manager.available(provider))
+        except Exception:  # noqa: BLE001 — a probe failure just skips that entry
+            return False
+
+    # 1. Hosted API & subscription-CLI catalog.
+    for m in available_models():
+        p, mm = str(m.get("provider") or ""), str(m.get("model") or "")
+        if p == "mock" or not may_pick_by_itself(p) or not _avail(p):
+            continue
+        _add(p, mm)
+
+    # 2. Signed-in Grok CLI (hosted CLI, not in KNOWN_MODELS).
+    if may_pick_by_itself("grok-cli") and _avail("grok-cli"):
+        _add("grok-cli", _adapter_model("grok-cli", provider_manager) or "subscription")
+
+    # 3. OpenCode CLI (dynamically inspect its active local-only allowlist).
+    if may_pick_by_itself("opencode-cli") and _avail("opencode-cli"):
+        oc_models: list[str] = []
+        allowed_fn = getattr(provider_manager, "_opencode_allowed", None)
+        if callable(allowed_fn):
+            try:
+                oc_models = [str(x).strip() for x in (allowed_fn() or ()) if str(x or "").strip()]
+            except Exception:  # noqa: BLE001
+                oc_models = []
+        if oc_models:
+            for mid in oc_models:
+                _add("opencode-cli", mid)
+        else:
+            fallback = _adapter_model("opencode-cli", provider_manager)
+            if fallback:
+                _add("opencode-cli", fallback)
+
+    # Cached live model lists from the fleet sampler (no network I/O).
+    live_by_provider = _snapshot_models_by_provider(provider_manager)
+
+    # 4. Local config slots (ollama / custom): prefer live loaded/listed models
+    #    from the server when observed, else the slot's configured/adapter model.
+    if _avail("ollama"):
+        live = live_by_provider.get("ollama")
+        if live:
+            for mid in live:
+                _add("ollama", mid)
+        elif getattr(config, "ollama_base_url", None) or _adapter_model("ollama", provider_manager):
+            _add(
+                "ollama",
+                str(getattr(config, "ollama_model", "") or "").strip()
+                or _adapter_model("ollama", provider_manager)
+                or "default",
+            )
+    if _avail("custom"):
+        live = live_by_provider.get("custom")
+        if live:
+            for mid in live:
+                _add("custom", mid)
+        elif getattr(config, "custom_base_url", None) or _adapter_model("custom", provider_manager):
+            _add(
+                "custom",
+                str(getattr(config, "custom_model", "") or "").strip()
+                or _adapter_model("custom", provider_manager)
+                or "default",
+            )
+
+    # 5. Dynamic fleet-* providers (registered user hardware: Ollama, LM Studio,
+    #    vLLM, llama.cpp, LiteLLM, etc.), respecting may_pick_by_itself so
+    #    paired computers' shared servers are never auto-picked.
+    runtime_fn = getattr(provider_manager, "runtime_provider_names", None)
+    fleet_providers: list[str] = []
+    if callable(runtime_fn):
+        try:
+            fleet_providers = list(runtime_fn() or ())
+        except Exception:  # noqa: BLE001
+            fleet_providers = []
+    configured_defaults: dict[str, str] = {}
+    for raw in getattr(config, "fleet_nodes", None) or ():
+        if isinstance(raw, dict) and raw.get("id"):
+            configured_defaults[f"fleet-{raw['id']}"] = str(raw.get("default_model") or "").strip()
+    for p in fleet_providers:
+        if not may_pick_by_itself(p) or not _avail(p):
+            continue
+        live = live_by_provider.get(p)
+        if live:
+            for mid in live:
+                _add(p, mid)
+        else:
+            model = _adapter_model(p, provider_manager) or configured_defaults.get(p, "") or "default"
+            _add(p, model)
+
     return out
 
 
@@ -159,9 +295,16 @@ def cheapest(connected: Iterable[Any]) -> "tuple[str, str] | None":
     if not reals:
         return None
 
+    local_slot = _SUGGEST_PREFERENCE.index("custom")
+
     def key(pm: tuple[str, str]) -> tuple[int, int]:
         prov = pm[0]
-        pref = _SUGGEST_PREFERENCE.index(prov) if prov in _SUGGEST_PREFERENCE else 99
+        if prov in _SUGGEST_PREFERENCE:
+            pref = _SUGGEST_PREFERENCE.index(prov)
+        elif prov.startswith("fleet-"):
+            pref = local_slot
+        else:
+            pref = 99
         return (model_rank(*pm), pref)
 
     return min(reals, key=key)
@@ -178,8 +321,10 @@ def derive_tiers(
 
     LATENCY-AWARE (opt-in): when ``latency`` is supplied it is a SECONDARY sort
     key after cost rank, so among several equally-cheap models the faster-
-    observed one is chosen for its tier. With ``latency=None`` (the default) the
-    ordering is byte-for-byte as before — existing callers/tests are unaffected.
+    observed one is chosen for its tier; unmeasured models sort AFTER measured
+    ones (``float("inf")``) so an unmeasured slow model never beats a measured
+    fast one. With ``latency=None`` (the default) the ordering is byte-for-byte
+    as before — existing callers/tests are unaffected.
 
     LOCAL-FIRST (v1.148.0, opt-in via ``config.prefer_local_when_capable``):
     when local models are connected, ALL THREE tiers are drawn from them,
@@ -198,23 +343,40 @@ def derive_tiers(
     reals = _real(connected)
     if not reals:
         return {}
+
+    def _lat(pm: tuple[str, str]) -> float:
+        if latency is None:
+            return 0.0
+        val = latency(*pm)
+        return float(val) if val is not None else float("inf")
+
     if local_first:
         from .local import is_local_provider, model_size_b
 
         locals_only = [pm for pm in reals if is_local_provider(pm[0])]
         if locals_only:
             # Smallest first; an unstated size sorts last rather than being
-            # guessed at (see providers.local.model_size_b).
+            # guessed at (see providers.local.model_size_b). Among equal-size
+            # local models, measured faster latency breaks ties.
             ordered = sorted(
                 locals_only,
                 key=lambda pm: (
                     model_size_b(pm[1]) is None,
                     model_size_b(pm[1]) or 0.0,
+                    _lat(pm),
                     pm[1],
                 ),
             )
             light = ordered[0]
-            heavy = ordered[-1]
+            if latency is None:
+                heavy = ordered[-1]
+            else:
+                max_size_key = (model_size_b(ordered[-1][1]) is None, model_size_b(ordered[-1][1]) or 0.0)
+                heavies = [
+                    pm for pm in ordered
+                    if (model_size_b(pm[1]) is None, model_size_b(pm[1]) or 0.0) == max_size_key
+                ]
+                heavy = heavies[0]
             standard = ordered[len(ordered) // 2] if len(ordered) > 2 else heavy
             return {"light": light, "standard": standard, "heavy": heavy}
 
@@ -222,14 +384,18 @@ def derive_tiers(
         rank = float(model_rank(*pm))
         if latency is None:
             return (rank, 0.0)
-        # No data => neutral (0.0), so an unmeasured model is neither favoured
-        # nor penalised versus another of the same rank until a sample lands.
-        lat = latency(*pm)
-        return (rank, lat if lat is not None else 0.0)
+        # Unmeasured models sort AFTER measured ones of the same rank so a
+        # fast measured model beats an unmeasured slow one.
+        return (rank, _lat(pm))
 
     ranked = sorted(reals, key=sort_key)
     light = ranked[0]
-    heavy = ranked[-1]
+    if latency is None:
+        heavy = ranked[-1]
+    else:
+        max_rank = model_rank(*ranked[-1])
+        heavies = [pm for pm in ranked if model_rank(*pm) == max_rank]
+        heavy = heavies[0]
     # Prefer a genuine mid model; else the one just above light; else light.
     mids = [pm for pm in ranked if model_rank(*pm) == 2]
     standard = mids[0] if mids else (ranked[len(ranked) // 2] if len(ranked) > 1 else light)

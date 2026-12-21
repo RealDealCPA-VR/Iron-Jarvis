@@ -98,6 +98,12 @@ DENY_FLOOR_TOOLS: frozenset[str] = frozenset(
         "web_action",
         "mcp_call",
         "repl",
+        # Disposable and saved-script code execution: arbitrary model-written
+        # code on the host (same reach as `shell` and `repl`), so agent
+        # overrides, standing grants, goal grants, and capability proposals
+        # must never raise them past the deny floor.
+        "run_code",
+        "code_run",
         "pane_send",
         "pane_spawn",
         # IJ harness (v1.364.0): a program that keeps running, and typing

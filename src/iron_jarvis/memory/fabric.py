@@ -726,7 +726,49 @@ class MemoryFabric:
                     extra=extra,
                 )
             )
-        return out
+        return self._walled_notes(out) if out else out
+
+    def _walled_notes(self, hits: list[FabricHit]) -> list[FabricHit]:
+        """THE CLIENT WALL over long-term note passages: a note whose file path
+        (``ref``), title, or snippet belongs to or names another client is not
+        recalled into this turn (``workmap.clients.wall.may_tell``). The
+        owner's own screens are not walled, and a fabric with no database has
+        no client record to wall by. Fails closed when the turn failed closed
+        or the client record cannot be read. Runs in the store's job thread,
+        which carries the caller's context. Never raises."""
+        if not hits:
+            return hits
+        try:
+            from ..workmap.clients import store as client_store
+            from ..workmap.clients import wall
+
+            if wall.on_owner_screen():
+                return hits
+            turn = wall.current()
+            if not turn.ok:
+                return []
+            if self.engine is None:
+                return hits
+            cmap = client_store.load_wall_map(self.engine)
+            out: list[FabricHit] = []
+            for h in hits:
+                ref = str(h.ref or "")
+                is_url = ref.lower().startswith(("http://", "https://"))
+                folder = "" if is_url else wall.parent_folder(ref)
+                files = [ref] if folder else ()
+                if wall.may_tell(
+                    turn,
+                    cmap,
+                    folder=folder,
+                    title=h.title or "",
+                    files=files,
+                    snippet=h.snippet or "",
+                ):
+                    out.append(h)
+            return out
+        except Exception:  # noqa: BLE001 — unsure: no note passage
+            log.debug("memory fabric: the client wall could not be read for notes", exc_info=True)
+            return []
 
     def _memory(
         self,
@@ -820,31 +862,71 @@ class MemoryFabric:
                 )
             )
         scored.sort(key=lambda h: h.score, reverse=True)
-        return self._walled_knowledge(scored[:k])
+        return self._walled_knowledge(scored[:k], project_id=project_id)
 
-    def _walled_knowledge(self, hits: list[FabricHit]) -> list[FabricHit]:
-        """Next leaps 44-b (D-44.1): a turn behind ANOTHER APP's wall
-        (``wall.current().outside``: a task an app handed in, a step of a
-        workflow run an app started, every helper under them) is recalled
-        only the project knowledge that app could be told
-        (``mcpserver/app_work.AppTold.text`` over the item's name and what is
-        recalled of it), the same judge as the run's project block; a wall
-        that cannot be read recalls none. Every other turn, and the owner's
-        own screens: as before. Runs in the store's job thread, which carries
-        the caller's context. Never raises."""
+    def _walled_knowledge(
+        self, hits: list[FabricHit], *, project_id: "str | None" = None
+    ) -> list[FabricHit]:
+        """THE CLIENT WALL over project knowledge:
+
+        * Behind ANOTHER APP's wall (``wall.current().outside``, next leaps
+          44-b D-44.1): judged through ``mcpserver/app_work.AppTold.text``
+          over the item's name and snippet; a wall that cannot be read recalls
+          none.
+        * Behind a CLIENT-SCOPED or SPANNING turn (``turn.owner is not None``
+          or ``turn.spans``) or a fail-closed turn (``not turn.ok``): judged
+          through ``workmap.clients.wall.may_tell`` against both the project's
+          root folder and each item's title/snippet so Client A's project
+          knowledge never leaks into Client B's grounding. Fails closed when
+          the client record cannot be read.
+        * The owner's own screens and un-walled non-client turns: as before.
+        Runs in the store's job thread, which carries the caller's context.
+        Never raises."""
         if not hits:
             return hits
         try:
             from ..workmap.clients import wall
 
-            if wall.on_owner_screen() or not wall.current().outside:
+            if wall.on_owner_screen():
                 return hits
-            from ..mcpserver.app_work import AppTold
+            turn = wall.current()
+            if turn.outside:
+                from ..mcpserver.app_work import AppTold
 
-            gate = AppTold(self.engine)
-            return [h for h in hits if gate.text(h.title, h.snippet)]
-        except Exception:  # noqa: BLE001 — unsure: no project knowledge for an app's turn
-            log.debug("memory fabric: project knowledge could not be judged for an app's turn", exc_info=True)
+                gate = AppTold(self.engine)
+                return [h for h in hits if gate.text(h.title, h.snippet)]
+            if not turn.ok:
+                return []
+            if turn.owner is None and not turn.spans:
+                return hits
+            if self.engine is None:
+                return hits
+            from ..workmap.clients import store as client_store
+
+            cmap = client_store.load_wall_map(self.engine)
+            pid = project_id or str((hits[0].extra or {}).get("project_id") or "")
+            project_root = ""
+            if pid:
+                from ..core.models import Project
+
+                with session_scope(self.engine) as db:
+                    proj = db.get(Project, pid)
+                    project_root = str(getattr(proj, "root", "") or "").strip()
+            if project_root and not wall.may_tell(turn, cmap, folder=project_root):
+                return []
+            return [
+                h
+                for h in hits
+                if wall.may_tell(
+                    turn,
+                    cmap,
+                    folder="",
+                    title=h.title or "",
+                    snippet=h.snippet or "",
+                )
+            ]
+        except Exception:  # noqa: BLE001 — unsure: no project knowledge
+            log.debug("memory fabric: project knowledge could not be judged for the client wall", exc_info=True)
             return []
 
     def _lessons(self, k: int, qtokens: set[str]) -> list[FabricHit]:

@@ -30,12 +30,14 @@ from sqlalchemy.orm import object_session
 from sqlmodel import select
 
 from ..core.db import session_scope
-from ..core.events import Event, known_event_types
+from ..core.events import Event, EventDeliveryWorker, known_event_types
 from .models import WebhookRecord
 from .security import canonical_bytes, sign
 from .validate import assert_safe_webhook_url
 
 HttpPost = Callable[[str, dict, dict], Any]
+#: Bounded background queue size for outbound webhook deliveries (P0-6).
+MAX_PENDING_DELIVERIES = 256
 #: the plain-language refusal for an outbound webhook with no event types
 #: (surfaced verbatim by ``POST /webhooks`` and the ``webhook_add`` tool).
 EMPTY_EVENT_TYPES = (
@@ -205,6 +207,12 @@ class OutboundWebhooks:
         #: scheduler); None = the built-in names only. Never trusted to work:
         #: a raise reads as no extra names.
         self.extra_event_types: "Callable[[], Iterable[str]] | None" = None
+        #: Bounded background worker used when dispatched from EventBus (P0-6)
+        #: so slow DNS / HTTP timeouts never stall ``EventBus.publish()``.
+        self._worker = EventDeliveryWorker(
+            name="ij-webhook-delivery",
+            maxsize=MAX_PENDING_DELIVERIES,
+        )
 
     def known_types(self) -> frozenset[str]:
         """Every name a webhook here may subscribe to (v1.433.0, W1)."""
@@ -454,3 +462,31 @@ class OutboundWebhooks:
                 }
             )
         return deliveries
+
+    def enqueue_event(self, event: Event) -> bool:
+        """Non-blocking EventBus entry point (P0-6): pre-filters against the
+        in-memory subscription index and hands matching deliveries to the
+        bounded background worker so DNS / slow HTTP never stalls ``publish``.
+
+        Returns ``True`` when queued for delivery, ``False`` when no enabled
+        outbound webhook subscribes to ``event.type`` (or after shutdown).
+        """
+        if not self._subscribers().get(event.type):
+            return False
+        return self._worker.submit(lambda: self.on_event(event))
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait for all queued background webhook deliveries to complete."""
+        return self._worker.flush(timeout=timeout)
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Flush queued deliveries and stop the background delivery worker."""
+        return self._worker.close(timeout=timeout)
+
+    shutdown = close
+
+
+# Tell EventBus to route ``event_bus.add_handler(outbound.on_event)`` through
+# the non-blocking ``enqueue_event`` worker while keeping direct calls to
+# ``outbound.on_event(event)`` synchronous.
+OutboundWebhooks.on_event._eventbus_async_method = "enqueue_event"  # type: ignore[attr-defined]

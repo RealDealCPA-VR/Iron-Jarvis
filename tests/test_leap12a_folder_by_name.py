@@ -144,3 +144,75 @@ def test_the_chat_tool_finds_folders_the_same_way(platform, tmp_path):
     assert not refused.ok and "Yours: website" in refused.words
     card = asyncio.run(go("the website folder"))
     assert card.ok and card.kind == CODE_START_KIND
+
+
+def test_build_code_hosted_session_folders_appear_in_used_folders_newest_first(platform, tmp_path):
+    """P0-7: folders opened in Build › Code (HostedSessionRecord) appear in
+    used_folders() immediately — resolving branch worktrees to their picked
+    checkout, deduplicating, skipping folderless/council sessions, and
+    preserving recency ordering alongside Chat › Code sessions."""
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from iron_jarvis.hosted.models import HostedSessionRecord
+
+    chat_folder = used_repo(platform, tmp_path / "code" / "older-chat")
+    hosted_direct = tmp_path / "code" / "build-direct"
+    hosted_direct.mkdir(parents=True)
+    hosted_checkout = tmp_path / "code" / "build-branched"
+    hosted_checkout.mkdir(parents=True)
+    hosted_worktree = tmp_path / "worktrees" / "build-branched-wt"
+    hosted_worktree.mkdir(parents=True)
+    scratch = tmp_path / "uploads" / "scratch-nofolder"
+    scratch.mkdir(parents=True)
+    council_copy = tmp_path / "council" / "attempt-1"
+    council_copy.mkdir(parents=True)
+
+    now = datetime.now(timezone.utc)
+    with session_scope(platform.engine) as db:
+        db.add(HostedSessionRecord(
+            harness="claude-code",
+            folder=str(hosted_direct),
+            updated_at=now + timedelta(minutes=2),
+        ))
+        db.add(HostedSessionRecord(
+            harness="codex",
+            folder=str(hosted_worktree),
+            git_json=json.dumps({
+                "branch": "ij/feat-1",
+                "base": "main",
+                "repo": str(hosted_checkout),
+                "worktree": str(hosted_worktree),
+                "checkout": str(hosted_checkout),
+            }),
+            updated_at=now + timedelta(minutes=5),
+        ))
+        # Duplicate of hosted_direct with older timestamp: must not duplicate.
+        db.add(HostedSessionRecord(
+            harness="claude-code",
+            folder=str(hosted_direct),
+            updated_at=now - timedelta(hours=1),
+        ))
+        # Folderless and council attempt sessions must be skipped.
+        db.add(HostedSessionRecord(
+            harness="claude-code",
+            folder=str(scratch),
+            no_folder=True,
+            updated_at=now + timedelta(minutes=10),
+        ))
+        db.add(HostedSessionRecord(
+            harness="codex",
+            folder=str(council_copy),
+            council_of="thread1:turn1",
+            updated_at=now + timedelta(minutes=11),
+        ))
+        db.commit()
+
+    folders = PC.used_folders(platform.engine)
+    paths = [f["path"] for f in folders]
+    assert paths == [str(hosted_checkout), str(hosted_direct), str(chat_folder)]
+    assert str(hosted_worktree) not in paths
+    assert str(scratch) not in paths
+    assert str(council_copy) not in paths
+    assert [f["path"] for f in PC.find_folder(platform.engine, "build-direct")] == [str(hosted_direct)]
+    assert [f["path"] for f in PC.find_folder(platform.engine, "build-branched")] == [str(hosted_checkout)]

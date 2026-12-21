@@ -16,13 +16,32 @@ from ..schemas import RoutingDisableBody, RoutingEnableBody
 
 
 def register(app: FastAPI, d) -> None:
+    # Wire live fleet sampler and local-first preference onto ProviderManager
+    # so auto routing, local routing, GET /routing, and manager.get("auto")
+    # dynamically see the same active local models.
+    try:
+        pm = d.platform.providers
+        sampler = getattr(d.platform, "fleet_sampler", None) or getattr(d, "fleet_sampler", None)
+        if sampler is not None and getattr(pm, "fleet_sampler", None) is None:
+            pm.fleet_sampler = sampler
+        if getattr(pm, "prefer_local", None) is None:
+            pm.prefer_local = lambda: bool(
+                getattr(d.platform.config, "prefer_local_when_capable", False)
+            )
+    except Exception:  # noqa: BLE001 — minimal test fakes may omit providers/config
+        pass
+
     def _view() -> dict[str, Any]:
         from ...providers import routing as R
 
         cfg = d.platform.config
         connected = R.connected_real_models(d.platform.providers, cfg)
         suggested = R.cheapest(connected)
-        tiers = R.parse_tiers_json(cfg.routing_tiers_json or "") or R.derive_tiers(connected)
+        tiers = R.parse_tiers_json(cfg.routing_tiers_json or "") or R.derive_tiers(
+            connected,
+            latency=R.LATENCY.ewma,
+            local_first=bool(getattr(cfg, "prefer_local_when_capable", False)),
+        )
         return {
             "enabled": cfg.default_provider == "auto",
             "routing_model": cfg.routing_model,

@@ -7,9 +7,13 @@ change.
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import threading
+import time
+import weakref
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -904,6 +908,10 @@ def prune_events(engine: Engine, older_than_days: int, vacuum: bool = False) -> 
     from .ids import utcnow
     from .models import AgentRun, EventRecord, ToolInvocation, UndoJournal
 
+    # Flush any micro-batched EventRecord rows BEFORE opening the prune
+    # transaction so expired buffered rows are included and the prune session's
+    # write lock never contends with a separate flush connection.
+    flush_events(engine)
     # Clamp the age so a huge value can't underflow datetime (year 1) and raise
     # OverflowError; ~365,000 days (~1000 years) is already before any real event.
     cutoff = utcnow() - timedelta(days=min(max(0, older_than_days), 365_000))
@@ -1132,19 +1140,287 @@ def row_values(model: type, **given: Any) -> dict[str, Any]:
     return out
 
 
+#: Micro-batching parameters for :func:`persist_event` (P0-6).
+#: Rapid events accumulate in memory and commit together in ONE SQLite
+#: transaction once either ``EVENT_BATCH_SIZE`` rows are queued or
+#: ``EVENT_FLUSH_INTERVAL_S`` elapses — and ALWAYS flush before any SQLAlchemy
+#: query touching ``eventrecord`` (or WAL checkpoint / VACUUM / engine dispose),
+#: so readers never see stale or missing events.
+EVENT_BATCH_SIZE = 50
+EVENT_FLUSH_INTERVAL_S = 0.05
+EVENT_MAX_BUFFERED = 10_000
+
+_EVENT_BATCHER_ATTR = "_ironjarvis_event_batcher"
+_EVENT_BATCHER_LOCK = threading.Lock()
+_EVENT_FLUSH_TLS = threading.local()
+_ACTIVE_EVENT_BATCHERS: "weakref.WeakSet[_EventWriteBatcher]" = weakref.WeakSet()
+
+
+def _write_event_rows(
+    engine: Engine,
+    batch: list[dict[str, Any]],
+    *,
+    conn: Any = None,
+) -> None:
+    """Insert *batch* into ``EventRecord`` in one transaction, retrying briefly
+    on transient SQLite locks (same backoff as single-row inserts)."""
+    from sqlalchemy.exc import OperationalError
+
+    if not batch:
+        return
+    table = EventRecord.__table__  # type: ignore[attr-defined]
+    prev = getattr(_EVENT_FLUSH_TLS, "flushing", False)
+    _EVENT_FLUSH_TLS.flushing = True
+    try:
+        if conn is not None:
+            conn.execute(table.insert(), batch)
+            return
+        for attempt in range(5):
+            try:
+                with engine.begin() as wconn:
+                    wconn.execute(table.insert(), batch)
+                return
+            except OperationalError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.2 * (attempt + 1))  # 0.2,0.4,0.6,0.8s — ~2s total
+    finally:
+        _EVENT_FLUSH_TLS.flushing = prev
+
+
+class _EventWriteBatcher:
+    """Per-engine micro-batcher for :func:`persist_event`.
+
+    Attached directly to the :class:`Engine` (holding only a ``weakref`` back
+    to the engine, never a strong reference) so engine lifetimes and GC behave
+    identically to :data:`_SEARCH_INDEX_ATTR`. Uses a single lazy
+    ``threading.Timer`` armed only while the buffer is non-empty, so an idle
+    engine owns zero background threads.
+    """
+
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        batch_size: int = EVENT_BATCH_SIZE,
+        flush_interval_s: float = EVENT_FLUSH_INTERVAL_S,
+        max_buffered: int = EVENT_MAX_BUFFERED,
+    ) -> None:
+        self._engine_ref = weakref.ref(engine)
+        self.batch_size = max(1, int(batch_size))
+        self.flush_interval_s = max(0.001, float(flush_interval_s))
+        self.max_buffered = max(self.batch_size, int(max_buffered))
+        self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._pending: deque[dict[str, Any]] = deque()
+        self._timer: threading.Timer | None = None
+        self._in_flight = False
+        self._closed = False
+        self._dropped = 0
+
+    def has_pending(self) -> bool:
+        return bool(self._pending) or self._in_flight
+
+    def enqueue(self, values: dict[str, Any]) -> None:
+        engine = self._engine_ref()
+        if engine is None:
+            return
+        flush_now = False
+        with self._lock:
+            if self._closed:
+                # Late publish during shutdown: write directly instead of
+                # re-arming a timer on a closing engine.
+                direct = True
+            else:
+                direct = False
+                if len(self._pending) >= self.max_buffered:
+                    self._pending.popleft()
+                    self._dropped += 1
+                    if self._dropped == 1 or self._dropped % 100 == 0:
+                        logger.warning(
+                            "event write buffer reached %d rows; dropped oldest (%d total)",
+                            self.max_buffered,
+                            self._dropped,
+                        )
+                self._pending.append(values)
+                if len(self._pending) >= self.batch_size:
+                    flush_now = True
+                    if self._timer is not None:
+                        self._timer.cancel()
+                        self._timer = None
+                elif self._timer is None:
+                    timer = threading.Timer(self.flush_interval_s, self._on_timer)
+                    timer.daemon = True
+                    timer.name = "ij-event-batch-flush"
+                    self._timer = timer
+                    timer.start()
+        if direct:
+            _write_event_rows(engine, [values])
+        elif flush_now:
+            self.flush()
+
+    def _on_timer(self) -> None:
+        try:
+            self.flush(raise_on_error=False)
+        except Exception:  # noqa: BLE001 — timer thread never prints unhandled traces
+            logger.debug("background event batch flush failed", exc_info=True)
+
+    def flush(self, *, conn: Any = None, raise_on_error: bool = True) -> int:
+        engine = self._engine_ref()
+        if engine is None:
+            with self._lock:
+                self._pending.clear()
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+            return 0
+        with self._flush_lock:
+            with self._lock:
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+                if not self._pending:
+                    return 0
+                batch = list(self._pending)
+                self._pending.clear()
+                self._in_flight = True
+            try:
+                _write_event_rows(engine, batch, conn=conn)
+                return len(batch)
+            except Exception:
+                # Put rows back at the front (bounded) so a transient failure
+                # doesn't silently drop events before a retry or next flush.
+                with self._lock:
+                    if not self._closed:
+                        room = max(0, self.max_buffered - len(self._pending))
+                        if room:
+                            for row in reversed(batch[-room:]):
+                                self._pending.appendleft(row)
+                if raise_on_error:
+                    raise
+                logger.warning("event batch flush failed (%d rows)", len(batch), exc_info=True)
+                return 0
+            finally:
+                with self._lock:
+                    self._in_flight = False
+
+    def shutdown(self) -> int:
+        with self._lock:
+            self._closed = True
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+        return self.flush(raise_on_error=False)
+
+
+def _flush_before_event_query(
+    conn: Any,
+    _cursor: Any,
+    statement: str,
+    _parameters: Any,
+    _context: Any,
+    _executemany: Any,
+) -> None:
+    """SQLAlchemy ``before_cursor_execute`` hook: flush any buffered
+    ``EventRecord`` rows before a query reads/modifies ``eventrecord`` (or runs
+    a WAL checkpoint / VACUUM), guaranteeing read-after-write consistency."""
+    if getattr(_EVENT_FLUSH_TLS, "flushing", False):
+        return
+    engine = getattr(conn, "engine", None)
+    if engine is None:
+        return
+    batcher = getattr(engine, _EVENT_BATCHER_ATTR, None)
+    if batcher is None or not batcher.has_pending():
+        return
+    low = statement.lower()
+    if "eventrecord" not in low and "wal_checkpoint" not in low and "vacuum" not in low:
+        return
+    in_tx = bool(getattr(getattr(conn, "connection", None), "in_transaction", False))
+    batcher.flush(conn=conn if in_tx else None)
+
+
+def _event_batcher(engine: Engine) -> _EventWriteBatcher | None:
+    """Return (and lazily attach) the per-engine :class:`_EventWriteBatcher`."""
+    batcher = getattr(engine, _EVENT_BATCHER_ATTR, None)
+    if batcher is not None:
+        return batcher
+    with _EVENT_BATCHER_LOCK:
+        batcher = getattr(engine, _EVENT_BATCHER_ATTR, None)
+        if batcher is not None:
+            return batcher
+        batcher = _EventWriteBatcher(engine)
+        try:
+            setattr(engine, _EVENT_BATCHER_ATTR, batcher)
+        except Exception:  # noqa: BLE001 — slotted/mock engine double
+            return None
+        try:
+            event.listen(engine, "before_cursor_execute", _flush_before_event_query)
+        except Exception:  # noqa: BLE001
+            pass
+        # Flush buffered events automatically when the engine is disposed
+        # (daemon shutdown, tests, repair), using a weakref so no cycle pins
+        # the Engine in memory.
+        eng_ref = weakref.ref(engine)
+        cls_dispose = getattr(type(engine), "dispose", None)
+        if callable(cls_dispose):
+            def _dispose_with_flush(*args: Any, **kwargs: Any) -> Any:
+                eng = eng_ref()
+                if eng is not None:
+                    try:
+                        shutdown_event_batcher(eng)
+                    except Exception:  # noqa: BLE001 — dispose never fails
+                        logger.debug("event batcher flush on dispose failed", exc_info=True)
+                    return cls_dispose(eng, *args, **kwargs)
+                return None
+
+            try:
+                engine.dispose = _dispose_with_flush  # type: ignore[method-assign]
+            except Exception:  # noqa: BLE001
+                pass
+        _ACTIVE_EVENT_BATCHERS.add(batcher)
+        return batcher
+
+
+def _atexit_flush_events() -> None:
+    for batcher in list(_ACTIVE_EVENT_BATCHERS):
+        try:
+            batcher.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+atexit.register(_atexit_flush_events)
+
+
+def flush_events(engine: Engine) -> int:
+    """Flush all micro-batched ``EventRecord`` writes pending for *engine*.
+
+    Returns the number of rows written. Safe to call when nothing is buffered
+    or no batcher has been attached yet (returns ``0``).
+    """
+    batcher = getattr(engine, _EVENT_BATCHER_ATTR, None)
+    if batcher is None:
+        return 0
+    return batcher.flush()
+
+
+def shutdown_event_batcher(engine: Engine) -> int:
+    """Stop the event-write timer for *engine* and flush all buffered rows."""
+    batcher = getattr(engine, _EVENT_BATCHER_ATTR, None)
+    if batcher is None:
+        return 0
+    return batcher.shutdown()
+
+
 def persist_event(engine: Engine, event: Event) -> None:
     """Sync EventBus handler: append the event to the EventRecord log.
 
-    Retries briefly on a transient lock (e.g. a `db_vacuum` EXCLUSIVE lock that
-    outlasts busy_timeout) so the only durable copy of an event isn't lost — the
-    EventBus dispatcher would otherwise swallow the OperationalError.
-
-    A plain insert in its own transaction (v1.471.0): the same row the ORM
-    wrote, at about a third of the cost, on every event the app publishes."""
-    import time
-
-    from sqlalchemy.exc import OperationalError
-
+    Micro-batched per engine (P0-6): rapid events accumulate in memory and
+    commit together in one SQLite transaction (at ``EVENT_BATCH_SIZE`` rows or
+    after ``EVENT_FLUSH_INTERVAL_S``), while any read of ``eventrecord``,
+    explicit :func:`flush_events`, WAL checkpoint, or engine dispose flushes
+    pending rows first so reads never see stale data.
+    """
     values = row_values(
         EventRecord,
         id=event.id,
@@ -1152,16 +1428,11 @@ def persist_event(engine: Engine, event: Event) -> None:
         session_id=event.session_id,
         payload_json=json.dumps(event.payload, default=str),
     )
-    table = EventRecord.__table__  # type: ignore[attr-defined]
-    for attempt in range(5):
-        try:
-            with engine.begin() as conn:
-                conn.execute(table.insert(), values)
-            return
-        except OperationalError:
-            if attempt == 4:
-                raise
-            time.sleep(0.2 * (attempt + 1))  # 0.2,0.4,0.6,0.8s — ~2s total
+    batcher = _event_batcher(engine)
+    if batcher is None:
+        _write_event_rows(engine, [values])
+        return
+    batcher.enqueue(values)
 
 
 def dumps(value: Any) -> str:

@@ -287,6 +287,99 @@ class ReplTool(Tool):
         except Exception:  # noqa: BLE001 — bookkeeping never breaks the run
             return [], False
 
+    # -- confinement -------------------------------------------------------
+
+    @staticmethod
+    async def _check_confinement(
+        args: dict[str, Any], ctx: ToolContext
+    ) -> "ToolResult | None":
+        """Enforce the same sealed room / Windows fence / Docker confinement
+        checks as ``SandboxedShellTool``. Because ``ReplSession`` executes in a
+        persistent host-side Python worker, any active confinement mode must
+        fail closed rather than silently escaping to unconfined host execution."""
+        rid = str(getattr(ctx, "rehearsal_id", "") or "")
+        if rid.startswith("tryout-"):
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                error=(
+                    "Nothing was run: a skill's try runs only in the sealed room, "
+                    "and the persistent host Python REPL cannot run inside it."
+                ),
+            )
+
+        from ..harness.command_env import is_build_call
+
+        raw_sid = getattr(ctx, "session_id", "")
+        if is_build_call(raw_sid):
+            from ..sandbox import fence as _fence
+            from ..sandbox import room as R
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+            spec = await asyncio.to_thread(R.sealed_spec, raw_sid, getattr(ctx, "engine", None))
+            if spec is not None:
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                    error=(
+                        "Nothing was run: this session runs in a sealed room, and the "
+                        "persistent host Python REPL cannot run inside it. Use run_code "
+                        "or shell so your code runs inside the sealed room."
+                    ),
+                )
+            try:
+                fence = await asyncio.to_thread(
+                    _fence.fenced_spec, raw_sid, getattr(ctx, "engine", None)
+                )
+            except _fence.FenceRefused as exc:
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    data={"confinement": _fence.CONFINEMENT_REFUSED},
+                    error=_fence.REFUSED.format(why=str(exc).strip().rstrip(".")),
+                )
+            if fence is not None:
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    data={"confinement": _fence.CONFINEMENT_REFUSED},
+                    error=_fence.REFUSED.format(
+                        why=(
+                            "the persistent host Python REPL cannot run inside the "
+                            "Windows fence — use run_code or shell instead"
+                        )
+                    ),
+                )
+
+        config = getattr(ctx, "config", None)
+        prefer = getattr(config, "sandbox_runtime", "native") or "native"
+        must_isolate = bool(args.get("_isolate")) if isinstance(args, dict) else False
+        if must_isolate:
+            from ..core.trust import LOW_TRUST_SHELL_REFUSAL
+
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": "refused", "low_trust": True},
+                error=LOW_TRUST_SHELL_REFUSAL,
+            )
+        if prefer == "docker":
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": "refused"},
+                error=(
+                    "Nothing was run: sandbox runtime is set to Docker, and the "
+                    "persistent host Python REPL cannot run inside a container — "
+                    "use run_code or shell instead."
+                ),
+            )
+        return None
+
     # -- execute -----------------------------------------------------------
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -298,6 +391,10 @@ class ReplTool(Tool):
         except (TypeError, ValueError):
             timeout = DEFAULT_TIMEOUT_S
         timeout = min(max(timeout, 1.0), MAX_TIMEOUT_S)
+
+        refused = await self._check_confinement(args, ctx)
+        if refused is not None:
+            return refused
 
         try:
             registry = self._resolve_registry(ctx)
@@ -314,6 +411,25 @@ class ReplTool(Tool):
                 ),
             )
 
+        # Guard against a sealed room turning on concurrently for a build session.
+        from ..harness.command_env import is_build_call
+
+        raw_sid = getattr(ctx, "session_id", "")
+        build_now = is_build_call(raw_sid)
+        pc_token: "int | None" = 0
+        if build_now:
+            from ..sandbox import room as _room
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED, ROOM_TURNED_ON
+
+            pc_token = _room.pc_command_begin(raw_sid, lambda: None)
+            if pc_token is None:
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                    error=ROOM_TURNED_ON,
+                )
+
         # A chat's namespace is the CHAT's own, never one shared by every
         # chat in the folder (`registry.values_key`); a run's is its id.
         from .registry import values_key
@@ -322,61 +438,67 @@ class ReplTool(Tool):
         workspace = Path(getattr(ctx, "workspace", ".") or ".")
 
         try:
-            invoke = self._registry_call(
-                registry, session_id, code, workspace, timeout
-            )
-            if invoke is None:
-                session = await self._resolve_session(registry, session_id)
-                if session is None:
-                    return ToolResult(
-                        ok=False,
-                        error=(
-                            "no REPL namespace for session "
-                            f"{session_id or '(unknown)'}"
-                        ),
-                    )
-
-                def invoke(_s: Any = session) -> Any:
-                    return _s.execute(code, timeout)
-        except Exception as exc:  # noqa: BLE001 — a broken registry is an error,
-            return ToolResult(  # not a crash
-                ok=False,
-                error=f"repl session lookup failed: {type(exc).__name__}: {exc}",
-            )
-
-        # Taken BEFORE anything runs, so the created-file diff is honest.
-        before, before_complete = await self._snapshot(workspace)
-
-        try:
-            call = invoke()
-            if inspect.isawaitable(call):
-                payload = await asyncio.wait_for(
-                    call, timeout=timeout + _TIMEOUT_GRACE_S
+            try:
+                invoke = self._registry_call(
+                    registry, session_id, code, workspace, timeout
                 )
-            else:
-                payload = call
-        except asyncio.TimeoutError:
-            return ToolResult(
-                ok=False,
-                error=(
-                    f"the REPL did not return within {timeout:g}s (+grace). The "
-                    f"namespace may still be busy; keep the next call small."
-                ),
-            )
-        except Exception as exc:  # noqa: BLE001 — registry/session blew up
-            return ToolResult(
-                ok=False, error=f"repl execution failed: {type(exc).__name__}: {exc}"
-            )
-        if not isinstance(payload, dict):
-            return ToolResult(
-                ok=False,
-                error=(
-                    "the REPL returned an unusable result "
-                    f"({type(payload).__name__}) — nothing was run"
-                ),
-            )
+                if invoke is None:
+                    session = await self._resolve_session(registry, session_id)
+                    if session is None:
+                        return ToolResult(
+                            ok=False,
+                            error=(
+                                "no REPL namespace for session "
+                                f"{session_id or '(unknown)'}"
+                            ),
+                        )
 
-        return await self._shape(payload, workspace, before, before_complete)
+                    def invoke(_s: Any = session) -> Any:
+                        return _s.execute(code, timeout)
+            except Exception as exc:  # noqa: BLE001 — a broken registry is an error,
+                return ToolResult(  # not a crash
+                    ok=False,
+                    error=f"repl session lookup failed: {type(exc).__name__}: {exc}",
+                )
+
+            # Taken BEFORE anything runs, so the created-file diff is honest.
+            before, before_complete = await self._snapshot(workspace)
+
+            try:
+                call = invoke()
+                if inspect.isawaitable(call):
+                    payload = await asyncio.wait_for(
+                        call, timeout=timeout + _TIMEOUT_GRACE_S
+                    )
+                else:
+                    payload = call
+            except asyncio.TimeoutError:
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        f"the REPL did not return within {timeout:g}s (+grace). The "
+                        f"namespace may still be busy; keep the next call small."
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001 — registry/session blew up
+                return ToolResult(
+                    ok=False, error=f"repl execution failed: {type(exc).__name__}: {exc}"
+                )
+            if not isinstance(payload, dict):
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        "the REPL returned an unusable result "
+                        f"({type(payload).__name__}) — nothing was run"
+                    ),
+                )
+
+            return await self._shape(payload, workspace, before, before_complete)
+        finally:
+            if build_now:
+                from ..sandbox import room as _room
+
+                _room.pc_command_end(raw_sid, pc_token)
 
     async def _shape(
         self,
