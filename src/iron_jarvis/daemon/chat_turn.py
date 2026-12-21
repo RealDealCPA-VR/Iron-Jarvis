@@ -18619,10 +18619,10 @@ async def run_chat_turn(
         cost_source=_tally.cost_source,  # next leaps 46-a (lock-step)
         reply_trust=reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
     )
-    # Third plan CS8 + S4: `_persist_chat_usage` already launched its off-loop
-    # write task into `_usage_pending`; settled before returning `out` below
-    # (mirroring routes/chat.py's P0-8 placement) so it overlaps with the
-    # post-model awaits.
+    # Third plan CS8: written off the loop; settled immediately so a cancel
+    # during post-reply notices never loses the terminal COMPLETED row
+    # (v1.510.0 L6).
+    await settle_usage_writes(_usage_pending, turn_id=_usage_turn)
     # Reply honesty: if the model returned no final text but tools DID run
     # with output, synthesize a short summary from the last result rather
     # than the bare "(no reply)" placeholder (which reads like the turn did
