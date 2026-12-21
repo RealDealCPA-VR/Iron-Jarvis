@@ -56,6 +56,7 @@ CACHE_S = 5.0
 #: The kinds a :class:`SearchFolder` can be (the page names them in words).
 KIND_CHAT_FILES = "chat_files"
 KIND_PROJECT = "project"
+KIND_CLIENT = "client"
 KIND_ADDED = "added"
 
 
@@ -152,6 +153,62 @@ def _project_folders(engine: Any) -> list[tuple[Path, str]]:
     return out
 
 
+def _active_wall(engine: Any) -> "tuple[Any, Any] | None":
+    """Return ``(turn, cmap)`` when a Client Wall applies in this context,
+    or ``None`` on an owner screen or when no turn wall was set.
+
+    Fails closed (``TurnWall(ok=False, ...)``) if a turn wall is active and the
+    client map cannot be read, matching ``workmap/clients/wall.py``. Never raises."""
+    try:
+        from ..workmap.clients import TurnWall, store as _cstore, wall as _wall
+
+        if _wall.on_owner_screen():
+            return None
+        turn = _wall.inherited()
+        if turn is None:
+            return None
+        if not turn.ok or engine is None:
+            return (turn, _cstore.EMPTY_MAP)
+        try:
+            cmap = _wall.map_for(turn, _cstore.load_map(engine))
+        except Exception:  # noqa: BLE001 — unreadable map: fail closed
+            return (TurnWall(ok=False, folder_key=turn.folder_key, outside=turn.outside), _cstore.EMPTY_MAP)
+        return (turn, cmap)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wall_allows(active: "tuple[Any, Any] | None", path: Path) -> bool:
+    if active is None:
+        return True
+    try:
+        from ..workmap.clients import wall as _wall
+
+        turn, cmap = active
+        return bool(_wall.may_tell(turn, cmap, folder=str(path)))
+    except Exception:  # noqa: BLE001 — unsure: fail closed
+        return False
+
+
+def _client_folders(engine: Any) -> list[tuple[Path, str]]:
+    """Confirmed Client folders (``workmap/clients``), resolved and labelled."""
+    if engine is None:
+        return []
+    try:
+        from ..workmap.clients import store as _cstore
+
+        cmap = _cstore.load_map(engine)
+    except Exception:  # noqa: BLE001 — no client table yet / locked DB: none
+        return []
+    out: list[tuple[Path, str]] = []
+    for root in getattr(cmap, "confirmed", ()) or ():
+        path = _resolved(getattr(root, "folder", ""))
+        if path is not None:
+            name = str(getattr(root, "name", "") or path.name)
+            out.append((path, name))
+    return out
+
+
 def _drop_nested(folders: list[SearchFolder]) -> list[SearchFolder]:
     """Keep the outermost of nested folders (first one wins on a tie)."""
     kept: list[SearchFolder] = []
@@ -168,17 +225,21 @@ def _drop_nested(folders: list[SearchFolder]) -> list[SearchFolder]:
 def search_folders(config: Any, engine: Any = None) -> list[SearchFolder]:
     """The folders name and content search look in (see the module doc)."""
     home = _home_of(config)
+    wall_ctx = _active_wall(engine)
     offered: list[SearchFolder] = []
     chat = _chat_files(config)
-    if _usable(chat, home):
+    if _usable(chat, home) and _wall_allows(wall_ctx, chat):
         assert chat is not None
         offered.append(SearchFolder(chat, KIND_CHAT_FILES, "Iron Jarvis chat files"))
     for path, name in _project_folders(engine):
-        if _usable(path, home):
+        if _usable(path, home) and _wall_allows(wall_ctx, path):
             offered.append(SearchFolder(path, KIND_PROJECT, name))
+    for path, name in _client_folders(engine):
+        if _usable(path, home) and _wall_allows(wall_ctx, path):
+            offered.append(SearchFolder(path, KIND_CLIENT, name))
     for raw in added_folders(config):
         path = _resolved(raw)
-        if _usable(path, home):
+        if _usable(path, home) and _wall_allows(wall_ctx, path):
             assert path is not None
             offered.append(SearchFolder(path, KIND_ADDED, path.name or str(path)))
     return _drop_nested(offered)
@@ -214,10 +275,33 @@ class FolderPlan:
 
     def _key(self) -> Any:
         cfg = self.config
+        client_ver = 0
+        wall_key: Any = None
+        try:
+            from ..workmap.clients import store as _cstore, wall as _wall
+
+            client_ver = _cstore.current_version()
+            if _wall.on_owner_screen():
+                wall_key = "owner"
+            else:
+                inh = _wall.inherited()
+                if inh is not None:
+                    wall_key = (
+                        inh.ok,
+                        inh.owner,
+                        inh.spans,
+                        inh.named,
+                        inh.folder_key,
+                        inh.outside,
+                    )
+        except Exception:  # noqa: BLE001
+            pass
         return (
             tuple(added_folders(cfg)),
             str(getattr(cfg, "chat_files_root", "") or ""),
             str(getattr(cfg, "home", "") or ""),
+            client_ver,
+            wall_key,
         )
 
     def _cached(self, which: str, build) -> list[Path]:

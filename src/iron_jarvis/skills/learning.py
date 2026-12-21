@@ -43,6 +43,7 @@ import math
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -50,7 +51,7 @@ import yaml
 from sqlmodel import select
 
 from ..core.db import session_scope
-from ..core.ids import utcnow
+from ..core.ids import new_id, utcnow
 from ..core.logging import get_logger
 from ..core.models import Session, ToolInvocation
 from ..improvement.models import OutcomeRecord
@@ -592,6 +593,79 @@ class SkillLearningEngine:
             return
         for name in names:
             self._maybe_refine_candidate(sid, task, name)
+
+    def record_chat_use(
+        self,
+        skill_name: str,
+        *,
+        thread_id: str = "",
+        turn_id: str = "",
+        outcome: str | bool = "success",
+        now: datetime | None = None,
+    ) -> bool:
+        """Record that a skill was activated/used in Chat (``/skill`` playbook
+        or ``skill_load`` tool in either chat lane).
+
+        Writes a :class:`SkillUseRecord` and updates :class:`SkillStatRecord`
+        (``use_count``, ``score_sum``, ``success_count``, ``last_used_at``) so
+        :class:`~.curator.SkillCurator` sees active chat skills as used (never
+        auto-archiving them after 14 days) and ``improve/results.py`` can
+        measure them.
+
+        Idempotent per ``(session_id, skill_name)``. Synchronous SQLite write —
+        async chat lanes call this off-loop via ``asyncio.to_thread``. Never
+        raises.
+        """
+        name = str(skill_name or "").strip()
+        if not name:
+            return False
+        tid = str(thread_id or "").strip()
+        turn = str(turn_id or "").strip()
+        if tid and turn:
+            sid = f"chat:{tid}:{turn}"
+        elif turn:
+            sid = f"chat:{turn}"
+        elif tid:
+            sid = f"chat:{tid}"
+        else:
+            sid = f"chat:{new_id('ct')}"
+        if isinstance(outcome, bool):
+            ok = outcome
+        else:
+            ok = str(outcome or "success").strip().lower() in (
+                "success", "ok", "completed", "true", "1",
+            )
+        score = 1.0 if ok else 0.0
+        when = now if now is not None else utcnow()
+        try:
+            with self._lock, session_scope(self.engine) as db:
+                existing = db.exec(
+                    select(SkillUseRecord).where(
+                        SkillUseRecord.session_id == sid,
+                        SkillUseRecord.skill_name == name,
+                    )
+                ).first()
+                if existing is not None:
+                    return False
+                db.add(SkillUseRecord(session_id=sid, skill_name=name, created_at=when))
+                s = db.get(SkillStatRecord, name) or SkillStatRecord(skill_name=name)
+                s.use_count += 1
+                s.score_sum += score
+                s.success_count += int(ok)
+                prev = s.last_used_at
+                if prev is None:
+                    s.last_used_at = when
+                else:
+                    prev_u = prev.astimezone(timezone.utc) if prev.tzinfo else prev.replace(tzinfo=timezone.utc)
+                    when_u = when.astimezone(timezone.utc) if when.tzinfo else when.replace(tzinfo=timezone.utc)
+                    if when_u >= prev_u:
+                        s.last_used_at = when
+                db.add(s)
+                db.commit()
+            return True
+        except Exception:  # noqa: BLE001 — telemetry must never break a chat turn
+            log.exception("skill chat use count failed for %s", name)
+            return False
 
     def record_injected(self, names: list[str], session_id: str = "") -> None:
         """Count an INJECTION (v1.297.0): ``SkillRegistry.inject`` put these

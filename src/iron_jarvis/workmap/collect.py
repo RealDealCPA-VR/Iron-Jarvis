@@ -67,6 +67,16 @@ JOURNAL_MAX = 2000
 UNTITLED = "(no title)"
 
 _IN_CHUNK = 400
+#: Bounded read of a Build › Code session's own ``events.jsonl``.
+HOSTED_LOG_MAX_BYTES = 2 * 1024 * 1024
+HOSTED_LOG_MAX_LINES = 5000
+
+_HOSTED_STOP_OUTCOME = {
+    "completed": "completed",
+    "failed": "failed",
+    "interrupted": "cancelled",
+    "max_turns": "completed_with_failures",
+}
 
 
 @dataclass
@@ -217,6 +227,123 @@ def _project_roots(db: Any) -> dict[str, str]:
     }
 
 
+def _known_folders(db: Any, extra: dict[str, str]) -> list[tuple[str, str]]:
+    """``[(folder_key, folder)]`` on record for phone-folder resolution:
+    existing ``WorkEntry`` folders merged with the current pass's non-daemon
+    folders."""
+    from .models import WorkEntry
+
+    out: dict[str, str] = dict(extra)
+    try:
+        rows = list(db.exec(
+            select(WorkEntry.folder_key, func.min(WorkEntry.folder))
+            .where(WorkEntry.folder_key != "")
+            .group_by(WorkEntry.folder_key)
+            .limit(5000)
+        ))
+        for _fk, shown in rows:
+            home = keys.home_folder(str(shown or "").strip())
+            key = keys.folder_key(home)
+            if key and key not in out:
+                out[key] = home
+    except Exception:  # noqa: BLE001 — degrade to extra folders only
+        pass
+    return list(out.items())
+
+
+def _match_phone_folder(folders: list[tuple[str, str]], text: str) -> str:
+    """Apply ``phone_folder``'s strict name rule to ``text`` against ``folders``
+    (in memory, no nested DB read). Never logs message text."""
+    from . import phone_folder as _pf
+
+    toks = _pf._tokens(text)
+    if not any(t != _pf.BREAK for t in toks):
+        return ""
+    named = keys.named_words(str(text or "")[: _pf.TEXT_MAX])
+    at: dict[str, list[int]] = {}
+    for n, t in enumerate(toks):
+        at.setdefault(t, []).append(n)
+    found: list[tuple[int, int, str, str]] = []
+    for key, shown in folders:
+        label = keys.folder_name(shown)
+        pointing = keys.words(label) - keys.GENERIC_FOLDER_WORDS
+        if not pointing:
+            continue
+        name = _pf._tokens(label)
+        if not name or _pf.BREAK in name:
+            continue
+        k = len(name)
+        for i in at.get(name[0], ()):
+            j = i + k
+            if toks[i:j] == name and _pf._named_at(toks, i, j, [w for w in name if w in pointing], named):
+                found.append((i, j, key, shown))
+    kept = [
+        m for m in found
+        if not any(
+            o is not m and o[0] <= m[0] and m[1] <= o[1] and (o[0], o[1]) != (m[0], m[1])
+            for o in found
+        )
+    ]
+    places = {key: shown for _i, _j, key, shown in kept}
+    return next(iter(places.values())) if len(places) == 1 else ""
+
+
+def _resolve_phone_folder(
+    db: Any,
+    setup_json: Any,
+    project_id: Any,
+    ref: str,
+    roots: dict[str, str],
+    folders: list[tuple[str, str]],
+) -> str:
+    """Resolve a folder for a daemon (phone) chat thread ONLY when a folder
+    was resolved: explicit ``phone_folder`` / ``resolved_folder`` in
+    ``setup_json``, a project root via ``project_id``, or a user message in
+    the thread that names exactly ONE folder on record (via ``phone_folder``'s
+    rule and Client Wall gate). Plain ``workspace_dir`` on a daemon thread is
+    NOT a resolved work folder and stays excluded. Never logs message words."""
+    setup = _json(setup_json)
+    if isinstance(setup, dict):
+        for key in ("phone_folder", "resolved_folder"):
+            explicit = str(setup.get(key) or "").strip()
+            if explicit:
+                return explicit
+    proj = roots.get(str(project_id or ""), "")
+    if proj:
+        return proj
+    if not folders:
+        return ""
+    got = db.exec(select(ChatThreadRecord.messages_json).where(ChatThreadRecord.id == ref)).first()
+    data = _json(got)
+    if not isinstance(data, list):
+        return ""
+    user_texts = [
+        str(m.get("content") or "").strip()
+        for m in reversed(data)
+        if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip()
+    ]
+    if not user_texts:
+        return ""
+    engine = db.get_bind()
+    from .clients import wall
+
+    for text in user_texts[:10]:
+        candidate = _match_phone_folder(folders, text)
+        if not candidate:
+            continue
+        turn, cmap = wall.turn_and_map(engine, candidate, text)
+        if not turn.ok:
+            return ""
+        named = {"client:" + str(cid) for cid in turn.named}
+        if turn.owner is not None and turn.owner not in named:
+            continue
+        said = wall.names_in(cmap, keys.folder_name(candidate))
+        if said is None or not said <= named:
+            continue
+        return candidate
+    return ""
+
+
 # --------------------------------------------------------------------------- #
 # chats and Chat › Code sessions (one table)
 # --------------------------------------------------------------------------- #
@@ -237,9 +364,12 @@ def thread_candidates(db: Any, roots: dict[str, str],
     )
     rows = list(db.exec(stmt))
     out: list[Candidate] = []
+    daemon_rows: list[tuple[Any, ...]] = []
+    seen_folders: dict[str, str] = {}
     for tid, updated, surface, setup_json, project_id, archived, owner, title in rows:
         if str(owner or "") == "daemon":
-            continue  # a phone conversation: no folder of its own
+            daemon_rows.append((tid, updated, surface, setup_json, project_id, archived, owner, title))
+            continue
         build_thread = str(surface or "") == BUILD_SURFACE
         row = SimpleNamespace(setup_json=setup_json or "")
         if build_thread and is_hidden(row):
@@ -255,6 +385,10 @@ def thread_candidates(db: Any, roots: dict[str, str],
         folder = str(folder or "").strip()
         if not folder:
             continue
+        home_f = keys.home_folder(folder)
+        fk = keys.folder_key(home_f)
+        if fk and fk not in seen_folders:
+            seen_folders[fk] = home_f
         # H-17: a saved setup that cannot be parsed is Local only (fail
         # closed): its title and recap are never told to work off this PC.
         local = bool(setup_local_only_or_unread(setup_json or ""))
@@ -302,6 +436,51 @@ def thread_candidates(db: Any, roots: dict[str, str],
             }
 
         out.append(Candidate(f"{kind}:{ref}", kind, ref, stamp, build))
+
+    if daemon_rows:
+        known = _known_folders(db, seen_folders)
+        for tid, updated, _surface, setup_json, project_id, archived, _owner, title in daemon_rows:
+            ref = str(tid)
+            folder = _resolve_phone_folder(db, setup_json, project_id, ref, roots, known)
+            if not folder:
+                continue  # non-folder phone turn stays excluded
+            local = bool(setup_local_only_or_unread(setup_json or ""))
+            is_archived = archived is not None
+            stamp = (
+                f"phone|{_iso(updated)}|{folder}|{int(local)}|{int(is_archived)}"
+                f"|{keys.clean_line(title, TITLE_CHARS)}"
+            )
+
+            def build_phone(db2: Any, *, ref=ref, folder=folder, local=local,
+                            project_id=project_id, updated=updated,
+                            is_archived=is_archived) -> "dict[str, Any] | None":
+                got = db2.exec(
+                    select(T.title, T.messages_json, T.created_at).where(T.id == ref)
+                ).first()
+                if not got:
+                    return None
+                title2, messages_json, created = got
+                replied, pairs = replied_and_files(messages_json)
+                if not replied:
+                    return None
+                files_json, total = _files_value(pairs)
+                words = _one_line(title2, TITLE_CHARS)
+                return {
+                    "title": words or UNTITLED,
+                    "folder": storable_text(folder),
+                    "folder_key": storable_text(keys.folder_key(folder)),
+                    "project_id": str(project_id) if project_id else None,
+                    "origin": "phone",
+                    "local_only": local,
+                    "archived": is_archived,
+                    "files_json": files_json,
+                    "files_total": total,
+                    "started_at": _naive(created),
+                    "updated_at": _naive(updated) or _now(),
+                }
+
+            out.append(Candidate(f"{KIND_CHAT}:{ref}", KIND_CHAT, ref, stamp, build_phone))
+
     return out, len(rows) < SCAN_MAX
 
 
@@ -314,7 +493,72 @@ def _hosted_table(db: Any) -> bool:
     return bool(inspect(db.get_bind()).has_table("hostedsessionrecord"))
 
 
-def hosted_candidates(db: Any) -> tuple[list[Candidate], bool]:
+def _hosted_log_path(home: Any, sid: str) -> Any:
+    if not home or not sid:
+        return None
+    from ..hosted.events import session_dir
+
+    return session_dir(home, sid) / "events.jsonl"
+
+
+def _hosted_log_stamp(home: Any, sid: str) -> str:
+    """Cheap file stat for a hosted session's event log ("" when missing)."""
+    path = _hosted_log_path(home, sid)
+    if path is None:
+        return ""
+    try:
+        st = path.stat()
+        return f"{st.st_size}.{st.st_mtime_ns}"
+    except OSError:
+        return ""
+
+
+def _hosted_log_facts(home: Any, sid: str, folder: str, last_error: str = "") -> tuple[list[tuple[str, str]], str]:
+    """Read touched files ``[(path, "made" | "changed")]`` and outcome from a
+    Build › Code session's own ``events.jsonl``, safely bounded. Never raises
+    when the log is missing, unreadable, or corrupt."""
+    path = _hosted_log_path(home, sid)
+    pairs: list[tuple[str, str]] = []
+    outcome = ""
+    if path is not None:
+        try:
+            st = path.stat()
+            with open(path, "rb") as fh:
+                if st.st_size > HOSTED_LOG_MAX_BYTES:
+                    fh.seek(st.st_size - HOSTED_LOG_MAX_BYTES)
+                    fh.readline()  # drop partial leading line
+                raw = fh.read(HOSTED_LOG_MAX_BYTES)
+            lines = raw.splitlines()[-HOSTED_LOG_MAX_LINES:]
+            for line in lines:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if etype == "tool" and ev.get("kind") in ("edit", "write"):
+                    if ev.get("status") != "done":
+                        continue
+                    fpath = str(ev.get("path") or "").strip()
+                    if not fpath or fpath.startswith("\\\\") or fpath.startswith("//"):
+                        continue
+                    how = "made" if ev.get("kind") == "write" else "changed"
+                    pairs.append((_under(folder, fpath), how))
+                elif etype == "done":
+                    stop = str(ev.get("stop") or "").strip().lower()
+                    if stop in _HOSTED_STOP_OUTCOME:
+                        outcome = _HOSTED_STOP_OUTCOME[stop]
+        except OSError:
+            pass
+        except Exception:  # noqa: BLE001 — never crash collection on a bad log
+            log.debug("work record: hosted event log %s could not be parsed", sid, exc_info=True)
+    if not outcome and str(last_error or "").strip():
+        outcome = "failed"
+    return pairs, outcome
+
+
+def hosted_candidates(db: Any, *, home: Any = None) -> tuple[list[Candidate], bool]:
     try:
         from ..hosted.models import HostedSessionRecord as H
         from ..hosted.words import LABELS
@@ -325,7 +569,7 @@ def hosted_candidates(db: Any) -> tuple[list[Candidate], bool]:
         return [], True
     stmt = (
         select(H.id, H.harness, H.folder, H.title, H.updated_at, H.created_at, H.handed_from,
-               H.archived_at, H.harness_session_id, H.git_json)
+               H.archived_at, H.harness_session_id, H.git_json, H.last_error)
         .order_by(H.updated_at.desc(), literal_column("rowid").desc())  # type: ignore[attr-defined]
         .limit(SCAN_MAX)
     )
@@ -333,7 +577,7 @@ def hosted_candidates(db: Any) -> tuple[list[Candidate], bool]:
     from ..hosted.session_git import checkout_from
 
     out: list[Candidate] = []
-    for sid, harness, folder, title, updated, created, handed_from, archived, tool_sid, git_json in rows:
+    for sid, harness, folder, title, updated, created, handed_from, archived, tool_sid, git_json, last_error in rows:
         # 22-b: a session on its own branch is work in the folder the user
         # PICKED, never in its own copy of it.
         folder = checkout_from(folder, git_json).strip()
@@ -346,17 +590,25 @@ def hosted_candidates(db: Any) -> tuple[list[Candidate], bool]:
         words = _one_line(title, TITLE_CHARS) or UNTITLED
         keep_home = str(harness or "") not in VENDOR_TOOLS
         is_archived = archived is not None
-        stamp = f"{_iso(updated)}|{folder}|{int(is_archived)}|{words}"
+        err_flag = int(bool(str(last_error or "").strip()))
+        log_stamp = _hosted_log_stamp(home, ref)
+        stamp = f"{_iso(updated)}|{folder}|{int(is_archived)}|{err_flag}|{log_stamp}|{words}"
 
-        def build(_db: Any, *, folder=folder, tool=tool, words=words, keep_home=keep_home,
-                  updated=updated, created=created, is_archived=is_archived) -> dict[str, Any]:
+        def build(_db: Any, *, ref=ref, home=home, folder=folder, tool=tool, words=words,
+                  keep_home=keep_home, updated=updated, created=created,
+                  is_archived=is_archived, last_error=last_error) -> dict[str, Any]:
+            pairs, outcome = _hosted_log_facts(home, ref, folder, str(last_error or ""))
+            files_json, total = _files_value(pairs)
             return {
                 "title": words,
                 "folder": storable_text(folder),
                 "folder_key": storable_text(keys.folder_key(folder)),
                 "tool": tool,
+                "outcome": outcome,
                 "keep_home": keep_home,
                 "archived": is_archived,
+                "files_json": files_json,
+                "files_total": total,
                 "started_at": _naive(created),
                 "updated_at": _naive(updated) or _now(),
             }
@@ -474,6 +726,100 @@ def run_candidates(db: Any, roots: dict[str, str], home: Any,
                 "note": _one_line(summary, NOTE_CHARS),
                 "started_at": _naive(created),
                 "updated_at": _naive(finished) or _naive(created) or _now(),
+            }
+
+        out.append(Candidate(f"{KIND_RUN}:{ref}", KIND_RUN, ref, stamp, build))
+    return out, len(rows) < RUN_SCAN_MAX
+
+
+def _workflow_table(db: Any) -> bool:
+    try:
+        return bool(inspect(db.get_bind()).has_table("workflowrunrecord"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _workflow_note(outputs_json: Any, steps_json: Any) -> str:
+    """Short bounded summary line from a completed workflow's outputs or steps."""
+    outputs = _json(outputs_json)
+    if isinstance(outputs, dict):
+        parts: list[str] = []
+        for k, v in list(outputs.items())[:4]:
+            val = " ".join(str(v or "").split())
+            if val:
+                parts.append(f"{k}: {val[:80]}")
+        if parts:
+            return _one_line("; ".join(parts), NOTE_CHARS)
+    steps = _json(steps_json)
+    if isinstance(steps, list) and steps:
+        n = len(steps)
+        return _one_line(f"Completed {n} workflow step{'' if n == 1 else 's'}.", NOTE_CHARS)
+    return ""
+
+
+def workflow_candidates(
+    db: Any, roots: dict[str, str], journal: dict[str, tuple[int, int]],
+) -> tuple[list[Candidate], bool]:
+    """Completed, non-rehearsal ``WorkflowRunRecord`` rows that have a folder
+    (their own ``folder`` or their ``project_id``'s root)."""
+    if not _workflow_table(db):
+        return [], True
+    try:
+        from ..workflows.models import WorkflowRunRecord as W
+        from ..workflows.models import real_runs
+    except Exception:  # noqa: BLE001
+        return [], True
+    stmt = (
+        select(W.id, W.workflow_name, W.status, W.project_id, W.folder, W.local_only,
+               W.started_at, W.finished_at, W.session_ids_json)
+        .where(W.status == "completed")
+        .where(real_runs())
+        .order_by(W.finished_at.desc(), literal_column("rowid").desc())  # type: ignore[attr-defined]
+        .limit(RUN_SCAN_MAX)
+    )
+    rows = list(db.exec(stmt))
+    out: list[Candidate] = []
+    for wid, wf_name, status, project_id, wf_folder, local_only, started, finished, sids_json in rows:
+        folder = str(wf_folder or "").strip() or roots.get(str(project_id or ""), "")
+        if not folder:
+            continue
+        ref = str(wid)
+        local = bool(local_only)
+        sids = [str(s) for s in (_json(sids_json) or []) if isinstance(s, str) and s.strip()]
+        jn_n = sum(journal.get(s, (0, 0))[0] for s in sids)
+        jn_u = sum(journal.get(s, (0, 0))[1] for s in sids)
+        name_clean = _one_line(wf_name, TITLE_CHARS)
+        stamp = f"wf|{status}|{_iso(finished)}|{folder}|{int(local)}|{jn_n}.{jn_u}|{name_clean}"
+
+        def build(db2: Any, *, ref=ref, folder=folder, project_id=project_id, local=local,
+                  started=started, finished=finished) -> "dict[str, Any] | None":
+            got = db2.exec(
+                select(W.workflow_name, W.outputs_json, W.steps_json, W.session_ids_json)
+                .where(W.id == ref)
+            ).first()
+            if not got:
+                return None
+            wf_name2, outputs_json, steps_json, sids_json2 = got
+            step_sids = [str(s) for s in (_json(sids_json2) or []) if isinstance(s, str) and s.strip()]
+            pairs: list[tuple[str, str]] = []
+            for sid in step_sids[:50]:
+                pairs += journal_files(db2, sid, folder)
+            files_json, total = _files_value(pairs)
+            label = _one_line(wf_name2, TITLE_CHARS)
+            title = _one_line(f"Workflow: {label}" if label else "", TITLE_CHARS) or UNTITLED
+            return {
+                "title": title,
+                "folder": storable_text(folder),
+                "folder_key": storable_text(keys.folder_key(folder)),
+                "project_id": str(project_id) if project_id else None,
+                "origin": f"workflow:{_one_line(wf_name2, 80)}" if wf_name2 else "workflow",
+                "outcome": "completed",
+                "local_only": local,
+                "files_json": files_json,
+                "files_total": total,
+                "note": _workflow_note(outputs_json, steps_json),
+                "started_at": _naive(started),
+                "updated_at": _naive(finished) or _naive(started) or _now(),
             }
 
         out.append(Candidate(f"{KIND_RUN}:{ref}", KIND_RUN, ref, stamp, build))
@@ -644,19 +990,26 @@ def candidates(db: Any, *, home: Any = None) -> tuple[list[Candidate], set[str]]
     except Exception:  # noqa: BLE001
         log.debug("work record: the chats could not be read", exc_info=True)
     try:
-        got, whole = hosted_candidates(db)
+        got, whole = hosted_candidates(db, home=home)
         out += got
         if whole:
             complete.add(KIND_TOOL_CODE)
     except Exception:  # noqa: BLE001
         log.debug("work record: the Build coding sessions could not be read", exc_info=True)
+    run_whole = False
+    wf_whole = False
     try:
-        got, whole = run_candidates(db, roots, home, journal)
+        got, run_whole = run_candidates(db, roots, home, journal)
         out += got
-        if whole:
-            complete.add(KIND_RUN)
     except Exception:  # noqa: BLE001
         log.debug("work record: the agent runs could not be read", exc_info=True)
+    try:
+        got, wf_whole = workflow_candidates(db, roots, journal)
+        out += got
+    except Exception:  # noqa: BLE001
+        log.debug("work record: the workflow runs could not be read", exc_info=True)
+    if run_whole and wf_whole:
+        complete.add(KIND_RUN)
     try:
         got, whole = handed_candidates(db)
         out += got
@@ -730,6 +1083,20 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
                 # 14-b: a run's recap is about the run as it FINISHED.
                 "updated": _iso(finished),
             }
+    missing_runs = [r for r in refs if (KIND_RUN, r) not in out]
+    if missing_runs and _workflow_table(db):
+        from ..workflows.models import WorkflowRunRecord as W
+
+        for i in range(0, len(missing_runs), _IN_CHUNK):
+            stmt = select(W.id, W.local_only, W.finished_at).where(  # type: ignore[attr-defined]
+                W.id.in_(missing_runs[i : i + _IN_CHUNK])  # type: ignore[attr-defined]
+            )
+            for wid, local_only, finished in db.exec(stmt):
+                out[(KIND_RUN, str(wid))] = {
+                    "local_only": bool(local_only),
+                    "archived": False,
+                    "updated": _iso(finished),
+                }
     refs = by_kind.get(KIND_TOOL_CODE) or []
     if refs:
         from ..hosted.models import HostedSessionRecord as H
@@ -772,4 +1139,5 @@ __all__ = [
     "run_candidates",
     "source_exists",
     "thread_candidates",
+    "workflow_candidates",
 ]

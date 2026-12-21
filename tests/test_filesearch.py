@@ -11,6 +11,7 @@ import pytest
 from iron_jarvis.core.db import init_db, make_engine
 from iron_jarvis.core.events import EventBus
 from iron_jarvis.filesearch.service import (
+    MAX_FILE_BYTES,
     BadSearchPattern,
     FileSearchService,
     list_drives,
@@ -46,9 +47,11 @@ def tree(tmp_path: Path) -> Path:
     (root / ".git").mkdir()
     (root / ".git" / "config").write_text("[core]\nTODO_GITDATA\n", encoding="utf-8")
 
-    # A binary file + an oversized file — must not crash searches.
+    # A binary file + an oversized file (> MAX_FILE_BYTES) — must not crash searches.
     (root / "blob.bin").write_bytes(b"\x00\x01\x02TODO\x00binary")
-    (root / "big.log").write_text("TODO " * 300_000, encoding="utf-8")  # > 1 MiB
+    with open(root / "big.log", "wb") as fh:
+        fh.seek(MAX_FILE_BYTES)
+        fh.write(b"TODO\n")
     return root
 
 

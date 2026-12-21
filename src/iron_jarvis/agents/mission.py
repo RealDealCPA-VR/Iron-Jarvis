@@ -2292,6 +2292,43 @@ def mission_view(platform: Any, session_id: str) -> dict[str, Any] | None:
             worklist = None
 
     finished = sum(1 for m in out_members if m["status"] == "done")
+    deliverable_text = (
+        root.summary
+        if root.status
+        in (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED)
+        else ""
+    )
+    deliverable_docs = documents[:30]
+    deliverable_verification: dict[str, Any] | None = None
+    if (
+        deliverable_docs
+        and root.status
+        in (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED)
+    ):
+        try:
+            from ..deliverables.check import verify_files_summary
+
+            root_ws = Path(root.workspace_path) if str(root.workspace_path or "").strip() else None
+            ver = verify_files_summary(deliverable_docs, root=root_ws, strict_missing=False)
+            if ver["checked"] > 0:
+                deliverable_verification = ver
+                if not ver["ok"] and ver["note"]:
+                    marker = "_Deliverables check (Iron Jarvis looked on disk, not at the plan):_"
+                    if marker not in str(deliverable_text or ""):
+                        deliverable_text = f"{deliverable_text or ''}{ver['note']}"
+        except Exception:  # noqa: BLE001 — verification never breaks mission_view
+            deliverable_verification = None
+
+    deliverable_payload: dict[str, Any] = {
+        # The coordinator's own answer, once it HAS one. A running
+        # session's summary is only the create-time folder note, if any.
+        "text": deliverable_text,
+        "documents": deliverable_docs,
+        "worklist": worklist,
+    }
+    if deliverable_verification is not None:
+        deliverable_payload["verification"] = deliverable_verification
+
     return {
         "found": True,
         "session": {
@@ -2334,19 +2371,63 @@ def mission_view(platform: Any, session_id: str) -> dict[str, Any] | None:
         "members": out_members,
         "progress": {"done": finished, "total": len(out_members)},
         "activity": lines,
-        "deliverable": {
-            # The coordinator's own answer, once it HAS one. A running
-            # session's summary is only the create-time folder note, if any.
-            "text": (
-                root.summary
-                if root.status
-                in (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED)
-                else ""
-            ),
-            "documents": documents[:30],
-            "worklist": worklist,
-        },
+        "deliverable": deliverable_payload,
     }
+
+
+def verify_mission_deliverables(
+    engine: Any,
+    session_id: str,
+    *,
+    extra_paths: Any = (),
+    deadline_s: float = 15.0,
+) -> dict[str, Any]:
+    """Verify every file produced by a mission coordinator and all its team
+    members on disk using ``deliverables/check.py``.
+
+    BLOCKING (SQLite read + disk checks): callers on the event loop hop via
+    ``asyncio.to_thread``. Zero disk overhead when the mission produced no
+    files. Never raises.
+    """
+    from ..deliverables.check import verify_files_summary
+
+    empty = {
+        "checked": 0,
+        "ok": True,
+        "failed": [],
+        "files": [],
+        "outside_changes": [],
+        "note": "",
+    }
+    try:
+        root_ws: Path | None = None
+        all_paths: list[str] = []
+        with session_scope(engine) as db:
+            root = db.get(Session, session_id)
+            if root is not None:
+                ws = str(root.workspace_path or "").strip()
+                root_ws = Path(ws) if ws else None
+                members, _runs = _walk(db, session_id)
+                sessions_map = {root.id: root, **{m.id: m for m in members}}
+                team_docs = _team_documents(db, sessions_map)
+                for sid in (root.id, *(m.id for m in members)):
+                    for f in team_docs.get(sid) or ():
+                        if f not in all_paths:
+                            all_paths.append(f)
+        for ep in (extra_paths or ()):
+            text = str(ep or "").strip()
+            if text and text not in all_paths:
+                all_paths.append(text)
+        if not all_paths:
+            return empty
+        return verify_files_summary(
+            all_paths,
+            root=root_ws,
+            deadline_s=deadline_s,
+            strict_missing=False,
+        )
+    except Exception:  # noqa: BLE001 — verification never breaks a run
+        return empty
 
 
 def missions_waiting(platform: Any, db, root_ids: list[str]) -> set[str]:

@@ -49,8 +49,18 @@ DEFAULT_IGNORE: frozenset[str] = frozenset(
     {".git", "node_modules", ".venv", ".ironjarvis", "__pycache__", ".next", "dist", "build"}
 )
 
-#: Files larger than this are treated as non-text and skipped (1 MiB).
-MAX_FILE_BYTES = 1_000_000
+#: Files larger than this are treated as non-text and skipped (75 MiB — large
+#: enough for real tax returns, K-1 packets, scanned PDFs, and multi-tab Excel
+#: workbooks while still bounding memory on multi-gigabyte media/archives).
+MAX_FILE_BYTES = 75 * 1024 * 1024
+
+#: Opening bytes inspected for UTF-16 BOM / NUL binary sniffing before reading a
+#: large non-document file into memory.
+_SNIFF_BYTES = 8192
+
+#: Document formats whose full paths (up to :data:`MAX_FILE_BYTES`) are handed
+#: directly to :func:`iron_jarvis.documents.extract_text`.
+_DOCUMENT_SUFFIXES: frozenset[str] = frozenset({".pdf", ".docx", ".xlsx", ".pptx", ".xls"})
 
 #: Lines per chunk when embedding files for semantic search.
 _CHUNK_LINES = 40
@@ -200,7 +210,7 @@ class SearchNotes:
         if self.oversize:
             parts.append(
                 f"[{self.oversize} file(s) skipped as oversize (over "
-                f"{MAX_FILE_BYTES // 1_000_000} MB each). This search did NOT cover "
+                f"{MAX_FILE_BYTES // (1024 * 1024)} MB each). This search did NOT cover "
                 f"them; open one directly with read_file if it matters.]"
             )
         if self.not_indexed:
@@ -248,18 +258,18 @@ def _decode_text(data: bytes) -> str:
 
 
 def list_drives() -> list[dict]:
-    """Enumerate the local roots a user may target with a search.
+    """Enumerate the local and mapped-network roots a user may target with a search.
 
-    On Windows: every existing drive letter ``C:\\`` .. ``Z:\\`` (discovered via
-    ``psutil.disk_partitions`` when available, then probed directly as a
-    fallback) plus the user's home directory. On POSIX: the filesystem root and
-    home. Both then add the Documents folder (label ``"Documents"``, v1.445.0). Returns ``[{"path", "label"}, ...]`` and only ever includes roots that
-    actually exist, so the current drive is always present.
+    Delegates drive and persistent ``HKCU\\Network`` UNC mapping discovery (with
+    ``kind`` badges: ``local`` / ``network`` / ``removable``) to
+    :func:`iron_jarvis.fsbrowser.browser.drives`, keeping a direct probe fallback
+    if ``fsbrowser`` is unavailable, then adds the user's Documents folder
+    (label ``"Documents"``, v1.445.0).
     """
     drives: list[dict] = []
     seen: set[str] = set()
 
-    def _add(path: str, label: str) -> None:
+    def _add(path: str, label: str, *, kind: str | None = None) -> None:
         try:
             p = Path(path)
             exists = p.exists()
@@ -271,24 +281,39 @@ def list_drives() -> list[dict]:
         if key in seen:
             return
         seen.add(key)
-        drives.append({"path": path, "label": label})
+        entry: dict[str, str] = {"path": path, "label": label}
+        if kind is not None:
+            entry["kind"] = kind
+        drives.append(entry)
 
-    if os.name == "nt":
-        try:
-            import psutil
+    loaded_browser = False
+    try:
+        from ..fsbrowser.browser import drives as _browser_drives
 
-            for part in psutil.disk_partitions(all=False):
-                mp = part.mountpoint  # e.g. "C:\\"
-                _add(mp, mp.rstrip("\\/") or mp)
-        except Exception:  # noqa: BLE001 — psutil missing/refusing must not crash
-            pass
-        # Probe drive letters directly as a fallback / for completeness.
-        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
-            _add(f"{letter}:\\", f"{letter}:")
-        _add(str(Path.home()), "Home")
-    else:
-        _add("/", "/")
-        _add(str(Path.home()), "Home")
+        for item in _browser_drives():
+            path = str(item.get("path") or "")
+            if not path:
+                continue
+            label = str(item.get("label") or path)
+            kind = str(item.get("kind") or "local")
+            key = str(Path(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            drives.append({"path": path, "label": label, "kind": kind})
+        loaded_browser = True
+    except Exception:  # noqa: BLE001 — fallback to direct probe if fsbrowser fails
+        loaded_browser = False
+
+    if not loaded_browser:
+        if os.name == "nt":
+            for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                _add(f"{letter}:\\", f"{letter}:", kind="local")
+            _add(str(Path.home()), "Home", kind="local")
+        else:
+            _add("/", "/", kind="local")
+            _add(str(Path.home()), "Home", kind="local")
+
     # v1.445.0: the user's Documents folder (the Known Folder, so OneDrive's
     # moved one), so the File Search page can offer "Also search Documents"
     # by its real path. Never raises; skipped when it is the home folder.
@@ -516,8 +541,9 @@ class FileSearchService:
         except OSError:
             return None
         # Office / PDF documents: extract their text so content search reaches
-        # inside PDFs, Word, Excel, and PowerPoint instead of skipping them.
-        if path.suffix.lower() in {".pdf", ".docx", ".xlsx", ".pptx"}:
+        # inside PDFs, Word, Excel, and PowerPoint (up to MAX_FILE_BYTES)
+        # instead of skipping them.
+        if path.suffix.lower() in _DOCUMENT_SUFFIXES:
             try:
                 from ..documents import extract_text
 
@@ -528,25 +554,38 @@ class FileSearchService:
                 if notes is not None:
                     notes.unreadable += 1
                 return None
+        # Non-document files: sniff the opening 8 KB BEFORE loading up to 75 MB
+        # into memory so large binary blobs (archives, media, databases) are
+        # skipped without allocating megabytes of RAM.
         try:
-            data = path.read_bytes()
+            with open(path, "rb") as fh:
+                head = fh.read(_SNIFF_BYTES)
+                # UTF-16 BEFORE the NUL sniff (v1.232.0, audit T7): every other
+                # byte of a UTF-16 file IS a NUL, so a log PowerShell 5.1 wrote
+                # with ``>`` read as binary and was invisible to search.
+                is_utf16 = head[:2] in (b"\xff\xfe", b"\xfe\xff")
+                if not is_utf16 and b"\x00" in head:
+                    return None
+                rest = fh.read(MAX_FILE_BYTES - len(head) + 1)
         except (OSError, PermissionError, ValueError):
             # A locked handle or a denied ACL is a hole in the answer too.
             if notes is not None:
                 notes.unreadable += 1
             return None
-        # UTF-16 BEFORE the NUL sniff (v1.232.0, audit T7): every other byte
-        # of a UTF-16 file IS a NUL, so a log PowerShell 5.1 wrote with ``>``
-        # read as binary and was invisible to search. The BOM says what it is.
-        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        if len(head) + len(rest) > MAX_FILE_BYTES:
+            if notes is not None:
+                notes.oversize += 1
+            return None
+        if not is_utf16 and b"\x00" in rest:  # cheap binary sniff
+            return None
+        data = head + rest
+        if is_utf16:
             try:
                 return data.decode("utf-16")
             except UnicodeDecodeError:
                 if notes is not None:
                     notes.unreadable += 1
                 return None
-        if b"\x00" in data:  # cheap binary sniff
-            return None
         try:
             # NOT ``decode("utf-8")``. That silently dropped every cp1252/latin-1
             # file — an Excel/QuickBooks/Lacerte CSV with a curly apostrophe or an

@@ -462,8 +462,11 @@ def test_the_loop_waits_first_once_a_day_and_never_while_a_reply_is_written():
 # never told
 # --------------------------------------------------------------------------- #
 def test_no_prompt_seam_reads_the_month_and_year_lines():
+    # Passive prompt seams never push rollups unasked; ``workmap/tools.py``
+    # (explicit ``work_history`` tool calls) reads them only behind the Client
+    # Wall and never on the phone or for another app (C3c).
     for path in [SRC / "daemon" / "chat_turn.py", SRC / "daemon" / "routes" / "chat.py",
                  SRC / "workmap" / "block.py", SRC / "workmap" / "clients" / "block.py",
-                 SRC / "workmap" / "lookup.py", SRC / "workmap" / "tools.py"]:
+                 SRC / "workmap" / "lookup.py"]:
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         assert "rollups" not in text and "workrollup" not in text.lower(), path

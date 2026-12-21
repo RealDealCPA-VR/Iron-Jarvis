@@ -893,3 +893,42 @@ def test_approve_traversal_name_stays_inside_skills_root(platform, learning):
     assert (home / "skills" / "evil" / "SKILL.md").is_file()
     assert not (home / "evil").exists()
     assert not (home.parent / "evil").exists()
+
+
+def test_record_chat_use_writes_use_and_stats_and_is_idempotent(platform, learning):
+    from datetime import datetime, timedelta, timezone
+    from iron_jarvis.improve.results import skill_outcomes
+
+    name = _add_user_skill(platform, name="weekly-brief")
+    t1 = datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc)
+    t2 = t1 + timedelta(days=2)
+
+    assert learning.record_chat_use(name, thread_id="thr_1", outcome="success", now=t1) is True
+    # Idempotent for the same thread_id when turn_id is omitted.
+    assert learning.record_chat_use(name, thread_id="thr_1", outcome="success", now=t1) is False
+    # Idempotent per (thread_id, turn_id).
+    assert learning.record_chat_use(name, thread_id="thr_1", turn_id="turn_2", outcome="success", now=t2) is True
+    assert learning.record_chat_use(name, thread_id="thr_1", turn_id="turn_2", outcome="success", now=t2) is False
+    assert learning.record_chat_use("   ", thread_id="thr_1") is False
+
+    uses = _rows(platform.engine, SkillUseRecord)
+    assert [(u.session_id, u.skill_name) for u in uses] == [
+        ("chat:thr_1", name),
+        ("chat:thr_1:turn_2", name),
+    ]
+    with session_scope(platform.engine) as db:
+        stat = db.get(SkillStatRecord, name)
+        assert stat is not None
+        assert stat.use_count == 2
+        assert stat.success_count == 2
+        assert stat.score_sum == 2.0
+        assert stat.last_used_at is not None
+
+    # improve/results.py reads SkillUseRecord rows for measurement.
+    outcomes = skill_outcomes(
+        platform.engine,
+        [name],
+        t1.replace(tzinfo=None) - timedelta(hours=1),
+        t2.replace(tzinfo=None) + timedelta(hours=1),
+    )
+    assert len(outcomes.get(name, [])) == 2

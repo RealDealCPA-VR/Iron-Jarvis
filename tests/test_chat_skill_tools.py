@@ -206,3 +206,75 @@ def test_an_unknown_skill_does_not_break_the_turn(tmp_path):
         messages=[SimpleNamespace(role="user", content="hi")],
     )
     assert _resolve_armed_tools(_deps(tmp_path), body) == ([], [])
+
+
+def test_slash_skill_records_chat_use_in_both_lanes_and_prevents_curator_archive(tmp_path):
+    import os
+    from datetime import datetime, timedelta, timezone
+    from sqlmodel import select
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.skills.curator import SkillCurator
+    from iron_jarvis.skills.learning_models import SkillStatRecord, SkillUseRecord
+    from iron_jarvis.skills.loader import SKILL_FILE, save_skill
+
+    client = _app(tmp_path)
+    platform = client.app.state.platform
+    skills_root = platform.config.home / "skills"
+    d = save_skill(
+        skills_root, "chat-agent-skill", "Run a chat playbook",
+        "1. Greet the user warmly.", created_by="agent",
+    )
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=20)).timestamp()
+    os.utime(d / SKILL_FILE, (old_ts, old_ts))
+    platform.skills.repopulate(platform.config.home, None)
+
+    curator = SkillCurator(
+        platform.config.home, platform.skills, platform.skill_learning, config=platform.config,
+    )
+    assert "chat-agent-skill" in {c["name"] for c in curator.candidates()}
+
+    # POST /chat lane records the skill use.
+    r_post = client.post("/chat", json={
+        "messages": [{"role": "user", "content": "hi"}],
+        "skill": "chat-agent-skill",
+        "thread_id": "thr_post",
+        "turn_id": "turn_post_1",
+        "auto_tools": False,
+    })
+    assert r_post.status_code == 200, r_post.text
+
+    # Re-sending the same turn_id is idempotent.
+    r_dup = client.post("/chat", json={
+        "messages": [{"role": "user", "content": "hi"}],
+        "skill": "chat-agent-skill",
+        "thread_id": "thr_post",
+        "turn_id": "turn_post_1",
+        "auto_tools": False,
+    })
+    assert r_dup.status_code == 200, r_dup.text
+
+    # Stream /chat/stream lane records the skill use too (lock-step).
+    r_stream = client.post("/chat/stream", json={
+        "messages": [{"role": "user", "content": "hi again"}],
+        "skill": "chat-agent-skill",
+        "thread_id": "thr_stream",
+        "turn_id": "turn_stream_1",
+        "auto_tools": False,
+    })
+    assert r_stream.status_code == 200, r_stream.text
+
+    with session_scope(platform.engine) as db:
+        uses = list(db.exec(
+            select(SkillUseRecord).where(SkillUseRecord.skill_name == "chat-agent-skill")
+        ))
+        stat = db.get(SkillStatRecord, "chat-agent-skill")
+        assert stat is not None
+        assert stat.use_count == 2
+        assert stat.last_used_at is not None
+
+    assert {u.session_id for u in uses} == {
+        "chat:thr_post:turn_post_1",
+        "chat:thr_stream:turn_stream_1",
+    }
+    # Curator no longer marks the active chat skill as an archive candidate.
+    assert "chat-agent-skill" not in {c["name"] for c in curator.candidates()}

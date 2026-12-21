@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -1826,6 +1827,289 @@ class RedactPiiTool(Tool):
         )
 
 
+#: Directories skipped during recursive ``batch_documents`` walks (lowercase).
+_BATCH_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        ".ironjarvis",
+        "__pycache__",
+        "node_modules",
+        ".next",
+        "dist",
+        "build",
+        ".cache",
+        ".idea",
+        ".vscode",
+        ".pytest_cache",
+        "$recycle.bin",
+        "system volume information",
+    }
+)
+#: Hard safety bounds for recursive ``batch_documents`` walks.
+_BATCH_MAX_WALK = 20_000
+_BATCH_MAX_DEPTH = 12
+
+
+def _is_batch_ignored_dir(name: str) -> bool:
+    return name.startswith(".") or name.casefold() in _BATCH_SKIP_DIRS
+
+
+def _has_batch_subfolders(folder: Path) -> bool:
+    """True if *folder* has at least one non-ignored child directory. BLOCKING."""
+    try:
+        for entry in folder.iterdir():
+            if entry.is_dir() and not _is_batch_ignored_dir(entry.name):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _sweep_recursive(
+    folder: Path,
+    max_files: int,
+    *,
+    include_images: bool = False,
+    max_walk: int = _BATCH_MAX_WALK,
+    max_depth: int = _BATCH_MAX_DEPTH,
+) -> tuple[list[Path], list[dict[str, str]]]:
+    """Recursively list supported documents under *folder*, pruning hidden and
+    system directories, honouring :func:`fs_read_ok`, enforcing root containment
+    and walk/depth limits, and recording every exclusion honestly. BLOCKING."""
+    from . import batch as _batch
+
+    root = folder.resolve()
+    max_files = max(1, int(max_files))
+    wanted = _batch.SWEEP_SUFFIXES_WITH_OCR if include_images else _batch.SWEEP_SUFFIXES
+    files: list[Path] = []
+    skipped: list[dict[str, str]] = []
+    walked = 0
+    capped = False
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        cur = Path(dirpath)
+        try:
+            rel_parts = cur.relative_to(root).parts
+        except ValueError:
+            dirnames[:] = []
+            continue
+        depth = len(rel_parts)
+
+        # Deterministically sort and prune hidden/system/denied/deep subdirs.
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames, key=lambda n: (n.casefold(), n)):
+            if _is_batch_ignored_dir(d):
+                continue
+            sub = cur / d
+            if depth >= max_depth:
+                skipped.append(
+                    {
+                        "file": str(sub),
+                        "reason": f"subfolder past max depth ({max_depth}) — not descended",
+                    }
+                )
+                continue
+            ok, reason = fs_read_ok(str(sub))
+            if not ok:
+                skipped.append({"file": str(sub), "reason": f"read denied: {reason}"})
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fn in sorted(filenames, key=lambda n: (n.casefold(), n)):
+            if fn.startswith(".") or fn.startswith("~$"):
+                continue
+            walked += 1
+            if walked > max_walk:
+                capped = True
+                dirnames[:] = []
+                break
+            p = cur / fn
+            try:
+                rp = p.resolve()
+                if not rp.is_relative_to(root):
+                    skipped.append(
+                        {"file": str(p), "reason": "escapes target folder — skipped"}
+                    )
+                    continue
+            except OSError:
+                continue
+            if p.suffix.lower() not in wanted:
+                skipped.append(
+                    {
+                        "file": str(p),
+                        "reason": f"unsupported type {p.suffix or p.name!r}",
+                    }
+                )
+                continue
+            ok, reason = fs_read_ok(str(p))
+            if not ok:
+                skipped.append({"file": str(p), "reason": f"read denied: {reason}"})
+                continue
+            files.append(p)
+        if capped:
+            break
+
+    if capped:
+        skipped.append(
+            {
+                "file": str(root),
+                "reason": (
+                    f"walk cap reached ({max_walk:,} files inspected) — "
+                    "run on a specific subfolder for complete coverage"
+                ),
+            }
+        )
+
+    files.sort(
+        key=lambda p: (
+            str(p.relative_to(root)).replace("\\", "/").casefold(),
+            str(p.relative_to(root)).replace("\\", "/"),
+        )
+    )
+    if len(files) > max_files:
+        for p in files[max_files:]:
+            skipped.append(
+                {
+                    "file": str(p),
+                    "reason": (
+                        f"over the max_files limit ({max_files}) — run the "
+                        "batch again with a higher max_files or on a subfolder"
+                    ),
+                }
+            )
+        files = files[:max_files]
+    return files, skipped
+
+
+async def _run_batch_recursive(
+    folder: Path,
+    out_dir: Path,
+    router: Any,
+    *,
+    instructions: str = "",
+    output: str = "both",
+    max_files: int = 25,
+    config: Any = None,
+    on_file: Any = None,
+) -> dict[str, Any]:
+    """Recursive twin of ``documents.batch.run_batch`` for nested client
+    folders (e.g. ``2025/K-1s/``, ``2025/Bank Statements/``), reusing the
+    pipeline's extraction, content-hash resume cache, and synthesis/QA steps."""
+    import inspect
+    from datetime import datetime, timezone
+
+    from . import batch as _batch
+    from .ocr import ocr_settings
+
+    extract_llm = synth_llm = None
+    if config is not None:
+        from ..providers.roles import resolve_role
+
+        manager = getattr(router, "manager", None)
+        extract_llm = resolve_role(
+            config, manager, "extract", fallback_provider=None, fallback_model=None
+        )
+        synth_llm = resolve_role(
+            config, manager, "synthesize", fallback_provider=None, fallback_model=None
+        )
+    formats = _batch._OUTPUT_FORMATS.get(str(output).strip().lower())
+    if formats is None:
+        raise ValueError(f"unknown output {output!r} — use xlsx, docx, or both")
+
+    ocr_on, _ocr_pages = ocr_settings(config)
+    root = folder.resolve()
+    files, skipped = await asyncio.to_thread(
+        _sweep_recursive, folder, max_files, include_images=ocr_on
+    )
+    ext_dir = out_dir / "extractions"
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    processed = 0
+    cached = 0
+    failed: list[dict[str, str]] = []
+    extractions: list[dict[str, Any]] = []
+    total = len(files)
+
+    async def _report(index: int, name: str, status: str) -> None:
+        if on_file is None:
+            return
+        try:
+            outcome = on_file(index, total, name, status)
+            if inspect.isawaitable(outcome):
+                await outcome
+        except Exception:  # noqa: BLE001
+            pass
+
+    for i, path in enumerate(files, start=1):
+        try:
+            rel_name = str(path.resolve().relative_to(root)).replace("\\", "/")
+        except ValueError:
+            rel_name = path.name
+        try:
+            sha = await asyncio.to_thread(_batch._sha256_file, path)
+            record_path = ext_dir / f"{_batch.slug_for(path)}.json"
+            record = _batch._load_cached(record_path, sha)
+            if record is not None:
+                cached += 1
+                extractions.append(record)
+                await _report(i, rel_name, "cached")
+                continue
+            extraction = await _batch.extract_one(
+                path, router, instructions, llm=extract_llm, config=config
+            )
+            st = path.stat()
+            record = {
+                "source": str(path),
+                "name": rel_name,
+                "mtime": st.st_mtime,
+                "size": st.st_size,
+                "sha256": sha,
+                "extracted_at": datetime.now(timezone.utc).isoformat(),
+                "extraction": extraction,
+            }
+            _batch._persist_record(record_path, record)
+            processed += 1
+            extractions.append(record)
+            await _report(i, rel_name, "extracted")
+        except Exception as exc:  # noqa: BLE001
+            failed.append({"file": str(path), "error": f"{type(exc).__name__}: {exc}"})
+            await _report(i, rel_name, "failed")
+
+    deliverable_paths: list[Path] = []
+    synthesis_errors: list[dict[str, str]] = []
+    qa: dict[str, Any] = {}
+    if extractions:
+        deliverable_paths, synthesis_errors, qa = await _batch.synthesize(
+            extractions,
+            router=router,
+            instructions=instructions,
+            out_dir=out_dir,
+            formats=formats,
+            failed=failed,
+            skipped=skipped,
+            llm=synth_llm,
+        )
+    elif files:
+        synthesis_errors.append(
+            {
+                "output": ",".join(formats),
+                "error": "no successful extractions — nothing to synthesize",
+            }
+        )
+    return {
+        "processed": processed,
+        "cached": cached,
+        "failed": failed,
+        "skipped": skipped,
+        "deliverables": [str(p) for p in deliverable_paths],
+        "synthesis_errors": synthesis_errors,
+        "qa": qa,
+        "extraction_dir": str(ext_dir),
+    }
+
+
 @marks_its_failures
 class BatchDocumentsTool(Tool):
     name = "batch_documents"
@@ -1835,17 +2119,17 @@ class BatchDocumentsTool(Tool):
     returns_untrusted_content = True  # digests of read files can carry planted text
     description = (
         "Process a WHOLE FOLDER of documents without blowing the context "
-        "window: each supported file (top level only; subfolders are reported, "
-        "not descended) is extracted ALONE — first ~12k characters per "
-        "document — into structured facts, persisted as JSON under the "
-        "workspace, then the "
-        "deliverable(s) are synthesized from those extractions — never from "
-        "raw document text. Re-running the same folder RESUMES: files whose "
-        "content hash is unchanged are not re-extracted. Per-file failures "
-        "are collected and reported, never fatal. Reads are policy-gated. "
-        "Every deliverable is QA-linted (empty sections, zero-row tables, "
-        "error cells...) with ONE bounded refinement round on errors; "
-        "per-deliverable results are reported under `qa`."
+        "window: each supported file (recursing into nested subfolders by "
+        "default; pass recursive=false for top level only) is extracted ALONE "
+        "— first ~12k characters per document — into structured facts, "
+        "persisted as JSON under the workspace, then the deliverable(s) are "
+        "synthesized from those extractions — never from raw document text. "
+        "Re-running the same folder RESUMES: files whose content hash is "
+        "unchanged are not re-extracted. Per-file failures are collected and "
+        "reported, never fatal. Reads are policy-gated. Every deliverable is "
+        "QA-linted (empty sections, zero-row tables, error cells...) with ONE "
+        "bounded refinement round on errors; per-deliverable results are "
+        "reported under `qa`."
     )
     input_schema = {
         "type": "object",
@@ -1869,6 +2153,12 @@ class BatchDocumentsTool(Tool):
             "max_files": {
                 "type": "number",
                 "description": "Max documents per run (default 25, cap 100)",
+            },
+            "recursive": {
+                "type": "boolean",
+                "description": (
+                    "Recurse into nested subfolders (default true; set false for top level only)"
+                ),
             },
         },
         "required": ["folder"],
@@ -1963,18 +2253,34 @@ class BatchDocumentsTool(Tool):
             # (writes are always workspace-confined, same as write_document),
             # keyed by the source folder so a re-run of the same folder RESUMES.
             out_dir = safe_path(ctx.workspace, f"batch/{_batch.slug_for(folder)}")
-            result = await _batch.run_batch(
-                folder,
-                out_dir,
-                self._router_resolver(),
-                instructions=str(args.get("instructions") or ""),
-                output=output,
-                max_files=max_files,
-                on_file=_on_file,
-                # Step-aware routing (v1.135.0): the live config carries
-                # model_roles so extraction/synthesis can resolve their roles.
-                config=ctx.config,
+            recursive = True if args.get("recursive") is None else bool(args.get("recursive"))
+            use_recursive = recursive and await asyncio.to_thread(
+                _has_batch_subfolders, folder
             )
+            if use_recursive:
+                result = await _run_batch_recursive(
+                    folder,
+                    out_dir,
+                    self._router_resolver(),
+                    instructions=str(args.get("instructions") or ""),
+                    output=output,
+                    max_files=max_files,
+                    on_file=_on_file,
+                    config=ctx.config,
+                )
+            else:
+                result = await _batch.run_batch(
+                    folder,
+                    out_dir,
+                    self._router_resolver(),
+                    instructions=str(args.get("instructions") or ""),
+                    output=output,
+                    max_files=max_files,
+                    on_file=_on_file,
+                    # Step-aware routing (v1.135.0): the live config carries
+                    # model_roles so extraction/synthesis can resolve their roles.
+                    config=ctx.config,
+                )
         except Exception as exc:  # noqa: BLE001 — a batch fails as a report, not a crash
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         ws = Path(ctx.workspace).resolve()

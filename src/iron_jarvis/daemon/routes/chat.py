@@ -5191,6 +5191,7 @@ async def chat_stream(
     # v1.417.0 (skill parity): the registry's skill, else the bound folder's
     # own (``chat_turn.turn_skill_async``). MIRROR NOTE (lock-step).
     _skill_early = await _chat_turn.turn_skill_async(d.platform, body)
+    _skill_turn_id = _chat_turn.skill_turn_key(body)
     if _skill_early is not None:
         # v1.417.0: Claude Code's own invocation (``skill_playbook``).
         _prep.start("skill", asyncio.to_thread(
@@ -5353,6 +5354,11 @@ async def chat_stream(
         # Release 7, fourth check: the person's own request, never shed with
         # the block: it rides at the end of the instructions.
         _prompt.skill(sk.name, _playbook)
+        # Count chat skill usage off-loop so SkillCurator does not auto-archive
+        # active chat skills after 14 days. MIRROR NOTE (lock-step): chat_turn.py.
+        await asyncio.to_thread(
+            _chat_turn.record_chat_skill_use, d.platform, sk.name, body, turn_id=_skill_turn_id,
+        )
 
     # CAPABILITY ROSTER (v1.139.0) + SAVED WORKFLOWS (v1.170.0), computed in
     # the grounding gather above and appended in their old place — after the
@@ -9109,6 +9115,17 @@ async def chat_stream(
                             continue
                         _label = ""  # (read by the finish check below)
                         if ran:
+                            if tc.name == "skill_load":
+                                _loaded_skill = str(
+                                    (getattr(result, "data", None) or {}).get("name")
+                                    or (tc.arguments or {}).get("name")
+                                    or ""
+                                ).strip()
+                                if _loaded_skill:
+                                    await asyncio.to_thread(
+                                        _chat_turn.record_chat_skill_use, d.platform, _loaded_skill,
+                                        body, turn_id=_skill_turn_id,
+                                    )
                             # v1.401.0 review: never the finish check's TEAM
                             # REVIEW's report — it is not in `tools_used`, so
                             # an empty reply's "Here is what <tools> returned"

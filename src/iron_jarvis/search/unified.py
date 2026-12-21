@@ -50,8 +50,40 @@ def query_words(q: str) -> list[str]:
     return [w for w in (q or "").lower().split() if len(w) >= 2][:6]
 
 
+def _active_wall(platform: Any) -> "tuple[Any, Any] | None":
+    """Return ``(turn, cmap)`` when a Client Wall applies in this context,
+    or ``None`` on an owner screen (e.g. ``GET /search/all``) or when no turn
+    wall is armed. Fails closed if the client map cannot be read."""
+    try:
+        from ..workmap.clients import TurnWall, store as _cstore, wall as _wall
+
+        if _wall.on_owner_screen():
+            return None
+        turn = _wall.inherited()
+        if turn is None:
+            return None
+        engine = getattr(platform, "engine", None)
+        if not turn.ok or engine is None:
+            return (turn, _cstore.EMPTY_MAP)
+        try:
+            cmap = _wall.map_for(turn, _cstore.load_map(engine))
+        except Exception:  # noqa: BLE001 — unreadable client map: fail closed
+            return (
+                TurnWall(ok=False, folder_key=turn.folder_key, outside=turn.outside),
+                _cstore.EMPTY_MAP,
+            )
+        return (turn, cmap)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def file_roots(platform: Any, project_id: str = "") -> list[tuple[Path, str | None]]:
     """``[(folder, owning project id or None)]``, active project first.
+
+    Covers active/all projects, ``config.chat_files_dir``, user-added
+    ``config.search_roots``, and confirmed Client folders (``workmap/clients``).
+    Never walks the app's own ``config.home``. Respects
+    :func:`workmap.clients.wall.may_tell` whenever a Client Wall applies.
     BLOCKING (database + disk)."""
     from sqlmodel import select
 
@@ -61,11 +93,30 @@ def file_roots(platform: Any, project_id: str = "") -> list[tuple[Path, str | No
 
     roots: list[tuple[Path, str | None]] = []
     seen: set[str] = set()
+    wall_ctx = _active_wall(platform)
 
-    def add(raw: Any, pid: str | None) -> None:
+    home: Path | None = None
+    try:
+        raw_home = getattr(getattr(platform, "config", None), "home", None)
+        if raw_home:
+            home = Path(raw_home).resolve()
+    except (OSError, ValueError):
+        home = None
+
+    def _in_home(rp: Path) -> bool:
+        if home is None:
+            return False
+        try:
+            return rp == home or rp.is_relative_to(home)
+        except (TypeError, ValueError):
+            return False
+
+    def add(raw: Any, pid: str | None, *, skip_home: bool = False) -> None:
         try:
             rp = Path(str(raw)).expanduser().resolve()
         except (OSError, ValueError):
+            return
+        if skip_home and _in_home(rp):
             return
         key = str(rp).lower()
         if key in seen or not rp.is_dir():
@@ -73,6 +124,14 @@ def file_roots(platform: Any, project_id: str = "") -> list[tuple[Path, str | No
         ok, _why = fs_read_ok(rp)
         if not ok:
             return
+        if wall_ctx is not None:
+            try:
+                from ..workmap.clients import wall as _wall
+
+                if not _wall.may_tell(wall_ctx[0], wall_ctx[1], folder=str(rp)):
+                    return
+            except Exception:  # noqa: BLE001 — unsure: fail closed
+                return
         seen.add(key)
         roots.append((rp, pid))
 
@@ -90,6 +149,28 @@ def file_roots(platform: Any, project_id: str = "") -> list[tuple[Path, str | No
         add(platform.config.chat_files_dir, None)
     except Exception:  # noqa: BLE001 — an unset Documents folder is not an error
         pass
+    # Include user-added File Search folders (config.search_roots).
+    try:
+        raw_roots = getattr(platform.config, "search_roots", None) or []
+        if isinstance(raw_roots, (list, tuple)):
+            for r in raw_roots:
+                if isinstance(r, (str, Path)) and str(r).strip():
+                    add(str(r).strip(), None, skip_home=True)
+    except Exception:  # noqa: BLE001
+        pass
+    # Include confirmed Client folders (workmap/clients), walled above by may_tell.
+    try:
+        engine = getattr(platform, "engine", None)
+        if engine is not None:
+            from ..workmap.clients import store as _cstore
+
+            cmap = _cstore.load_map(engine)
+            for root in getattr(cmap, "confirmed", ()) or ():
+                folder = str(getattr(root, "folder", "") or "").strip()
+                if folder:
+                    add(folder, None, skip_home=True)
+    except Exception:  # noqa: BLE001
+        pass
     return roots
 
 
@@ -99,6 +180,7 @@ def find_files(platform: Any, words: list[str], project_id: str = "") -> tuple[l
     fs = getattr(platform, "filesearch", None)
     if not roots or not words or fs is None:
         return [], False
+    wall_ctx = _active_wall(platform)
     hits, partial = fs.search_words(
         words,
         [r for r, _ in roots],
@@ -110,6 +192,20 @@ def find_files(platform: Any, words: list[str], project_id: str = "") -> tuple[l
     rows: list[dict[str, Any]] = []
     for h in hits:
         p = Path(h["path"])
+        if wall_ctx is not None:
+            try:
+                from ..workmap.clients import wall as _wall
+
+                if not _wall.may_tell(
+                    wall_ctx[0],
+                    wall_ctx[1],
+                    folder=str(p.parent),
+                    title=p.name,
+                    files=[str(p)],
+                ):
+                    continue
+            except Exception:  # noqa: BLE001 — unsure: fail closed
+                continue
         try:
             mtime = p.stat().st_mtime
         except OSError:
@@ -131,9 +227,20 @@ def find_files(platform: Any, words: list[str], project_id: str = "") -> tuple[l
             -r["_mtime"],
         )
     )
+    # Deduplicate paths when e.g. search_roots overlaps a project or client
+    # folder (active-project hit already sorted first).
+    deduped: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
     for r in rows:
+        key = str(r["path"]).lower()
+        if key in seen_paths:
+            continue
+        seen_paths.add(key)
         r.pop("_mtime", None)
-    return rows[:LANE_LIMIT], partial
+        deduped.append(r)
+        if len(deduped) >= LANE_LIMIT:
+            break
+    return deduped, partial
 
 
 def find_memory(platform: Any, q: str, project_id: str = "") -> list[dict]:

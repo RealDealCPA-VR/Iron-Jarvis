@@ -968,6 +968,156 @@ def assess(platform: Any, need_: "Need | None", account_id: str, *, may_move: bo
         return UNKNOWN, None
 
 
+#: Default token estimate for an interactive Chat/Agent turn when no folder-
+#: or agent-specific need history is supplied, used with learned rates to
+#: detect accounts approaching 100% rate limits.
+INTERACTIVE_DEFAULT_TOKENS = 10_000
+#: Measured window usage percent at or above which an unpinned interactive
+#: pick proactively prefers another usable account with more headroom even
+#: before a learned rate exists.
+INTERACTIVE_HIGH_WATER_PERCENT = 85.0
+
+
+def select_interactive_account(
+    platform: Any,
+    proxy_provider: str,
+    *,
+    need_: "Need | None" = None,
+    local_only: bool = False,
+    now: "datetime | None" = None,
+) -> "str | None":
+    """Choose an account id for an UNPINNED interactive Chat/Agent turn on
+    ``proxy_provider`` (``"anthropic"`` / ``"openai"`` or ``"claude-cli"`` /
+    ``"codex-cli"``), proactively avoiding accounts approaching 100% rate
+    limits.
+
+    Consults :func:`assess` first (using learned rates and cached window reads),
+    and also checks measured window headroom against
+    :data:`INTERACTIVE_HIGH_WATER_PERCENT` when no rate is learned yet.
+
+    Guarantees:
+    * Returns ``None`` (keep Iron-Proxy's default pick) when a user pin is
+      armed (``iron_proxy.pin.current()``), when Local only is active, when
+      fewer than 2 usable accounts exist, when forecast/snapshot data is
+      unavailable, or when the default account already has healthy headroom.
+    * Never crosses outside the default account's configured account group
+      (``Config.account_groups``) when one is defined.
+    * Never picks an account sharing the same Claude login, never makes
+      network calls (cached snapshot only), and never raises.
+    """
+    try:
+        from ..iron_proxy import pin as _pin
+        from . import egress as _egress
+
+        if local_only or _egress.current_scope().on:
+            return None
+        if _pin.current() is not None:
+            return None
+
+        from ..harness import build_accounts as BA
+
+        raw = str(proxy_provider or "").strip().lower()
+        vendor = (
+            BA.VENDOR_OF_PROXY.get(raw)
+            or BA.VENDOR_OF_PROVIDER.get(raw)
+            or (raw if raw in ("claude", "codex") else "")
+        )
+        if vendor not in ("claude", "codex"):
+            return None
+
+        svc = _svc(platform)
+        snap = BA.snapshot(svc)
+        if snap is None:
+            return None
+
+        when = _aware(now) or now_local()
+        rows = BA.vendor_rows(snap, vendor, include_off=False)
+        usable = [r for r in rows if BA.usable_now(r, snap[1].get(r["id"]), when)]
+        if len(usable) < 2:
+            return None
+
+        primary = usable[0]
+        primary_id = str(primary["id"])
+        groups = getattr(getattr(platform, "config", None), "account_groups", None)
+        found_group = BA.group_of(groups, primary_id)
+
+        # Eligible alternatives: same group when primary belongs to a group;
+        # otherwise any other usable account of the same vendor (not sharing
+        # the same Claude login).
+        group_ids = set(found_group[1]) if found_group is not None else None
+        alternatives = [
+            r for r in usable[1:]
+            if (group_ids is None or r["id"] in group_ids)
+            and not BA.shares_login(snap, primary_id, r["id"])
+        ]
+        if not alternatives:
+            return None
+
+        turn_need = need_ or Need(
+            tokens=INTERACTIVE_DEFAULT_TOKENS,
+            runs_seen=MIN_RUNS,
+            kind=KIND_FOLDER,
+        )
+        status, look = assess(
+            platform,
+            turn_need,
+            primary_id,
+            may_move=True,
+            local_only=local_only,
+            now=when,
+        )
+        if status == SHORT and look is not None and look.moved and look.move_to:
+            target_id = str(look.move_to.get("id") or "")
+            if target_id and target_id != primary_id:
+                return target_id
+
+        engine = getattr(platform, "engine", None)
+        if status == SHORT and found_group is None:
+            # No account group was configured, so assess() did not populate
+            # move_to; choose the ungrouped same-vendor alternative with the
+            # most room that fits (or, if none has a learned rate yet, the
+            # lowest measured usage below the high-water mark).
+            best_fit: "tuple[float, int, str] | None" = None
+            for idx, row in enumerate(alternatives):
+                pid = str(row["id"])
+                theirs = _fit(engine, pid, snap[1].get(pid), turn_need, when)
+                if theirs is not None and theirs.fits:
+                    key = (-theirs.room.left, idx, pid)
+                    if best_fit is None or key[:2] < best_fit[:2]:
+                        best_fit = key
+            if best_fit is not None:
+                return best_fit[2]
+
+        # Measured headroom fallback (also covers accounts approaching 100%
+        # before a per-account rate has been learned).
+        def _peak_used(pid: str) -> "float | None":
+            live = rooms(snap[1].get(pid), when)
+            if live:
+                return max(r.used for r in live)
+            peak = BA.peak_percent(snap[1].get(pid), when)
+            return float(peak) if peak is not None else None
+
+        primary_peak = _peak_used(primary_id)
+        if primary_peak is None or (status != SHORT and primary_peak < INTERACTIVE_HIGH_WATER_PERCENT):
+            return None
+
+        best_alt: "tuple[float, int, str] | None" = None
+        for idx, row in enumerate(alternatives):
+            pid = str(row["id"])
+            alt_peak = _peak_used(pid)
+            # An account with no window usage yet (0% used / freshly reset) or
+            # strictly lower usage below the high-water mark has headroom.
+            eff_used = 0.0 if alt_peak is None else alt_peak
+            if eff_used < primary_peak and eff_used < INTERACTIVE_HIGH_WATER_PERCENT:
+                key = (eff_used, idx, pid)
+                if best_alt is None or key[:2] < best_alt[:2]:
+                    best_alt = key
+        return best_alt[2] if best_alt is not None else None
+    except Exception:  # noqa: BLE001 — never fail or block an interactive turn
+        log.debug("forecast: interactive account selection failed", exc_info=True)
+        return None
+
+
 # --------------------------------------------------------------------------- #
 # a queued piece of work: start it, move it, or hold it for the user's press
 # --------------------------------------------------------------------------- #
@@ -1217,6 +1367,8 @@ __all__ = [
     "Decision",
     "FITS",
     "HOLD",
+    "INTERACTIVE_DEFAULT_TOKENS",
+    "INTERACTIVE_HIGH_WATER_PERCENT",
     "KIND_AGENT",
     "KIND_FOLDER",
     "KIND_NIGHT",
@@ -1249,6 +1401,7 @@ __all__ = [
     "rate",
     "rooms",
     "same_hold",
+    "select_interactive_account",
     "sentence_for",
     "shown",
     "windows_read",

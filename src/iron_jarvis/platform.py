@@ -1067,9 +1067,12 @@ def build_platform(
         used_classifier = ""
         tier = _routing.heuristic_tier(messages, tools, task_class)
         if tier is None:
-            # Ambiguous → ask the cheap routing model to classify.
+            # Ambiguous → ask the cheap routing model to classify through
+            # ModelRouter.complete so circuit breakers, PROVIDER_HOLD, and
+            # token/cost accounting (call_ledger) are all honoured.
             if (
                 classifier
+                and classifier[0] != "auto"
                 and providers.available(classifier[0])
                 and (
                     not _local_only
@@ -1079,15 +1082,26 @@ def build_platform(
                 )
             ):
                 try:
-                    adapter = providers.get(classifier[0], classifier[1] or None)
-                    resp = await adapter.complete(
-                        system=_routing.CLASSIFY_SYSTEM,
-                        messages=[
-                            LLMMessage(role="user", content=_routing.classify_input(messages))
-                        ],
-                        tools=[],
-                    )
-                    tier = _routing.parse_tier(resp.text)
+                    from types import SimpleNamespace as _NS
+
+                    from .eval import call_ledger as _call_ledger
+
+                    _cls_ctx = _NS(engine=engine, session_id="router", thread_id="")
+                    with _call_ledger.tool_scope("auto_route_classifier", _cls_ctx):
+                        route = await router.complete(
+                            provider=classifier[0],
+                            model=classifier[1] or None,
+                            system=_routing.CLASSIFY_SYSTEM,
+                            messages=[
+                                LLMMessage(
+                                    role="user", content=_routing.classify_input(messages)
+                                )
+                            ],
+                            tools=[],
+                            task_class="classify",
+                            pin=True,
+                        )
+                    tier = _routing.parse_tier(route.response.text)
                     used_classifier = _routing.format_pm(classifier)
                 except Exception:  # classifier hiccup → sensible default
                     tier = "standard"
@@ -2030,6 +2044,7 @@ def build_platform(
     # no process); it does nothing until the switch is on and the daemon's
     # lifespan watch loop (or POST /iron-proxy/enable) starts it.
     from .iron_proxy.service import IronProxyService as _IronProxyService
+    from .iron_proxy.service import PICK_PROFILE_FEATURE as _PICK_PROFILE_FEATURE
 
     platform.iron_proxy = _IronProxyService(config)
     # Next leaps 46-b: where what is learned about each account's windows is
@@ -2038,6 +2053,71 @@ def build_platform(
     from .providers import forecast as _forecast
 
     _forecast.bind(engine)
+
+    # Proactive rate-limit avoidance for unpinned interactive Chat/Agent
+    # multi-account leases: wrap ``lease_client`` so unpinned CLI picks consult
+    # ``providers.forecast.select_interactive_account`` (backed by
+    # ``forecast.assess``) to steer away from accounts approaching 100% rate
+    # limits. User-pinned picks (``profile_id`` / ``pinned=True``) are never
+    # altered, and any error or missing forecast data falls back cleanly to
+    # Iron-Proxy's default pick.
+    class _ForecastLeaseClient:
+        def __init__(self, inner, plat):
+            self._inner = inner
+            self._platform = plat
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+        def pick(
+            self,
+            provider: str,
+            *,
+            lane: str = "cli",
+            profile_id: str | None = None,
+            pinned: bool = False,
+        ):
+            if lane == "cli" and not profile_id and not pinned:
+                try:
+                    svc = getattr(self._platform, "iron_proxy", None)
+                    can_pick_by_id = bool(
+                        (
+                            svc is not None
+                            and hasattr(svc, "has_feature")
+                            and svc.has_feature(_PICK_PROFILE_FEATURE)
+                        )
+                        or _PICK_PROFILE_FEATURE
+                        in (getattr(self._inner, "features", None) or ())
+                    )
+                    if can_pick_by_id:
+                        preferred = _forecast.select_interactive_account(
+                            self._platform, provider
+                        )
+                        if preferred:
+                            try:
+                                return self._inner.pick(
+                                    provider,
+                                    lane=lane,
+                                    profile_id=preferred,
+                                    pinned=False,
+                                )
+                            except Exception:  # noqa: BLE001 — fall back to default pick
+                                pass
+                except Exception:  # noqa: BLE001 — forecast never breaks a lease
+                    pass
+            return self._inner.pick(
+                provider, lane=lane, profile_id=profile_id, pinned=pinned
+            )
+
+    _orig_lease_client = platform.iron_proxy.lease_client
+
+    def _forecast_lease_client(timeout_s: float = 15.0):
+        client = _orig_lease_client(timeout_s=timeout_s)
+        if client is None:
+            return None
+        return _ForecastLeaseClient(client, platform)
+
+    platform.iron_proxy.lease_client = _forecast_lease_client  # type: ignore[method-assign]
     # Provider availability asks it (CACHED snapshot, never a call): a
     # signed-out default login must not hide a usable Iron-Proxy account.
     platform.providers.iron_proxy_usable = platform.iron_proxy.has_usable_account

@@ -420,16 +420,25 @@ def test_a_custom_agent_that_ran_out_of_steps_four_times_gets_one_pinned_request
 
 
 def test_a_built_in_agent_is_only_named_in_the_record(desk):
+    """C4(b): a built-in agent with a real repeated shortfall cluster emits a
+    concrete reviewable proposal (spending zero model calls) instead of only
+    being logged and dropped."""
+    from iron_jarvis.learning.models import STATUS_PROPOSED, LessonRecord
+
     _ran_out_of_steps(desk, "builder", 4)
     out = _pass(desk)
-    assert out["made"] == 0 and desk.router.calls == []
+    assert out["made"] == 1 and desk.router.calls == []
     ran = json.loads(_row(desk).ran_json)
-    (named,) = [r for r in ran if r["proposer"] == "coach"]
-    assert named["target"] == "builder" and named["result"] == NR.NAMED
-    assert named["reason"] == NR.WHY_BUILT_IN
-    # Nothing was made: nothing rings, and the page shows no line.
-    assert _notices(desk) == []
-    assert _night_line(desk)["night"] is None
+    (built,) = [r for r in ran if r["proposer"] == "coach"]
+    assert built["target"] == "builder" and built["result"] == NR.MADE
+    assert built.get("asked") is False
+    made = json.loads(_row(desk).made_json)
+    assert len(made) == 1 and made[0]["kind"] == "preference"
+    with session_scope(desk.engine) as db:
+        rec = db.get(LessonRecord, made[0]["ref"])
+    assert rec is not None and rec.status == STATUS_PROPOSED
+    assert len(_notices(desk)) == 1
+    assert _night_line(desk)["night"]["waiting"] == 1
 
 
 # --------------------------------------------------------------------------- #

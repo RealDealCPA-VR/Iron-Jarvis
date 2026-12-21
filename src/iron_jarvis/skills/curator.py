@@ -49,13 +49,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from sqlalchemy import func
 from sqlmodel import select
 
 from ..core.db import session_scope
 from ..core.ids import utcnow
 from ..core.logging import get_logger
 from .framework import ARCHIVE_DIRNAME, SkillRegistry
-from .learning_models import SkillStatRecord
+from .learning_models import SkillStatRecord, SkillUseRecord
 from .loader import SKILL_FILE, Skill, load_skill, read_skill_md, update_frontmatter
 
 log = get_logger("skill_curator")
@@ -218,6 +219,18 @@ class SkillCurator:
         try:
             with session_scope(engine) as db:
                 rows = list(db.exec(select(SkillStatRecord)))
+                try:
+                    use_rows = list(
+                        db.exec(
+                            select(
+                                SkillUseRecord.skill_name,
+                                func.count(SkillUseRecord.id),
+                                func.max(SkillUseRecord.created_at),
+                            ).group_by(SkillUseRecord.skill_name)
+                        )
+                    )
+                except Exception:  # noqa: BLE001 — fall back to stat rows alone
+                    use_rows = []
         except Exception:  # noqa: BLE001 — no stats reads as never active
             log.exception("skill curator could not read skill stats")
             return {}
@@ -228,6 +241,25 @@ class SkillCurator:
                 "last_used_at": _as_utc(s.last_used_at),
                 "last_injected_at": _as_utc(getattr(s, "last_injected_at", None)),
             }
+        for name, cnt, latest in use_rows:
+            sname = str(name or "").strip()
+            if not sname:
+                continue
+            latest_utc = _as_utc(latest)
+            cur = out.get(sname)
+            if cur is None:
+                out[sname] = {
+                    "use_count": int(cnt or 0),
+                    "inject_count": 0,
+                    "last_used_at": latest_utc,
+                    "last_injected_at": None,
+                }
+            else:
+                cur["use_count"] = max(int(cur["use_count"] or 0), int(cnt or 0))
+                if latest_utc is not None and (
+                    cur["last_used_at"] is None or latest_utc > cur["last_used_at"]
+                ):
+                    cur["last_used_at"] = latest_utc
         return out
 
     def _judge(self, skill: Skill, stat: dict[str, Any] | None, now: datetime) -> dict[str, Any]:

@@ -348,6 +348,159 @@ def for_client(platform: Any, client_id: str, status: str) -> "dict[str, Any] | 
             "unreadable": False, "words": ""}
 
 
+def _has_local_and_shared(engine: Any, roots: list[str]) -> tuple[bool, bool]:
+    """``(has_local_or_keep_home, has_shared)`` across ``roots`` in ``WorkEntry``."""
+    if not roots:
+        return False, False
+    W = WorkEntry
+    with session_scope(engine) as db:
+        rows = list(db.exec(
+            select(W.local_only, W.keep_home)
+            .where(_inside_any(W.folder_key, roots))
+            .limit(ROWS_READ)
+        ))
+    has_local = any(bool(lo) or bool(kh) for lo, kh in rows)
+    has_shared = any(not bool(lo) and not bool(kh) for lo, kh in rows)
+    return has_local, has_shared
+
+
+def _period_matches(period: str, period_key: str, after_p: "tuple[str, str] | None",
+                    before_p: "tuple[str, str] | None") -> bool:
+    if period == ROLLUP_MONTH:
+        if after_p is not None and period_key < after_p[0]:
+            return False
+        if before_p is not None and period_key > before_p[0]:
+            return False
+        return True
+    if period == ROLLUP_YEAR:
+        if after_p is not None and period_key < after_p[1]:
+            return False
+        if before_p is not None and period_key > before_p[1]:
+            return False
+        return True
+    return False
+
+
+def summary_for_turn(
+    platform: Any,
+    *,
+    turn: Any,
+    client: str = "",
+    folder: str = "",
+    after: "datetime | None" = None,
+    before: "datetime | None" = None,
+    phone: bool = False,
+    outside: bool = False,
+    withhold: "bool | None" = None,
+) -> list[dict[str, Any]]:
+    """Already-computed monthly and yearly ``WorkRollup`` summaries for a
+    ``work_history`` query, strictly gated behind the Client Wall
+    (``wall.may_tell``), phone/outside rules, and Local only rules.
+
+    Never rebuilds rollups, never raises (returns ``[]`` on refusal or error)."""
+    if phone or outside or getattr(turn, "outside", False) or not getattr(turn, "ok", False):
+        return []
+    engine = getattr(platform, "engine", None)
+    if engine is None:
+        return []
+    try:
+        from . import block as _block
+        from . import lookup as _lookup
+        from .clients import names as _names
+        from .clients import store as _store
+        from .clients import wall
+
+        cmap = _store.load_wall_map(engine)
+        client_ids: list[str] = []
+        if str(client or "").strip():
+            said = f" {_names.signature(client)} "
+            if not said.strip():
+                return []
+            matched = sorted(
+                cid for cid, (_nm, sig, aliases) in (cmap.names or {}).items()
+                if any(s and f" {s} " in said for s in (sig, *tuple(aliases or ())))
+            )
+            allowed = {str(i) for i in (getattr(turn, "named", None) or ())}
+            if getattr(turn, "client", None) is not None:
+                allowed.add(str(turn.client.client_id))
+            if not matched or not set(matched) <= allowed:
+                return []
+            client_ids = matched
+        else:
+            target = str(folder or "").strip() or str(getattr(turn, "folder_key", "") or "")
+            if not target:
+                return []
+            root = cmap.client_of(target)
+            if root is None:
+                return []
+            client_ids = [str(root.client_id)]
+
+        # Enforce wall.may_tell on every target client's confirmed roots.
+        permitted: list[tuple[str, str, list[str]]] = []
+        for cid in client_ids:
+            roots = list(cmap.roots_of(cid))
+            if not roots:
+                continue
+            if not all(wall.may_tell(turn, cmap, folder=r.folder or r.key) for r in roots):
+                continue
+            cname = str((cmap.names.get(cid) or (roots[0].name,))[0] or roots[0].name or "")
+            rkeys = sorted({str(r.key or keys.folder_key(r.folder)) for r in roots} - {""})
+            permitted.append((cid, cname, rkeys))
+        if not permitted:
+            return []
+
+        withhold_local = _lookup.withhold_local_only() if withhold is None else bool(withhold)
+        after_p = _periods(after) if isinstance(after, datetime) else None
+        before_p = _periods(before) if isinstance(before, datetime) else None
+
+        out: list[dict[str, Any]] = []
+        for cid, cname, rkeys in permitted:
+            hide_decided = False
+            if withhold_local:
+                has_local, has_shared = _has_local_and_shared(engine, rkeys)
+                if has_local and not has_shared:
+                    continue  # all work in this client's folders is Local only / kept home
+                hide_decided = has_local
+            with session_scope(engine) as db:
+                rows = list(db.exec(
+                    select(WorkRollup)
+                    .where(
+                        WorkRollup.scope == ROLLUP_CLIENT,
+                        WorkRollup.scope_key == cid,
+                        WorkRollup.period.in_([ROLLUP_MONTH, ROLLUP_YEAR]),  # type: ignore[attr-defined]
+                    )
+                ))
+            years = sorted((r for r in rows if r.period == ROLLUP_YEAR), key=lambda r: r.period_key, reverse=True)
+            months = sorted((r for r in rows if r.period == ROLLUP_MONTH), key=lambda r: r.period_key, reverse=True)
+            picked = [r for r in years if _period_matches(r.period, r.period_key, after_p, before_p)][:YEARS_SHOWN]
+            picked += [r for r in months if _period_matches(r.period, r.period_key, after_p, before_p)][:MONTHS_SHOWN]
+            safe_client = _block._safe(cname) or cname
+            for r in picked:
+                v = _view(r)
+                decided = []
+                if not hide_decided:
+                    for d in v["decided"]:
+                        clean_d = _block._safe(d["text"])
+                        if clean_d:
+                            decided.append(clean_d)
+                out.append({
+                    "client_id": cid,
+                    "client": safe_client,
+                    "period": v["period"],
+                    "key": v["key"],
+                    "pieces": v["pieces"],
+                    "files": v["files"],
+                    "decisions": v["decisions"],
+                    "opened": v["opened"],
+                    "closed": v["closed"],
+                    "decided": decided,
+                })
+        return out
+    except Exception:  # noqa: BLE001 — fail closed, never break work_history
+        log.debug("by month and by year: turn summary could not be read", exc_info=True)
+        return []
+
+
 # --------------------------------------------------------------------------- #
 # the daily pass
 # --------------------------------------------------------------------------- #
@@ -464,5 +617,5 @@ async def rollup_loop(
 __all__ = [
     "DECIDED_KEPT", "LOOP_FIRST_S", "LOOP_IDLE_S", "LOOP_PACE_S", "MONTHS_SHOWN", "NOTHING_WORDS",
     "PASS_CLIENTS", "ROLLUP_LOCK", "ROWS_READ", "UNREADABLE_WORDS", "YEARS_SHOWN", "drop_all", "drop_client", "for_client",
-    "one_pass", "refresh_client", "rollup_loop",
+    "one_pass", "refresh_client", "rollup_loop", "summary_for_turn",
 ]

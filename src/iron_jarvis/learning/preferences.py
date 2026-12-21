@@ -45,8 +45,12 @@ from ..core.db import session_scope
 from ..core.ids import utcnow
 from .corrections import (
     MAX_CHARS,
+    client_correction_text,
+    has_client_one_off,
+    is_client_scoped_correction,
     is_correction,
     is_substance_correction,
+    maybe_client_scoped,
     proposal_text,
     signature,
     similar,
@@ -105,6 +109,13 @@ SOURCE_WENT_WRONG = "went_wrong"
 #: runs (a model's words, or the scores' own when no model answered); its
 #: evidence links the runs, and it is walled by them the same way.
 SOURCE_REFLECTED = "reflected"
+#: Client-scoped preference proposed from a chat correction ("for Hartleys,
+#: always use cash basis" or "for this client, ..." inside a confirmed client's
+#: folder). Waits as ``proposed`` under ``scope = "client:<client_id>"``; on
+#: Keep it is promoted into the client store and removed from ``LessonRecord``
+#: so it never leaks into global readers.
+SOURCE_CLIENT_PREFERENCE = "client_preference"
+CLIENT_SCOPE_PREFIX = "client:"
 #: The sources whose rows reach a prompt only through the client wall, by
 #: the chats and runs their evidence links (:func:`told_lessons`).
 WALLED_SOURCES = (SOURCE_WENT_WRONG, SOURCE_REFLECTED)
@@ -300,19 +311,74 @@ def _detached(db, row: LessonRecord) -> LessonRecord:
 
 
 def keep(engine, pref_id: str, text: Any = None) -> LessonRecord:
-    """proposed -> confirmed (optionally with the user's edited sentence)."""
+    """proposed -> confirmed (optionally with the user's edited sentence).
+    A client-scoped proposal (``source == SOURCE_CLIENT_PREFERENCE``) is
+    promoted into the client store on Keep and removed from ``LessonRecord``
+    so it stays strictly behind the Client Wall and never leaks globally."""
     new_text = clean_text(text) if text is not None else None
+    client_promote: tuple[str, str, bool, list[dict[str, Any]]] | None = None
     with session_scope(engine) as db:
         row = _get(db, pref_id)
         if lesson_status(row) != STATUS_PROPOSED:
             raise PreferenceConflict("That is not a suggestion waiting for an answer any more.")
-        if new_text is not None:
-            row.text = new_text
-        row.status = STATUS_CONFIRMED
-        row.decided_at = utcnow()
-        db.add(row)
-        db.commit()
-        out = _detached(db, row)
+        if row.source == SOURCE_CLIENT_PREFERENCE and str(row.scope or "").startswith(CLIENT_SCOPE_PREFIX):
+            cid = str(row.scope)[len(CLIENT_SCOPE_PREFIX):]
+            final_text = new_text if new_text is not None else clean_text(row.text)
+            raw_ev = []
+            try:
+                parsed = json.loads(row.evidence_json or "[]")
+                if isinstance(parsed, list):
+                    raw_ev = [e for e in parsed if isinstance(e, dict)]
+            except (TypeError, ValueError):
+                raw_ev = []
+            local_only = any(bool(e.get("local_only")) for e in raw_ev)
+            client_promote = (cid, final_text, local_only, raw_ev)
+            out = LessonRecord(
+                id=row.id,
+                text=final_text,
+                scope=row.scope,
+                source=row.source,
+                weight=row.weight,
+                status=STATUS_CONFIRMED,
+                origin=row.origin,
+                evidence_json=row.evidence_json,
+                signature=row.signature,
+                created_at=row.created_at,
+                decided_at=utcnow(),
+            )
+        else:
+            if new_text is not None:
+                row.text = new_text
+            row.status = STATUS_CONFIRMED
+            row.decided_at = utcnow()
+            db.add(row)
+            db.commit()
+            out = _detached(db, row)
+    if client_promote is not None:
+        from types import SimpleNamespace
+
+        from ..workmap.clients import ClientError
+        from ..workmap.clients import store as _cstore
+        from ..workmap.models import CLIENT_PREF_SAID
+
+        cid, final_text, local_only, raw_ev = client_promote
+        try:
+            _cstore.keep_preference(
+                SimpleNamespace(engine=engine),
+                cid,
+                final_text,
+                origin=CLIENT_PREF_SAID,
+                local_only=local_only,
+                evidence=raw_ev,
+            )
+        except ClientError as exc:
+            raise PreferenceConflict(str(exc)) from None
+        with session_scope(engine) as db:
+            live = db.get(LessonRecord, pref_id)
+            if live is not None:
+                db.delete(live)
+                db.commit()
+        return out
     if out.source == SOURCE_DISTILLED:
         settle_condensed(engine)
     _shared_changed()
@@ -699,6 +765,186 @@ def _since(evidence: list[dict[str, Any]]) -> str:
     return min(stamps) if stamps else ""
 
 
+def _resolve_folder_for_body(engine: Any, body: Any) -> str:
+    ws = str(getattr(body, "workspace_dir", "") or "").strip()
+    if ws:
+        return ws
+    pid = str(getattr(body, "project_id", "") or "").strip()
+    if not pid or engine is None:
+        return ""
+    try:
+        from ..core.models import Project
+
+        with session_scope(engine) as db:
+            proj = db.get(Project, pid)
+            return str(getattr(proj, "root", "") or "").strip() if proj is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def resolve_client_correction(
+    engine: Any, text: str, *, folder: str = "",
+) -> "tuple[str, str, str] | None":
+    """If ``text`` is a client-scoped correction naming ONE confirmed client
+    or scoping ``for this/the client`` inside a confirmed client's folder,
+    return ``(client_id, client_name, clean_preference_sentence)``.
+    Returns ``None`` for waiting/unconfirmed/ambiguous clients or non-matches.
+    BLOCKING; never raises."""
+    if engine is None or not maybe_client_scoped(text):
+        return None
+    try:
+        from ..workmap.clients import names as _cnames
+        from ..workmap.clients import store as _cstore
+
+        cmap = _cstore.load_wall_map(engine)
+        named_ids = sorted(
+            cid for cid in _cnames.named_in(text, cmap.names or {}, any_case=True)
+            if cid in (cmap.names or {})
+        )
+        if len(named_ids) == 1:
+            cid = named_ids[0]
+            cname = str((cmap.names.get(cid) or ("",))[0] or "")
+            if cname and is_client_scoped_correction(text, client_name=cname, in_client_folder=False):
+                sentence = client_correction_text(text, cname)
+                if sentence:
+                    return cid, cname, sentence
+            return None
+        if len(named_ids) > 1:
+            return None
+        if folder and has_client_one_off(text):
+            root = cmap.client_of(folder)
+            if root is not None and is_client_scoped_correction(text, client_name="", in_client_folder=True):
+                sentence = client_correction_text(text)
+                if sentence:
+                    return str(root.client_id), str(root.name), sentence
+    except Exception:  # noqa: BLE001 — fail closed: never guess a client
+        log.debug("client correction resolution skipped", exc_info=True)
+    return None
+
+
+def propose_client_preference(
+    engine: Any,
+    client_id: str,
+    client_name: str,
+    text: str,
+    *,
+    evidence: list[dict[str, Any]],
+    local_only: bool = False,
+) -> tuple[LessonRecord | None, str]:
+    """Mint ONE proposed client-scoped preference waiting for the owner's
+    Keep / Not this decision. Never silently writes a confirmed client
+    preference; checks existing confirmed client preferences and pending /
+    declined proposals so the same preference is never asked twice. BLOCKING."""
+    try:
+        clean = clean_text(text)
+    except PreferenceInvalid:
+        return None, "invalid"
+    base_sig = signature(clean) or " ".join(clean.lower().split())
+    client_sig = f"{CLIENT_SCOPE_PREFIX}{client_id}:{base_sig}"
+    scope = f"{CLIENT_SCOPE_PREFIX}{client_id}"
+    try:
+        from ..workmap.clients import store as _cstore
+
+        existing = _cstore.preferences(engine, client_id)
+        for pref in existing:
+            ptext = str(pref.get("text") or "")
+            if ptext.casefold() == clean.casefold() or (base_sig and similar(base_sig, signature(ptext))):
+                return None, NOTICED_KEPT
+    except Exception:  # noqa: BLE001 — fail closed: do not duplicate if unreadable
+        return None, "unreadable"
+
+    stored_ev: list[dict[str, Any]] = []
+    for item in (evidence or [])[:MAX_EVIDENCE]:
+        if isinstance(item, dict):
+            entry = dict(item)
+            if local_only:
+                entry["local_only"] = True
+            entry.setdefault("client_id", client_id)
+            entry.setdefault("client_name", client_name)
+            stored_ev.append(entry)
+
+    with _MINT_LOCK, session_scope(engine) as db:
+        prior = list(
+            db.exec(
+                select(LessonRecord)
+                .where(LessonRecord.scope == scope)
+                .where(LessonRecord.source == SOURCE_CLIENT_PREFERENCE)
+                .limit(200)
+            )
+        )
+        for row in prior:
+            rstat = lesson_status(row)
+            other_sig = signature(row.text or "")
+            same = (row.signature == client_sig) or (row.text or "").casefold() == clean.casefold() or (
+                bool(base_sig) and bool(other_sig) and similar(base_sig, other_sig)
+            )
+            if same:
+                if rstat == STATUS_PROPOSED:
+                    return None, NOTICED_WAITING
+                if rstat == STATUS_DECLINED:
+                    return None, NOTICED_DECLINED
+        if _open_count(db) >= MAX_OPEN:
+            return None, NOTICED_FULL
+        row = LessonRecord(
+            text=clean,
+            scope=scope,
+            source=SOURCE_CLIENT_PREFERENCE,
+            weight=5,
+            status=STATUS_PROPOSED,
+            origin="noticed",
+            evidence_json=json.dumps(stored_ev),
+            signature=client_sig,
+        )
+        db.add(row)
+        db.commit()
+        return _detached(db, row), NOTICED_SUGGESTED
+
+
+def suggest_client_from_turn(engine: Any, body: Any, *, where: str = "") -> dict[str, Any] | None:
+    """Synchronous core for proposing a client-scoped preference from a turn's
+    last user message (call OFF the loop). Returns a suggestion payload or None."""
+    msgs = list(getattr(body, "messages", None) or [])
+    last = ""
+    for m in reversed(msgs):
+        if getattr(m, "role", "") == "user":
+            last = _norm(getattr(m, "content", ""))
+            break
+    if not last:
+        return None
+    folder = _resolve_folder_for_body(engine, body)
+    resolved = resolve_client_correction(engine, last, folder=folder)
+    if resolved is None:
+        return None
+    cid, cname, sentence = resolved
+    now = utcnow()
+    where_now = where if where in WHERES else (
+        "build" if str(getattr(body, "pane_id", "") or "").strip() else "chat"
+    )
+    tid = str(getattr(body, "thread_id", "") or "").strip()
+    ev = _evidence(last, at=now.isoformat(), where=where_now, link=f"{CHAT_LINK}{tid}" if tid else "")
+    if ev is None:
+        return None
+    if tid:
+        ev["thread_id"] = tid
+    from ..providers import egress as _egress
+
+    local_only = bool(_egress.current_scope().on)
+    row, outcome = propose_client_preference(
+        engine, cid, cname, sentence, evidence=[ev], local_only=local_only,
+    )
+    if row is None or outcome != NOTICED_SUGGESTED:
+        return None
+    return {
+        "id": row.id,
+        "text": row.text,
+        "count": 1,
+        "quotes": [ev],
+        "since": ev.get("at") or "",
+        "client_id": cid,
+        "client_name": cname,
+    }
+
+
 def suggest_from_turn(engine, body: Any, *, where: str = "") -> dict[str, Any] | None:
     """The synchronous core of :func:`suggest_for_turn` (call OFF the loop).
     ``where`` (v1.414.0) names where THIS turn was said ("code" for a coding
@@ -775,6 +1021,16 @@ async def suggest_for_turn(platform: Any, body: Any, *, session_id: Any = None) 
                 break
         if not last.strip():
             return None
+        engine = getattr(platform, "engine", None)
+        where = where_for_session(session_id)
+        if engine is not None and not where and maybe_client_scoped(last):
+            client_sug = await asyncio.wait_for(
+                asyncio.to_thread(suggest_client_from_turn, engine, body),
+                timeout=TURN_BUDGET_S,
+            )
+            if client_sug is not None:
+                await _publish_suggested(platform, client_sug["id"], client_sug["text"], client_sug["count"], "chat")
+                return client_sug
         if not is_correction(last):
             # v1.507.0 (north-star plan 7.1): a correction of SUBSTANCE in
             # the message after a reply leaves one suggestion that waits in
@@ -782,10 +1038,8 @@ async def suggest_for_turn(platform: Any, body: Any, *, session_id: Any = None) 
             if is_substance_correction(last):
                 await _suggest_substance(platform, body, session_id)
             return None
-        engine = getattr(platform, "engine", None)
         if engine is None:
             return None
-        where = where_for_session(session_id)
         # ``where`` is passed ONLY when set (a coding session), so a chat turn
         # calls the core exactly as before (test doubles take two arguments).
         suggestion = await asyncio.wait_for(
@@ -1137,12 +1391,14 @@ def chat_evidence(quote: str, thread_id: str, *, at: str = "") -> dict[str, Any]
 
 
 __all__ = [
+    "CLIENT_SCOPE_PREFIX",
     "MAX_OPEN",
     "PreferenceChanged",
     "PreferenceConflict",
     "add_lesson",
     "PreferenceInvalid",
     "SCAN_SOURCES",
+    "SOURCE_CLIENT_PREFERENCE",
     "SOURCE_REFLECTED",
     "SOURCE_WENT_WRONG",
     "WALLED_SOURCES",
@@ -1161,13 +1417,16 @@ __all__ = [
     "named_notes",
     "note_ids_of",
     "pref_view",
+    "propose_client_preference",
     "publish_suggested_noticed",
+    "resolve_client_correction",
     "settle_condensed",
     "publish_declined",
     "publish_kept",
     "publish_scan",
     "scan_sources",
     "sources_available",
+    "suggest_client_from_turn",
     "suggest_for_turn",
     "suggest_from_turn",
     "told_lessons",

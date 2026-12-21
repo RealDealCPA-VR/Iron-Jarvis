@@ -347,3 +347,140 @@ def missing_now(scope: TaskScope, rounds_left: "int | None" = None) -> str:
         return missing_note(check_deliverables(scope), scope, rounds_left=rounds_left)
     except Exception:  # noqa: BLE001
         return ""
+
+
+#: Marker files that are legitimately 0 bytes by convention (Python package
+#: markers, gitkeep placeholders, PEP 561 typing markers).
+_EMPTY_MARKER_NAMES = frozenset({"__init__.py", ".gitkeep", ".keep", "py.typed"})
+
+
+def _rel_to(path: Path, root: "Path | None") -> str:
+    if root is None:
+        return str(path)
+    try:
+        return str(path.resolve().relative_to(root.resolve()))
+    except (ValueError, OSError):
+        return str(path)
+
+
+def check_produced_files(
+    paths: "Iterable[str | Path]",
+    *,
+    root: "Path | None" = None,
+    deadline_s: float = CHECK_DEADLINE_S,
+    strict_missing: bool = False,
+) -> list[FileState]:
+    """Verify files produced or modified by an agent run or mission ON DISK.
+
+    Zero overhead when *paths* is empty (returns ``[]`` without touching disk).
+    When *strict_missing* is False (discovered outputs from tool calls or the
+    undo journal), paths that no longer exist on disk (e.g. temp files cleaned
+    up during the run) are skipped rather than treated as corrupt; files that
+    exist and are empty or fail format verification (corrupt PDF/XLSX/DOCX/ZIP,
+    invalid JSON, blank text) are always reported honestly. Known 0-byte marker
+    files (``__init__.py``, ``.gitkeep``) are treated as valid. BLOCKING; never
+    raises.
+    """
+    raw_items = [p for p in (paths or ()) if str(p or "").strip()]
+    if not raw_items:
+        return []
+    out: list[FileState] = []
+    seen: set[str] = set()
+    stop = time.monotonic() + deadline_s
+    for raw in raw_items:
+        try:
+            p = Path(str(raw).strip())
+            if not p.is_absolute() and root is not None:
+                p = root / p
+            try:
+                key = os.path.normcase(str(p.resolve()))
+            except OSError:
+                key = os.path.normcase(os.path.abspath(str(p)))
+            if key in seen:
+                continue
+            seen.add(key)
+            rel = _rel_to(p, root)
+            if time.monotonic() > stop:
+                out.append(FileState(rel, p, "unchecked", "not checked (the check ran out of time)"))
+                continue
+            status, detail, size = check_file(p)
+            if status == "missing" and not strict_missing:
+                continue
+            if status == "empty" and p.name.lower() in _EMPTY_MARKER_NAMES:
+                status, detail = DONE, "0 bytes, marker file"
+            out.append(FileState(rel, p, status, detail, size))
+        except Exception as exc:  # noqa: BLE001
+            out.append(FileState(str(raw), Path(str(raw)), "unreadable",
+                                 f"it cannot be checked ({type(exc).__name__})", 0))
+    return out
+
+
+def produced_files_note(
+    states: list[FileState],
+    *,
+    changes: "list[str] | None" = None,
+) -> str:
+    """Plain-English verification note for produced files; ``""`` when every
+    checked file is valid and no unexpected outside-folder writes occurred."""
+    changes_list = list(changes or [])
+    bad = [s for s in states if not s.done]
+    if not bad and not changes_list:
+        return ""
+    done = [s for s in states if s.done]
+    lines = ["", "", "_Deliverables check (Iron Jarvis looked on disk, not at the plan):_"]
+    if done:
+        lines.append("- Done: " + _named([f"{s.rel} ({s.detail})" for s in done]))
+    if bad:
+        lines.append("- Not done: " + _named([f"{s.rel} ({s.detail})" for s in bad]))
+    if changes_list:
+        lines.append("- Changed outside the folders this task may write: " + _named(changes_list))
+    if bad:
+        total = len(states)
+        lines.append(
+            f"_The task is NOT complete: {len(bad)} of {total} produced "
+            f"file{'s' if total != 1 else ''} {'is' if len(bad) == 1 else 'are'} not valid._"
+        )
+    elif changes_list:
+        lines.append("_Unexpected writes were found outside the allowed folders._")
+    return "\n".join(lines)
+
+
+def verify_files_summary(
+    paths: "Iterable[str | Path]",
+    *,
+    root: "Path | None" = None,
+    changes: "list[str] | None" = None,
+    deadline_s: float = CHECK_DEADLINE_S,
+    strict_missing: bool = False,
+) -> dict[str, Any]:
+    """Check *paths* on disk and return a structured verification receipt.
+
+    Zero disk I/O when *paths* and *changes* are empty. BLOCKING; never raises.
+    """
+    changes_list = list(changes or [])
+    states = check_produced_files(paths, root=root, deadline_s=deadline_s, strict_missing=strict_missing)
+    if not states and not changes_list:
+        return {
+            "checked": 0,
+            "ok": True,
+            "failed": [],
+            "files": [],
+            "outside_changes": [],
+            "note": "",
+        }
+    bad = [s for s in states if not s.done]
+    note = produced_files_note(states, changes=changes_list)
+    return {
+        "checked": len(states),
+        "ok": not bad and not changes_list,
+        "failed": [
+            {"path": s.rel, "status": s.status, "detail": s.detail, "size": s.size}
+            for s in bad
+        ],
+        "files": [
+            {"path": s.rel, "status": s.status, "detail": s.detail, "size": s.size}
+            for s in states
+        ],
+        "outside_changes": changes_list,
+        "note": note,
+    }

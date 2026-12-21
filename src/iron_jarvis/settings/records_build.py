@@ -166,9 +166,16 @@ ANSWER_TOOLS: tuple[str, ...] = ("night_task_answer",)
 #: 25-c (R5.17): merge from chat — what would be merged, the merge (its card
 #: is the preview) and its Undo (``settings/records_merge``).
 MERGE_TOOLS: tuple[str, ...] = ("night_land_preview", "night_land", "night_land_undo")
+#: C5: PC Chat controls for Coding Sessions, Team Missions, and the Agent
+#: Assignment Queue (separate from phone-only ``code_start``/``code_list``/
+#: ``code_carry_on`` so phone tests and NOT_ON_PHONE stay untouched).
+PC_CODE_TOOLS: tuple[str, ...] = ("coding_session_list", "coding_session_start", "coding_session_steer")
+MISSION_TOOLS: tuple[str, ...] = ("mission_list", "mission_start")
+ASSIGNMENT_TOOLS: tuple[str, ...] = ("assignment_list", "assignment_manage")
 #: The ones that only READ: a question still arms them.
 READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
-                     "coding_board", "code_list", "night_land_preview", "coding_tool_protection"})
+                     "coding_board", "code_list", "night_land_preview", "coding_tool_protection",
+                     "coding_session_list", "mission_list", "assignment_list"})
 #: Each tool's default permission (``core/config.py`` holds the same rows).
 TIERS: dict[str, str] = {
     # 12-a: allow — it starts nothing; the sender's own Start on its card does.
@@ -208,6 +215,14 @@ TIERS: dict[str, str] = {
     "night_land_preview": "allow",
     "night_land": "ask",
     "night_land_undo": "ask",
+    # C5: PC Chat controls for coding sessions, team missions, and assignments.
+    "coding_session_list": "allow",
+    "coding_session_start": "ask",
+    "coding_session_steer": "ask",
+    "mission_list": "allow",
+    "mission_start": "ask",
+    "assignment_list": "allow",
+    "assignment_manage": "ask",
 }
 #: The record kinds this module's Undo serves (``records.restore``).
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
@@ -5059,9 +5074,596 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
     return view
 
 
+_HARNESS_ALIASES: dict[str, str] = {
+    "claude": "claude-code",
+    "claude code": "claude-code",
+    "claude-code": "claude-code",
+    "codex": "codex",
+    "pi": "pi",
+    "opencode": "opencode",
+    "open code": "opencode",
+    "grok": "grok",
+    "antigravity": "antigravity",
+    "agy": "antigravity",
+}
+
+
+def _normalize_coding_tool(raw: Any) -> str:
+    text = " ".join(str(raw or "").strip().lower().split())
+    if not text or text in ("chat", "jarvis", "harness", "chat code", "chat > code", "chat › code"):
+        return ""
+    return _HARNESS_ALIASES.get(text, text)
+
+
+class CodingSessionListTool(Tool):
+    """C5: List open/recent Coding Sessions on this PC (Build › Code and
+    Chat › Code) from PC Chat. Read-only."""
+
+    name = "coding_session_list"
+    description = (
+        "List your coding sessions on this PC (both Build › Code tool sessions like Claude Code / Codex "
+        "and Chat › Code sessions), with each session's id, tool, folder, title, and live state. "
+        "Optional args: folder (filter by folder path or name), include_archived (boolean, default false)."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "folder": {"type": "string"},
+            "include_archived": {"type": "boolean"},
+        },
+    }
+    reversibility = Reversibility.READONLY
+    permission_key = "coding_board"
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import BUILD_SURFACE, ChatThreadRecord
+        from ..hosted import service as HS
+
+        folder_filter = str(args.get("folder") or "").strip().lower()
+        include_archived = bool(args.get("include_archived", False))
+        entries: list[dict[str, Any]] = []
+
+        # 1. Build › Code sessions (hosted coding tools)
+        try:
+            svc = HS.service_for(self.platform)
+            listed = await svc.list_sessions(archived=include_archived)
+            for s in listed.get("sessions") or []:
+                folder = str(s.get("folder") or "")
+                if folder_filter and folder_filter not in folder.lower():
+                    continue
+                state = "running" if s.get("running") else ("waiting" if s.get("waiting") else "idle")
+                entries.append({
+                    "session_id": str(s.get("id") or ""),
+                    "kind": "build_code",
+                    "tool": str(s.get("harness") or ""),
+                    "title": str(s.get("title") or "Untitled"),
+                    "folder": folder,
+                    "state": state,
+                })
+        except Exception:  # noqa: BLE001 — list degrades gracefully if hosted service unavailable
+            log.debug("Build › Code session list unavailable", exc_info=True)
+
+        # 2. Chat › Code sessions (harness ChatThreadRecord with surface == BUILD_SURFACE)
+        def _chat_code_rows() -> list[dict[str, Any]]:
+            eng = _engine(self.platform)
+            if eng is None:
+                return []
+            out: list[dict[str, Any]] = []
+            with session_scope(eng) as db:
+                stmt = select(ChatThreadRecord).where(ChatThreadRecord.surface == BUILD_SURFACE)
+                if not include_archived:
+                    stmt = stmt.where(ChatThreadRecord.archived_at.is_(None))  # type: ignore[union-attr]
+                rows = list(db.exec(stmt.order_by(ChatThreadRecord.updated_at.desc()).limit(30)))  # type: ignore[union-attr]
+            for row in rows:
+                try:
+                    setup = json.loads(row.setup_json or "{}") if row.setup_json else {}
+                except (TypeError, ValueError):
+                    setup = {}
+                if isinstance(setup, dict) and setup.get("council_host"):
+                    continue
+                folder = str((setup.get("workspace_dir") if isinstance(setup, dict) else "") or "")
+                if folder_filter and folder_filter not in folder.lower():
+                    continue
+                out.append({
+                    "session_id": str(row.id),
+                    "kind": "chat_code",
+                    "tool": "chat-code",
+                    "title": str(row.title or "New session"),
+                    "folder": folder,
+                    "state": "idle",
+                })
+            return out
+
+        entries.extend(await asyncio.to_thread(_chat_code_rows))
+        if not entries:
+            return ToolResult(
+                ok=True,
+                output="There are no coding sessions open on this PC.",
+                data={"count": 0, "sessions": []},
+            )
+        lines = []
+        for idx, item in enumerate(entries, 1):
+            view_label = f"Build › Code ({item['tool']})" if item["kind"] == "build_code" else "Chat › Code"
+            where = item["folder"] or "(no folder)"
+            lines.append(
+                f"{idx}. [{item['state']}] {view_label} — {item['title']} in {where} (id: {item['session_id']})"
+            )
+        return ToolResult(
+            ok=True,
+            output="\n".join(lines),
+            data={"count": len(entries), "sessions": entries},
+        )
+
+
+class CodingSessionStartTool(Tool):
+    """C5: Launch a live Coding Session (Build › Code or Chat › Code) from PC
+    Chat, respecting approvals and folder safety."""
+
+    name = "coding_session_start"
+    description = (
+        "Start a coding session on this PC in a local folder. Pass `tool` as 'claude-code', 'codex', "
+        "'opencode', 'pi', 'grok', or 'antigravity' to open a Build › Code session with that tool, or "
+        "leave `tool` empty ('chat') to start a Chat › Code session. Pass `folder` (full path or a "
+        "folder name you have used in Iron Jarvis; empty = this chat's folder), optional `prompt` (first "
+        "message to send), optional `title`, optional `mode` ('ask', 'edits', 'plan'; default 'ask'), "
+        "and optional `branch` (boolean). Always asks before starting."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "folder": {"type": "string"},
+            "tool": {"type": "string"},
+            "prompt": {"type": "string"},
+            "title": {"type": "string"},
+            "mode": {"type": "string"},
+            "branch": {"type": "boolean"},
+        },
+    }
+    reversibility = Reversibility.REVERSIBLE
+    permission_key = "council_start"
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..harness import phone_code as PC
+
+        if PC.asking() is not None:
+            return ToolResult(
+                ok=False,
+                error="On the phone, use code_start so coding work goes through the phone confirmation card.",
+            )
+        engine = _engine(self.platform)
+        fallback_ws = str(getattr(ctx, "workspace", "") or "")
+        folder, err = await asyncio.to_thread(
+            PC.resolve_pc_folder,
+            engine,
+            str(args.get("folder") or ""),
+            fallback_workspace=fallback_ws,
+        )
+        if err:
+            return ToolResult(ok=False, error=err)
+
+        tool_id = _normalize_coding_tool(args.get("tool"))
+        prompt = str(args.get("prompt") or "").strip()
+        title = str(args.get("title") or "").strip()
+        mode = str(args.get("mode") or "ask").strip().lower()
+        if mode == "full":
+            return ToolResult(
+                ok=False,
+                error="Full access cannot be selected directly from chat; start in Ask first or Accept edits instead.",
+            )
+        branch = args.get("branch") if isinstance(args.get("branch"), bool) else None
+
+        if tool_id:
+            from ..hosted import service as HS
+
+            svc = HS.service_for(self.platform)
+            body: dict[str, Any] = {
+                "harness": tool_id,
+                "folder": folder,
+                "mode": mode or "ask",
+            }
+            if title:
+                body["title"] = title
+            if branch is True:
+                body["branch"] = True
+            try:
+                created = await svc.create(body)
+            except HS.Refused as exc:
+                return ToolResult(ok=False, error=str(exc))
+            sid = str(created.get("id") or "")
+            started_turn = False
+            if prompt and sid:
+                try:
+                    await svc.start_turn(sid, prompt, new_id("turn"))
+                    started_turn = True
+                except HS.Refused as exc:
+                    return ToolResult(
+                        ok=True,
+                        output=(
+                            f"Opened a {tool_id} session in {folder} (id: {sid}), "
+                            f"but could not send the initial message: {exc}"
+                        ),
+                        data={"session_id": sid, "kind": "build_code", "tool": tool_id,
+                              "folder": folder, "started_turn": False},
+                    )
+            suffix = " and started working on your prompt." if started_turn else "."
+            return ToolResult(
+                ok=True,
+                output=f"Started a Build › Code ({tool_id}) session in {folder} (id: {sid}){suffix}",
+                data={"session_id": sid, "kind": "build_code", "tool": tool_id,
+                      "folder": folder, "started_turn": started_turn},
+            )
+
+        # Chat › Code session (harness/sessions.py)
+        from ..harness import sessions as S
+
+        setup: dict[str, Any] = {}
+        if mode == "plan":
+            setup["mode"] = S.MODE_PLAN
+        d = _d(self.platform)
+        if d is not None and branch is not False:
+            from ..daemon.routes.build import CreateRefused, create_session_row
+
+            try:
+                row, branch_note = await create_session_row(
+                    d, folder, title=title or S.NEW_SESSION_TITLE, setup=setup, branch=branch
+                )
+            except CreateRefused as exc:
+                return ToolResult(ok=False, error=str(exc))
+        else:
+            row = await asyncio.to_thread(S.create, engine, folder, title or S.NEW_SESSION_TITLE, setup)
+            branch_note = ""
+        sid = str(row.id)
+        started_turn = False
+        if prompt and d is not None:
+            try:
+                from ..daemon.routes.build import start_build_turn
+
+                await start_build_turn(d, sid, prompt, new_id("turn"))
+                started_turn = True
+            except Exception as exc:  # noqa: BLE001 — session still exists
+                log.debug("initial Chat › Code turn did not start: %s", exc)
+        note_bit = f" ({branch_note})" if branch_note else ""
+        suffix = " and started your prompt." if started_turn else "."
+        return ToolResult(
+            ok=True,
+            output=f"Started a Chat › Code session in {folder} (id: {sid}){note_bit}{suffix}",
+            data={"session_id": sid, "kind": "chat_code", "tool": "chat-code",
+                  "folder": folder, "started_turn": started_turn},
+        )
+
+
+class CodingSessionSteerTool(Tool):
+    """C5: Steer a running coding session or send it a follow-up message from
+    PC Chat."""
+
+    name = "coding_session_steer"
+    description = (
+        "Send a steering note or follow-up instruction to an existing coding session on this PC. "
+        "Args: session_id (the id from coding_session_list or coding_session_start), message (what "
+        "to tell the session). Always asks before sending."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "session_id": {"type": "string"},
+            "message": {"type": "string"},
+        },
+        "required": ["session_id", "message"],
+    }
+    reversibility = Reversibility.REVERSIBLE
+    permission_key = "council_start"
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..harness import phone_code as PC
+
+        if PC.asking() is not None:
+            return ToolResult(
+                ok=False,
+                error="On the phone, use code_carry_on so follow-ups go through the phone confirmation card.",
+            )
+        sid = str(args.get("session_id") or "").strip()
+        message = str(args.get("message") or "").strip()
+        if not sid or not message:
+            return ToolResult(ok=False, error="Both 'session_id' and 'message' are required.")
+
+        # 1. Try Build › Code hosted session first
+        try:
+            from ..hosted import service as HS
+            from ..hosted import store as HSTORE
+
+            svc = HS.service_for(self.platform)
+            row = await asyncio.to_thread(HSTORE.get, _engine(self.platform), sid)
+            if row is not None:
+                live = svc.live.get(sid)
+                if live is not None and live.turn is not None and live.turn.running and not live.turn.ending:
+                    try:
+                        res = await svc.steer(sid, message)
+                        return ToolResult(
+                            ok=True,
+                            output=f"Sent steering note to running Build › Code session {sid}.",
+                            data={"session_id": sid, "kind": "build_code", "mode": "steer", "result": res},
+                        )
+                    except HS.Refused as exc:
+                        if getattr(exc, "code", "") != "not_working":
+                            return ToolResult(ok=False, error=str(exc))
+                try:
+                    res = await svc.start_turn(sid, message, new_id("turn"))
+                    return ToolResult(
+                        ok=True,
+                        output=f"Sent follow-up message to Build › Code session {sid}.",
+                        data={"session_id": sid, "kind": "build_code", "mode": "turn", "result": res},
+                    )
+                except HS.Refused as exc:
+                    return ToolResult(ok=False, error=str(exc))
+        except Exception:  # noqa: BLE001
+            log.debug("Build › Code steer lookup skipped", exc_info=True)
+
+        # 2. Try Chat › Code session
+        from ..core.db import session_scope
+        from ..core.models import BUILD_SURFACE, ChatThreadRecord
+
+        def _get_chat_code() -> Any:
+            eng = _engine(self.platform)
+            if eng is None:
+                return None
+            with session_scope(eng) as db:
+                r = db.get(ChatThreadRecord, sid)
+                return r if (r is not None and getattr(r, "surface", "") == BUILD_SURFACE) else None
+
+        chat_row = await asyncio.to_thread(_get_chat_code)
+        if chat_row is None:
+            return ToolResult(ok=False, error=f"No coding session found with id '{sid}'.")
+        d = _d(self.platform)
+        if d is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+        from ..daemon.routes.build import start_build_turn
+
+        try:
+            await start_build_turn(d, sid, message, new_id("turn"))
+        except Exception as exc:  # noqa: BLE001
+            return ToolResult(ok=False, error=f"Could not send message to Chat › Code session {sid}: {exc}")
+        return ToolResult(
+            ok=True,
+            output=f"Sent message to Chat › Code session {sid}.",
+            data={"session_id": sid, "kind": "chat_code", "mode": "turn"},
+        )
+
+
+class MissionListTool(Tool):
+    """C5: List recent Team Missions or inspect one Mission in detail from PC
+    Chat. Read-only."""
+
+    name = "mission_list"
+    description = (
+        "List recent Team Missions (or inspect one mission's teammates, progress, deliverable, and "
+        "file verification when `session_id` is given). Optional args: session_id (inspect one mission), "
+        "project_id (filter by project), limit (default 15)."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "session_id": {"type": "string"},
+            "project_id": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        },
+    }
+    reversibility = Reversibility.READONLY
+    permission_key = "goal_list"
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..agents.mission import display_objective, mission_view, missions_waiting
+        from ..agents.team import MISSION_ORIGIN
+
+        sid = str(args.get("session_id") or "").strip()
+        if sid:
+            view = await asyncio.to_thread(mission_view, self.platform, sid)
+            if not view or not view.get("found"):
+                return ToolResult(ok=False, error=f"No team mission found with id '{sid}'.")
+            sess = view["session"]
+            prog = view["progress"]
+            deliv = view["deliverable"]
+            lines = [
+                f"Mission {sess['id']} [{sess['status']}"
+                + (f" / {sess['outcome']}" if sess.get("outcome") else "")
+                + f"]: {sess['objective']}",
+                f"Team progress: {prog['done']} of {prog['total']} teammates done.",
+            ]
+            for m in view.get("members") or []:
+                lines.append(f"- {m['name']} ({m['status']}): {m['task']}")
+            if deliv.get("documents"):
+                lines.append("Documents: " + ", ".join(deliv["documents"][:10]))
+            ver = deliv.get("verification")
+            if isinstance(ver, dict) and ver.get("checked"):
+                if ver.get("ok"):
+                    lines.append(f"Deliverable verification: passed ({ver['checked']} files verified).")
+                else:
+                    lines.append(f"Deliverable verification: FAILED ({len(ver.get('failed') or [])} issue(s)).")
+            if deliv.get("text"):
+                lines.append("\nDeliverable summary:\n" + str(deliv["text"])[:800])
+            return ToolResult(ok=True, output="\n".join(lines), data={"mission": view})
+
+        project_id = str(args.get("project_id") or "").strip()
+        raw_limit = args.get("limit")
+        limit = int(raw_limit) if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 15
+        limit = max(1, min(limit, 50))
+
+        def _list_recent() -> list[dict[str, Any]]:
+            from sqlmodel import and_, or_, select
+
+            from ..core.db import session_scope
+            from ..core.models import AgentType, Session as SessionModel, SessionStatus
+            from ..goals.goal_list import GOAL_TRY_ORIGIN
+            from ..tools.rehearsal import not_a_rehearsal_sql
+
+            eng = _engine(self.platform)
+            if eng is None:
+                return []
+            stmt = select(SessionModel).where(
+                or_(
+                    SessionModel.origin == MISSION_ORIGIN,
+                    and_(
+                        SessionModel.origin.like(f"{GOAL_TRY_ORIGIN}%"),  # type: ignore[union-attr]
+                        SessionModel.agent_type == AgentType.SUPERVISOR,
+                        not_a_rehearsal_sql(SessionModel.options_json),
+                    ),
+                )
+            )
+            if project_id:
+                stmt = stmt.where(SessionModel.project_id == project_id)
+            with session_scope(eng) as db:
+                rows = list(
+                    db.exec(stmt.order_by(SessionModel.created_at.desc()).limit(limit))  # type: ignore[attr-defined]
+                )
+                live = [r.id for r in rows if r.status in (SessionStatus.ACTIVE, SessionStatus.QUEUED)]
+                waiting = missions_waiting(self.platform, db, live)
+            return [
+                {
+                    "id": r.id,
+                    "objective": display_objective(r),
+                    "status": r.status.value,
+                    "outcome": getattr(r, "outcome", None) or None,
+                    "waiting": r.id in waiting,
+                    "project_id": r.project_id,
+                }
+                for r in rows
+            ]
+
+        items = await asyncio.to_thread(_list_recent)
+        if not items:
+            return ToolResult(ok=True, output="There are no team missions yet.", data={"count": 0, "missions": []})
+        lines = []
+        for idx, m in enumerate(items, 1):
+            tag = "waiting for your OK" if m["waiting"] else (m["outcome"] or m["status"])
+            lines.append(f"{idx}. [{tag}] {m['objective']} (id: {m['id']})")
+        return ToolResult(
+            ok=True,
+            output="\n".join(lines),
+            data={"count": len(items), "missions": items},
+        )
+
+
+class MissionStartTool(Tool):
+    """C5: Launch a new Team Mission from PC Chat using
+    ``agents/objective.create_objective`` and the orchestrator."""
+
+    name = "mission_start"
+    description = (
+        "Start a Team Mission where Jarvis coordinates your agents on one objective and delivers the "
+        "result. Args: objective (required — what the team should accomplish), folder (optional local "
+        "workspace folder path), project_id (optional — snapshots that project's team). Always asks "
+        "before launching."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "objective": {"type": "string"},
+            "folder": {"type": "string"},
+            "project_id": {"type": "string"},
+        },
+        "required": ["objective"],
+    }
+    reversibility = Reversibility.REVERSIBLE
+    permission_key = "spawn_agent"
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..agents.objective import create_objective
+        from ..agents.team import MISSION_ORIGIN
+        from ..core.fs_policy import usable_workspace_root
+        from ..providers.egress import local_only_now
+
+        objective = str(args.get("objective") or "").strip()
+        if not objective:
+            return ToolResult(ok=False, error="Describe the objective for the team mission.")
+        if local_only_now():
+            return ToolResult(
+                ok=False,
+                error="This chat is Local only, so it cannot launch a team mission on the default cloud route.",
+            )
+        orch = getattr(self.platform, "orchestrator", None)
+        if orch is None:
+            d = _d(self.platform)
+            orch = getattr(d, "orchestrator", None) if d is not None else None
+        if orch is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+
+        workspace_root = str(args.get("folder") or "").strip() or None
+        if workspace_root:
+            from ..tools.base import _network_spelling
+
+            if _network_spelling(workspace_root):
+                return ToolResult(ok=False, error=NETWORK_FOLDER)
+            if not await asyncio.to_thread(usable_workspace_root, workspace_root):
+                return ToolResult(
+                    ok=False,
+                    error=f"The folder {workspace_root} does not exist or cannot be written to; pick a valid local folder.",
+                )
+
+        project_id = str(args.get("project_id") or "").strip() or str(getattr(ctx, "project_id", "") or "").strip() or None
+        thread_id = str(getattr(ctx, "thread_id", "") or "").strip()
+        chat = ""
+        if thread_id:
+            from ..agents.chat_delivery import stampable_chat
+
+            chat = await asyncio.to_thread(stampable_chat, _engine(self.platform), thread_id)
+
+        try:
+            session = await create_objective(
+                orch,
+                objective,
+                engine=_engine(self.platform),
+                origin=MISSION_ORIGIN,
+                project_id=project_id,
+                workspace_root=workspace_root,
+                chat_thread_id=chat,
+            )
+        except ValueError as exc:
+            return ToolResult(ok=False, error=str(exc))
+
+        d = _d(self.platform)
+        started_bg = False
+        if d is not None and hasattr(d, "_spawn_bg"):
+            started_bg = d._spawn_bg(session.id, orch.run_session(session.id)) is not None
+        else:
+            try:
+                asyncio.create_task(orch.run_session(session.id))
+                started_bg = True
+            except RuntimeError:
+                started_bg = False
+        return ToolResult(
+            ok=True,
+            output=f"Started team mission {session.id}: {objective}",
+            data={
+                "session_id": session.id,
+                "objective": objective,
+                "project_id": session.project_id,
+                "started": started_bg,
+            },
+        )
+
+
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The twenty-six tools, for ``records.record_tools`` (25-c: the three
-    merge tools of ``records_merge``; 29-e: ``coding_tool_protection``)."""
+    """The thirty-three tools, for ``records.record_tools`` (25-c: the three
+    merge tools of ``records_merge``; 29-e: ``coding_tool_protection``;
+    C5: PC Chat coding session, team mission, and assignment queue tools)."""
+    from ..assignments.tools import assignment_queue_tools
     from .records_merge import merge_tools
 
     return [
@@ -5069,6 +5671,12 @@ def build_record_tools(platform: Any) -> list[Tool]:
         CodeListTool(platform),
         CodeCarryOnTool(platform),
         CouncilStartTool(platform),
+        CodingSessionListTool(platform),
+        CodingSessionStartTool(platform),
+        CodingSessionSteerTool(platform),
+        MissionListTool(platform),
+        MissionStartTool(platform),
+        *assignment_queue_tools(platform),
         NightTaskAddTool(platform),
         NightTaskListTool(platform),
         NightTaskCancelTool(platform),
@@ -5664,6 +6272,92 @@ _COUNCIL_ASK = re.compile(
     re.IGNORECASE,
 )
 
+#: C5: PC Chat arming patterns for Coding Sessions, Team Missions, and the
+#: Agent Assignment Queue. Strictly linear (bounded repeats, anchored word
+#: boundaries) and disjoint from ``tests/_records_build_table_v14380.py``.
+_PC_CODE_START = re.compile(
+    r"\b(?:open|start|launch|begin|create|spin\s+up)\s+(?:a\s+|new\s+|live\s+){0,2}"
+    r"(?:coding\s+session|code\s+session|build\s*(?:›|>)\s*code|chat\s*(?:›|>)\s*code)\b"
+    r"|\b(?:open|start|launch|spin\s+up)\s+(?:a\s+|new\s+)?(?:claude\s+code|codex|opencode|open\s+code|antigravity|grok)\b"
+    r"(?:\s+(?:in|for|on|session|to)\b|\s*$)",
+    re.IGNORECASE,
+)
+_PC_CODE_STEER = re.compile(
+    r"\b(?:steer|redirect|tell|message|send\s+(?:a\s+)?(?:note|message|follow-?up)\s+to"
+    r"|follow\s+up\s+(?:with|on))\s+(?:the\s+|my\s+|that\s+|this\s+)?"
+    r"(?:running\s+|active\s+|live\s+)?(?:coding|code|claude\s+code|codex|opencode|grok|antigravity)\s+session\b",
+    re.IGNORECASE,
+)
+_PC_CODE_LIST = re.compile(
+    r"\b(?:list|show|what(?:['’]s|\s+is|\s+are)?|which|any|check|see)\b[^\n]{0,40}?"
+    r"\b(?:(?:live|open|active|running|current|my|recent)\s+){0,2}"
+    r"(?:coding|code|claude\s+code|codex|opencode|grok|antigravity)\s+sessions?\b",
+    re.IGNORECASE,
+)
+_MISSION_START = re.compile(
+    r"\b(?:start|launch|begin|run|kick\s+off|create|dispatch)\s+(?:a\s+|new\s+)?(?:team\s+)?mission\b"
+    r"|\b(?:start|launch|kick\s+off)\s+(?:a\s+|new\s+)?team\s+objective\b",
+    re.IGNORECASE,
+)
+_MISSION_LIST = re.compile(
+    r"\b(?:list|show|check|inspect|status|how(?:['’]s|\s+is|\s+are)|what(?:['’]s|\s+is|\s+are)|which|any)\b"
+    r"[^\n]{0,50}?\b(?:team\s+)?missions?\b"
+    r"|\bmissions?\s+(?:status|list|progress|running|active|deliverables?|results?)\b",
+    re.IGNORECASE,
+)
+_ASSIGNMENT_LIST = re.compile(
+    r"\b(?:assignment|agent)\s+queue\b"
+    r"|\b(?:list|show|check|what(?:['’]s|\s+is|\s+are)|which|any)\b[^\n]{0,50}?"
+    r"\b(?:(?:queued|blocked|failed|running|pending|my|agent)\s+){0,2}assignments?\b",
+    re.IGNORECASE,
+)
+_ASSIGNMENT_MANAGE = re.compile(
+    r"\b(?:unblock|retry|cancel|remove|manage|add\s+to)\b[^\n]{0,50}?"
+    r"\b(?:assignments?|assignment\s+queue|agent\s+queue)\b"
+    r"|\b(?:unblock|retry|cancel)\s+(?:the\s+|that\s+|this\s+)?"
+    r"(?:(?:blocked|failed|queued)\s+)?assignment\b",
+    re.IGNORECASE,
+)
+
+
+def _pc_code_tools_for(text: str, question: bool) -> list[str]:
+    """C5: PC Chat coding session tools (never armed inside a phone turn)."""
+    from ..harness import phone_code as PC
+
+    if PC.door_open():
+        return []
+    out: list[str] = []
+    if not question:
+        if _PC_CODE_START.search(text) is not None:
+            out += ["coding_session_start", "coding_session_list"]
+        if _PC_CODE_STEER.search(text) is not None:
+            out += ["coding_session_steer", "coding_session_list"]
+    if _PC_CODE_LIST.search(text) is not None or (
+        question and (_PC_CODE_START.search(text) is not None or _PC_CODE_STEER.search(text) is not None)
+    ):
+        out.append("coding_session_list")
+    return out
+
+
+def _mission_tools_for(text: str, question: bool) -> list[str]:
+    """C5: PC Chat Team Mission tools."""
+    out: list[str] = []
+    if not question and _MISSION_START.search(text) is not None:
+        out += ["mission_start", "mission_list"]
+    if _MISSION_LIST.search(text) is not None or (question and _MISSION_START.search(text) is not None):
+        out.append("mission_list")
+    return out
+
+
+def _assignment_tools_for(text: str, question: bool) -> list[str]:
+    """C5: PC Chat Agent Assignment Queue tools."""
+    out: list[str] = []
+    if not question and _ASSIGNMENT_MANAGE.search(text) is not None:
+        out += ["assignment_manage", "assignment_list"]
+    if _ASSIGNMENT_LIST.search(text) is not None or (question and _ASSIGNMENT_MANAGE.search(text) is not None):
+        out.append("assignment_list")
+    return out
+
 
 def build_tools_for(text: str) -> list[str]:
     """The tools of this module a chat message asks for (called ONCE by
@@ -5686,6 +6380,11 @@ def build_tools_for(text: str) -> list[str]:
         # start (its card is the start card; only the yes starts it).
         if _COUNCIL_ASK.search(t) is not None:
             out.append("council_start")
+        # C5: PC Chat Coding Sessions, Team Missions, and Agent Assignment Queue.
+        _pc_q = R.is_question(t)
+        out += _pc_code_tools_for(t, _pc_q)
+        out += _mission_tools_for(t, _pc_q)
+        out += _assignment_tools_for(t, _pc_q)
         # 25-c (R5.17): "merge last night's work" arms the merge (its card is
         # the preview); a question only the preview; "undo the merge" the Undo.
         from .records_merge import merge_tools_for
@@ -5728,7 +6427,7 @@ def build_tools_for(text: str) -> list[str]:
         if _ANSWER_ASK.search(t) is not None and not R.is_question(t):
             out += ["night_task_answer", "night_task_list"]
         if not (nightish or folderish or checkish or prish):
-            return out
+            return list(dict.fromkeys(out))
         # "Have it…" / "Have my coding sessions…" (v1.448.0) at the head of a
         # message with no "?" is an order, never the question "have my
         # sessions…?" that records.is_question reads it as.
@@ -5774,7 +6473,8 @@ def build_tools_for(text: str) -> list[str]:
 
 
 __all__ = [
-    "ANSWER_TOOLS", "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS", "MERGE_TOOLS", "NIGHT_TOOLS",
+    "ANSWER_TOOLS", "ASSIGNMENT_TOOLS", "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS",
+    "MERGE_TOOLS", "MISSION_TOOLS", "NIGHT_TOOLS", "PC_CODE_TOOLS",
     "PHONE_TOOLS", "PROTECTION_TOOLS",
     "READERS",
     "ROOM_TOOLS",

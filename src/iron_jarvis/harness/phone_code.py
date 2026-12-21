@@ -1774,13 +1774,71 @@ def parse_code(rest: str) -> "tuple[str, str, str] | None":
     return folder, words, when
 
 
+def resolve_pc_folder(
+    engine: Any,
+    folder: str = "",
+    *,
+    fallback_workspace: str = "",
+) -> "tuple[str, str]":
+    """Resolve a folder named from PC Chat for a coding session.
+
+    Accepts:
+    1. A full local path that exists on disk and passes ``fs_policy.root_problem``;
+    2. A short display name or basename matching one of the folders the user
+       has used in Iron Jarvis (:func:`used_folders` / :func:`find_folder`);
+    3. Otherwise *fallback_workspace* when *folder* is blank.
+
+    Refuses network/UNC paths by text before touching disk. Returns
+    ``(resolved_path, "")`` on success or ``("", plain_english_error)``.
+    BLOCKING; never raises.
+    """
+    from pathlib import Path
+
+    from ..core.fs_policy import root_problem
+    from ..tools.base import _network_spelling
+
+    raw = str(folder or "").strip()
+    if raw:
+        if _network_spelling(raw):
+            return (
+                "",
+                "That folder is a network location on another computer; give a folder on this PC, "
+                "starting with its drive (for example D:\\code\\shop).",
+            )
+        p = Path(raw)
+        if p.is_absolute():
+            prob = root_problem(str(p))
+            if prob:
+                return "", prob
+            return str(p), ""
+        # Short name: match against folders the user has used in Iron Jarvis.
+        matches = find_folder(engine, raw) if engine is not None else []
+        if len(matches) == 1:
+            picked = str(matches[0].get("path") or "").strip()
+            prob = root_problem(picked)
+            return ("", prob) if prob else (picked, "")
+        if len(matches) > 1:
+            opts = ", ".join(where_words(str(m.get("path") or "")) for m in matches[:SHOWN_FOLDERS])
+            return "", f"More than one folder matches '{raw}': {opts}. Give the full path instead."
+        return "", f"No folder named '{raw}' was found among your Iron Jarvis folders. Give its full path."
+    fb = str(fallback_workspace or "").strip()
+    if fb:
+        if _network_spelling(fb):
+            return "", "This chat's folder is a network location; give a local folder path instead."
+        prob = root_problem(fb)
+        if not prob:
+            return fb, ""
+    return "", "Say which folder to open (its full path, or the name of a folder you have used in Iron Jarvis)."
+
+
 __all__ = [
     "ASKED_FROM_PREFIX", "Asking", "CARD_TTL_S", "CODE_FOLDER_KIND", "CODE_START_KIND", "Card", "EVENT",
     "NOT_NOW", "START", "START_OPTIONS", "STEP_ENDED", "STEP_STARTED", "WHEN_NOW", "WHEN_TONIGHT",
     "after_pick", "ask_which", "asking", "card_words", "clean_folder_name", "deliver", "door_open",
     "ending_words", "find_folder", "from_phone", "from_words", "limit_wait_words", "none_words", "parse_code",
     "problem",
-    "propose", "publish", "report_of", "reset_asking", "set_asking", "start_from_card", "started_words",
+    "propose", "publish", "report_of", "reset_asking", "resolve_pc_folder", "set_asking", "start_from_card",
+    "started_words",
     "used_folders", "uses_words", "where_words",
     # 12-b
     "ANSWER_KINDS", "CARRY_LOW_TRUST", "CARRY_ON", "CARRY_ON_OPTIONS", "CODE_CARRY_ON_KIND", "LIST_TTL_S", "Work",

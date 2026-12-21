@@ -87,6 +87,110 @@ REASON_LOCAL_ONLY = (
 )
 STALE_SENTENCE = "the instructions changed since this was written — ask the coach again"
 
+#: Actionable, evidence-grounded lesson templates for built-in agents whose
+#: prompts are shipped with the app (emitted as folder-scoped library lessons
+#: or pattern-scoped reflected preference suggestions in Improvements).
+_BUILTIN_GUIDANCE: dict[str, str] = {
+    "scope-creep": (
+        "When {agent} runs hit the step budget repeatedly, narrow the task scope into smaller "
+        "concrete steps and verify progress early."
+    ),
+    "retry-loop": (
+        "When {agent} hits repeated tool errors ({detail}), inspect the failing inputs and "
+        "environment before retrying the same tool call."
+    ),
+    "blind-reread": (
+        "When {agent} re-reads the same files repeatedly ({detail}), summarize key findings "
+        "once instead of re-opening unchanged files."
+    ),
+    "permission-wall": (
+        "When {agent} runs stall on permission prompts, state the required actions upfront or "
+        "use read-only checks before requesting changes."
+    ),
+    "silent-failure": (
+        "When {agent} fails without using tools, verify the required inputs and target folder "
+        "are available before starting."
+    ),
+    "negative-feedback": (
+        "Recent {agent} runs received repeated thumbs-down feedback; double-check the output "
+        "against the request before finishing."
+    ),
+    "low-score": (
+        "Recent {agent} runs scored low repeatedly; break work into verifiable steps and check "
+        "the result before reporting completion."
+    ),
+    "abandonment": (
+        "Recent {agent} runs needed follow-up continuations repeatedly; complete and verify "
+        "all requested deliverables before closing."
+    ),
+}
+
+
+def is_builtin(roster: str) -> bool:
+    """True when ``roster`` names one of the built-in ``AgentType`` agents."""
+    from ..core.models import AgentType
+
+    name = str(roster or "").strip()
+    return bool(name) and name in {t.value for t in AgentType}
+
+
+def _common_folder(platform: Any, session_ids: list[str]) -> str:
+    """Return the shared non-scratch workspace folder if at least 2 of
+    ``session_ids`` ran in the same folder; otherwise ``""``."""
+    from collections import Counter
+
+    from ..core.models import Session
+    from ..workmap import keys
+
+    ids = list(dict.fromkeys(str(s) for s in session_ids if str(s or "").strip()))
+    if len(ids) < 2:
+        return ""
+    home = getattr(getattr(platform, "config", None), "home", None)
+    scratch_base = keys.folder_key(str(home) + "/workspaces") if home else ""
+    counts: Counter[str] = Counter()
+    shown: dict[str, str] = {}
+    with session_scope(platform.engine) as db:
+        for sid in ids[:25]:
+            sess = db.get(Session, sid)
+            ws = str(getattr(sess, "workspace_path", "") or "").strip() if sess is not None else ""
+            if not ws:
+                continue
+            home_f = keys.home_folder(ws)
+            fk = keys.folder_key(home_f)
+            if not fk:
+                continue
+            if scratch_base and keys.inside(fk, scratch_base):
+                continue
+            counts[fk] += 1
+            shown.setdefault(fk, home_f)
+    if not counts:
+        return ""
+    top_key, top_n = counts.most_common(1)[0]
+    return shown[top_key] if top_n >= 2 else ""
+
+
+def _builtin_lesson_text(roster: str, found: list[Cluster]) -> str:
+    """Build a concise, masked, promptguard-safe lesson sentence from the top
+    shortfall cluster of a built-in agent."""
+    from ..core.promptguard import scan_context
+    from ..detections.redact import mask
+
+    top = found[0]
+    detail = ""
+    if top.evidence:
+        q = " ".join(str(top.evidence[0].get("quote") or "").split())
+        detail = str(mask(q))[:80]
+    tpl = _BUILTIN_GUIDANCE.get(top.category)
+    if tpl:
+        text = tpl.format(agent=roster, detail=detail or top.category)
+    else:
+        desc = CATEGORIES.get(top.category, top.category)
+        text = f"For {roster} runs: watch for {desc.lower()}."
+    text = " ".join(str(mask(text)).split())[:240]
+    if not text or scan_context(text, source="builtin coach lesson", cap=None).blocked:
+        return ""
+    return text
+
 
 class StaleProposal(Exception):
     """Raised by ``accept`` when the agent's instructions moved since mint; the
@@ -394,6 +498,148 @@ class CoachEngine:
         """The reason the last ``propose`` for THIS agent minted nothing ("" when
         it minted, or never ran)."""
         return self.last_reasons.get(self.roster_name(roster_name), "")
+
+    async def propose_builtin_lesson(
+        self,
+        roster_name: str,
+        *,
+        announce: bool = True,
+    ) -> dict[str, Any] | None:
+        """Emit a concrete reviewable proposal when a BUILT-IN agent
+        (``builder``, ``researcher``, etc.) hits a real repeated shortfall
+        cluster, instead of silently dropping the lesson:
+
+        * **Folder-scoped cluster** (≥2 runs in the same non-scratch folder):
+          mints a pending ``HarnessLibraryRecord(kind=KIND_LESSON)`` for that
+          folder so the owner can Accept/Decline it in Improvements.
+        * **Pattern-scoped cluster** (cross-folder or no folder): mints a
+          pending ``LessonRecord(source=SOURCE_REFLECTED)`` via
+          ``learning.preferences.mint_noticed`` with the runs as evidence
+          (Client-Wall-scoped by those runs).
+
+        Returns ``{"kind", "id", "text", "folder", "agent", "categories"}`` or
+        ``None`` with ``last_reason`` set. Never edits built-in prompts."""
+        roster = self.roster_name(roster_name)
+        try:
+            return await self._propose_builtin_lesson(roster, announce=announce)
+        finally:
+            self.last_reasons[roster] = self.last_reason
+
+    async def _propose_builtin_lesson(
+        self, roster: str, *, announce: bool = True,
+    ) -> dict[str, Any] | None:
+        if not is_builtin(roster):
+            self.last_reason = REASON_UNKNOWN
+            return None
+        report = await asyncio.to_thread(self.report, roster)
+        runs = report["runs"]
+        if len(runs) < MIN_RUNS:
+            self.last_reason = REASON_FEW_RUNS.format(n=MIN_RUNS)
+            return None
+        found = clusters(runs)
+        if not found:
+            self.last_reason = REASON_NO_CLUSTERS
+            return None
+        lesson_text = _builtin_lesson_text(roster, found)
+        if not lesson_text:
+            self.last_reason = REASON_NOTHING_SMALL
+            return None
+        session_ids = list(dict.fromkeys(e["session_id"] for c in found for e in c.evidence if e.get("session_id")))
+        categories = [c.category for c in found]
+        common = await asyncio.to_thread(_common_folder, self.p, session_ids)
+        if common:
+            from ..harness import library as _lib
+            from ..harness.library_models import KIND_LESSON, HarnessLibraryRecord
+
+            fkey = _lib.folder_key(common)
+            sig = _lib.signature(fkey, KIND_LESSON, "", lesson_text)
+
+            def _mint_lib() -> HarnessLibraryRecord | None:
+                if _lib._open_count(self.p.engine, fkey) >= _lib.OPEN_LIMIT:
+                    self.last_reason = _lib.REASON_FULL
+                    return None
+                if _lib._suppressed(self.p.engine, sig):
+                    self.last_reason = REASON_PENDING
+                    return None
+                quotes = [
+                    str(e.get("quote") or "")[:160]
+                    for c in found for e in c.evidence[:QUOTES_PER_CLUSTER]
+                    if str(e.get("quote") or "").strip()
+                ][:4]
+                rec = HarnessLibraryRecord(
+                    folder_key=fkey,
+                    folder=common,
+                    kind=KIND_LESSON,
+                    text=lesson_text,
+                    evidence_json=json.dumps({
+                        "agent": roster,
+                        "categories": categories,
+                        "sessions": session_ids[:10],
+                        "quotes": quotes,
+                    }),
+                    signature=sig,
+                    thread_id="",
+                    turn_id="",
+                    provider="",
+                    model="",
+                )
+                return _lib._mint(self.p.engine, rec)
+
+            row = await asyncio.to_thread(_mint_lib)
+            if row is None:
+                return None
+            self.last_reason = ""
+            if announce:
+                await _lib._publish(self.p, row)
+            return {
+                "kind": "lesson",
+                "id": row.id,
+                "text": row.text,
+                "folder": common,
+                "agent": roster,
+                "categories": categories,
+            }
+
+        from ..learning import preferences as _prefs
+
+        evidence = [
+            {
+                "quote": f"{roster}: {str(e.get('quote') or top_cat)[:120]}",
+                "at": utcnow().isoformat(),
+                "where": _prefs.WHERE_RUN,
+                "link": f"{_prefs.RUN_LINK}{e['session_id']}",
+            }
+            for c in found
+            for top_cat in (c.category,)
+            for e in c.evidence[:QUOTES_PER_CLUSTER]
+            if e.get("session_id")
+        ][: _prefs.MAX_EVIDENCE]
+        row, outcome = await asyncio.to_thread(
+            _prefs.mint_noticed,
+            self.p.engine,
+            lesson_text,
+            evidence=evidence,
+            source=_prefs.SOURCE_REFLECTED,
+            weight=4,
+        )
+        if row is None:
+            self.last_reason = {
+                _prefs.NOTICED_WAITING: REASON_PENDING,
+                _prefs.NOTICED_DECLINED: REASON_DECLINED.format(days=DECLINE_SUPPRESS_DAYS),
+                _prefs.NOTICED_KEPT: REASON_ACCEPTED.format(days=DECLINE_SUPPRESS_DAYS),
+            }.get(outcome, REASON_NOTHING_SMALL)
+            return None
+        self.last_reason = ""
+        if announce:
+            await _prefs.publish_suggested_noticed(getattr(self.p, "event_bus", None), row)
+        return {
+            "kind": "preference",
+            "id": row.id,
+            "text": row.text,
+            "folder": "",
+            "agent": roster,
+            "categories": categories,
+        }
 
     async def propose(
         self,

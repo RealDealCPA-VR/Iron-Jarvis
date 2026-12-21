@@ -99,6 +99,10 @@ HEAD = (
     "request to act on now.)"
 )
 HERE_LEAD = "In this folder, newest first:"
+#: Lead when ``list_folder`` is False (a project's own recent activity lists
+#: the folder's plain work, so the work block carries only claim-checked
+#: recaps for work in this folder without duplicating plain titles).
+RECAPS_HERE_LEAD = "Recaps of earlier work in this folder, newest first:"
 #: Next leaps 14-d: the lead of a PHONE turn whose message named its folder
 #: (``workmap/phone_folder``): the folder's own name only, never its path.
 NAMED_HERE_LEAD = 'In the folder this message names ("{name}"), newest first:'
@@ -519,7 +523,8 @@ def here_part(engine: Any, folder: str, here_rows: list[dict[str, Any]], now: da
               phone: bool = False,
               kept: "dict[str, dict[str, Any]] | None" = None,
               room: int = BLOCK_CHARS,
-              closed: "dict[str, set[str]] | None" = None) -> tuple[list[dict[str, Any]], int]:
+              closed: "dict[str, set[str]] | None" = None,
+              recaps_only: bool = False) -> tuple[list[dict[str, Any]], int]:
     """THE "In this folder" PART, exactly as a turn in ``folder`` is told it
     (next leaps 04-a: the pick-up card is built from it, so the card never
     shows a line the turn that Continue starts is not told). ``here_rows``:
@@ -537,7 +542,13 @@ def here_part(engine: Any, folder: str, here_rows: list[dict[str, Any]], now: da
     (``open_items.block_part``, worked out first so an old open item is
     always told); the card passes the same. A recap's Open line whose item
     is closed is never told (``open_items.closed_keys``: read here with the
-    recaps, or passed as ``closed`` with ``kept`` by the card)."""
+    recaps, or passed as ``closed`` with ``kept`` by the card). When
+    ``recaps_only`` is True (a project chat or project run whose plain
+    activity titles live in ``projects/recent_activity``), only pieces with
+    a current claim-checked recap that fits ``room`` are emitted (and never
+    on the phone)."""
+    if recaps_only and phone:
+        return [], 0
     own = keys.folder_key(keys.home_folder(folder))
     if not phone:
         exact = [r for r in here_rows
@@ -552,11 +563,13 @@ def here_part(engine: Any, folder: str, here_rows: list[dict[str, Any]], now: da
     for row, times in groups:
         if len(told) >= HERE_MAX:
             break
+        extra = row.get("recap") or []
+        if recaps_only and not extra:
+            continue
         line = _safe(entry_line(row, now, times=times, titles_only=phone, phone=phone))
         if not line or used + len(line) + 1 > room:
             continue
         shown: list[str] = []
-        extra = row.get("recap") or []
         if extra:
             # Idea 33-c: the meeting's title above the lines that came from
             # its notes, after the chat's own (said with the recap, never
@@ -568,6 +581,8 @@ def here_part(engine: Any, folder: str, here_rows: list[dict[str, Any]], now: da
                 whole = "\n".join([line, *extra])
             if used + len(whole) + 1 <= room:
                 line, shown = whole, list(extra)
+        if recaps_only and not shown:
+            continue
         told.append({"row": row, "times": times, "line": line, "recap": shown})
         used += len(line) + 1
     return told, len(groups)
@@ -743,8 +758,11 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
             return [r for r in rows if str(r.get("ref") or "") not in skip] if skip else rows
 
         here_rows: list[dict[str, Any]] = []
-        if folder and list_folder:
-            here_rows, _total = wm.for_folder(folder, limit=HERE_MAX * 6, exclude_ref=exclude_ref)
+        here_total = 0
+        if folder and (list_folder or not phone):
+            here_rows, here_total = wm.for_folder(
+                folder, limit=HERE_MAX * 6, exclude_ref=exclude_ref, under=list_folder,
+            )
             here_rows = kept(here_rows)
         there_rows: list[dict[str, Any]] = []
         if query.strip():
@@ -772,7 +790,8 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
         # newer on record (the part then says what it can).
         comparing = bool(folder and (compare_with or compare) and not phone and not outside
                          and not named_folder)
-        if not here_rows and not there_rows and not named_rows and not other_rows and not comparing:
+        has_folder_work = bool(here_rows) or bool(folder and not phone and here_total > 0)
+        if not has_folder_work and not there_rows and not named_rows and not other_rows and not comparing:
             return ""
         # Ask the sources again before anything is said.
         asked: dict[str, dict[str, Any]] = {}
@@ -793,7 +812,7 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
                 continue
             kept_there.append(got)
         there_rows = kept_there
-        shown_ids = {r["id"] for r in here_rows} | {r["id"] for r in there_rows}
+        shown_ids = ({r["id"] for r in here_rows} if list_folder else set()) | {r["id"] for r in there_rows}
         named_kept: list[tuple[dict[str, Any], str]] = []
         per_client: dict[str, int] = {}
         for r, cid in named_rows:
@@ -820,9 +839,14 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
         # place this part is worked out (the pick-up card reads it too).
         # Next leaps 04-b: the folder's open items first (their room is kept,
         # so an item from long ago is always told), the same way on the card.
-        items_lines, items_used, items_told = open_part(reader, folder, now,
-                                                        listed=bool(folder and list_folder),
-                                                        exclude_refs=[exclude_ref, *skip], chosen=chosen)
+        # Project chats and project runs (``list_folder=False``) still receive
+        # the folder's open items and claim-checked recaps while leaving plain
+        # activity titles to ``projects/recent_activity``.
+        items_lines, items_used, items_told = open_part(
+            reader, folder, now,
+            listed=bool(folder),
+            exclude_refs=[exclude_ref, *skip], chosen=chosen,
+        )
         # Next leaps 04-d: the earlier time the owner asked to compare with,
         # its room kept next (after the open items), and never told twice.
         cmp_lines: list[str] = []
@@ -843,8 +867,11 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
                 other_kept = [r for r in other_kept if r["id"] != gone]
                 there_rows = [r for r in there_rows if r["id"] != gone]
                 named_kept = [(r, c) for r, c in named_kept if r["id"] != gone]
-        told_here, n_groups = here_part(engine, folder, here_rows, now, phone=phone,
-                                        room=BLOCK_CHARS - items_used - cmp_used)
+        told_here, n_groups = here_part(
+            engine, folder, here_rows, now, phone=phone,
+            room=BLOCK_CHARS - items_used - cmp_used,
+            recaps_only=not list_folder,
+        )
         here = [t["line"] for t in told_here]
         used = items_used + cmp_used + sum(len(line) + 1 for line in here)
         recapped = any(t["recap"] for t in told_here) or bool(cmp_recap)
@@ -871,11 +898,15 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
             shown = list(above.get("recap") or []) if with_recap else []
             told_rows[n] = ({**above, "recap": [*shown, *texts]}, True)
         if here:
-            lines.append(_named_lead(folder) if named_folder else HERE_LEAD)
+            if not list_folder:
+                lines.append(RECAPS_HERE_LEAD)
+            else:
+                lines.append(_named_lead(folder) if named_folder else HERE_LEAD)
             lines += here
-            older = n_groups - len(here)
-            if older > 0:
-                lines.append(f"(and {older} older in this folder)")
+            if list_folder:
+                older = n_groups - len(here)
+                if older > 0:
+                    lines.append(f"(and {older} older in this folder)")
         lines += items_lines
         lines += cmp_lines
         if cmp_row is not None:
@@ -983,7 +1014,8 @@ def work_block_with_rows(platform: Any, **kw: Any) -> "tuple[str, list[dict[str,
 
 __all__ = [
     "BLOCK_CHARS", "CLIENT_OTHER_MAX", "COMPARE_SENTENCE", "CONTINUE_SENTENCE", "ELSEWHERE_LEAD", "ELSEWHERE_MAX", "HEAD",
-    "HERE_LEAD", "HERE_MAX", "NAMED_HERE_LEAD", "NAMED_MAX", "PHONE_NOTE", "PICK_ITEM_SENTENCE", "RECAP_CHARS", "RECAP_NOTE",
+    "HERE_LEAD", "HERE_MAX", "NAMED_HERE_LEAD", "NAMED_MAX", "PHONE_NOTE", "PICK_ITEM_SENTENCE", "RECAP_CHARS",
+    "RECAP_NOTE", "RECAPS_HERE_LEAD",
     "WALL_NOTE", "date_words", "entry_line", "here_part", "open_part", "recap_lines", "without_continue",
     "work_block", "work_block_with_rows",
 ]

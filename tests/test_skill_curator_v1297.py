@@ -645,3 +645,29 @@ def test_run_forever_skips_the_sweep_when_switched_off(platform, curator, monkey
 
     asyncio.run(drive())
     assert ticks[:2] == [True, True] and ran == []
+
+
+def test_chat_skill_use_protects_old_agent_skill_from_14_day_archive(platform, curator):
+    from iron_jarvis.skills.learning_models import SkillUseRecord
+
+    _make(platform, "chat-active", created_by="agent", age_days=20)
+    _make(platform, "use-row-only", created_by="agent", age_days=20)
+    _make(platform, "truly-unused", created_by="agent", age_days=20)
+    assert _names(curator.candidates()) == {"chat-active", "use-row-only", "truly-unused"}
+
+    # Chat usage via record_chat_use within the 14-day window spares the skill.
+    assert platform.skill_learning.record_chat_use(
+        "chat-active", thread_id="thr_chat", turn_id="turn_1", now=NOW - timedelta(days=3),
+    ) is True
+    # Even a bare SkillUseRecord row without a SkillStatRecord counts as activity.
+    with session_scope(platform.engine) as db:
+        db.add(SkillUseRecord(
+            session_id="chat:thr_raw:turn_9",
+            skill_name="use-row-only",
+            created_at=NOW - timedelta(days=5),
+        ))
+        db.commit()
+
+    assert _names(curator.candidates()) == {"truly-unused"}
+    stat = _stat_row(platform, "chat-active")
+    assert stat is not None and stat.use_count == 1

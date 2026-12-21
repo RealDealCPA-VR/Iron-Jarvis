@@ -227,11 +227,15 @@ def test_binary_is_silent_but_oversize_is_counted(tmp_path: Path):
     scary note on every search of a real folder). An OVERSIZED file used to be
     treated the same way — v1.232.0 (audit T7) counts it separately, because a
     2 MB log the search "did not find" is a hole the user must hear about."""
+    from iron_jarvis.filesearch.service import MAX_FILE_BYTES
+
     root = tmp_path / "mixed"
     root.mkdir()
     (root / "note.txt").write_text("Retainer\n", encoding="utf-8")
     (root / "blob.bin").write_bytes(b"\x00\x01\x02Retainer\x00")
-    (root / "big.log").write_text("Retainer " * 200_000, encoding="utf-8")  # > 1 MiB
+    with open(root / "big.log", "wb") as fh:
+        fh.seek(MAX_FILE_BYTES)
+        fh.write(b"Retainer\n")
 
     notes = SearchNotes()
     svc = FileSearchService([root])

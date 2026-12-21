@@ -2377,6 +2377,152 @@ _BRAIN_WRITER_ROLES = frozenset({
     "delegate", "spawn_agent",
 })
 
+#: Tools whose successful execution produces or modifies files on disk;
+#: their output paths are tracked so ``deliverables/check.py`` can verify
+#: produced files when the agent run finishes.
+_FILE_PRODUCING_TOOLS = frozenset({
+    "write_file",
+    "write_document",
+    "edit_file",
+    "multi_edit",
+    "apply_patch",
+    "convert_document",
+    "docx_edit",
+    "excel_edit",
+    "pptx_edit",
+    "redact_pii",
+    "rename_file",
+    "files_move",
+    "image_convert",
+    "image_resize",
+    "word_live_edit",
+    "excel_live_edit",
+    "slides_live_edit",
+})
+
+
+def _extract_produced_paths(
+    tool_name: str,
+    args: dict[str, Any] | None,
+    result: Any,
+    workspace: Path,
+) -> list[str]:
+    """File paths created or modified by one successful tool call. Pure."""
+    out: list[str] = []
+
+    def _add(raw: Any) -> None:
+        text = str(raw or "").strip()
+        if not text:
+            return
+        try:
+            p = Path(text)
+            if not p.is_absolute():
+                p = workspace / p
+            val = str(p)
+        except Exception:  # noqa: BLE001
+            val = text
+        if val not in out:
+            out.append(val)
+
+    for cp in (getattr(result, "created_paths", None) or ()):
+        _add(cp)
+    data = getattr(result, "data", None)
+    if isinstance(data, dict):
+        _add(data.get("abs_path"))
+        if tool_name in _FILE_PRODUCING_TOOLS:
+            for key in ("path", "output_path", "dest", "to_path", "file"):
+                _add(data.get(key))
+            for key in ("paths", "created_paths", "files"):
+                vals = data.get(key)
+                if isinstance(vals, (list, tuple)):
+                    for item in vals:
+                        _add(item)
+    if tool_name in _FILE_PRODUCING_TOOLS and isinstance(args, dict):
+        for key in ("path", "output_path", "dest", "to_path", "file"):
+            _add(args.get(key))
+    return out
+
+
+def _verify_run_deliverables(
+    engine: Any,
+    session: Session,
+    tracked_paths: list[str],
+    task_scope: Any = None,
+    *,
+    check_journal: bool = False,
+) -> dict[str, Any]:
+    """Verify files produced by an agent run or mission on disk.
+
+    BLOCKING (SQLite journal lookup + ``deliverables/check.py`` disk checks):
+    invoked off the event loop via ``asyncio.to_thread``. Zero disk overhead
+    when no files were produced and no write scope was enforced. Never raises.
+    """
+    from ..deliverables.check import outside_changes, verify_files_summary
+    from .team import MISSION_ORIGIN
+
+    empty = {
+        "checked": 0,
+        "ok": True,
+        "failed": [],
+        "files": [],
+        "outside_changes": [],
+        "note": "",
+    }
+    try:
+        origin = str(getattr(session, "origin", "") or "")
+        if origin == MISSION_ORIGIN:
+            from .mission import verify_mission_deliverables
+
+            return verify_mission_deliverables(engine, session.id, extra_paths=tracked_paths)
+        all_paths = list(dict.fromkeys(p for p in tracked_paths if str(p or "").strip()))
+        ws = Path(session.workspace_path) if str(getattr(session, "workspace_path", "") or "").strip() else None
+        if check_journal and engine is not None:
+            try:
+                from sqlmodel import select
+
+                from ..core.models import ToolInvocation, UndoJournal
+                from .outcome import (
+                    _CHANGED_KIND,
+                    _CREATED_KIND,
+                    _CREATED_MANY_KIND,
+                    _PATCH_KIND,
+                    _journal_files,
+                )
+
+                with session_scope(engine) as db:
+                    rows = db.exec(
+                        select(UndoJournal.kind, UndoJournal.pre_inline)
+                        .join(ToolInvocation, UndoJournal.action_id == ToolInvocation.id)  # type: ignore[arg-type]
+                        .where(
+                            ToolInvocation.session_id == session.id,
+                            ToolInvocation.undo_of.is_(None),  # type: ignore[union-attr]
+                            UndoJournal.kind.in_(  # type: ignore[attr-defined]
+                                (_CREATED_KIND, _CHANGED_KIND, _CREATED_MANY_KIND, _PATCH_KIND)
+                            ),
+                        )
+                    ).all()
+                for kind, pre_inline in rows:
+                    created, changed = _journal_files(
+                        UndoJournal(action_id="", kind=kind or "", pre_inline=pre_inline)
+                    )
+                    for p in (*created, *changed):
+                        if p and p not in all_paths:
+                            all_paths.append(p)
+            except Exception:  # noqa: BLE001 — journal lookup never breaks verification
+                pass
+        changes = outside_changes(task_scope) if task_scope is not None else []
+        if not all_paths and not changes:
+            return empty
+        return verify_files_summary(
+            all_paths,
+            root=ws,
+            changes=changes,
+            strict_missing=False,
+        )
+    except Exception:  # noqa: BLE001 — verification never crashes a run
+        return empty
+
+
 class AgentRuntime:
     def __init__(self, platform) -> None:
         self.p = platform
@@ -2420,6 +2566,10 @@ class AgentRuntime:
         #: rule's kept Limits (``_perceive_act_body``), so a run split into
         #: plan steps ends there too (``limits_stopped``; dropped at the end).
         self._limits_stops: dict[str, str] = {}
+        #: Per-session list of file paths created/modified by successful tool
+        #: calls during the run, verified on disk via ``deliverables/check.py``
+        #: before declaring the run cleanly complete.
+        self._produced_files: dict[str, list[str]] = {}
         #: v1.406.0 part 2 follow-ups: session id -> what an Accept edits /
         #: Auto run may have changed (``_note_auto_changes``), so a test run
         #: after a setup file changed is never passed by rule.
@@ -3509,6 +3659,7 @@ class AgentRuntime:
             self._held_grants.pop(session.id, None)
             self._held_once.pop(session.id, None)
             self._limits_stops.pop(session.id, None)  # Leap 05-c
+            self._produced_files.pop(session.id, None)
             # v1.570.0: the run's quick check and what it said.
             self._auto_judges.pop(session.id, None)
             self._auto_judged.pop(session.id, None)
@@ -3827,6 +3978,7 @@ class AgentRuntime:
         self._held_grants.pop(session.id, None)
         self._held_once.pop(session.id, None)
         self._limits_stops.pop(session.id, None)  # Leap 05-c
+        self._produced_files[session.id] = []
         self._auto_judges.pop(session.id, None)  # v1.570.0
         self._auto_judged.pop(session.id, None)
         self._auto_kept.pop(session.id, None)
@@ -4841,6 +4993,43 @@ class AgentRuntime:
             if sink:
                 sink.done(ok=False, result=run.result)
             return run
+        # Verify files produced by this run (or mission team) on disk before
+        # declaring clean completion (C6: same trust guarantee as Chat). Runs
+        # that produced no files and have no write scope add zero disk overhead.
+        from .team import MISSION_ORIGIN as _MISSION_ORIGIN
+
+        _tracked_files = list(self._produced_files.get(session.id) or [])
+        _limits_scope = _rule_limits_scope(session, workspace, getattr(self.p, "config", None))
+        _is_mission_root = str(getattr(session, "origin", "") or "") == _MISSION_ORIGIN
+        _had_steps = bool(getattr(run, "steps", 0) or 0)
+        if _tracked_files or _is_mission_root or _limits_scope is not None or _had_steps:
+            _deliv_check = await asyncio.to_thread(
+                _verify_run_deliverables,
+                self.p.engine,
+                session,
+                _tracked_files,
+                _limits_scope,
+                check_journal=_had_steps and not _is_mission_root,
+            )
+            if not _deliv_check.get("ok", True):
+                _ver_note = str(_deliv_check.get("note") or "")
+                if _ver_note and "_Deliverables check (Iron Jarvis looked on disk, not at the plan):_" not in (run.result or ""):
+                    run.result = f"{run.result or ''}{_ver_note}"
+                await self._set_state(run, AgentState.FAILED, session.id)
+                await self.p.event_bus.publish(
+                    EventType.AGENT_COMPLETED,
+                    {
+                        "run_id": run.id,
+                        "ok": False,
+                        "result": run.result,
+                        "deliverables_check": _deliv_check,
+                    },
+                    session_id=session.id,
+                )
+                if sink:
+                    sink.done(ok=False, result=run.result)
+                return run
+
         await self._set_state(run, AgentState.COMPLETED, session.id)
         await self.p.event_bus.publish(
             EventType.AGENT_COMPLETED,
@@ -7188,6 +7377,13 @@ class AgentRuntime:
                     fail_streaks.pop(signature, None)
                     broken_calls.pop(signature, None)
                     target_streaks.pop((tc.name, _target), None)
+                    if not isinstance(result, BaseException):
+                        _made_now = _extract_produced_paths(tc.name, tc.arguments, result, workspace)
+                        if _made_now:
+                            _bucket = self._produced_files.setdefault(session.id, [])
+                            for _mp in _made_now:
+                                if _mp not in _bucket:
+                                    _bucket.append(_mp)
                 else:
                     _tstreak = target_streaks.get((tc.name, _target), 0) + 1
                     if _target:

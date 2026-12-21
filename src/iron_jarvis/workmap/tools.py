@@ -414,8 +414,44 @@ def _path_ok(path: str) -> bool:
     return bool(path) and _safe(path) == path
 
 
+def _rollup_lines(items: Any) -> list[str]:
+    """Plain summary lines for already-computed monthly/yearly rollups, each
+    scanned through ``block._safe``."""
+    from .block import _safe
+
+    lines: list[str] = []
+    for item in items or ():
+        if not isinstance(item, dict):
+            continue
+        who = _safe(str(item.get("client") or ""))
+        key = str(item.get("key") or "").strip()
+        if not key:
+            continue
+        pieces = _int(item.get("pieces"), 0)
+        files = _int(item.get("files"), 0)
+        decisions = _int(item.get("decisions"), 0)
+        opened = _int(item.get("opened"), 0)
+        closed = _int(item.get("closed"), 0)
+        bits = [f"{pieces} {'piece' if pieces == 1 else 'pieces'}"]
+        if files:
+            bits.append(f"{files} {'file' if files == 1 else 'files'}")
+        if decisions:
+            bits.append(f"{decisions} {'decision' if decisions == 1 else 'decisions'}")
+        if opened or closed:
+            bits.append(f"{opened} opened / {closed} closed")
+        head = f"{who} ({key})" if who else key
+        line = _safe(f"- {head}: " + ", ".join(bits))
+        if line:
+            lines.append(line)
+            for d in (item.get("decided") or [])[:3]:
+                clean_d = _safe(str(d or ""))
+                if clean_d:
+                    lines.append(f"  Decided: {clean_d}")
+    return lines
+
+
 def answer(found: Any, *, phone: bool, now: datetime, period: str = "",
-           door: bool = False) -> ToolResult:
+           door: bool = False, rollups: Any = ()) -> ToolResult:
     """What one lookup says (``found`` = ``lookup.Found``): the lines for
     the model and ``data.rows`` for the screen. ``period`` (13-b): the
     dates asked for, in words (:func:`period_words`). ``door`` (14-c
@@ -484,12 +520,22 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "",
     down = str(getattr(found, "meaning_down", "") or "")
     if down:
         data["meaning_down"] = down
+    rollup_rows = [] if phone else [r for r in (rollups or ()) if isinstance(r, dict)]
+    rollup_text = _rollup_lines(rollup_rows) if rollup_rows else []
+    if rollup_rows:
+        data["rollups"] = rollup_rows
     left = left_out_words(found.held_back, in_client=found.in_client, wall_ok=found.wall_ok,
                           phone=phone, door=door) if found.held_back else ""
     # 13-b: a filter says what it found, in so many words.
     scope = scope_words(period, getattr(found, "client_names", ()) or ())
     if not rows:
         tail = [down] if down else []
+        if rollup_text and not left:
+            return ToolResult(
+                ok=True,
+                output="\n".join([LEAD, "Monthly / yearly summary on record:", *rollup_text, *tail]),
+                data=data,
+            )
         if left:
             # Not "nothing matched": something did, and the wall kept it.
             return ToolResult(ok=True, output="\n".join([left, *([MAYBE_MORE] if partial else []), *tail]),
@@ -501,6 +547,9 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "",
                 [f"Nothing on Iron Jarvis's record of earlier work {scope}.", *tail]), data=data)
         return ToolResult(ok=True, output="\n".join([BUILDING if found.building else EMPTY, *tail]), data=data)
     out = [LEAD, *([f"{_count(matched, at_least=partial)} {scope}:"] if scope else []), *lines]
+    if rollup_text:
+        out.append("Monthly / yearly summary on record:")
+        out.extend(rollup_text)
     more = matched - len(rows)
     if more > 0:
         at_least = "at least " if partial else ""
@@ -631,8 +680,30 @@ class WorkHistoryTool(Tool):
             exclude_refs=[x for x in own if x and x != "chat"], limit=limit, phone=phone,
             after=after, before=before, kinds=kinds, client=client, withhold=withhold,
         )
+        rollup_rows: list[dict[str, Any]] = []
+        if (
+            not phone
+            and not found.unreadable
+            and not getattr(found, "client_refused", False)
+            and getattr(turn, "ok", False)
+            and not getattr(turn, "outside", False)
+        ):
+            from . import rollups as _rollups
+
+            rollup_rows = await asyncio.to_thread(
+                _rollups.summary_for_turn,
+                self.platform,
+                turn=turn,
+                client=client,
+                folder=folder,
+                after=after,
+                before=before,
+                phone=phone,
+                outside=getattr(turn, "outside", False),
+                withhold=withhold,
+            )
         return answer(found, phone=phone, now=datetime.now(timezone.utc).replace(tzinfo=None),
-                      period=period, door=door is not None)
+                      period=period, door=door is not None, rollups=rollup_rows)
 
 
 def work_history_tools(platform: Any) -> list[Tool]:

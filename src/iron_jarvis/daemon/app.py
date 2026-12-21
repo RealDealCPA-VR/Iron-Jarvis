@@ -14,11 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import os
 import sys
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
@@ -197,6 +198,10 @@ async def _complete_with_retry(adapter, *, system, messages, tools, attempts: in
                 raise
             await asyncio.sleep(delay)
             delay *= 2.5
+
+
+#: Sentinel to detect when a test monkeypatches ``_complete_with_retry``.
+_DEFAULT_COMPLETE_WITH_RETRY = _complete_with_retry
 
 
 def _pin_armed() -> bool:
@@ -4128,14 +4133,34 @@ def create_app(project_root: str | None = None) -> FastAPI:
             dp = ""
         return bool(p) and p not in ("mock", "auto") and p != dp
 
+    @contextmanager
+    def _one_shot_usage_scope():
+        """Record one-shot token/cost usage on an ``AgentRun`` row via
+        ``eval.call_ledger.note_model_call`` unless the caller already opened
+        a ``tool_scope`` or ``counted_scope`` (never double-counting)."""
+        from types import SimpleNamespace as _NS
+
+        from ..eval import call_ledger as _call_ledger
+
+        if (
+            _call_ledger._SCOPE.get() is not None
+            or getattr(platform, "engine", None) is None
+        ):
+            yield
+            return
+        ctx = _NS(engine=platform.engine, session_id="one-shot", thread_id="")
+        with _call_ledger.tool_scope("one_shot", ctx):
+            yield
+
     async def _one_shot_complete(
         provider: str, adapter, *, system: str, messages, named: "bool | None" = None,
     ):
         """Complete a ONE-SHOT utility call (terminal assist / workflow builder)
-        with retry-on-transient, then CROSS-PROVIDER failover when the provider
-        stays rate-limited. Mirrors the router: iterate ALL connected candidates
-        (CLI-first) until one succeeds, not just the first. Returns
-        (response, used_provider, used_model). Raises a clean HTTPException.
+        through ``ModelRouter.complete`` whenever backed by a registered
+        provider so circuit breakers, ``PROVIDER_HOLD``, failover, and real
+        token/cost accounting (``eval.call_ledger``) all apply uniformly.
+        Returns (response, used_provider, used_model). Raises a clean
+        HTTPException.
 
         STRICT MODEL PIN (v1.502.0, north-star 2.14): with the pin on, a
         provider the caller NAMED (:func:`_one_shot_named`) answers or the
@@ -4144,46 +4169,116 @@ def create_app(project_root: str | None = None) -> FastAPI:
         ``provider.failover`` (``{from, to, reason}``, the router's payload),
         so the move is on the record and on the phone like the router's.
 
-        LOCAL ONLY (v1.332.0): these utilities call the adapter DIRECTLY, so
-        the router's egress gate never sees them. Under a local-only chat's
-        scope an adapter that leaves this network is refused BEFORE the call
+        LOCAL ONLY (v1.332.0): under a local-only chat's scope an adapter that
+        leaves this network is refused BEFORE the call
         (:class:`~iron_jarvis.providers.egress.LocalOnlyRefused`, which the
         app's handler answers as 409), and the failover candidates below are
         already filtered to this network (``_failover_candidates``)."""
+        from ..providers import router as _router_mod
+        from ..providers.adapters.base import ProviderError as _ProviderError
+
+        router = platform.router
+        primary = getattr(adapter, "provider", "") or provider
+        adapter_model = str(getattr(adapter, "model", "") or "")
+
         _egress.check_egress(
-            getattr(adapter, "provider", "") or provider,
-            str(getattr(adapter, "model", "") or ""),
+            primary,
+            adapter_model,
             manager=platform.providers,
             config=platform.config,
             also=(provider,),
         )
+        # Honor PROVIDER_HOLD via ModelRouter before any model call.
         try:
+            router._bind_to_hold(primary, adapter_model or None)
+        except Exception as hold_exc:
+            raise _provider_error_http(hold_exc, platform.providers, primary) from hold_exc
+
+        strict_on = bool(getattr(platform.config, "strict_model_pin", False))
+        is_named = _one_shot_named(provider, named)
+        is_default = provider == str(getattr(platform.config, "default_provider", "") or "")
+        can_route_via_router = (
+            _complete_with_retry is _DEFAULT_COMPLETE_WITH_RETRY
+            and (not strict_on or is_named or is_default)
+        )
+        if can_route_via_router:
+            try:
+                if platform.providers.available(provider):
+                    reg = platform.providers.get(provider, adapter_model or None)
+                    if not (
+                        reg is adapter
+                        or (
+                            type(reg) is type(adapter)
+                            and getattr(reg, "provider", None) == primary
+                        )
+                    ):
+                        can_route_via_router = False
+                else:
+                    can_route_via_router = False
+            except Exception:  # noqa: BLE001
+                can_route_via_router = False
+
+        if can_route_via_router:
+            router_provider = None if (not is_named and is_default) else provider
+            router_model = adapter_model or None
+            router_pin = bool(strict_on and is_named)
+            try:
+                with _one_shot_usage_scope():
+                    route = await router.complete(
+                        provider=router_provider,
+                        model=router_model,
+                        system=system,
+                        messages=messages,
+                        tools=[],
+                        task_class="one_shot",
+                        pin=router_pin,
+                    )
+                return route.response, route.provider, route.model
+            except _egress.LocalOnlyRefused:
+                raise
+            except HTTPException:
+                raise
+            except Exception as exc:  # noqa: BLE001 — map router failure to HTTPException
+                refused = _refusal_http(exc, primary, platform.providers)
+                if refused is not None:
+                    raise refused from exc
+                if getattr(exc, "local_refusal", "") or router._refuses_failover(primary, exc):
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                if strict_on and is_named and _is_transient_provider_error(exc):
+                    base = _provider_error_http(exc, platform.providers, primary)
+                    who = _egress.friendly_name(primary, platform.providers)
+                    raise HTTPException(
+                        status_code=base.status_code,
+                        detail=(
+                            f"{base.detail} Strict model pin is on, so Iron Jarvis"
+                            f" didn't move this to another model than {who}."
+                        ),
+                    ) from exc
+                raise _provider_error_http(
+                    exc,
+                    platform.providers,
+                    getattr(exc, "failed_provider", "") or primary,
+                ) from exc
+
+        try:
+            # Honor ModelRouter's circuit breaker even on the direct-adapter
+            # fallback path (used when tests supply an unregistered stand-in or
+            # monkeypatch ``_complete_with_retry``).
+            if not router.health.allow(primary):
+                wait_s = int(math.ceil(router.health.retry_in(primary)))
+                raise _ProviderError(
+                    f"{primary} is temporarily unavailable (cooldown, retry in {wait_s} s)",
+                    status_code=503,
+                    transient=True,
+                )
             resp = await _complete_with_retry(
                 adapter, system=system, messages=messages, tools=[]
             )
+            router.health.record_success(primary)
+            with _one_shot_usage_scope():
+                _router_mod._note_call(adapter, resp)
             return resp, provider, getattr(adapter, "model", None)
         except Exception as exc:  # noqa: BLE001 — classified below
-            # A LOCAL ENDPOINT THAT NEVER ANSWERED REFUSES — it never fails over.
-            # The v1.162.0 privacy rule was enforced only inside ModelRouter,
-            # but these one-shot utilities (terminal assist, the workflow
-            # builder, livedoc, skill distill, compaction) call the adapter
-            # DIRECTLY and then walk _failover_candidates — so a down Ollama /
-            # LM-Studio / fleet node still shipped the payload to the first
-            # connected CLOUD provider. Every transport-shaped local failure
-            # reads TRANSIENT by type, so the guard has to sit ABOVE the
-            # transient branch. It delegates to the router's OWN predicate
-            # (_refuses_failover -> local_failure_kind: unreachable / timeout /
-            # interrupted) rather than re-deriving one here: is_unreachable_error
-            # alone would catch only connect-shaped errors and let the MORE
-            # COMMON local failure — a box that is up but cold-loading a 30B/70B
-            # past the adapter's 60s read timeout — fall through to the cloud.
-            # The kind rides along so the refusal cannot claim "isn't connected"
-            # about an endpoint that demonstrably accepted the connection.
-            # Same predicate, same event and same wording as the router
-            # (router.py complete()/stream()), so all three paths behave
-            # identically.
-            router = platform.router
-            primary = getattr(adapter, "provider", "") or provider
             # v1.378.0 review: a SAFETY REFUSAL is an answer, not an outage —
             # its own sentence, BEFORE the local-endpoint refusal below (which
             # read a local proxy's content filter as "answered with an error"
@@ -4191,6 +4286,8 @@ def create_app(project_root: str | None = None) -> FastAPI:
             refused = _refusal_http(exc, primary, platform.providers)
             if refused is not None:
                 raise refused from exc
+            if not _router_mod.is_no_failover(exc) and router.health.allow(primary):
+                router.health.record_failure(primary)
             refusal = router._refuses_failover(primary, exc)
             if refusal:
                 await router._publish_not_connected(primary, None, kind=refusal)
@@ -4204,18 +4301,15 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 raise _provider_error_http(exc, platform.providers, primary)
             # A BUILD SESSION'S ACCOUNT (v1.368.0 review): a one-shot made
             # inside a Build turn (its automatic compaction) is HELD like the
-            # turn itself — the router holds the turn (``held``), and these
-            # utilities call the adapter directly, so the hold is repeated
-            # here. A pinned account that failed is surfaced, never handed to
-            # another provider (an API key, another vendor, another machine)
-            # the session did not choose.
+            # turn itself — the router holds the turn (``held``), so the hold
+            # is repeated here. A pinned account or held model that failed is
+            # surfaced, never handed to another provider the session did not
+            # choose.
             if _pin_armed():
                 raise _provider_error_http(exc, platform.providers, primary)
             # STRICT MODEL PIN (v1.502.0, north-star 2.14): a provider the
             # caller named answers or the call fails — by name, never moved.
-            if bool(getattr(platform.config, "strict_model_pin", False)) and _one_shot_named(
-                provider, named
-            ):
+            if strict_on and is_named:
                 base = _provider_error_http(exc, platform.providers, primary)
                 who = _egress.friendly_name(primary, platform.providers)
                 raise HTTPException(
@@ -4239,6 +4333,9 @@ def create_app(project_root: str | None = None) -> FastAPI:
             for alt, alt_provider in _failover_candidates(
                 provider, pick_pays=_pick_pays, left_out=_left_out,
             ):
+                alt_actual = getattr(alt, "provider", "") or alt_provider
+                if not router.health.allow(alt_actual):
+                    continue
                 try:
                     resp = await _complete_with_retry(
                         alt, system=system, messages=messages, tools=[]
@@ -4248,11 +4345,16 @@ def create_app(project_root: str | None = None) -> FastAPI:
                     # the request is never handed on until one accepts.
                     # MIRROR NOTE (lock-step): the router's (A)/(B).
                     declined = _refusal_http(
-                        aexc, getattr(alt, "provider", "") or alt_provider, platform.providers,
+                        aexc, alt_actual, platform.providers,
                     )
                     if declined is not None:
                         raise declined from aexc
+                    if not _router_mod.is_no_failover(aexc):
+                        router.health.record_failure(alt_actual)
                     continue
+                router.health.record_success(alt_actual)
+                with _one_shot_usage_scope():
+                    _router_mod._note_call(alt, resp)
                 # v1.502.0 (north-star 2.14): the move is on the record, in
                 # the router's own event and payload. A bus fault never
                 # loses the answer.
@@ -4263,7 +4365,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         EventType.PROVIDER_FAILOVER,
                         {
                             "from": primary,
-                            "to": getattr(alt, "provider", "") or alt_provider,
+                            "to": alt_actual,
                             "reason": failure_reason(exc),
                         },
                     )
@@ -4373,13 +4475,16 @@ def create_app(project_root: str | None = None) -> FastAPI:
         from ..providers.adapters.base import LLMMessage
 
         async def _complete(system: str, user: str):
-            resp, used_provider, used_model = await _one_shot_complete(
-                prov,
-                adapter,
-                system=system,
-                messages=[LLMMessage(role="user", content=user)],
-                named=_named,
-            )
+            from ..eval import call_ledger as _call_ledger
+
+            with _call_ledger.counted_scope():
+                resp, used_provider, used_model = await _one_shot_complete(
+                    prov,
+                    adapter,
+                    system=system,
+                    messages=[LLMMessage(role="user", content=user)],
+                    named=_named,
+                )
             # v1.516.0 (second review L3): the call's usage, kept for the
             # caller that bills it (``chat_turn.bill_summary``). The return
             # shape stays ``(text, provider, model)`` for every caller.

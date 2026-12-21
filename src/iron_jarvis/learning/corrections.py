@@ -226,6 +226,121 @@ def _core(text: str) -> tuple[str, bool]:
     return body, asked
 
 
+#: A client-scoped reference that ``_ONE_OFF`` rejects for global standing
+#: preferences, but that resolves to a confirmed client when the turn is in
+#: that client's folder.
+_CLIENT_ONE_OFF = re.compile(r"\bfor (?:this|that|the) client\b", re.IGNORECASE)
+
+#: Framing verbs/adverbs that make a client-scoped message a standing rule
+#: ("for Hartleys, always use cash basis", "with Hartleys, never use tables").
+_CLIENT_RULE_FRAME = re.compile(
+    r"\b(?:always|never|don'?t|do not|dont|stop|avoid|prefer|from now on|going forward|"
+    r"use|keep|answer|reply|respond|write|format|bill|report|include|exclude|skip|instead|"
+    r"rather than|no more|without)\b",
+    re.IGNORECASE,
+)
+
+#: Quick pure pre-check: could this message be a client-scoped correction?
+_MAYBE_CLIENT_SCOPE = re.compile(r"\b(?:for|with)\s+[A-Za-z]", re.IGNORECASE)
+
+
+def has_client_one_off(text: str) -> bool:
+    """True when ``text`` scopes itself to ``for this/that/the client``."""
+    return bool(_CLIENT_ONE_OFF.search(str(text or "")))
+
+
+def maybe_client_scoped(text: str) -> bool:
+    """Cheap pure pre-filter before hitting the client map."""
+    raw = str(text or "").strip()
+    if not raw or len(raw) > MAX_CHARS or raw.count("\n") > 2:
+        return False
+    return bool(_CLIENT_ONE_OFF.search(raw) or _MAYBE_CLIENT_SCOPE.search(raw))
+
+
+def _name_pattern(client_name: str) -> "re.Pattern[str] | None":
+    tokens = [re.escape(tok) for tok in re.findall(r"[A-Za-z0-9]+", str(client_name or ""))]
+    if not tokens:
+        return None
+    # Match optional apostrophe before trailing s ("Hartley's" <-> "Hartleys").
+    joined = r"[\s'-]+".join(
+        (t[:-1] + r"'?s" if len(t) > 2 and t.lower().endswith("s") else t) for t in tokens
+    )
+    return re.compile(rf"\b(?:for|with)\s+(?:the\s+)?{joined}(?:\s+(?:account|client))?\b", re.IGNORECASE)
+
+
+def strip_client_scope(text: str, client_name: str = "") -> str:
+    """Remove leading/trailing client scope clauses (``for Hartleys,`` /
+    ``for this client``) from ``text``."""
+    out = " ".join(str(text or "").split())
+    if client_name:
+        rx = _name_pattern(client_name)
+        if rx is not None:
+            out = rx.sub(" ", out)
+    out = _CLIENT_ONE_OFF.sub(" ", out)
+    out = re.sub(r"^[\s,:;—–-]+|[\s,:;—–-]+$", "", out)
+    out = re.sub(r"\s+([,.!?])", r"\1", " ".join(out.split()))
+    return out.strip(" ,;:-").strip()
+
+
+def is_client_scoped_correction(
+    text: str, *, client_name: str = "", in_client_folder: bool = False,
+) -> bool:
+    """True when ``text`` is a standing correction or rule scoped to a
+    CONFIRMED client — either by naming ``client_name`` explicitly
+    (``"for Hartleys, always use cash basis"``) or by saying
+    ``"for this/the client"`` inside a confirmed client's folder
+    (``in_client_folder=True``). Pure; conservative; never raises."""
+    try:
+        raw = str(text or "")
+        if not raw.strip() or len(raw) > MAX_CHARS:
+            return False
+        if raw.count("\n") > 2 or _CODE.search(raw):
+            return False
+        flat = " ".join(raw.split())
+        body, asked = _core(flat)
+        if not body or len(body) < 4:
+            return False
+        if flat.rstrip().endswith("?") and not asked:
+            return False
+        has_named = False
+        if client_name:
+            rx = _name_pattern(client_name)
+            has_named = bool(rx is not None and rx.search(flat))
+        has_folder_ref = bool(in_client_folder and has_client_one_off(flat))
+        if not (has_named or has_folder_ref):
+            return False
+        remainder = strip_client_scope(flat, client_name)
+        rem_body, _rem_asked = _core(remainder)
+        if not rem_body or len(rem_body) < 4:
+            return False
+        if _TASK_START.match(rem_body):
+            return False
+        if _MOMENT.search(rem_body) and not _LASTING.search(rem_body):
+            return False
+        # Style correction once client scope is removed (e.g. "answer in spanish for this client")
+        if is_correction(remainder):
+            return True
+        # Standing client rule (e.g. "for Hartleys, always use cash basis")
+        if _ONE_OFF.search(rem_body):
+            return False
+        return bool(_CLIENT_RULE_FRAME.search(rem_body))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def client_correction_text(text: str, client_name: str = "") -> str:
+    """Clean preference sentence for a client-scoped correction, with the
+    client scope phrase removed (the preference is already stored under that
+    client). ``""`` when nothing usable remains."""
+    remainder = strip_client_scope(text, client_name)
+    cleaned = _clean_quote(remainder)
+    if not cleaned:
+        return ""
+    cleaned = cleaned[0].upper() + cleaned[1:]
+    cleaned = cleaned[: MAX_PROPOSAL - 1].rstrip()
+    return cleaned + "."
+
+
 def is_correction(text: str) -> bool:
     """True when ``text`` is a short message correcting HOW the assistant
     answers or works. Conservative; never raises."""
@@ -524,10 +639,15 @@ __all__ = [
     "MAX_PROPOSAL",
     "SIMILAR_AT",
     "SUBSTANCE_MAX_CHARS",
+    "client_correction_text",
+    "has_client_one_off",
+    "is_client_scoped_correction",
     "is_correction",
     "is_substance_correction",
+    "maybe_client_scoped",
     "proposal_text",
     "signature",
     "similar",
+    "strip_client_scope",
     "substance_text",
 ]

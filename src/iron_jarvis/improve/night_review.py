@@ -1357,11 +1357,19 @@ async def _run_self_fix(platform: Any, job: dict[str, Any], night: str) -> tuple
 
 
 async def _run_coach(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
-    if job.get("kind") == "builtin":
-        return _entry(job, NAMED, WHY_BUILT_IN), []
     if job.get("kind") == "remote":
         return _entry(job, NAMED, WHY_REMOTE), []
     coach = getattr(platform, "coach", None)
+    if job.get("kind") == "builtin":
+        if coach is None or not hasattr(coach, "propose_builtin_lesson"):
+            return _entry(job, NAMED, WHY_BUILT_IN), []
+        got = await coach.propose_builtin_lesson(job["target"], announce=False)
+        if got is not None:
+            return {**_entry(job, MADE), "asked": False}, [
+                {"kind": str(got["kind"]), "ref": str(got["id"]), "why": job["why"]}
+            ]
+        why_none = coach.last_reason_for(job["target"]) or WHY_BUILT_IN
+        return {**_entry(job, NOTHING, why_none), "asked": False}, []
     if coach is None:
         return _entry(job, NOTHING, WHY_NO_COACH), []
     why = await asyncio.to_thread(
@@ -3213,6 +3221,7 @@ def _pending_models() -> dict[str, tuple[Any, Any]]:
     """Improvements kind -> (table, the "still waiting" status)."""
     from ..coach.models import PENDING, CoachProposalRecord
     from ..harness.library_models import PROPOSED as LIB_PROPOSED, HarnessLibraryRecord
+    from ..learning.models import STATUS_PROPOSED as PREF_PROPOSED, LessonRecord
     from ..memory.proposals import MemoryProposalRecord
     from ..motivation.models import ProposalRecord
     from ..scheduling.offers import WAITING as OFFER_WAITING, ScheduleOfferRecord
@@ -3230,6 +3239,7 @@ def _pending_models() -> dict[str, tuple[Any, Any]]:
         "memory": (MemoryProposalRecord, "pending"),
         "lesson": (HarnessLibraryRecord, LIB_PROPOSED),
         "session_edit": (HarnessLibraryRecord, LIB_PROPOSED),
+        "preference": (LessonRecord, PREF_PROPOSED),
     }
 
 

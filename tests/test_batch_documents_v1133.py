@@ -456,7 +456,7 @@ async def test_tool_integration_mixed_types_both_formats(tmp_path):
     spec = tool.spec()
     assert spec["name"] == "batch_documents"
     assert set(spec["input_schema"]["properties"]) == {
-        "folder", "instructions", "output", "max_files",
+        "folder", "instructions", "output", "max_files", "recursive",
     }
     assert spec["input_schema"]["required"] == ["folder"]
     for claim in ("top level only", "12k", "RESUMES"):

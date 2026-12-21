@@ -269,6 +269,76 @@ def library_lines(engine: Any, folder: Any, *, event_bus: Any = None, session_id
         return []
 
 
+def accepted_folder_lessons(
+    engine: Any,
+    folder: Any = None,
+    *,
+    limit: int = MAX_LESSONS,
+    event_bus: Any = None,
+    session_id: str | None = "chat",
+) -> list[dict[str, str]]:
+    """Accepted ``KIND_LESSON`` rows (for one ``folder`` when given, else
+    newest across folders), promptguard-scanned and masked, bounded by
+    ``limit``. ``[]`` on failure or missing table. BLOCKING."""
+    if engine is None:
+        return []
+    key = folder_key(folder) if folder else ""
+    if folder and not key:
+        return []
+    try:
+        from sqlmodel import select
+
+        from ..core.promptguard import publish_blocked, scan_context
+        from ..detections.redact import mask
+
+        stmt = (
+            select(HarnessLibraryRecord.folder, HarnessLibraryRecord.text)
+            .where(HarnessLibraryRecord.kind == KIND_LESSON)
+            .where(HarnessLibraryRecord.status == ACCEPTED)
+        )
+        if key:
+            stmt = stmt.where(HarnessLibraryRecord.folder_key == key)
+        stmt = stmt.order_by(HarnessLibraryRecord.decided_at.desc()).limit(max(1, int(limit)) * 2)  # type: ignore[union-attr]
+        with session_scope(engine) as db:
+            rows = list(db.exec(stmt))
+        out: list[dict[str, str]] = []
+        total = 0
+        for row_folder, raw_text in rows:
+            text = str(mask(str(raw_text or "").strip()))
+            if not text:
+                continue
+            result = scan_context(text, source="Build library lesson", cap=None)
+            if result.blocked:
+                publish_blocked(event_bus, session_id, result)
+                continue
+            if total + len(text) > MAX_LIBRARY_CHARS:
+                break
+            fstr = str(row_folder or "")
+            out.append({
+                "folder": fstr,
+                "folder_name": _folder_name(fstr),
+                "text": text,
+            })
+            total += len(text)
+            if len(out) >= limit:
+                break
+        return out
+    except Exception:  # noqa: BLE001 — never break a turn or share render
+        log.debug("reading accepted Build library lessons failed", exc_info=True)
+        return []
+
+
+def _notify_share() -> None:
+    """Re-render switched-on Build profile shares when an accepted lesson
+    changes (debounced, off the loop; never raises)."""
+    try:
+        from ..profile.share import notify_changed
+
+        notify_changed()
+    except Exception:  # noqa: BLE001
+        log.debug("profile share notify after library change failed", exc_info=True)
+
+
 def row_view(row: HarnessLibraryRecord) -> dict[str, Any]:
     try:
         evidence = json.loads(row.evidence_json or "{}")
@@ -1981,7 +2051,9 @@ def accept(engine: Any, item_id: str, *, known_tools: Any = None) -> HarnessLibr
     if row.status != PROPOSED:
         raise LibraryRefused(f"This suggestion was already {row.status}.", 409)
     if row.kind == KIND_LESSON:
-        return _decide(engine, item_id, ACCEPTED)
+        out = _decide(engine, item_id, ACCEPTED)
+        _notify_share()
+        return out
     if not editable_file(row.file):
         raise LibraryRefused("This suggestion names a file Iron Jarvis does not edit.", 409)
     problem = folder_problem(row.folder)
@@ -2047,6 +2119,7 @@ def forget(engine: Any, item_id: str) -> dict[str, Any]:
             raise LibraryRefused("Only a kept lesson can be forgotten.", 409)
         db.delete(row)
         db.commit()
+    _notify_share()
     return {"forgotten": item_id}
 
 
@@ -2055,6 +2128,7 @@ __all__ = [
     "Evidence",
     "LibraryRefused",
     "accept",
+    "accepted_folder_lessons",
     "check_lines",
     "decline",
     "drain",

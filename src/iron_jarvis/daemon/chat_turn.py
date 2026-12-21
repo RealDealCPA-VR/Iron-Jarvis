@@ -10784,6 +10784,39 @@ def skill_playbook(platform: Any, body: Any, skill: Any, window_tokens: "int | N
     )
 
 
+def skill_turn_key(body: Any) -> str:
+    """Per-turn idempotency key for chat skill usage tracking."""
+    from ..core.ids import new_id
+
+    turn = str(getattr(body, "turn_id", "") or "").strip() if body is not None else ""
+    return turn or new_id("ct")
+
+
+def record_chat_skill_use(
+    platform: Any,
+    skill_name: str,
+    body: Any = None,
+    *,
+    turn_id: str = "",
+    outcome: str | bool = "success",
+) -> bool:
+    """Record a skill run in Chat (``/skill`` playbook or ``skill_load`` tool)
+    so ``SkillCurator`` counts it as real usage and never auto-archives active
+    chat skills after 14 days. Off-loop safe; never raises.
+    MIRROR NOTE (lock-step): both chat lanes call this one helper."""
+    learning = getattr(platform, "skill_learning", None)
+    record = getattr(learning, "record_chat_use", None)
+    if record is None:
+        return False
+    tid = str(getattr(body, "thread_id", "") or "").strip() if body is not None else ""
+    turn = str(turn_id or (getattr(body, "turn_id", "") if body is not None else "") or "").strip()
+    try:
+        return bool(record(skill_name, thread_id=tid, turn_id=turn, outcome=outcome))
+    except Exception:  # noqa: BLE001 — telemetry must never break a chat turn
+        log.debug("chat skill use recording failed for %r", skill_name, exc_info=True)
+        return False
+
+
 def turn_skill(platform: Any, body: Any) -> Any:
     """v1.417.0: the skill a "/name" turn invokes — the registry's, else (a
     turn bound to a folder: a coding session, a Build pane) the folder's own
@@ -14909,9 +14942,10 @@ async def _gather_grounding(
     # THE WORK RECORD (v1.491.0, vision plan leap 3): what Iron Jarvis did
     # before in this turn's folder, and where earlier work the message names
     # lives. The folder is the one the turn is bound to, else the project's;
-    # inside a project the "in this folder" part is left to the project's own
-    # recent activity (never said twice). Reads SQLite, so off the loop like
-    # every hop; never raises; "" when nothing is on record.
+    # inside a project plain activity titles are left to the project's own
+    # recent activity while open items and claim-checked recaps still ride
+    # this block. Reads SQLite, so off the loop like every hop; never raises;
+    # "" when nothing is on record.
     _work_folder = turn_work_folder(body, resolved_proj)
     # Next leaps 14-d: the ONE folder on record a PHONE message named (set
     # by ``comm/inbound`` around the phone's turn, answered only while the
@@ -16072,6 +16106,7 @@ async def run_chat_turn(
     _skill_early = await turn_skill_async(d.platform, body)
     if (body.skill or "").strip() and _skill_early is None:
         raise HTTPException(status_code=404, detail=f"no such skill: {body.skill}")
+    _skill_turn_id = skill_turn_key(body)
 
     # ONE retrieval query for the whole turn (v1.141.0): project knowledge,
     # the memory fabric, and toggled connector memory all key off this —
@@ -16425,6 +16460,11 @@ async def run_chat_turn(
         # Release 7, fourth check: the person's own request, never shed with
         # the block: it rides at the end of the instructions.
         _prompt.skill(sk.name, _playbook)
+        # Count chat skill usage off-loop so SkillCurator does not auto-archive
+        # active chat skills after 14 days. MIRROR NOTE (lock-step): routes/chat.py.
+        await asyncio.to_thread(
+            record_chat_skill_use, d.platform, sk.name, body, turn_id=_skill_turn_id,
+        )
 
     # CAPABILITY ROSTER (v1.139.0) + SAVED WORKFLOWS (v1.170.0): who could
     # take escalated work (after the skills section, before the tools block,
@@ -17990,6 +18030,17 @@ async def run_chat_turn(
                     ))
                     _label = ""  # (read by the finish check below)
                     if ran:
+                        if tc.name == "skill_load":
+                            _loaded_skill = str(
+                                (getattr(result, "data", None) or {}).get("name")
+                                or (tc.arguments or {}).get("name")
+                                or ""
+                            ).strip()
+                            if _loaded_skill:
+                                await asyncio.to_thread(
+                                    record_chat_skill_use, d.platform, _loaded_skill, body,
+                                    turn_id=_skill_turn_id,
+                                )
                         # v1.401.0 review: never the finish check's TEAM
                         # REVIEW's report — it is not in `tools_used`, so an
                         # empty reply's "Here is what <tools> returned" would

@@ -92,6 +92,7 @@ BOM = b"\xef\xbb\xbf"
 
 LEAD = "The person you are working with keeps this profile in Iron Jarvis, their own assistant app."
 PREFS_HEADER = "# Preferences they approved"
+LESSONS_HEADER = "# Lessons from coding sessions"
 
 STATE_FILE = "profile-share.json"
 
@@ -281,7 +282,97 @@ def confirmed_preferences(engine) -> list[str]:
     return [str(t or "") for t in rows]
 
 
-def render_content(engine) -> dict[str, Any]:
+def accepted_library_lessons(
+    engine: Any,
+    *,
+    folder: str = "",
+    turn: Any = None,
+) -> list[str]:
+    """Accepted ``HarnessLibraryRecord`` lessons safe to share for ``folder``
+    (or globally across non-client folders when ``folder`` is empty).
+
+    * Folder-scoped (Chat / Agents / Build in ``folder``): gated behind the
+      Client Wall (``wall.may_tell``) for ``folder``; fails closed on error.
+    * Global share (user-level CLI instructions file): gated behind the
+      outside wall (``wall.outside_and_map``), so NO lesson from a confirmed,
+      waiting, or provisional client folder ever enters a global file.
+    """
+    if engine is None:
+        return []
+    try:
+        from ..harness.library import accepted_folder_lessons
+        from ..workmap.clients import store as _cstore
+        from ..workmap.clients import wall
+
+        target = str(folder or "").strip()
+        if target:
+            if turn is None:
+                turn_wall, cmap = wall.turn_and_map(engine, target, "")
+            else:
+                turn_wall = turn
+                cmap = wall.map_for(turn_wall, _cstore.load_map(engine))
+            if not getattr(turn_wall, "ok", False):
+                return []
+            if not wall.may_tell(turn_wall, cmap, folder=target):
+                return []
+            rows = accepted_folder_lessons(engine, target)
+            out: list[str] = []
+            for item in rows:
+                text = " ".join(str(item.get("text") or "").split())
+                if not text:
+                    continue
+                if not wall.may_tell(turn_wall, cmap, folder=target, snippet=text):
+                    continue
+                out.append(text)
+            return out
+
+        out_turn, cmap = wall.outside_and_map(engine)
+        if not out_turn.ok:
+            return []
+        rows = accepted_folder_lessons(engine, None)
+        out = []
+        for item in rows:
+            row_folder = str(item.get("folder") or "")
+            fname = str(item.get("folder_name") or "").strip()
+            text = " ".join(str(item.get("text") or "").split())
+            if not text:
+                continue
+            if not wall.may_tell(out_turn, cmap, folder=row_folder, title=fname, snippet=text):
+                continue
+            out.append(f"[{fname}] {text}" if fname else text)
+        return out
+    except Exception:  # noqa: BLE001 — fail closed: never leak across the wall
+        log.debug("profile share: accepted coding-session lessons could not be read", exc_info=True)
+        return []
+
+
+def render_folder_lessons(engine: Any, folder: str, *, turn: Any = None) -> str:
+    """Folder-scoped accepted coding-session lessons block for Chat and Agents
+    working in ``folder``, strictly gated by the Client Wall and promptguard.
+    Returns ``""`` when there are no eligible lessons."""
+    target = str(folder or "").strip()
+    if not target or engine is None:
+        return ""
+    lines: list[str] = []
+    for raw in accepted_library_lessons(engine, folder=target, turn=turn):
+        one = " ".join(raw.split())
+        if not one:
+            continue
+        if len(one) > PREF_CHARS:
+            one = one[: PREF_CHARS - 1].rstrip() + "…"
+        cleaned, hit = _clean(one, "profile-share")
+        if hit or not cleaned.strip():
+            continue
+        lines.append(f"- {cleaned.strip()}")
+    if not lines:
+        return ""
+    body = LESSONS_HEADER + "\n" + "\n".join(lines)
+    if len(body) > MAX_SHARE_CHARS:
+        body = body[: MAX_SHARE_CHARS - 1].rstrip() + "…"
+    return body
+
+
+def render_content(engine, *, folder: str = "", turn: Any = None) -> dict[str, Any]:
     """``{text, chars, omitted, blocked}`` — the block's inner text ("" when
     there is nothing to share). LF newlines."""
     from .block import render
@@ -305,6 +396,19 @@ def render_content(engine) -> dict[str, Any]:
             continue  # a flagged preference is dropped, never placeholder'd
         if cleaned.strip():
             lines.append(f"- {cleaned.strip()}")
+    lesson_lines: list[str] = []
+    for raw in accepted_library_lessons(engine, folder=folder, turn=turn):
+        one = " ".join(raw.split())
+        if not one:
+            continue
+        if len(one) > PREF_CHARS:
+            one = one[: PREF_CHARS - 1].rstrip() + "…"
+        cleaned, hit = _clean(one, "profile-share")
+        if hit:
+            blocked += 1
+            continue
+        if cleaned.strip():
+            lesson_lines.append(f"- {cleaned.strip()}")
     head = [LEAD]
     if profile.strip():
         head.append(profile.strip())
@@ -323,7 +427,18 @@ def render_content(engine) -> dict[str, Any]:
                 omitted += 1
         if kept:
             body += "\n\n" + PREFS_HEADER + "\n" + "\n".join(kept)
-    if not profile.strip() and not lines:
+    if lesson_lines:
+        kept_lessons: list[str] = []
+        room = MAX_SHARE_CHARS - len(body) - len("\n\n" + LESSONS_HEADER)
+        for line in lesson_lines:
+            if len(line) + 1 <= room:
+                kept_lessons.append(line)
+                room -= len(line) + 1
+            else:
+                omitted += 1
+        if kept_lessons:
+            body += "\n\n" + LESSONS_HEADER + "\n" + "\n".join(kept_lessons)
+    if not profile.strip() and not lines and not lesson_lines:
         return {"text": "", "chars": 0, "omitted": 0, "blocked": blocked}
     # A marker typed into the profile must never end (or start) our block.
     body = _MARKER_WORDS.sub("iron-jarvis profile ", body)

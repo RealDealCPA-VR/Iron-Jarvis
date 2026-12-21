@@ -555,6 +555,14 @@ _OFF_ROSTER_BY_DESIGN = {
     # an agent run never starts unattended work of its own this way. Pinned
     # by tests/test_leap08a_goal_start_tool.py.
     "goal_start",
+    # C5: PC Chat controls for Coding Sessions (Chat > Code / Build > Code),
+    # Team Missions and the Agent Assignment Queue. Armed in PC Chat by
+    # settings.records_build.build_tools_for (readers are allow/READONLY;
+    # writers are ask-tier and show approval cards). An unattended agent run
+    # does not launch or steer coding sessions or missions from this chat door.
+    "coding_session_list", "coding_session_start", "coding_session_steer",
+    "mission_list", "mission_start",
+    "assignment_list", "assignment_manage",
 }
 
 #: The eight that CHANGE something, named once so the exemption above and the

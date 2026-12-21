@@ -987,9 +987,54 @@ def test_another_app_is_told_no_clients_item_and_no_local_only_item(scene):
     assert "Hartleys item" not in _block(scene, H, query="", outside=True)
 
 
-def test_inside_a_project_the_folder_part_is_another_blocks(scene):
-    _keep(scene, _chat(scene, "Project work", H), "Open: project item")
-    assert "project item" not in _block(scene, H, query="", list_folder=False)
+def test_inside_a_project_recaps_and_open_items_are_told_without_plain_titles(scene, monkeypatch):
+    # C1: inside a Project (list_folder=False), plain unrecapped titles stay
+    # with projects/recent_activity, while claim-checked recaps and Still open
+    # items are still told (respecting exclude_ref, Client Wall, Local only,
+    # phone rules, chosen item, and BLOCK_CHARS).
+    plain_id = _chat(scene, "Unrecapped plain chat", H, hours_ago=1)
+    recap_id = _chat(scene, "Project work", H, hours_ago=2)
+    _keep(scene, recap_id, "Done: Finalized Q1 pricing", "Open: project item")
+    _keep(scene, _chat(scene, "Private project chat", H, hours_ago=3, local_only=True),
+          "Done: Private notes", "Open: private project item")
+
+    monkeypatch.setattr(B, "_withhold_local_only", lambda: True)
+    told = _block(scene, H, query="", list_folder=False)
+    assert B.HERE_LEAD not in told
+    assert B.RECAPS_HERE_LEAD in told
+    assert "Unrecapped plain chat" not in told
+    assert "  Done: Finalized Q1 pricing" in told
+    assert "1. project item" in told
+    assert B.RECAP_NOTE in told
+    # Local only is still withheld when the turn leaves the network.
+    assert "Private notes" not in told and "private project item" not in told
+
+    # Chosen (pick_up_item) marks the picked item inside a Project too.
+    item_id = [it.id for it in _items(scene) if it.text == "project item"][0]
+    picked = _block(scene, H, query="", list_folder=False, chosen=item_id)
+    assert "The owner picked open item 1" in picked
+
+    # exclude_ref and exclude_refs omit the turn's own conversation.
+    assert "project item" not in _block(scene, H, query="", list_folder=False, exclude_ref=recap_id)
+    assert "project item" not in _block(scene, H, query="", list_folder=False, exclude_refs=(recap_id,))
+
+    # Client Wall: another app (outside=True) sees no client recaps or open items.
+    assert "project item" not in _block(scene, H, query="", list_folder=False, outside=True)
+    assert "Finalized Q1 pricing" not in _block(scene, H, query="", list_folder=False, outside=True)
+
+    # Client Wall: work in another client's folder (S) never leaks into H.
+    _keep(scene, _chat(scene, "Smith work", S, hours_ago=1), "Done: Smith secret", "Open: Smith open")
+    assert "Smith secret" not in told and "Smith open" not in told
+
+    # Phone rules: no open items and no recaps on the phone when list_folder=False.
+    _keep(scene, _chat(scene, "Downloads proj", DOWNLOADS, hours_ago=1),
+          "Done: Downloads done", "Open: downloads item")
+    assert "1. downloads item" in _block(scene, DOWNLOADS, query="", list_folder=False)
+    monkeypatch.setattr(B, "_answers_the_phone", lambda: True)
+    phone = _block(scene, DOWNLOADS, query="", list_folder=False)
+    assert "downloads item" not in phone and "Downloads done" not in phone
+    assert B.RECAPS_HERE_LEAD not in phone and "Still open" not in phone
+    assert plain_id  # keep unused variable referenced
 
 
 def test_an_item_the_owner_closed_is_never_told_as_open_under_its_work(scene):
