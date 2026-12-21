@@ -54,6 +54,7 @@ from ..tools.base import SpendCheck, ToolContext, declares_own_source, spend_che
 from ..tools import kept_results as _kept_results
 from ..tools.builtins import is_own_source
 from ..tools.permissions import SAFE_HEADLESS_TOOLS, asks_each_use, runs_unasked
+from ..tools.rehearsal import current as _rehearsal_current
 from ..tools.rehearsal import holds as _rehearsal_holds
 from ..tools.rehearsal import rehearsal_of as _rehearsal_of
 from ..tools.reversible import call_reversible_flag
@@ -2408,6 +2409,9 @@ def _extract_produced_paths(
     workspace: Path,
 ) -> list[str]:
     """File paths created or modified by one successful tool call. Pure."""
+    data = getattr(result, "data", None)
+    if isinstance(data, dict) and data.get("rehearsed") is True:
+        return []
     out: list[str] = []
 
     def _add(raw: Any) -> None:
@@ -2426,20 +2430,33 @@ def _extract_produced_paths(
 
     for cp in (getattr(result, "created_paths", None) or ()):
         _add(cp)
-    data = getattr(result, "data", None)
     if isinstance(data, dict):
         _add(data.get("abs_path"))
         if tool_name in _FILE_PRODUCING_TOOLS:
-            for key in ("path", "output_path", "dest", "to_path", "file"):
-                _add(data.get(key))
+            if tool_name == "rename_file":
+                _add(data.get("to"))
+                _add(data.get("new_path"))
+            else:
+                for key in ("path", "output_path", "dest", "to_path", "file"):
+                    _add(data.get(key))
             for key in ("paths", "created_paths", "files"):
                 vals = data.get(key)
                 if isinstance(vals, (list, tuple)):
                     for item in vals:
                         _add(item)
     if tool_name in _FILE_PRODUCING_TOOLS and isinstance(args, dict):
-        for key in ("path", "output_path", "dest", "to_path", "file"):
-            _add(args.get(key))
+        if tool_name == "rename_file":
+            # Track only the destination (`new_path`), never the source `path`.
+            raw_new = str(args.get("new_path") or "").strip()
+            if raw_new and not out:
+                raw_src = str(args.get("path") or "").strip()
+                if raw_src and not Path(raw_new).parent.parts:
+                    _add(str(Path(raw_src).parent / raw_new))
+                else:
+                    _add(raw_new)
+        else:
+            for key in ("path", "output_path", "dest", "to_path", "file"):
+                _add(args.get(key))
     return out
 
 
@@ -2468,6 +2485,8 @@ def _verify_run_deliverables(
         "outside_changes": [],
         "note": "",
     }
+    if _rehearsal_of(session) or _rehearsal_current():
+        return empty
     try:
         origin = str(getattr(session, "origin", "") or "")
         if origin == MISSION_ORIGIN:
@@ -2510,7 +2529,34 @@ def _verify_run_deliverables(
                             all_paths.append(p)
             except Exception:  # noqa: BLE001 — journal lookup never breaks verification
                 pass
-        changes = outside_changes(task_scope) if task_scope is not None else []
+        changes: list[str] = []
+        if task_scope is not None:
+            if getattr(task_scope, "limits_of", ""):
+                # Rule-limits scopes (reflex/limits.scope_for) carry no pre-run
+                # baseline snapshot, so verify the files this run actually
+                # produced against the scope's allowed write roots instead of
+                # diffing the whole folder against an empty baseline.
+                from ..deliverables.scope import _inside
+
+                allowed = tuple(getattr(task_scope, "write_roots", ()) or ())
+                if getattr(task_scope, "scratch", None) is not None:
+                    allowed = (*allowed, task_scope.scratch)
+                if allowed:
+                    seen_out: set[str] = set()
+                    for raw_p in all_paths:
+                        try:
+                            p = Path(str(raw_p).strip())
+                            if not p.is_absolute() and ws is not None:
+                                p = ws / p
+                            if not any(_inside(p, root_dir) for root_dir in allowed):
+                                rel = task_scope.rel(p)
+                                if rel not in seen_out:
+                                    seen_out.add(rel)
+                                    changes.append(f"{rel} (a new file)")
+                        except Exception:  # noqa: BLE001
+                            pass
+            else:
+                changes = outside_changes(task_scope)
         if not all_paths and not changes:
             return empty
         return verify_files_summary(
@@ -4484,14 +4530,14 @@ class AgentRuntime:
             except Exception:  # noqa: BLE001 — identity must never break a run
                 return "", ""
 
-        async def _hop_brain() -> Any:
+        async def _hop_brain(brain_task: str) -> Any:
             if not _want_brain:
                 return None
             try:
                 from ..brain.turn import build_turn_bounded
 
                 return await asyncio.to_thread(
-                    build_turn_bounded, self.p, session.project_id, session.task or "",
+                    build_turn_bounded, self.p, session.project_id, brain_task,
                     event_bus=getattr(self.p, "event_bus", None), session_id=session.id,
                     writers=not _brain_low,
                 )
@@ -4586,7 +4632,7 @@ class AgentRuntime:
                 )
                 return ""
 
-        async def _hop_fabric() -> tuple[str, Any]:
+        async def _hop_fabric(fabric_task: str) -> tuple[str, Any]:
             if fabric is None or skip_memory:
                 return "", None
             try:
@@ -4632,11 +4678,11 @@ class AgentRuntime:
                     if len(sources) < len(FABRIC_SOURCES):
                         kw["sources"] = sources
                     try:
-                        return str(fabric.ground(session.task, **kw) or "")
+                        return str(fabric.ground(fabric_task, **kw) or "")
                     except TypeError:
                         # Stand-in test doubles without `sources` kwarg
                         kw.pop("sources", None)
-                        return str(fabric.ground(session.task, **kw) or "")
+                        return str(fabric.ground(fabric_task, **kw) or "")
 
                 with _used.collect() as _hop:
                     txt = await asyncio.to_thread(_run_fabric)
@@ -4662,14 +4708,14 @@ class AgentRuntime:
             _hop_client(),
             _hop_work(),
             _hop_identity(),
-            _hop_brain(),
+            _hop_brain(session.task or ""),
             _hop_mem_index(),
             _hop_roster(),
             _hop_teammates(),
             _hop_project(),
             _hop_folder_rules(),
             _hop_guide(),
-            _hop_fabric(),
+            _hop_fabric(session.task),
         )
 
         # Assemble in the exact canonical order with exact `_sent_parts` and `_told_hops`.
@@ -5057,11 +5103,12 @@ class AgentRuntime:
         # that produced no files and have no write scope add zero disk overhead.
         from .team import MISSION_ORIGIN as _MISSION_ORIGIN
 
+        _is_rehearsal = bool(_rehearsal_of(session) or _rehearsal_current())
         _tracked_files = list(self._produced_files.get(session.id) or [])
         _limits_scope = _rule_limits_scope(session, workspace, getattr(self.p, "config", None))
         _is_mission_root = str(getattr(session, "origin", "") or "") == _MISSION_ORIGIN
         _had_steps = bool(getattr(run, "steps", 0) or 0)
-        if _tracked_files or _is_mission_root or _limits_scope is not None or _had_steps:
+        if not _is_rehearsal and (_tracked_files or _is_mission_root or _limits_scope is not None or _had_steps):
             _deliv_check = await asyncio.to_thread(
                 _verify_run_deliverables,
                 self.p.engine,
@@ -7437,12 +7484,19 @@ class AgentRuntime:
                     broken_calls.pop(signature, None)
                     target_streaks.pop((tc.name, _target), None)
                     if not isinstance(result, BaseException):
-                        _made_now = _extract_produced_paths(tc.name, tc.arguments, result, workspace)
-                        if _made_now:
-                            _bucket = self._produced_files.setdefault(session.id, [])
-                            for _mp in _made_now:
-                                if _mp not in _bucket:
-                                    _bucket.append(_mp)
+                        _res_data = getattr(result, "data", None)
+                        _is_rehearsed = bool(
+                            _rehearsal_of(session)
+                            or _rehearsal_current()
+                            or (isinstance(_res_data, dict) and _res_data.get("rehearsed") is True)
+                        )
+                        if not _is_rehearsed:
+                            _made_now = _extract_produced_paths(tc.name, tc.arguments, result, workspace)
+                            if _made_now:
+                                _bucket = self._produced_files.setdefault(session.id, [])
+                                for _mp in _made_now:
+                                    if _mp not in _bucket:
+                                        _bucket.append(_mp)
                 else:
                     _tstreak = target_streaks.get((tc.name, _target), 0) + 1
                     if _target:

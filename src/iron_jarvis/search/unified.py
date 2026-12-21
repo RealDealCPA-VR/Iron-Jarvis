@@ -164,7 +164,7 @@ def file_roots(platform: Any, project_id: str = "") -> list[tuple[Path, str | No
         if engine is not None:
             from ..workmap.clients import store as _cstore
 
-            cmap = _cstore.load_map(engine)
+            cmap = _cstore.load_wall_map(engine)
             for root in getattr(cmap, "confirmed", ()) or ():
                 folder = str(getattr(root, "folder", "") or "").strip()
                 if folder:

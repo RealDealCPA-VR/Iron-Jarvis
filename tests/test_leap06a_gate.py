@@ -251,6 +251,10 @@ LETS_RUN: dict[str, str] = {
         "the reply; calls no model and changes nothing (tests/test_team_talk_v1606.py)"
     ),
     "ask_user": "asks in a coding session and waits (refused anywhere else: no one to ask); changes nothing",
+    "assignment_list": (
+        "lists items in Iron Jarvis's queued task list (read only); changes nothing "
+        "(assignment_manage is a write, so it is held)"
+    ),
     "brain_read": _APP_READS,
     "brain_search": _APP_READS,
     "browse": _WEB,
@@ -297,6 +301,10 @@ LETS_RUN: dict[str, str] = {
     "coding_reply_check": (
         "reads Iron Jarvis's own record of a Build › Code reply's test check and the folder's "
         "check setting (22-a), or of a Build terminal's (22-d); runs no test and writes nothing"
+    ),
+    "coding_session_list": (
+        "lists open and recent coding sessions on this PC (read only); starts nothing and writes nothing "
+        "(coding_session_start and coding_session_steer are writes, so they are held)"
     ),
     "coding_tool_protection": (
         "reads a Build › Code session's own event log for what its coding tool reported about its "
@@ -369,6 +377,10 @@ LETS_RUN: dict[str, str] = {
     "memory_used": (
         "lists what memory gave the last reply in this chat, from that reply's own saved list "
         "(15-b, tests/test_next_leaps_15b_fix.py); fixes nothing: memory_fix asks first and is held"
+    ),
+    "mission_list": (
+        "lists recent team objectives or reads one team objective's progress and deliverable "
+        "(read only); starts nothing and writes nothing (mission_start is a write, so it is held)"
     ),
     "model_library": (
         "lists the models the library offers and which fit this PC (43-a): reads the shipped list, "

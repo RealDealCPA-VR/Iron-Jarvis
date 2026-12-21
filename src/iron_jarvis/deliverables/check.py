@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .scope import TaskScope, snapshot
+from .scope import TaskScope, _inside, snapshot
 
 #: Past this size a file is not opened (it exists and is not empty: that is
 #: said, and that it was not opened).
@@ -167,6 +167,8 @@ def outside_changes(scope: TaskScope) -> list[str]:
     if not scope.enforced:
         return []
     skip = tuple(scope.write_roots) + ((scope.scratch,) if scope.scratch else ())
+    if any(_inside(scope.root, p) for p in skip):
+        return []
     now, _complete = snapshot(scope.root, skip)
     before = scope.baseline
     added = sorted(set(now) - set(before), key=lambda r: (r.count(os.sep), r))

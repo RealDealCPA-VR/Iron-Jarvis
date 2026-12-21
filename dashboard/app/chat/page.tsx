@@ -17428,11 +17428,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                   }}
                                   aria-expanded={plusSub === "workflows"}
                                   disabled={Boolean(commMeta)}
-                                  title={
-                                    commMeta
-                                      ? "A run card can't be kept in a messaging conversation. Run it from the Workflows page instead."
-                                      : undefined
-                                  }
+                                  title={commMeta ? "A run card can't be kept in a messaging conversation. Run it from the Workflows page instead." : undefined}
                                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                                 >
                                   <GitBranch size={14} className="shrink-0 text-zinc-400" />

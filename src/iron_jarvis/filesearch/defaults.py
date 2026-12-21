@@ -197,7 +197,7 @@ def _client_folders(engine: Any) -> list[tuple[Path, str]]:
     try:
         from ..workmap.clients import store as _cstore
 
-        cmap = _cstore.load_map(engine)
+        cmap = _cstore.load_wall_map(engine)
     except Exception:  # noqa: BLE001 — no client table yet / locked DB: none
         return []
     out: list[tuple[Path, str]] = []

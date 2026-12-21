@@ -881,6 +881,15 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "night_task_answer": ("answered a task that waits for its account", "task answer"),
     # 24-a (R3.6): the board's Coding view. Twin: lib/runWords.ts.
     "coding_board": ("looked at the board's coding work", "board lookup"),
+    # C5: PC Chat controls for queued tasks, coding sessions, and team objectives.
+    # Twin: lib/runWords.ts AGENT_TOOLS.
+    "assignment_list": ("listed queued tasks", "task queue list"),
+    "assignment_manage": ("updated the task queue", "task queue update"),
+    "coding_session_list": ("listed your coding sessions", "coding session list"),
+    "coding_session_start": ("started a coding session", "coding session start"),
+    "coding_session_steer": ("sent a note to a coding session", "coding session note"),
+    "mission_list": ("listed your team objectives", "team objective list"),
+    "mission_start": ("started a team objective", "team objective start"),
 }
 
 #: browser/tools.py's 15 built-in browser tools, by EXACT name (the

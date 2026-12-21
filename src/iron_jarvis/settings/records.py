@@ -900,7 +900,9 @@ def _record_tools_named(t: str, *, workflow_names: "list[str] | tuple[str, ...]"
         or W.every_new_email(t)
     ):
         out += ["channel_toggle", "channel_connect"]
-    if _APP_WORDS.search(_blank_not_the_app(t)) or _names_an_app(t):
+    if (_APP_WORDS.search(_blank_not_the_app(t)) or _names_an_app(t)) and not (
+        _UI_CLICK_IN_APP.search(t) and not _wants_app_connect(t)
+    ):
         out += ["app_connect"]
     # v1.442.0 (Wave 7): a web service on the internet asked to reach INTO
     # Iron Jarvis ("…so Zapier can start a task") cannot: an incoming webhook
@@ -999,6 +1001,25 @@ _APP_NAME_WORDS = re.compile(
 def _names_a_real_app(t: str) -> bool:
     """Does *t* name an app (not only "connect to it")? Never raises."""
     return bool(_APP_NAME_WORDS.search(_blank_not_the_app(t))) or _names_an_app(t)
+
+
+#: UI-click / in-app button actions ("Click Submit in QuickBooks Online to file
+#: the 941.", "Press Save in Xero"): asking to click a control inside an open
+#: web app or window is never asking to connect that app unless a connect/set-up
+#: intent is also stated. Linear: bounded gap.
+_UI_CLICK_IN_APP = re.compile(
+    r"\b(?:(?:double[\s-]?|right[\s-]?)?click|press|tap)\b[^.!?\n]{1,60}?\b(?:in|on)\s+",
+    re.IGNORECASE,
+)
+
+
+def _wants_app_connect(t: str) -> bool:
+    try:
+        from ..connectors.app_names import wants_connect
+
+        return bool(wants_connect(t))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _names_an_app(t: str) -> bool:

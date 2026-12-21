@@ -5017,9 +5017,10 @@ async def chat_stream(
     pid = (body.project_id or "").strip() or None
     _cached_proj = _chat_turn._peek_turn_project(d.platform, pid) if pid else None
     _persona_coro = asyncio.to_thread(
-        _resolve_persona,
-        PersonaStore(platform.engine), personas, want,
-        getattr(d.platform.config, "default_persona", ""),
+        lambda: _resolve_persona(
+            PersonaStore(platform.engine), personas, want,
+            getattr(d.platform.config, "default_persona", ""),
+        )
     )
     _profile_coro = asyncio.to_thread(_profile_section, d.platform)
     if pid and _cached_proj is _chat_turn._TURN_PROJECT_UNSET:
@@ -9985,15 +9986,17 @@ async def chat_stream(
         _post_ended_well = bool((reply_text or "").strip()) and not _truncated and not _cut_end
 
         async def _post_notices() -> tuple[Any, Any, Any, Any, Any]:
-            _sugg_coro = (
-                _prefs.suggest_for_turn(platform, body, session_id=session_id)
-                if suggest_preferences
-                else asyncio.sleep(0, result=None)
-            )
+            async def _sugg_coro() -> Any:
+                return (
+                    await _prefs.suggest_for_turn(platform, body, session_id=session_id)
+                    if suggest_preferences
+                    else None
+                )
+
             _rev_coro = _chat_turn.review_line_for(
                 platform, body, dashboard=suggest_preferences, sidebar=arm_family is not None,
             )
-            _sugg, _rev = await asyncio.gather(_sugg_coro, _rev_coro)
+            _sugg, _rev = await asyncio.gather(_sugg_coro(), _rev_coro)
             _cq = await _chat_turn.client_question_for(
                 platform, body, folder=_turn_folder,
                 suggest_preferences=suggest_preferences, suggestion=_sugg,
@@ -10012,6 +10015,11 @@ async def chat_stream(
             )
             return _sugg, _cq, _rev, _rep, _wn
 
+        # R2.15 (27-a, Review B): capture the after picture BEFORE post-reply
+        # notices and BEFORE owed steers are read, so a Stop while it is taken
+        # hands unread steers back on the error frame instead of losing them.
+        _evidence_rec = await _evidence_at_end(made_docs)
+
         _second: dict = {}
         _post_results = await asyncio.gather(
             _post_notices(),
@@ -10028,7 +10036,6 @@ async def chat_stream(
                 trust_state=_trust_state, escalate=escalate,
                 provider=route_provider, model=route_model, project=resolved_proj,
             ),
-            _evidence_at_end(made_docs),
             _checked_for_turn(
                 platform, turn_id=_usage_turn, thread_id=str(getattr(body, "thread_id", "") or ""),
                 made_docs=made_docs, reply=_fig_head, until=_until, deliverables=_deliv,
@@ -10055,8 +10062,7 @@ async def chat_stream(
             log.debug("keep_lookup_miss failed", exc_info=_post_results[2])
         if isinstance(_post_results[3], BaseException):
             log.debug("learn_from_reply failed", exc_info=_post_results[3])
-        _evidence_rec = None if isinstance(_post_results[4], BaseException) else _post_results[4]
-        _checked = None if isinstance(_post_results[5], BaseException) else _post_results[5]
+        _checked = None if isinstance(_post_results[4], BaseException) else _post_results[4]
         # PAGE DOOR (v1.436.0, Wave 5 B3): the lock-step copy of chat_turn's —
         # one door to the place a page-only step is done, last, only with room.
         # v1.455.0: with the platform, so a door this PC no longer needs (a

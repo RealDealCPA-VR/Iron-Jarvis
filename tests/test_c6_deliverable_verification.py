@@ -422,3 +422,101 @@ def test_mission_coordinator_runtime_fails_honestly_over_corrupt_teammate_output
     assert run.state == AgentState.FAILED, (run.state, run.result)
     assert "Deliverables check" in (run.result or "")
     assert "final_deck.xlsx" in (run.result or "")
+
+
+# --------------------------------------------------------------------------- #
+# 4. Regression tests: rehearsals, rename_file destination, rule-limits scope
+# --------------------------------------------------------------------------- #
+
+
+def test_extract_produced_paths_skips_rehearsed_and_tracks_rename_destination(tmp_path):
+    from iron_jarvis.agents.runtime import _extract_produced_paths
+
+    # Rehearsed tool results never record paths (disk was untouched).
+    rehearsed = ToolResult(
+        ok=True,
+        output="Rehearsal: not done.",
+        data={"rehearsed": True, "would": "run", "kind": "move"},
+    )
+    assert _extract_produced_paths(
+        "rename_file",
+        {"path": "old.pdf", "new_path": "new.pdf"},
+        rehearsed,
+        tmp_path,
+    ) == []
+
+    # Real rename_file tracks the destination (new_path / abs_path), never the old source path.
+    real_rename = ToolResult(
+        ok=True,
+        output="renamed",
+        data={
+            "from": str(tmp_path / "sub" / "old.pdf"),
+            "to": str(tmp_path / "sub" / "new.pdf"),
+            "abs_path": str(tmp_path / "sub" / "new.pdf"),
+        },
+    )
+    assert _extract_produced_paths(
+        "rename_file",
+        {"path": "sub/old.pdf", "new_path": "new.pdf"},
+        real_rename,
+        tmp_path,
+    ) == [str(tmp_path / "sub" / "new.pdf")]
+
+    # Bare new_path fallback preserves the source's parent folder and skips old path.
+    bare_rename = ToolResult(ok=True, output="renamed")
+    assert _extract_produced_paths(
+        "rename_file",
+        {"path": "sub/old.pdf", "new_path": "new.pdf"},
+        bare_rename,
+        tmp_path,
+    ) == [str(tmp_path / "sub" / "new.pdf")]
+
+
+def test_verify_run_deliverables_skips_rehearsals_and_allows_own_workspace_under_rule_limits(tmp_path):
+    from iron_jarvis.agents.runtime import _verify_run_deliverables
+    from iron_jarvis.deliverables.scope import TaskScope
+    from iron_jarvis.reflex import limits as RL
+
+    intake = tmp_path / "Intake"
+    intake.mkdir()
+    (intake / "2025_W2_smith.pdf").write_bytes(b"%PDF smith")  # tiny dummy fixture
+    (intake / "b.txt").write_text("b", encoding="utf-8")
+
+    # 1. Rehearsal session: verification is skipped completely even if dummy PDF is passed.
+    reh_sess = Session(
+        task="Rename W2s",
+        agent_type=AgentType.BUILDER,
+        provider="mock",
+        model="mock",
+        workspace_path=str(intake),
+        options_json=json.dumps({"rehearsal_id": "reh_test_1"}),
+    )
+    res_reh = _verify_run_deliverables(None, reh_sess, [str(intake / "2025_W2_smith.pdf")])
+    assert res_reh["ok"] is True and res_reh["checked"] == 0
+
+    # 2. outside_changes returns [] when scope.root is equal to (or inside) a write_root.
+    same_root_scope = TaskScope(
+        root=intake,
+        workspace=intake,
+        deliverables=(),
+        write_roots=(intake,),
+    )
+    assert DC.outside_changes(same_root_scope) == []
+
+    # 3. Rule-limits scope: relative paths inside Intake pass cleanly without false outside changes.
+    rule_opts = {RL.LIMITS_OPTION: {"rule_id": "rule_1", "folders": [str(intake)]}}
+    rule_scope = RL.scope_for(rule_opts, intake)
+    assert rule_scope is not None
+    rule_sess = Session(
+        task="File it",
+        agent_type=AgentType.BUILDER,
+        provider="mock",
+        model="mock",
+        workspace_path=str(intake),
+        options_json=json.dumps(rule_opts),
+    )
+    res_rule = _verify_run_deliverables(None, rule_sess, ["b.txt"], task_scope=rule_scope)
+    assert res_rule["ok"] is True, res_rule
+    assert res_rule["outside_changes"] == []
+    assert res_rule["checked"] == 1
+

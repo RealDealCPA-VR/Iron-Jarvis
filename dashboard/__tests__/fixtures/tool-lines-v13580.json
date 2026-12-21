@@ -76,6 +76,14 @@
       "ok": "queued a task for a teammate",
       "failed": "tried a queued task and it failed"
     },
+    "assignment_list": {
+      "ok": "listed queued tasks",
+      "failed": "tried a task queue list and it failed"
+    },
+    "assignment_manage": {
+      "ok": "updated the task queue",
+      "failed": "tried a task queue update and it failed"
+    },
     "backup_now": {
       "ok": "backed up Iron Jarvis",
       "failed": "tried a backup and it failed"
@@ -316,9 +324,21 @@
       "ok": "looked up whether a coding reply's tests passed",
       "failed": "tried a test result lookup and it failed"
     },
+    "coding_session_list": {
+      "ok": "listed your coding sessions",
+      "failed": "tried a coding session list and it failed"
+    },
     "coding_session_sealed": {
       "ok": "switched the sealed room on or off for a coding session",
       "failed": "tried a sealed room switch and it failed"
+    },
+    "coding_session_start": {
+      "ok": "started a coding session",
+      "failed": "tried a coding session start and it failed"
+    },
+    "coding_session_steer": {
+      "ok": "sent a note to a coding session",
+      "failed": "tried a coding session note and it failed"
     },
     "coding_tool_protection": {
       "ok": "looked up what a coding tool reports about its protection",
@@ -631,6 +651,14 @@
     "memory_write": {
       "ok": "saved to its memory",
       "failed": "tried a memory save and it failed"
+    },
+    "mission_list": {
+      "ok": "listed your team objectives",
+      "failed": "tried a team objective list and it failed"
+    },
+    "mission_start": {
+      "ok": "started a team objective",
+      "failed": "tried a team objective start and it failed"
     },
     "model_download": {
       "ok": "started downloading a model",

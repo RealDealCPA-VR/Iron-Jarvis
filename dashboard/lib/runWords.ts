@@ -407,6 +407,15 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   night_issues_set: { did: "Changed a folder's GitHub switches for tonight", noun: "GitHub switch change" },
   // Next leaps 46-b (R3.31): the answer to a night task held for its account.
   night_task_answer: { did: "Answered a task that waits for its account", noun: "task answer" },
+  // C5: PC Chat controls for queued tasks, coding sessions, and team objectives.
+  // Twin: agents/mission.py _RUN_TOOL_WORDS.
+  assignment_list: { did: "Listed queued tasks", noun: "task queue list" },
+  assignment_manage: { did: "Updated the task queue", noun: "task queue update" },
+  coding_session_list: { did: "Listed your coding sessions", noun: "coding session list" },
+  coding_session_start: { did: "Started a coding session", noun: "coding session start" },
+  coding_session_steer: { did: "Sent a note to a coding session", noun: "coding session note" },
+  mission_list: { did: "Listed your team objectives", noun: "team objective list" },
+  mission_start: { did: "Started a team objective", noun: "team objective start" },
 };
 
 /** One failed call of a KNOWN step kind (lib/stepWords), as a noun. A kind

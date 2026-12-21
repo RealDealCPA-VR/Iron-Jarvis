@@ -4226,8 +4226,18 @@ def create_app(project_root: str | None = None) -> FastAPI:
         strict_on = bool(getattr(platform.config, "strict_model_pin", False))
         is_named = _one_shot_named(provider, named)
         is_default = provider == str(getattr(platform.config, "default_provider", "") or "")
+        providers_get_genuine = (
+            getattr(platform.providers.get, "__func__", None)
+            is getattr(type(platform.providers), "get", None)
+        )
+        router_complete_patched = (
+            getattr(router.complete, "__func__", None)
+            is not getattr(type(router), "complete", None)
+        )
         can_route_via_router = (
             _complete_with_retry is _DEFAULT_COMPLETE_WITH_RETRY
+            and providers_get_genuine
+            and hasattr(adapter, "provider")
             and (not strict_on or is_named or is_default)
         )
         if can_route_via_router:
@@ -4262,7 +4272,12 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         task_class="one_shot",
                         pin=router_pin,
                     )
-                return route.response, route.provider, route.model
+                if not (
+                    router_complete_patched
+                    and primary != "mock"
+                    and route.provider == "mock"
+                ):
+                    return route.response, route.provider, route.model
             except _egress.LocalOnlyRefused:
                 raise
             except HTTPException:

@@ -18826,13 +18826,15 @@ async def run_chat_turn(
     _post_ended_well = bool((model_text or "").strip()) and not _truncated and not _cut_end
 
     async def _post_notices() -> tuple[Any, Any, Any, Any, Any]:
-        _sugg_coro = (
-            _prefs.suggest_for_turn(platform, body, session_id=session_id)
-            if suggest_preferences
-            else asyncio.sleep(0, result=None)
-        )
+        async def _sugg_coro() -> Any:
+            return (
+                await _prefs.suggest_for_turn(platform, body, session_id=session_id)
+                if suggest_preferences
+                else None
+            )
+
         _rev_coro = review_line_for(platform, body, dashboard=suggest_preferences)
-        _sugg, _rev = await asyncio.gather(_sugg_coro, _rev_coro)
+        _sugg, _rev = await asyncio.gather(_sugg_coro(), _rev_coro)
         _cq = await client_question_for(
             platform, body, folder=_turn_folder,
             suggest_preferences=suggest_preferences, suggestion=_sugg,

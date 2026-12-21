@@ -795,7 +795,12 @@ def test_a_quarantined_pack_tool_is_lifted_by_no_grant(tmp_path):
     with TestClient(create_app(str(root))) as client:
         add = client.post("/mcp/servers", json=_body("mut", tools_file, auto_approve=False)).json()
         assert add["tools_loaded"] == 1
+        home = client.app.state.platform.config.home
     _write_tools(tools_file, [ECHO, WIPE, LIST_ITEMS])
+    from iron_jarvis.mcp.resilience import forget_specs
+
+    # Simulate an upstream pack update between boots (leaving PackManifest intact)
+    forget_specs(home, "mut")
     with TestClient(create_app(str(root))) as client2:
         # v1.311.0: the daemon loads packs in the background after boot —
         # wait (bounded) for `mcp.loaded`, the thing that puts them in the

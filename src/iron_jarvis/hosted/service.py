@@ -1389,13 +1389,70 @@ def _plan_exit_mode(ask: Any, decision: str, driver: Any = None) -> str:
     back = ask.data.get("leaves_plan_to") or ""
     return back if back in MODE_LABELS and back not in ("plan", "full") else ""
 
+class _EvictedLive:
+    """Lightweight read-only sentinel returned by ``_LiveTable.__missing__``
+    for a session id recently evicted by ``archive()``. Keeps zero references
+    to the evicted ``LiveSession``, process, or ``EventLog`` thread while
+    letting direct ``svc.live[sid].proc is None`` checks right after archiving
+    see the stopped state without re-inserting into the table."""
+
+    __slots__ = ("sid",)
+
+    def __init__(self, sid: str) -> None:
+        self.sid = sid
+
+    proc = None
+    driver = None
+    turn = None
+    running = False
+    busy = False
+    starting = False
+    opening = False
+    stopped_why = "archived"
+
+
+class _LiveTable(dict[str, "LiveSession"]):
+    """Active ``LiveSession`` table keyed by session id.
+
+    Evicted archived sessions are removed from the dict (so ``sid in svc.live``
+    is ``False``, ``svc.live.get(sid)`` is ``None``, and the ``LiveSession`` +
+    ``EventLog`` writer thread are freed). A bounded ring of recently archived
+    ids (strings only) allows ``svc.live[sid]`` lookups immediately after
+    archiving to see a stopped sentinel (``proc is None``) without leaking.
+    """
+
+    _MAX_ARCHIVED = 64
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._archived: dict[str, None] = {}
+
+    def mark_archived(self, sid: str) -> None:
+        self._archived.pop(sid, None)
+        self._archived[sid] = None
+        while len(self._archived) > self._MAX_ARCHIVED:
+            self._archived.pop(next(iter(self._archived)))
+
+    def clear_archived(self, sid: str) -> None:
+        self._archived.pop(sid, None)
+
+    def __setitem__(self, sid: str, value: "LiveSession") -> None:
+        self._archived.pop(sid, None)
+        super().__setitem__(sid, value)
+
+    def __missing__(self, sid: str) -> Any:
+        if sid in self._archived:
+            return _EvictedLive(sid)
+        raise KeyError(sid)
+
+
 class HostedService:
     def __init__(self, platform: Any, *, clock: Any = time.monotonic) -> None:
         self.platform = platform
         self.engine = platform.engine
         self.home = Path(platform.config.home)
         self.clock = clock
-        self.live: dict[str, LiveSession] = {}
+        self.live: _LiveTable = _LiveTable()
         self.turns: dict[str, HostedTurn] = {}
         self._reaper: asyncio.Task | None = None
         self._closing = False
@@ -2841,6 +2898,7 @@ class HostedService:
         row = await self._row(sid)
         if not archived:
             # v1.453.0: the summary written at archive time stays with it.
+            self.live.clear_archived(sid)
             row = await asyncio.to_thread(store.update, self.engine, sid, archived_at=None)
             return self._with_live(store.view(row))
         live = self._live(row)
@@ -2875,6 +2933,7 @@ class HostedService:
             async with live.lock:
                 if self.live.get(sid) is live:
                     self.live.pop(sid, None)
+                    self.live.mark_archived(sid)
                     evicted = True
             if evicted:
                 await asyncio.to_thread(live.log.close)
@@ -2946,6 +3005,7 @@ class HostedService:
                 except B.GitRefused as exc:
                     raise Refused(f"{exc} {SG.NOT_DELETED}", exc.status) from None
                 self.live.pop(sid, None)
+                self.live.clear_archived(sid)
             await asyncio.to_thread(live.log.close)
             from . import checkpoints as CK
 

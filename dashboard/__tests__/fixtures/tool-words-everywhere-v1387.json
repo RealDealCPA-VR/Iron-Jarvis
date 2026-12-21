@@ -22,6 +22,8 @@
     "ask_sender",
     "ask_user",
     "assign_work",
+    "assignment_list",
+    "assignment_manage",
     "backup_now",
     "batch_documents",
     "blackboard_post",
@@ -85,7 +87,10 @@
     "coding_board",
     "coding_record",
     "coding_reply_check",
+    "coding_session_list",
     "coding_session_sealed",
+    "coding_session_start",
+    "coding_session_steer",
     "coding_tool_protection",
     "compare_documents",
     "computer_use_status",
@@ -176,6 +181,8 @@
     "memory_used",
     "memory_write",
     "message_agent",
+    "mission_list",
+    "mission_start",
     "model_download",
     "model_library",
     "model_load",
@@ -348,6 +355,8 @@
     "ask_sender": "ask the computer that sent the task a question",
     "ask_user": "ask you a question",
     "assign_work": "queue a task for a teammate",
+    "assignment_list": "list queued tasks",
+    "assignment_manage": "update the task queue",
     "backup_now": "back up Iron Jarvis",
     "batch_documents": "work through a folder of documents",
     "blackboard_post": "post a note for the team",
@@ -411,7 +420,10 @@
     "coding_board": "look at the board's coding work",
     "coding_record": "look up how each model did in this folder",
     "coding_reply_check": "look up whether a coding reply's tests passed",
+    "coding_session_list": "list your coding sessions",
     "coding_session_sealed": "turn the sealed room on or off for a coding session",
+    "coding_session_start": "start a coding session",
+    "coding_session_steer": "send a note to a coding session",
     "coding_tool_protection": "look up what a coding tool reports about its protection",
     "compare_documents": "compare documents",
     "computer_use_status": "check the computer control settings",
@@ -502,6 +514,8 @@
     "memory_used": "look up what memory gave a reply",
     "memory_write": "save to its memory",
     "message_agent": "message a teammate",
+    "mission_list": "list your team objectives",
+    "mission_start": "start a team objective",
     "model_download": "download a model into your model server",
     "model_library": "look at which models fit this PC",
     "model_load": "load a model",
@@ -737,6 +751,14 @@
       "Queued a task for a teammate",
       "Queuing a task for a teammate"
     ],
+    "assignment_list": [
+      "Listed queued tasks",
+      "Listing queued tasks"
+    ],
+    "assignment_manage": [
+      "Updated the task queue",
+      "Updating the task queue"
+    ],
     "backup_now": [
       "Backed up Iron Jarvis",
       "Backing up Iron Jarvis"
@@ -929,9 +951,21 @@
       "Looked up whether a coding reply's tests passed",
       "Looking up whether a coding reply's tests passed"
     ],
+    "coding_session_list": [
+      "Listed your coding sessions",
+      "Listing your coding sessions"
+    ],
     "coding_session_sealed": [
       "Switched the sealed room on or off for a coding session",
       "Switching the sealed room on or off for a coding session"
+    ],
+    "coding_session_start": [
+      "Started a coding session",
+      "Starting a coding session"
+    ],
+    "coding_session_steer": [
+      "Sent a note to a coding session",
+      "Sending a note to a coding session"
     ],
     "coding_tool_protection": [
       "Looked up what a coding tool reports about its protection",
@@ -1232,6 +1266,14 @@
     "message_agent": [
       "Messaged a teammate",
       "Messaging a teammate"
+    ],
+    "mission_list": [
+      "Listed your team objectives",
+      "Listing your team objectives"
+    ],
+    "mission_start": [
+      "Started a team objective",
+      "Starting a team objective"
     ],
     "model_download": [
       "Started downloading a model",
@@ -1748,6 +1790,8 @@
     "ask_sender": "",
     "ask_user": "",
     "assign_work": "",
+    "assignment_list": "",
+    "assignment_manage": "",
     "backup_now": "",
     "batch_documents": "",
     "blackboard_post": "",
@@ -1811,7 +1855,10 @@
     "coding_board": "",
     "coding_record": "",
     "coding_reply_check": "",
+    "coding_session_list": "",
     "coding_session_sealed": "",
+    "coding_session_start": "",
+    "coding_session_steer": "",
     "coding_tool_protection": "",
     "compare_documents": "",
     "computer_use_status": "",
@@ -1902,6 +1949,8 @@
     "memory_used": "",
     "memory_write": "",
     "message_agent": "",
+    "mission_list": "",
+    "mission_start": "",
     "model_download": "",
     "model_library": "",
     "model_load": "",
