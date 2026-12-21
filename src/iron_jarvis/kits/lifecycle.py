@@ -80,7 +80,7 @@ def _validate_kit_id(kit_id: Any) -> str:
     if not isinstance(kit_id, str) or not _ID_RX.fullmatch(kit_id) or kit_id in RESERVED_SEGMENTS:
         raise KitLifecycleError(
             "invalid_id",
-            f"Invalid plug-in kit id {kit_id!r}: must match 3-40 lowercase letters, digits, or hyphens and not be a reserved Windows device name.",
+            f"Invalid kit id {kit_id!r}: must match 3-40 lowercase letters, digits, or hyphens and not be a reserved Windows device name.",
         )
     return kit_id
 
@@ -95,13 +95,13 @@ def _safe_kit_dir(home: Path | str, kit_id: str) -> Path:
     if target.is_symlink():
         raise KitLifecycleError(
             "path_traversal",
-            f"Refused: plug-in directory for {clean_id!r} is a symbolic link.",
+            f"Refused: kit directory for {clean_id!r} is a symbolic link.",
         )
     target_resolved = target.resolve()
     if target_resolved == root_resolved or not pathcase.within(target_resolved, root_resolved):
         raise KitLifecycleError(
             "path_traversal",
-            f"Refused: plug-in path for {clean_id!r} escapes {root_resolved}.",
+            f"Refused: kit path for {clean_id!r} escapes {root_resolved}.",
         )
     return target
 
@@ -129,7 +129,7 @@ def _parse_and_validate(manifest: dict[str, Any] | str | bytes) -> dict[str, Any
             codes = ", ".join(r.code for r in parse_refusals) or "not_an_object"
             raise KitLifecycleError(
                 "invalid_manifest",
-                f"Plug-in manifest could not be parsed: {codes}.",
+                f"Kit manifest could not be parsed: {codes}.",
                 refusals=parse_refusals,
             )
         data = parsed
@@ -139,25 +139,25 @@ def _parse_and_validate(manifest: dict[str, Any] | str | bytes) -> dict[str, Any
         try:
             raw = json.dumps(manifest, allow_nan=False, ensure_ascii=False)
         except (TypeError, ValueError) as exc:
-            raise KitLifecycleError("invalid_manifest", f"Plug-in manifest is not valid JSON: {exc}") from exc
+            raise KitLifecycleError("invalid_manifest", f"Kit manifest is not valid JSON: {exc}") from exc
         parsed, parse_refusals = parse_manifest(raw)
         if parse_refusals or not isinstance(parsed, dict):
             codes = ", ".join(r.code for r in parse_refusals) or "not_an_object"
             raise KitLifecycleError(
                 "invalid_manifest",
-                f"Plug-in manifest refused: {codes}.",
+                f"Kit manifest refused: {codes}.",
                 refusals=parse_refusals,
             )
         data = parsed
     else:
-        raise KitLifecycleError("invalid_manifest", "Plug-in manifest must be a JSON object, string, or bytes.")
+        raise KitLifecycleError("invalid_manifest", "Kit manifest must be a JSON object, string, or bytes.")
 
     refusals = validate_manifest(data)
     if refusals:
         summary = "; ".join(f"{r.where or '/'}: {r.code}" for r in refusals[:6])
         raise KitLifecycleError(
             "invalid_manifest",
-            f"Plug-in manifest failed validation ({summary}).",
+            f"Kit manifest failed validation ({summary}).",
             refusals=refusals,
         )
     return data
@@ -218,7 +218,7 @@ def _read_installed(home: Path | str, kit_id: str, *, revalidate: bool = True) -
     manifest_path = kit_dir / MANIFEST_FILE
     state_path = kit_dir / STATE_FILE
     if not kit_dir.is_dir() or not manifest_path.is_file():
-        raise KitLifecycleError("not_found", f"Plug-in kit {kit_id!r} is not installed.")
+        raise KitLifecycleError("not_found", f"Kit {kit_id!r} is not installed.")
     try:
         raw_manifest = manifest_path.read_bytes()
     except OSError as exc:
@@ -319,7 +319,7 @@ def install_kit(
     if kit_dir.exists() and not replace:
         raise KitLifecycleError(
             "already_installed",
-            f"Plug-in kit {kit_id!r} is already installed.",
+            f"Kit {kit_id!r} is already installed.",
         )
 
     # Validate every supplied unit file BEFORE touching the filesystem.
@@ -361,7 +361,7 @@ def install_kit(
         if not pathcase.within(dest_resolved, kit_resolved):
             raise KitLifecycleError(
                 "path_traversal",
-                f"Refused file {rel!r}: resolved destination escapes plug-in directory.",
+                f"Refused file {rel!r}: resolved destination escapes kit directory.",
             )
         dest.write_bytes(raw_bytes)
 

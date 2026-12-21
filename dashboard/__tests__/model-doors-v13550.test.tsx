@@ -619,7 +619,7 @@ describe("G46: Settings › Connections' Gemini card", () => {
     render(<ConnectionsPage />);
     await screen.findByText("Google (Gemini)");
     const chip = (p: string) => within(cardOf(p)).getByTestId("conn-card-auth").textContent ?? "";
-    expect(chip("google")).toMatch(/OAuth 2\.0/);
+    expect(chip("google")).toMatch(/Account sign-in/);
     expect(chip("google")).not.toMatch(/API key/);
     expect(chip("openai")).toMatch(/API key/);
     expect(chip("xai")).toMatch(/API key/);

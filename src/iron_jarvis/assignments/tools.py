@@ -203,11 +203,11 @@ def _format_assignment_row(idx: int, row: dict[str, Any]) -> str:
 
 
 class AssignmentListTool(Tool):
-    """PC Chat reader for the agent assignment queue (C5)."""
+    """PC Chat reader for the agent task queue (C5)."""
 
     name = "assignment_list"
     description = (
-        "List items in the agent assignment queue (queued, running, blocked, failed, or done). "
+        "List items in the agent task queue (queued, running, blocked, failed, or done). "
         "Args: status (optional: 'blocked', 'queued', 'running', 'failed', 'done', 'cancelled', "
         "or 'live' for queued/claimed/running), assignee (optional agent name), project_id (optional), "
         "limit (optional, default 25)."
@@ -235,7 +235,7 @@ class AssignmentListTool(Tool):
 
         store = getattr(self.platform, "assignments", None)
         if store is None:
-            return ToolResult(ok=False, output="", error="Agent assignments are not available right now.")
+            return ToolResult(ok=False, output="", error="The agent task queue is not available right now.")
         raw_status = str(args.get("status") or "").strip().lower()
         statuses: list[str] | None = None
         if raw_status == "live":
@@ -247,7 +247,7 @@ class AssignmentListTool(Tool):
                 return ToolResult(
                     ok=False,
                     output="",
-                    error=f"Unknown assignment status {', '.join(bad)}; choose from {', '.join(STATUSES)} or 'live'.",
+                    error=f"Unknown queue status {', '.join(bad)}; choose from {', '.join(STATUSES)} or 'live'.",
                 )
             statuses = parts
         assignee = str(args.get("assignee") or "").strip() or None
@@ -265,7 +265,7 @@ class AssignmentListTool(Tool):
             qualifier = f" with status '{raw_status}'" if raw_status else ""
             return ToolResult(
                 ok=True,
-                output=f"There are no items in the agent assignment queue{qualifier}.",
+                output=f"There are no items in the agent task queue{qualifier}.",
                 data={"count": 0, "assignments": []},
             )
         lines = [_format_assignment_row(i, row) for i, row in enumerate(items, 1)]
@@ -277,11 +277,11 @@ class AssignmentListTool(Tool):
 
 
 class AssignmentManageTool(Tool):
-    """PC Chat queue management for agent assignments: add, unblock, retry, or cancel (C5)."""
+    """PC Chat queue management for queued agent tasks: add, unblock, retry, or cancel (C5)."""
 
     name = "assignment_manage"
     description = (
-        "Add, unblock, retry, or cancel an item in the agent assignment queue. "
+        "Add, unblock, retry, or cancel an item in the agent task queue. "
         "Args: action ('add' | 'unblock' | 'retry' | 'cancel'), assignment_id (required for "
         "unblock/retry/cancel), agent and task (required for 'add'), reason/priority/project_id/where "
         "(optional for 'add'). Always asks before making changes."
@@ -313,7 +313,7 @@ class AssignmentManageTool(Tool):
 
         store = getattr(self.platform, "assignments", None)
         if store is None:
-            return ToolResult(ok=False, output="", error="Agent assignments are not available right now.")
+            return ToolResult(ok=False, output="", error="The agent task queue is not available right now.")
         action = str(args.get("action") or "").strip().lower()
         disp = getattr(self.platform, "assignment_dispatcher", None)
 
@@ -328,7 +328,7 @@ class AssignmentManageTool(Tool):
             agent = str(args.get("agent") or "").strip()
             task = str(args.get("task") or "").strip()
             if not agent or not task:
-                return ToolResult(ok=False, output="", error="Both 'agent' and 'task' are required to add an assignment.")
+                return ToolResult(ok=False, output="", error="Both 'agent' and 'task' are required to add a queued task.")
             reason = str(args.get("reason") or "")
             try:
                 priority = int(args.get("priority") or 0)
@@ -361,18 +361,18 @@ class AssignmentManageTool(Tool):
             _wake()
             return ToolResult(
                 ok=True,
-                output=f"Queued assignment {record.id} for {record.assignee} — it will run when {record.assignee} is free.",
+                output=f"Queued task {record.id} for {record.assignee} — it will run when {record.assignee} is free.",
                 data={"assignment": as_dict(record), "created": bool(created)},
             )
 
         aid = str(args.get("assignment_id") or "").strip()
         if not aid:
-            return ToolResult(ok=False, output="", error=f"'assignment_id' is required to {action} an assignment.")
+            return ToolResult(ok=False, output="", error=f"'assignment_id' is required to {action} a queued task.")
 
         if action == "cancel":
             rec = await asyncio.to_thread(store.get, aid)
             if rec is None:
-                return ToolResult(ok=False, output="", error=f"No assignment found with id '{aid}'.")
+                return ToolResult(ok=False, output="", error=f"No queued task found with id '{aid}'.")
             if getattr(rec, "status", "") == "running" and getattr(rec, "session_id", ""):
                 orch = getattr(self.platform, "orchestrator", None)
                 if orch is not None:
@@ -385,10 +385,10 @@ class AssignmentManageTool(Tool):
             except ValueError as exc:
                 return ToolResult(ok=False, output="", error=str(exc))
             if updated is None:
-                return ToolResult(ok=False, output="", error=f"No assignment found with id '{aid}'.")
+                return ToolResult(ok=False, output="", error=f"No queued task found with id '{aid}'.")
             return ToolResult(
                 ok=True,
-                output=f"Cancelled assignment {updated.id} ({updated.assignee}).",
+                output=f"Cancelled queued task {updated.id} ({updated.assignee}).",
                 data={"assignment": as_dict(updated)},
             )
 
@@ -398,11 +398,11 @@ class AssignmentManageTool(Tool):
             except ValueError as exc:
                 return ToolResult(ok=False, output="", error=str(exc))
             if updated is None:
-                return ToolResult(ok=False, output="", error=f"No assignment found with id '{aid}'.")
+                return ToolResult(ok=False, output="", error=f"No queued task found with id '{aid}'.")
             _wake()
             return ToolResult(
                 ok=True,
-                output=f"Unblocked assignment {updated.id} ({updated.assignee}) and returned it to the queue.",
+                output=f"Unblocked queued task {updated.id} ({updated.assignee}) and returned it to the queue.",
                 data={"assignment": as_dict(updated)},
             )
 
@@ -412,11 +412,11 @@ class AssignmentManageTool(Tool):
             except ValueError as exc:
                 return ToolResult(ok=False, output="", error=str(exc))
             if updated is None:
-                return ToolResult(ok=False, output="", error=f"No assignment found with id '{aid}'.")
+                return ToolResult(ok=False, output="", error=f"No queued task found with id '{aid}'.")
             _wake()
             return ToolResult(
                 ok=True,
-                output=f"Retried assignment {aid} as new queued assignment {updated.id} ({updated.assignee}).",
+                output=f"Retried queued task {aid} as new queued task {updated.id} ({updated.assignee}).",
                 data={"assignment": as_dict(updated)},
             )
 

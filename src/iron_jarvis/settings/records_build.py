@@ -5473,7 +5473,7 @@ class MissionListTool(Tool):
         if sid:
             view = await asyncio.to_thread(mission_view, self.platform, sid)
             if not view or not view.get("found"):
-                return ToolResult(ok=False, error=f"No team mission found with id '{sid}'.")
+                return ToolResult(ok=False, error=f"No team run found with id '{sid}'.")
             sess = view["session"]
             prog = view["progress"]
             deliv = view["deliverable"]
@@ -5591,11 +5591,11 @@ class MissionStartTool(Tool):
 
         objective = str(args.get("objective") or "").strip()
         if not objective:
-            return ToolResult(ok=False, error="Describe the objective for the team mission.")
+            return ToolResult(ok=False, error="Describe the objective for the team run.")
         if local_only_now():
             return ToolResult(
                 ok=False,
-                error="This chat is Local only, so it cannot launch a team mission on the default cloud route.",
+                error="This chat is Local only, so it cannot launch a team run on the default cloud route.",
             )
         orch = getattr(self.platform, "orchestrator", None)
         if orch is None:
