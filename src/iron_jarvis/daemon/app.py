@@ -1601,8 +1601,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
         def _note_version() -> None:
             from ..core.self_dev import app_version
             from ..improve.fix_proof import note_version
+            from ..kits.housekeeping import post_update_check_if_changed
 
-            note_version(platform.engine, app_version())
+            ver = app_version()
+            note_version(platform.engine, ver)
+            post_update_check_if_changed(platform, ver)
 
         try:
             await asyncio.wait_for(asyncio.to_thread(_note_version), timeout=10.0)

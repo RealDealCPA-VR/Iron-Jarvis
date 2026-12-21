@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { use, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -53,13 +54,8 @@ import { SessionFiles, type SessionResult } from "@/components/sessions/SessionF
 import OriginChip from "@/components/sessions/OriginChip";
 import TrustChip from "@/components/TrustChip";
 import ConfinementChip from "@/components/sessions/ConfinementChip";
-import { DocPreview } from "@/components/chat/DocPreview";
-import { BlackboardPanel } from "@/components/sessions/BlackboardPanel";
-import { WorklistPanel } from "@/components/sessions/WorklistPanel";
 import { SessionStatusBadge } from "@/components/sessions/SessionStatusBadge";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
-import { ReviewPanel } from "@/components/ReviewPanel";
-import { TracesPanel } from "@/components/TracesPanel";
 import { PlanChecklist, useLivePlan } from "@/components/chat/PlanChecklist";
 import { LiveToolRows } from "@/components/chat/WorkLine";
 import { withoutRuntimeNotes } from "@/lib/stepDetail";
@@ -67,7 +63,31 @@ import { secondsText } from "@/components/chat/TurnReceipt";
 import { MemoryUsed } from "@/components/chat/MemoryUsed";
 import { decodeMemoryUsed, decodeUsedMore } from "@/lib/memoryUsed";
 import { SessionFeedback } from "@/components/SessionFeedback";
-import { TimeTravelFeed } from "@/components/TimeTravelFeed";
+
+const DocPreview = dynamic(
+  () => import("@/components/chat/DocPreview").then((m) => ({ default: m.DocPreview })),
+  { ssr: false },
+);
+const BlackboardPanel = dynamic(
+  () => import("@/components/sessions/BlackboardPanel").then((m) => ({ default: m.BlackboardPanel })),
+  { ssr: false },
+);
+const WorklistPanel = dynamic(
+  () => import("@/components/sessions/WorklistPanel").then((m) => ({ default: m.WorklistPanel })),
+  { ssr: false },
+);
+const ReviewPanel = dynamic(
+  () => import("@/components/ReviewPanel").then((m) => ({ default: m.ReviewPanel })),
+  { ssr: false },
+);
+const TracesPanel = dynamic(
+  () => import("@/components/TracesPanel").then((m) => ({ default: m.TracesPanel })),
+  { ssr: false },
+);
+const TimeTravelFeed = dynamic(
+  () => import("@/components/TimeTravelFeed").then((m) => ({ default: m.TimeTravelFeed })),
+  { ssr: false },
+);
 import { InterruptedJobActions, CONTINUE_AFTER_RESTART } from "@/components/InterruptedJobs";
 import { PageShell, Reveal } from "@/components/motion";
 import { pct, num, clockTime, shortId, normalizeIso } from "@/lib/format";

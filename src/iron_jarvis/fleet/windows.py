@@ -48,7 +48,7 @@ from .probes import normalize_root
 
 
 def _window_of(entry: Any) -> int | None:
-    """``max_model_len``, else ``context_length`` — a positive int, or None."""
+    """The server's reported window on one :class:`ModelEntry`, or ``None``."""
     for field in ("max_model_len", "context_length"):
         n = getattr(entry, field, None)
         if isinstance(n, int) and not isinstance(n, bool) and n > 0:

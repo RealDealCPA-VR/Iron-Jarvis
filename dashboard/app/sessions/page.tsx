@@ -33,7 +33,7 @@ import {
 import { PageHeader } from "@/components/PageHeader";
 import { NewSessionForm, NEW_SESSION_TASK_ID } from "@/components/NewSessionForm";
 import OriginChip, { originKind, originLabel } from "@/components/sessions/OriginChip";
-import { CopyIconButton } from "@/components/Markdown";
+import { CopyIconButton } from "@/components/CopyIconButton";
 import { SessionStatusBadge } from "@/components/sessions/SessionStatusBadge";
 import { SESSION_FILTER_STATUSES, statusWords } from "@/lib/statusWords";
 import { PageShell, Reveal } from "@/components/motion";

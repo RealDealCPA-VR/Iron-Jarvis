@@ -27,7 +27,7 @@ import {
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
-import { CopyIconButton } from "@/components/Markdown";
+import { CopyIconButton } from "@/components/CopyIconButton";
 
 /** Webhook records may carry event types as a JSON string or an array. */
 function eventTypes(w: Webhook): string[] {

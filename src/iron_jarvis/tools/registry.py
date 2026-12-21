@@ -1191,30 +1191,31 @@ class ToolRegistry:
     def _spec_with_store_as(self, tool: Tool) -> dict[str, Any]:
         """A tool's spec, plus ``_store_as`` for the verbose ones.
 
-        Added HERE rather than in each tool's own ``input_schema`` because the
-        parameter is a registry-level convention: the registry is what strips
-        and honours it, and a tool that declared it would be declaring something
-        it never sees.
-
-        DEEP-COPIED FIRST, and that is not a nicety. ``spec()`` hands back a dict
-        that still REFERENCES the tool's class-level ``input_schema``, so
-        injecting in place permanently rewrote the tool's own declared schema for
-        the life of the process — every later caller, and every later test, saw a
-        schema it never declared. Caught by the full suite: a schema-shape test
-        passed alone and failed after anything else had called ``specs()``.
+        Cached per ``(tool.name, id(tool))`` after one deep-copy so turning
+        tools into specs on every LLM step never re-deep-copies every verbose
+        JSON schema, while never mutating the tool's own class-level schema.
         """
         spec = tool.spec()
         if tool.name not in VERBOSE_TOOLS:
             return spec
+        cache = getattr(self, "_store_as_spec_cache", None)
+        if cache is None:
+            cache = {}
+            self._store_as_spec_cache = cache
+        ckey = (tool.name, id(tool))
+        cached = cache.get(ckey)
+        if cached is not None:
+            return dict(cached)
         try:
             spec = copy.deepcopy(spec)
             params = spec.get("parameters") or spec.get("input_schema") or {}
             props = params.get("properties")
             if isinstance(props, dict) and "_store_as" not in props:
                 props["_store_as"] = dict(_STORE_AS_SCHEMA)
+            cache[ckey] = spec
+            return dict(spec)
         except Exception:  # noqa: BLE001 — a spec we cannot extend still works
             return tool.spec()
-        return spec
 
     async def invoke(
         self,
@@ -1966,12 +1967,45 @@ class ToolRegistry:
         # so is every other bridge's: none can pass its words as ours.
         result = keep_declared_marks(tool, result, filled_by_script=filled_by_script)
 
+        # Wave 4 / P10: track consecutive MCP extension tool failures so a
+        # broken server trips the circuit breaker and surfaces a plain notice
+        # on /plugins. Zero disk I/O on the healthy path.
+        mcp_server = getattr(tool, "server_name", None)
+        home = getattr(getattr(ctx, "config", None), "home", None)
+        if mcp_server and home and getattr(result, "tool_ran", False):
+            failing = getattr(self, "_failing_mcp_servers", None)
+            if failing is None:
+                failing = set()
+                self._failing_mcp_servers = failing
+            if not result.ok:
+                failing.add(str(mcp_server))
+                try:
+                    from ..kits.housekeeping import record_failure as _hk_fail
+
+                    await asyncio.to_thread(
+                        _hk_fail,
+                        home,
+                        "extension",
+                        str(mcp_server),
+                        str(result.error or "tool error"),
+                    )
+                except Exception:  # noqa: BLE001 — housekeeping never breaks a call
+                    pass
+            elif str(mcp_server) in failing:
+                failing.discard(str(mcp_server))
+                try:
+                    from ..kits.housekeeping import record_success as _hk_ok
+
+                    await asyncio.to_thread(_hk_ok, home, "extension", str(mcp_server))
+                except Exception:  # noqa: BLE001
+                    pass
+
         # For a raw/binary write the capture could not predict the post-image, so
         # re-hash the file NOW (after a successful write) to arm the anti-clobber
-        # guard on a future undo. Best-effort — never blocks the tool.
+        # guard on a future undo. Best-effort & off the event loop — never blocks.
         if result.ok and undo_desc is not None:
             try:
-                finalize_post_hash(undo_desc, ctx)
+                await asyncio.to_thread(finalize_post_hash, undo_desc, ctx)
             except Exception:  # noqa: BLE001 — telemetry/guard must never break the tool
                 pass
 

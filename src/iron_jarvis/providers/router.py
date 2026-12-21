@@ -530,7 +530,7 @@ _LIVENESS_TIMEOUT_S = 2.5
 #: step); each used to pay its own ``GET /v1/models``. Any failure for that
 #: endpoint forgets the answer at once, so a box that died is still refused
 #: by name on the very next call.
-_LIVENESS_TRUST_S = 15.0
+_LIVENESS_TRUST_S = 45.0
 
 
 #: The refusal's "why nothing stood in" sentence (v1.329.0, calm chat J1):

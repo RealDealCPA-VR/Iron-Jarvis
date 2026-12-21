@@ -809,25 +809,28 @@ class ReadFileTool(Tool):
         self._router_resolver = router_resolver
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        result = await self._execute(args, ctx)
-        if result.ok and args.get("paths") is None and args.get("path"):
+        resolved: Path | None = None
+        if args.get("paths") is None and args.get("path"):
+            try:
+                resolved = safe_path(ctx.workspace, args["path"])
+            except Exception:  # noqa: BLE001 — let _read_one produce the exact error
+                resolved = None
+        result = await self._execute(args, ctx, resolved=resolved)
+        if result.ok and resolved is not None:
             # v1.508.0: the file as this session has now seen it, so a later
             # refused edit can say whether its `old` text can be current
             # (`harness/edit_memory`).
             from ..harness import edit_memory
 
-            try:
-                seen = safe_path(ctx.workspace, args["path"])
-            except Exception:  # noqa: BLE001 — the read itself succeeded
-                seen = None
-            if seen is not None:
-                await asyncio.to_thread(edit_memory.note_seen, ctx, seen)
+            await asyncio.to_thread(edit_memory.note_seen, ctx, resolved)
         return result
 
-    async def _execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    async def _execute(
+        self, args: dict[str, Any], ctx: ToolContext, *, resolved: Path | None = None
+    ) -> ToolResult:
         if args.get("paths") is not None:
             return await self._read_many(args, ctx)
-        result = await self._read_one(args, ctx)
+        result = await self._read_one(args, ctx, resolved=resolved)
         # v1.502.0 (D5): a plain-text read of the session's own repository is
         # its own source; an extracted document never is. A FAILED read
         # carries Iron Jarvis's own words ("no such file", "could not read"),
@@ -838,18 +841,22 @@ class ReadFileTool(Tool):
             return _as_own_source(result)
         if (result.data or {}).get("extracted"):
             return result
-        try:
-            target = safe_path(ctx.workspace, args["path"])
-        except (OSError, ValueError):
-            return result
+        target = resolved
+        if target is None:
+            try:
+                target = safe_path(ctx.workspace, args["path"])
+            except (OSError, ValueError):
+                return result
         if target.suffix.lower() in _DOC_EXTENSIONS:
             return result
         if await asyncio.to_thread(own_source_path, ctx.workspace, target):
             return _as_own_source(result)
         return result
 
-    async def _read_one(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        path = safe_path(ctx.workspace, args["path"])
+    async def _read_one(
+        self, args: dict[str, Any], ctx: ToolContext, *, resolved: Path | None = None
+    ) -> ToolResult:
+        path = resolved if resolved is not None else safe_path(ctx.workspace, args["path"])
         # Stat + (for a directory) one listing — off the event loop like every
         # other filesystem step here (v1.153.1).
         reason = await asyncio.to_thread(

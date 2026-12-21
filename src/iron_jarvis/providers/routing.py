@@ -90,10 +90,27 @@ def model_rank(provider: str, model: str) -> int:
     haiku / lite …) is cheap regardless of its base family, so we take the MINIMUM
     rank among every matched token: "gpt-4o-mini" matches both "gpt-4o" (2) and
     "mini" (1) → 1, while a bare "gpt-4o" stays 2.
+
+    When no token rule matches, fall back to parameter-count buckets for local
+    models (e.g. 3b/4b/9b -> 1, 14b/24b/27b/32b -> 2, 70b/72b/120b -> 3).
     """
     hay = f"{provider} {model}".lower()
     matched = [rank for token, rank in _RANK_RULES if token in hay]
-    return min(matched) if matched else _DEFAULT_RANK
+    if matched:
+        return min(matched)
+    try:
+        from .local import model_size_b
+
+        size = model_size_b(model)
+        if size is not None:
+            if size <= 9.0:
+                return 1
+            if size <= 35.0:
+                return 2
+            return 3
+    except Exception:  # noqa: BLE001
+        pass
+    return _DEFAULT_RANK
 
 
 def _pm(entry: Any) -> "tuple[str, str] | None":
@@ -480,6 +497,25 @@ def parse_tier(text: str, default: str = "standard") -> str:
 _HEAVY_TASK_CLASSES = frozenset({"builder", "maintainer", "supervisor", "automation"})
 
 
+#: Passive meta-tools always armed on plain chat turns that should NOT force
+#: every conversational turn into the "heavy" tier.
+_PASSIVE_META_TOOLS = frozenset({"escalate_to_agent", "workflow_draft", "find_capability"})
+
+
+def _has_action_tools(tools: list[Any] | None) -> bool:
+    if not tools:
+        return False
+    for t in tools:
+        name = ""
+        if isinstance(t, dict):
+            name = str(t.get("name") or (t.get("function") or {}).get("name") or "")
+        else:
+            name = str(getattr(t, "name", "") or "")
+        if name not in _PASSIVE_META_TOOLS:
+            return True
+    return False
+
+
 def heuristic_tier(
     messages: list[Any],
     tools: list[Any] | None,
@@ -489,11 +525,11 @@ def heuristic_tier(
     classifier call. Returns a tier, or ``None`` when the routing model should
     decide.
 
-    * tools armed, or an agent/coding task class -> ``heavy``.
+    * action tools armed, or an agent/coding task class -> ``heavy``.
     * a single short user message with no code markers -> ``light``.
     * otherwise -> ``None`` (ambiguous; ask the routing model).
     """
-    if tools:
+    if _has_action_tools(tools):
         return "heavy"
     if task_class and task_class.lower() in _HEAVY_TASK_CLASSES:
         return "heavy"

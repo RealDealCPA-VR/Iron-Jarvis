@@ -5252,6 +5252,12 @@ CONCURRENT_READ_TOOLS: frozenset[str] = frozenset({
     "grep", "glob",
     # v1.547.0 (next leaps 13-a): the work record (SQLite, its own read).
     "work_history",
+    # Wave 2: stateless read-only document/code/git/config/skill/capability
+    # readers that touch no shared live browser/desktop/PTY surface.
+    "read_excel", "read_word", "read_pdf", "read_pptx", "read_csv",
+    "git_status", "git_diff", "git_log",
+    "config_list", "changes_list", "find_capability",
+    "skill_search", "skill_load", "code_search", "code_load",
 }) - LOW_TRUST_DENY
 
 

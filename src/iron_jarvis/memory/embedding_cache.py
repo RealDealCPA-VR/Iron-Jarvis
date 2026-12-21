@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Callable
 
@@ -30,6 +32,8 @@ from ..core.ids import new_uid, utcnow
 #: MAX_ROWS by created_at and evict the rest (checked every _PRUNE_EVERY writes).
 MAX_ROWS = 50_000
 _PRUNE_EVERY = 1000
+#: Bounded hot-vector LRU so repeated search queries skip SQLite + JSON decode.
+_MEM_CACHE_MAX = 256
 
 
 def text_hash(text: str) -> str:
@@ -59,6 +63,25 @@ class EmbeddingStore:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
         self._put_count = 0
+        self._mem_lock = threading.Lock()
+        # (source, chunk_id, model) -> (text_hash, tuple[float, ...])
+        self._mem: OrderedDict[tuple[str, str, str], tuple[str, tuple[float, ...]]] = OrderedDict()
+
+    def _mem_get(self, key: tuple[str, str, str], h: str) -> list[float] | None:
+        with self._mem_lock:
+            hit = self._mem.get(key)
+            if hit is not None and hit[0] == h:
+                self._mem.move_to_end(key)
+                return list(hit[1])
+        return None
+
+    def _mem_put(self, key: tuple[str, str, str], h: str, vec: list[float]) -> None:
+        frozen = tuple(float(x) for x in vec)
+        with self._mem_lock:
+            self._mem[key] = (h, frozen)
+            self._mem.move_to_end(key)
+            while len(self._mem) > _MEM_CACHE_MAX:
+                self._mem.popitem(last=False)
 
     def _prune(self, db: Session) -> None:
         """Evict oldest rows beyond MAX_ROWS so the cache can't grow unbounded."""
@@ -76,6 +99,8 @@ class EmbeddingStore:
         if old_ids:
             db.exec(delete(EmbeddingRecord).where(EmbeddingRecord.id.in_(old_ids)))
             db.commit()
+            with self._mem_lock:
+                self._mem.clear()
 
     @staticmethod
     def _chunk_id(text: str, chunk_id: str | None) -> str:
@@ -89,6 +114,10 @@ class EmbeddingStore:
         """Return the cached vector, or None when missing / text or model changed."""
         cid = self._chunk_id(text, chunk_id)
         h = text_hash(text)
+        mem_key = (source, cid, model)
+        cached = self._mem_get(mem_key, h)
+        if cached is not None:
+            return cached
         with Session(self.engine) as db:
             row = db.exec(
                 select(EmbeddingRecord).where(
@@ -99,9 +128,11 @@ class EmbeddingStore:
             ).first()
             if row is not None and row.text_hash == h:
                 try:
-                    return [float(x) for x in json.loads(row.vector_json)]
+                    vec = [float(x) for x in json.loads(row.vector_json)]
                 except (ValueError, TypeError):
                     return None
+                self._mem_put(mem_key, h, vec)
+                return vec
         return None
 
     def put(
@@ -152,6 +183,7 @@ class EmbeddingStore:
                     existing.created_at = utcnow()
                     db.add(existing)
                     db.commit()
+            self._mem_put((source, cid, model), h, vector)
             self._put_count += 1
             if self._put_count % _PRUNE_EVERY == 0:
                 try:

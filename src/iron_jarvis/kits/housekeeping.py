@@ -285,12 +285,28 @@ def post_update_check(
     }
 
 
+def post_update_check_if_changed(
+    platform: Any,
+    current_version: str,
+) -> dict[str, Any] | None:
+    """Run :func:`post_update_check` once per app version upgrade when kits
+    exist. Same-version restarts return ``None`` with no writes."""
+    home = Path(platform.config.home)
+    if not (home / KITS_DIR).is_dir():
+        return None
+    prev = str(_read_store(home).get("last_checked_app_version") or "")
+    if prev == str(current_version):
+        return None
+    return post_update_check(platform, prev, str(current_version))
+
+
 __all__ = [
     "FAILURE_THRESHOLD",
     "NOTICE_COOLDOWN_S",
     "dismiss_notice",
     "list_notices",
     "post_update_check",
+    "post_update_check_if_changed",
     "record_failure",
     "record_success",
 ]

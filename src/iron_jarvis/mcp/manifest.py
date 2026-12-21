@@ -138,25 +138,21 @@ class PackManifest:
     # ------------------------------------------------------------------ #
     # Comparison.
     # ------------------------------------------------------------------ #
-    def diff(self, server: str, specs: list[dict[str, Any]]) -> dict[str, list[str]]:
-        """``{new, gone, changed}`` of ``specs`` against the saved manifest.
-
-        ``changed`` = the tool is in both and its ``write_like`` flipped or its
-        ``inputSchema`` digest differs. With no manifest EVERYTHING is ``new``
-        — the caller (``record``) is what decides a first load trusts them.
-        """
-        current = {e["name"]: e for e in (tool_entry(s) for s in specs) if e["name"]}
-        saved = self.load(server)
+    @staticmethod
+    def _diff_entries(
+        current: list[dict[str, Any]], saved: dict[str, Any] | None
+    ) -> dict[str, list[str]]:
+        cur_map = {e["name"]: e for e in current if e.get("name")}
         prior = {
             str(t.get("name")): t
             for t in (saved or {}).get("tools", [])
             if isinstance(t, dict) and t.get("name")
         }
-        new = sorted(n for n in current if n not in prior)
-        gone = sorted(n for n in prior if n not in current)
+        new = sorted(n for n in cur_map if n not in prior)
+        gone = sorted(n for n in prior if n not in cur_map)
         changed = sorted(
             n
-            for n, e in current.items()
+            for n, e in cur_map.items()
             if n in prior
             and (
                 bool(prior[n].get("write_like", True)) != e["write_like"]
@@ -164,6 +160,17 @@ class PackManifest:
             )
         )
         return {"new": new, "gone": gone, "changed": changed}
+
+    def diff(self, server: str, specs: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """``{new, gone, changed}`` of ``specs`` against the saved manifest.
+
+        ``changed`` = the tool is in both and its ``write_like`` flipped or its
+        ``inputSchema`` digest differs. With no manifest EVERYTHING is ``new``
+        — the caller (``record``) is what decides a first load trusts them.
+        """
+        current = [e for e in (tool_entry(s) for s in specs) if e["name"]]
+        saved = self.load(server)
+        return self._diff_entries(current, saved)
 
     # ------------------------------------------------------------------ #
     # Recording.
@@ -185,12 +192,12 @@ class PackManifest:
         """
         current = [e for e in (tool_entry(s) for s in specs) if e["name"]]
         saved = self.load(server)
+        diff_res = self._diff_entries(current, saved) if saved is not None else None
         if trusted_names is None:
             if saved is None:
                 trusted = {e["name"] for e in current}
             else:
-                d = self.diff(server, specs)
-                not_trusted_now = set(d["new"]) | set(d["changed"])
+                not_trusted_now = set(diff_res["new"]) | set(diff_res["changed"])  # type: ignore[index]
                 prior_trusted = {
                     str(t.get("name"))
                     for t in saved.get("tools", [])
@@ -208,8 +215,8 @@ class PackManifest:
         # a first load and never for being read-only — and keeps the user's
         # trust while it stays flagged with the same shape.
         flag_trusted: set[str] = set()
-        if saved is not None:
-            changed = set(self.diff(server, specs)["changed"])
+        if saved is not None and diff_res is not None:
+            changed = set(diff_res["changed"])
             flag_trusted = {
                 str(t.get("name"))
                 for t in saved.get("tools", [])
@@ -227,6 +234,10 @@ class PackManifest:
             }
             for e in current
         ]
+        # Skip disk rewrite when the saved manifest already holds identical tools
+        # and trust states (avoids unnecessary atomic write + fsync on every boot).
+        if saved is not None and saved.get("tools") == tools and saved.get("server") == str(server):
+            return saved
         doc = {
             "server": str(server),
             "at": datetime.now(timezone.utc).isoformat(),

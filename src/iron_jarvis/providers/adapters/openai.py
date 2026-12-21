@@ -78,6 +78,11 @@ def _rejects_reasoning(detail: str) -> bool:
     low = (detail or "").lower()
     return _REASONING_FIELD in low or ("reasoning" in low and "unsupported" in low)
 _COMPLETION_TOKENS_MODELS: set[tuple[str, str]] = set()
+#: Process-level memos for non-hosted OpenAI-compatible servers that reject
+#: ``stream_options`` or ``reasoning_effort`` with 400, avoiding a wasted
+#: 400 round-trip on every subsequent turn.
+_NO_STREAM_OPTIONS_ENDPOINTS: set[str] = set()
+_NO_REASONING_MODELS: set[tuple[str, str]] = set()
 
 
 def _wants_completion_tokens(detail: str) -> bool:
@@ -276,6 +281,7 @@ class OpenAIAdapter(LLMAdapter):
         self._api_key = api_key
         self._credential = credential
         self._http = http
+        self._owns_http = http is None
         self.max_tokens = max_tokens
         #: v1.387.0: a LOCAL endpoint's reply budget
         #: (``providers.reply_budget.ReplyBudget``) — the provider manager and
@@ -306,6 +312,11 @@ class OpenAIAdapter(LLMAdapter):
 
     def _remember_completion_tokens(self) -> None:
         _COMPLETION_TOKENS_MODELS.add((self._endpoint, self.model))
+
+    def _should_memo_compat(self) -> bool:
+        """Only memoize server capability quirks for real managed HTTP clients
+        so injected unit-test doubles stay isolated across test cases."""
+        return self._owns_http and "_client" not in self.__dict__
 
     # -- the reply budget (v1.387.0) ------------------------------------------
     def reply_cap(self, stream: bool = True) -> int | None:
@@ -370,7 +381,10 @@ class OpenAIAdapter(LLMAdapter):
         if self._http is None:
             import httpx  # lazy: keep import cost off the offline path
 
-            self._http = httpx.AsyncClient(timeout=60.0)
+            # Budgeted local endpoints (30B/70B prefill + non-streaming complete)
+            # need headroom past 60s; hosted providers keep the 60s default.
+            read_timeout = 180.0 if (self._reply_budget is not None and self._endpoint != _ENDPOINT) else 60.0
+            self._http = httpx.AsyncClient(timeout=read_timeout)
         return self._http
 
     def probe_headers(self) -> dict[str, str]:
@@ -971,7 +985,9 @@ class OpenAIAdapter(LLMAdapter):
             and _rejects_reasoning(_error_detail(resp))
         ):
             # A model that matched a reasoning family by NAME but takes no
-            # effort parameter (or an older gateway): drop it and retry once.
+            # effort parameter (or an older gateway): remember and retry once.
+            if self._should_memo_compat():
+                _NO_REASONING_MODELS.add((self._endpoint, self.model))
             body = {k: v for k, v in body.items() if k != _REASONING_FIELD}
             resp = await self._client().post(
                 self._endpoint,
@@ -1018,6 +1034,11 @@ class OpenAIAdapter(LLMAdapter):
             usage = data.get("usage") if isinstance(data, dict) else None
             details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
             cached = details.get("cached_tokens") if isinstance(details, dict) else None
+            if cached is None and isinstance(data, dict):
+                # llama.cpp / llama-server reports prompt KV-cache reuse in timings.cache_n.
+                timings = data.get("timings")
+                if isinstance(timings, dict):
+                    cached = timings.get("cache_n")
             if isinstance(cached, bool) or not isinstance(cached, int) or cached < 0:
                 return response
             from ...eval import pricing as _pricing
@@ -1136,14 +1157,16 @@ class OpenAIAdapter(LLMAdapter):
         if extra_body:
             body.update(extra_body)
         # THE REASONING LEVEL (v1.263.0) — same contract as complete().
-        if reasoning:
+        if reasoning and (self._endpoint, self.model) not in _NO_REASONING_MODELS:
             body[_REASONING_FIELD] = reasoning
+        if self._endpoint in _NO_STREAM_OPTIONS_ENDPOINTS:
+            body.pop("stream_options", None)
         # Some local OpenAI-compat servers reject `stream_options` outright
         # (older Ollama builds, some llama.cpp gateways 400 on it). Attempt
         # WITH it first (usage accounting), and on a 400 from a NON-hosted
         # endpoint retry once WITHOUT — real streaming beats usage numbers.
         attempts: list[dict[str, Any]] = [body]
-        if self._endpoint != _ENDPOINT:
+        if self._endpoint != _ENDPOINT and "stream_options" in body:
             slim = dict(body)
             slim.pop("stream_options", None)
             attempts.append(slim)
@@ -1204,6 +1227,11 @@ class OpenAIAdapter(LLMAdapter):
                     raise provider_error_from_response(
                         self.provider, resp, _error_detail(resp)
                     )
+                if i > 0 and self._endpoint != _ENDPOINT and self._should_memo_compat():
+                    if "stream_options" not in attempt_body and "stream_options" in body:
+                        _NO_STREAM_OPTIONS_ENDPOINTS.add(self._endpoint)
+                    if _REASONING_FIELD not in attempt_body and _REASONING_FIELD in body:
+                        _NO_REASONING_MODELS.add((self._endpoint, self.model))
                 async for frame in self._consume_chat_stream(resp):
                     if frame.get("type") == "final":
                         # v1.387.0 — the budget this answer was given.

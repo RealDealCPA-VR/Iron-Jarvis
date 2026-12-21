@@ -307,19 +307,26 @@ async def retry_failed_packs(
 
     pending = [n for n in dict.fromkeys(names or []) if n]
     done: dict[str, bool] = {n: False for n in pending}
-    for delay in delays:
-        if not pending:
-            break
-        await sleep(delay)
-        still: list[str] = []
-        for name in pending:
-            cfg = _cfg(platform, name)
-            if cfg is None or not pack_enabled(cfg) or platform.registry.mcp_names(name):
-                continue
+    sem = asyncio.Semaphore(4)
+
+    async def _try_one(name: str) -> tuple[str, bool]:
+        cfg = _cfg(platform, name)
+        if cfg is None or not pack_enabled(cfg) or platform.registry.mcp_names(name):
+            return name, False
+        async with sem:
             try:
                 started = await asyncio.to_thread(_try_start_pack, platform, name, cfg)
             except Exception:  # noqa: BLE001
                 started = False
+        return name, bool(started)
+
+    for delay in delays:
+        if not pending:
+            break
+        await sleep(delay)
+        results = await asyncio.gather(*(_try_one(name) for name in pending))
+        still: list[str] = []
+        for name, started in results:
             if started:
                 done[name] = True
                 log.info("app %r started on a later try", name)

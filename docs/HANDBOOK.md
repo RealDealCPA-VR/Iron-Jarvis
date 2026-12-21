@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.780.0 (2026-11-19).*
+holds itself to. Current as of v1.781.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,18 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Faster local AI, lighter pages, and zero-sign-in local cloud folders (v1.781.0)
+
+This release keeps every screen looking and working the same while making local models, startup, search, and plug-in setup noticeably faster and easier.
+
+**Faster local AI and memory recall.** Auto-routing no longer treats built-in helper tools as heavy-model triggers, so quick local models stay fast on everyday conversation while larger local models still take multi-step tool work. LM Studio's real loaded context length and llama.cpp's live `/props` window and prompt-cache reuse (`timings.cache_n`) are now detected automatically, non-streaming local calls get a 180-second read timeout instead of timing out during large prefill, Ollama embeddings use `/api/embed` with automatic fallback, and repeated memory searches reuse an in-memory embedding LRU and pre-normalized vector matrix.
+
+**Snappier startup, SQLite, tools, and dashboard navigation.** Hot SQLite tables gain targeted indexes, WAL initialization runs once per engine, skill discovery prunes `node_modules`/`.git`/`.venv`, MCP manifest checks skip unchanged rewrites and retry failed extensions in parallel, and independent read-only document/code/git tools run concurrently in the same turn. In the dashboard, heavy views (workflow canvas, charts, project boards, settings panels, and closed chat drawers) load on demand and shared layouts drop redundant icon/markdown imports, cutting page payloads with zero visual changes.
+
+**Easier plug-in setup and local-first cloud folders.** On **Plug-ins**, Popular cards for Google Drive, Microsoft 365 (OneDrive), and Dropbox detect any locally synced folder on your PC and offer a one-click **Use local folder** option (no OAuth app, 100% local), project-scoped rows show an **Overridden** chip with **Reset**, installed bundles expose inline **Reach** controls, adding a local `.exe` registers cleanly in Programs, and automatic post-update health checks and MCP failure circuit breakers run live.
 
 ---
 

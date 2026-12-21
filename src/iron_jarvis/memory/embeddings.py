@@ -83,12 +83,19 @@ class MockEmbedder:
         return vec.tolist()
 
 
+#: Ollama hosts proven to lack the modern ``/api/embed`` endpoint (older
+#: Ollama releases before 0.2.x); remembered per process so we fall back to
+#: ``/api/embeddings`` without repeating a 404 round-trip.
+_LEGACY_OLLAMA_EMBED_HOSTS: set[str] = set()
+
+
 class OllamaEmbedder:
     """Real local embeddings via an Ollama server (network optional, fail-loud).
 
-    Calls ``POST {base_url}/api/embeddings`` with ``{"model", "prompt"}`` and
-    returns the embedding vector. On ANY failure — connection error, timeout,
-    non-200 status, or an unparseable/empty body — it raises :class:`EmbedderError`
+    Calls Ollama's modern ``POST {base_url}/api/embed`` (with automatic
+    fallback to legacy ``/api/embeddings`` on older servers) and returns the
+    embedding vector. On ANY failure — connection error, timeout, non-200
+    status, or an unparseable/empty body — it raises :class:`EmbedderError`
     so the caller (the :func:`build_embedder` factory, or a wrapping cache) can
     fall back to the offline :class:`MockEmbedder`. The HTTP client is injectable
     so tests never touch the network.
@@ -132,14 +139,31 @@ class OllamaEmbedder:
                 "this chat is local only and the embedding server is not on this"
                 " network, so nothing was sent to it"
             )
-        url = f"{self.base_url}/api/embeddings"
+        use_legacy = self.base_url in _LEGACY_OLLAMA_EMBED_HOSTS
+        url = f"{self.base_url}/api/embeddings" if use_legacy else f"{self.base_url}/api/embed"
+        body = {"model": self.model, "prompt": text} if use_legacy else {"model": self.model, "input": text}
         try:
-            resp = self._client().post(
-                url, json={"model": self.model, "prompt": text}
-            )
+            resp = self._client().post(url, json=body)
         except Exception as exc:  # connection error / timeout / DNS / etc.
             raise EmbedderError(f"ollama embeddings request failed: {exc}") from exc
         status = getattr(resp, "status_code", 0)
+        if not use_legacy and status in (404, 405):
+            # Only remember legacy when the endpoint itself is absent (not model-not-found).
+            # Try legacy /api/embeddings once; if it succeeds, remember this host as legacy.
+            try:
+                legacy_resp = self._client().post(
+                    f"{self.base_url}/api/embeddings",
+                    json={"model": self.model, "prompt": text},
+                )
+            except Exception as exc:
+                raise EmbedderError(f"ollama embeddings request failed: {exc}") from exc
+            legacy_status = getattr(legacy_resp, "status_code", 0)
+            if legacy_status == 200:
+                _LEGACY_OLLAMA_EMBED_HOSTS.add(self.base_url)
+                resp = legacy_resp
+                status = legacy_status
+            else:
+                status = legacy_status
         if status != 200:
             raise EmbedderError(f"ollama embeddings returned HTTP {status}")
         try:

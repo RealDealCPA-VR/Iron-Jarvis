@@ -141,6 +141,27 @@ def _popular_entries(platform: Any) -> list[dict[str, Any]]:
     except Exception:  # noqa: BLE001
         pass
 
+    # Local synced cloud folders (zero OAuth, 100% local PC access): attach
+    # discovered OneDrive / Google Drive / Dropbox paths to matching Popular cards.
+    synced_by_connector: dict[str, list[dict[str, str]]] = {}
+    try:
+        from ..connections.specs import discover_synced_cloud_folders
+
+        _provider_to_cid = {
+            "google_drive": "google_drive",
+            "onedrive": "microsoft_365",
+            "dropbox": "dropbox",
+        }
+        for folder in discover_synced_cloud_folders():
+            target_cid = _provider_to_cid.get(folder.provider)
+            if target_cid:
+                synced_by_connector.setdefault(target_cid, []).append({
+                    "label": folder.label,
+                    "path": str(folder.path),
+                })
+    except Exception:  # noqa: BLE001
+        pass
+
     def _entry(cid: str, group: str) -> dict[str, Any] | None:
         hosted = hosted_by_id.get(cid)
         cat = by_id.get(cid)
@@ -190,6 +211,7 @@ def _popular_entries(platform: Any) -> list[dict[str, Any]]:
             "docs_url": src.docs_url,
             "locked": bool(src.locked),
             "has_signin": bool(src.signin_args) or is_hosted,
+            "synced_folders": synced_by_connector.get(src.id, []),
         }
 
     out: list[dict[str, Any]] = []

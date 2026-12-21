@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { plainText } from "@/components/Markdown";
+import { plainText } from "@/lib/plainText";
 import {
   DEVICE_READ_ALOUD_KEY,
   READ_ALOUD_STORAGE_KEY,

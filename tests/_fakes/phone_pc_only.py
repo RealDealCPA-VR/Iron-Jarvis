@@ -209,6 +209,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/plugins/export'): 'apps',
     ('POST', '/plugins/inspect'): 'apps',
     ('POST', '/plugins/notices/dismiss'): 'apps',
+    ('POST', '/plugins/suggestions/dismiss'): 'apps',
     ('PATCH', '/plugins/scope'): 'apps',
     ('POST', '/plugins/undo/{undo_id}'): 'apps',
     ('PATCH', '/plugins/{kind}/{item_id}/reach'): 'apps',

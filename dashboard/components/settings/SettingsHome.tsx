@@ -27,7 +27,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Palette, RotateCcw, Search } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
@@ -38,16 +38,29 @@ import { PageShell, Reveal } from "@/components/motion";
 import { Card, ErrorNote, LoaderInline, OfflineHint, SuccessNote } from "@/components/ui";
 import { EmbeddedPage } from "@/components/EmbeddedPage";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
-import { ThemeMaker } from "@/components/ThemeMaker";
 import { SettingRow, type SchemaSetting } from "@/components/settings/SettingRow";
-import { LedgerPanel } from "@/components/settings/LedgerPanel";
-import { AccessSummary } from "@/components/settings/AccessSummary";
-import { ConnectionsHome } from "@/components/settings/ConnectionsHome";
 import { SealedRoomLine } from "@/components/settings/SealedRoomLine";
 import { VoiceSectionLines } from "@/components/settings/WakeWordLine";
 import { TalkKeyLine } from "@/components/settings/TalkKeyLine";
 import { settingsRowLabel } from "@/lib/settingsRows";
 import { SETTINGS_HASH, SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
+
+const ThemeMaker = dynamic(
+  () => import("@/components/ThemeMaker").then((m) => ({ default: m.ThemeMaker })),
+  { ssr: false },
+);
+const LedgerPanel = dynamic(
+  () => import("@/components/settings/LedgerPanel").then((m) => ({ default: m.LedgerPanel })),
+  { ssr: false },
+);
+const AccessSummary = dynamic(
+  () => import("@/components/settings/AccessSummary").then((m) => ({ default: m.AccessSummary })),
+  { ssr: false },
+);
+const ConnectionsHome = dynamic(
+  () => import("@/components/settings/ConnectionsHome").then((m) => ({ default: m.ConnectionsHome })),
+  { ssr: false },
+);
 
 const LegacySettingsForm = dynamic(() => import("@/components/settings/pages/LegacySettingsForm"), { ssr: false });
 
@@ -441,6 +454,7 @@ export function SettingsHome() {
   // SAME setting twice (Ctrl K twice) still brings it back into view.
   const [focusN, setFocusN] = useState(0);
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<{ action_id: string; count: number } | null>(null);
   const [error, setError] = useState("");
@@ -485,10 +499,12 @@ export function SettingsHome() {
     deviceId.current = getDeviceId();
     setLoadError("");
     try {
-      const schema = await get<{ groups?: Group[]; settings?: SchemaSetting[] }>("/settings/schema");
-      const values = await get<{ values?: Record<string, unknown> }>(
-        `/settings/values?device_id=${encodeURIComponent(deviceId.current)}`,
-      );
+      const [schema, values] = await Promise.all([
+        get<{ groups?: Group[]; settings?: SchemaSetting[] }>("/settings/schema"),
+        get<{ values?: Record<string, unknown> }>(
+          `/settings/values?device_id=${encodeURIComponent(deviceId.current)}`,
+        ),
+      ]);
       const list = (schema.settings ?? []).filter((d) => !d.pattern);
       setGroups(schema.groups ?? []);
       setDefs(list);
@@ -643,7 +659,7 @@ export function SettingsHome() {
 
   if (legacy) return <LegacySettingsForm />;
 
-  const q = query.trim();
+  const q = deferredQuery.trim();
   // Wave D item 32: a group shows its everyday rows; the advanced and JSON
   // rows wait under "More options (N)". A search shows every match flat.
   const groupRows = rowDefs.filter((d) => d.group === active);

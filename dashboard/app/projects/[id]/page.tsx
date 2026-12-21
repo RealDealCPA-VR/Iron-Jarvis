@@ -8,6 +8,7 @@
 //     grounds every chat + task); Board/Activity get the full width.
 // The Board tab is the ONLY thing that polls /sessions, and only while active.
 
+import dynamic from "next/dynamic";
 import { Suspense, use, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -44,13 +45,26 @@ import { useModels } from "@/lib/useModels";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { patch, post, del, ApiError, API_BASE, ijToken } from "@/lib/api";
 import { useReviews } from "@/lib/useReviews";
-import { KanbanBoard } from "@/components/kanban/KanbanBoard";
-import { CodingBoard } from "@/components/kanban/CodingBoard";
 import { ProjectTasks } from "@/components/project/ProjectTasks";
 import { ProjectApprovals } from "@/components/project/ProjectSurfaces";
-import { KnowledgePanel } from "@/components/project/KnowledgePanel";
-import { FilePickerModal } from "@/components/FilePickerModal";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
+
+const KanbanBoard = dynamic(
+  () => import("@/components/kanban/KanbanBoard").then((m) => ({ default: m.KanbanBoard })),
+  { ssr: false, loading: () => <SkeletonRows rows={3} /> },
+);
+const CodingBoard = dynamic(
+  () => import("@/components/kanban/CodingBoard").then((m) => ({ default: m.CodingBoard })),
+  { ssr: false, loading: () => <SkeletonRows rows={3} /> },
+);
+const KnowledgePanel = dynamic(
+  () => import("@/components/project/KnowledgePanel").then((m) => ({ default: m.KnowledgePanel })),
+  { ssr: false },
+);
+const FilePickerModal = dynamic(
+  () => import("@/components/FilePickerModal").then((m) => ({ default: m.FilePickerModal })),
+  { ssr: false },
+);
 import { ConfirmButton } from "@/components/ui";
 import { ProjectBrainSelect } from "@/components/project/ProjectBrainSelect";
 import type { ModelOption, Project, SessionView } from "@/lib/types";

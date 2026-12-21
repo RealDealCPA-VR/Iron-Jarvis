@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, BadgeCheck, Check, ExternalLink, Plus, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, BadgeCheck, Check, ExternalLink, FolderOpen, Plus, ShieldCheck, X } from "lucide-react";
 import { BrandBadge } from "@/components/BrandGlyph";
 import { ApiError, post } from "@/lib/api";
 import {
@@ -55,6 +55,7 @@ export interface PopularPluginItem {
   docs_url: string;
   locked?: boolean;
   has_signin?: boolean;
+  synced_folders?: { label: string; path: string }[];
 }
 
 interface PopularPluginsProps {
@@ -98,6 +99,50 @@ export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
     setSelected(null);
     setErr(null);
     setDoneMsg(null);
+  }
+
+  useEffect(() => {
+    if (!selected) return;
+    function onKeyDown(ev: KeyboardEvent) {
+      if (ev.key === "Escape" && !submitting) {
+        setSelected(null);
+        setErr(null);
+        setDoneMsg(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selected, submitting]);
+
+  async function connectSyncedFolder(folder: { label: string; path: string }) {
+    if (!selected || submitting) return;
+    setSubmitting(true);
+    setErr(null);
+    setDoneMsg(null);
+    try {
+      const slug = folder.label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "") || selected.id;
+      await post("/ltm/sources", {
+        name: slug,
+        kind: "markdown",
+        path: folder.path,
+      });
+      setDoneMsg(`Added local folder "${folder.label}" as a private memory base (no sign-in needed).`);
+      await onConnected();
+      setSelected(null);
+    } catch (caught) {
+      const msg =
+        caught instanceof ApiError
+          ? caught.message
+          : caught instanceof Error
+            ? caught.message
+            : "Could not add that local folder just now.";
+      setErr(msg);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function submitConnect(e: React.FormEvent) {
@@ -292,6 +337,9 @@ export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
           aria-modal="true"
           aria-labelledby="popular-connect-title"
           data-testid="popular-connect-dialog"
+          onClick={(ev) => {
+            if (ev.target === ev.currentTarget) closeCard();
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
         >
           <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-zinc-950/95 p-5 shadow-2xl space-y-4">
@@ -349,6 +397,40 @@ export function PopularPlugins({ items, onConnected }: PopularPluginsProps) {
                     {s}
                   </span>
                 ))}
+              </div>
+            )}
+
+            {selected.synced_folders && selected.synced_folders.length > 0 && (
+              <div
+                data-testid="popular-synced-folders"
+                className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3 space-y-2"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-300">
+                  <FolderOpen size={14} className="shrink-0" aria-hidden />
+                  <span>Local synced folder found on this PC (zero sign-in, 100% local)</span>
+                </div>
+                <div className="space-y-1.5">
+                  {selected.synced_folders.slice(0, 2).map((folder) => (
+                    <div
+                      key={folder.path}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-medium text-zinc-100">{folder.label}</div>
+                        <div className="truncate text-[11px] text-zinc-400">{folder.path}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void connectSyncedFolder(folder)}
+                        data-testid={`popular-use-local-${selected.id}`}
+                        className="btn-ghost btn-sm shrink-0 text-xs text-emerald-300"
+                      >
+                        Use local folder
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

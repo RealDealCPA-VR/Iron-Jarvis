@@ -142,8 +142,11 @@ class FileSearchTool(Tool):
                 )
             # v1.356.0 integrate (G81): the read gate's own sentence (it names
             # Settings › Permissions when the user's folders refused, and never
-            # the environment variable).
-            ok, why = fs_read_ok(root)
+            # the environment variable). Off the event loop so slow network/UNC
+            # path resolution never stalls other daemon requests.
+            import asyncio
+
+            ok, why = await asyncio.to_thread(fs_read_ok, root)
             if not ok:
                 return ToolResult(ok=False, error=why)
         roots = [Path(root)] if root else None
@@ -183,11 +186,15 @@ class FileSearchTool(Tool):
 
         # Filter individual hits through the policy too: a configured default
         # root (e.g. the project) may itself contain a protected/excluded path.
-        results = [
-            r
-            for r in results
-            if not is_protected_path(r.get("path", "")) and fs_path_allowed(r.get("path", ""))
-        ]
+        if results:
+            results = await asyncio.to_thread(
+                lambda items: [
+                    r
+                    for r in items
+                    if not is_protected_path(r.get("path", "")) and fs_path_allowed(r.get("path", ""))
+                ],
+                results,
+            )
         # Enforce the Client Wall off the event loop (asyncio.to_thread copies
         # ContextVars including workmap.clients.wall.CURRENT / OWNER_SCREEN).
         if results:

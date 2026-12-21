@@ -80,12 +80,23 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
     return () => window.removeEventListener("message", onMessage);
   }, [screen.kit_id]);
 
+  useEffect(() => {
+    function onKeyDown(ev: KeyboardEvent) {
+      if (ev.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={screen.name}
       data-testid="plugin-screen-dialog"
+      onClick={(ev) => {
+        if (ev.target === ev.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
     >
       <div className="flex h-[80vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-zinc-950 shadow-2xl">
@@ -116,21 +127,27 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
         {loadErr ? (
           <div className="grid flex-1 place-items-center p-6 text-sm text-rose-400">{loadErr}</div>
         ) : isSaved ? (
-          <iframe
-            title={screen.name}
-            srcDoc={htmlDoc ?? ""}
-            sandbox="allow-scripts"
-            referrerPolicy="no-referrer"
-            className="h-full w-full flex-1 bg-white"
-            data-testid="plugin-screen-iframe"
-          />
+          htmlDoc === null ? (
+            <div className="grid flex-1 place-items-center bg-zinc-950 p-6 text-xs text-zinc-400">
+              Loading screen…
+            </div>
+          ) : (
+            <iframe
+              title={screen.name}
+              srcDoc={htmlDoc}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              className="h-full w-full flex-1 bg-zinc-950"
+              data-testid="plugin-screen-iframe"
+            />
+          )
         ) : (
           <iframe
             title={screen.name}
             src={screen.url}
             sandbox="allow-scripts allow-forms allow-same-origin"
             referrerPolicy="no-referrer"
-            className="h-full w-full flex-1 bg-white"
+            className="h-full w-full flex-1 bg-zinc-950"
             data-testid="plugin-screen-iframe"
           />
         )}

@@ -24,6 +24,26 @@ from .loader import SKILL_FILE, Skill, load_skill
 ARCHIVE_DIRNAME = ".archive"
 
 
+#: Directories pruned during recursive skill discovery so extra/custom skill
+#: roots never walk through git history, virtualenvs, or JS dependency trees.
+_SKILL_PRUNE_DIRS = frozenset({
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ARCHIVE_DIRNAME,
+})
+
+
 def is_archived_path(path: Path) -> bool:
     """True when ``path`` (a SKILL.md or a skill dir) sits under an
     ``.archive`` folder anywhere in its parents."""
@@ -307,16 +327,25 @@ class SkillRegistry:
             base = Path(d)
             if not base.is_dir():
                 continue
+            files: list[Path] = []
             try:
-                files = sorted(base.rglob(SKILL_FILE))
+                for dirpath, dirnames, filenames in os.walk(base):
+                    # Prune noisy / archived / excluded trees in-place so os.walk
+                    # never descends into node_modules, .git, .venv, or catalogs.
+                    cur = Path(dirpath)
+                    dirnames[:] = sorted(
+                        dn
+                        for dn in dirnames
+                        if dn not in _SKILL_PRUNE_DIRS
+                        and (not skips or not _under_any(cur / dn, skips))
+                    )
+                    if SKILL_FILE in filenames:
+                        candidate = cur / SKILL_FILE
+                        if (not skips or not _under_any(candidate, skips)) and not is_archived_path(candidate):
+                            files.append(candidate)
             except OSError:
                 continue
-            if skips:
-                files = [f for f in files if not _under_any(f, skips)]
-            # An archived skill (``.archive/<name>/SKILL.md``, v1.297.0) is out
-            # of service wherever it sits — rglob would otherwise walk straight
-            # into the curator's parking lot under an extra path.
-            files = [f for f in files if not is_archived_path(f)]
+            files.sort()
             for md in files[:max_files]:
                 try:
                     skill = load_skill(md.parent, source=source)

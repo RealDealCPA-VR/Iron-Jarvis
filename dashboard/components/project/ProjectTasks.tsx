@@ -32,7 +32,7 @@ import {
   queuedSentence,
 } from "@/components/agents/AgentInbox";
 import { SessionStatusBadge } from "@/components/sessions/SessionStatusBadge";
-import { plainText } from "@/components/Markdown";
+import { plainText } from "@/lib/plainText";
 import { timeAgo } from "@/lib/format";
 import { agentLabel } from "@/lib/agentWorlds";
 import { VoiceInput, appendDictation } from "@/components/VoiceInput";

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { History, Send, Sparkles, Loader2, ChevronRight, ArrowUp } from "lucide-react";
 import { useApi } from "@/lib/useApi";
@@ -7,7 +8,7 @@ import { useEvents } from "@/lib/useEvents";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { post, ApiError } from "@/lib/api";
 import { couldnt, couldntLoad, couldntWhileNoAnswer, failureOf, serverSentence } from "@/lib/loadFailed";
-import { summaryLine } from "@/lib/plainText";
+import { plainText, summaryLine } from "@/lib/plainText";
 import type { WorkflowRun, WorkflowStep } from "@/lib/types";
 import { ReportsTo } from "@/components/ReportsTo";
 import { appOriginLabel } from "@/lib/appTasks";
@@ -24,7 +25,10 @@ import { Badge, Empty, SkeletonRows } from "@/components/ui";
 import { statusWords } from "@/lib/statusWords";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
-import WorkflowCanvas from "@/components/workflow/WorkflowCanvas";
+const WorkflowCanvas = dynamic(() => import("@/components/workflow/WorkflowCanvas"), {
+  ssr: false,
+  loading: () => <SkeletonRows rows={4} />,
+});
 import { SavedWorkflows } from "@/components/workflow/SavedWorkflows";
 import { BlockRunDetail } from "@/components/workflow/BlockRunDetail";
 import { blockStatus, isBlockKind } from "@/components/workflow/blocks";
@@ -39,7 +43,6 @@ import {
 } from "@/components/workflow/calm";
 import { COMPOSER_CARD_EDGE } from "@/lib/composerChips";
 import { timeAgo } from "@/lib/format";
-import { plainText } from "@/components/Markdown";
 // v1.355.0 (G65): the five-minute sentence every unattended-work form shows.
 import { UnattendedAskNote } from "@/components/UnattendedAskNote";
 

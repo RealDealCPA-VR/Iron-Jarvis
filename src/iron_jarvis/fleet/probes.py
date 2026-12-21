@@ -838,14 +838,24 @@ def lmstudio_models(payload: dict[str, Any]) -> list[ModelEntry]:
         inst = [i for i in (m.get("loaded_instances") or []) if isinstance(i, dict)]
         cfg = (inst[0].get("config") if inst else None) or {}
         quant = m.get("quantization") if isinstance(m.get("quantization"), dict) else {}
+        loaded_ctx = _int(cfg.get("context_length")) if isinstance(cfg, dict) else None
+        max_ctx = _int(m.get("max_context_length"))
+        # When LM Studio has a loaded instance with an explicit context_length
+        # (e.g. 4096/8192), cap max_model_len to the actual loaded room so the
+        # history planner never overflows the loaded KV cache.
+        effective_max = (
+            min(max_ctx, loaded_ctx)
+            if (loaded_ctx and max_ctx)
+            else (loaded_ctx if loaded_ctx else max_ctx)
+        )
         out.append(ModelEntry(
             id=str(m.get("key")),
             loaded=bool(inst),
             size_bytes=_int(m.get("size_bytes")),
-            context_length=_int(cfg.get("context_length")) if isinstance(cfg, dict) else None,
+            context_length=loaded_ctx,
             parameter_size=str(m.get("params_string") or ""),
             quantization=str(quant.get("name") or ""),
-            max_model_len=_int(m.get("max_context_length")),
+            max_model_len=effective_max,
         ))
     return out
 
@@ -877,8 +887,44 @@ def _probe_lmstudio(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     return _native_snapshot(node, lmstudio_models(_payload(_fetch(get, f"{root}/api/v1/models"))))
 
 
+def _llamacpp_props_ctx(root: str, get: Getter) -> int | None:
+    """Best-effort read of llama.cpp ``GET /props`` to discover the loaded
+    server context size (``default_generation_settings.n_ctx`` or ``n_ctx``).
+    Never raises; returns ``None`` if the endpoint is absent or unparseable."""
+    try:
+        body = _payload(_fetch(get, f"{root}/props"))
+        if not isinstance(body, dict):
+            return None
+        dgs = body.get("default_generation_settings")
+        if isinstance(dgs, dict):
+            ctx = _int(dgs.get("n_ctx"))
+            if ctx is not None and ctx > 0:
+                return ctx
+        ctx = _int(body.get("n_ctx"))
+        return ctx if ctx is not None and ctx > 0 else None
+    except Exception:  # noqa: BLE001 — optional probe
+        return None
+
+
 def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
-    return _native_snapshot(node, llamacpp_models(_payload(_fetch(get, f"{root}/models"))))
+    models = llamacpp_models(_payload(_fetch(get, f"{root}/models")))
+    if models and any(m.loaded and m.context_length is None for m in models):
+        n_ctx = _llamacpp_props_ctx(root, get)
+        if n_ctx is not None:
+            models = [
+                ModelEntry(
+                    id=m.id,
+                    loaded=m.loaded,
+                    size_bytes=m.size_bytes,
+                    context_length=n_ctx if (m.loaded and m.context_length is None) else m.context_length,
+                    parameter_size=m.parameter_size,
+                    quantization=m.quantization,
+                    max_model_len=m.max_model_len,
+                    hf_id=m.hf_id,
+                )
+                for m in models
+            ]
+    return _native_snapshot(node, models)
 
 
 def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:

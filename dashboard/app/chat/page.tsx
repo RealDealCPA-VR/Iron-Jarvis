@@ -34,6 +34,7 @@
 // blocks (per-block copy button), tables, lists, and links; user bubbles stay
 // plain pre-wrapped text.
 
+import dynamic from "next/dynamic";
 import {
   memo,
   useCallback,
@@ -184,7 +185,10 @@ import { DockAsk } from "@/components/chat/DockAsk";
 import type { UseExtension } from "@/components/chat/ApprovalCard";
 import { collectDockAsks, dockAskKeyHint, escAnswersCard } from "@/lib/dockAsk";
 import { askWhyOf } from "@/lib/askWhy";
-import { PackPromptForm } from "@/components/chat/PackPromptForm";
+const PackPromptForm = dynamic(
+  () => import("@/components/chat/PackPromptForm").then((m) => ({ default: m.PackPromptForm })),
+  { ssr: false },
+);
 import {
   answerElicitation,
   decideSampling,
@@ -287,7 +291,10 @@ import {
   type SettledClientQuestions,
 } from "@/lib/clients";
 import { ReplyRating, type ReplyRatingValue } from "@/components/chat/ReplyRating";
-import { ConfigCards } from "@/components/chat/ConfigCards";
+const ConfigCards = dynamic(
+  () => import("@/components/chat/ConfigCards").then((m) => ({ default: m.ConfigCards })),
+  { ssr: false },
+);
 import { SecretPasteNotice } from "@/components/chat/SecretPasteNotice";
 import {
   applySettledCards,
@@ -317,7 +324,10 @@ import { ChatNextStepBox } from "@/components/chat/NextStepBox";
 import { chatNextStep, chatReplyFacts } from "@/lib/nextStep";
 import { getDeviceId } from "@/lib/device";
 import { NEW_CHAT_EVENT, closeChatSlot, useChatSlot } from "@/lib/sidebarSlot";
-import { ChatCodeSurface } from "@/components/chat/ChatCodeSurface";
+const ChatCodeSurface = dynamic(
+  () => import("@/components/chat/ChatCodeSurface").then((m) => ({ default: m.ChatCodeSurface })),
+  { ssr: false },
+);
 import {
   applySettled,
   decodeSuggestion,
@@ -350,7 +360,10 @@ import {
 } from "@/lib/composerFold";
 import { HomeLine } from "@/components/chat/HomeLine";
 import { ChatMoreMenu } from "@/components/chat/ChatMoreMenu";
-import { SendToComputer } from "@/components/chat/SendToComputer";
+const SendToComputer = dynamic(
+  () => import("@/components/chat/SendToComputer").then((m) => ({ default: m.SendToComputer })),
+  { ssr: false },
+);
 import {
   computersThatTakeChats,
   decodeHandedFrom,
@@ -369,11 +382,17 @@ import { decodePeers } from "@/lib/otherComputers";
 import { ChatUsageLine } from "@/components/chat/ChatUsageLine";
 import { ChatFilling } from "@/components/chat/ChatFilling";
 import { FILLING_TITLE, fillingMeterLabel, overWords } from "@/lib/chatFilling";
-import { ProjectDrawer } from "@/components/chat/ProjectDrawer";
+const ProjectDrawer = dynamic(
+  () => import("@/components/chat/ProjectDrawer").then((m) => ({ default: m.ProjectDrawer })),
+  { ssr: false },
+);
 import { ChatFolderChip } from "@/components/chat/ChatFolderChip";
 import { FolderChip, useFolderPicker } from "@/components/folders/FolderChip";
 // Next leaps 04-a (build-out plan R2.1): the card when a new chat's folder is picked.
-import { ChatPickUpCard } from "@/components/work/PickUpCard";
+const ChatPickUpCard = dynamic(
+  () => import("@/components/work/PickUpCard").then((m) => ({ default: m.ChatPickUpCard })),
+  { ssr: false },
+);
 import {
   COMPARE_SENTENCE,
   CONTINUE_ASK_MS,
@@ -658,14 +677,20 @@ import { branchInfo, forkTail, switchBranch, type BranchSet } from "@/lib/branch
 import { BranchPicker } from "@/components/chat/BranchPicker";
 import { REPLY_ACTION_BTN, REPLY_ACTION_SQUARE } from "@/components/chat/replyActions";
 import { ReplyFixRequest } from "@/components/chat/ReplyFixRequest";
-import { ConversationMap } from "@/components/chat/ConversationMap";
 import { QuoteSelection } from "@/components/chat/QuoteSelection";
-import { RegenerateMenu } from "@/components/chat/RegenerateMenu";
 import { insertQuote, quoteBlock } from "@/lib/quote";
 import { takePageContext, type PageContext } from "@/lib/pageContext";
 import { useRunStream, type UseRunStream } from "@/lib/useRunStream";
-import dynamic from "next/dynamic";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
+
+const ConversationMap = dynamic(
+  () => import("@/components/chat/ConversationMap").then((m) => ({ default: m.ConversationMap })),
+  { ssr: false },
+);
+const RegenerateMenu = dynamic(
+  () => import("@/components/chat/RegenerateMenu").then((m) => ({ default: m.RegenerateMenu })),
+  { ssr: false },
+);
 import ThreadGroups, { GROUP_LIMIT, ShowOlderChats, ThreadSnippet } from "@/components/chat/ThreadGroups";
 import {
   ArchiveDropZone,

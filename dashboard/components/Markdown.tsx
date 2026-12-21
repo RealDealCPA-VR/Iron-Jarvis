@@ -13,6 +13,7 @@
  * on code blocks, the local-media rewrite through /creative/file-by-path.
  */
 
+import dynamic from "next/dynamic";
 import {
   Children,
   cloneElement,
@@ -39,8 +40,12 @@ import { parseMinuteHref } from "@/lib/meetingMinutes";
 import { parseSourceHref } from "@/lib/sourceLink";
 import { isLocalMediaRef, localMediaSrc, localPathOf } from "@/lib/mediaLightbox";
 import { blankDraftFence, DraftCard, draftFromFence, fenceLang } from "@/components/chat/DraftCard";
-import { ChartCard } from "@/components/chat/ChartCard";
 import { CodeBlock } from "@/components/chat/CodeBlock";
+
+const ChartCard = dynamic(
+  () => import("@/components/chat/ChartCard").then((m) => ({ default: m.ChartCard })),
+  { ssr: false },
+);
 import { CHART_FENCE, parseChartSpec } from "@/lib/chartSpec";
 import { nextSort, rowsToCsv, sortOrder, type SortDir, type SortState } from "@/lib/tableData";
 
@@ -69,52 +74,7 @@ export function nodeText(node: ReactNode): string {
  * Markdown"` keeps working and there is ONE copy of the rule.
  */
 export { plainText } from "@/lib/plainText";
-
-/** Small clipboard button: copies `text`, flashes a check for a moment. */
-export function CopyIconButton({
-  text,
-  title,
-  className,
-}: {
-  text: string;
-  title: string;
-  className?: string;
-}) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-  function copy() {
-    navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        setCopied(true);
-        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-        timerRef.current = window.setTimeout(() => setCopied(false), 1500);
-      })
-      .catch(() => {
-        /* clipboard unavailable — nothing useful to surface */
-      });
-  }
-  return (
-    <button
-      type="button"
-      onClick={copy}
-      title={title}
-      aria-label={title}
-      className={
-        className ??
-        "grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
-      }
-    >
-      {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-    </button>
-  );
-}
+export { CopyIconButton } from "@/components/CopyIconButton";
 
 /** A code fence's language word AS WRITTEN, lower-cased — `c#` keeps its `#`.
  *  `fenceLang` (the draft/chart router) reads `[\w-]+` and so cuts "c#" to

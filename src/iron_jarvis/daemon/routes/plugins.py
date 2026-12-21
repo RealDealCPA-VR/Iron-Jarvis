@@ -72,6 +72,10 @@ class DismissNoticeBody(BaseModel):
     id: str
 
 
+class DismissSuggestionBody(BaseModel):
+    id: str
+
+
 def register(app: FastAPI, d) -> None:
     """Attach the routes to *app*; ``d`` is the create_app deps object."""
 
@@ -226,3 +230,10 @@ def register(app: FastAPI, d) -> None:
 
         removed = await asyncio.to_thread(dismiss_notice, d.platform.config.home, body.kind, body.id)
         return {"dismissed": removed}
+
+    @app.post("/plugins/suggestions/dismiss")
+    async def plugins_dismiss_suggestion(body: DismissSuggestionBody) -> dict[str, Any]:
+        from ...kits.suggestions import dismiss_suggestion
+
+        dismissed = await asyncio.to_thread(dismiss_suggestion, d.platform.config.home, body.id)
+        return {"dismissed": bool(dismissed)}

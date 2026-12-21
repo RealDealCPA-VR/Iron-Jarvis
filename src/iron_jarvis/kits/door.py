@@ -107,7 +107,14 @@ def add_from_target(
                     )
                     registered_rollback.append(("skill", report["name"]))
             elif ukind == "workflow" and src_path.is_file():
-                unit_files[rel] = src_path.read_bytes()
+                raw_wf = src_path.read_bytes()
+                unit_files[rel] = raw_wf
+                wf_dir = home / "workflows"
+                wf_dir.mkdir(parents=True, exist_ok=True)
+                wf_dest = wf_dir / src_path.name
+                if not wf_dest.exists():
+                    wf_dest.write_bytes(raw_wf)
+                    registered_rollback.append(("workflow_file", wf_dest))
             elif ukind == "web_service":
                 svc_payload = {
                     "id": report["id"],
@@ -119,7 +126,7 @@ def add_from_target(
                 prog_payload = {"name": report["name"], "program_path": str(src_path)}
                 unit_files[rel] = (json.dumps(prog_payload, indent=2) + "\n").encode("utf-8")
                 if getattr(platform, "desktop_programs", None) is not None:
-                    platform.desktop_programs.set_access(str(src_path), "off", name=report["name"])
+                    platform.desktop_programs.register_off(str(src_path), name=report["name"])
                     registered_rollback.append(("program", str(src_path)))
             else:
                 meta = {"id": report["id"], "name": report["name"], "target": str(src_path)}
@@ -161,6 +168,8 @@ def add_from_target(
                         import shutil
 
                         shutil.rmtree(skill_dir, ignore_errors=True)
+                elif rkind == "workflow_file" and isinstance(rval, Path):
+                    rval.unlink(missing_ok=True)
             except Exception:  # noqa: BLE001
                 pass
         raise

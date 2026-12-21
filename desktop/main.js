@@ -526,8 +526,17 @@ function installAuthHeaderInjection() {
   // previously threw here and aborted startup BEFORE the daemon was ever spawned.
   const filter = { urls: ["*://127.0.0.1/*", "*://localhost/*"] };
   try {
+    const daemonPortToken = `:${DAEMON_PORT}/`;
+    const daemonPortExact = `:${DAEMON_PORT}`;
     session.defaultSession.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
       const headers = details.requestHeaders || {};
+      const urlStr = String((details && details.url) || "");
+      // Fast-path: Next.js static assets and dashboard page fetches hit
+      // DASHBOARD_PORT, never DAEMON_PORT. Skip URL parsing + frame inspection.
+      if (!urlStr.includes(daemonPortToken) && !urlStr.endsWith(daemonPortExact)) {
+        callback({ requestHeaders: headers });
+        return;
+      }
       // SCOPE: the pattern above matches ANY loopback port (Electron rejects
       // ports in match patterns), and this session also shows OTHER pages
       // (Chat › Code's Browser pane iframes any local dev page). The token goes
@@ -538,7 +547,7 @@ function installAuthHeaderInjection() {
       } catch {
         /* a frame that is gone has no url: unknown, decided by the rest */
       }
-      const ask = { url: details.url, requestHeaders: headers, referrer: details.referrer, frameUrl };
+      const ask = { url: urlStr, requestHeaders: headers, referrer: details.referrer, frameUrl };
       if (shouldInjectAuth(ask, DASHBOARD_ORIGINS, DAEMON_PORT)) {
         headers.Authorization = `Bearer ${authToken}`;
       }
@@ -584,16 +593,25 @@ function desktopSettingsFile() {
   return path.join(userDataDir, "desktop-settings.json");
 }
 
-function loadDesktopSettings() {
+let _desktopSettingsCache = null;
+
+function readDesktopSettingsObj() {
+  if (_desktopSettingsCache !== null) return _desktopSettingsCache;
   try {
     const raw = JSON.parse(fs.readFileSync(desktopSettingsFile(), "utf8"));
-    keepRunningPref =
-      raw && typeof raw.keepRunningInBackground === "boolean"
-        ? raw.keepRunningInBackground
-        : null;
+    _desktopSettingsCache = raw && typeof raw === "object" ? raw : {};
   } catch {
-    keepRunningPref = null; // not created yet -> undecided
+    _desktopSettingsCache = {};
   }
+  return _desktopSettingsCache;
+}
+
+function loadDesktopSettings() {
+  const raw = readDesktopSettingsObj();
+  keepRunningPref =
+    raw && typeof raw.keepRunningInBackground === "boolean"
+      ? raw.keepRunningInBackground
+      : null;
 }
 
 // Merge one key into desktop-settings.json without clobbering the others —
@@ -601,13 +619,8 @@ function loadDesktopSettings() {
 // opt-out for the GPU-crash fallback), so every writer must read-merge-write.
 function writeDesktopSetting(key, value) {
   try {
-    let raw = {};
-    try {
-      raw = JSON.parse(fs.readFileSync(desktopSettingsFile(), "utf8")) || {};
-    } catch {
-      /* first write */
-    }
-    raw[key] = value;
+    const raw = { ...readDesktopSettingsObj(), [key]: value };
+    _desktopSettingsCache = raw;
     fs.writeFileSync(desktopSettingsFile(), JSON.stringify(raw), "utf8");
   } catch (err) {
     desktopLog("error", "[settings] could not persist desktop-settings.json:", err && err.message);
@@ -655,12 +668,8 @@ function nextTextSize(current, step) {
 }
 
 function loadTextSize() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(desktopSettingsFile(), "utf8"));
-    textSizePct = cleanTextSize(raw && raw.textSize) ?? DEFAULT_TEXT_SIZE;
-  } catch {
-    textSizePct = DEFAULT_TEXT_SIZE;
-  }
+  const raw = readDesktopSettingsObj();
+  textSizePct = cleanTextSize(raw && raw.textSize) ?? DEFAULT_TEXT_SIZE;
 }
 
 // One window's zoom, for a dashboard page only (the loading splash and any

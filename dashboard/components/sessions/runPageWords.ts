@@ -17,7 +17,7 @@
  */
 
 import type { IJEvent } from "@/lib/types";
-import { plainText } from "@/components/Markdown";
+import { plainText } from "@/lib/plainText";
 import { stepLabel } from "@/components/chat/stepLabel";
 import { replyWhere, type ReplyWhere } from "@/components/chat/TurnReceipt";
 import { humanSummary } from "@/lib/eventWords";

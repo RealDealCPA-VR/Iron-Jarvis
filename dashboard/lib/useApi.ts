@@ -306,6 +306,15 @@ function useApiCore<T>(
       putLoading(false);
       return;
     }
+    // Re-seed immediately from apiCache on path transitions so navigating back
+    // to a recently visited detail route paints without waiting on the network.
+    if (fetchedPathRef.current !== path) {
+      const cached = cachedGet<T>(path);
+      if (cached !== undefined && heldRef.current.path !== path) {
+        heldRef.current = { path, data: cached, json: undefined };
+        setData(cached);
+      }
+    }
     putLoading(true);
     const join = fetchedPathRef.current !== path;
     fetchedPathRef.current = path;

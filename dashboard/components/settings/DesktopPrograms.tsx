@@ -53,24 +53,16 @@ export interface DesktopProgramsState {
   never_yours: string[];
 }
 
-/** A program's answer in the section's words. */
+export { ACCESS_CHOICES, fileOf } from "@/lib/programWords";
+import { ACCESS_CHOICES, fileOf } from "@/lib/programWords";
+
+/** A program's answer in the section's words (kept inline here because
+ *  tests/test_plugins_chat_p1a.py parses `export function accessWords(`
+ *  directly; lightweight surfaces like /plugins import lib/programWords). */
 export function accessWords(access: string): string {
   if (access === "act") return "May read and act";
   if (access === "read") return "May read";
   return "Switched off";
-}
-
-/** The three answers of a program's switch, in order. */
-export const ACCESS_CHOICES: readonly { access: "off" | "read" | "act"; label: string }[] = [
-  { access: "off", label: "No" },
-  { access: "read", label: "Read only" },
-  { access: "act", label: "Read and act" },
-];
-
-/** The file name of a program's path ("notes.exe"). */
-export function fileOf(path: string): string {
-  const parts = String(path || "").split(/[\\/]/);
-  return parts[parts.length - 1] || path;
 }
 
 // The section reads again when Jarvis has just read or acted in a program (a

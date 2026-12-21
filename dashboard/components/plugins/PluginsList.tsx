@@ -39,6 +39,7 @@
  * written into the page.
  */
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, FolderKanban, Lock, Monitor, Plug, Plus, RotateCcw, Shield, Trash2, Undo2 } from "lucide-react";
@@ -47,11 +48,16 @@ import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
 import { PopularPlugins, type PopularPluginItem } from "@/components/plugins/PopularPlugins";
 import { PluginAddBox } from "@/components/plugins/PluginAddBox";
-import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
+import type { PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
 import { ApiError, get, patch, post } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { packSwitchLabel, packSwitchTitle, switchedNote, type SwitchAnswer } from "@/lib/extensionWords";
-import { accessWords } from "@/components/settings/DesktopPrograms";
+import { accessWords } from "@/lib/programWords";
+
+const PluginScreenFrame = dynamic(
+  () => import("@/components/plugins/PluginScreenFrame").then((m) => ({ default: m.PluginScreenFrame })),
+  { ssr: false },
+);
 import {
   EMPTY_BODY,
   EMPTY_TITLE,
@@ -119,6 +125,15 @@ export interface PluginNoticeRow {
   created_at: string;
 }
 
+export interface PluginSuggestionRow {
+  id: string;
+  catalog_id: string;
+  name: string;
+  maker?: string;
+  blurb?: string;
+  topic?: string;
+}
+
 /** `GET /plugins`. */
 export interface PluginsRead {
   plugins: PluginRow[];
@@ -132,6 +147,7 @@ export interface PluginsRead {
   kits?: InstalledKitRow[];
   screens?: PluginScreenInfo[];
   notices?: PluginNoticeRow[];
+  suggestions?: PluginSuggestionRow[];
 }
 
 const rowKey = (r: PluginRow) => `${r.kind}:${r.id}`;
@@ -265,6 +281,52 @@ export function PluginsList() {
     }
   }
 
+  async function dismissSuggestion(s: PluginSuggestionRow) {
+    try {
+      await post("/plugins/suggestions/dismiss", { id: s.id });
+      await load();
+    } catch {
+      // ignore dismiss errors
+    }
+  }
+
+  async function resetRowScope(row: PluginRow) {
+    if (!project) return;
+    const key = rowKey(row);
+    setBusy((prev) => new Set(prev).add(key));
+    setNote(null);
+    try {
+      await patch("/plugins/scope", { kind: row.kind, id: row.id, scope: project, enabled: null });
+      if (await load()) {
+        setNote({ text: `"${row.name}" now follows your global setting in this project.`, warn: false });
+      }
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : String(err), warn: true });
+    } finally {
+      setBusy((prev) => {
+        const out = new Set(prev);
+        out.delete(key);
+        return out;
+      });
+    }
+  }
+
+  async function changeKitReach(kit: InstalledKitRow, level: string) {
+    setNote(null);
+    try {
+      await patch(`/plugins/kit/${encodeURIComponent(kit.id)}/reach`, {
+        level,
+        hosts: kit.reach_hosts ?? [],
+        approved: true,
+      });
+      if (await load()) {
+        setNote({ text: `"${kit.name}" reach updated to ${REACH_LABELS[level] ?? level}.`, warn: false });
+      }
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : "Could not change reach.", warn: true });
+    }
+  }
+
   if (!data) {
     return error ? (
       <LoadFailedLine thing={LOAD_THING} error={error} onRetry={() => void load()} testId="plugins-load-failed" />
@@ -284,6 +346,7 @@ export function PluginsList() {
   const kits = data.kits ?? [];
   const screens = data.screens ?? [];
   const notices = data.notices ?? [];
+  const suggestions = data.suggestions ?? [];
 
   return (
     <div className="space-y-5" data-testid="plugins-page">
@@ -296,9 +359,9 @@ export function PluginsList() {
               <select
                 value={project}
                 onChange={(e) => {
-                  const nextProj = e.target.value;
-                  setProject(nextProj);
-                  void load(nextProj);
+                  // setProject updates `load`'s dep and triggers the effect once —
+                  // calling load(nextProj) here too issued a duplicate GET.
+                  setProject(e.target.value);
                 }}
                 aria-label="Project scope"
                 data-testid="plugins-project-select"
@@ -360,6 +423,30 @@ export function PluginsList() {
         </div>
       )}
 
+      {suggestions.length > 0 && (
+        <div className="space-y-2" data-testid="plugins-suggestions">
+          {suggestions.map((s) => (
+            <div
+              key={s.id}
+              className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-white/[0.03] px-3.5 py-2.5 text-xs text-zinc-300"
+            >
+              <span className="min-w-0 truncate">
+                <span className="font-medium text-zinc-100">{s.name}</span>
+                {s.blurb ? ` — ${s.blurb}` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => void dismissSuggestion(s)}
+                data-testid={`plugin-suggestion-dismiss-${s.id}`}
+                className="shrink-0 text-zinc-400 hover:text-zinc-100 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {undoBanner && (
         <div
           role="status"
@@ -403,7 +490,26 @@ export function PluginsList() {
               data-plugin={r.kind === "program" ? r.name : r.id}
             >
               <div className="min-w-0">
-                <div className="truncate text-sm font-medium text-zinc-100">{r.name}</div>
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-sm font-medium text-zinc-100">{r.name}</span>
+                  {project && r.scoped && (
+                    <span
+                      data-testid={`plugin-scoped-badge-${r.id}`}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-zinc-300"
+                    >
+                      Overridden
+                      <button
+                        type="button"
+                        onClick={() => void resetRowScope(r)}
+                        disabled={busy.has(rowKey(r))}
+                        data-testid={`plugin-scope-reset-${r.id}`}
+                        className="ml-1 text-accent-soft hover:underline"
+                      >
+                        Reset
+                      </button>
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs text-zinc-500">
                   {KIND_WORDS[r.kind]} · {originWords(r.origin)}
                 </div>
@@ -486,10 +592,26 @@ export function PluginsList() {
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-medium text-zinc-100">{kit.name}</span>
                       <span className="text-[11px] text-zinc-500">v{kit.version}</span>
-                      <span className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                      <label className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-400">
                         {kit.reach === "sealed" ? <Lock size={10} aria-hidden /> : <Shield size={10} aria-hidden />}
-                        {REACH_LABELS[kit.reach] ?? kit.reach}
-                      </span>
+                        <select
+                          value={kit.reach}
+                          aria-label={`Reach for ${kit.name}`}
+                          data-testid={`plugin-reach-select-${kit.id}`}
+                          onChange={(e) => void changeKitReach(kit, e.target.value)}
+                          className="bg-transparent text-zinc-300 focus:outline-none"
+                        >
+                          <option value="sealed" className="bg-zinc-900 text-zinc-100">
+                            {REACH_LABELS.sealed}
+                          </option>
+                          <option value="folder" className="bg-zinc-900 text-zinc-100">
+                            {REACH_LABELS.folder}
+                          </option>
+                          <option value="may_reach" className="bg-zinc-900 text-zinc-100">
+                            {REACH_LABELS.may_reach}
+                          </option>
+                        </select>
+                      </label>
                     </div>
                     <p className="mt-0.5 truncate text-xs text-zinc-400">{kit.description}</p>
                   </div>

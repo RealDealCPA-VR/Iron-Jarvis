@@ -290,6 +290,34 @@ class DesktopPrograms:
             db.refresh(rec)
             return _row(rec)
 
+    def register_off(self, path: Any, *, name: str = "", publisher: str = "") -> dict[str, Any]:
+        """Ensure ``path`` has a row in ``desktopapp`` starting at ``off``.
+
+        If a row already exists, its access is preserved (never elevated or
+        downgraded silently). Used when a user adds a local program via the
+        Plug-ins add box so it appears on the Programs screen ready for their
+        explicit permission choice.
+        """
+        key = clean_path(path)
+        if not key:
+            raise ValueError("a program needs its file's full path")
+        display = str(name or "").strip() or key.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+        with _writing(self._engine) as db:
+            rec = db.get(DesktopApp, key)
+            if rec is None:
+                rec = DesktopApp(
+                    program_path=key,
+                    name=display,
+                    publisher=str(publisher or "").strip(),
+                    access=ACCESS_OFF,
+                    act_asked=False,
+                    unattended=False,
+                )
+                db.add(rec)
+                db.commit()
+                db.refresh(rec)
+            return _row(rec)
+
     def set_access(self, path: Any, access: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         """Set an EXISTING row's access (Settings, chat, an Undo). Returns
         ``(before, after)``; raises ``KeyError`` for no row. One transaction.

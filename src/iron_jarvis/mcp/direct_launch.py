@@ -547,6 +547,28 @@ def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+#: Cached normalized package keys for ``node_modules/.package-lock.json`` keyed
+#: by path string -> ``(mtime_ns, size, frozenset[str] | None)`` so repeated
+#: npx server launches never re-parse multi-MB lockfiles.
+_LOCK_PKG_CACHE: dict[str, tuple[int, int, tuple[str, ...] | None]] = {}
+
+
+def _lock_package_keys(lock_path: Path) -> tuple[str, ...] | None:
+    st = lock_path.stat()
+    key = str(lock_path)
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _LOCK_PKG_CACHE.get(key)
+    if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+        return cached[2]
+    lock = _read_json(lock_path)
+    pkgs = lock.get("packages") if isinstance(lock, dict) else None
+    val = tuple(str(k).replace("\\", "/") for k in pkgs) if isinstance(pkgs, dict) else None
+    if len(_LOCK_PKG_CACHE) >= 32:
+        _LOCK_PKG_CACHE.clear()
+    _LOCK_PKG_CACHE[key] = (sig[0], sig[1], val)
+    return val
+
+
 def _local_copy(name: str, spec: str, lp: Path) -> str:
     """Why npx would run a copy in the working folder's own project instead
     of its cache, or ``""``. npx looks in its local prefix's tree (any depth
@@ -571,16 +593,15 @@ def _local_copy(name: str, spec: str, lp: Path) -> str:
             return f"{lp} has its own {spec} command"
     if nm.is_dir():
         try:
-            lock = _read_json(nm / ".package-lock.json")
+            pkgs = _lock_package_keys(nm / ".package-lock.json")
         except FileNotFoundError:
             return f"{nm} has packages and no list of them"
         except Exception:  # noqa: BLE001
             return f"{nm / '.package-lock.json'} could not be read"
-        pkgs = lock.get("packages") if isinstance(lock, dict) else None
-        if not isinstance(pkgs, dict):
+        if pkgs is None:
             return f"{nm / '.package-lock.json'} is not npm's list"
         tail = f"node_modules/{name}"
-        if any(str(k).replace("\\", "/").endswith(tail) for k in pkgs):
+        if any(k.endswith(tail) for k in pkgs):
             return f"{name} is installed in {lp}"
     return ""
 

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -24,9 +25,13 @@ import { EVERYTHING_TAB_EVENT, PINS_EVENT, SIDEBAR_HREFS, readPins, surfaceFor, 
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { Button } from "@/components/ui";
 import { MoodOrb } from "@/components/MoodOrb";
-import { RunningNow } from "@/components/RunningNow";
 import SidebarChats from "@/components/chat/SidebarChats";
 import OtherToolChats from "@/components/chat/OtherToolChats";
+
+const RunningNow = dynamic(
+  () => import("@/components/RunningNow").then((m) => ({ default: m.RunningNow })),
+  { ssr: false },
+);
 import { DockPart, SidebarDock } from "@/components/SidebarDock";
 import { closeDock } from "@/lib/sidebarDock";
 import { announceChatView, useChatSurfaceView } from "@/lib/chatSurface";

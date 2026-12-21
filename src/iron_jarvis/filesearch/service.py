@@ -508,6 +508,32 @@ class FileSearchService:
 
     # -- walking ------------------------------------------------------------
 
+    def _iter_files_with_root(
+        self,
+        roots: list[Path] | None = None,
+        max_walk: int | None = None,
+    ):
+        """Yield ``(root, path)`` pairs under ``roots`` without re-resolving
+        each path against every root when walking a known resolved root."""
+        walk_roots = self.roots if roots is None else roots
+        count = 0
+        for root in walk_roots:
+            if root.is_file():
+                yield root, root
+                count += 1
+                if max_walk is not None and count >= max_walk:
+                    return
+                continue
+            if not root.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d not in self.ignore]
+                for fn in filenames:
+                    yield root, Path(dirpath) / fn
+                    count += 1
+                    if max_walk is not None and count >= max_walk:
+                        return
+
     def _iter_files(
         self,
         roots: list[Path] | None = None,
@@ -518,25 +544,8 @@ class FileSearchService:
         Stops after ``max_walk`` files have been yielded (when set), so a walk of
         a huge drive stays bounded.
         """
-        walk_roots = self.roots if roots is None else roots
-        count = 0
-        for root in walk_roots:
-            if root.is_file():
-                yield root
-                count += 1
-                if max_walk is not None and count >= max_walk:
-                    return
-                continue
-            if not root.is_dir():
-                continue
-            for dirpath, dirnames, filenames in os.walk(root):
-                # Prune ignored dirs in-place so os.walk does not descend.
-                dirnames[:] = [d for d in dirnames if d not in self.ignore]
-                for fn in filenames:
-                    yield Path(dirpath) / fn
-                    count += 1
-                    if max_walk is not None and count >= max_walk:
-                        return
+        for _root, path in self._iter_files_with_root(roots, max_walk):
+            yield path
 
     def _candidate_files(
         self,
@@ -674,9 +683,12 @@ class FileSearchService:
 
     def _rel(self, path: Path, root: Path) -> str:
         try:
-            return str(path.resolve().relative_to(root)).replace("\\", "/")
+            return str(path.relative_to(root)).replace("\\", "/")
         except ValueError:
-            return path.name
+            try:
+                return str(path.resolve().relative_to(root)).replace("\\", "/")
+            except ValueError:
+                return path.name
 
     @staticmethod
     def _matches_globs(name: str, rel: str, globs: list[str]) -> bool:
@@ -697,10 +709,11 @@ class FileSearchService:
         eff_roots = self._effective_roots(roots)
         pat_lower = pattern.lower()
         results: list[dict] = []
-        for path in self._iter_files(eff_roots, max_walk):
-            root = self._root_for(path, eff_roots)
-            if root is None:
-                continue
+        for root, path in self._iter_files_with_root(eff_roots, max_walk):
+            if path.is_symlink():
+                root = self._root_for(path, eff_roots)
+                if root is None:
+                    continue
             name = path.name
             rel = self._rel(path, root)
             if (
@@ -1003,7 +1016,15 @@ class FileSearchService:
         qv = np.asarray(raw, dtype=np.float32)
         qn = float(np.linalg.norm(qv))
         scores = index.matrix @ (qv / qn) if qn > 0.0 else np.zeros(len(index.refs))
-        order = np.argsort(-scores, kind="stable").tolist()[:k]
+        n_scores = len(scores)
+        if k <= 0 or n_scores == 0:
+            order: list[int] = []
+        elif n_scores > max(k * 2, 64):
+            # Partial selection in O(N) then stable sort on only the top-k ties.
+            top_idx = np.argpartition(-scores, k - 1)[:k]
+            order = sorted(top_idx.tolist(), key=lambda idx: (-float(scores[idx]), idx))
+        else:
+            order = np.argsort(-scores, kind="stable").tolist()[:k]
         out: list[dict] = []
         with self._text_cache.session():
             for i in order:

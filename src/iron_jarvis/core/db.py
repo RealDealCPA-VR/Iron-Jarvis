@@ -73,12 +73,17 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
     # generous busy_timeout makes a brief lock wait instead of raising
     # "database is locked" (which EventBus would otherwise swallow, silently
     # dropping a persisted event). In-memory DBs can't use WAL.
+    wal_initialized = False
+
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragmas(dbapi_conn, _rec):  # pragma: no cover - exercised at runtime
+        nonlocal wal_initialized
         cur = dbapi_conn.cursor()
         try:
             if not is_memory:
-                cur.execute("PRAGMA journal_mode=WAL")
+                if not wal_initialized:
+                    cur.execute("PRAGMA journal_mode=WAL")
+                    wal_initialized = True
                 cur.execute("PRAGMA cache_size=-32000")
                 cur.execute("PRAGMA temp_store=MEMORY")
                 try:
@@ -179,6 +184,17 @@ _HOT_INDEXES = (
     ("ix_proposalrecord_subject_key", "proposalrecord", "subject_key"),
     # S4: /routing/quality filters AgentRun by local provider names/prefixes.
     ("ix_agentrun_provider", "agentrun", "provider"),
+    # Wave 2 hot-path indexes: eliminate full table scans on undo prune, older
+    # message paging, session-scoped event feeds, session status/agent filters,
+    # and durable chat turn boot reconciliation.
+    ("ix_undojournal_created_at", "undojournal", "created_at"),
+    ("ix_chatoldermessage_thread_seq", "chatoldermessage", "thread_id, seq"),
+    ("ix_eventrecord_session_created", "eventrecord", "session_id, created_at"),
+    ("ix_eventrecord_type_created", "eventrecord", "type, created_at"),
+    ("ix_session_status", "session", "status"),
+    ("ix_session_agent_name", "session", "agent_name"),
+    ("ix_chatturnrecord_status", "chatturnrecord", "status"),
+    ("ix_chatturnrecord_home_started", "chatturnrecord", "home, started_at"),
 )
 
 
@@ -1127,6 +1143,11 @@ def prune_events(engine: Engine, older_than_days: int, vacuum: bool = False) -> 
     if vacuum:
         with engine.connect() as conn:
             conn.exec_driver_sql("VACUUM")
+    try:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("PRAGMA optimize")
+    except Exception:  # noqa: BLE001 — query-planner stats refresh is best-effort
+        pass
     return deleted
 
 
