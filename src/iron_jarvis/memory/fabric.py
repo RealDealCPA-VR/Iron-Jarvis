@@ -340,9 +340,24 @@ class MemoryFabric:
         query = (query or "").strip()
         if not query:
             return []
-        wanted = set(sources) if sources else set(FABRIC_SOURCES)
+        if sources:
+            # S4: deduplicate & normalize caller-supplied sources cleanly.
+            wanted = {str(s).strip() for s in sources if str(s).strip()}
+        else:
+            wanted = set(FABRIC_SOURCES)
         per_source = max(k, 4)
         qtokens = _tokens(query)
+
+        # S4: pre-compute the query embedding ONCE before fanning out across
+        # stores so concurrent cold threads never race 3–4 duplicate embedding
+        # calls for the exact same query text.
+        pre_qvec = self._precompute_query_embedding(
+            query,
+            wanted,
+            project_id=project_id,
+            meaning=meaning,
+            meaning_down=meaning_down,
+        )
 
         # The stores are independent, so they are asked AT THE SAME TIME
         # (v1.311.0): a turn used to wait for the SUM of a semantic file search
@@ -363,7 +378,9 @@ class MemoryFabric:
                 query, per_source, session_id=session_id, project_id=project_id
             )))
         if "knowledge" in wanted and project_id:
-            jobs.append(("knowledge", lambda: self._knowledge(query, per_source, project_id)))
+            jobs.append(("knowledge", lambda: self._knowledge(
+                query, per_source, project_id, qvec=pre_qvec
+            )))
         if "lessons" in wanted:
             jobs.append(("lessons", lambda: self._lessons(per_source, qtokens)))
         if "sessions" in wanted:
@@ -504,6 +521,76 @@ class MemoryFabric:
             told.append((h, _clip(snippet, 200)))
         return ("\n".join(lines), told) if len(lines) > 1 else ("", [])
 
+    def _precompute_query_embedding(
+        self,
+        query: str,
+        wanted: set[str],
+        *,
+        project_id: "str | None" = None,
+        meaning: bool = False,
+        meaning_down: "list[str] | None" = None,
+    ) -> "list[float] | None":
+        """S4: compute the query embedding ONCE before ``_gather`` fans out.
+
+        * When ``self.embedder`` is a :class:`CachingEmbedder` (the platform
+          default shared by ``files``, ``notes``, ``memory``, and
+          ``knowledge``), a single pre-fanout embed populates ``EmbeddingStore``
+          so concurrent workers hit the cache instead of racing 3–4 cold
+          embedding calls for the same query text.
+        * Returns the vector for ``_knowledge`` (when ``len(query) <= 2000``)
+          so ``_knowledge`` reuses it directly without a second call.
+        * When ``meaning=True`` and both ``sessions`` and ``chats`` are active,
+          also warms ``meaning_history._query`` once so the two history jobs
+          never race a duplicate cold embed against each other.
+        Never raises.
+        """
+        qvec: "list[float] | None" = None
+        emb = self.embedder
+        if emb is not None:
+            use_files = (
+                "files" in wanted
+                and self.filesearch is not None
+                and bool(getattr(self.filesearch, "meaning_roots", True))
+            )
+            use_memory = "memory" in wanted and self.memory is not None
+            use_knowledge = (
+                "knowledge" in wanted
+                and bool(project_id)
+                and self.engine is not None
+            )
+            use_notes = "notes" in wanted and self.ltm is not None
+            is_caching = hasattr(emb, "store") and callable(getattr(emb, "embed_tagged", None))
+            if is_caching and (use_files or use_memory or use_knowledge or use_notes):
+                try:
+                    vec, _model = emb.embed_tagged(query)
+                    if len(query) <= 2000:
+                        qvec = list(vec)
+                except Exception:  # noqa: BLE001 — never break recall
+                    qvec = None
+            elif use_knowledge:
+                try:
+                    qvec = list(emb.embed(query[:2000]))
+                except Exception:  # noqa: BLE001 — never break recall
+                    qvec = None
+            if (
+                meaning
+                and "sessions" in wanted
+                and "chats" in wanted
+                and self.engine is not None
+            ):
+                try:
+                    from . import meaning_history as _mh
+
+                    q = " ".join(str(query or "").split())[: _mh.TEXT_MAX]
+                    got = _mh.live(emb) if q else None
+                    if got is not None:
+                        base, model = got
+                        if _mh._matrix(self.engine, model) is not None:
+                            _mh._query(base, model, q, meaning_down)
+                except Exception:  # noqa: BLE001 — meaning is optional
+                    pass
+        return qvec
+
     @staticmethod
     def _gather(
         jobs: "list[tuple[str, Callable[[], list[FabricHit]]]]",
@@ -526,6 +613,15 @@ class MemoryFabric:
         pool that cannot start — interpreter shutdown — degrades to the serial
         path rather than to an exception.
         """
+        # S4: deduplicate duplicate source names while preserving submission order.
+        deduped_jobs: list[tuple[str, Callable[[], list[FabricHit]]]] = []
+        seen_names: set[str] = set()
+        for name, fn in jobs:
+            if name in seen_names:
+                continue
+            seen_names.add(name)
+            deduped_jobs.append((name, fn))
+        jobs = deduped_jobs
 
         def _run(name: str, fn: Callable[[], list[FabricHit]]) -> list[FabricHit]:
             try:
@@ -814,7 +910,14 @@ class MemoryFabric:
             )
         return out
 
-    def _knowledge(self, query: str, k: int, project_id: str) -> list[FabricHit]:
+    def _knowledge(
+        self,
+        query: str,
+        k: int,
+        project_id: str,
+        *,
+        qvec: "list[float] | None" = None,
+    ) -> list[FabricHit]:
         """Project knowledge: rank the project's stored items by cosine against
         the query, reusing each item's on-write embedding (one query embed)."""
         from ..core.models import ProjectKnowledge  # local import: avoids cycles
@@ -838,19 +941,19 @@ class MemoryFabric:
             return []
         if not rows:
             return []
-        qvec: list[float] = []
-        if embedder is not None:
+        vec_q: list[float] = list(qvec) if qvec else []
+        if not vec_q and embedder is not None:
             try:
-                qvec = list(embedder.embed(query[:2000]))
+                vec_q = list(embedder.embed(query[:2000]))
             except Exception:  # noqa: BLE001
-                qvec = []
+                vec_q = []
         scored: list[FabricHit] = []
         for r in rows:
             try:
                 vec = json.loads(r.embedding_json or "[]")
             except (ValueError, TypeError):
                 vec = []
-            score = _cosine(qvec, vec) if qvec and vec else 0.3
+            score = _cosine(vec_q, vec) if vec_q and vec else 0.3
             scored.append(
                 FabricHit(
                     source="knowledge",

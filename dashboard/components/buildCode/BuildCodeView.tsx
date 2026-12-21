@@ -2323,24 +2323,23 @@ function SessionPane({
   // bell knows the user is LOOKING at it (lib/buildWatching — the same note
   // Chat › Code writes): a long reply that ends here says nothing, they
   // watched it end. The pane is mounted only while Build shows Code.
+  const lookSession = useCallback(() => {
+    if (document.visibilityState === "visible" && document.hasFocus()) noteLooking(sessionId);
+    else stopLooking(sessionId);
+  }, [sessionId]);
+  useVisibleInterval(lookSession, LOOKING_BEAT_MS);
   useEffect(() => {
-    const look = () => {
-      if (document.visibilityState === "visible" && document.hasFocus()) noteLooking(sessionId);
-      else stopLooking(sessionId);
-    };
-    look();
-    const beat = window.setInterval(look, LOOKING_BEAT_MS);
-    window.addEventListener("focus", look);
-    window.addEventListener("blur", look);
-    document.addEventListener("visibilitychange", look);
+    lookSession();
+    window.addEventListener("focus", lookSession);
+    window.addEventListener("blur", lookSession);
+    document.addEventListener("visibilitychange", lookSession);
     return () => {
-      window.clearInterval(beat);
-      window.removeEventListener("focus", look);
-      window.removeEventListener("blur", look);
-      document.removeEventListener("visibilitychange", look);
+      window.removeEventListener("focus", lookSession);
+      window.removeEventListener("blur", lookSession);
+      document.removeEventListener("visibilitychange", lookSession);
       stopLooking(sessionId);
     };
-  }, [sessionId]);
+  }, [sessionId, lookSession]);
 
   if (loadError && !session) {
     return (

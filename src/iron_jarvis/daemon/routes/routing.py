@@ -143,10 +143,14 @@ def register(app: FastAPI, d) -> None:
                         str(tc)
                     )
                 session_ids = sorted({s for m in pairs.values() for s in m})
-                if session_ids:
+                # S4: chunk `.in_(...)` below SQLite's 999-parameter bind limit
+                # so large local run histories never trigger OperationalError.
+                _in_chunk = 400
+                for i in range(0, len(session_ids), _in_chunk):
+                    chunk = session_ids[i : i + _in_chunk]
                     for sid, n in db.exec(
                         select(Evaluation.session_id, func.count())
-                        .where(Evaluation.session_id.in_(session_ids))
+                        .where(Evaluation.session_id.in_(chunk))
                         .group_by(Evaluation.session_id)
                     ):
                         eval_counts[str(sid)] = int(n)

@@ -29,6 +29,7 @@ import { Loader2 } from "lucide-react";
 import { del, get, post } from "@/lib/api";
 import { usePolledApi } from "@/lib/useApi";
 import { useModels } from "@/lib/useModels";
+import { useDock } from "@/lib/sidebarDock";
 import type { AiCli, TerminalInfo } from "@/lib/types";
 import type { RailPane } from "@/components/terminal/PaneRail";
 import { displayState, resolveState, type PaneActivity } from "@/components/terminal/PaneState";
@@ -77,7 +78,16 @@ export function CodeView({
   const router = useRouter();
   const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
   const [aiClis, setAiClis] = useState<AiCli[]>([]);
-  const { data: activityData } = usePolledApi<{ panes: PaneActivity[] }>("/terminals/activity", 2500);
+  const dock = useDock();
+  const hasTerminals = terminals.some((t) => t.alive !== false);
+  // S1: gate the 2.5s /terminals/activity poll so it only runs when the
+  // Terminals dock is open (or shown inline with no dock host and live
+  // terminals); usePolledApi also pauses automatically when tab is hidden.
+  const pollTerminals = dock.open === "terminals" || (dock.host === null && hasTerminals);
+  const { data: activityData } = usePolledApi<{ panes: PaneActivity[] }>(
+    pollTerminals ? "/terminals/activity" : null,
+    2500,
+  );
   const catalog = useModels();
   const [defaultFolder, setDefaultFolder] = useState<string | null>(null);
 

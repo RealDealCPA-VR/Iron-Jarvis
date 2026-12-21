@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post, ApiError } from "@/lib/api";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Button, ErrorNote, LoaderInline } from "@/components/ui";
 
 export interface RehearsalItem {
@@ -185,14 +186,7 @@ export function RehearsalReport({
 
   // Asked again only while running, on screen, and the window is visible.
   const running = view?.status === "running";
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void load();
-    }, REHEARSAL_POLL_MS);
-    return () => clearInterval(timer);
-  }, [running, load]);
+  useVisibleInterval(() => void load(), REHEARSAL_POLL_MS, running);
 
   async function keep() {
     setBusy("keep");

@@ -4518,33 +4518,41 @@ async def stream_chat_turn(
     # (lock-step): chat_turn.run_chat_turn.
     session_id = _chat_turn.turn_session_id(session_id)
     plan_mode = _chat_turn.turn_plan_mode(plan_mode, harness)
-    # LOCAL ONLY (v1.332.0): the scope is decided HERE (one row read when the
-    # body names a saved chat) and set around the WHOLE stream by
-    # `egress.scoped_frames`, in the task that iterates it — so the model pump
-    # and every tool round the lane creates copy it. MIRROR NOTE (lock-step):
-    # chat_turn.run_chat_turn runs under the same scope.
-    _lo_scope = await _chat_turn.local_only_scope_for(platform, body)
-    # v1.424.0 (D6): the account the user chose for this chat — checked HERE,
-    # before the response opens (a refusal is the 409 the POST lane answers),
-    # and armed around the WHOLE stream by `account_pinned_frames`, in the
-    # task that iterates it. None (no account chosen): nothing armed, the
-    # stream exactly as before. MIRROR NOTE (lock-step):
-    # chat_turn.run_chat_turn (`_account_pinned_turn`).
-    _acct_pin = await _chat_turn.account_pin_for(platform, body)
-    # CLIENTS (v1.499.0): the turn's CLIENT WALL — whose folder this is and
-    # which confirmed clients the owner's own words name — decided HERE (off
-    # the loop, bounded, fails closed, never raises) and set around the WHOLE
-    # stream by `wall.scoped_frames`, beside `egress.scoped_frames`, in the
-    # task that iterates it: the grounding, every tool round (history search,
-    # the client tools) and memory recall read it. MIRROR NOTE (lock-step):
-    # chat_turn.run_chat_turn runs inside the same wall (`_client_turn`).
-    # The OWNER's words ride beside it (`records_clients.scoped_owner_words`,
-    # the same text the wall reads): a client chat tool acts only on a client
-    # the owner named, never one only the model wrote.
-    from ...settings import records_clients as _records_clients
-    from ...workmap.clients import wall as _client_wall
+    # S4: share one per-turn `_load_project` cache across the eager scope/pin/
+    # wall checks and the stream body so `_load_project` runs at most once per
+    # turn (MIRROR NOTE, lock-step: chat_turn._caches_turn_project).
+    _proj_cache: dict[tuple[int, str], Any] = {}
+    _proj_token = _chat_turn._TURN_PROJECT_CACHE.set(_proj_cache)
+    try:
+        # LOCAL ONLY (v1.332.0): the scope is decided HERE (one row read when the
+        # body names a saved chat) and set around the WHOLE stream by
+        # `egress.scoped_frames`, in the task that iterates it — so the model pump
+        # and every tool round the lane creates copy it. MIRROR NOTE (lock-step):
+        # chat_turn.run_chat_turn runs under the same scope.
+        _lo_scope = await _chat_turn.local_only_scope_for(platform, body)
+        # v1.424.0 (D6): the account the user chose for this chat — checked HERE,
+        # before the response opens (a refusal is the 409 the POST lane answers),
+        # and armed around the WHOLE stream by `account_pinned_frames`, in the
+        # task that iterates it. None (no account chosen): nothing armed, the
+        # stream exactly as before. MIRROR NOTE (lock-step):
+        # chat_turn.run_chat_turn (`_account_pinned_turn`).
+        _acct_pin = await _chat_turn.account_pin_for(platform, body)
+        # CLIENTS (v1.499.0): the turn's CLIENT WALL — whose folder this is and
+        # which confirmed clients the owner's own words name — decided HERE (off
+        # the loop, bounded, fails closed, never raises) and set around the WHOLE
+        # stream by `wall.scoped_frames`, beside `egress.scoped_frames`, in the
+        # task that iterates it: the grounding, every tool round (history search,
+        # the client tools) and memory recall read it. MIRROR NOTE (lock-step):
+        # chat_turn.run_chat_turn runs inside the same wall (`_client_turn`).
+        # The OWNER's words ride beside it (`records_clients.scoped_owner_words`,
+        # the same text the wall reads): a client chat tool acts only on a client
+        # the owner named, never one only the model wrote.
+        from ...settings import records_clients as _records_clients
+        from ...workmap.clients import wall as _client_wall
 
-    _turn_wall = await _chat_turn.client_wall_for(platform, body)
+        _turn_wall = await _chat_turn.client_wall_for(platform, body)
+    finally:
+        _chat_turn._TURN_PROJECT_CACHE.reset(_proj_token)
     _owner_words = _chat_turn.client_owner_words(body)
     turn_id = str(getattr(body, "turn_id", "") or "").strip()
     handle = TURNS.register(turn_id) if turn_id else None
@@ -4581,6 +4589,7 @@ async def stream_chat_turn(
             # cap sees the call it always saw).
             **({"reply_cap": reply_cap} if reply_cap is not None else {}),
         ), _prep), _lo_scope), _turn_wall), _owner_words), handle=handle)
+    inner = _chat_turn.project_cached_frames(inner, _proj_cache)
     # Release 8 of the intelligence plan: the turn is ONE reply; what a plain
     # chat keeps inside it ends with it. MIRROR NOTE (lock-step): chat_turn.
     inner = _chat_turn.kept_reply_frames(inner)
@@ -4997,17 +5006,32 @@ async def chat_stream(
     # is treated as free-text instructions (used verbatim). With NO explicit
     # persona the configured default applies (Pair Z's config.default_persona
     # — getattr because the field lands with Z; "" = the old behaviour).
+    # S4: offload blocking sync SQLite helpers (`_resolve_persona`,
+    # `_profile_section`) off the event loop and reuse the per-turn cached
+    # `resolved_proj` so `_load_project` never runs 4x in one turn.
     # MIRROR NOTE (lock-step): same call in chat_turn.run_chat_turn.
     want = (body.persona or "").strip()
-    persona = _resolve_persona(
-        PersonaStore(platform.engine), personas, want,
-        getattr(d.platform.config, "default_persona", ""),
-    )
     # Read BEFORE the Environment line since v1.351.0 (G14): a project's
     # default provider decides where the answering model runs. MIRROR NOTE
     # (lock-step): chat_turn.run_chat_turn reads them at the same seam.
     pid = (body.project_id or "").strip() or None
-    resolved_proj = await asyncio.to_thread(_load_project, d.platform, pid) if pid else None
+    _cached_proj = _chat_turn._peek_turn_project(d.platform, pid) if pid else None
+    _persona_coro = asyncio.to_thread(
+        _resolve_persona,
+        PersonaStore(platform.engine), personas, want,
+        getattr(d.platform.config, "default_persona", ""),
+    )
+    _profile_coro = asyncio.to_thread(_profile_section, d.platform)
+    if pid and _cached_proj is _chat_turn._TURN_PROJECT_UNSET:
+        persona, _profile_text, resolved_proj = await asyncio.gather(
+            _persona_coro,
+            _profile_coro,
+            asyncio.to_thread(_load_project, d.platform, pid),
+        )
+        _chat_turn._remember_turn_project(d.platform, pid, resolved_proj)
+    else:
+        persona, _profile_text = await asyncio.gather(_persona_coro, _profile_coro)
+        resolved_proj = _cached_proj if pid else None
     # WHERE THE MODEL RUNS (v1.351.0, G14) — the lock-step copy of
     # chat_turn's: the explicit pick, else the project's default, else the
     # configured default. MIRROR NOTE (lock-step): edit both or neither.
@@ -5039,7 +5063,6 @@ async def chat_stream(
     # v1.415.0: each section a coding session's Context drop-down names is
     # kept by name (the builder's ``pieces``).
     _ctx_pieces = _prompt.pieces
-    _profile_text = _profile_section(d.platform)
     _browser_block = (
         _browser_section(d, getattr(body, "pane_id", "") or "") if harness is None else ""
     )
@@ -9780,12 +9803,13 @@ async def chat_stream(
             workflow_draft["project_id"] = pid
         reply = reply_text or ""
         # v1.549.0 (idea 30-a): the model's OWN words with their figures
-        # linked to where this turn read them; swapped in under the notes
-        # just before the done frame. MIRROR NOTE (lock-step): chat_turn.
+        # linked to where this turn read them; S4: started concurrently with
+        # the post-model note checks below and awaited right before
+        # `with_linked_head`. MIRROR NOTE (lock-step): chat_turn.
         from ...documents.sources import link_turn_reply, with_linked_head
 
         _fig_head = (reply or "").strip()
-        _fig_linked = await link_turn_reply(_fig_head, _fig_turn, given=(system, msgs))
+        _fig_task = asyncio.create_task(link_turn_reply(_fig_head, _fig_turn, given=(system, msgs)))
         # 12A review (the lane's open point 2): where the "not armed" footnote
         # is read. A turn the browser add-on's sidebar made (the panel is the
         # ONLY caller passing ``arm_family``) has no Tools menu to name; every
@@ -9918,6 +9942,12 @@ async def chat_stream(
         # the markdown image syntax — before the done frame, whose `reply`
         # is what the page saves. MIRROR NOTE (lock-step): chat_turn.py.
         # v1.549.0 (idea 30-a): first the model's words, linked (lock-step).
+        try:
+            _fig_linked = await _fig_task
+        except BaseException:
+            if not _fig_task.done():
+                _fig_task.cancel()
+            raise
         reply = with_linked_head(reply, _fig_head, _fig_linked)
         reply = append_inline_media(reply, media_made)
         # UNREAD STEER NOTES (v1.287.0). A note posted while the model wrote
@@ -9933,81 +9963,100 @@ async def chat_stream(
         # and reports nothing as work handed to it. MIRROR NOTE (lock-step):
         # chat_turn.run_chat_turn names no turn and has no queue to close.
         unread_steers = handle.close_steers() if handle is not None else []
-        # SUGGESTION (v1.305.0; idea from agent-personalizer, MIT) — a
-        # repeated correction of HOW the assistant answers becomes ONE
-        # proposed preference, asked about under the reply. MIRROR NOTE
-        # (lock-step): chat_turn.run_chat_turn calls the SAME helper — edit
-        # both or neither. Never raises; off the loop under a budget.
-        from ...learning import preferences as _prefs
-
-        suggestion = (
-            await _prefs.suggest_for_turn(platform, body, session_id=session_id)
-            if suggest_preferences
-            else None
-        )
-        # THE CLIENT QUESTION (v1.499.0): the lock-step copy of chat_turn's —
-        # "Is Hartleys a client?" under ONE reply, beside the suggestion,
-        # dashboard turns only, never with a preference suggestion. Never
-        # raises; off the loop under a second.
-        client_question = await _chat_turn.client_question_for(
-            platform, body, folder=_chat_turn.turn_work_folder(body, resolved_proj),
-            suggest_preferences=suggest_preferences, suggestion=suggestion,
-        )
-        # THE MORNING LINE (17-b): the lock-step copy of chat_turn's — "3
-        # suggestions from last night" under the first dashboard reply after
-        # last night's review rang; never the sidebar, a pane, a coding
-        # session or the phone. Claimed once, off the loop. Never raises.
-        review_line = await _chat_turn.review_line_for(
-            platform, body, dashboard=suggest_preferences, sidebar=arm_family is not None,
-        )
-        # NOTICED AT THE MOMENT (19-c): the lock-step copy of chat_turn's —
-        # "This is the third time you've done this" under the reply that
-        # finished a kind of task last night's review saw done one time short
-        # of a repeat, only when nothing above rides it. Claimed once, off
-        # the loop. Never raises.
-        repeat_line = await _chat_turn.repeat_line_for(
-            platform, body, folder=_chat_turn.turn_work_folder(body, resolved_proj),
-            dashboard=suggest_preferences, sidebar=arm_family is not None,
-            low_trust=_chat_turn.finish_low_trust(_trust_state),
-            ended_well=bool((reply_text or "").strip()) and not _truncated and not _cut_end,
-            taken=(suggestion, client_question, review_line),
-        )
-        # THE SUGGESTION LINE (03-b): the lock-step copy of chat_turn's — a
-        # waiting suggestion about EXACTLY this chat's folder under ONE reply,
-        # only when nothing above rides it (the repeat line included).
-        # Claimed once, off the loop.
-        work_notice = await _chat_turn.work_notice_for(
-            platform, body, folder=_chat_turn.turn_work_folder(body, resolved_proj),
-            dashboard=suggest_preferences, sidebar=arm_family is not None,
-            taken=(suggestion, client_question, review_line, repeat_line),
-        )
-        # CONNECT DOOR (v1.359.0, G41): an app the message named for the
-        # user's own data that is not connected gets its Connect door
-        # whatever the model called — unless app_connect already put its own
-        # card or answer up for it. Low trust and local only too (a door only
-        # links). MIRROR NOTE (lock-step): chat_turn.run_chat_turn does the
-        # same before its response.
-        # CODING OFFER (v1.420.0, C6.1): the lock-step copy of chat_turn's —
-        # a door into a coding session for a request to build software
-        # (v1.426.0: Chat › Code, the request carried into its box by the
-        # dashboard; a link only; never the sidebar, a pane, a coding session
-        # or an escalation).
+        # CONNECT DOOR (v1.359.0, G41), CODING OFFER (v1.420.0), TEAM OFFER
+        # (v1.455.0): pure sync door builders run before the post-reply gather.
         door_entries = _chat_turn.with_coding_offer(
             door_entries, body, harness=harness, escalate=escalate, sidebar=arm_family is not None,
         )
-        # TEAM OFFER (v1.455.0, readiness Wave G, item 26): the lock-step copy
-        # of chat_turn's — a long multi-part request gets a door to the Agents
-        # page's objective composer (a link only).
         door_entries = _chat_turn.with_mission_offer(
             door_entries, body, harness=harness, escalate=escalate, sidebar=arm_family is not None,
         )
         door_entries = with_connect_door(door_entries, _grounding.apps_offer, connect_offered)
-        # CLIENT DOOR (v1.499.0): the lock-step copy of chat_turn's — a
-        # confirmed client the OWNER named gets ONE door to its page
-        # (dashboard turns only; a link only).
-        door_entries = await _chat_turn.with_client_door(
-            door_entries, d.platform, dashboard=suggest_preferences,
+
+        # S4: gather independent post-reply awaits concurrently (preserving the
+        # strict claim-once ordering among the under-reply notices, owed-steers
+        # timing, exact error handling, and exact SSE frame ordering). MIRROR
+        # NOTE (lock-step): chat_turn.run_chat_turn runs the same gather.
+        from ...learning import preferences as _prefs
+        from ...harness.evidence import at_end as _evidence_at_end
+        from ...checks.turn import checked_for_turn as _checked_for_turn
+
+        _turn_folder = _chat_turn.turn_work_folder(body, resolved_proj)
+        _post_ended_well = bool((reply_text or "").strip()) and not _truncated and not _cut_end
+
+        async def _post_notices() -> tuple[Any, Any, Any, Any, Any]:
+            _sugg_coro = (
+                _prefs.suggest_for_turn(platform, body, session_id=session_id)
+                if suggest_preferences
+                else asyncio.sleep(0, result=None)
+            )
+            _rev_coro = _chat_turn.review_line_for(
+                platform, body, dashboard=suggest_preferences, sidebar=arm_family is not None,
+            )
+            _sugg, _rev = await asyncio.gather(_sugg_coro, _rev_coro)
+            _cq = await _chat_turn.client_question_for(
+                platform, body, folder=_turn_folder,
+                suggest_preferences=suggest_preferences, suggestion=_sugg,
+            )
+            _rep = await _chat_turn.repeat_line_for(
+                platform, body, folder=_turn_folder,
+                dashboard=suggest_preferences, sidebar=arm_family is not None,
+                low_trust=_chat_turn.finish_low_trust(_trust_state),
+                ended_well=_post_ended_well,
+                taken=(_sugg, _cq, _rev),
+            )
+            _wn = await _chat_turn.work_notice_for(
+                platform, body, folder=_turn_folder,
+                dashboard=suggest_preferences, sidebar=arm_family is not None,
+                taken=(_sugg, _cq, _rev, _rep),
+            )
+            return _sugg, _cq, _rev, _rep, _wn
+
+        _second: dict = {}
+        _post_results = await asyncio.gather(
+            _post_notices(),
+            _chat_turn.with_client_door(
+                door_entries, d.platform, dashboard=suggest_preferences,
+            ),
+            _chat_turn.keep_lookup_miss(
+                d, body, ctx, tools_used=tools_used, trust_state=_trust_state,
+                escalate=escalate, reply=reply,
+            ),
+            _chat_turn.learn_from_reply(
+                d, body, ctx, understood=_understood, tools_used=tools_used,
+                failed=[_k[0] for _k in _failed_calls], refused=refused_tools,
+                trust_state=_trust_state, escalate=escalate,
+                provider=route_provider, model=route_model, project=resolved_proj,
+            ),
+            _evidence_at_end(made_docs),
+            _checked_for_turn(
+                platform, turn_id=_usage_turn, thread_id=str(getattr(body, "thread_id", "") or ""),
+                made_docs=made_docs, reply=_fig_head, until=_until, deliverables=_deliv,
+                coding=_harness is not None, escalate=bool(escalate),
+                request=_chat_turn._last_user_text(getattr(body, "messages", None) or []),
+                second=None if str(getattr(body, "pane_id", "") or "").strip() else _second,
+                answered_by=(route_provider, route_model),
+            ),
+            return_exceptions=True,
         )
+        for _pr in _post_results:
+            if isinstance(_pr, asyncio.CancelledError):
+                raise _pr
+        if isinstance(_post_results[0], BaseException):
+            log.debug("post-reply notices failed", exc_info=_post_results[0])
+            suggestion = client_question = review_line = repeat_line = work_notice = None
+        else:
+            suggestion, client_question, review_line, repeat_line, work_notice = _post_results[0]
+        if isinstance(_post_results[1], BaseException):
+            log.debug("the client door failed", exc_info=_post_results[1])
+        else:
+            door_entries = _post_results[1]
+        if isinstance(_post_results[2], BaseException):
+            log.debug("keep_lookup_miss failed", exc_info=_post_results[2])
+        if isinstance(_post_results[3], BaseException):
+            log.debug("learn_from_reply failed", exc_info=_post_results[3])
+        _evidence_rec = None if isinstance(_post_results[4], BaseException) else _post_results[4]
+        _checked = None if isinstance(_post_results[5], BaseException) else _post_results[5]
         # PAGE DOOR (v1.436.0, Wave 5 B3): the lock-step copy of chat_turn's —
         # one door to the place a page-only step is done, last, only with room.
         # v1.455.0: with the platform, so a door this PC no longer needs (a
@@ -10015,18 +10064,6 @@ async def chat_stream(
         door_entries = _chat_turn.with_page_door(
             door_entries, body, harness=harness, escalate=escalate, sidebar=arm_family is not None,
             platform=d.platform, ctx=ctx,
-        )
-        # NEXT LEAPS 20-a: the lock-step copy of chat_turn's — a request this
-        # reply's lookup found no feature for is kept for Improvements.
-        await _chat_turn.keep_lookup_miss(
-            d, body, ctx, tools_used=tools_used, trust_state=_trust_state, escalate=escalate, reply=reply,
-        )
-        # INTENT-FIRST RELEASE 6: the lock-step copy of chat_turn's — what
-        # went wrong joins its group, what worked is kept as an example.
-        await _chat_turn.learn_from_reply(
-            d, body, ctx, understood=_understood, tools_used=tools_used,
-            failed=[_k[0] for _k in _failed_calls], refused=refused_tools,
-            trust_state=_trust_state, escalate=escalate, provider=route_provider, model=route_model,
         )
         done_frame: dict[str, Any] = {
             "reply": reply,
@@ -10223,38 +10260,10 @@ async def chat_stream(
         # carries the same conditional key — edit both or neither.
         if escalate:
             done_frame["prior_tool_results"] = cap_prior_tool_results(_prior_results, platform)
-        # R2.15 (27-a): the reply's after picture (up to AFTER_WAIT_S) is
-        # taken HERE, before the unread notes are read as owed below: a Stop
-        # while it is taken then hands them back on its error frame. Its key
-        # is still added last (below). R4.31 (27-b): the agent's steps in its
-        # browser are closed here and ride the same record.
-        from ...harness.evidence import at_end as _evidence_at_end
-
-        _evidence_rec = await _evidence_at_end(made_docs)
-        # WHAT IRON JARVIS CHECKED (the intelligence plan, release 5): the
-        # reply's existing checks are written to the one record of checks,
-        # the files this reply's own tools wrote (`made_docs`) are checked by
-        # rule off the loop, and the line is READ BACK from that record.
-        # Worked out HERE, with the after picture and before the unread notes
-        # are read as owed (a Stop while it runs hands them back on its error
-        # frame); its key is added last (below). MIRROR NOTE (lock-step):
-        # chat_turn.run_chat_turn makes the same call.
-        from ...checks.turn import checked_for_turn as _checked_for_turn
-
-        # 5b of the intelligence plan: where the line goes out, the once-only
-        # offer of a second model's double-check, or that double-check started in
-        # the background (``checks/second``): the conditional key ``double_check``,
-        # right after ``checked``. MIRROR NOTE (lock-step): both chat lanes.
-        # A Build pane's chat draws no card (PaneChat): its reply neither
-        # uses up the once-only offer nor starts a double-check (review 2).
-        _second: dict = {}
-        _checked = await _checked_for_turn(
-            platform, turn_id=_usage_turn, thread_id=str(getattr(body, "thread_id", "") or ""),
-            made_docs=made_docs, reply=_fig_head, until=_until, deliverables=_deliv,
-            coding=_harness is not None, escalate=bool(escalate),
-            request=_chat_turn._last_user_text(getattr(body, "messages", None) or []), second=None if str(getattr(body, "pane_id", "") or "").strip() else _second,
-            answered_by=(route_provider, route_model),
-        )
+        # R2.15 (27-a) & Release 5: `_evidence_rec` and `_checked` were computed
+        # concurrently in the post-reply gather above (before owed steers are
+        # read below, so a Stop during them hands steers back on the error
+        # frame). Their conditional keys are added LAST below.
         # v1.287.0: present ONLY when a note was left unread (see above).
         # v1.499.3: read as OWED (the notes closed above, handed over once) —
         # read here, right before the frame goes, so a failure between the

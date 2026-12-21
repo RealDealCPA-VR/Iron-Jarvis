@@ -18,6 +18,7 @@ import { useEffect, useState } from "react";
 import { Mic } from "lucide-react";
 import { isDesktopShell } from "@/lib/desktopShell";
 import { useEvents } from "@/lib/useEvents";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   EMERGENCY_STOP_SETTING,
   WAKE_BROWSER_WORDS,
@@ -74,13 +75,7 @@ export function WakeWordLine() {
 
   // Paced: only while it is on, only while this line is on screen and the
   // page is visible.
-  useEffect(() => {
-    if (!on) return;
-    const t = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") setBeat((n) => n + 1);
-    }, WAKE_LINE_POLL_MS);
-    return () => clearInterval(t);
-  }, [on]);
+  useVisibleInterval(() => setBeat((n) => n + 1), WAKE_LINE_POLL_MS, on);
 
   if (!words) return null;
   return (

@@ -39,7 +39,7 @@ import {
 import { post, patch, del, put } from "@/lib/api";
 import { useApi, type ApiState } from "@/lib/useApi";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
-import { useDocumentVisible } from "@/lib/useDocumentVisible";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Badge, Card, ConfirmButton, ErrorNote, LoaderInline, SuccessNote } from "@/components/ui";
 import {
   ADDABLE_PROVIDERS,
@@ -148,25 +148,9 @@ export function useSerialPolledApi<T>(path: string, intervalMs: number): ApiStat
   const state = useApi<T>(path, [tick]);
   const loadingRef = useRef(state.loading);
   loadingRef.current = state.loading;
-  const visible = useDocumentVisible();
-  useEffect(() => {
-    if (!visible) return;
-    const id = setInterval(() => {
-      if (!loadingRef.current) setTick((t) => t + 1);
-    }, intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs, visible]);
-  const wasHiddenRef = useRef(false);
-  useEffect(() => {
-    if (!visible) {
-      wasHiddenRef.current = true;
-      return;
-    }
-    if (wasHiddenRef.current) {
-      wasHiddenRef.current = false;
-      if (!loadingRef.current) setTick((t) => t + 1);
-    }
-  }, [visible]);
+  useVisibleInterval(() => {
+    if (!loadingRef.current) setTick((t) => t + 1);
+  }, intervalMs);
   return state;
 }
 

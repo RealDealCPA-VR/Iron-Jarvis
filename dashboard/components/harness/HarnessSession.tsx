@@ -1162,6 +1162,11 @@ export function HarnessSession({
   // v1.374.0: while this session is on screen in front and its window has
   // focus, the bell knows the user is LOOKING at it (lib/buildWatching): a
   // long turn that ends here says nothing — they watched it end.
+  const lookThread = useCallback(() => {
+    if (document.visibilityState === "visible" && document.hasFocus()) noteLooking(threadId);
+    else stopLooking(threadId);
+  }, [threadId]);
+  useVisibleInterval(lookThread, LOOKING_BEAT_MS, onScreen);
   useEffect(() => {
     // v1.406.0 part 7: two sessions side by side are BOTH looked at; each
     // takes back only its own note (never the other column's).
@@ -1169,23 +1174,17 @@ export function HarnessSession({
       stopLooking(threadId);
       return;
     }
-    const look = () => {
-      if (document.visibilityState === "visible" && document.hasFocus()) noteLooking(threadId);
-      else stopLooking(threadId);
-    };
-    look();
-    const beat = window.setInterval(look, LOOKING_BEAT_MS);
-    window.addEventListener("focus", look);
-    window.addEventListener("blur", look);
-    document.addEventListener("visibilitychange", look);
+    lookThread();
+    window.addEventListener("focus", lookThread);
+    window.addEventListener("blur", lookThread);
+    document.addEventListener("visibilitychange", lookThread);
     return () => {
-      window.clearInterval(beat);
-      window.removeEventListener("focus", look);
-      window.removeEventListener("blur", look);
-      document.removeEventListener("visibilitychange", look);
+      window.removeEventListener("focus", lookThread);
+      window.removeEventListener("blur", lookThread);
+      document.removeEventListener("visibilitychange", lookThread);
       stopLooking(threadId);
     };
-  }, [threadId, onScreen]);
+  }, [threadId, onScreen, lookThread]);
 
   // ------------------------------------------------------------- reading
   // 48-b: where a view's live lines start (`older`) is taken WITH the view,

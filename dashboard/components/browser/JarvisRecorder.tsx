@@ -16,10 +16,11 @@
  *    with nothing done) offers **Review it**.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Circle, Loader2, Square } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Button } from "@/components/ui";
 
 export const RECORD_A_TASK = "Record a task";
@@ -126,14 +127,8 @@ export function JarvisRecorder({
   const [name, setName] = useState("");
   const [proof, setProof] = useState<ProofRow[]>([]);
 
-  // The step count, read again only while recording.
-  useEffect(() => {
-    if (!recording) return;
-    const every = window.setInterval(() => {
-      if (document.visibilityState === "visible") onChanged();
-    }, RECORDING_EVERY_MS);
-    return () => window.clearInterval(every);
-  }, [recording, onChanged]);
+  // The step count, read again only while recording and visible.
+  useVisibleInterval(onChanged, RECORDING_EVERY_MS, recording);
 
   async function run(what: string, fn: () => Promise<void>, fallback: string) {
     if (busy) return;

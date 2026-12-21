@@ -102,7 +102,7 @@ def test_the_child_is_reachable_in_the_packaged_app() -> None:
 
 def test_the_client_runs_the_child_through_procs_with_a_deadline() -> None:
     src = _read(SRC / "desktop" / "client.py")
-    assert "procs.run(" in src and "timeout=timeout + WORKER_START_S" in src
+    assert "procs.spawn(" in src and "procs.kill_tree(" in src and "WORKER_START_S" in src
     assert "subprocess" not in src
 
 

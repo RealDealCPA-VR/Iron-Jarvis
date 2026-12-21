@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..core._numpy import np  # one-thread BLAS (v1.333.0)
+from .cache import DEFAULT_CACHE_FILENAME, FileTextCache
 
 #: Directory names pruned from every walk by default.
 DEFAULT_IGNORE: frozenset[str] = frozenset(
@@ -346,6 +347,22 @@ class _ModelChanged(Exception):
     """The search model changed while the index was being built (16-a)."""
 
 
+def _discover_state_dir(roots_src, meaning_src) -> Path | None:
+    """Best-effort discovery of the daemon state root from bound ``FolderPlan``
+    callables (wired by ``platform.py``), returning ``None`` for plain lists
+    passed in unit tests (which fall back to the in-memory LRU cache)."""
+    for src in (roots_src, meaning_src):
+        owner = getattr(src, "__self__", None)
+        cfg = getattr(owner, "config", None)
+        home = getattr(cfg, "home", None)
+        if home:
+            try:
+                return Path(home)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 class FileSearchService:
     """Search by name, content, or semantics across configured roots."""
 
@@ -356,6 +373,9 @@ class FileSearchService:
         ignore: set[str] | None = None,
         *,
         meaning_roots: "list[Path] | Callable[[], list[Path]] | None" = None,
+        cache_dir: "Path | str | None" = None,
+        cache_path: "Path | str | None" = None,
+        text_cache: FileTextCache | None = None,
     ) -> None:
         # ``roots`` (name/content search) and ``meaning_roots`` ("By meaning")
         # may each be a fixed list or a callable read on every search
@@ -369,6 +389,22 @@ class FileSearchService:
         )
         self.embedder = embedder
         self.ignore: set[str] = set(ignore) if ignore is not None else set(DEFAULT_IGNORE)
+        # Phase 2 S3: persistent (path, mtime_ns, size) SQLite text cache when a
+        # state root is known (explicit cache_dir/cache_path or bound FolderPlan
+        # config.home), with an in-memory LRU fallback otherwise.
+        if text_cache is not None:
+            self._text_cache = text_cache
+        else:
+            db_path: Path | None = None
+            if cache_path is not None:
+                db_path = Path(cache_path)
+            elif cache_dir is not None:
+                db_path = Path(cache_dir) / DEFAULT_CACHE_FILENAME
+            else:
+                state_dir = _discover_state_dir(roots, meaning_roots)
+                if state_dir is not None:
+                    db_path = state_dir / DEFAULT_CACHE_FILENAME
+            self._text_cache = FileTextCache(db_path=db_path)
         self._indexed: list[Path] = []  # cached text-file paths after index()
         #: The roots ``_indexed`` was walked over (v1.445.0).
         self._indexed_for: tuple[Path, ...] = ()
@@ -381,6 +417,10 @@ class FileSearchService:
         self._build_lock = threading.Lock()
         self._build_thread: threading.Thread | None = None
         self._build_error: BaseException | None = None
+
+    def close(self) -> None:
+        """Close any active cache connection held on this thread."""
+        self._text_cache.close()
 
     @staticmethod
     def _normalise(roots) -> list[Path]:
@@ -518,6 +558,20 @@ class FileSearchService:
 
     # -- reading ------------------------------------------------------------
 
+    def _resolve_under_roots(
+        self, path: Path, roots: list[Path] | None = None
+    ) -> Path | None:
+        """Return ``path.resolve()`` iff it stays within ``roots``, else ``None``."""
+        candidate_roots = self.roots if roots is None else roots
+        try:
+            rp = path.resolve()
+        except OSError:
+            return None
+        for root in candidate_roots:
+            if rp == root or rp.is_relative_to(root):
+                return rp
+        return None
+
     def _read_text(
         self,
         path: Path,
@@ -530,16 +584,27 @@ class FileSearchService:
         ``notes.unreadable``, and one over the size cap bumps ``notes.oversize``
         (v1.232.0), so the caller can report the hole. Outside-the-roots and
         binary-by-NUL-sniff stay silent on purpose — see :class:`SearchNotes`.
+
+        Phase 2 S3: checks the persistent ``(path, mtime_ns, size)`` text cache
+        before decoding/extracting so PDF/DOCX/XLSX and text files are extracted
+        once instead of 3x across indexing, chunking, snippets, and search.
         """
-        if self._root_for(path, roots) is None:
+        resolved = self._resolve_under_roots(path, roots)
+        if resolved is None:
             return None
         try:
-            if path.stat().st_size > MAX_FILE_BYTES:
-                if notes is not None:
-                    notes.oversize += 1
-                return None
+            st = resolved.stat()
         except OSError:
             return None
+        if st.st_size > MAX_FILE_BYTES:
+            if notes is not None:
+                notes.oversize += 1
+            return None
+        mtime_ns = st.st_mtime_ns
+        file_size = st.st_size
+        cached = self._text_cache.get(resolved, mtime_ns, file_size)
+        if cached is not None:
+            return cached
         # Office / PDF documents: extract their text so content search reaches
         # inside PDFs, Word, Excel, and PowerPoint (up to MAX_FILE_BYTES)
         # instead of skipping them.
@@ -547,13 +612,16 @@ class FileSearchService:
             try:
                 from ..documents import extract_text
 
-                return extract_text(path)
+                text = extract_text(path)
             except Exception:
                 # An encrypted, corrupt or truncated document. It carries text we
                 # simply could not reach — the user's search did not cover it.
                 if notes is not None:
                     notes.unreadable += 1
                 return None
+            if text is not None:
+                self._text_cache.put(resolved, mtime_ns, file_size, text)
+            return text
         # Non-document files: sniff the opening 8 KB BEFORE loading up to 75 MB
         # into memory so large binary blobs (archives, media, databases) are
         # skipped without allocating megabytes of RAM.
@@ -581,22 +649,26 @@ class FileSearchService:
         data = head + rest
         if is_utf16:
             try:
-                return data.decode("utf-16")
+                text = data.decode("utf-16")
             except UnicodeDecodeError:
                 if notes is not None:
                     notes.unreadable += 1
                 return None
+            self._text_cache.put(resolved, mtime_ns, file_size, text)
+            return text
         try:
             # NOT ``decode("utf-8")``. That silently dropped every cp1252/latin-1
             # file — an Excel/QuickBooks/Lacerte CSV with a curly apostrophe or an
             # accented client name was invisible to search with no signal at all.
-            return _decode_text(data)
+            text = _decode_text(data)
         except Exception:  # noqa: BLE001 — the decoder is total; this covers a
             # failed import of the documents package, which must degrade to a
             # REPORTED skip rather than an unexplained miss.
             if notes is not None:
                 notes.unreadable += 1
             return None
+        self._text_cache.put(resolved, mtime_ns, file_size, text)
+        return text
 
     # -- helpers ------------------------------------------------------------
 
@@ -713,20 +785,21 @@ class FileSearchService:
             raise BadSearchPattern(regex, exc) from exc
         eff_roots = self._effective_roots(roots)
         results: list[dict] = []
-        for path in self._candidate_files(roots, max_walk):
-            root = self._root_for(path, eff_roots)
-            if root is None:
-                continue
-            if globs and not self._matches_globs(path.name, self._rel(path, root), globs):
-                continue
-            text = self._read_text(path, eff_roots, notes)
-            if text is None:
-                continue
-            for i, line in enumerate(text.splitlines(), 1):
-                if rx.search(line):
-                    results.append({"path": str(path), "line": i, "text": line.strip()})
-                    if len(results) >= limit:
-                        return results
+        with self._text_cache.session():
+            for path in self._candidate_files(roots, max_walk):
+                root = self._root_for(path, eff_roots)
+                if root is None:
+                    continue
+                if globs and not self._matches_globs(path.name, self._rel(path, root), globs):
+                    continue
+                text = self._read_text(path, eff_roots, notes)
+                if text is None:
+                    continue
+                for i, line in enumerate(text.splitlines(), 1):
+                    if rx.search(line):
+                        results.append({"path": str(path), "line": i, "text": line.strip()})
+                        if len(results) >= limit:
+                            return results
         return results
 
     # -- index --------------------------------------------------------------
@@ -741,10 +814,11 @@ class FileSearchService:
         roots = self.meaning_roots
         paths: list[Path] = []
         walked = 0
-        for path in self._iter_files(roots, max_walk=DEFAULT_MAX_WALK):
-            walked += 1
-            if self._read_text(path, roots) is not None:
-                paths.append(path)
+        with self._text_cache.session():
+            for path in self._iter_files(roots, max_walk=DEFAULT_MAX_WALK):
+                walked += 1
+                if self._read_text(path, roots) is not None:
+                    paths.append(path)
         self._indexed = paths
         self._indexed_for = tuple(roots)
         self._indexed_pair = (self._indexed_for, paths)
@@ -763,24 +837,19 @@ class FileSearchService:
                 yield i + 1, joined
 
     def _build_chunk_cache(self) -> None:
-        roots = tuple(self.meaning_roots)
-        if not self._indexed or self._indexed_for != roots:
-            self.index()
-            roots = self._indexed_for
         from ..memory.embeddings import embed_with_model
 
+        roots_list = self.meaning_roots
+        roots = tuple(roots_list)
         paths: list[Path] = []
         refs: list[tuple[int, int]] = []
         rows: list[np.ndarray] = []
         not_indexed = 0
         model = self._model_now()
-        for n, path in enumerate(self._indexed):
-            if len(refs) >= MAX_SEMANTIC_CHUNKS:
-                not_indexed = len(self._indexed) - n
-                break
-            text = self._read_text(path, list(roots))
+
+        def _embed_file(path: Path, text: str) -> None:
             if not text:
-                continue
+                return
             slot = -1
             for start, chunk in self._chunks(text):
                 if len(refs) >= MAX_SEMANTIC_CHUNKS:
@@ -795,6 +864,38 @@ class FileSearchService:
                 norm = float(np.linalg.norm(vec))
                 rows.append(vec / norm if norm > 0.0 else vec)  # a zero row scores 0
                 refs.append((slot, start))
+
+        with self._text_cache.session():
+            if not self._indexed or self._indexed_for != roots:
+                # Single-pass walk + extract + embed: avoids calling index()
+                # (which extracted and discarded every file's text) followed by
+                # a second full extraction loop.
+                indexed_paths: list[Path] = []
+                walked = 0
+                for path in self._iter_files(roots_list, max_walk=DEFAULT_MAX_WALK):
+                    walked += 1
+                    text = self._read_text(path, roots_list)
+                    if text is None:
+                        continue
+                    indexed_paths.append(path)
+                    if len(refs) >= MAX_SEMANTIC_CHUNKS:
+                        not_indexed += 1
+                        continue
+                    _embed_file(path, text)
+                self._indexed = indexed_paths
+                self._indexed_for = roots
+                self._indexed_pair = (roots, indexed_paths)
+                self._index_capped = walked >= DEFAULT_MAX_WALK
+            else:
+                for n, path in enumerate(self._indexed):
+                    if len(refs) >= MAX_SEMANTIC_CHUNKS:
+                        not_indexed = len(self._indexed) - n
+                        break
+                    text = self._read_text(path, roots_list)
+                    if not text:
+                        continue
+                    _embed_file(path, text)
+
         matrix = np.vstack(rows) if rows else np.zeros((0, 0), dtype=np.float32)
         self._chunk_cache = _SemanticIndex(paths, refs, matrix, not_indexed, roots, model)
 
@@ -904,17 +1005,18 @@ class FileSearchService:
         scores = index.matrix @ (qv / qn) if qn > 0.0 else np.zeros(len(index.refs))
         order = np.argsort(-scores, kind="stable").tolist()[:k]
         out: list[dict] = []
-        for i in order:
-            slot, start = index.refs[i]
-            path = index.paths[slot]
-            out.append(
-                {
-                    "path": str(path),
-                    "line": start,
-                    "text": self._chunk_text(path, start, list(index.roots))[:200],
-                    "score": float(scores[i]),
-                }
-            )
+        with self._text_cache.session():
+            for i in order:
+                slot, start = index.refs[i]
+                path = index.paths[slot]
+                out.append(
+                    {
+                        "path": str(path),
+                        "line": start,
+                        "text": self._chunk_text(path, start, list(index.roots))[:200],
+                        "score": float(scores[i]),
+                    }
+                )
         return out
 
     # -- dispatcher ---------------------------------------------------------

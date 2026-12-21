@@ -27,11 +27,14 @@ Word takes it back too.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import logging
 import os
+import queue
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -87,37 +90,188 @@ SEEN_TTL_S = 5.0
 # ------------------------------------------------------------------ the child --
 
 
+#: Bound on reaping a killed warm worker child.
+REAP_S = 2.0
+#: Ops that mutate Word/PowerPoint and must not be blindly retried after being sent.
+_MUTATING_OPS = frozenset({"apply", "restore"})
+
+
 def _worker_argv() -> "list[str]":
     if getattr(sys, "frozen", False):
         return [sys.executable, WORKER_SUBCOMMAND]
     return [sys.executable, "-m", "iron_jarvis.office_worker"]
 
 
+class _WorkerChild:
+    def __init__(self, proc: Any, argv: "list[str]") -> None:
+        self.proc = proc
+        self.argv = argv
+        self.lines: "queue.Queue[bytes | None]" = queue.Queue()
+        self.fresh = True
+        threading.Thread(target=self._read, name="office-helper-out", daemon=True).start()
+
+    def _read(self) -> None:
+        try:
+            for raw in iter(self.proc.stdout.readline, b""):
+                self.lines.put(raw)
+        except Exception:  # noqa: BLE001 — closed pipe ends reader
+            pass
+        finally:
+            self.lines.put(None)
+
+    def alive(self) -> bool:
+        try:
+            return self.proc.poll() is None
+        except Exception:  # noqa: BLE001
+            return False
+
+
+class _WorkerPool:
+    """Lazy warm persistent Office helper (mirrors ``voice_speak.SpeakService``)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._child: "_WorkerChild | None" = None
+        self._shutdown_registered = False
+        self.started = 0
+
+    def _end(self, child: "_WorkerChild | None") -> "list[int]":
+        if child is None:
+            return []
+        from ..core import procs  # noqa: PLC0415
+
+        pid = getattr(child.proc, "pid", None)
+        try:
+            procs.kill_tree(child.proc)
+            try:
+                child.proc.wait(timeout=REAP_S)
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                procs.release(child.proc)
+            except Exception:  # noqa: BLE001
+                pass
+            for pipe in (getattr(child.proc, "stdin", None), getattr(child.proc, "stdout", None)):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return [int(pid)] if pid else []
+
+    def _on_end_all(self, session_id: "str | None") -> "list[int]":
+        return self.close() if session_id is None else []
+
+    def _spawn(self, cmd: "list[str]") -> _WorkerChild:
+        from ..core import procs  # noqa: PLC0415
+
+        if not self._shutdown_registered:
+            self._shutdown_registered = True
+            atexit.register(self.close)
+            procs.add_end_hook(self._on_end_all)
+        proc = procs.spawn(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        self.started += 1
+        return _WorkerChild(proc, cmd)
+
+    def _read_answer(self, child: _WorkerChild, budget: float) -> dict:
+        end = time.monotonic() + budget
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            try:
+                raw = child.lines.get(timeout=min(left, 0.25))
+            except queue.Empty:
+                continue
+            if raw is None:
+                raise EOFError
+            try:
+                out = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(out, dict):
+                return out
+
+    def _send(self, child: _WorkerChild, request: dict, budget: float) -> dict:
+        child.proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
+        child.proc.stdin.flush()
+        return self._read_answer(child, budget)
+
+    def ask(self, request: dict, timeout: float, *, deck: bool) -> dict:
+        cmd = list(_worker_argv())
+        op = str(request.get("op") or "")
+        mutating = op in _MUTATING_OPS
+        with self._lock:
+            for attempt in (1, 2):
+                child = self._child
+                if child is not None and (not child.alive() or child.argv != cmd):
+                    self._end(child)
+                    child = self._child = None
+                if child is not None and not child.fresh and mutating:
+                    try:
+                        self._send(child, {"op": "ping"}, 2.0)
+                    except (TimeoutError, EOFError, OSError, ValueError):
+                        self._end(child)
+                        child = self._child = None
+                if child is None:
+                    try:
+                        child = self._child = self._spawn(cmd)
+                    except Exception as exc:  # noqa: BLE001 — a refused spawn
+                        return {"ok": False, "code": "no_child", "error": f"Iron Jarvis could not start its Office helper ({type(exc).__name__})."}
+                was_fresh = child.fresh
+                budget = float(timeout) + (WORKER_START_S if was_fresh else 0.0)
+                try:
+                    out = self._send(child, request, budget)
+                except TimeoutError:
+                    self._end(child)
+                    self._child = None
+                    return {"ok": False, "code": "no_answer", "error": PPT_NO_ANSWER if deck else NO_ANSWER, "timed_out": True}
+                except (EOFError, OSError, ValueError):
+                    self._end(child)
+                    self._child = None
+                    if attempt == 1 and not was_fresh and not mutating:
+                        continue  # warm worker exited on idle or crashed: retry once
+                    return {"ok": False, "code": "no_answer", "error": "Iron Jarvis's Office helper stopped without an answer."}
+                child.fresh = False
+                return out
+        return {"ok": False, "code": "no_answer", "error": "Iron Jarvis's Office helper stopped without an answer."}
+
+    def running(self) -> bool:
+        child = self._child
+        return child is not None and child.alive()
+
+    def close(self) -> "list[int]":
+        with self._lock:
+            child = self._child
+            self._child = None
+            return self._end(child)
+
+
+_POOL = _WorkerPool()
+
+
+def close_worker() -> "list[int]":
+    """Stop the warm Office helper child if running."""
+    return _POOL.close()
+
+
 def _ask_worker(request: dict, timeout: float) -> dict:
-    """One request to a fresh child. BLOCKING; never raises. A child that does
-    not answer is an ordinary refusal, in words (PowerPoint's words for a
-    request about a deck, 32-b)."""
+    """One request to the warm Office helper (spawned lazily, auto-exits when
+    idle). BLOCKING; never raises. A child that does not answer is an ordinary
+    refusal, in words (PowerPoint's words for a request about a deck, 32-b)."""
     deck = request.get("app") == "powerpoint"
     if sys.platform != "win32":
         return {"ok": False, "code": "not_windows", "error": PPT_NOT_WINDOWS if deck else NOT_WINDOWS}
     if os.environ.get(OFF_ENV) == "off":
         return {"ok": False, "code": "off", "error": "Working in an open " + ("PowerPoint deck" if deck else "Word document")
                 + " is turned off here."}
-    from ..core import procs  # noqa: PLC0415
-
-    try:
-        result = procs.run(_worker_argv(), timeout=timeout + WORKER_START_S, input=json.dumps(request).encode("utf-8"))
-    except Exception as exc:  # noqa: BLE001 — a refused spawn
-        return {"ok": False, "code": "no_child", "error": f"Iron Jarvis could not start its Office helper ({type(exc).__name__})."}
-    if result.timed_out:
-        return {"ok": False, "code": "no_answer", "error": PPT_NO_ANSWER if deck else NO_ANSWER, "timed_out": True}
-    try:
-        out = json.loads((result.stdout or b"").decode("utf-8", errors="replace") or "null")
-    except Exception:  # noqa: BLE001
-        out = None
-    if not isinstance(out, dict):
-        return {"ok": False, "code": "no_answer", "error": "Iron Jarvis's Office helper stopped without an answer."}
-    return out
+    return _POOL.ask(request, timeout, deck=deck)
 
 
 async def ask(request: dict, timeout: float) -> dict:

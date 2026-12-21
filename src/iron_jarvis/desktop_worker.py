@@ -47,8 +47,15 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import sys
-from typing import Any
+import threading
+import time
+from typing import Any, Callable, Iterable
+
+#: Exit after this long with no request (warm worker idle timeout).
+IDLE_S = 120.0
+_UIA_LOCAL = threading.local()
 
 #: The most controls one look returns, and the deepest it goes.
 MAX_NODES = 400
@@ -325,12 +332,19 @@ def _uia() -> Any:
 
 
 def _automation() -> "tuple[Any, Any]":
-    # Importing comtypes starts COM on this thread itself (single-threaded:
-    # the child has one thread). Starting it again in another mode fails.
+    # Importing comtypes starts COM on this thread itself (single-threaded on
+    # the reading worker's main thread; MTA on desktop_act_worker's action
+    # thread). Caching per-thread keeps each apartment isolated while reusing
+    # the COM client across warm requests.
+    cached = getattr(_UIA_LOCAL, "pair", None)
+    if cached is not None:
+        return cached
     import comtypes.client  # noqa: PLC0415
 
     UIA = _uia()
-    return UIA, comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
+    pair = (UIA, comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation))
+    _UIA_LOCAL.pair = pair
+    return pair
 
 
 def op_ready(_req: dict) -> dict[str, Any]:
@@ -615,6 +629,8 @@ OPS = {"ready": op_ready, "windows": op_windows, "look": op_look, "picture": op_
 
 
 def handle(req: Any) -> dict[str, Any]:
+    if isinstance(req, dict) and req.get("op") == "ping":
+        return {"ok": True, "pid": os.getpid()}
     if sys.platform != "win32":
         return refuse("not_windows", "Reading program windows needs Windows.")
     if not isinstance(req, dict):
@@ -659,16 +675,99 @@ def dpi_aware() -> bool:
         return False
 
 
+def serve(
+    lines: Iterable[str],
+    write: Callable[[str], None],
+    *,
+    idle_s: float = IDLE_S,
+    on_idle: "Callable[[], None] | None" = None,
+) -> str:
+    """Line-by-line JSON loop (same no-stdin-thread watchdog pattern as
+    ``tts_worker.serve``). Works for both warm persistent sessions and
+    one-shot EOF callers. Returns ``"eof"`` or ``"idle"``."""
+    lock = threading.Lock()
+    state = {"busy": False, "last": time.monotonic(), "idle": False}
+    done = threading.Event()
+
+    def _watch() -> None:
+        while not done.is_set():
+            with lock:
+                left = idle_s - (time.monotonic() - state["last"])
+                fire = not state["busy"] and left <= 0 and not state["idle"]
+                if fire:
+                    state["idle"] = True
+            if fire:
+                if on_idle is not None:
+                    on_idle()
+                return
+            done.wait(min(max(left, 0.05), 1.0))
+
+    threading.Thread(target=_watch, name="desktop-idle", daemon=True).start()
+    try:
+        for line in lines:
+            with lock:
+                if state["idle"]:
+                    break
+                state["busy"] = True
+            try:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    req = json.loads(text)
+                except Exception:  # noqa: BLE001
+                    req = None
+                write(json.dumps(handle(req), ensure_ascii=False))
+            finally:
+                with lock:
+                    state["busy"] = False
+                    state["last"] = time.monotonic()
+    finally:
+        done.set()
+    with lock:
+        return "idle" if state["idle"] else "eof"
+
+
+def _idle_limit() -> float:
+    raw = os.environ.get("IRONJARVIS_WORKER_IDLE_S")
+    if raw:
+        try:
+            v = float(raw)
+            if v > 0:
+                return v
+        except ValueError:
+            pass
+    return IDLE_S
+
+
 def main() -> int:
     dpi_aware()
-    try:
-        raw = sys.stdin.buffer.read()
-        req = json.loads(raw.decode("utf-8") or "null")
-    except Exception:  # noqa: BLE001
-        req = None
-    out = handle(req)
-    sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
-    sys.stdout.buffer.flush()
+    in_buf = getattr(sys.stdin, "buffer", None)
+    out_buf = getattr(sys.stdout, "buffer", None)
+    lines: Iterable[str] = (
+        (raw.decode("utf-8", errors="replace") for raw in iter(in_buf.readline, b""))
+        if in_buf is not None
+        else sys.stdin
+    )
+
+    def _write(text: str) -> None:
+        if out_buf is not None:
+            out_buf.write((text + "\n").encode("utf-8"))
+            out_buf.flush()
+        else:
+            sys.stdout.write(text + "\n")
+            sys.stdout.flush()
+
+    def _idle() -> None:
+        try:
+            if out_buf is not None:
+                out_buf.flush()
+            else:
+                sys.stdout.flush()
+        finally:
+            os._exit(0)
+
+    serve(lines, _write, idle_s=_idle_limit(), on_idle=_idle)
     return 0
 
 

@@ -208,7 +208,7 @@ describe("both surfaces are wired to the same source", () => {
   it("the bell counts, announces and renders the interrupted jobs", () => {
     const src = readSrc("components/NotificationBell.tsx");
     expect(src).toContain('from "@/components/InterruptedJobs"');
-    expect(src).toContain("useInterruptedJobs(15000)");
+    expect(src).toMatch(/useInterruptedJobs\(/);
     expect(src).toContain("interrupted.jobs.length");
     expect(src).toContain("<InterruptedJobRow");
     // The badge must count them, or the bell looks empty while work waits.

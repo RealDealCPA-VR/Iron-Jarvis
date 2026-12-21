@@ -2657,6 +2657,11 @@ export function ActivityRow({
   );
 }
 
+/** S1: calm idle poll cadence when the /events WebSocket is connected (60s),
+ *  falling back to 15s when the socket is disconnected. */
+const BELL_CONNECTED_POLL_MS = 60000;
+const BELL_FALLBACK_POLL_MS = 15000;
+
 /**
  * Notification center: a bell + unread badge counting work that needs a human —
  * unresolved review requests (from the live event stream) plus any pending
@@ -2664,9 +2669,11 @@ export function ActivityRow({
  * Self-contained; renders a calm "all clear" state when nothing is pending.
  */
 export function NotificationBell() {
-  const { events } = useEvents(100, { types: BELL_EVENT_TYPES });
+  const { events, connected } = useEvents(100, { types: BELL_EVENT_TYPES });
+  const pathname = usePathname();
+  const pollMs = connected ? BELL_CONNECTED_POLL_MS : BELL_FALLBACK_POLL_MS;
   // Computer-use approvals don't ride the event stream, so poll their count.
-  const cu = usePolledApi<ComputerUseStatus>("/computeruse", 15000);
+  const cu = usePolledApi<ComputerUseStatus>("/computeruse", pollMs);
   const pendingApprovals = cu.data?.pending_approvals ?? 0;
   // The live event buffer is empty right after a page reload, so seed the pending
   // review count from /diagnostics (the authoritative current count) — otherwise
@@ -2674,7 +2681,7 @@ export function NotificationBell() {
   const diag = usePolledApi<{
     pending_reviews?: number;
     background_loops?: Record<string, LoopHealth>;
-  }>("/diagnostics", 15000);
+  }>("/diagnostics", pollMs);
   const polledReviews = diag.data?.pending_reviews ?? 0;
   // v1.229.0: a background loop that has been failing for 5+ minutes is
   // something only the user can fix (a dead fleet box, a revoked Slack
@@ -2699,25 +2706,25 @@ export function NotificationBell() {
   // runs on EVERY page, and it only needs waiting_json (the question).
   const runsApi = usePolledApi<{ runs?: WorkflowRun[] }>(
     "/workflows/runs?status=waiting&slim=true&limit=200",
-    15000,
+    pollMs,
   );
-  // Agent runs paused on an ask-tier tool (v1.200.0) — same 15s cadence as
-  // the other polled bell sources. The pause is bounded (it degrades on
-  // timeout), so this is the difference between the user answering and a
-  // silent deny they never saw.
+  // Agent runs paused on an ask-tier tool (v1.200.0) — event-driven on
+  // approval.* with calm 60s fallback while /events WS is connected.
   const agentAsksApi = usePolledApi<{ approvals?: unknown[] }>(
     "/chat/approvals/pending",
-    15000,
+    pollMs,
   );
   // v1.249.0 (R-02): work a restart cut off. It waits on the user exactly like
   // the rows above — an update used to end these silently and offer nothing.
-  const interrupted = useInterruptedJobs(15000);
+  const interrupted = useInterruptedJobs(pollMs);
   // v1.353.0 (G52): Build panes whose coding CLI stopped on a question. The
   // same tiny listing the Build page polls (names + state only); a pane that
   // waits is told where the user is, not only on Build. On Build itself the
-  // pane already wears "needs you", so the bell stays quiet there.
-  const panesApi = usePolledApi<unknown>("/terminals/activity", 15000);
-  const pathname = usePathname();
+  // pane already wears "needs you", so the bell stays quiet (and skips polling).
+  const panesApi = usePolledApi<unknown>(
+    onBuildPage(pathname) ? null : "/terminals/activity",
+    pollMs,
+  );
 
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -2739,10 +2746,29 @@ export function NotificationBell() {
     }
   }, [pathname]);
   // Closing the bell ends the link's mark (a later open is an ordinary one).
+  // Opening the bell after >15s idle refreshes all bell sources immediately so
+  // the calm 60s connected cadence never feels stale when clicked.
   const wasOpen = useRef(false);
+  const lastOpenRefreshRef = useRef(Date.now());
+  const reloadCu = cu.reload;
+  const reloadInterrupted = interrupted.reload;
+  const reloadPanes = panesApi.reload;
   useEffect(() => {
+    if (!wasOpen.current && open) {
+      const now = Date.now();
+      if (now - lastOpenRefreshRef.current >= BELL_FALLBACK_POLL_MS) {
+        lastOpenRefreshRef.current = now;
+        reloadCu();
+        diag.reload();
+        runsApi.reload();
+        agentAsksApi.reload();
+        reloadInterrupted();
+        if (!onBuildPage(pathname)) reloadPanes();
+      }
+    }
     if (wasOpen.current && !open) setCardAsk("");
     wasOpen.current = open;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   // Asks answered (or conflicted) from THIS dropdown: suppressed locally so the
@@ -2878,16 +2904,27 @@ export function NotificationBell() {
     setAnsweredBusy((prev) => new Set(prev).add(id));
   };
 
-  // A live `workflow.waiting` event means the polled list is already stale —
-  // refetch right away so the question appears without the up-to-15s lag.
+  // A live `workflow.waiting` or `workflow.completed` event means the polled
+  // list is stale — refetch right away without waiting for the fallback poll.
   const reloadRuns = runsApi.reload;
   const prevWaitingEventId = useRef<string | null>(null);
   useEffect(() => {
-    const latest = events.find((e) => e.type === "workflow.waiting");
+    const latest = events.find(
+      (e) => e.type === "workflow.waiting" || e.type === "workflow.completed",
+    );
     if (!latest || prevWaitingEventId.current === latest.id) return;
     prevWaitingEventId.current = latest.id;
     reloadRuns();
   }, [events, reloadRuns]);
+
+  // A live computer-use run finishing means /computeruse may have changed.
+  const prevCuEventId = useRef<string | null>(null);
+  useEffect(() => {
+    const latest = events.find((e) => e.type === "computeruse.run_finished");
+    if (!latest || prevCuEventId.current === latest.id) return;
+    prevCuEventId.current = latest.id;
+    reloadCu();
+  }, [events, reloadCu]);
 
   const handleAnswered = (ask: WaitingAsk) => {
     setResolvedAsks((prev) => new Set(prev).add(ask.key));
@@ -2903,15 +2940,17 @@ export function NotificationBell() {
     if (!open) setConflicts((c) => (c.length ? [] : c));
   }, [open]);
 
-  // v1.433.0 (A10): an answered review (review.approved / review.rejected,
-  // published by POST /reviews/{id}/approve|reject) means the polled
-  // /diagnostics count is stale too — the badge reads the LARGER of the live
-  // and the polled counts, so without a re-read it stayed up to 15 s after
-  // the answer. Same idiom as the approval refetch above.
+  // v1.433.0 (A10): a review event (requested / approved / rejected) means the
+  // polled /diagnostics count is stale — refetch right away.
   const reloadDiag = diag.reload;
   const prevReviewAnswerId = useRef<string | null>(null);
   useEffect(() => {
-    const latest = events.find((e) => e.type === "review.approved" || e.type === "review.rejected");
+    const latest = events.find(
+      (e) =>
+        e.type === "review.requested" ||
+        e.type === "review.approved" ||
+        e.type === "review.rejected",
+    );
     if (!latest || prevReviewAnswerId.current === latest.id) return;
     prevReviewAnswerId.current = latest.id;
     reloadDiag();

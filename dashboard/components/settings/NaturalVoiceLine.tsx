@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, ApiError, del, get, ijToken, post } from "@/lib/api";
 import { NATURAL_VOICE_CHANGED } from "@/lib/useTTS";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 export interface DownloadView {
   state: "none" | "downloading" | "ready" | "failed" | "cancelled";
@@ -109,9 +110,8 @@ export function NaturalVoiceLine() {
       return;
     }
     wasDownloading.current = true;
-    const id = window.setInterval(() => void load(), DOWNLOAD_POLL_MS);
-    return () => window.clearInterval(id);
-  }, [downloading, load]);
+  }, [downloading]);
+  useVisibleInterval(() => void load(), DOWNLOAD_POLL_MS, downloading);
 
   useEffect(
     () => () => {

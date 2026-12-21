@@ -35,10 +35,15 @@ thread whose loop is running returns ``None`` instead of freezing it.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import io
+import json
 import os
+import queue
 import re
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -114,6 +119,10 @@ WORKER_START_S = 15.0
 LANGUAGES_TIMEOUT_S = 20.0
 
 
+#: Bound on reaping a killed warm worker child.
+REAP_S = 2.0
+
+
 def _worker_argv() -> "list[str]":
     """How to start the worker: the frozen exe's hidden subcommand (served by
     ``packaging/ironjarvis_entry._fast_path``), else this interpreter."""
@@ -122,29 +131,160 @@ def _worker_argv() -> "list[str]":
     return [sys.executable, "-m", "iron_jarvis.ocr_worker"]
 
 
-def _ask_worker(request: dict, timeout: float) -> "dict | None":
-    """One request to a fresh worker; ``None`` on any failure or when the
-    child runs past ``timeout`` (its whole process tree is killed then).
-    BLOCKING — never on the event loop. Never raises."""
-    import json  # noqa: PLC0415
+class _WorkerChild:
+    def __init__(self, proc: Any, argv: "list[str]") -> None:
+        self.proc = proc
+        self.argv = argv
+        self.lines: "queue.Queue[bytes | None]" = queue.Queue()
+        self.fresh = True
+        threading.Thread(target=self._read, name="ocr-worker-out", daemon=True).start()
 
-    from ..core import procs  # noqa: PLC0415
+    def _read(self) -> None:
+        try:
+            for raw in iter(self.proc.stdout.readline, b""):
+                self.lines.put(raw)
+        except Exception:  # noqa: BLE001 — closed pipe ends reader
+            pass
+        finally:
+            self.lines.put(None)
 
-    try:
-        result = procs.run(
-            _worker_argv(),
-            timeout=timeout,
-            input=json.dumps(request).encode("ascii"),
+    def alive(self) -> bool:
+        try:
+            return self.proc.poll() is None
+        except Exception:  # noqa: BLE001
+            return False
+
+
+class _WorkerPool:
+    """Lazy warm persistent OCR worker (mirrors ``voice_speak.SpeakService``)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._child: "_WorkerChild | None" = None
+        self._shutdown_registered = False
+        self.started = 0
+
+    def _end(self, child: "_WorkerChild | None") -> "list[int]":
+        if child is None:
+            return []
+        from ..core import procs  # noqa: PLC0415
+
+        pid = getattr(child.proc, "pid", None)
+        try:
+            procs.kill_tree(child.proc)
+            try:
+                child.proc.wait(timeout=REAP_S)
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                procs.release(child.proc)
+            except Exception:  # noqa: BLE001
+                pass
+            for pipe in (getattr(child.proc, "stdin", None), getattr(child.proc, "stdout", None)):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return [int(pid)] if pid else []
+
+    def _on_end_all(self, session_id: "str | None") -> "list[int]":
+        return self.close() if session_id is None else []
+
+    def _spawn(self, cmd: "list[str]") -> _WorkerChild:
+        from ..core import procs  # noqa: PLC0415
+
+        if not self._shutdown_registered:
+            self._shutdown_registered = True
+            atexit.register(self.close)
+            procs.add_end_hook(self._on_end_all)
+        proc = procs.spawn(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
-    except Exception:  # noqa: BLE001 — a missing program, a refused spawn
+        self.started += 1
+        return _WorkerChild(proc, cmd)
+
+    def _read_answer(self, child: _WorkerChild, budget: float) -> dict:
+        end = time.monotonic() + budget
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            try:
+                raw = child.lines.get(timeout=min(left, 0.25))
+            except queue.Empty:
+                continue
+            if raw is None:
+                raise EOFError
+            try:
+                out = json.loads(raw.decode("ascii", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(out, dict):
+                return out
+
+    def ask(self, request: dict, timeout: float) -> "dict | None":
+        cmd = list(_worker_argv())
+        with self._lock:
+            for attempt in (1, 2):
+                child = self._child
+                if child is not None and (not child.alive() or child.argv != cmd):
+                    self._end(child)
+                    child = self._child = None
+                if child is None:
+                    try:
+                        child = self._child = self._spawn(cmd)
+                    except Exception:  # noqa: BLE001 — missing program, refused spawn
+                        return None
+                was_fresh = child.fresh
+                budget = float(timeout) + (WORKER_START_S if was_fresh else 0.0)
+                try:
+                    child.proc.stdin.write((json.dumps(request) + "\n").encode("ascii"))
+                    child.proc.stdin.flush()
+                    out = self._read_answer(child, budget)
+                except TimeoutError:
+                    self._end(child)
+                    self._child = None
+                    return None
+                except (EOFError, OSError, ValueError):
+                    self._end(child)
+                    self._child = None
+                    if attempt == 1 and not was_fresh:
+                        continue  # warm worker exited on idle or crashed: retry once
+                    return None
+                child.fresh = False
+                return out
         return None
-    if result.timed_out or result.returncode != 0:
-        return None
-    try:
-        out = json.loads(result.stdout.decode("ascii", errors="replace") or "null")
-    except Exception:  # noqa: BLE001
-        return None
-    return out if isinstance(out, dict) else None
+
+    def running(self) -> bool:
+        child = self._child
+        return child is not None and child.alive()
+
+    def close(self) -> "list[int]":
+        with self._lock:
+            child = self._child
+            self._child = None
+            return self._end(child)
+
+
+_POOL = _WorkerPool()
+
+
+def close_worker() -> "list[int]":
+    """Stop the warm OCR worker child if running."""
+    return _POOL.close()
+
+
+def _ask_worker(request: dict, timeout: float) -> "dict | None":
+    """One request to the warm OCR worker (spawned lazily, auto-exits when
+    idle); ``None`` on any failure or when the child runs past ``timeout``
+    (+ ``WORKER_START_S`` on cold start; its whole process tree is killed then).
+    BLOCKING — never on the event loop. Never raises."""
+    return _POOL.ask(request, timeout)
 
 
 def languages() -> "list[str]":
@@ -152,7 +292,7 @@ def languages() -> "list[str]":
     engine, or the worker did not answer). BLOCKING. Never raises."""
     if sys.platform != "win32":
         return []
-    out = _ask_worker({"op": "languages"}, LANGUAGES_TIMEOUT_S)
+    out = _ask_worker({"op": "languages"}, max(5.0, LANGUAGES_TIMEOUT_S - WORKER_START_S))
     langs = (out or {}).get("languages")
     return [str(x) for x in langs] if isinstance(langs, list) else []
 
@@ -173,10 +313,11 @@ def available() -> bool:
 
 
 def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) -> "list[str | None]":
-    """Text Windows OCR reads off each PNG — one worker for the whole batch,
-    ``None`` for a page that failed or ran past ``deadline_s``. The worker is
-    killed after every page's deadline plus its start-up allowance. BLOCKING —
-    call through ``asyncio.to_thread``; inside a running loop it refuses."""
+    """Text Windows OCR reads off each PNG — reuses the warm OCR worker across
+    batches, passing temporary PNG file paths so multi-MB scans avoid base64
+    JSON serialization bloat. ``None`` for a page that failed or ran past
+    ``deadline_s``. BLOCKING — call through ``asyncio.to_thread``; inside a
+    running loop it refuses."""
     if sys.platform != "win32" or not pngs:
         return [None] * len(pngs)
     try:
@@ -184,14 +325,29 @@ def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) 
         return [None] * len(pngs)  # never block a running event loop
     except RuntimeError:
         pass
-    import base64  # noqa: PLC0415
+    out: "dict | None"
+    try:
+        with tempfile.TemporaryDirectory(prefix="ij-ocr-") as tmpdir:
+            paths: list[str] = []
+            for idx, png in enumerate(pngs):
+                p = Path(tmpdir) / f"page-{idx:04d}.png"
+                p.write_bytes(png)
+                paths.append(str(p))
+            request: dict[str, Any] = {
+                "op": "recognize",
+                "image_paths": paths,
+                "deadline_s": deadline_s,
+            }
+            out = _ask_worker(request, deadline_s * len(pngs))
+    except OSError:
+        import base64  # noqa: PLC0415
 
-    request = {
-        "op": "recognize",
-        "pngs": [base64.b64encode(p).decode("ascii") for p in pngs],
-        "deadline_s": deadline_s,
-    }
-    out = _ask_worker(request, timeout=deadline_s * len(pngs) + WORKER_START_S)
+        request = {
+            "op": "recognize",
+            "pngs": [base64.b64encode(p).decode("ascii") for p in pngs],
+            "deadline_s": deadline_s,
+        }
+        out = _ask_worker(request, deadline_s * len(pngs))
     texts = (out or {}).get("texts")
     if not isinstance(texts, list) or len(texts) != len(pngs):
         return [None] * len(pngs)

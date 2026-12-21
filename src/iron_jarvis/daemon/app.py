@@ -791,6 +791,55 @@ async def _event_prune_loop(platform, *, interval_s: float = _EVENT_PRUNE_S) -> 
 _KEPT_TIDY_WAIT_S = 120.0
 
 
+#: Delay before running non-critical boot maintenance sweeps (S4) so cold
+#: startup starts accepting requests immediately without lock/disk contention.
+_BOOT_MAINTENANCE_DELAY_S = 2.0
+
+
+async def _boot_maintenance_sweep(
+    platform, orchestrator, *, delay_s: float | None = None
+) -> None:
+    """S4: offload non-critical boot maintenance sweeps (orphan worktrees,
+    event-log retention, cleared run records past 30 days) off the lifespan
+    critical path and off the event loop. Cancelled cleanly on shutdown."""
+    delay = _BOOT_MAINTENANCE_DELAY_S if delay_s is None else float(delay_s)
+    if delay > 0:
+        await asyncio.sleep(delay)
+    try:  # GC worktrees orphaned by a prior restart (failed/missing sessions)
+        await asyncio.to_thread(orchestrator.prune_orphan_worktrees)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # pragma: no cover - never block or kill the daemon
+        log.debug("boot orphan-worktree prune skipped", exc_info=True)
+    try:  # event-log retention sweep (config.event_retention_days > 0)
+        days = int(getattr(platform.config, "event_retention_days", 0) or 0)
+        if days > 0:
+            from ..core.db import prune_events
+
+            pruned = await asyncio.to_thread(prune_events, platform.engine, days)
+            if pruned:
+                # Surface it — the 90-day default means the first boot after an
+                # upgrade from keep-forever prunes old trace history; don't do it
+                # silently. Set event_retention_days=0 in config.toml to disable.
+                log.warning(
+                    "event-log retention: pruned %d event(s) older than %d days "
+                    "(set event_retention_days=0 to keep forever)",
+                    pruned, days,
+                )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # pragma: no cover - never block or kill the daemon
+        log.debug("boot event-retention prune skipped", exc_info=True)
+    try:  # v1.504.0 (plan 4.2, D7): cleared run records past 30 days
+        from ..maintenance import sweep_cleared_records
+
+        await asyncio.to_thread(sweep_cleared_records, platform.config.home)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # pragma: no cover - never block or kill the daemon
+        log.debug("boot cleared-records sweep skipped", exc_info=True)
+
+
 async def _kept_results_boot_tidy(platform) -> int:
     """ONE pass at start-up over the kept results (``tools/kept_results``),
     off the event loop and off the start-up path. Returns how many were
@@ -1888,35 +1937,9 @@ def create_app(project_root: str | None = None) -> FastAPI:
             TemplateStore(platform.engine).seed_starters()
 
         _rehydrate_step("seed_starter_templates", _seed_templates)
-        _boot_watch.step("prune_orphan_worktrees")
-        try:  # GC worktrees orphaned by a prior restart (failed/missing sessions)
-            orchestrator.prune_orphan_worktrees()
-        except Exception:  # pragma: no cover - never block boot
-            pass
-        _boot_watch.step("event_retention")
-        try:  # event-log retention sweep (config.event_retention_days > 0)
-            days = int(getattr(platform.config, "event_retention_days", 0) or 0)
-            if days > 0:
-                from ..core.db import prune_events
-
-                pruned = prune_events(platform.engine, days)
-                if pruned:
-                    # Surface it — the 90-day default means the first boot after an
-                    # upgrade from keep-forever prunes old trace history; don't do it
-                    # silently. Set event_retention_days=0 in config.toml to disable.
-                    log.warning(
-                        "event-log retention: pruned %d event(s) older than %d days "
-                        "(set event_retention_days=0 to keep forever)",
-                        pruned, days,
-                    )
-        except Exception:  # pragma: no cover - never block boot
-            pass
-        try:  # v1.504.0 (plan 4.2, D7): cleared run records past 30 days
-            from ..maintenance import sweep_cleared_records
-
-            sweep_cleared_records(platform.config.home)
-        except Exception:  # pragma: no cover - never block boot
-            pass
+        # S4: orphan-worktree GC, event-log retention, and cleared-record trash
+        # sweeps run off the lifespan critical path in ``bg_tasks["boot_maintenance"]``
+        # below so cold startup accepts requests immediately.
         _boot_watch.step("arming background loops")
         # Periodic auto-backup safety net — a daily driver shouldn't depend on the
         # user remembering to run `ironjarvis backup`. Disable with
@@ -2259,6 +2282,12 @@ def create_app(project_root: str | None = None) -> FastAPI:
             bg_tasks["repl_sweep"] = asyncio.create_task(_repl_sweep_loop(platform.repl))
         # EVENT RETENTION EVERY DAY (v1.333.0, D12), not only at boot.
         bg_tasks["event_prune"] = asyncio.create_task(_event_prune_loop(platform))
+        # S4: non-critical boot maintenance sweeps (orphan worktrees, event
+        # retention, 30-day cleared-records trash walk) run off the lifespan
+        # critical path and off the event loop, cancelled cleanly on shutdown.
+        bg_tasks["boot_maintenance"] = asyncio.create_task(
+            _boot_maintenance_sweep(platform, orchestrator)
+        )
         # Release 8 of the intelligence plan: the kept results' start-up
         # tidy (what is past its 30 days, and what a reply that never ended
         # left behind) runs BESIDE start-up, never in it: it reads every kept

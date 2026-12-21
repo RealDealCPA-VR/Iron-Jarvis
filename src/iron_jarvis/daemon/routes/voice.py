@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -357,6 +358,35 @@ async def transcribe_clip(
     )
 
 
+#: Serializes lazy Vosk model loading across concurrent ``/voice/wake`` and
+#: ``/voice/stream`` requests so two threads never load duplicate 50–100 MB
+#: Vosk models into RAM at the same time.
+_VOSK_LOAD_LOCK = threading.Lock()
+
+
+def _load_vosk_model(d: Any) -> Any:
+    """Thread-safe lazy Vosk model loader shared by ``/voice/wake`` and
+    ``/voice/stream``. Reuses the cached model on ``d`` when the loader and
+    model path are unchanged, preventing concurrent duplicate loads. BLOCKING:
+    always run through ``asyncio.to_thread``."""
+    with _VOSK_LOAD_LOCK:
+        loader = d._vosk_model
+        path_fn = getattr(d, "_vosk_model_path", None)
+        path = path_fn() if callable(path_fn) else None
+        cache = getattr(d, "_ij_vosk_model_cache", None)
+        if isinstance(cache, dict) and cache.get("loader") is loader and cache.get("path") == path:
+            cached = cache.get("model")
+            if cached is not None:
+                return cached
+        model = loader()
+        if model is not None:
+            try:
+                d._ij_vosk_model_cache = {"loader": loader, "path": path, "model": model}
+            except Exception:  # noqa: BLE001 — read-only deps double
+                pass
+        return model
+
+
 def _recognizer(model: Any) -> Any:
     """A fresh 16 kHz Vosk recognizer for *model*. BLOCKING (the first call
     imports the native library): run it in a worker thread."""
@@ -548,7 +578,10 @@ def register(app: FastAPI, d) -> None:
             await ws.send_json({"paused": why})
             await ws.close()
             return
-        model = await asyncio.to_thread(d._vosk_model)
+        def _vosk_model() -> Any:
+            return _load_vosk_model(d)
+
+        model = await asyncio.to_thread(_vosk_model)
         if model is None:
             await ws.accept()
             await ws.send_json({"error": "offline speech model not available"})
@@ -607,7 +640,10 @@ def register(app: FastAPI, d) -> None:
         # decoder) and each recognizer build run OFF the loop, as the browser
         # panel's dictation does — on the loop they froze every request,
         # terminal and chat stream for that second.
-        model = await asyncio.to_thread(d._vosk_model)
+        def _vosk_model() -> Any:
+            return _load_vosk_model(d)
+
+        model = await asyncio.to_thread(_vosk_model)
         if model is None:
             await ws.accept()
             await ws.send_json({"error": "offline speech model not available"})

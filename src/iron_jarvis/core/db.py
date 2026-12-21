@@ -8,6 +8,7 @@ change.
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import logging
 import threading
@@ -54,7 +55,17 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
         path.parent.mkdir(parents=True, exist_ok=True)
     url = "sqlite://" if is_memory else f"sqlite:///{path}"
     # In-memory engines use a thread-local pool that takes no timeout.
-    pool_kw = {} if is_memory else {"pool_timeout": pool_timeout_for(busy_timeout_ms)}
+    # S4: size the file-backed pool (12 + 16 overflow) so 12-way chat grounding
+    # and concurrent readers never starve behind QueuePool's default 5.
+    pool_kw: dict[str, Any] = (
+        {}
+        if is_memory
+        else {
+            "pool_size": 12,
+            "max_overflow": 16,
+            "pool_timeout": pool_timeout_for(busy_timeout_ms),
+        }
+    )
     engine = create_engine(url, connect_args={"check_same_thread": False}, **pool_kw)
 
     # Harden SQLite for a long-lived daemon with a background-scheduler thread
@@ -68,6 +79,12 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
         try:
             if not is_memory:
                 cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA cache_size=-32000")
+                cur.execute("PRAGMA temp_store=MEMORY")
+                try:
+                    cur.execute("PRAGMA mmap_size=268435456")
+                except Exception:  # noqa: BLE001 — platforms/FS that disallow mmap
+                    pass
             cur.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
             cur.execute("PRAGMA synchronous=NORMAL")
         finally:
@@ -160,6 +177,8 @@ _HOT_INDEXES = (
     # by its kind and by what it is about (motivation/notices).
     ("ix_proposalrecord_kind", "proposalrecord", "kind"),
     ("ix_proposalrecord_subject_key", "proposalrecord", "subject_key"),
+    # S4: /routing/quality filters AgentRun by local provider names/prefixes.
+    ("ix_agentrun_provider", "agentrun", "provider"),
 )
 
 
@@ -486,16 +505,96 @@ def search_index(engine: Engine) -> Any:
         return None
 
 
+#: Metadata key holding ``<schema_fingerprint>:<sqlite_schema_version>`` (S4).
+#: When both the Python metadata/index/migration signature AND SQLite's own
+#: ``PRAGMA schema_version`` (auto-bumped by SQLite on any DDL — CREATE, ALTER,
+#: DROP) still match the stamp, an unchanged restart skips ``create_all`` and
+#: 70+ ``PRAGMA table_info`` scans in ``init_db``.
+SCHEMA_STAMP_KEY = "schema_stamp"
+
+
+def _schema_fingerprint() -> str:
+    """Deterministic digest of every registered table/column, hot index, FTS
+    DDL, and migration version. Any model/index/migration change invalidates
+    the stamp and triggers the full ``init_db`` DDL & reconcile pass."""
+    sig = {
+        "v": SCHEMA_VERSION,
+        "m": sorted(int(k) for k in _MIGRATIONS),
+        "t": [
+            (tname, [(c.name, str(c.type)) for c in tbl.columns])
+            for tname, tbl in sorted(SQLModel.metadata.tables.items())
+        ],
+        "ix": list(_HOT_INDEXES),
+        "fts": (_FTS_TABLE, _FTS_DDL),
+    }
+    raw = json.dumps(sig, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
+def _schema_stamp_matches(engine: Engine, fp: str) -> bool:
+    """True iff *engine* already matches *fp* and SQLite's ``PRAGMA
+    schema_version`` is unchanged since ``init_db`` stamped it (meaning zero
+    out-of-band DDL — including ``ALTER TABLE DROP COLUMN`` or ``DROP TABLE`` —
+    has occurred). Any read error returns False so full init runs safely."""
+    try:
+        with engine.connect() as conn:
+            sv_row = conn.execute(text("PRAGMA schema_version")).first()
+            if not sv_row:
+                return False
+            db_sv = int(sv_row[0])
+            rows = dict(
+                conn.execute(
+                    text(
+                        "SELECT key, value FROM _ironjarvis_meta "
+                        "WHERE key IN (:k_stamp, 'schema_version', :k_older)"
+                    ),
+                    {"k_stamp": SCHEMA_STAMP_KEY, "k_older": OLDER_KEPT_SINCE_KEY},
+                ).all()
+            )
+        return (
+            rows.get(SCHEMA_STAMP_KEY) == f"{fp}:{db_sv}"
+            and rows.get("schema_version") == str(SCHEMA_VERSION)
+            and bool(rows.get(OLDER_KEPT_SINCE_KEY))
+        )
+    except Exception:  # noqa: BLE001 — fresh/uninitialized DB or missing meta table
+        return False
+
+
+def _write_schema_stamp(engine: Engine, fp: str) -> None:
+    """Record ``<fp>:<sqlite_schema_version>`` after full ``init_db`` succeeds.
+    Pure DML (never bumps ``PRAGMA schema_version``). Never raises."""
+    try:
+        _ensure_meta(engine)
+        with engine.begin() as conn:
+            sv_row = conn.execute(text("PRAGMA schema_version")).first()
+            if not sv_row:
+                return
+            stamp = f"{fp}:{int(sv_row[0])}"
+            conn.execute(
+                text(
+                    "INSERT INTO _ironjarvis_meta(key,value) VALUES(:k,:v) "
+                    "ON CONFLICT(key) DO UPDATE SET value=:v"
+                ),
+                {"k": SCHEMA_STAMP_KEY, "v": stamp},
+            )
+    except Exception:  # noqa: BLE001 — a boot never fails on the fast-path stamp
+        logger.debug("could not write schema stamp", exc_info=True)
+
+
 def init_db(engine: Engine) -> None:
     _register_search_models()  # MUST precede create_all + the reconciler
     _register_profile_models()  # ...and so must this one (same failure mode)
     _register_late_models()  # ...and every lazily-created table (v1.151.2)
+    fp = _schema_fingerprint()
+    if _schema_stamp_matches(engine, fp):
+        return
     SQLModel.metadata.create_all(engine)
     _reconcile_additive_columns(engine)
     _ensure_indexes(engine)
     _ensure_fts(engine)
     run_migrations(engine)
     note_older_kept_since(engine)
+    _write_schema_stamp(engine, fp)
 
 
 #: 48-b (idea 48, "Scroll back forever"): when THIS database was first opened

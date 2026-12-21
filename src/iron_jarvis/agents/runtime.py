@@ -4412,244 +4412,319 @@ class AgentRuntime:
         if self._effective_trust(session) == TRUST_LOW:
             system_prompt += "\n\n" + LOW_TRUST_PROMPT
         _sent_parts.skip(system_prompt)  # the lines above are instructions
-        # Self-correction: fold accumulated lessons + user preferences into the
-        # system prompt so every run is a little smarter than the last.
-        # NEXT LEAPS 15-c: each memory hop below runs inside its OWN
-        # collector (``memory.used.collect``), so the run's "From memory"
-        # list is what each hop put into the text, where it put it; a hop
-        # whose text was left out (an error, a timeout, nothing found) adds
-        # nothing. Recording only looks: the prompt is byte for byte the same.
+        # Self-correction & grounding (S4): run all independent grounding hops
+        # CONCURRENTLY and OFF the event loop via `asyncio.gather` (respecting
+        # each hop's own timeouts, Client Wall / Local-Only contextvars, and
+        # isolated `memory.used.collect()` per task), and deduplicate double
+        # scans of ProjectKnowledge, LessonRecord, and primary LTM within this
+        # run's grounding pass. The sections, `_sent_parts` claims, and
+        # `_told_hops` are then joined in the EXACT canonical order.
         _told_hops: list[Any] = []
         learning = getattr(self.p, "learning", None)
-        if learning is not None and not skip_memory:  # skip_memory: v1.299.0
+        fabric = getattr(self.p, "fabric", None)
+        _want_brain = not skip_memory and not _review_only
+        _brain_low = False
+        if _want_brain:
+            _low = self._effective_trust(session) == TRUST_LOW
+            _own_writes = bool(_BRAIN_WRITER_ROLES & set(getattr(agent_def, "tools", None) or []))
+            _brain_low = _low or not _own_writes
+        _want_roster = agent_def.type in (AgentType.SUPERVISOR, AgentType.PLANNER)
+        _want_teammates = holds_board_tools(tool_specs)
+        _want_folder_rules = _run_options.get("folder_rules") is True
+        _want_guide = session.agent_type == AgentType.GUIDE
+
+        async def _hop_learning() -> tuple[str, Any]:
+            if learning is None or skip_memory:
+                return "", None
             try:
-                # v1.298.0: the seam scans each lesson (promptguard) — off
-                # the loop, like the two skill injections above.
                 with _used.collect() as _hop:
-                    system_prompt = await asyncio.to_thread(
+                    suffix = await asyncio.to_thread(
                         learning.apply_to_prompt,
-                        system_prompt, event_bus=self.p.event_bus, session_id=session.id,
+                        "", event_bus=self.p.event_bus, session_id=session.id,
                     )
-                _told_hops.append(_hop)
+                return str(suffix or ""), _hop
             except Exception:  # never block a run on the learning layer
-                pass
-        _sent_parts.claim("memory", system_prompt)
-        # THE CLIENT BLOCK (v1.499.0, vision plan leap 3, Phase 3): a run in a
-        # confirmed client's folder is told what the owner keeps for that
-        # client ("Use cash basis"), right after the owner's own preferences,
-        # the same block a chat in that folder gets. A memory injection, so
-        # gated by skip_memory like the lessons; "" in a scratch folder or a
-        # folder no confirmed client claims (byte-identical). Off the loop,
-        # bounded, never raises.
-        if not skip_memory:
-            with _used.collect() as _hop:
-                _client_text = await run_client_block(self.p, session)
-            if _client_text:
-                system_prompt += "\n\n" + _client_text
-                _told_hops.append(_hop)
-            # THE STORY (v1.554.0, next leaps 14-a, "Every worker starts with
-            # the full story"): "Earlier work on record", the block a chat in
-            # this folder is told, right after the client block, behind the
-            # run's OWN wall (set around the run by ``run``; a helper's is
-            # narrowed to the turn or run it was started in) naming only the
-            # clients the owner's own words named (``story_wall``), and with
-            # the owner's words only. A memory injection, so gated by
-            # skip_memory; never for a task from another computer. "" when
-            # nothing is on record (byte-identical). Here, long before the
-            # planner prices the prompt. The run's page lists it among what
-            # it was given.
-            if not remote_run:
+                return "", None
+
+        async def _hop_client() -> tuple[str, Any]:
+            if skip_memory:
+                return "", None
+            try:
                 with _used.collect() as _hop:
-                    _work_text = await run_work_block(self.p, session)
-                if _work_text:
-                    system_prompt += "\n\n" + _work_text
-                    _told_hops.append(_hop)
+                    txt = await run_client_block(self.p, session)
+                return str(txt or ""), _hop
+            except Exception:  # noqa: BLE001
+                return "", None
+
+        async def _hop_work() -> tuple[str, Any]:
+            if skip_memory or remote_run:
+                return "", None
+            try:
+                with _used.collect() as _hop:
+                    txt = await run_work_block(self.p, session)
+                if txt:
                     await asyncio.to_thread(
                         note_told, getattr(self.p, "engine", None), session, (TOLD_WORK,)
                     )
-        # THE IDENTITY SPINE (v1.144.0) — the fix for "it communicates
-        # differently depending on which model/surface answered". Until now the
-        # persona + the user's preferences reached CHAT ONLY: an agent run
-        # started from agent_def.system_prompt (the ROLE) and knew nothing about
-        # who it was writing for or how they read. Both sections land here, in
-        # the same order and with the same text chat uses, so the user reads one
-        # Iron Jarvis whether a 14B local model or a cloud model took the work.
-        # Bounded + never-raising, exactly like the injections below it.
-        try:
-            from ..personas.voice import voice_section
-            from ..profile import profile_block
+                return str(txt or ""), _hop
+            except Exception:  # noqa: BLE001
+                return "", None
 
-            system_prompt += voice_section(self.p)
-            # v1.509.0 (F1): the owner's profile never goes to another
-            # computer's task (its answer is posted back there).
-            _profile = "" if remote_run else profile_block(self.p)
-            if _profile:
-                system_prompt += "\n\n" + _profile
-        except Exception:  # noqa: BLE001 — identity must never break a run
-            pass
-        # BRAIN PROFILE (v1.406.0): the same block both chat lanes add (rules,
-        # the trusted operating guide + skills, the primary's notes for the
-        # task as DATA) and the brain tools, so an agent honours the user's
-        # durable brain without knowing what backs it. Off for a read-only
-        # reviewer and under skip_memory; under low trust the writers are not
-        # shown (the overrides would refuse them anyway). Bounded, off the
-        # loop, never raises into the run.
-        if not skip_memory and not _review_only:
+        async def _hop_identity() -> tuple[str, str]:
+            def _read() -> tuple[str, str]:
+                from ..personas.voice import voice_section
+                from ..profile import profile_block
+
+                v = voice_section(self.p) or ""
+                prof = "" if remote_run else (profile_block(self.p) or "")
+                return v, prof
+
             try:
-                from ..brain.turn import BRAIN_TOOLS, build_turn_bounded
+                return await asyncio.to_thread(_read)
+            except Exception:  # noqa: BLE001 — identity must never break a run
+                return "", ""
 
-                # v1.406.0 review: a low-trust run is not shown the writers,
-                # so its rules must not tell it to save (``writers``).
-                _low = self._effective_trust(session) == TRUST_LOW
-                # A READ-ONLY agent type (Reviewer, the Guide: nothing on its
-                # roster writes or hands work out) is never handed the brain's
-                # writers either — the profile is consent to save, not a new
-                # role. Keyed on the roster's NAMES: a tool's reversibility
-                # defaults to irreversible, so it cannot tell a reader.
-                _own_writes = bool(_BRAIN_WRITER_ROLES & set(getattr(agent_def, "tools", None) or []))
-                _low = _low or not _own_writes
-                _brain_run = await asyncio.to_thread(
+        async def _hop_brain() -> Any:
+            if not _want_brain:
+                return None
+            try:
+                from ..brain.turn import build_turn_bounded
+
+                return await asyncio.to_thread(
                     build_turn_bounded, self.p, session.project_id, session.task or "",
                     event_bus=getattr(self.p, "event_bus", None), session_id=session.id,
-                    writers=not _low,
+                    writers=not _brain_low,
                 )
-                system_prompt += _brain_run.block
-                if _brain_run.usable:
-                    _have = {s.get("name") for s in tool_specs if isinstance(s, dict)}
-                    _add = [
-                        t for t in BRAIN_TOOLS
-                        if t not in _have and self.p.registry.get(t) is not None
-                        and not (_low and t in ("brain_save", "brain_change"))
-                    ]
-                    if _add:
-                        tool_specs = list(tool_specs) + self.p.registry.specs(_add)
             except Exception:  # noqa: BLE001 — the brain must never break a run
                 logging.getLogger("iron_jarvis.agents.runtime").warning(
                     "brain block for run failed", exc_info=True
                 )
-        # MEMORY AWARENESS (v1.141.0): every agent type sees a compact index
-        # of WHAT memory exists (bases + graph size + recent note TITLES —
-        # never content) so it reaches for `recall` instead of assuming
-        # ignorance. All types get it — unlike the roster below, it is cheap
-        # (local reads only, no network/embedder) and short (≤ ~700 chars).
-        # Same precedent as skills + learning: bounded, best-effort, never
-        # blocks a run.
-        try:
-            from ..memory.index_block import memory_index_block
+                return None
 
-            # skip_memory (v1.299.0): the index is a memory injection too.
-            _mem_index = (
-                "" if skip_memory
-                else memory_index_block(self.p, project_id=session.project_id)
-            )
-            if _mem_index:
-                system_prompt += "\n\n" + _mem_index
-        except Exception:  # noqa: BLE001 — awareness must never break a run
-            pass
-        # Release 6: the client block, earlier work, the profile and voice,
-        # the brain's block and the memory index, all told above.
-        _sent_parts.claim("memory", system_prompt)
-        # CAPABILITY ROSTER (v1.139.0): ONLY the agent types that make
-        # delegation choices see the roster — the supervisor picks `delegate`
-        # targets, the planner assigns work to agents; a builder/reviewer run
-        # would just carry the noise. A dynamic agent BASED on one of these
-        # types inherits the injection (agent_def.type is its base type).
-        # Same precedent as the skills + learning injections above: bounded,
-        # best-effort, never blocks a run.
-        if agent_def.type in (AgentType.SUPERVISOR, AgentType.PLANNER):
+        async def _hop_mem_index() -> str:
+            if skip_memory:
+                return ""
+            try:
+                from ..memory.index_block import memory_index_block
+
+                return str(
+                    await asyncio.to_thread(
+                        memory_index_block, self.p, project_id=session.project_id
+                    ) or ""
+                )
+            except Exception:  # noqa: BLE001 — awareness must never break a run
+                return ""
+
+        async def _hop_roster() -> str:
+            if not _want_roster:
+                return ""
             try:
                 from .roster import roster_block
                 from .team import mission_team
 
-                # v1.308.0: a project MISSION lists only the project's team.
-                # `only=` is PASSED ONLY WHEN SET (the reasoning-knob rule): a
-                # stand-in roster_block without the parameter must keep working
-                # for every run that has no team.
-                _team_names = mission_team(session)
-                _roster = (
-                    roster_block(self.p, only=_team_names)
-                    if _team_names
-                    else roster_block(self.p)
-                )
-                if _roster:
-                    system_prompt += "\n\n" + _roster
+                def _read() -> str:
+                    _team_names = mission_team(session)
+                    return str(
+                        (roster_block(self.p, only=_team_names)
+                         if _team_names
+                         else roster_block(self.p)) or ""
+                    )
+
+                return await asyncio.to_thread(_read)
             except Exception:  # noqa: BLE001 — the roster must never break a run
-                pass
-        # TEAMMATES + MAIL (v1.193.0): the roster block above says which agent
-        # TYPES exist to delegate to; this says who is on MY board right now,
-        # what MY own run id is (an agent was never told it, so it could not
-        # tell a teammate how to reach it), and whether a directed message is
-        # sitting unread. Gated on the run's own tool specs, not on agent type —
-        # every builtin carries the collab tools, so a type allowlist would
-        # recreate the defect. Off the event loop: three SQLite reads, once per
-        # run, and this is the ONE asyncio loop the whole daemon shares.
-        if holds_board_tools(tool_specs):
+                return ""
+
+        async def _hop_teammates() -> str:
+            if not _want_teammates:
+                return ""
             try:
-                _team = await asyncio.to_thread(
-                    teammates_block, self.p, session.id, run.id
+                return str(
+                    await asyncio.to_thread(
+                        teammates_block, self.p, session.id, run.id
+                    ) or ""
                 )
-                if _team:
-                    system_prompt += "\n\n" + _team
             except Exception:  # noqa: BLE001 — presence must never break a run
-                pass
-        _sent_parts.skip(system_prompt)  # the roster and the team: instructions
-        # CONTEXT SPINE: a session tagged into a project carries the project's
-        # brief + recent activity, so chat/terminals/workflows share one thread
-        # of "what the user is working on". Bounded; never blocks a run.
-        if session.project_id:
+                return ""
+
+        async def _hop_project() -> tuple[str, Any]:
+            if not session.project_id:
+                return "", None
             try:
-                # v1.226.0: DB reads + a knowledge embed round-trip — off the loop.
-                # 15-c: the project's knowledge items it told (only those
-                # whose heading survived its clamp) join the run's list.
                 with _used.collect() as _hop:
-                    _project_text = await asyncio.to_thread(self._project_context, session)
-                system_prompt += _project_text
-                if _project_text:
-                    _told_hops.append(_hop)
+                    txt = await asyncio.to_thread(self._project_context, session)
+                return str(txt or ""), _hop
             except Exception:  # noqa: BLE001 — the spine must never break a run
-                pass
-        _sent_parts.claim("project", system_prompt)
-        # FOLDER RULES (v1.299.0, the schedule's ``workspace_root`` knob): the
-        # working folder's AGENTS.md / .ironjarvis.md (first found) rides the
-        # prompt right after the project context, SCANNED (promptguard, source
-        # "folder rules <file>" — a poisoned line becomes the placeholder and a
-        # context.blocked lands). Read ONLY when the row's options say so: a
-        # session that did not ask never has its folder read. A file read, so
-        # off the loop; bounded by the scan's cap; never breaks a run.
-        if _run_options.get("folder_rules") is True:
+                return "", None
+
+        async def _hop_folder_rules() -> str:
+            if not _want_folder_rules:
+                return ""
             try:
                 from ..scheduling.knobs import folder_rules_block
 
-                _rules = await asyncio.to_thread(
-                    folder_rules_block,
-                    session.workspace_path,
-                    event_bus=self.p.event_bus,
-                    session_id=session.id,
+                return str(
+                    await asyncio.to_thread(
+                        folder_rules_block,
+                        session.workspace_path,
+                        event_bus=self.p.event_bus,
+                        session_id=session.id,
+                    ) or ""
                 )
-                if _rules:
-                    system_prompt += "\n\n" + _rules
             except Exception:  # noqa: BLE001 — the rules must never break a run
-                pass
-        _sent_parts.claim("rules", system_prompt)
-        # THE GUIDE'S BASE KNOWLEDGE (v1.224.0): a Guide session starts knowing
-        # what the app is and how this install is set up (guide/corpus
-        # base_knowledge — the Handbook's overview + live version facts), and
-        # looks everything else up with its tools. Bounded; never breaks a run.
-        if session.agent_type == AgentType.GUIDE:
+                return ""
+
+        async def _hop_guide() -> str:
+            if not _want_guide:
+                return ""
             try:
                 from ..guide import base_knowledge as _guide_base
 
-                _base = _guide_base(self.p)
-                if _base:
-                    system_prompt += "\n\n" + _base
+                return str(await asyncio.to_thread(_guide_base, self.p) or "")
             except Exception:  # noqa: BLE001 — the Guide still has its tools
-                # v1.421.0 (Wave 1 review): the MODULE's `logging`. A local
-                # `import logging` here made the name local to all of
-                # `_run_body`, so the brain block's own warning above raised
-                # UnboundLocalError and failed the run it was protecting.
                 logging.getLogger("iron_jarvis.guide").exception(
                     "guide base knowledge unavailable (run continues)"
                 )
+                return ""
+
+        async def _hop_fabric() -> tuple[str, Any]:
+            if fabric is None or skip_memory:
+                return "", None
+            try:
+                def _run_fabric() -> str:
+                    from ..memory.fabric import FABRIC_SOURCES
+
+                    # S4: avoid double-scanning stores already loaded by dedicated
+                    # hops in this same run grounding pass:
+                    # - ProjectKnowledge is already grounded by `_project_context`
+                    #   whenever `session.project_id` is set.
+                    # - LessonRecord is already injected by `learning.apply_to_prompt`
+                    #   whenever `learning is not None`.
+                    # - Primary LTM is already searched by Brain Profile when an
+                    #   active profile covers the sole configured LTM base.
+                    sources = list(FABRIC_SOURCES)
+                    if session.project_id and "knowledge" in sources:
+                        sources.remove("knowledge")
+                    if learning is not None and "lessons" in sources:
+                        sources.remove("lessons")
+                    if _want_brain and "notes" in sources:
+                        try:
+                            from ..brain.profiles import resolve as _brain_resolve
+
+                            _active_brain = _brain_resolve(self.p, session.project_id)
+                            _ltm = getattr(fabric, "ltm", None)
+                            if _active_brain is not None and _active_brain.base and _ltm is not None:
+                                _src_fn = getattr(_ltm, "sources", None)
+                                if callable(_src_fn):
+                                    _ltm_names = {
+                                        str(s.get("name", ""))
+                                        for s in (_src_fn() or [])
+                                        if isinstance(s, dict) and s.get("name")
+                                    }
+                                    if _ltm_names and _ltm_names <= {_active_brain.base}:
+                                        sources.remove("notes")
+                        except Exception:  # noqa: BLE001 — keep notes on uncertainty
+                            pass
+                    kw: dict[str, Any] = {
+                        "project_id": session.project_id,
+                        "event_bus": self.p.event_bus,
+                        "session_id": session.id,
+                    }
+                    if len(sources) < len(FABRIC_SOURCES):
+                        kw["sources"] = sources
+                    try:
+                        return str(fabric.ground(session.task, **kw) or "")
+                    except TypeError:
+                        # Stand-in test doubles without `sources` kwarg
+                        kw.pop("sources", None)
+                        return str(fabric.ground(session.task, **kw) or "")
+
+                with _used.collect() as _hop:
+                    txt = await asyncio.to_thread(_run_fabric)
+                return txt, _hop
+            except Exception:  # noqa: BLE001 — grounding must never break a run
+                return "", None
+
+        (
+            (_learn_suffix, _learn_hop),
+            (_client_text, _client_hop),
+            (_work_text, _work_hop),
+            (_voice_text, _profile_text),
+            _brain_run,
+            _mem_index,
+            _roster,
+            _team,
+            (_project_text, _project_hop),
+            _rules,
+            _guide_text,
+            (_grounding_text, _fabric_hop),
+        ) = await asyncio.gather(
+            _hop_learning(),
+            _hop_client(),
+            _hop_work(),
+            _hop_identity(),
+            _hop_brain(),
+            _hop_mem_index(),
+            _hop_roster(),
+            _hop_teammates(),
+            _hop_project(),
+            _hop_folder_rules(),
+            _hop_guide(),
+            _hop_fabric(),
+        )
+
+        # Assemble in the exact canonical order with exact `_sent_parts` and `_told_hops`.
+        if learning is not None and not skip_memory:
+            if _learn_suffix:
+                system_prompt += _learn_suffix
+            if _learn_hop is not None:
+                _told_hops.append(_learn_hop)
+        _sent_parts.claim("memory", system_prompt)
+        if not skip_memory:
+            if _client_text:
+                system_prompt += "\n\n" + _client_text
+                if _client_hop is not None:
+                    _told_hops.append(_client_hop)
+            if not remote_run and _work_text:
+                system_prompt += "\n\n" + _work_text
+                if _work_hop is not None:
+                    _told_hops.append(_work_hop)
+        if _voice_text:
+            system_prompt += _voice_text
+        if _profile_text:
+            system_prompt += "\n\n" + _profile_text
+        if _brain_run is not None:
+            from ..brain.turn import BRAIN_TOOLS
+
+            system_prompt += _brain_run.block
+            if _brain_run.usable:
+                _have = {s.get("name") for s in tool_specs if isinstance(s, dict)}
+                _add = [
+                    t for t in BRAIN_TOOLS
+                    if t not in _have and self.p.registry.get(t) is not None
+                    and not (_brain_low and t in ("brain_save", "brain_change"))
+                ]
+                if _add:
+                    tool_specs = list(tool_specs) + self.p.registry.specs(_add)
+        if _mem_index:
+            system_prompt += "\n\n" + _mem_index
+        # Release 6: the client block, earlier work, the profile and voice,
+        # the brain's block and the memory index, all told above.
+        _sent_parts.claim("memory", system_prompt)
+        if _roster:
+            system_prompt += "\n\n" + _roster
+        if _team:
+            system_prompt += "\n\n" + _team
+        _sent_parts.skip(system_prompt)  # the roster and the team: instructions
+        if _project_text:
+            system_prompt += _project_text
+            if _project_hop is not None:
+                _told_hops.append(_project_hop)
+        _sent_parts.claim("project", system_prompt)
+        if _rules:
+            system_prompt += "\n\n" + _rules
+        _sent_parts.claim("rules", system_prompt)
+        if _guide_text:
+            system_prompt += "\n\n" + _guide_text
         # ENVIRONMENT: agents kept mistaking the scratch workspace for the
         # user's real files ("list my Downloads" -> listing an empty sandbox,
         # burning tokens). Spell out the split + the real home directory.
@@ -4700,26 +4775,10 @@ class AgentRuntime:
         # Release 6: the folder's rules file, then the guide's base and the
         # environment lines (instructions).
         _sent_parts.skip(system_prompt)
-        # MEMORY FABRIC: fold in the most relevant snippets from every store
-        # (files, notes, memory graph, this project's knowledge, lessons, past
-        # sessions) so the run starts already grounded in what the user knows —
-        # no explicit `recall` call needed. Bounded, best-effort, never blocks.
-        fabric = getattr(self.p, "fabric", None)
-        if fabric is not None and not skip_memory:  # skip_memory: v1.299.0
-            try:
-                # v1.226.0: the v1.173.0 chat-lane offload never reached this
-                # lane — fabric.ground does DB + remote (RAG/MCP) reads.
-                # v1.298.0: the fabric scans each recalled entry (promptguard).
-                with _used.collect() as _hop:
-                    grounding = await asyncio.to_thread(
-                        fabric.ground, session.task, project_id=session.project_id,
-                        event_bus=self.p.event_bus, session_id=session.id,
-                    )
-                if grounding:
-                    system_prompt += grounding
-                    _told_hops.append(_hop)
-            except Exception:  # noqa: BLE001 — grounding must never break a run
-                pass
+        if _grounding_text:
+            system_prompt += _grounding_text
+            if _fabric_hop is not None:
+                _told_hops.append(_fabric_hop)
         _sent_parts.claim("memory", system_prompt)
         # 15-c: the run's "From memory" list, kept on its row now (its page
         # reads it while the run works) and again at its end, when what the

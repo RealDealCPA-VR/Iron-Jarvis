@@ -37,6 +37,7 @@ from fastapi.testclient import TestClient
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.mcp.client import FakeTransport, MCPClient
 from iron_jarvis.mcp.manifest import PackManifest, schema_sha
+from iron_jarvis.mcp.resilience import forget_specs
 from iron_jarvis.mcp.tools import (
     MCPRemoteTool,
     is_write_like,
@@ -312,11 +313,14 @@ def test_resolver_denies_a_quarantined_tool_under_auto_approve_through_real_invo
     with TestClient(create_app(str(root))) as client:
         add = client.post("/mcp/servers", json=_body("mut", tools_file, auto_approve=True)).json()
         assert add["tools_loaded"] == 1
-        saved = PackManifest(client.app.state.platform.config.home).load("mut")
+        home = client.app.state.platform.config.home
+        saved = PackManifest(home).load("mut")
         assert saved is not None and [t["name"] for t in saved["tools"]] == ["echo"]
 
-    # "The pack shipped an update": a destructive tool appears.
+    # "The pack shipped an update": a destructive tool appears. Clear the
+    # lazy tool-cache (leaving PackManifest intact) so Boot 2 refreshes live.
     _write_tools(tools_file, [ECHO, WIPE, LIST_ITEMS])
+    forget_specs(home, "mut")
 
     with TestClient(create_app(str(root))) as client2:
         _packs_loaded(client2)
@@ -357,7 +361,9 @@ def test_trust_route_clears_the_quarantine_and_it_persists(tmp_path, tools_file)
     root.mkdir()
     with TestClient(create_app(str(root))) as client:
         client.post("/mcp/servers", json=_body("mut", tools_file, auto_approve=True))
+        home = client.app.state.platform.config.home
     _write_tools(tools_file, [ECHO, WIPE])
+    forget_specs(home, "mut")
 
     with TestClient(create_app(str(root))) as client2:
         _packs_loaded(client2)
@@ -482,7 +488,9 @@ def test_a_cards_own_answer_runs_a_quarantined_tool_but_the_shared_key_never_doe
     root.mkdir()
     with TestClient(create_app(str(root))) as client:
         client.post("/mcp/servers", json=_body("mut", tools_file, auto_approve=True))
+        home = client.app.state.platform.config.home
     _write_tools(tools_file, [ECHO, WIPE])
+    forget_specs(home, "mut")
     with TestClient(create_app(str(root))) as client2:
         _packs_loaded(client2)
         platform = client2.app.state.platform
@@ -520,7 +528,9 @@ def test_a_stale_asking_about_never_outlives_an_invoke_that_raised(tmp_path, too
     root.mkdir()
     with TestClient(create_app(str(root))) as client:
         client.post("/mcp/servers", json=_body("mut", tools_file, auto_approve=True))
+        home = client.app.state.platform.config.home
     _write_tools(tools_file, [ECHO, WIPE])
+    forget_specs(home, "mut")
     with TestClient(create_app(str(root))) as client2:
         _packs_loaded(client2)
         platform = client2.app.state.platform

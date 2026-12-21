@@ -43,6 +43,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { get, post, ApiError } from "@/lib/api";
 import { useEvents } from "@/lib/useEvents";
 import { ENDPOINT_CHIP, ENDPOINT_CHIP_BUTTON } from "@/components/connections/endpointChip";
@@ -796,12 +797,11 @@ export function EnvelopeRowControls({
   // exit from the measuring state — the /events WebSocket replays no backlog,
   // so a completion that fires during a reconnect gap is gone forever and
   // would wedge the button until a page reload. While measuring, ALSO poll
-  // the GET every 10s (a changed source/probed_at means the probe wrote its
-  // result), and after 3 minutes give up loudly with an honest note instead
-  // of spinning forever.
-  useEffect(() => {
-    if (!measuring) return;
-    const iv = setInterval(async () => {
+  // the GET every 10s while visible (a changed source/probed_at means the probe
+  // wrote its result), and after 3 minutes give up loudly with an honest note
+  // instead of spinning forever.
+  useVisibleInterval(() => {
+    void (async () => {
       try {
         const d = await get<EnvelopeData>(envelopeUrl(provider, model));
         const p = d?.profile;
@@ -815,17 +815,19 @@ export function EnvelopeRowControls({
       } catch {
         /* daemon hiccup — keep polling until the cap */
       }
-    }, pollMs);
+    })();
+  }, pollMs, measuring);
+  useEffect(() => {
+    if (!measuring) return;
     const to = setTimeout(() => {
       setMeasuring(false);
       setError("Measuring finished or timed out. Refresh to see the latest.");
       reload();
     }, timeoutMs);
     return () => {
-      clearInterval(iv);
       clearTimeout(to);
     };
-  }, [measuring, provider, model, reload, pollMs, timeoutMs]);
+  }, [measuring, reload, timeoutMs]);
 
   if (!model) return null;
 

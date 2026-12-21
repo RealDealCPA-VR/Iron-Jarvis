@@ -18,6 +18,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Mic } from "lucide-react";
 import { Card, ErrorNote } from "@/components/ui";
 import { ApiError, del, get, post } from "@/lib/api";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 export interface SpeechModelView {
   name: string;
@@ -65,11 +66,7 @@ export function SpeechModelCard() {
   }, [load]);
 
   const running = v?.state === "downloading" || v?.state === "unpacking";
-  useEffect(() => {
-    if (!running) return;
-    const id = window.setInterval(() => void load(), SPEECH_POLL_MS);
-    return () => window.clearInterval(id);
-  }, [running, load]);
+  useVisibleInterval(() => void load(), SPEECH_POLL_MS, running);
 
   const press = useCallback(
     async (fn: () => Promise<SpeechModelView>) => {

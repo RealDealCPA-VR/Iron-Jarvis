@@ -32,6 +32,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LogIn } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { LoaderInline } from "@/components/ui";
 import {
   SIGN_IN_POLL_MS,
@@ -150,6 +151,7 @@ export function SignInPress({
     }
   }
 
+  const checkRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     if (phase !== "waiting") return;
     let live = true;
@@ -180,17 +182,16 @@ export function SignInPress({
         asking = false;
       }
     }
-    const id = window.setInterval(() => void check(), SIGN_IN_POLL_MS);
+    checkRef.current = check;
     const onFocus = () => void check();
     window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
     return () => {
       live = false;
-      window.clearInterval(id);
+      checkRef.current = async () => {};
       window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
     };
   }, [phase, path, who]);
+  useVisibleInterval(() => void checkRef.current(), SIGN_IN_POLL_MS, phase === "waiting");
 
   if (phase === "done") {
     return (

@@ -26,10 +26,11 @@
  *    Edge itself starts when a task needs it and closes after a few idle
  *    minutes.
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow } from "lucide-react";
 import { ApiError, del, get, patch, post, put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Button, Card, ConfirmButton } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { JarvisRecorder } from "@/components/browser/JarvisRecorder";
@@ -146,32 +147,34 @@ export function JarvisBrowserCard() {
   // or Jarvis may use it (so a task that starts Edge shows here). Someone who
   // does nothing (Jarvis may not use it, Edge not running) fetches nothing.
   const watching = onScreen && (running || access !== "off");
+  const watchingRef = useRef(watching);
+  watchingRef.current = watching;
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+  const fetchView = useCallback(async () => {
+    try {
+      const got = await get<JarvisView>("/browser/jarvis/view");
+      if (!aliveRef.current || !watchingRef.current) return;
+      setView(got);
+      // Edge started or stopped, or the user closed the window in Edge:
+      // read the whole card again (its sites and tab count too).
+      if (Boolean(got.running) !== held.current.running || Boolean(got.window_open) !== held.current.windowOpen) {
+        reload();
+      }
+    } catch {
+      /* the card's own line says what is wrong */
+    }
+  }, [reload]);
   useEffect(() => {
     if (!watching) return;
-    let stop = false;
-    const fetchView = async () => {
-      try {
-        const got = await get<JarvisView>("/browser/jarvis/view");
-        if (stop) return;
-        setView(got);
-        // Edge started or stopped, or the user closed the window in Edge:
-        // read the whole card again (its sites and tab count too).
-        if (Boolean(got.running) !== held.current.running || Boolean(got.window_open) !== held.current.windowOpen) {
-          reload();
-        }
-      } catch {
-        /* the card's own line says what is wrong */
-      }
-    };
     void fetchView();
-    const every = window.setInterval(() => {
-      if (document.visibilityState === "visible") void fetchView();
-    }, VIEW_EVERY_MS);
-    return () => {
-      stop = true;
-      window.clearInterval(every);
-    };
-  }, [watching, reload]);
+  }, [watching, fetchView]);
+  useVisibleInterval(() => void fetchView(), VIEW_EVERY_MS, watching);
 
   async function act(what: string, fn: () => Promise<unknown>, done: string, fallback: string) {
     if (busy) return;

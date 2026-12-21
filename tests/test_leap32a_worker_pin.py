@@ -102,7 +102,8 @@ def test_the_frozen_app_can_start_the_child(monkeypatch):
     assert O._worker_argv() == [sys.executable, "office-worker"]
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     assert O._worker_argv() == [sys.executable, "-m", "iron_jarvis.office_worker"]
-    assert "procs.run(_worker_argv()" in _text(SRC / "documents" / "office_live.py"), "the child starts through core/procs, bounded"
+    live_src = _text(SRC / "documents" / "office_live.py")
+    assert "procs.spawn(" in live_src and "procs.kill_tree(" in live_src, "the child starts through core/procs, bounded"
 
 
 def test_the_child_answers_one_json_line_without_looking_at_any_app():

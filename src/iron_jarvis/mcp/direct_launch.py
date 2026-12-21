@@ -128,8 +128,12 @@ _NPM_SPEC_RX = re.compile(
 _SEMVER_RX = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _UV_SPEC_RX = re.compile(
     r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[A-Za-z0-9._,-]+\])?"
-    r"(?:@(?P<at>latest|\d[0-9A-Za-z.]*)|==(?P<eq>\d[0-9A-Za-z.]*))?$"
+    r"(?:@(?P<at>latest|\d[0-9A-Za-z._-]*)|==(?P<eq>\d[0-9A-Za-z._-]*))?$"
 )
+_UV_BIN_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+#: Bounded scan cap for uv's ``archive-v0`` cache directory when resolving a
+#: pinned ``uvx`` spec directly without a prior launcher ask.
+_UV_ARCHIVE_SCAN_CAP = 2000
 #: npm's cmd-shim for a bin run by ``node`` (npm 10, cmd-shim 6): the line
 #: that runs the target, with NO extra arguments between program and file.
 _SHIM_RUN_RX = re.compile(
@@ -199,14 +203,27 @@ class LaunchSpec:
     cwd: str | None = None
     env: dict[str, str] | None = field(default=None, compare=False, repr=False)
     key: str = ""
+    #: Optional console-script entry point name when ``uvx --from pkg==ver cmd``
+    #: names a command distinct from the distribution name.
+    entry: str = ""
+
+    @property
+    def exe_name(self) -> str:
+        """Executable stem to run inside a uv environment."""
+        return self.entry or self.name
+
+    @property
+    def pinned(self) -> bool:
+        """True when the spec pins an exact version (not unpinned / ``latest``)."""
+        return bool(self.version) and self.version != "latest"
 
     @property
     def fresh(self) -> bool:
         """The launcher re-checks for a newer version on every start, so the
         answer is asked again once it is a day old. npx only does that for a
-        spec with no version or ``latest``; uv re-resolves every time."""
+        spec with no version or ``latest``; uv re-resolves unpinned specs."""
         if self.kind == "uvx":
-            return True
+            return not self.pinned
         return self.version in ("", "latest")
 
     @property
@@ -228,12 +245,15 @@ _KEY_ENV_RX = re.compile(
 
 
 def _key_for(kind: str, launcher: str, launcher_args: tuple[str, ...], spec: str,
-             cwd: str | None, env: dict[str, str]) -> str:
+             cwd: str | None, env: dict[str, str], *, entry: str = "") -> str:
     """One pack's identity for its answer: launcher, spec, working folder and
     the environment entries that change resolution — HASHED (never the raw
     environment, which can hold keys)."""
     h = hashlib.sha256()
-    for part in (kind, _norm(launcher), " ".join(launcher_args), spec, _norm(cwd or os.getcwd())):
+    parts = [kind, _norm(launcher), " ".join(launcher_args), spec, _norm(cwd or os.getcwd())]
+    if entry:
+        parts.append(f"entry={entry}")
+    for part in parts:
         h.update(part.encode("utf-8", "replace") + b"\0")
     for k in sorted(k for k in env if _KEY_ENV_RX.match(k)):
         h.update(f"{k.upper()}={env[k]}".encode("utf-8", "replace") + b"\0")
@@ -286,8 +306,44 @@ def parse(
         launcher_args, argv = ("tool", "run"), argv[2:]
     elif stem not in _UVX_STEMS:
         return None
-    if not argv or argv[0].startswith("-"):
-        return None  # uvx options (--from, --python, …): the launcher decides
+    if not argv:
+        return None
+    entry = ""
+    if argv[0] == "--from" or argv[0].startswith("--from="):
+        # Phase 2 S5: accept pinned ``--from pkg==ver cmd [args...]`` /
+        # ``--from=pkg==ver cmd [args...]`` so pinned uvx packs bypass the
+        # ~158 MB uvx launcher wrapper. Unpinned ``--from`` or any other uvx
+        # flag still defers to uvx.
+        if argv[0] == "--from":
+            if len(argv) < 3:
+                return None
+            spec = argv[1]
+            cmd_name = argv[2]
+            rest_args = tuple(argv[3:])
+        else:
+            if len(argv) < 2:
+                return None
+            spec = argv[0].split("=", 1)[1]
+            cmd_name = argv[1]
+            rest_args = tuple(argv[2:])
+        if not _UV_BIN_RX.match(cmd_name):
+            return None
+        m = _UV_SPEC_RX.match(spec)
+        if not m:
+            return None
+        version = m.group("at") or m.group("eq") or ""
+        if not version or version == "latest":
+            return None  # unpinned --from: let uvx decide
+        entry = cmd_name
+        return LaunchSpec(
+            kind="uvx", launcher=command, launcher_args=launcher_args, spec=spec,
+            name=m.group("name"), version=version, server_args=rest_args,
+            cwd=cwd, env=env,
+            key=_key_for("uvx", command, launcher_args, spec, cwd, view, entry=entry),
+            entry=entry,
+        )
+    if argv[0].startswith("-"):
+        return None  # other uvx options (--python, --with, …): the launcher decides
     spec = argv[0]
     m = _UV_SPEC_RX.match(spec)
     if not m:
@@ -611,6 +667,134 @@ def _uv_tool_dirs(env: dict[str, str]) -> list[Path]:
     return out
 
 
+def _uv_cache_dirs(env: dict[str, str]) -> list[Path]:
+    """Candidate uv cache roots (``UV_CACHE_DIR``, ``XDG_CACHE_HOME/uv``,
+    ``LOCALAPPDATA/uv/cache``), de-duplicated in priority order."""
+    up = {k.upper(): v for k, v in env.items()}
+    raw: list[Path] = []
+    if up.get("UV_CACHE_DIR"):
+        raw.append(Path(up["UV_CACHE_DIR"]))
+    if up.get("XDG_CACHE_HOME"):
+        raw.append(Path(up["XDG_CACHE_HOME"]) / "uv")
+    if up.get("LOCALAPPDATA"):
+        raw.append(Path(up["LOCALAPPDATA"]) / "uv" / "cache")
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in raw:
+        key = _norm(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def _uv_exe_for(spec: LaunchSpec) -> str:
+    """Path to ``uv.exe`` beside the configured launcher when present."""
+    launcher = Path(spec.launcher)
+    if launcher.name.lower() == "uv.exe" and launcher.is_file():
+        return str(launcher)
+    sibling = launcher.with_name("uv.exe")
+    if sibling.is_file():
+        return str(sibling)
+    return ""
+
+
+def _verify_uv_prefix(prefix: Path, spec: LaunchSpec) -> tuple[Path, str] | None:
+    """Return ``(exe_path, installed_version)`` iff *prefix* is a valid uv venv
+    holding the exact pinned version of *spec* and its entry-point binary."""
+    exe = prefix / "Scripts" / f"{spec.exe_name}.exe"
+    if not exe.is_file() or not (prefix / "pyvenv.cfg").is_file():
+        return None
+    versions = _dist_versions(prefix, spec.name)
+    if len(versions) != 1:
+        return None
+    if not _uv_same_version(versions[0], spec.version):
+        return None
+    return exe, versions[0]
+
+
+def _resolve_uvx_direct(spec: LaunchSpec) -> DirectPlan | None:
+    """Resolve a PINNED ``uvx`` spec (``pkg==ver`` or ``--from pkg==ver cmd``)
+    directly to its cached entry-point executable in uv's tool or ``archive-v0``
+    cache directories, without waiting for a prior launcher ask.
+
+    Returns ``None`` whenever no verified matching binary is present on disk
+    (so the caller falls back cleanly to normal ``uvx`` invocation).
+    """
+    if spec.kind != "uvx" or not spec.pinned:
+        return None
+    view = _env_view(spec.env)
+    uv_bin = _uv_exe_for(spec)
+    extra_env = (("UV", uv_bin),) if uv_bin else ()
+    name_variants = list(dict.fromkeys([
+        spec.name,
+        re.sub(r"[_]+", "-", spec.name).lower(),
+        spec.name.lower(),
+    ]))
+
+    # 1. Check uv's persistent tool installs first. If the tool is installed
+    #    under a DIFFERENT version, stay conservative and defer to uvx.
+    for tools_dir in _uv_tool_dirs(view):
+        for cand_name in name_variants:
+            installed = tools_dir / cand_name
+            if not installed.is_dir():
+                continue
+            verified = _verify_uv_prefix(installed, spec)
+            if verified is not None:
+                exe, ver = verified
+                return DirectPlan(
+                    spec=spec,
+                    argv=(str(exe), *spec.server_args),
+                    target=str(exe),
+                    version=ver,
+                    path_prepend=(str(installed / "Scripts"),),
+                    extra_env=extra_env,
+                )
+            # Tool exists for this package with a different version/layout:
+            # don't bypass uvx against an archive copy.
+            return None
+
+    # 2. Scan uv's ``archive-v0`` cached tool environments for an exact match.
+    best: tuple[int, Path, Path, str] | None = None
+    scanned = 0
+    for cache_dir in _uv_cache_dirs(view):
+        archive_root = cache_dir / "archive-v0"
+        try:
+            entries = list(archive_root.iterdir())
+        except OSError:
+            continue
+        for env_dir in entries:
+            if scanned >= _UV_ARCHIVE_SCAN_CAP:
+                break
+            scanned += 1
+            if not env_dir.is_dir():
+                continue
+            verified = _verify_uv_prefix(env_dir, spec)
+            if verified is None:
+                continue
+            exe, ver = verified
+            try:
+                mtime_ns = exe.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            if best is None or mtime_ns > best[0]:
+                best = (mtime_ns, env_dir, exe, ver)
+        if best is not None:
+            break
+
+    if best is None:
+        return None
+    _, prefix, exe, ver = best
+    return DirectPlan(
+        spec=spec,
+        argv=(str(exe), *spec.server_args),
+        target=str(exe),
+        version=ver,
+        path_prepend=(str(prefix / "Scripts"),),
+        extra_env=extra_env,
+    )
+
+
 def _dist_versions(prefix: Path, name: str) -> list[str]:
     want = re.sub(r"[-_.]+", "_", name).lower()
     site = prefix / "Lib" / "site-packages"
@@ -655,9 +839,9 @@ def _plan_uvx(spec: LaunchSpec, rec: dict[str, Any]) -> "tuple[DirectPlan | None
         return None, _stale("the kept answer is not complete")
     if not (prefix / "pyvenv.cfg").is_file():
         return None, _stale("uv's environment for the package is gone")
-    exe = prefix / "Scripts" / f"{spec.name}.exe"
+    exe = prefix / "Scripts" / f"{spec.exe_name}.exe"
     if not exe.is_file():
-        return None, _stale(f"uv's environment has no {spec.name}.exe")
+        return None, _stale(f"uv's environment has no {spec.exe_name}.exe")
     versions = _dist_versions(prefix, spec.name)
     if len(versions) != 1:
         return None, _stale(f"uv's environment does not hold exactly one {spec.name}")
@@ -693,12 +877,20 @@ def _plan(spec: LaunchSpec | None, *, now: float | None = None) -> "tuple[Direct
     if not enabled():
         return None, "direct starts are turned off"
     rec = record_for(spec)
-    if rec is None:
-        return None, f"{spec.launcher_name} has not been asked yet"
     when = time.time() if now is None else now
-    failed_at = float(rec.get("failed_at") or 0)
-    if failed_at and when - failed_at < FAILED_HOLD_S:
-        return None, "its direct start failed recently"
+    if rec is not None:
+        failed_at = float(rec.get("failed_at") or 0)
+        if failed_at and when - failed_at < FAILED_HOLD_S:
+            return None, "its direct start failed recently"
+    if rec is None:
+        if spec.kind == "uvx" and spec.pinned:
+            try:
+                direct = _resolve_uvx_direct(spec)
+            except Exception:  # noqa: BLE001 — never a guess: uvx decides
+                direct = None
+            if direct is not None:
+                return direct, ""
+        return None, f"{spec.launcher_name} has not been asked yet"
     if rec.get("outdated"):
         # The read-only daily check saw a different version than the copy in
         # npx's cache: this start goes through npx, which upgrades at START
@@ -706,6 +898,16 @@ def _plan(spec: LaunchSpec | None, *, now: float | None = None) -> "tuple[Direct
         return None, _stale(f"version {rec['outdated']} is out; npx updates it on this start")
     if rec.get("kind") != spec.kind:
         return None, _stale("the kept answer is for another launcher")
+    if spec.kind == "uvx" and "prefix" not in rec and spec.pinned:
+        # Expired hold record created by a failed probed direct start: retry
+        # direct resolution from uv's cache/tool dirs.
+        try:
+            direct = _resolve_uvx_direct(spec)
+        except Exception:  # noqa: BLE001
+            direct = None
+        if direct is not None:
+            return direct, ""
+        return None, f"{spec.launcher_name} has not been asked yet"
     try:
         return (_plan_npx if spec.kind == "npx" else _plan_uvx)(spec, rec)
     except Exception as exc:  # noqa: BLE001 — never a guess: the launcher decides
@@ -828,9 +1030,13 @@ def _same_target(a: dict[str, Any], b: dict[str, Any]) -> bool:
 def note_direct_failed(spec: LaunchSpec, why: str, *, now: float | None = None) -> None:
     """A direct start did not answer: hold this pack on its launcher."""
     with _LOCK:
-        rec = _load().get(spec.key)
+        records = _load()
+        rec = records.get(spec.key)
         if rec is None:
-            return
+            if not (spec.kind == "uvx" and spec.pinned):
+                return
+            rec = {"kind": spec.kind, "spec": spec.spec}
+            records[spec.key] = rec
         rec["failed_at"] = time.time() if now is None else now
         rec["failed_why"] = (why or "")[:300]
         _save()

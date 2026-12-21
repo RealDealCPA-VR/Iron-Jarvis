@@ -931,6 +931,148 @@ function setStartAtLoginFromMenu(enabled) {
   }
 }
 
+// --- Shared config.toml cache + watcher (S1: collapse 3×15s disk polls) ---
+// Desktop switches, talk key, and voice switches all read the same two files
+// (<home>/config.toml and ~/.ironjarvis/config.toml). Instead of 3 separate
+// 15s fs.readFileSync loops, cache each file's text by (mtimeMs, size) and
+// watch the parent directories with ONE shared fs.watch (debounced) + ONE
+// calm 60s fallback stat check.
+const CONFIG_WATCH_FALLBACK_MS = 60000;
+const CONFIG_WATCH_DEBOUNCE_MS = 150;
+const _configTextCache = new Map(); // file -> { mtimeMs, size, text }
+const _configWatchListeners = new Set();
+const _configWatchers = [];
+let _configWatchStarted = false;
+let _configWatchFallbackTimer = null;
+let _configWatchDebounceTimer = null;
+
+function readConfigTextCached(file) {
+  if (!file) return null;
+  try {
+    const st = fs.statSync(file);
+    const hit = _configTextCache.get(file);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.text;
+    const text = fs.readFileSync(file, "utf8");
+    _configTextCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, text });
+    return text;
+  } catch {
+    _configTextCache.delete(file);
+    return null;
+  }
+}
+
+function _notifyConfigWatchListeners() {
+  for (const fn of _configWatchListeners) {
+    try {
+      fn();
+    } catch {
+      /* each sync logs its own errors */
+    }
+  }
+}
+
+function _scheduleConfigWatchNotify() {
+  if (_configWatchDebounceTimer) clearTimeout(_configWatchDebounceTimer);
+  _configWatchDebounceTimer = setTimeout(() => {
+    _configWatchDebounceTimer = null;
+    _notifyConfigWatchListeners();
+  }, CONFIG_WATCH_DEBOUNCE_MS);
+  if (_configWatchDebounceTimer && typeof _configWatchDebounceTimer.unref === "function") {
+    _configWatchDebounceTimer.unref();
+  }
+}
+
+function _configFilesChanged() {
+  const files = [path.join(updateChannelHome() || "", "config.toml"), globalConfigFile()].filter(Boolean);
+  let changed = false;
+  for (const file of files) {
+    try {
+      const st = fs.statSync(file);
+      const hit = _configTextCache.get(file);
+      if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) changed = true;
+    } catch {
+      if (_configTextCache.has(file)) {
+        _configTextCache.delete(file);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function _ensureConfigWatcher() {
+  if (_configWatchStarted) return;
+  _configWatchStarted = true;
+  const dirs = new Set();
+  const home = updateChannelHome();
+  if (home) dirs.add(home);
+  const glob = globalConfigFile();
+  if (glob) dirs.add(path.dirname(glob));
+  for (const dir of dirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const w = fs.watch(dir, { persistent: false }, (_ev, filename) => {
+        if (!filename || String(filename).toLowerCase() === "config.toml") {
+          _scheduleConfigWatchNotify();
+        }
+      });
+      w.on("error", () => {
+        /* fallback timer covers it */
+      });
+      _configWatchers.push(w);
+    } catch {
+      /* directory unavailable — fallback timer covers it */
+    }
+  }
+  // Calm 60s fallback: only re-reads when mtime/size actually changed, or when
+  // active wake-word CPU/lock sampling or a pending tray push needs a tick.
+  _configWatchFallbackTimer = setInterval(() => {
+    if (shuttingDown || isQuitting) return;
+    if (_configFilesChanged()) {
+      _notifyConfigWatchListeners();
+      return;
+    }
+    try {
+      if (typeof wakeState !== "undefined" && wakeState && wakeState.wanted) syncVoiceSwitches();
+    } catch {
+      /* ignore */
+    }
+    try {
+      const st = readAppSwitchState();
+      if (st && st.pending && Object.keys(st.pending).length > 0) syncDesktopSwitches();
+    } catch {
+      /* ignore */
+    }
+  }, CONFIG_WATCH_FALLBACK_MS);
+  if (_configWatchFallbackTimer && typeof _configWatchFallbackTimer.unref === "function") {
+    _configWatchFallbackTimer.unref();
+  }
+}
+
+function watchConfigFiles(fn) {
+  _configWatchListeners.add(fn);
+  _ensureConfigWatcher();
+}
+
+function closeConfigWatchers() {
+  if (_configWatchDebounceTimer) {
+    clearTimeout(_configWatchDebounceTimer);
+    _configWatchDebounceTimer = null;
+  }
+  if (_configWatchFallbackTimer) {
+    clearInterval(_configWatchFallbackTimer);
+    _configWatchFallbackTimer = null;
+  }
+  for (const w of _configWatchers.splice(0)) {
+    try {
+      w.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  _configWatchStarted = false;
+}
+
 // --- The desktop app's own switches, in Iron Jarvis's settings (v1.438.0) --
 // The chat-first plan's Wave 4 (decision D5): "Start Iron Jarvis with
 // Windows" and "Keep running in the background when I close the window" are
@@ -999,10 +1141,16 @@ function readDesktopAppSettings(homeDir, globalFile = globalConfigFile()) {
   for (const file of [path.join(homeDir || "", "config.toml"), globalFile]) {
     if (!file) continue;
     let text = "";
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch {
-      continue; /* no such file: the next layer */
+    if (typeof readConfigTextCached === "function") {
+      const cached = readConfigTextCached(file);
+      if (cached === null) continue;
+      text = cached;
+    } else {
+      try {
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue; /* no such file: the next layer */
+      }
     }
     for (const key of DESKTOP_SWITCH_KEYS) {
       if (out[key] === null) out[key] = desktopSwitchSetting(text, key);
@@ -1227,7 +1375,11 @@ function syncDesktopSwitches({ push = true } = {}) {
 
 function installDesktopSwitches() {
   syncDesktopSwitches();
-  setInterval(syncDesktopSwitches, DESKTOP_SWITCHES_POLL_MS);
+  if (typeof watchConfigFiles === "function") {
+    watchConfigFiles(syncDesktopSwitches);
+  } else {
+    setInterval(syncDesktopSwitches, DESKTOP_SWITCHES_POLL_MS);
+  }
 }
 
 //: v1.310.0: how long after the FIRST launch before the question may come.
@@ -3335,6 +3487,162 @@ function daemonRequest(method, apiPath, body) {
   });
 }
 
+// --- Shared /events WebSocket for main-process watchers (S1) ----------------
+// One lightweight WebSocket to the daemon's /events bus so desktopTaskTick,
+// installAskWatcher, and installKeepAwake react immediately to relevant events
+// and back off their fallback timers to 60s while idle and connected.
+const DAEMON_EVENTS_RETRY_BASE_MS = 2500;
+const DAEMON_EVENTS_RETRY_CAP_MS = 30000;
+const _daemonEventListeners = new Set();
+const _daemonEventConnectListeners = new Set();
+let _daemonEventsWs = null;
+let _daemonEventsConnected = false;
+let _daemonEventsLastId = "";
+let _daemonEventsAttempts = 0;
+let _daemonEventsRetryTimer = null;
+let _daemonEventsStarted = false;
+
+function daemonEventsConnected() {
+  return _daemonEventsConnected;
+}
+
+function onDaemonEvent(onEvent, onReconnect) {
+  if (typeof onEvent === "function") _daemonEventListeners.add(onEvent);
+  if (typeof onReconnect === "function") _daemonEventConnectListeners.add(onReconnect);
+}
+
+function isAskTriggerEvent(ev) {
+  const type = ev && typeof ev.type === "string" ? ev.type : "";
+  if (!type) return false;
+  if (type.startsWith("approval.") || type.startsWith("terminal.") || type.startsWith("pane.")) return true;
+  if (typeof RUN_OUTCOME_AUDIT_TYPES === "string" && RUN_OUTCOME_AUDIT_TYPES.split(",").includes(type)) return true;
+  return false;
+}
+
+function isKeepAwakeTriggerEvent(ev) {
+  const type = ev && typeof ev.type === "string" ? ev.type : "";
+  if (!type) return false;
+  return (
+    type === "desktop.acting" ||
+    type.startsWith("chat.") ||
+    type.startsWith("session.") ||
+    type.startsWith("workflow.") ||
+    type.startsWith("build.") ||
+    type.startsWith("terminal.") ||
+    type.startsWith("settings.") ||
+    type.startsWith("night.") ||
+    type.startsWith("mission.") ||
+    type.startsWith("browser.") ||
+    type.startsWith("approval.")
+  );
+}
+
+function _scheduleDaemonEventsRetry() {
+  if (shuttingDown || isQuitting || !_daemonEventsStarted) return;
+  if (_daemonEventsRetryTimer) clearTimeout(_daemonEventsRetryTimer);
+  const delay = Math.min(DAEMON_EVENTS_RETRY_CAP_MS, DAEMON_EVENTS_RETRY_BASE_MS * Math.pow(2, _daemonEventsAttempts));
+  _daemonEventsAttempts += 1;
+  _daemonEventsRetryTimer = setTimeout(() => {
+    _daemonEventsRetryTimer = null;
+    _connectDaemonEvents();
+  }, delay);
+  if (_daemonEventsRetryTimer && typeof _daemonEventsRetryTimer.unref === "function") {
+    _daemonEventsRetryTimer.unref();
+  }
+}
+
+function _connectDaemonEvents() {
+  if (shuttingDown || isQuitting || !_daemonEventsStarted || _daemonEventsWs) return;
+  const WS = typeof WebSocket === "function" ? WebSocket : null;
+  if (!WS) return;
+  const params = [];
+  if (authToken) params.push(`token=${encodeURIComponent(authToken)}`);
+  if (_daemonEventsLastId) params.push(`since=${encodeURIComponent(_daemonEventsLastId)}`);
+  const qs = params.length ? `?${params.join("&")}` : "";
+  let ws;
+  try {
+    ws = new WS(`ws://127.0.0.1:${DAEMON_PORT}/events${qs}`);
+  } catch {
+    _scheduleDaemonEventsRetry();
+    return;
+  }
+  _daemonEventsWs = ws;
+  ws.onopen = () => {
+    if (ws !== _daemonEventsWs) return;
+    const reconnected = _daemonEventsAttempts > 0;
+    _daemonEventsAttempts = 0;
+    _daemonEventsConnected = true;
+    if (reconnected) {
+      for (const fn of _daemonEventConnectListeners) {
+        try {
+          fn();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+  ws.onmessage = (ev) => {
+    if (ws !== _daemonEventsWs) return;
+    let data = null;
+    try {
+      data = JSON.parse(String(ev && ev.data));
+    } catch {
+      return;
+    }
+    if (!data || typeof data !== "object") return;
+    if (typeof data.id === "string" && data.id) _daemonEventsLastId = data.id;
+    for (const fn of _daemonEventListeners) {
+      try {
+        fn(data);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  ws.onclose = () => {
+    if (ws !== _daemonEventsWs) return;
+    _daemonEventsWs = null;
+    _daemonEventsConnected = false;
+    _scheduleDaemonEventsRetry();
+  };
+  ws.onerror = () => {
+    try {
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+  };
+}
+
+function installDaemonEvents() {
+  if (_daemonEventsStarted) return;
+  _daemonEventsStarted = true;
+  _connectDaemonEvents();
+}
+
+function closeDaemonEvents() {
+  _daemonEventsStarted = false;
+  _daemonEventsConnected = false;
+  if (_daemonEventsRetryTimer) {
+    clearTimeout(_daemonEventsRetryTimer);
+    _daemonEventsRetryTimer = null;
+  }
+  const ws = _daemonEventsWs;
+  _daemonEventsWs = null;
+  if (ws) {
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    try {
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 function createSpotlightWindow() {
   if (spotlightWin && !spotlightWin.isDestroyed()) return spotlightWin;
   const { width } = screen.getPrimaryDisplay().workAreaSize;
@@ -3801,14 +4109,19 @@ function openDesktopActing(payload) {
 // A chat's actions are never listed: a chat still needs a dashboard window.
 const DESKTOP_TASK_POLL_MS = 1000;
 const DESKTOP_TASK_IDLE_MS = 3000;
+const DESKTOP_TASK_CONNECTED_IDLE_MS = 60000;
 const desktopTaskSteps = new Set(); // step ids this reader saw under way
 
 /** One read of the steps under way; resolves to the delay before the next. */
 function desktopTaskTick() {
+  const idleMs =
+    typeof daemonEventsConnected === "function" && daemonEventsConnected()
+      ? DESKTOP_TASK_CONNECTED_IDLE_MS
+      : DESKTOP_TASK_IDLE_MS;
   return daemonRequest("GET", "/desktop/acting/tasks", null)
     .then((res) => {
       const steps = res && Array.isArray(res.steps) ? res.steps : null;
-      if (!steps) return DESKTOP_TASK_IDLE_MS;
+      if (!steps) return idleMs;
       const now = new Set();
       for (const step of steps) {
         const id = String((step && step.id) || "").slice(0, 64);
@@ -3822,19 +4135,42 @@ function desktopTaskTick() {
         desktopTaskSteps.delete(id);
         closeDesktopActing(id);
       }
-      return steps.length > 0 || Number(res.tasks) > 0 ? DESKTOP_TASK_POLL_MS : DESKTOP_TASK_IDLE_MS;
+      return steps.length > 0 || Number(res.tasks) > 0 ? DESKTOP_TASK_POLL_MS : idleMs;
     })
-    .catch(() => DESKTOP_TASK_IDLE_MS); // daemon busy or down: read again later
+    .catch(() => idleMs); // daemon busy or down: read again later
 }
 
 function installDesktopTaskWatcher() {
   if (process.platform !== "win32") return false;
+  let timer = null;
+  let inFlight = false;
+  let rerun = false;
   const next = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (inFlight) {
+      rerun = true;
+      return;
+    }
+    inFlight = true;
     desktopTaskTick().then((ms) => {
-      const timer = setTimeout(next, ms);
+      inFlight = false;
+      if (rerun) {
+        rerun = false;
+        next();
+        return;
+      }
+      timer = setTimeout(next, ms);
       if (timer && typeof timer.unref === "function") timer.unref();
     });
   };
+  if (typeof onDaemonEvent === "function") {
+    onDaemonEvent((ev) => {
+      if (ev && ev.type === "desktop.acting") next();
+    }, next);
+  }
   next();
   return true;
 }
@@ -4456,10 +4792,16 @@ function readTalkKeySetting(homeDir, globalFile = globalConfigFile()) {
   for (const file of [path.join(homeDir || "", "config.toml"), globalFile]) {
     if (!file) continue;
     let text = "";
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch {
-      continue; /* no such file: the next layer */
+    if (typeof readConfigTextCached === "function") {
+      const cached = readConfigTextCached(file);
+      if (cached === null) continue;
+      text = cached;
+    } else {
+      try {
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue; /* no such file: the next layer */
+      }
     }
     const value = talkKeySetting(text);
     if (value !== null) return value;
@@ -4529,8 +4871,13 @@ function syncTalkKey({ retry = false } = {}) {
 function installTalkKey() {
   if (_talkKeyTimer) return;
   syncTalkKey();
-  _talkKeyTimer = setInterval(() => syncTalkKey(), DESKTOP_SWITCHES_POLL_MS);
-  if (_talkKeyTimer && typeof _talkKeyTimer.unref === "function") _talkKeyTimer.unref();
+  if (typeof watchConfigFiles === "function") {
+    _talkKeyTimer = true;
+    watchConfigFiles(() => syncTalkKey());
+  } else {
+    _talkKeyTimer = setInterval(() => syncTalkKey(), DESKTOP_SWITCHES_POLL_MS);
+    if (_talkKeyTimer && typeof _talkKeyTimer.unref === "function") _talkKeyTimer.unref();
+  }
   // A key another program held may be free later, as for the other two keys.
   const retry = () => {
     if (hotkeyState.talkTaken) syncTalkKey({ retry: true });
@@ -4841,10 +5188,16 @@ function readVoiceSwitches(homeDir, globalFile = globalConfigFile()) {
   for (const file of [path.join(homeDir || "", "config.toml"), globalFile]) {
     if (!file) continue;
     let text = "";
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch {
-      continue; /* no such file: the next layer */
+    if (typeof readConfigTextCached === "function") {
+      const cached = readConfigTextCached(file);
+      if (cached === null) continue;
+      text = cached;
+    } else {
+      try {
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue; /* no such file: the next layer */
+      }
     }
     for (const k of Object.keys(keys)) {
       if (out[k] === null) out[k] = desktopSwitchSetting(text, keys[k]);
@@ -5559,8 +5912,13 @@ function voiceSwitchesRefresh(event) {
 function installVoiceSwitches() {
   if (_voiceSwitchesTimer) return;
   syncVoiceSwitches();
-  _voiceSwitchesTimer = setInterval(() => syncVoiceSwitches(), DESKTOP_SWITCHES_POLL_MS);
-  if (_voiceSwitchesTimer && typeof _voiceSwitchesTimer.unref === "function") _voiceSwitchesTimer.unref();
+  if (typeof watchConfigFiles === "function") {
+    _voiceSwitchesTimer = true;
+    watchConfigFiles(() => syncVoiceSwitches());
+  } else {
+    _voiceSwitchesTimer = setInterval(() => syncVoiceSwitches(), DESKTOP_SWITCHES_POLL_MS);
+    if (_voiceSwitchesTimer && typeof _voiceSwitchesTimer.unref === "function") _voiceSwitchesTimer.unref();
+  }
   try {
     powerMonitor.on("lock-screen", () => {
       wakeState.locked = true;
@@ -5842,10 +6200,16 @@ function readQuickAskNotice(homeDir, globalFile = globalConfigFile()) {
   for (const file of [path.join(homeDir || "", "config.toml"), globalFile]) {
     if (!file) continue;
     let text = "";
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch {
-      continue; /* no such file: the next layer */
+    if (typeof readConfigTextCached === "function") {
+      const cached = readConfigTextCached(file);
+      if (cached === null) continue;
+      text = cached;
+    } else {
+      try {
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue; /* no such file: the next layer */
+      }
     }
     const value = desktopSwitchSetting(text, QUICK_ASK_NOTICE_KEY);
     if (value !== null) return value;
@@ -8463,7 +8827,10 @@ function showAskNotification(item) {
 }
 
 function installAskWatcher() {
-  const tick = () => {
+  let lastPollAt = 0;
+  let eventDebounce = null;
+  const runPoll = () => {
+    lastPollAt = Date.now();
     // v1.361.0 (lane 11A): a window whose bell speaks — the main window, or
     // (closed to the tray) the pop-out that speaks in its place. Keyed on the
     // main window alone, a popped-out module's bell and this watcher both
@@ -8521,6 +8888,33 @@ function installAskWatcher() {
         /* daemon busy or down (or an older daemon) — try again on the next tick */
       });
   };
+  const tick = () => {
+    if (typeof isQuitting !== "undefined" && (isQuitting || shuttingDown)) return;
+    // S1: while connected to /events WS, back off the calm fallback from 25s
+    // to 60s; relevant events below trigger runPoll() immediately.
+    if (
+      typeof daemonEventsConnected === "function" &&
+      daemonEventsConnected() &&
+      lastPollAt > 0 &&
+      Date.now() - lastPollAt < 60000
+    ) {
+      return;
+    }
+    runPoll();
+  };
+  if (typeof onDaemonEvent === "function") {
+    const triggerSoon = () => {
+      if (eventDebounce) return;
+      eventDebounce = setTimeout(() => {
+        eventDebounce = null;
+        if (!(typeof isQuitting !== "undefined" && (isQuitting || shuttingDown))) runPoll();
+      }, 250);
+      if (eventDebounce && typeof eventDebounce.unref === "function") eventDebounce.unref();
+    };
+    onDaemonEvent((ev) => {
+      if (typeof isAskTriggerEvent === "function" && isAskTriggerEvent(ev)) triggerSoon();
+    }, triggerSoon);
+  }
   setInterval(tick, ASK_WATCH_MS);
 }
 
@@ -8723,10 +9117,16 @@ function readUpdateChannel(homeDir, globalFile = globalConfigFile()) {
   for (const file of [path.join(homeDir, "config.toml"), globalFile]) {
     if (!file) continue;
     let text = "";
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch {
-      continue; /* no such file: the next layer */
+    if (typeof readConfigTextCached === "function") {
+      const cached = readConfigTextCached(file);
+      if (cached === null) continue;
+      text = cached;
+    } else {
+      try {
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue; /* no such file: the next layer */
+      }
     }
     const set = updateChannelSetting(text);
     if (set) return set;
@@ -9186,6 +9586,7 @@ function probeDaemonActivity(timeoutMs) {
 // A daemon that does not answer keeps the blocker for a few checks (a busy
 // moment is not the end of the work), then lets go; Quit always lets go.
 const KEEP_AWAKE_POLL_MS = 15000;
+const KEEP_AWAKE_CONNECTED_IDLE_MS = 60000;
 //: Unanswered checks in a row before a held blocker is let go.
 const KEEP_AWAKE_MISSES_RELEASE = 3;
 //: The blocker's type — sleep only, never the display.
@@ -9319,8 +9720,38 @@ function releaseKeepAwake() {
 }
 
 function installKeepAwake() {
+  let lastCheckAt = Date.now();
+  let debounce = null;
+  const checkNow = () => {
+    lastCheckAt = Date.now();
+    keepAwakeTick();
+  };
   keepAwakeTick();
-  setInterval(keepAwakeTick, KEEP_AWAKE_POLL_MS);
+  const timer = setInterval(() => {
+    if (
+      typeof daemonEventsConnected === "function" &&
+      daemonEventsConnected() &&
+      !keepAwakeHeld() &&
+      Date.now() - lastCheckAt < KEEP_AWAKE_CONNECTED_IDLE_MS
+    ) {
+      return;
+    }
+    checkNow();
+  }, KEEP_AWAKE_POLL_MS);
+  if (timer && typeof timer.unref === "function") timer.unref();
+  if (typeof onDaemonEvent === "function") {
+    const triggerSoon = () => {
+      if (debounce) return;
+      debounce = setTimeout(() => {
+        debounce = null;
+        if (!isQuitting && !shuttingDown) checkNow();
+      }, 300);
+      if (debounce && typeof debounce.unref === "function") debounce.unref();
+    };
+    onDaemonEvent((ev) => {
+      if (typeof isKeepAwakeTriggerEvent === "function" && isKeepAwakeTriggerEvent(ev)) triggerSoon();
+    }, triggerSoon);
+  }
 }
 
 function requestUpdateInstall() {
@@ -10059,6 +10490,7 @@ async function startup() {
   checkForUpdates();
   // Long-lived tray apps must keep looking for updates, not just at boot.
   setInterval(checkForUpdates, UPDATE_RECHECK_MS);
+  installDaemonEvents(); // S1: one /events WS to event-drive idle tray/task/power watchers
   installKeepAwake(); // v1.391.0: no sleep while work runs (Settings › System)
   installDesktopTaskWatcher(); // 35-c: a recorded task's Stop control, window or not
   installDesktopSwitches(); // v1.438.0: Start with Windows / keep running, from settings
@@ -11214,6 +11646,8 @@ if (!gotLock) {
     _hotkeyRetryTimer = null;
     stopKeyHook(); // 37-c: the system's keyboard hook goes with the app
     closeWakeWindow(); // 37-c: and the wake word's microphone and socket
+    closeDaemonEvents(); // S1: close shared /events WebSocket
+    closeConfigWatchers(); // S1: close shared config.toml fs.watch + fallback
     releaseKeepAwake(); // v1.391.0: also on a quit that skipped before-quit's teardown
     if (tray) {
       try {

@@ -23,6 +23,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Lock } from "lucide-react";
 import { get } from "@/lib/api";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
 import {
   ROOM_NAME,
@@ -70,31 +71,29 @@ export function SealedRoomSwitch({
   const held = !!sealed?.held;
   const getting = sealed?.state === "getting_ready";
 
-  // "Getting ready": the session's view is read again, paced and bounded.
+  // "Getting ready": the session's view is read again, paced, bounded, and
+  // paused while the tab is hidden.
+  const readyLeftRef = useRef(READY_POLLS);
+  const readyAliveRef = useRef(true);
   useEffect(() => {
-    if (!getting) return;
-    let left = READY_POLLS;
-    let stopped = false;
-    const timer = window.setInterval(() => {
-      if (stopped) return;
-      left -= 1;
-      if (left <= 0) {
-        window.clearInterval(timer);
-        return;
-      }
-      void get<Record<string, unknown>>(`/build/sessions/${encodeURIComponent(threadId)}`)
-        .then((raw) => {
-          if (stopped) return;
-          const now = decodeSessionSealed(raw?.sealed);
-          if (now?.state !== "getting_ready") onChangeRef.current(now);
-        })
-        .catch(() => undefined);
-    }, READY_POLL_MS);
+    readyLeftRef.current = READY_POLLS;
+    readyAliveRef.current = true;
     return () => {
-      stopped = true;
-      window.clearInterval(timer);
+      readyAliveRef.current = false;
     };
   }, [getting, threadId]);
+  useVisibleInterval(() => {
+    if (!readyAliveRef.current) return;
+    readyLeftRef.current -= 1;
+    if (readyLeftRef.current <= 0) return;
+    void get<Record<string, unknown>>(`/build/sessions/${encodeURIComponent(threadId)}`)
+      .then((raw) => {
+        if (!readyAliveRef.current) return;
+        const now = decodeSessionSealed(raw?.sealed);
+        if (now?.state !== "getting_ready") onChangeRef.current(now);
+      })
+      .catch(() => undefined);
+  }, READY_POLL_MS, getting);
 
   async function turn(on: boolean, confirm = false) {
     setBusy(true);

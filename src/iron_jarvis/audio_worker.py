@@ -54,15 +54,60 @@ numpy behind that door).
 
 from __future__ import annotations
 
+import atexit
 import json
+import os
+import queue
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 #: The rate Vosk listens at.
 RATE = 16000
+#: Exit after this long with no request (warm worker idle timeout).
+IDLE_S = 120.0
+#: Bound on reaping a killed warm worker child.
+REAP_S = 2.0
+#: Startup allowance when spawning a fresh warm audio worker.
+WORKER_START_S = 15.0
+WORKER_SUBCOMMAND = "audio-worker"
 #: The clip the doctor decodes (ships with the app: iron_jarvis/comm/assets).
 CHECK_CLIP = Path(__file__).resolve().parent / "comm" / "assets" / "voice-check.ogg"
+
+#: Cached Vosk models inside the warm child, keyed by (id(vosk_module), path),
+#: bounded so switching model paths never grows RAM unboundedly.
+_VOSK_MODELS: dict[tuple[int, str], Any] = {}
+_VOSK_LOG_SET: set[int] = set()
+_VOSK_CACHE_MAX = 2
+
+
+def _vosk_model(model_path: str) -> tuple[Any, Any]:
+    """Load and cache ``vosk.Model(model_path)`` inside the warm worker so
+    repeated voice notes/recordings reuse the 50–100 MB model in RAM instead
+    of reloading it on every request."""
+    import vosk  # noqa: PLC0415 — native, only in this child
+
+    mod_id = id(vosk)
+    if mod_id not in _VOSK_LOG_SET:
+        vosk.SetLogLevel(-1)
+        _VOSK_LOG_SET.add(mod_id)
+    key = (mod_id, model_path)
+    model = _VOSK_MODELS.get(key)
+    if model is None:
+        if len(_VOSK_MODELS) >= _VOSK_CACHE_MAX:
+            _VOSK_MODELS.pop(next(iter(_VOSK_MODELS)))
+        model = vosk.Model(model_path)
+        _VOSK_MODELS[key] = model
+    return vosk, model
+
+
+def clear_model_cache() -> None:
+    """Drop cached Vosk models (for tests)."""
+    _VOSK_MODELS.clear()
+    _VOSK_LOG_SET.clear()
 
 
 def _frame_pcm(out: Any) -> bytes:
@@ -233,10 +278,7 @@ def _transcribe(req: dict) -> dict[str, Any]:
             # WebM) is decoded, never heard, just past ``long_s``: sound
             # still there is a recording too, its length not known.
             return {"long": True, "duration": None}
-    import vosk  # noqa: PLC0415 — native, only in this child
-
-    vosk.SetLogLevel(-1)
-    model = vosk.Model(str(req.get("model") or ""))
+    vosk, model = _vosk_model(str(req.get("model") or ""))
     rec = vosk.KaldiRecognizer(model, RATE)
     chunks, _decoder = _pcm(path, max_s)
     words: list[str] = []
@@ -358,8 +400,6 @@ def _lines_of(result: dict, fallback_start: float) -> "list[dict[str, Any]]":
 
 
 def _transcribe_timed(req: dict) -> dict[str, Any]:
-    import vosk  # noqa: PLC0415 — native, only in this child
-
     path = str(req.get("path") or "")
     max_s = float(req.get("max_audio_s") or 600)
     piece_s = max(1.0, float(req.get("piece_s") or 60))
@@ -368,8 +408,7 @@ def _transcribe_timed(req: dict) -> dict[str, Any]:
     total = _duration(path)
     _write_progress(progress, 0.0, min(total, max_s) if total else 0.0)
     _keep_lines(partial, [], start=True)
-    vosk.SetLogLevel(-1)
-    model = vosk.Model(str(req.get("model") or ""))
+    vosk, model = _vosk_model(str(req.get("model") or ""))
     rec = vosk.KaldiRecognizer(model, RATE)
     try:
         rec.SetWords(True)
@@ -458,6 +497,8 @@ def answer(req: Any) -> dict[str, Any]:
         if not isinstance(req, dict):
             return {"error": "the request was not understood"}
         op = req.get("op")
+        if op == "ping":
+            return {"ok": True, "pid": os.getpid()}
         if op == "decode":
             return _decode(req)
         if op == "transcribe":
@@ -475,14 +516,261 @@ def answer(req: Any) -> dict[str, Any]:
         return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
 
-def main() -> int:
+def serve(
+    lines: Iterable[str],
+    write: Callable[[str], None],
+    *,
+    idle_s: float = IDLE_S,
+    on_idle: "Callable[[], None] | None" = None,
+) -> str:
+    """Line-by-line JSON loop (same no-stdin-thread watchdog pattern as
+    ``tts_worker.serve``). Works for both warm persistent sessions and
+    one-shot EOF callers. Returns ``"eof"`` or ``"idle"``."""
+    lock = threading.Lock()
+    state = {"busy": False, "last": time.monotonic(), "idle": False}
+    done = threading.Event()
+
+    def _watch() -> None:
+        while not done.is_set():
+            with lock:
+                left = idle_s - (time.monotonic() - state["last"])
+                fire = not state["busy"] and left <= 0 and not state["idle"]
+                if fire:
+                    state["idle"] = True
+            if fire:
+                if on_idle is not None:
+                    on_idle()
+                return
+            done.wait(min(max(left, 0.05), 1.0))
+
+    threading.Thread(target=_watch, name="audio-idle", daemon=True).start()
     try:
-        req = json.loads(sys.stdin.read() or "null")
-    except Exception:  # noqa: BLE001
-        req = None
-    sys.stdout.write(json.dumps(answer(req)))
-    sys.stdout.flush()
+        for line in lines:
+            with lock:
+                if state["idle"]:
+                    break
+                state["busy"] = True
+            try:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    req = json.loads(text)
+                except Exception:  # noqa: BLE001
+                    req = None
+                write(json.dumps(answer(req)))
+            finally:
+                with lock:
+                    state["busy"] = False
+                    state["last"] = time.monotonic()
+    finally:
+        done.set()
+    with lock:
+        return "idle" if state["idle"] else "eof"
+
+
+def _idle_limit() -> float:
+    raw = os.environ.get("IRONJARVIS_WORKER_IDLE_S")
+    if raw:
+        try:
+            v = float(raw)
+            if v > 0:
+                return v
+        except ValueError:
+            pass
+    return IDLE_S
+
+
+def main() -> int:
+    in_buf = getattr(sys.stdin, "buffer", None)
+    out = sys.stdout
+    lines: Iterable[str] = (
+        (raw.decode("utf-8", errors="replace") for raw in iter(in_buf.readline, b""))
+        if in_buf is not None
+        else sys.stdin
+    )
+
+    def _write(text: str) -> None:
+        out.write(text + "\n")
+        out.flush()
+
+    def _idle() -> None:
+        try:
+            out.flush()
+        finally:
+            os._exit(0)
+
+    serve(lines, _write, idle_s=_idle_limit(), on_idle=_idle)
     return 0
+
+
+# --------------------------------------------------------------------------- #
+# Warm persistent client helper (lazy spawn through core/procs, idle exit)    #
+# --------------------------------------------------------------------------- #
+def _worker_argv() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, WORKER_SUBCOMMAND]
+    return [sys.executable, "-m", "iron_jarvis.audio_worker"]
+
+
+class _Child:
+    def __init__(self, proc: Any, argv: list[str]) -> None:
+        self.proc = proc
+        self.argv = argv
+        self.lines: "queue.Queue[bytes | None]" = queue.Queue()
+        self.fresh = True
+        threading.Thread(target=self._read, name="audio-worker-out", daemon=True).start()
+
+    def _read(self) -> None:
+        try:
+            for raw in iter(self.proc.stdout.readline, b""):
+                self.lines.put(raw)
+        except Exception:  # noqa: BLE001 — closed pipe ends reader
+            pass
+        finally:
+            self.lines.put(None)
+
+    def alive(self) -> bool:
+        try:
+            return self.proc.poll() is None
+        except Exception:  # noqa: BLE001
+            return False
+
+
+class AudioWorkerPool:
+    """Keeps at most one warm ``audio_worker`` child alive across repeated
+    requests so the 50–100 MB Vosk model stays loaded between calls, then
+    auto-exits after :data:`IDLE_S`."""
+
+    def __init__(self, *, argv: "Callable[[], Sequence[str]] | None" = None, start_s: float = WORKER_START_S) -> None:
+        self._argv = argv or _worker_argv
+        self._start_s = start_s
+        self._lock = threading.Lock()
+        self._child: "_Child | None" = None
+        self._shutdown_registered = False
+        self.started = 0
+
+    def _end(self, child: "_Child | None") -> list[int]:
+        if child is None:
+            return []
+        from .core import procs  # noqa: PLC0415
+
+        pid = getattr(child.proc, "pid", None)
+        try:
+            procs.kill_tree(child.proc)
+            try:
+                child.proc.wait(timeout=REAP_S)
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                procs.release(child.proc)
+            except Exception:  # noqa: BLE001
+                pass
+            for pipe in (getattr(child.proc, "stdin", None), getattr(child.proc, "stdout", None)):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return [int(pid)] if pid else []
+
+    def _on_end_all(self, session_id: "str | None") -> list[int]:
+        return self.close() if session_id is None else []
+
+    def _spawn(self, cmd: list[str]) -> _Child:
+        from .core import procs  # noqa: PLC0415
+
+        if not self._shutdown_registered:
+            self._shutdown_registered = True
+            atexit.register(self.close)
+            procs.add_end_hook(self._on_end_all)
+        proc = procs.spawn(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        self.started += 1
+        return _Child(proc, cmd)
+
+    def _read_answer(self, child: _Child, budget: float) -> dict[str, Any]:
+        end = time.monotonic() + budget
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            try:
+                raw = child.lines.get(timeout=min(left, 0.25))
+            except queue.Empty:
+                continue
+            if raw is None:
+                raise EOFError
+            try:
+                out = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(out, dict):
+                return out
+
+    def ask(self, request: dict[str, Any], timeout: float) -> "dict[str, Any] | None":
+        """Send one request to the warm child (spawning lazily, retrying once
+        if an already-warm child exited on idle or crashed). BLOCKING; never
+        raises."""
+        cmd = list(self._argv())
+        with self._lock:
+            for attempt in (1, 2):
+                child = self._child
+                if child is not None and (not child.alive() or child.argv != cmd):
+                    self._end(child)
+                    child = self._child = None
+                if child is None:
+                    try:
+                        child = self._child = self._spawn(cmd)
+                    except Exception:  # noqa: BLE001
+                        return None
+                was_fresh = child.fresh
+                budget = float(timeout) + (self._start_s if was_fresh else 0.0)
+                try:
+                    child.proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
+                    child.proc.stdin.flush()
+                    out = self._read_answer(child, budget)
+                except TimeoutError:
+                    self._end(child)
+                    self._child = None
+                    return None
+                except (EOFError, OSError, ValueError):
+                    self._end(child)
+                    self._child = None
+                    if attempt == 1 and not was_fresh:
+                        continue
+                    return None
+                child.fresh = False
+                return out
+        return None
+
+    def running(self) -> bool:
+        child = self._child
+        return child is not None and child.alive()
+
+    def close(self) -> list[int]:
+        with self._lock:
+            child = self._child
+            self._child = None
+            return self._end(child)
+
+
+_POOL = AudioWorkerPool()
+
+
+def ask_warm(request: dict[str, Any], timeout: float = 120.0) -> "dict[str, Any] | None":
+    """Send a request to the shared warm ``audio_worker`` process."""
+    return _POOL.ask(request, timeout)
+
+
+def close_worker() -> list[int]:
+    """Stop the warm ``audio_worker`` child if running."""
+    return _POOL.close()
 
 
 if __name__ == "__main__":

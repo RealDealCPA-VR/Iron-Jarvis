@@ -52,7 +52,7 @@ import {
   statusWord,
   type MissionView,
 } from "@/lib/mission";
-import { useDocumentVisible } from "@/lib/useDocumentVisible";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 /** How many of the newest steps the card lists. */
 export const LIVE_RUN_STEPS_SHOWN = 4;
@@ -80,17 +80,12 @@ export function useOnScreen(ref: React.RefObject<Element | null>): boolean {
  *  the card is on screen and the window is visible. */
 function useLiveRefresh(ref: React.RefObject<Element | null>, load: () => void, going: boolean): void {
   const onScreen = useOnScreen(ref);
-  const visible = useDocumentVisible();
   const loadRef = useRef(load);
   loadRef.current = load;
   useEffect(() => {
     loadRef.current();
   }, []);
-  useEffect(() => {
-    if (!going || !onScreen || !visible) return;
-    const id = window.setInterval(() => loadRef.current(), LIVE_RUN_REFRESH_MS);
-    return () => window.clearInterval(id);
-  }, [going, onScreen, visible]);
+  useVisibleInterval(() => loadRef.current(), LIVE_RUN_REFRESH_MS, going && onScreen);
 }
 
 function words(e: unknown, fallback: string): string {

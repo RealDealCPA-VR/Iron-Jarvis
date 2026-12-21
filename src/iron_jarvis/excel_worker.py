@@ -36,6 +36,7 @@ from __future__ import annotations
 import datetime as _dt
 import decimal
 import json
+import os
 import re
 import sys
 import time
@@ -2655,9 +2656,14 @@ def op_restore(req: dict) -> dict:
 
 HANDLERS = {"look": op_look, "snapshot": op_snapshot, "goto": op_goto, "plan": op_plan, "apply": op_apply, "restore": op_restore}
 
+#: Exit after this long with no request (warm worker idle timeout).
+IDLE_S = 120.0
+
 
 def answer(request: Any) -> dict:
     """One request, one answer. Never raises."""
+    if isinstance(request, dict) and request.get("op") == "ping":
+        return {"ok": True, "pid": os.getpid()}
     if not isinstance(request, dict) or request.get("op") not in HANDLERS:
         return {"ok": False, "code": "bad_request", "error": "unknown request"}
     if sys.platform != "win32":
@@ -2692,14 +2698,95 @@ def answer(request: Any) -> dict:
             pass
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def serve(
+    lines: Any,
+    write: Any,
+    *,
+    idle_s: float = IDLE_S,
+    on_idle: Any = None,
+) -> str:
+    """Line-by-line JSON loop (same no-stdin-thread watchdog pattern as
+    ``tts_worker.serve``). Works for both warm persistent sessions and
+    one-shot EOF callers. Returns ``"eof"`` or ``"idle"``."""
+    import threading  # noqa: PLC0415
+
+    lock = threading.Lock()
+    state = {"busy": False, "last": time.monotonic(), "idle": False}
+    done = threading.Event()
+
+    def _watch() -> None:
+        while not done.is_set():
+            with lock:
+                left = idle_s - (time.monotonic() - state["last"])
+                fire = not state["busy"] and left <= 0 and not state["idle"]
+                if fire:
+                    state["idle"] = True
+            if fire:
+                if on_idle is not None:
+                    on_idle()
+                return
+            done.wait(min(max(left, 0.05), 1.0))
+
+    threading.Thread(target=_watch, name="excel-idle", daemon=True).start()
     try:
-        request = json.loads(sys.stdin.buffer.read().decode("utf-8") or "null")
-    except Exception:  # noqa: BLE001
-        request = None
-    out = answer(request)
-    sys.stdout.write(json.dumps(out, ensure_ascii=True, default=str))
-    sys.stdout.flush()
+        for line in lines:
+            with lock:
+                if state["idle"]:
+                    break
+                state["busy"] = True
+            try:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    req = json.loads(text)
+                except Exception:  # noqa: BLE001
+                    req = None
+                out = answer(req)
+                write(json.dumps(out, ensure_ascii=True, default=str))
+            finally:
+                with lock:
+                    state["busy"] = False
+                    state["last"] = time.monotonic()
+    finally:
+        done.set()
+    with lock:
+        return "idle" if state["idle"] else "eof"
+
+
+def _idle_limit() -> float:
+    raw = os.environ.get("IRONJARVIS_WORKER_IDLE_S")
+    if raw:
+        try:
+            v = float(raw)
+            if v > 0:
+                return v
+        except ValueError:
+            pass
+    return IDLE_S
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    del argv
+    in_buf = getattr(sys.stdin, "buffer", None)
+    out = sys.stdout
+    lines = (
+        (raw.decode("utf-8", errors="replace") for raw in iter(in_buf.readline, b""))
+        if in_buf is not None
+        else sys.stdin
+    )
+
+    def _write(text: str) -> None:
+        out.write(text + "\n")
+        out.flush()
+
+    def _idle() -> None:
+        try:
+            out.flush()
+        finally:
+            os._exit(0)
+
+    serve(lines, _write, idle_s=_idle_limit(), on_idle=_idle)
     return 0
 
 

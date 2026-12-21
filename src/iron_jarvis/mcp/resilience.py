@@ -7,16 +7,17 @@ Three things, each bounded and each never raising into the daemon:
    until the user pressed Retry. :func:`retry_failed_packs` tries it again in
    the background after :data:`RETRY_DELAYS_S` (10 s, 30 s, 90 s, 5 min).
    A failed attempt is SILENT (a probe: no new load record, no second bell);
-   a successful one loads it through the same ``reload_pack`` the Retry
-   button uses. It stops for a pack the user removed, switched off or
-   retried themselves.
-2. START ON FIRST USE (an app's own ``lazy`` key, opt-in). The tool list of
+   a successful one ADOPTS that live connected client directly instead of
+   killing it and spawning a second copy. It stops for a pack the user removed,
+   switched off or retried themselves.
+2. START ON FIRST USE (lazy-by-default for cached stdio servers; explicit
+   ``lazy`` / ``eager`` / ``always_on`` keys always win). The tool list of
    every successful load is kept (``<home>/mcp/tool-cache/<name>.json``,
-   names, descriptions and schemas only: never a value). A ``lazy`` app is
-   not started at boot when its list is kept: its tools are registered from
+   names, descriptions and schemas only: never a value). A stdio app with a
+   fresh kept tool list is not started at boot: its tools are registered from
    the list, and the program starts on the first call (the transports start
-   their server on the first request). A ``lazy`` app whose start FAILS is
-   registered the same way, so a call later tries again.
+   their server on the first request). Explicit Reload/Retry always connects
+   live to refresh the catalog.
 3. ITS TOOLS CHANGED. A server that sends ``notifications/tools/list_changed``
    has its list read again over the SAME connection and the registry updated
    (new tools registered, gone ones removed, the hold-back re-applied);
@@ -29,6 +30,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -41,6 +43,10 @@ log = get_logger("mcp")
 RETRY_DELAYS_S: tuple[float, ...] = (10.0, 30.0, 90.0, 300.0)
 #: A burst of list_changed notifications is read once, after this quiet.
 REFRESH_DEBOUNCE_S = 1.0
+#: How long a kept tool list stays fresh for lazy-by-default boot (24 h).
+CACHE_TTL_S = 24 * 3600.0
+#: Set to ``off`` / ``0`` / ``false`` to disable lazy-by-default for stdio MCPs.
+LAZY_DEFAULT_ENV = "IRONJARVIS_MCP_LAZY_DEFAULT"
 
 LIST_CHANGED = "notifications/tools/list_changed"
 
@@ -96,8 +102,18 @@ def save_specs(home: "str | Path | None", cfg: dict[str, Any], specs: list[dict[
         log.debug("tool list of %r not kept: %s", cfg.get("name"), exc)
 
 
-def load_specs(home: "str | Path | None", cfg: dict[str, Any]) -> "list[dict[str, Any]] | None":
-    """The kept tool list for this app AND this connection, else None."""
+def load_specs(
+    home: "str | Path | None",
+    cfg: dict[str, Any],
+    *,
+    max_age_s: "float | None" = CACHE_TTL_S,
+) -> "list[dict[str, Any]] | None":
+    """The kept tool list for this app AND this connection, else None.
+
+    When *max_age_s* is set (default :data:`CACHE_TTL_S`, 24 h) and the cache
+    entry carries a numeric ``at`` timestamp older than *max_age_s*, returns
+    ``None`` so the server refreshes its catalog on that boot.
+    """
     if home is None:
         return None
     try:
@@ -106,6 +122,13 @@ def load_specs(home: "str | Path | None", cfg: dict[str, Any]) -> "list[dict[str
         return None
     if not isinstance(doc, dict) or doc.get("sig") != connection_sig(cfg):
         return None
+    if max_age_s is not None and "at" in doc and doc["at"] is not None:
+        try:
+            age = time.time() - float(doc["at"])
+            if age > float(max_age_s):
+                return None
+        except (TypeError, ValueError):
+            pass
     tools = doc.get("tools")
     return [t for t in tools if isinstance(t, dict)] if isinstance(tools, list) else None
 
@@ -119,14 +142,73 @@ def forget_specs(home: "str | Path | None", name: str) -> None:
         pass
 
 
-def is_lazy(cfg: Any) -> bool:
-    """The app's own ``lazy`` key: start it on first use."""
-    if not isinstance(cfg, dict):
-        return False
-    value = cfg.get("lazy")
+def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "yes", "on")
     return bool(value)
+
+
+def _is_stdio_cfg(cfg: dict[str, Any]) -> bool:
+    """True when *cfg* describes a real stdio subprocess (not HTTP/SSE and not
+    an injected in-memory transport object)."""
+    if cfg.get("transport_obj") is not None:
+        return False
+    raw = cfg.get("transport")
+    if raw is not None and not isinstance(raw, str):
+        return False
+    kind = (raw if isinstance(raw, str) else "stdio").strip().lower() or "stdio"
+    if kind != "stdio":
+        return False
+    return bool(str(cfg.get("command") or "").strip())
+
+
+_LIVE_RELOAD_CALLERS = (
+    ("reload_pack", "mcp/tools.py"),
+    ("load_config", "mcp/pack_door.py"),
+)
+
+
+def _in_live_reload() -> bool:
+    """True when invoked inside an explicit live reload/reconnect door
+    (``tools.reload_pack`` or ``pack_door.load_config``), which must connect
+    live and refresh the tool list rather than serving a cached catalog."""
+    try:
+        frame = sys._getframe(1)
+        for _ in range(10):
+            if frame is None:
+                break
+            co_name = frame.f_code.co_name
+            fname = frame.f_code.co_filename.replace("\\", "/")
+            for want_name, want_suffix in _LIVE_RELOAD_CALLERS:
+                if co_name == want_name and fname.endswith(want_suffix):
+                    return True
+            frame = frame.f_back
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def is_lazy(cfg: Any) -> bool:
+    """Whether *cfg* should activate lazily from its kept tool catalog at boot.
+
+    Phase 2 S5: cached stdio MCP servers default to lazy activation so they do
+    not spawn and sit resident in RAM until a turn actually calls one of their
+    tools. Explicit ``lazy`` (true/false), ``eager`` / ``always_on`` flags, the
+    ``IRONJARVIS_MCP_LAZY_DEFAULT=off`` switch, non-stdio transports, injected
+    test transports, and explicit live reload/reconnect doors are all respected.
+    """
+    if not isinstance(cfg, dict):
+        return False
+    if _in_live_reload():
+        return False
+    if "lazy" in cfg and cfg.get("lazy") is not None:
+        return _as_bool(cfg.get("lazy"))
+    if _as_bool(cfg.get("eager")) or _as_bool(cfg.get("always_on")):
+        return False
+    env_raw = os.environ.get(LAZY_DEFAULT_ENV, "").strip().lower()
+    if env_raw in ("0", "false", "no", "off"):
+        return False
+    return _is_stdio_cfg(cfg)
 
 
 # --------------------------------------------------------------------------- #
@@ -139,14 +221,76 @@ def _cfg(platform: Any, name: str) -> "dict[str, Any] | None":
     return None
 
 
-def _probe(platform: Any, cfg: dict[str, Any]) -> bool:
-    """Does the app start now? A probe: nothing recorded, nothing kept."""
-    from .tools import close_tools_clients, mcp_tools
+def _try_start_pack(platform: Any, name: str, cfg: dict[str, Any]) -> bool:
+    """Probe *cfg* once and, on success, adopt that live connected client
+    directly into *platform* (no close + re-spawn).
 
-    errors: dict[str, Any] = {}
-    tools = mcp_tools([cfg], secret_resolver=platform.secrets.get, record=False, errors=errors)
-    close_tools_clients(tools)
-    return bool(tools)
+    A failed try is completely SILENT (no load record rewrite, no second bell).
+    """
+    from ..connectors.locked_pack import unlocked_copy
+    from .tools import (
+        _connect_with_timeout,
+        _mcp_connect_timeout,
+        _set_live_client,
+        _wrap_specs,
+        forget_live_client,
+        pack_enabled,
+    )
+
+    if unlocked_copy(cfg):
+        return False
+    try:
+        client, specs = _connect_with_timeout(
+            cfg, name, platform.secrets.get, _mcp_connect_timeout()
+        )
+    except Exception:  # noqa: BLE001 — failed probe stays silent
+        return False
+
+    if not specs:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    # Re-check live state after the blocking connect: if the user removed,
+    # switched off, or manually retried this pack meanwhile, close our probe
+    # cleanly instead of overwriting their state.
+    current_cfg = _cfg(platform, name)
+    if (
+        current_cfg is None
+        or not pack_enabled(current_cfg)
+        or platform.registry.mcp_names(name)
+    ):
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    home = getattr(platform.config, "home", None)
+    _set_live_client(name, client)
+    save_specs(home, current_cfg, specs, getattr(client, "server_instructions", ""))
+    watch(client, name)
+    try:
+        tools = _wrap_specs(current_cfg, name, client, specs, True, home)
+    except Exception:  # noqa: BLE001
+        forget_live_client(name)
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    if not tools:
+        forget_live_client(name)
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    for tool in tools:
+        platform.registry.register(tool, mcp=True)
+    return True
 
 
 async def retry_failed_packs(
@@ -159,7 +303,7 @@ async def retry_failed_packs(
     """Try each pack in *names* again after each delay until it starts.
     Returns ``{name: started}``. A pack is left alone once it is removed,
     switched off, or holds tools (the user's Retry won). Cancellable."""
-    from .tools import pack_enabled, reload_pack
+    from .tools import pack_enabled
 
     pending = [n for n in dict.fromkeys(names or []) if n]
     done: dict[str, bool] = {n: False for n in pending}
@@ -173,22 +317,21 @@ async def retry_failed_packs(
             if cfg is None or not pack_enabled(cfg) or platform.registry.mcp_names(name):
                 continue
             try:
-                started = await asyncio.to_thread(_probe, platform, cfg)
+                started = await asyncio.to_thread(_try_start_pack, platform, name, cfg)
             except Exception:  # noqa: BLE001
                 started = False
-            if started:
-                try:
-                    result = await asyncio.to_thread(
-                        reload_pack, platform, name, home=platform.config.home
-                    )
-                    started = bool(result.get("ok"))
-                except Exception:  # noqa: BLE001
-                    started = False
             if started:
                 done[name] = True
                 log.info("app %r started on a later try", name)
             else:
-                still.append(name)
+                # Don't keep retrying if it was removed/disabled/loaded meanwhile.
+                after_cfg = _cfg(platform, name)
+                if (
+                    after_cfg is not None
+                    and pack_enabled(after_cfg)
+                    and not platform.registry.mcp_names(name)
+                ):
+                    still.append(name)
         pending = still
     return done
 
@@ -290,6 +433,8 @@ def refresh_pack_tools(platform: Any, name: str) -> dict[str, list[str]]:
 
 
 __all__ = [
+    "CACHE_TTL_S",
+    "LAZY_DEFAULT_ENV",
     "LIST_CHANGED",
     "RETRY_DELAYS_S",
     "bind",
