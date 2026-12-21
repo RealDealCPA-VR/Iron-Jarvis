@@ -457,7 +457,7 @@ function IronProxyBody({
         type="button"
         role="switch"
         aria-checked={checked}
-        aria-label="Use Iron-Proxy accounts"
+        aria-label="Use several accounts"
         disabled={busy === "toggle"}
         onClick={toggle}
         className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
@@ -869,7 +869,7 @@ function AccountRow({
             data-testid={`iron-proxy-check-${a.id}`}
             onClick={onCheck}
             disabled={busy}
-            title="Ask Iron-Proxy to check this account's login again now"
+            title="Check this account's login again now"
             className={CALM_ACTION}
           >
             <RefreshCw size={13} /> Check again

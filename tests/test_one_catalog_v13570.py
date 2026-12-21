@@ -140,7 +140,7 @@ def test_the_directory_only_packs_are_the_ones_the_tools_form_cannot_set_up():
     }
     assert directory_only == {
         "postgres", "sentry", "slack", "gmail", "microsoft_365",
-        "notion", "google_maps", "brave_search", "stripe",
+        "notion", "google_maps", "brave_search", "stripe", "xero",
     }
     for cid in ("gmail", "microsoft_365"):
         card = catalog.get_connector(cid)

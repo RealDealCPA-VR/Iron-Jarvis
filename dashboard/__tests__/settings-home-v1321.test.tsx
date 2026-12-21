@@ -147,6 +147,9 @@ describe("seven groups from the schema", () => {
     fireEvent.click(within(screen.getByTestId("setting-autonomy_kill_switch")).getByRole("switch"));
     const bar = screen.getByTestId("settings-save-bar");
     expect(bar.textContent).toContain("2 unsaved changes");
+    // Scoped inside the schema-settings card group (never floating over embedded sub-pages).
+    const schemaGroup = screen.getByTestId("settings-schema-group");
+    expect(schemaGroup.contains(bar)).toBe(true);
     fireEvent.click(within(bar).getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(H.puts).toHaveLength(1));
     const body = H.puts[0].body as { values: Record<string, unknown>; device_id: string };
@@ -156,6 +159,22 @@ describe("seven groups from the schema", () => {
     await screen.findByText(/Saved 2 settings/);
     fireEvent.click(within(screen.getByTestId("settings-save-bar")).getByRole("button", { name: /Undo/ }));
     await waitFor(() => expect(H.posts.map((p) => p.path)).toContain("/undo/tool_77"));
+  });
+
+  it("offers a subtle Model servers link in Models and Connections, and scopes the Save bar above embedded sections", async () => {
+    render(<SettingsHome />);
+    const link = await screen.findByTestId("settings-model-servers-link");
+    expect(link.getAttribute("href")).toBe("/fleet");
+    expect(link.textContent).toContain("Model servers");
+    // Save bar is hidden while clean.
+    expect(screen.queryByTestId("settings-save-bar")).toBeNull();
+    // Editing a schema setting places the save bar BEFORE embedded sub-pages.
+    fireEvent.change(within(screen.getByTestId("setting-local_primary_policy")).getByRole("combobox"), {
+      target: { value: "failover" },
+    });
+    const bar = screen.getByTestId("settings-save-bar");
+    const sub = screen.getByTestId("settings-sub-models-local");
+    expect(Boolean(bar.compareDocumentPosition(sub) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("search finds a setting by its words across every group, and the pages by name", async () => {

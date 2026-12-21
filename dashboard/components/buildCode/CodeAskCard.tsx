@@ -458,7 +458,7 @@ export function CodeAskCard({
       aria-label={total > 1 ? `A question for you, 1 of ${total}` : "A question for you"}
       tabIndex={-1}
       onKeyDownCapture={onKeyDownCapture}
-      className={`relative z-[1] rounded-[20px] bg-ink-800 outline-none ${head.type === "approval" ? EDGE_WARN : EDGE_ACCENT}`}
+      className={`relative z-[1] rounded-[20px] bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${head.type === "approval" ? EDGE_WARN : EDGE_ACCENT}`}
     >
       {(total > 1 || onStop) && (
         <div className="-mb-1 flex items-center gap-3 px-4 pt-2.5 text-[12px] text-zinc-500">

@@ -323,7 +323,7 @@ describe("Sessions list: the id is behind a title/copy, not printed on every row
     render(<SessionsPage />);
     const row = screen.getByText("Draft the Q3 letter").closest("tr") as HTMLElement;
     expect(within(row).getByText(/demo model/)).toBeInTheDocument();
-    const del = within(row).getByRole("button", { name: /Delete session/ });
+    const del = within(row).getByRole("button", { name: /Delete run/ });
     fireEvent.click(del);
     expect(within(row).getByText("Confirm?")).toBeInTheDocument();
   });

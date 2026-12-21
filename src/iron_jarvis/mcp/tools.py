@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
+import json
 import re
 import threading
+from collections.abc import Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable
@@ -251,15 +254,142 @@ CHAT_ONLY_APP_REFUSAL = (
 #: Sign in terminal, never from a chat a message could steer).
 LOCKED_HIDDEN_TOOLS = frozenset({"logout", "remove-account", "select-account"})
 
+#: Read-only Microsoft 365 triage tools permitted during an explicitly
+#: scheduled/automated Local-only run. Never includes writes, drafts
+#: (``create-draft-email``), sends (``send-mail``), or account mutations.
+MS365_TRIAGE_READ_TOOLS: frozenset[str] = frozenset({
+    # Outlook mail (read-only)
+    "list-mail-messages",
+    "get-mail-message",
+    "read-mail-text",
+    "list-mail-folders",
+    # Calendar (read-only)
+    "get-calendar-view",
+    "list-calendar-events",
+    "get-calendar-event",
+    # Contacts (read-only)
+    "list-outlook-contacts",
+    # OneDrive (read-only)
+    "search-onedrive-files",
+    "list-drives",
+    "get-drive-root-item",
+    "list-folder-files",
+    "get-drive-item",
+    "download-bytes",
+})
 
-def chat_only_refusal(app: str, ctx: Any) -> str:
+#: Session origins that represent scheduled/automated runs (schedules, rules,
+#: workflows) — never a chat hand-off (``origin="chat"``), phone, or coding session.
+_SCHEDULED_TRIAGE_ORIGINS: tuple[str, ...] = ("schedule:", "rule:", "reflex:", "workflow:")
+
+#: ContextVar marking an in-flight scheduled/automated Local-only triage run.
+_SCHEDULED_LOCAL_TRIAGE: ContextVar[bool] = ContextVar(
+    "iron_jarvis_scheduled_local_triage", default=False
+)
+
+
+@contextlib.contextmanager
+def scheduled_local_triage_scope(active: bool = True) -> Iterator[None]:
+    """Mark the current task as a scheduled/automated Local-only triage run.
+
+    Inside this scope (while running under ``run_surface()``, with strict
+    ``egress.local_only_scope(True)`` and never answering the phone), locked
+    Microsoft 365 read-only triage tools may run without hitting the plain-chat
+    gate. Writes, drafts, sends, and any cloud LLM egress remain strictly blocked.
+    """
+    token = _SCHEDULED_LOCAL_TRIAGE.set(bool(active))
+    try:
+        yield
+    finally:
+        _SCHEDULED_LOCAL_TRIAGE.reset(token)
+
+
+def _is_ms365_triage_read_tool(tool: Any) -> bool:
+    """True only for a locked Microsoft 365 read-only triage tool (never
+    drafts, sends, writes, or unlocked tools)."""
+    if tool is None:
+        return False
+    if not getattr(tool, "locked", False) or not getattr(tool, "local_only", False):
+        return False
+    server = str(getattr(tool, "server_name", "") or getattr(tool, "app_name", "") or "").lower()
+    if server != "microsoft_365":
+        return False
+    remote = str(getattr(tool, "remote_name", "") or "")
+    if remote not in MS365_TRIAGE_READ_TOOLS:
+        return False
+    ann = getattr(tool, "mcp_annotations", None) or {}
+    if ann.get("readOnlyHint") is False or ann.get("destructiveHint") is True:
+        return False
+    return True
+
+
+def _session_is_scheduled_local(ctx: Any) -> bool:
+    """True when ``ctx`` identifies a persisted scheduled/automated Session
+    whose own options explicitly lock it to Local only."""
+    sid = str(getattr(ctx, "session_id", "") or "")
+    if not sid or sid == "chat" or sid.startswith(("build:", "mcp:", "remote:")):
+        return False
+    engine = getattr(ctx, "engine", None)
+    if engine is None:
+        return False
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            row = db.exec(select(Session).where(Session.id == sid)).first()
+        if row is None:
+            return False
+        origin = str(getattr(row, "origin", "") or "").lower()
+        if not origin.startswith(_SCHEDULED_TRIAGE_ORIGINS):
+            return False
+        raw_opts = getattr(row, "options_json", None)
+        opts = json.loads(raw_opts) if isinstance(raw_opts, str) and raw_opts.strip() else {}
+        return isinstance(opts, dict) and opts.get("local_only") is True
+    except Exception:  # noqa: BLE001 — fail closed on any DB/parse fault
+        return False
+
+
+def _allows_scheduled_local_triage(ctx: Any, tool: Any) -> bool:
+    """True when a locked Microsoft 365 read-only triage tool is called from a
+    scheduled/automated Local-only run that never leaves this network and never
+    answers the phone."""
+    if not _is_ms365_triage_read_tool(tool):
+        return False
+    from ..providers import egress
+    from ..providers.failure_words import SURFACE_RUN, answers_the_phone, current_surface
+
+    scope = egress.current_scope()
+    if not (scope.on and not scope.allowed_once):
+        return False
+    if answers_the_phone() or current_surface() != SURFACE_RUN:
+        return False
+    sid = str(getattr(ctx, "session_id", "") or "")
+    if not sid or sid == "chat" or sid.startswith(("build:", "mcp:", "remote:")):
+        return False
+    if _SCHEDULED_LOCAL_TRIAGE.get():
+        return True
+    return _session_is_scheduled_local(ctx)
+
+
+def chat_only_refusal(app: str, ctx: Any, *, tool: Any = None) -> str:
     """The plain refusal when this call is not a plain chat turn on this PC
-    (``session_id`` "chat" and the chat's own failure surface), else ""."""
+    (``session_id`` "chat" and the chat's own failure surface), else "".
+
+    Read-only locked Microsoft 365 triage calls are also permitted during
+    scheduled/automated Local-only runs (:func:`_allows_scheduled_local_triage`),
+    preserving all write/draft/send gates and strictly forbidding cloud egress
+    or phone delivery.
+    """
     from ..providers.failure_words import SURFACE_CHAT, current_surface
 
-    if str(getattr(ctx, "session_id", "") or "") != "chat" or current_surface() != SURFACE_CHAT:
-        return CHAT_ONLY_APP_REFUSAL.format(app=app)
-    return ""
+    if str(getattr(ctx, "session_id", "") or "") == "chat" and current_surface() == SURFACE_CHAT:
+        return ""
+    if _allows_scheduled_local_triage(ctx, tool):
+        return ""
+    return CHAT_ONLY_APP_REFUSAL.format(app=app)
 
 
 async def _hold_chat_local(ctx: Any, app_id: str) -> None:
@@ -552,14 +682,15 @@ class MCPRemoteTool(Tool):
 
     def refusal_here(self, ctx: Any) -> str:
         """The plain refusal this tool gives in ``ctx`` WITHOUT reaching its
-        app (an app kept on the user's own models, outside a plain chat or a
-        Local only turn), else "". Read by :meth:`execute` and, for a tool
-        that asks before each use, by the gate and the lanes BEFORE a card:
-        a call that could not run is never asked about (an Allow would be a
-        lie), it is refused in these words (owner decision 8, v1.529.0)."""
+        app (an app kept on the user's own models, outside a plain chat or an
+        authorized scheduled Local-only triage run), else "". Read by
+        :meth:`execute` and, for a tool that asks before each use, by the gate
+        and the lanes BEFORE a card: a call that could not run is never asked
+        about (an Allow would be a lie), it is refused in these words (owner
+        decision 8, v1.529.0)."""
         if not self.local_only:
             return ""
-        return chat_only_refusal(self.app_name, ctx) or local_only_refusal(self.app_name)
+        return chat_only_refusal(self.app_name, ctx, tool=self) or local_only_refusal(self.app_name)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         refusal = self.refusal_here(ctx)

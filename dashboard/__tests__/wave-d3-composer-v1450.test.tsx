@@ -186,18 +186,30 @@ describe("38: Escape closes every composer menu, one at a time, and stops nothin
   it("the + menu", async () => {
     await ready();
     const plus = screen.getByRole("button", { name: "Open the chat menu" });
+    expect(plus.getAttribute("aria-haspopup")).toBe("menu");
     fireEvent.click(plus);
     expect(plus.getAttribute("aria-expanded")).toBe("true");
+    const menu = screen.getByTestId("composer-plus-menu");
+    expect(menu.getAttribute("role")).toBe("menu");
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(menu.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(plus.getAttribute("aria-expanded")).toBe("false"));
+    expect(document.activeElement).toBe(plus);
   });
 
   it("the tools chip's menu", async () => {
     await ready();
-    fireEvent.click(screen.getByTestId("composer-tools"));
-    expect(await screen.findByTestId("composer-tools-menu")).toBeInTheDocument();
+    const toolsBtn = screen.getByTestId("composer-tools");
+    expect(toolsBtn.getAttribute("aria-haspopup")).toBe("menu");
+    fireEvent.click(toolsBtn);
+    const menu = await screen.findByTestId("composer-tools-menu");
+    expect(menu.getAttribute("role")).toBe("menu");
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(menu.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("composer-tools-menu")).toBeNull());
+    expect(document.activeElement).toBe(toolsBtn);
   });
 
   it("the project menu", async () => {

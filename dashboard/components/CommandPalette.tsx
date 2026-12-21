@@ -1578,7 +1578,7 @@ export function CommandPalette() {
                   }
                 }}
                 placeholder="Search anything — pages, skills, chats, or just ask…"
-                className="flex-1 bg-transparent text-sm text-zinc-100 outline-none placeholder:text-zinc-600"
+                className="flex-1 rounded-md bg-transparent text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               />
               <kbd className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-zinc-500">
                 esc

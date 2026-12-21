@@ -394,7 +394,7 @@ export function SessionCard({
               aria-label="Drag card"
               {...listeners}
               {...attributes}
-              className="-m-1 cursor-grab rounded-md p-1 text-zinc-600 opacity-0 outline-none transition-opacity hover:text-zinc-300 active:cursor-grabbing group-hover/card:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="-m-1 cursor-grab rounded-md p-1 text-zinc-600 opacity-0 outline-none transition-opacity hover:text-zinc-300 active:cursor-grabbing group-hover/card:opacity-100 [@media(hover:none)]:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               <GripVertical size={15} aria-hidden="true" />
             </button>
@@ -578,7 +578,7 @@ function AddContext({ session }: { session: SessionView }) {
             onChange={(e) => setNote(e.target.value)}
             rows={3}
             placeholder="What should change / extra context…"
-            className="w-full resize-y rounded-lg border border-white/10 bg-ink-900/70 px-2.5 py-2 text-[12px] text-zinc-200 outline-none transition-colors placeholder:text-zinc-600 focus:border-accent/40"
+            className="w-full resize-y rounded-lg border border-white/10 bg-ink-900/70 px-2.5 py-2 text-[12px] text-zinc-200 transition-colors placeholder:text-zinc-600 focus:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
           />
           <div className="flex flex-wrap items-center gap-2">
             <input ref={fileRef} type="file" className="hidden" onChange={onAttach} />

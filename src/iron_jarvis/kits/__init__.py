@@ -38,14 +38,30 @@ from .contract import (
     validate_manifest,
 )
 from .inventory import collect
+from .lifecycle import (
+    KitLifecycleError,
+    disable_kit,
+    enable_kit,
+    get_installed_kit,
+    install_kit,
+    list_installed_kits,
+    remove_kit,
+)
 
 __all__ = [
     "CONTRACT",
     "KINDS",
     "ORIGINS",
     "REFUSALS",
+    "KitLifecycleError",
     "Refusal",
     "collect",
+    "disable_kit",
+    "enable_kit",
+    "get_installed_kit",
+    "install_kit",
+    "list_installed_kits",
     "parse_manifest",
+    "remove_kit",
     "validate_manifest",
 ]

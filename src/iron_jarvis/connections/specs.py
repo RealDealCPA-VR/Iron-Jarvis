@@ -9,10 +9,23 @@ the encrypted :class:`~iron_jarvis.secrets.manager.SecretsManager`.
 
 from __future__ import annotations
 
+import json
+import os
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 #: Connection methods understood by the registry.
 METHODS = ("api_key", "oauth", "browser")
+
+#: Cloud drive providers whose desktop sync clients can place a local synced
+#: folder on this PC (:func:`discover_synced_cloud_folders`).
+CLOUD_SYNC_PROVIDERS: tuple[str, ...] = ("onedrive", "google_drive", "dropbox")
+
+#: Maximum size of a desktop sync client metadata file (e.g. Dropbox info.json)
+#: that :func:`discover_synced_cloud_folders` will read.
+_SYNC_META_MAX_BYTES = 65_536
 
 
 @dataclass
@@ -57,6 +70,13 @@ class ConnectionSpec:
     #: THAT as the credential — the account's access token itself is NOT accepted
     #: by the provider's inference API.
     oauth_key_exchange: bool = False
+    #: Optional catalog connector id that shares the same underlying account
+    #: (for example, ``onedrive`` OAuth memory indexing vs the locked
+    #: ``microsoft_365`` connection that reads OneDrive files in Local-only chats).
+    related_connector: str = ""
+    #: Optional local desktop sync client key (one of :data:`CLOUD_SYNC_PROVIDERS`)
+    #: whose synced folders on this PC can be browsed directly by document tools.
+    local_sync_provider: str = ""
 
     @property
     def supports_oauth(self) -> bool:
@@ -250,13 +270,16 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
         scopes=["https://www.googleapis.com/auth/drive", "openid", "email"],
         docs_url="https://console.cloud.google.com/apis/credentials",
         oauth_help=(
-            "Connect a Google Drive to search + ingest its files into memory. "
+            "Connect Google Drive to search and index its files into a memory base. "
             "Register a 'Desktop app' OAuth client in Google Cloud Console and "
-            "paste its client id/secret."
+            "paste its client id and secret. If Google Drive for desktop is already "
+            "synced to a folder on this PC, document tools can also work directly "
+            "in that local folder with no cloud sign-in."
         ),
         # offline access_type + forced consent are what make Google return a
         # refresh_token (so the connection survives token expiry).
         oauth_extra_auth_params={"access_type": "offline", "prompt": "consent"},
+        local_sync_provider="google_drive",
     ),
     "onedrive": ConnectionSpec(
         provider="onedrive",
@@ -268,10 +291,17 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
         scopes=["Files.ReadWrite", "offline_access", "openid"],
         docs_url="https://portal.azure.com",
         oauth_help=(
-            "Connect OneDrive to search + ingest its files into memory. Register "
-            "an app in Entra ID (Azure AD) with a 'Mobile and desktop' platform "
-            "and a http://localhost redirect, then paste its client id/secret."
+            "Connect OneDrive to search and index its files into a memory base. "
+            "Note: if you already connected Microsoft 365 (Outlook, Calendar, OneDrive), "
+            "that connection already reads your OneDrive files in Local-only chats "
+            "using your firm's Microsoft 365 sign-in — you only need this separate "
+            "OAuth connection to index OneDrive into a memory base, and you can also "
+            "open your local synced OneDrive folder on this PC directly. Register an "
+            "app in Entra ID (Azure AD) with a 'Mobile and desktop' platform and a "
+            "http://localhost redirect, then paste its client id and secret."
         ),
+        related_connector="microsoft_365",
+        local_sync_provider="onedrive",
     ),
     "dropbox": ConnectionSpec(
         provider="dropbox",
@@ -286,11 +316,258 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
         ],
         docs_url="https://www.dropbox.com/developers/apps",
         oauth_help=(
-            "Connect Dropbox to search + ingest its files into memory. Create an "
-            "app at dropbox.com/developers/apps with a http://localhost redirect "
-            "and paste its app key/secret."
+            "Connect Dropbox to search and index its files into a memory base. "
+            "Create an app at dropbox.com/developers/apps with a http://localhost "
+            "redirect and paste its app key and secret. If Dropbox is already synced "
+            "to a folder on this PC, document tools can also work directly in that "
+            "local folder."
         ),
         # token_access_type=offline is Dropbox's switch for issuing a refresh token.
         oauth_extra_auth_params={"token_access_type": "offline"},
+        local_sync_provider="dropbox",
+    ),
+    # --- CPA practice & accounting connections (NOT LLMs) --------------------
+    "quickbooks_online": ConnectionSpec(
+        provider="quickbooks_online",
+        display_name="QuickBooks Online",
+        method="oauth",
+        auth_url="https://appcenter.intuit.com/connect/oauth2",
+        token_url="https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
+        scopes=["com.intuit.quickbooks.accounting", "openid", "email"],
+        docs_url="https://developer.intuit.com/app/developer/qbo/docs/develop/authentication-and-authorization/oauth-2.0",
+        oauth_help=(
+            "Connect QuickBooks Online using an OAuth 2.0 app you register in the "
+            "Intuit Developer Portal with a http://localhost redirect, then paste "
+            "its client id and secret."
+        ),
+    ),
+    "taxdome": ConnectionSpec(
+        provider="taxdome",
+        display_name="TaxDome",
+        method="api_key",
+        docs_url="https://help.taxdome.com/",
+        key_help=(
+            "Paste your TaxDome API key from TaxDome API settings. "
+            "The key stays encrypted in the Iron Jarvis vault."
+        ),
+        key_secret_name="taxdome_api_key",
+    ),
+    "karbon": ConnectionSpec(
+        provider="karbon",
+        display_name="Karbon",
+        method="api_key",
+        docs_url="https://developers.karbonhq.com/",
+        key_help=(
+            "Paste your Karbon API access key from Karbon Settings › API Applications. "
+            "The key stays encrypted in the Iron Jarvis vault."
+        ),
+        key_secret_name="karbon_api_key",
+    ),
+    "sharefile": ConnectionSpec(
+        provider="sharefile",
+        display_name="ShareFile",
+        method="oauth",
+        auth_url="https://secure.sharefile.com/oauth/authorize",
+        token_url="https://secure.sharefile.com/oauth/token",
+        docs_url="https://api.sharefile.com/docs/",
+        oauth_help=(
+            "Connect Progress ShareFile using an OAuth 2.0 client registered in your "
+            "ShareFile API portal (api.sharefile.com), then paste its client id and secret."
+        ),
+    ),
+    "docusign": ConnectionSpec(
+        provider="docusign",
+        display_name="DocuSign",
+        method="oauth",
+        auth_url="https://account.docusign.com/oauth/auth",
+        token_url="https://account.docusign.com/oauth/token",
+        scopes=["signature", "extended"],
+        docs_url="https://developers.docusign.com/platform/auth/",
+        oauth_help=(
+            "Connect DocuSign using an OAuth 2.0 app created in DocuSign Apps and Keys "
+            "with a http://localhost redirect, then paste its integration key (client id) "
+            "and secret."
+        ),
     ),
 }
+
+
+@dataclass(frozen=True)
+class SyncedDriveFolder:
+    """One locally synced Cloud Drive folder discovered on this PC."""
+
+    provider: str  # "onedrive" | "google_drive" | "dropbox"
+    label: str
+    path: str
+    source: str    # "env" | "home" | "config"
+
+
+def _norm_folder_key(path: Path) -> str:
+    """Stable deduplication key for a local folder path."""
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    return resolved.casefold() if os.name == "nt" else resolved
+
+
+def _add_synced(
+    out: list[SyncedDriveFolder],
+    seen: set[str],
+    provider: str,
+    label: str,
+    candidate: Path,
+    source: str,
+) -> None:
+    try:
+        if not candidate.is_dir():
+            return
+        resolved = candidate.resolve()
+    except OSError:
+        return
+    key = _norm_folder_key(resolved)
+    if key in seen:
+        return
+    seen.add(key)
+    out.append(SyncedDriveFolder(provider=provider, label=label, path=str(resolved), source=source))
+
+
+def _dropbox_config_paths(env: Mapping[str, str], home: Path) -> list[Path]:
+    paths: list[Path] = []
+    for var in ("LOCALAPPDATA", "APPDATA"):
+        base = str(env.get(var, "") or "").strip()
+        if base:
+            paths.append(Path(base) / "Dropbox" / "info.json")
+    paths.append(home / ".dropbox" / "info.json")
+    return paths
+
+
+def _discover_dropbox(
+    env: Mapping[str, str], home: Path, out: list[SyncedDriveFolder], seen: set[str]
+) -> None:
+    for cfg_path in _dropbox_config_paths(env, home):
+        try:
+            if not cfg_path.is_file() or cfg_path.stat().st_size > _SYNC_META_MAX_BYTES:
+                continue
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for account_key, label in (("business", "Dropbox (Business)"), ("personal", "Dropbox (Personal)")):
+            entry = data.get(account_key)
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"].strip():
+                _add_synced(out, seen, "dropbox", label, Path(entry["path"].strip()), "config")
+    _add_synced(out, seen, "dropbox", "Dropbox", home / "Dropbox", "home")
+    try:
+        for child in sorted(home.iterdir(), key=lambda p: p.name.casefold()):
+            if child.name.startswith("Dropbox (") and child.is_dir():
+                _add_synced(out, seen, "dropbox", child.name, child, "home")
+    except OSError:
+        pass
+
+
+def _discover_onedrive(
+    env: Mapping[str, str], home: Path, out: list[SyncedDriveFolder], seen: set[str]
+) -> None:
+    for var, label in (
+        ("OneDriveCommercial", "OneDrive (Work)"),
+        ("OneDriveConsumer", "OneDrive (Personal)"),
+        ("OneDrive", "OneDrive"),
+    ):
+        raw = str(env.get(var, "") or "").strip()
+        if raw:
+            _add_synced(out, seen, "onedrive", label, Path(raw), "env")
+    _add_synced(out, seen, "onedrive", "OneDrive", home / "OneDrive", "home")
+    try:
+        for child in sorted(home.iterdir(), key=lambda p: p.name.casefold()):
+            if child.name.startswith("OneDrive - ") and child.is_dir():
+                _add_synced(out, seen, "onedrive", child.name, child, "home")
+    except OSError:
+        pass
+
+
+def _discover_google_drive(
+    env: Mapping[str, str], home: Path, out: list[SyncedDriveFolder], seen: set[str]
+) -> None:
+    raw = str(env.get("GOOGLE_DRIVE_DIR", "") or "").strip()
+    if raw:
+        _add_synced(out, seen, "google_drive", "Google Drive", Path(raw), "env")
+    for name, label in (("Google Drive", "Google Drive"), ("My Drive", "Google Drive (My Drive)")):
+        _add_synced(out, seen, "google_drive", label, home / name, "home")
+    cloud_storage = home / "CloudStorage"
+    try:
+        if cloud_storage.is_dir():
+            for child in sorted(cloud_storage.iterdir(), key=lambda p: p.name.casefold()):
+                if child.name.startswith("GoogleDrive-") and child.is_dir():
+                    _add_synced(out, seen, "google_drive", child.name, child, "home")
+    except OSError:
+        pass
+
+
+def discover_synced_cloud_folders(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+    providers: Iterable[str] | None = None,
+) -> list[SyncedDriveFolder]:
+    """Discover locally synced OneDrive, Google Drive, and Dropbox folders on
+    this PC without making any network calls or changing any files.
+
+    ``env`` and ``home`` default to ``os.environ`` and ``Path.home()`` and can
+    be injected for deterministic offline testing.
+    """
+    use_env = os.environ if env is None else env
+    use_home = Path.home() if home is None else Path(home)
+    wanted = set(CLOUD_SYNC_PROVIDERS if providers is None else providers)
+    out: list[SyncedDriveFolder] = []
+    seen: set[str] = set()
+    if "onedrive" in wanted:
+        _discover_onedrive(use_env, use_home, out, seen)
+    if "google_drive" in wanted:
+        _discover_google_drive(use_env, use_home, out, seen)
+    if "dropbox" in wanted:
+        _discover_dropbox(use_env, use_home, out, seen)
+    return out
+
+
+def reconcile_onedrive_overlap(
+    connected_providers: Iterable[str],
+    mcp_server_names: Iterable[str],
+) -> dict[str, Any]:
+    """Explain the relationship between the ``onedrive`` OAuth memory-base
+    connection and the locked ``microsoft_365`` extension so users and tools
+    never confuse the two auth paths."""
+    provs = {str(p or "").strip().lower() for p in connected_providers}
+    mcps = {str(n or "").strip().lower() for n in mcp_server_names}
+    m365 = "microsoft_365" in mcps
+    onedrive = "onedrive" in provs
+    if m365 and onedrive:
+        note = (
+            "Both Microsoft 365 (Outlook, Calendar, OneDrive) and OneDrive (memory) "
+            "are connected. Microsoft 365 uses your firm's locked sign-in for Local-only "
+            "chats, while OneDrive (memory) indexes folders into a memory base."
+        )
+    elif m365:
+        note = (
+            "Microsoft 365 is already connected and can read your OneDrive files in "
+            "Local-only chats. You only need the separate OneDrive (memory) connection "
+            "if you want OneDrive indexed into a memory base."
+        )
+    elif onedrive:
+        note = (
+            "OneDrive (memory) is connected for memory-base indexing. Connect "
+            "Microsoft 365 if you also want Local-only Outlook, Calendar, and OneDrive tools."
+        )
+    else:
+        note = (
+            "Neither Microsoft 365 nor OneDrive (memory) is connected. You can still "
+            "open a local synced OneDrive folder on this PC directly."
+        )
+    return {
+        "overlap": bool(m365 and onedrive),
+        "microsoft_365_connected": m365,
+        "onedrive_oauth_connected": onedrive,
+        "related_connector": BUILTIN_SPECS["onedrive"].related_connector,
+        "note": note,
+    }

@@ -465,21 +465,31 @@ export default function SentinelsPage() {
                   <label htmlFor={`${fid}-kind`} className="mb-1.5 block text-[12px] font-medium text-zinc-400">
                     Kind
                   </label>
-                  <select
-                    id={`${fid}-kind`}
-                    aria-label="Watcher kind"
-                    value={kind}
-                    onChange={(e) => setKind(e.target.value)}
-                    className="field"
-                  >
-                    {KINDS.map((k) => (
-                      <option key={k} value={k}>
-                        {k} (filesystem)
-                      </option>
-                    ))}
-                  </select>
+                  {KINDS.length <= 1 ? (
+                    <input
+                      id={`${fid}-kind`}
+                      aria-label="Watcher kind"
+                      value="Files & folders"
+                      readOnly
+                      className="field cursor-default opacity-80"
+                    />
+                  ) : (
+                    <select
+                      id={`${fid}-kind`}
+                      aria-label="Watcher kind"
+                      value={kind}
+                      onChange={(e) => setKind(e.target.value)}
+                      className="field"
+                    >
+                      {KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {k === "file" ? "Files & folders" : k}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <div className="mt-1 text-[11px] text-zinc-600">
-                    Filesystem is the only watcher kind in this build.
+                    Watches a file or folder on this computer.
                   </div>
                 </div>
               </div>

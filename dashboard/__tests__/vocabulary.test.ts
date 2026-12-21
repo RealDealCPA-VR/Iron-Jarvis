@@ -296,18 +296,8 @@ const ALLOW: ReadonlyArray<{ file: string; text: string; why: string }> = [
   },
   // v1.408.0: the v1.406.0 feature is "Memory profile" now, so it needs no
   // exception here ("brain" is retired for anything a person reads).
-  // v1.420.0 (fix plan C5.2): "worktree" left the coding surfaces. One page
-  // keeps it on purpose:
-  {
-    file: "app/self-dev/page.tsx",
-    text: "throwaway git worktree of this repo",
-    why: "Self-development is the developer's page for Iron Jarvis's OWN source; its reader works in git, and the Maintainer really uses a git worktree of this repository",
-  },
-  {
-    file: "app/self-dev/page.tsx",
-    text: "isolated worktree",
-    why: "the same developer page (above): a git worktree is the exact thing the Maintainer edits and tests in",
-  },
+  // (app/self-dev/page.tsx worktree lines were reworded to "working copy" /
+  // "project folder" in audit-fixes-v1775 U3 and their entries deleted.)
   // v1.455.0 (Wave E, item 1): the model-server surfaces say "model server".
   // These two are the daemon's own seed labels for the two config slots
   // (lib/onboarding SEED_ENDPOINT_LABELS, pinned equal to chat_turn's twin):

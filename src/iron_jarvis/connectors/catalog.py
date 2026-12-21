@@ -702,6 +702,106 @@ CATALOG: list[Connector] = [
             Field("STRIPE_SECRET_KEY", "Stripe secret key", help="Prefer a RESTRICTED key (rk_…) from the Stripe dashboard.")
         ],
     ),
+    # ---------------- Practice & Accounting ----------------
+    Connector(
+        id="quickbooks_online",
+        name="QuickBooks Online",
+        category="Practice & Accounting",
+        glyph="📒",
+        blurb="Client books, invoices, and financial reports in QuickBooks Online.",
+        unlocks="Connect QuickBooks Online so Iron Jarvis can look up client accounts, "
+        "invoices, customers, and financial reports using your firm's Intuit app.",
+        connect_via="oauth",
+        scopes=["Read & manage QuickBooks accounting data"],
+        provider="quickbooks_online",
+        docs_url="https://developer.intuit.com/app/developer/qbo/docs/develop/authentication-and-authorization/oauth-2.0",
+        needs="Needs a one-time Intuit developer app",
+    ),
+    Connector(
+        id="xero",
+        name="Xero",
+        category="Practice & Accounting",
+        glyph="📊",
+        blurb="Ledgers, invoices, bank transactions, and reports in Xero.",
+        unlocks="Read your chart of accounts, contacts, invoices, bank transactions, "
+        "and financial reports in Xero through Xero's own extension.",
+        connect_via="mcp",
+        scopes=["Read & manage Xero accounting records", "Read financial reports"],
+        docs_url="https://github.com/XeroAPI/xero-mcp-server",
+        command="npx",
+        args=["-y", "@xeroapi/xero-mcp-server"],
+        fields=[
+            Field(
+                "XERO_CLIENT_ID",
+                "Xero client ID",
+                help="From a Xero Custom Connection in the Xero Developer Portal.",
+                kind="env",
+            ),
+            Field(
+                "XERO_CLIENT_SECRET",
+                "Xero client secret",
+                help="Secret for your Xero Custom Connection.",
+                kind="secret",
+            ),
+        ],
+        needs="Needs a Xero Custom Connection in the Xero Developer Portal",
+    ),
+    Connector(
+        id="taxdome",
+        name="TaxDome",
+        category="Practice & Accounting",
+        glyph="🧾",
+        blurb="Client accounts, tax pipelines, and documents in TaxDome.",
+        unlocks="Connect TaxDome with your firm's API key to review client accounts, "
+        "tax work pipelines, invoices, and document status.",
+        connect_via="api_key",
+        scopes=["Clients & contacts", "Tax pipelines & tasks", "Invoices & documents"],
+        provider="taxdome",
+        docs_url="https://help.taxdome.com/",
+        needs="Needs a TaxDome API key from TaxDome Settings",
+    ),
+    Connector(
+        id="karbon",
+        name="Karbon",
+        category="Practice & Accounting",
+        glyph="📋",
+        blurb="Practice work items, client tasks, and email timelines in Karbon.",
+        unlocks="Connect Karbon with your firm's API access key to review client "
+        "work items, tasks, and practice timelines.",
+        connect_via="api_key",
+        scopes=["Work items & tasks", "Clients & contacts"],
+        provider="karbon",
+        docs_url="https://developers.karbonhq.com/",
+        needs="Needs API access enabled in Karbon Settings",
+    ),
+    Connector(
+        id="sharefile",
+        name="ShareFile",
+        category="Practice & Accounting",
+        glyph="🗂️",
+        blurb="Secure client portals and tax document exchange in ShareFile.",
+        unlocks="Connect Progress ShareFile so Iron Jarvis can work with client "
+        "portal folders and tax document exchanges.",
+        connect_via="oauth",
+        scopes=["Read & organize client portal files"],
+        provider="sharefile",
+        docs_url="https://api.sharefile.com/docs/",
+        needs="Needs a one-time ShareFile OAuth client setup",
+    ),
+    Connector(
+        id="docusign",
+        name="DocuSign",
+        category="Practice & Accounting",
+        glyph="✍️",
+        blurb="Engagement letters, Form 8879s, and e-signature envelopes.",
+        unlocks="Connect DocuSign to check envelope signing status, find completed "
+        "agreements, and track signature requests.",
+        connect_via="oauth",
+        scopes=["Read envelope status", "Manage e-signature envelopes"],
+        provider="docusign",
+        docs_url="https://developers.docusign.com/platform/auth/",
+        needs="Needs a one-time DocuSign developer app",
+    ),
     # ---------------- AI & Media ----------------
     Connector(
         id="pixio",
@@ -771,6 +871,7 @@ CATEGORY_ORDER = [
     "Storage",
     "Data & Web",
     "Payments",
+    "Practice & Accounting",
     "AI & Media",
 ]
 

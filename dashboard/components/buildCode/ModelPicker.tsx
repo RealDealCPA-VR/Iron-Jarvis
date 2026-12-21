@@ -179,7 +179,7 @@ export function effortRows(tool: CodingTool | null, model: string, opts: { defau
 const CHIP =
   "inline-flex h-7 max-w-[22rem] items-center gap-1.5 rounded-lg px-2 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-50 data-[invalid=true]:text-tone-danger";
 const ROW =
-  "flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] outline-none transition-colors enabled:hover:bg-white/[0.06] focus-visible:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-50";
+  "flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors enabled:hover:bg-white/[0.06] focus-visible:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Where the panel goes (the chat's model menu's rule, lib/modelMenuPlacement):
  *  drawn on the page's top layer, fixed to its chip — above it when it fits
@@ -702,7 +702,7 @@ export function ModelPicker({
                   aria-controls={`${id}-models`}
                   aria-activedescendant={rows[active] ? `${id}-m-${active}` : undefined}
                   placeholder={`Search ${shown?.label ?? ""} models`}
-                  className="min-w-0 flex-1 bg-transparent text-[13px] text-zinc-200 outline-none placeholder:text-zinc-600"
+                  className="min-w-0 flex-1 rounded-md bg-transparent text-[13px] text-zinc-200 placeholder:text-zinc-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                 />
               </label>
               <div

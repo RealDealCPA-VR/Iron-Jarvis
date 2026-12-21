@@ -429,7 +429,7 @@ export function KnowledgePanel({
                 <button
                   type="button"
                   onClick={() => setPendingDelete(it.id)}
-                  className="shrink-0 rounded p-1 text-zinc-600 opacity-0 transition-opacity hover:text-tone-danger group-hover:opacity-100"
+                  className="shrink-0 rounded p-1 text-zinc-600 opacity-0 transition-opacity hover:text-tone-danger group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                   title="Remove"
                 >
                   <Trash2 size={13} />

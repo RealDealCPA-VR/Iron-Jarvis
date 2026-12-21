@@ -3872,7 +3872,7 @@ export function HarnessSession({
                   if (e.key === "Enter") void saveTitle();
                   else if (e.key === "Escape") setRenaming(null);
                 }}
-                className="w-full rounded-md border hairline bg-transparent px-2 py-1 text-[14px] text-zinc-100 outline-none focus:border-accent/50"
+                className="w-full rounded-md border hairline bg-transparent px-2 py-1 text-[14px] text-zinc-100 focus:border-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               />
             ) : (
               <button
@@ -3880,10 +3880,10 @@ export function HarnessSession({
                 data-testid="harness-title"
                 onClick={() => setRenaming(view.title)}
                 title="Rename this session"
-                className="group flex max-w-full items-center gap-1.5 truncate text-left text-[14px] font-medium text-zinc-100"
+                className="group flex max-w-full items-center gap-1.5 truncate rounded-md text-left text-[14px] font-medium text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               >
                 <span className="truncate">{view.title}</span>
-                <Pencil size={12} aria-hidden className="shrink-0 text-zinc-600 opacity-0 transition-opacity group-hover:opacity-100" />
+                <Pencil size={12} aria-hidden className="shrink-0 text-zinc-600 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />
               </button>
             )}
             {view.noFolder ? (

@@ -608,7 +608,7 @@ export default function AutonomyPage() {
             value={s ? (s.enabled ? "Enabled" : "Disabled") : "—"}
             sub={
               s
-                ? `${LEVEL_LABEL[s.level] ?? s.level}${s.dry_run ? " · dry-run" : ""}`
+                ? `${LEVEL_LABEL[s.level] ?? s.level}${s.dry_run ? " · test run" : ""}`
                 : "loading…"
             }
             icon={<Activity size={16} />}
@@ -617,13 +617,13 @@ export default function AutonomyPage() {
           <Stat
             label="Actions (24h)"
             value={s ? `${count(s.used_actions_24h)} / ${count(s.max_actions_per_day)}` : "—"}
-            sub="Self-initiated action budget"
+            sub="Self-initiated action limit"
             icon={<Hash size={16} />}
           />
           <Stat
             label="Tokens (24h)"
             value={s ? `${count(s.used_tokens_24h)} / ${count(s.max_tokens_per_day)}` : "—"}
-            sub="Self-initiated token budget"
+            sub="Self-initiated token limit"
             icon={<Coins size={16} />}
           />
           <Stat

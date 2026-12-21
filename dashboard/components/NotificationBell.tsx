@@ -2728,6 +2728,7 @@ export function NotificationBell() {
 
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   // Next leaps 11-c: an alert's link to a card (`?card=<id>`, opened on a
   // paired phone or here) opens the bell on that card; the address drops
   // the value once read, so a reload does not open it again.
@@ -3337,14 +3338,17 @@ export function NotificationBell() {
     }
   };
 
-  // Close the dropdown on an outside click or Escape.
+  // Close the dropdown on an outside click or Escape (returning focus to the trigger).
   useEffect(() => {
     if (!open) return;
     function onClick(ev: MouseEvent) {
       if (ref.current && !ref.current.contains(ev.target as Node)) setOpen(false);
     }
     function onKey(ev: KeyboardEvent) {
-      if (ev.key === "Escape") setOpen(false);
+      if (ev.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     }
     document.addEventListener("mousedown", onClick);
     document.addEventListener("keydown", onKey);
@@ -3357,12 +3361,16 @@ export function NotificationBell() {
   return (
     <div ref={ref} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={toggleOpen}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-controls={open ? "bell-panel-dialog" : undefined}
         aria-label={badge ? `${badge} notifications` : "Notifications"}
         // v1.313.0: the bar's one control height (TitleBar's BAR_CONTROL_H) —
         // 36px tap target on a phone, 32px with a pointer, same radius.
-        className={`relative grid h-9 w-9 shrink-0 place-items-center rounded-lg border transition-colors sm:h-8 sm:w-8 ${
+        className={`relative grid h-9 w-9 shrink-0 place-items-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:h-8 sm:w-8 ${
           open
             ? "border-accent/40 bg-accent/[0.1] text-accent-soft"
             : "border-white/10 bg-white/[0.02] text-zinc-400 hover:border-white/20 hover:text-zinc-100"
@@ -3378,8 +3386,11 @@ export function NotificationBell() {
 
       {open && (
         <div
+          id="bell-panel-dialog"
+          role="dialog"
+          aria-label="Notifications"
           data-testid="bell-dropdown"
-          className="absolute right-0 z-50 mt-2 w-80 origin-top-right"
+          className="absolute right-0 z-50 mt-2 w-[min(20rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] origin-top-right sm:w-80"
           // v1.369.0 review: a row that opens a Build session, pressed while
           // Build is already open, tells Build which session (the same-page
           // navigation alone changes only the address — lib/buildLinks).

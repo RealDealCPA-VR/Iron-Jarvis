@@ -232,3 +232,30 @@ def collect(platform: Any) -> dict[str, Any]:
         kinds.append({"kind": kind, "count": len(found), "more": len(found) > PER_KIND})
         units.extend(found[:PER_KIND])
     return {"contract": CONTRACT, "units": units, "kinds": kinds, "unreadable": unreadable}
+
+
+# P1b manifest-backed kit lifecycle (re-exported here alongside the read-only
+# ``collect`` so callers importing from ``kits.inventory`` reach both cleanly).
+from .lifecycle import (  # noqa: E402
+    KitLifecycleError,
+    disable_kit,
+    enable_kit,
+    get_installed_kit,
+    install_kit,
+    list_installed_kits,
+    remove_kit,
+)
+
+__all__ = [
+    "PER_KIND",
+    "READERS",
+    "KitLifecycleError",
+    "collect",
+    "disable_kit",
+    "enable_kit",
+    "get_installed_kit",
+    "install_kit",
+    "list_installed_kits",
+    "remove_kit",
+    "skill_origin",
+]

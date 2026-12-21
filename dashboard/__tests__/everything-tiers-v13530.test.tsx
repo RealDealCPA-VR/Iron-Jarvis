@@ -247,7 +247,7 @@ describe("the accounts card says what it is before its brand", () => {
         "Off. Claude Code, Codex and Grok each use the one account they're signed in with on this PC.",
       ),
     );
-    // Anti-vacuity: the switch keeps its id and name.
-    expect(document.getElementById("iron-proxy-toggle")!.getAttribute("aria-label")).toBe("Use Iron-Proxy accounts");
+    // Anti-vacuity: the switch keeps its id and plain-language accessible name.
+    expect(document.getElementById("iron-proxy-toggle")!.getAttribute("aria-label")).toBe("Use several accounts");
   });
 });

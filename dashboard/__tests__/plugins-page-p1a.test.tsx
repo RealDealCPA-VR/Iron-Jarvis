@@ -26,6 +26,7 @@ const H = vi.hoisted(() => ({
   patchError: null as Error | null,
   patchAnswer: { name: "ledger", changed: true, reloaded: false, note: null } as unknown,
   holdPatch: null as null | Promise<void>,
+  holdGet: null as null | Promise<void>,
 }));
 
 vi.mock("@/lib/api", () => {
@@ -40,6 +41,7 @@ vi.mock("@/lib/api", () => {
     ApiError,
     get: vi.fn(async (path: string) => {
       H.gets.push(path);
+      if (H.holdGet) await H.holdGet;
       if (H.getError) throw H.getError;
       if (H.failLaterGets && H.gets.length > 1) throw new ApiError("boom", 500);
       return JSON.parse(JSON.stringify(H.read));
@@ -125,6 +127,7 @@ beforeEach(() => {
   H.patchError = null;
   H.patchAnswer = { name: "ledger", changed: true, reloaded: false, note: null };
   H.holdPatch = null;
+  H.holdGet = null;
 });
 afterEach(() => cleanup());
 
@@ -383,5 +386,24 @@ describe("the page", () => {
     render(<PluginsPage />);
     const line = await screen.findByTestId("plugins-load-failed");
     expect(line.textContent).toContain("What you plugged in couldn't load.");
+  });
+
+  it("shows a loading skeleton while fetching and offers Add plug-in links once loaded", async () => {
+    let finish: () => void = () => {};
+    H.holdGet = new Promise<void>((r) => {
+      finish = r;
+    });
+    render(<PluginsPage />);
+    const loading = screen.getByTestId("plugins-loading");
+    expect(loading.getAttribute("aria-busy")).toBe("true");
+    expect(loading.querySelectorAll(".skeleton").length).toBeGreaterThanOrEqual(3);
+    await act(async () => {
+      finish();
+    });
+    const add = await screen.findByTestId("plugins-add");
+    expect(add.textContent).toContain("Add plug-in");
+    expect(add.getAttribute("href")).toBe("/marketplace");
+    expect(screen.getByTestId("plugins-open-tools").getAttribute("href")).toBe("/tools");
+    expect(screen.queryByTestId("plugins-loading")).toBeNull();
   });
 });

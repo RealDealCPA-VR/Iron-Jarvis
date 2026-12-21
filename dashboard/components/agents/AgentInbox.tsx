@@ -550,7 +550,7 @@ function AssignComposer({
           onChange={(e) => setTask(e.target.value)}
           rows={2}
           placeholder={`What should ${assigneeLabel(name)} do next? It waits its turn.`}
-          className="block max-h-60 min-h-[3.75rem] w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[13px] leading-6 text-zinc-100 caret-accent outline-none placeholder:text-zinc-500"
+          className="block max-h-60 min-h-[3.75rem] w-full resize-none rounded-t-[20px] bg-transparent px-4 pb-1 pt-3 text-[13px] leading-6 text-zinc-100 caret-accent placeholder:text-zinc-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
         />
         <div className="flex flex-wrap items-center gap-1 px-2 pb-2 pt-1">
           <input
@@ -559,7 +559,7 @@ function AssignComposer({
             onChange={(e) => setReason(e.target.value)}
             aria-label="Reason (optional)"
             placeholder="Reason (optional)"
-            className={`${composerChipClass(Boolean(reason.trim()))} w-[11rem] min-w-0 bg-transparent outline-none placeholder:text-zinc-500 focus:bg-white/[0.04]`}
+            className={`${composerChipClass(Boolean(reason.trim()))} w-[11rem] min-w-0 bg-transparent placeholder:text-zinc-500 focus:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40`}
           />
           <select
             aria-label="Priority"

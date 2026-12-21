@@ -399,14 +399,14 @@ function SessionsList() {
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder="Search task or id…"
-                      className="w-full rounded-lg border border-white/[0.08] bg-ink-900/80 py-1.5 pl-8 pr-3 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-600 focus:border-accent/60"
+                      className="w-full rounded-lg border border-white/[0.08] bg-ink-900/80 py-1.5 pl-8 pr-3 text-sm text-zinc-100 transition-colors placeholder:text-zinc-600 focus:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                     />
                   </div>
                   <select
                     aria-label="Filter by status"
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
-                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 outline-none focus:border-accent/60"
+                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 focus:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                   >
                     <option value="">All statuses</option>
                     {statusOptions.map((s) => (
@@ -419,7 +419,7 @@ function SessionsList() {
                     aria-label="Filter by agent"
                     value={agentFilter}
                     onChange={(e) => setAgentFilter(e.target.value)}
-                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 outline-none focus:border-accent/60"
+                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 focus:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                   >
                     <option value="">All agents</option>
                     {agentOptions.map((a) => (
@@ -430,10 +430,10 @@ function SessionsList() {
                   </select>
                   <select
                     aria-label="Filter by origin"
-                    title='Who started the session — "Mine" = no origin tag, "Automated" = dispatched by a schedule, task, workflow…'
+                    title='Who started the run — "Mine" = started by you, "Automated" = started by a schedule, task, or workflow…'
                     value={originFilter}
                     onChange={(e) => setOriginFilter(e.target.value)}
-                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 outline-none focus:border-accent/60"
+                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 focus:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                   >
                     <option value="">All origins</option>
                     <option value={ORIGIN_MINE}>Mine</option>
@@ -450,7 +450,7 @@ function SessionsList() {
                     aria-label="Filter by project"
                     value={projectFilter}
                     onChange={(e) => setProjectFilter(e.target.value)}
-                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 outline-none focus:border-accent/60"
+                    className="rounded-lg border border-white/[0.08] bg-ink-900/80 px-2.5 py-1.5 text-sm text-zinc-300 focus:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                   >
                     <option value="">All projects</option>
                     <option value={NO_PROJECT}>No project</option>
@@ -479,7 +479,7 @@ function SessionsList() {
               ) : sessions.length === 0 ? (
                 anyFilter ? (
                   <Empty icon={<Search size={24} />}>
-                    No sessions match your filters.
+                    No runs match your filters.
                   </Empty>
                 ) : (
                   // v1.314.0 (UX wave 2): "on the left" was false on a phone,
@@ -495,7 +495,7 @@ function SessionsList() {
                 )
               ) : visible.length === 0 ? (
                 <Empty icon={<Search size={24} />}>
-                  No sessions match your filters.
+                  No runs match your filters.
                 </Empty>
               ) : (
                 <div className="-mx-1 overflow-x-auto">
@@ -542,12 +542,12 @@ function SessionsList() {
                               <Link
                                 href={`/sessions/${s.id}`}
                                 className="flex items-center gap-2"
-                                title={asked || "Untitled session"}
-                                aria-label={asked || "Untitled session"}
+                                title={asked || "Untitled run"}
+                                aria-label={asked || "Untitled run"}
                               >
                                 <StatusDot status={s.status} />
                                 <span className="block max-w-md truncate text-zinc-100 transition-colors group-hover:text-accent-soft">
-                                  {asked || "Untitled session"}
+                                  {asked || "Untitled run"}
                                 </span>
                                 <ArrowUpRight
                                   size={13}
@@ -578,7 +578,7 @@ function SessionsList() {
                                     </Link>
                                   ) : projectsLoaded ? (
                                     <span
-                                      title="This session's project no longer exists"
+                                      title="This run's project no longer exists"
                                       className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-zinc-500"
                                     >
                                       <FolderKanban size={10} className="shrink-0" />{" "}
@@ -593,8 +593,8 @@ function SessionsList() {
                                     no gap before the chips. */}
                                 <CopyIconButton
                                   text={s.id}
-                                  title={`Copy session id ${s.id}`}
-                                  className="grid h-5 w-5 place-items-center rounded-md text-zinc-600 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                                  title={`Copy run id ${s.id}`}
+                                  className="grid h-5 w-5 place-items-center rounded-md text-zinc-600 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                                 />
                               </span>
                             </td>
@@ -622,7 +622,7 @@ function SessionsList() {
                                     type="button"
                                     onClick={() => stopSession(s.id)}
                                     disabled={stoppingId === s.id}
-                                    title="Stop this running session"
+                                    title="Stop this run"
                                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
                                   >
                                     {stoppingId === s.id ? (
@@ -654,7 +654,7 @@ function SessionsList() {
                                         ? "Click again to move this run to the app's trash"
                                         : "Delete this run: its files and record go to the app's trash"
                                     }
-                                    aria-label={`Delete session ${shortId(s.id)}`}
+                                    aria-label={`Delete run ${shortId(s.id)}`}
                                     className={`inline-flex items-center gap-1.5 rounded-lg py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
                                       confirmDeleteId === s.id
                                         ? "border border-rose-500/50 bg-rose-500/15 px-2.5 text-rose-200"

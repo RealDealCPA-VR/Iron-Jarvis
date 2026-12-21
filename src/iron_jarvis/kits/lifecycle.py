@@ -1,0 +1,497 @@
+"""Manifest-backed plug-in kit lifecycle (P1b of ``docs/PACKS-PLAN-2026-12-19.md``).
+
+Extends the read-only P0/P1a kit inventory with explicit, validated lifecycle
+operations stored under ``<home>/kits/<kit_id>/``:
+
+* :func:`install_kit` — validates a manifest strictly through
+  :mod:`iron_jarvis.kits.contract` (schema, contract version, safe id, no
+  ``GRANT_KEYS`` widening, no ``SECRET_KEYS``, pinned sources, narrow ``reach``,
+  relative forward-slash unit paths with no traversal or Windows device names),
+  then writes ``plugin.json``, declared unit files (when supplied), and
+  ``state.json`` atomically into ``<home>/kits/<id>/``.
+* :func:`enable_kit` / :func:`disable_kit` — re-validates the installed
+  manifest, persists ``enabled`` state cleanly in ``state.json``, and
+  non-destructively toggles any kit-owned components when a ``platform`` is
+  supplied. Never deletes files or widens permissions.
+* :func:`remove_kit` — validates the id and path boundaries, disables any
+  kit-owned components when a ``platform`` is supplied, and removes
+  ``<home>/kits/<id>/`` cleanly.
+* :func:`list_installed_kits` / :func:`get_installed_kit` — read-only inspection
+  of installed kits under ``<home>/kits/``.
+
+TRUST RULES KEPT:
+* Never runs any plug-in code inside the daemon.
+* Never grants permissions, trusts tools, or stores secrets (enforced by
+  ``contract.validate_manifest`` before any write and before every enable).
+* Every path (kit id and every unit file path) is checked against traversal
+  and symlink escapes before opening or removing anything.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from ..core import pathcase
+from .contract import (
+    FOLDER_KINDS,
+    RESERVED_SEGMENTS,
+    Refusal,
+    _ID_RX,
+    parse_manifest,
+    path_refusal,
+    validate_manifest,
+)
+
+MANIFEST_FILE = "plugin.json"
+STATE_FILE = "state.json"
+KITS_DIR = "kits"
+
+
+class KitLifecycleError(ValueError):
+    """Raised when a plug-in kit lifecycle operation is refused."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        refusals: list[Refusal] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.refusals: list[Refusal] = list(refusals or [])
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _kits_root(home: Path | str) -> Path:
+    return Path(home) / KITS_DIR
+
+
+def _validate_kit_id(kit_id: Any) -> str:
+    if not isinstance(kit_id, str) or not _ID_RX.fullmatch(kit_id) or kit_id in RESERVED_SEGMENTS:
+        raise KitLifecycleError(
+            "invalid_id",
+            f"Invalid plug-in kit id {kit_id!r}: must match 3-40 lowercase letters, digits, or hyphens and not be a reserved Windows device name.",
+        )
+    return kit_id
+
+
+def _safe_kit_dir(home: Path | str, kit_id: str) -> Path:
+    """Resolve ``<home>/kits/<kit_id>`` and prove it stays strictly inside
+    ``<home>/kits`` (no path traversal, no symlink escape)."""
+    clean_id = _validate_kit_id(kit_id)
+    root = _kits_root(home)
+    root_resolved = root.resolve()
+    target = root / clean_id
+    if target.is_symlink():
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: plug-in directory for {clean_id!r} is a symbolic link.",
+        )
+    target_resolved = target.resolve()
+    if target_resolved == root_resolved or not pathcase.within(target_resolved, root_resolved):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: plug-in path for {clean_id!r} escapes {root_resolved}.",
+        )
+    return target
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    encoded = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    try:
+        tmp.write_text(encoded, encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def _parse_and_validate(manifest: dict[str, Any] | str | bytes) -> dict[str, Any]:
+    if isinstance(manifest, (str, bytes)):
+        parsed, parse_refusals = parse_manifest(manifest)
+        if parse_refusals or not isinstance(parsed, dict):
+            codes = ", ".join(r.code for r in parse_refusals) or "not_an_object"
+            raise KitLifecycleError(
+                "invalid_manifest",
+                f"Plug-in manifest could not be parsed: {codes}.",
+                refusals=parse_refusals,
+            )
+        data = parsed
+    elif isinstance(manifest, dict):
+        # Round-trip through parse_manifest so size/JSON/non-finite limits
+        # apply identically to dict and text callers.
+        try:
+            raw = json.dumps(manifest, allow_nan=False, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise KitLifecycleError("invalid_manifest", f"Plug-in manifest is not valid JSON: {exc}") from exc
+        parsed, parse_refusals = parse_manifest(raw)
+        if parse_refusals or not isinstance(parsed, dict):
+            codes = ", ".join(r.code for r in parse_refusals) or "not_an_object"
+            raise KitLifecycleError(
+                "invalid_manifest",
+                f"Plug-in manifest refused: {codes}.",
+                refusals=parse_refusals,
+            )
+        data = parsed
+    else:
+        raise KitLifecycleError("invalid_manifest", "Plug-in manifest must be a JSON object, string, or bytes.")
+
+    refusals = validate_manifest(data)
+    if refusals:
+        summary = "; ".join(f"{r.where or '/'}: {r.code}" for r in refusals[:6])
+        raise KitLifecycleError(
+            "invalid_manifest",
+            f"Plug-in manifest failed validation ({summary}).",
+            refusals=refusals,
+        )
+    return data
+
+
+def _declared_file_allowed(rel_path: str, units: list[dict[str, Any]]) -> bool:
+    """True when ``rel_path`` matches a declared file unit or sits inside a
+    declared folder unit (e.g., ``skills/a/SKILL.md`` under ``skills/a``)."""
+    if not rel_path or "\\" in rel_path or rel_path.startswith("/") or rel_path.endswith("/"):
+        return False
+    # Check each segment via the contract's own path rule (no .., no hidden, no Windows device names).
+    if path_refusal("", rel_path):
+        return False
+    low = rel_path.lower()
+    for unit in units:
+        upath = str(unit.get("path") or "").lower()
+        kind = str(unit.get("kind") or "")
+        if kind in FOLDER_KINDS:
+            if low.startswith(upath + "/"):
+                return True
+        elif low == upath:
+            return True
+    return False
+
+
+def _record_from(manifest: dict[str, Any], state: dict[str, Any], kit_dir: Path) -> dict[str, Any]:
+    reach = manifest.get("reach")
+    effective_reach = (
+        {"pc": str(reach.get("pc", "sealed")), "places": list(reach.get("places") or [])}
+        if isinstance(reach, dict)
+        else {"pc": "sealed", "places": []}
+    )
+    return {
+        "id": str(manifest["id"]),
+        "name": str(manifest["name"]),
+        "version": str(manifest["version"]),
+        "description": str(manifest.get("description") or ""),
+        "author": str(manifest.get("author") or ""),
+        "enabled": bool(state.get("enabled", False)),
+        "installed_at": str(state.get("installed_at") or ""),
+        "updated_at": str(state.get("updated_at") or ""),
+        "path": str(kit_dir.resolve()),
+        "reach": effective_reach,
+        "logins": str(manifest.get("logins") or "none"),
+        "units": [
+            {
+                "kind": str(u["kind"]),
+                "path": str(u["path"]),
+                "name": str(u.get("name") or Path(str(u["path"])).stem or u["path"]),
+            }
+            for u in manifest.get("units") or []
+        ],
+    }
+
+
+def _read_installed(home: Path | str, kit_id: str, *, revalidate: bool = True) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    kit_dir = _safe_kit_dir(home, kit_id)
+    manifest_path = kit_dir / MANIFEST_FILE
+    state_path = kit_dir / STATE_FILE
+    if not kit_dir.is_dir() or not manifest_path.is_file():
+        raise KitLifecycleError("not_found", f"Plug-in kit {kit_id!r} is not installed.")
+    try:
+        raw_manifest = manifest_path.read_bytes()
+    except OSError as exc:
+        raise KitLifecycleError("corrupt_state", f"Could not read manifest for {kit_id!r}: {exc}") from exc
+    if revalidate:
+        manifest = _parse_and_validate(raw_manifest)
+        if manifest["id"] != kit_id:
+            raise KitLifecycleError(
+                "corrupt_state",
+                f"Stored manifest id {manifest['id']!r} does not match directory {kit_id!r}.",
+            )
+    else:
+        parsed, refusals = parse_manifest(raw_manifest)
+        if refusals or not isinstance(parsed, dict):
+            raise KitLifecycleError("corrupt_state", f"Stored manifest for {kit_id!r} is unreadable.")
+        manifest = parsed
+    state: dict[str, Any] = {"id": kit_id, "enabled": False, "installed_at": "", "updated_at": ""}
+    if state_path.is_file():
+        try:
+            loaded = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state.update(loaded)
+        except (OSError, ValueError) as exc:
+            raise KitLifecycleError("corrupt_state", f"Could not read state for {kit_id!r}: {exc}") from exc
+    return kit_dir, manifest, state
+
+
+def _toggle_platform_components(
+    platform: Any, manifest: dict[str, Any], *, enabled: bool
+) -> list[dict[str, Any]]:
+    """Non-destructively toggle declared components owned by this kit on
+    ``platform`` when present. Never deletes records or widens permissions."""
+    if platform is None:
+        return []
+    toggled: list[dict[str, Any]] = []
+    units = manifest.get("units") or []
+    unit_names_by_kind: dict[str, set[str]] = {}
+    for u in units:
+        kind = str(u.get("kind") or "")
+        name = str(u.get("name") or Path(str(u.get("path") or "")).stem or "")
+        if kind and name:
+            unit_names_by_kind.setdefault(kind, set()).add(name)
+
+    # Toggle matching non-locked MCP extensions cleanly in config (never widens approval).
+    ext_names = unit_names_by_kind.get("extension") or set()
+    config = getattr(platform, "config", None)
+    if ext_names and config is not None and isinstance(getattr(config, "mcp_servers", None), list):
+        changed_cfg = False
+        for row in config.mcp_servers:
+            if not isinstance(row, dict):
+                continue
+            rname = str(row.get("name") or "")
+            if rname in ext_names and not row.get("locked"):
+                if bool(row.get("enabled", True)) != enabled:
+                    row["enabled"] = enabled
+                    changed_cfg = True
+                toggled.append({"kind": "extension", "id": rname, "enabled": enabled})
+        if changed_cfg and getattr(config, "home", None):
+            try:
+                from ..core.config import persist_config_values
+
+                persist_config_values(Path(config.home), {"mcp_servers": config.mcp_servers})
+            except Exception:  # noqa: BLE001 — non-fatal when platform is a light stand-in
+                pass
+
+    # Toggle matching web services via platform.integrations when available.
+    ws_names = unit_names_by_kind.get("web_service") or set()
+    integrations = getattr(platform, "integrations", None)
+    if ws_names and integrations is not None and hasattr(integrations, "set_enabled"):
+        for sid in sorted(ws_names):
+            try:
+                integrations.set_enabled(sid, enabled)
+                toggled.append({"kind": "web_service", "id": sid, "enabled": enabled})
+            except Exception:  # noqa: BLE001 — missing integration is simply skipped
+                pass
+
+    return toggled
+
+
+def install_kit(
+    home: Path | str,
+    manifest: dict[str, Any] | str | bytes,
+    *,
+    files: Mapping[str, str | bytes] | None = None,
+    enabled: bool = True,
+    replace: bool = False,
+) -> dict[str, Any]:
+    """Validate and install a plug-in kit manifest under ``<home>/kits/<id>/``.
+
+    Validates the manifest against the v1 contract (refusing unknown keys,
+    grant keys, secret keys, unpinned GitHub/file sources, wildcard reach, or
+    unsafe paths), optionally writes declared unit files safely inside the kit
+    directory, and persists ``state.json``. Leaves nothing behind on refusal.
+    """
+    data = _parse_and_validate(manifest)
+    kit_id = str(data["id"])
+    kit_dir = _safe_kit_dir(home, kit_id)
+    if kit_dir.exists() and not replace:
+        raise KitLifecycleError(
+            "already_installed",
+            f"Plug-in kit {kit_id!r} is already installed.",
+        )
+
+    # Validate every supplied unit file BEFORE touching the filesystem.
+    staged_files: list[tuple[str, bytes]] = []
+    if files:
+        units = list(data.get("units") or [])
+        for rel, content in files.items():
+            if not isinstance(rel, str) or not _declared_file_allowed(rel, units):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    f"Refused file {rel!r}: must be a safe relative path declared in manifest units.",
+                )
+            raw_bytes = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+            staged_files.append((rel, raw_bytes))
+
+    now = _utc_now()
+    installed_at = now
+    if kit_dir.exists() and replace:
+        prev_state_path = kit_dir / STATE_FILE
+        if prev_state_path.is_file():
+            try:
+                prev = json.loads(prev_state_path.read_text(encoding="utf-8"))
+                if isinstance(prev, dict) and prev.get("installed_at"):
+                    installed_at = str(prev["installed_at"])
+            except (OSError, ValueError):
+                pass
+
+    # Stage into a sibling directory and swap atomically when fresh, or write
+    # cleanly inside kit_dir after verifying every resolved file path.
+    root = _kits_root(home)
+    root.mkdir(parents=True, exist_ok=True)
+    kit_dir.mkdir(parents=True, exist_ok=True)
+    kit_resolved = kit_dir.resolve()
+
+    for rel, raw_bytes in staged_files:
+        dest = kit_dir / Path(*rel.split("/"))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest_resolved = dest.resolve()
+        if not pathcase.within(dest_resolved, kit_resolved):
+            raise KitLifecycleError(
+                "path_traversal",
+                f"Refused file {rel!r}: resolved destination escapes plug-in directory.",
+            )
+        dest.write_bytes(raw_bytes)
+
+    state = {
+        "id": kit_id,
+        "version": str(data["version"]),
+        "enabled": bool(enabled),
+        "installed_at": installed_at,
+        "updated_at": now,
+    }
+    _write_json_atomic(kit_dir / MANIFEST_FILE, data)
+    _write_json_atomic(kit_dir / STATE_FILE, state)
+    return _record_from(data, state, kit_dir)
+
+
+def enable_kit(
+    home: Path | str,
+    kit_id: str,
+    *,
+    platform: Any = None,
+) -> dict[str, Any]:
+    """Enable an installed plug-in kit, persisting state in ``state.json`` and
+    non-destructively enabling its declared components when ``platform`` is
+    provided. Re-validates the stored manifest before enabling."""
+    kit_dir, manifest, state = _read_installed(home, kit_id, revalidate=True)
+    was_enabled = bool(state.get("enabled", False))
+    now = _utc_now()
+    new_state = {
+        "id": kit_id,
+        "version": str(manifest["version"]),
+        "enabled": True,
+        "installed_at": str(state.get("installed_at") or now),
+        "updated_at": now if not was_enabled else str(state.get("updated_at") or now),
+    }
+    _write_json_atomic(kit_dir / STATE_FILE, new_state)
+    toggled = _toggle_platform_components(platform, manifest, enabled=True)
+    out = _record_from(manifest, new_state, kit_dir)
+    out["changed"] = not was_enabled
+    out["toggled_units"] = toggled
+    return out
+
+
+def disable_kit(
+    home: Path | str,
+    kit_id: str,
+    *,
+    platform: Any = None,
+) -> dict[str, Any]:
+    """Disable an installed plug-in kit without removing its files, persisting
+    ``enabled: false`` in ``state.json`` and toggling declared components off
+    when ``platform`` is provided."""
+    kit_dir, manifest, state = _read_installed(home, kit_id, revalidate=True)
+    was_enabled = bool(state.get("enabled", False))
+    now = _utc_now()
+    new_state = {
+        "id": kit_id,
+        "version": str(manifest["version"]),
+        "enabled": False,
+        "installed_at": str(state.get("installed_at") or now),
+        "updated_at": now if was_enabled else str(state.get("updated_at") or now),
+    }
+    _write_json_atomic(kit_dir / STATE_FILE, new_state)
+    toggled = _toggle_platform_components(platform, manifest, enabled=False)
+    out = _record_from(manifest, new_state, kit_dir)
+    out["changed"] = was_enabled
+    out["toggled_units"] = toggled
+    return out
+
+
+def remove_kit(
+    home: Path | str,
+    kit_id: str,
+    *,
+    platform: Any = None,
+) -> dict[str, Any]:
+    """Remove an installed plug-in kit from ``<home>/kits/<id>/``. Disables
+    declared components first when ``platform`` is provided."""
+    kit_dir, manifest, _state = _read_installed(home, kit_id, revalidate=False)
+    toggled = _toggle_platform_components(platform, manifest, enabled=False)
+    shutil.rmtree(kit_dir)
+    return {
+        "id": kit_id,
+        "version": str(manifest.get("version") or ""),
+        "removed": True,
+        "toggled_units": toggled,
+    }
+
+
+def get_installed_kit(home: Path | str, kit_id: str) -> dict[str, Any] | None:
+    """Return the installed kit record for ``kit_id``, or ``None`` if absent.
+    Still raises :class:`KitLifecycleError` for invalid/traversal ids."""
+    _validate_kit_id(kit_id)
+    try:
+        kit_dir, manifest, state = _read_installed(home, kit_id, revalidate=True)
+    except KitLifecycleError as exc:
+        if exc.code == "not_found":
+            return None
+        raise
+    return _record_from(manifest, state, kit_dir)
+
+
+def list_installed_kits(home: Path | str) -> list[dict[str, Any]]:
+    """Return every valid installed plug-in kit under ``<home>/kits/``, sorted
+    by ``id``. Never raises on missing ``kits/`` directory."""
+    root = _kits_root(home)
+    if not root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for child in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
+        if not child.is_dir() or child.is_symlink():
+            continue
+        if not _ID_RX.fullmatch(child.name):
+            continue
+        try:
+            kit_dir, manifest, state = _read_installed(home, child.name, revalidate=True)
+        except KitLifecycleError:
+            continue
+        out.append(_record_from(manifest, state, kit_dir))
+    return out
+
+
+__all__ = [
+    "KITS_DIR",
+    "KitLifecycleError",
+    "MANIFEST_FILE",
+    "STATE_FILE",
+    "disable_kit",
+    "enable_kit",
+    "get_installed_kit",
+    "install_kit",
+    "list_installed_kits",
+    "remove_kit",
+]

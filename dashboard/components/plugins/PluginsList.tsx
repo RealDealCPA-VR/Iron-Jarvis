@@ -41,9 +41,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Plug } from "lucide-react";
+import { Plug, Plus } from "lucide-react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
-import { Empty } from "@/components/ui";
+import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
 import { ApiError, get, patch, post } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
@@ -166,7 +166,11 @@ export function PluginsList() {
   if (!data) {
     return error ? (
       <LoadFailedLine thing={LOAD_THING} error={error} onRetry={() => void load()} testId="plugins-load-failed" />
-    ) : null;
+    ) : (
+      <div data-testid="plugins-loading" aria-busy="true" aria-label="Loading plug-ins">
+        <SkeletonRows rows={4} />
+      </div>
+    );
   }
 
   const unreadable = data.unreadable;
@@ -176,6 +180,23 @@ export function PluginsList() {
 
   return (
     <div className="space-y-4" data-testid="plugins-page">
+      <div className="flex flex-wrap items-center justify-end gap-2" data-testid="plugins-actions">
+        <Link
+          href="/tools"
+          data-testid="plugins-open-tools"
+          className="btn-ghost btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+        >
+          Tools
+        </Link>
+        <Link
+          href="/marketplace"
+          data-testid="plugins-add"
+          className="btn-accent btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+        >
+          <Plus size={14} aria-hidden />
+          Add plug-in
+        </Link>
+      </div>
       {unreadable.map((u) => (
         <p key={u.kind} className="text-sm text-amber-300/90" data-testid={`plugins-unreadable-${u.kind}`}>
           {unreadableWords(u.kind)}

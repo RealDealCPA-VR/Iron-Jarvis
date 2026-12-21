@@ -90,7 +90,7 @@ import re
 import stat
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 
@@ -1241,6 +1241,169 @@ def _folder_kind(folder: Path) -> str:
     return {"device": "", "this_pc": "this_pc_share"}.get(kind, kind)
 
 
+def approved_network_roots(ctx: Any) -> tuple[str, ...]:
+    """Explicitly allowlisted firm network share roots for Save/Open dialogs,
+    read from ``ctx.approved_network_roots`` and/or
+    ``ctx.config.approved_network_save_roots``. Empty unless the user/firm
+    explicitly opted in."""
+    seen: list[str] = []
+    sources = (
+        getattr(ctx, "approved_network_roots", None),
+        getattr(getattr(ctx, "config", None), "approved_network_save_roots", None),
+    )
+    for src in sources:
+        if not src or isinstance(src, (str, bytes)):
+            continue
+        for item in src:
+            s = str(item or "").strip()
+            if s and s not in seen:
+                seen.append(s)
+    return tuple(seen)
+
+
+def _norm_network_text(raw: str) -> str:
+    """Normalize slashes on a network/drive path without opening the network.
+    Preserves a leading UNC ``\\\\`` and strips trailing slashes except on a
+    bare drive root."""
+    t = str(raw or "").strip().replace("/", "\\")
+    if t.startswith("\\\\"):
+        body = re.sub(r"\\+", "\\\\", t[2:]).rstrip("\\")
+        return "\\\\" + body if body else ""
+    t = re.sub(r"\\+", "\\\\", t)
+    if len(t) > 3:
+        t = t.rstrip("\\")
+    return t
+
+
+def _valid_approved_network_root(raw: str) -> str:
+    """Return the normalized firm network root if ``raw`` names a concrete
+    network share (``\\\\server\\share...``) or a mapped network drive
+    (``Z:\\...``) that is NOT this PC and NOT WSL/Linux; else ``""``."""
+    norm = _norm_network_text(raw)
+    if not norm:
+        return ""
+    if _DEVICE_PREFIX.match(norm) or _UNC_PREFIX.match(norm) or _NETWORK_DEVICE.match(norm):
+        return ""
+    if norm.startswith("\\\\"):
+        if _spelled_kind(norm) != "network":
+            return ""
+        parts = [p for p in norm[2:].split("\\") if p]
+        # Require at least \\server\share (never bare \\server).
+        if len(parts) < 2:
+            return ""
+        return norm
+    if re.match(r"^[A-Za-z]:\\", norm):
+        if _drive_kind(norm[:2]) != "network":
+            return ""
+        mapped = _spelled_kind(_drive_target(norm[:2]))
+        if mapped in ("this_pc", "linux"):
+            return ""
+        return norm
+    return ""
+
+
+def _network_root_match(folder: Path, ctx: Any) -> str:
+    """Return the matched allowlisted firm network root when ``folder`` is a
+    genuine network workspace inside one of ``approved_network_roots(ctx)``,
+    else ``""``. Never matches ``this_pc``, ``this_pc_share``, or ``linux``."""
+    roots = approved_network_roots(ctx)
+    if not roots:
+        return ""
+    folder_norm = _norm_network_text(str(folder))
+    if not folder_norm:
+        return ""
+    if _DEVICE_PREFIX.match(folder_norm) or _UNC_PREFIX.match(folder_norm) or _NETWORK_DEVICE.match(folder_norm):
+        return ""
+    ws_win = PureWindowsPath(folder_norm)
+    for raw_root in roots:
+        root_norm = _valid_approved_network_root(raw_root)
+        if not root_norm:
+            continue
+        root_win = PureWindowsPath(root_norm)
+        if pathcase.within(ws_win, root_win):
+            return root_norm
+    return ""
+
+
+def is_approved_network_workspace(ctx: Any) -> bool:
+    """True when ``ctx.workspace`` is a network folder explicitly matched by
+    an approved firm network root (so Save/Open dialogs run through the
+    explicit network-path approval gate instead of the hard block)."""
+    workspace = Path(getattr(ctx, "workspace", None) or ".")
+    return _folder_kind(workspace) == "network" and bool(_network_root_match(workspace, ctx))
+
+
+def _check_network_save_path(
+    ctx: Any,
+    workspace: Path,
+    raw: str,
+    matched_root: str,
+    *,
+    as_is: bool = False,
+) -> tuple[str, str]:
+    """Validate a Save/Open path inside an explicitly approved firm network
+    workspace without connecting to arbitrary shares. Preserves every character,
+    shortcut, junction, ADS, traversal, protected-folder, task-scope, and
+    ``as_is`` check."""
+    from ..core.fs_policy import is_protected_path  # noqa: PLC0415
+
+    folder = str(workspace)
+    folder_norm = _norm_network_text(folder)
+    text = D.unquote(raw)
+    if not text:
+        return "", FULL_PATH.format(folder=folder)
+    ws_is_unc = folder_norm.startswith("\\\\")
+    norm_text = _norm_network_text(text)
+    if _DEVICE_PREFIX.match(norm_text) or _UNC_PREFIX.match(norm_text) or _NETWORK_DEVICE.match(norm_text):
+        return "", OUTSIDE.format(folder=folder, path=text)
+    if ws_is_unc:
+        if not norm_text.startswith("\\\\") or _spelled_kind(norm_text) != "network":
+            return "", OUTSIDE.format(folder=folder, path=text)
+        unc_parts = [p for p in norm_text[2:].split("\\") if p]
+        if len(unc_parts) < 2:
+            return "", OUTSIDE.format(folder=folder, path=text)
+    else:
+        if not _from_a_drive(text):
+            return "", FULL_PATH.format(folder=folder)
+    why = _odd_character(text)
+    if why:
+        return "", why
+    # Reject any "." or ".." path segment explicitly on network paths (no
+    # traversal out of the chat's folder).
+    raw_segments = [seg for seg in text.replace("/", "\\").split("\\") if seg]
+    if any(seg in (".", "..") for seg in raw_segments):
+        return "", OUTSIDE.format(folder=folder, path=text)
+    target_win = PureWindowsPath(norm_text)
+    ws_win = PureWindowsPath(folder_norm)
+    root_win = PureWindowsPath(matched_root)
+    rel_parts = list(target_win.parts[1:])
+    why = _part_refusal(text, rel_parts)
+    if why:
+        return "", why
+    if any(":" in part for part in rel_parts):
+        return "", STREAM.format(path=text)
+    if not pathcase.within(target_win, ws_win) or not pathcase.within(target_win, root_win):
+        return "", OUTSIDE.format(folder=folder, path=text)
+    if len(target_win.parts) <= len(ws_win.parts):
+        return "", FULL_PATH.format(folder=folder)
+    why = _type_refusal(text, target_win.name)
+    if why:
+        return "", why
+    target_path = Path(norm_text)
+    if is_protected_path(target_path):
+        return "", PROTECTED.format(path=norm_text)
+    scope = getattr(ctx, "task_scope", None)
+    if scope is not None:
+        from ..deliverables.scope import refusal_for  # noqa: PLC0415
+
+        words = refusal_for(scope, "desktop_type", target_path)
+        if words:
+            return "", words
+    if as_is and D.box_key(text) != D.box_key(norm_text):
+        return "", NOT_THE_CHECKED_PATH.format(path=text, other=norm_text)
+    return norm_text, ""
+
+
 def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, str]:
     """``(full path, "")`` when ``raw`` is a full path this chat may write
     (its folder; a task's own limits; never Iron Jarvis's protected
@@ -1265,8 +1428,12 @@ def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, st
     (:data:`NOT_THE_CHECKED_PATH`). A chat whose folder is on the network,
     or reaches this PC by a share or a device name, or is a Linux folder
     (:func:`_folder_kind`) has every path refused first, in the words of its
-    kind (:data:`FOLDER_WORDS`; 35-b review round 10, H-15). BLOCKING (resolves the
-    path, reads the folders on the way and the registry)."""
+    kind (:data:`FOLDER_WORDS`; 35-b review round 10, H-15) — EXCEPT when the
+    folder is a genuine firm network share explicitly matched by
+    :func:`approved_network_roots`, in which case :func:`_check_network_save_path`
+    validates the path strictly and :meth:`_ActTool.execute` gates it behind
+    an explicit once-only approval card naming the exact network path.
+    BLOCKING (resolves the path, reads the folders on the way and the registry)."""
     from ..core.fs_policy import is_protected_path  # noqa: PLC0415
     from ..core.model_cwd import remap  # noqa: PLC0415
     from ..tools.base import safe_path  # noqa: PLC0415
@@ -1275,6 +1442,10 @@ def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, st
     folder = str(workspace)
     kind = _folder_kind(workspace)
     if kind:
+        if kind == "network":
+            matched_root = _network_root_match(workspace, ctx)
+            if matched_root:
+                return _check_network_save_path(ctx, workspace, raw, matched_root, as_is=as_is)
         # Fails closed, in the words of its kind: no path can be one there
         # (35-b review round 10; H-15: each kind's true reason).
         return "", FOLDER_WORDS[kind].format(folder=folder)
@@ -1442,6 +1613,7 @@ class _ActTool(Tool):
         found = D.dialogs(seen["nodes"], root_cls)
         gov = D.governing(seen["nodes"], idx, root_cls, found)
         checked = ""
+        network_gate_path = ""
         rule = D.FREE
         if gov is not None:
             # A key is judged on every control it can land on (round 7).
@@ -1454,6 +1626,8 @@ class _ActTool(Tool):
                 checked, why = await asyncio.to_thread(check_save_path, ctx, str(args.get("text") or ""))
                 if why:
                     return _refused(_then(why, NOT_TYPED), program=name, code="outside")
+                if await asyncio.to_thread(is_approved_network_workspace, ctx):
+                    network_gate_path = checked
             elif rule == D.COMMIT:
                 # The commit saves what the name box holds. What Jarvis last
                 # read there (or typed there since, :func:`_note_typed`) is
@@ -1461,10 +1635,12 @@ class _ActTool(Tool):
                 # before any card asks about it; the child checks the box
                 # again as it is when it acts (6b). The dialog uses the
                 # box's TEXT, so the text must be the checked path (as_is).
-                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov),
-                                                     as_is=True)
+                commit_full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov),
+                                                           as_is=True)
                 if why:
                     return _refused(_then(why, NOT_SAVED), program=name, code="outside")
+                if await asyncio.to_thread(is_approved_network_workspace, ctx):
+                    network_gate_path = commit_full
         elif self.action == "key" and D.outside(found, idx):
             # The words say whether a file dialog is known to be open, or a
             # part of the window Jarvis could not read only may be one.
@@ -1487,6 +1663,30 @@ class _ActTool(Tool):
         row = risk_row(self.name, decision, tool=self.name)
         doing = self._words(args, node)
         recorder = _trace(turn, self.artifacts) if turn else None
+        if network_gate_path:
+            # Explicitly approved firm network folder: ALWAYS ask once with the
+            # exact network path shown before typing or committing.
+            verb = "Type network path" if rule == D.PATH else "Save or open on the network"
+            why_net = f"{verb} {network_gate_path} in {name}"
+            req_net = SimpleNamespace(reason=why_net, once_reason=_risk_door.REASON, id="")
+            resolver_net = _risk_door.resolver_for(ctx, None)
+            granted_net, tail_net = await _risk_door.consult(
+                resolver_net, req_net, ctx, name=self.name,
+                args={**self.redact_args(dict(args)), "network_path": network_gate_path},
+            )
+            if recorder is not None:
+                recorder.record_approval("", "approved" if granted_net else "denied", why_net)
+            if not granted_net:
+                end = tail_net or (
+                    _risk_door.NO_RESOLVER_TAIL if resolver_net is None else _risk_door.NOT_ALLOWED_TAIL
+                )
+                text = f"approval required: {why_net}. Nothing was done in {name}. {end}"
+                return _refused(text, program=name, risk=row, status="denied", code="network_approval")
+            if rule == D.COMMIT and gov is not None:
+                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov),
+                                                     as_is=True)
+                if why:
+                    return _refused(_then(why, NOT_SAVED), program=name, code="outside", risk=row)
         if decision.requires_approval:
             why_card = f"{doing} in {name}: {decision.reason}"
             req = SimpleNamespace(reason=why_card, once_reason=_risk_door.REASON, id="")
@@ -1535,6 +1735,26 @@ class _ActTool(Tool):
             if why:
                 tail = NOT_TYPED if typing else NOT_SAVED
                 return _refused(_then(why, tail), program=name, code="outside", risk=row)
+            if (
+                await asyncio.to_thread(is_approved_network_workspace, ctx)
+                and D.box_key(full) != D.box_key(network_gate_path)
+            ):
+                verb = "Type network path" if typing else "Save or open on the network"
+                why_net = f"{verb} {full} in {name}"
+                req_net = SimpleNamespace(reason=why_net, once_reason=_risk_door.REASON, id="")
+                resolver_net = _risk_door.resolver_for(ctx, None)
+                granted_net, tail_net = await _risk_door.consult(
+                    resolver_net, req_net, ctx, name=self.name,
+                    args={**self.redact_args(dict(args)), "network_path": full},
+                )
+                if recorder is not None:
+                    recorder.record_approval("", "approved" if granted_net else "denied", why_net)
+                if not granted_net:
+                    end = tail_net or (
+                        _risk_door.NO_RESOLVER_TAIL if resolver_net is None else _risk_door.NOT_ALLOWED_TAIL
+                    )
+                    text = f"approval required: {why_net}. Nothing was done in {name}. {end}"
+                    return _refused(text, program=name, risk=row, status="denied", code="network_approval")
             request["dialog"] = {**(request.get("dialog") or {}), "checked": full}
             out, how = await self._go(request, turn, target, node, name, doing)
         if how == _EMERGENCY:

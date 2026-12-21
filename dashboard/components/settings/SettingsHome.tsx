@@ -26,8 +26,9 @@
  */
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Palette, RotateCcw, Search } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Palette, RotateCcw, Search } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
 import { getDeviceId } from "@/lib/device";
@@ -578,9 +579,17 @@ export function SettingsHome() {
     return () => window.clearTimeout(t);
   }, [focusKey, focusN, defs]);
 
+  // Only schema-managed settings rendered by this form (excluding keys whose
+  // own control lives inside an auto-saving embedded section) count toward the
+  // Save bar.
+  const rowDefs = useMemo(
+    () => defs.filter((d) => !(d.key in CONTROLLED_IN_SECTION)),
+    [defs],
+  );
+  const managedKeys = useMemo(() => new Set(rowDefs.map((d) => d.key)), [rowDefs]);
   const changedKeys = useMemo(
-    () => Object.keys(form).filter((k) => !same(form[k], original[k])),
-    [form, original],
+    () => Object.keys(form).filter((k) => managedKeys.has(k) && !same(form[k], original[k])),
+    [form, original, managedKeys],
   );
   const providerOptions = useMemo(() => {
     const rows = (health?.providers ?? []) as { provider?: string; available?: boolean }[];
@@ -635,9 +644,6 @@ export function SettingsHome() {
   if (legacy) return <LegacySettingsForm />;
 
   const q = query.trim();
-  // v1.405.0 review: a setting with its own control in a section is not drawn
-  // twice; a search that finds it opens that section.
-  const rowDefs = defs.filter((d) => !(d.key in CONTROLLED_IN_SECTION));
   // Wave D item 32: a group shows its everyday rows; the advanced and JSON
   // rows wait under "More options (N)". A search shows every match flat.
   const groupRows = rowDefs.filter((d) => d.group === active);
@@ -782,9 +788,20 @@ export function SettingsHome() {
             </button>
           )}
           {!q && group && (
-            <div>
-              <h2 className="text-lg font-semibold text-zinc-50">{group.label}</h2>
-              <p className="text-[13px] text-zinc-400">{group.description}</p>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-zinc-50">{group.label}</h2>
+                <p className="text-[13px] text-zinc-400">{group.description}</p>
+              </div>
+              {(active === "models" || active === "connections") && (
+                <Link
+                  href="/fleet"
+                  data-testid="settings-model-servers-link"
+                  className="inline-flex items-center gap-1 rounded-sm text-[12px] text-accent-soft hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                >
+                  Model servers <ArrowRight size={12} aria-hidden />
+                </Link>
+              )}
             </div>
           )}
           {!q && active === "permissions" && groups !== null && (
@@ -797,68 +814,106 @@ export function SettingsHome() {
           {q && shown.length === 0 && subsShown.length === 0 && !themeCard && (
             <p className="text-[13px] text-zinc-400">Nothing matches “{q}”. Ctrl K also searches pages and chats.</p>
           )}
-          {groups === null && !loadError ? (
-            <LoaderInline label="Loading settings…" />
-          ) : (
-            sections.map((sec) => {
-              const rows = shown.filter((d) => (q ? (groups?.find((g) => g.id === d.group)?.label ?? d.group) : d.section) === sec);
-              // 37-a: a section's line is drawn where its everyday rows are
-              // (the folded copy below is then left out, so never twice).
-              const Line = !q && sec ? SECTION_LINES[sec] : undefined;
-              return (
-                <section key={sec || "_"} className="rounded-2xl border border-white/[0.06] bg-white/[0.015]">
-                  {sec && <h3 className="px-3 pt-3 text-[13px] font-medium text-zinc-400">{sec}</h3>}
-                  {Line ? <Line /> : null}
-                  <div className="divide-y divide-white/[0.04]">{rows.map(row)}</div>
-                </section>
-              );
-            })
-          )}
-
-          {/* Wave D item 32: the group's advanced and JSON rows, folded. The
-              rows exist only while the fold is open (a direct link opens it);
-              the button says how many wait inside. */}
-          {folded.length > 0 && (
-            <section
-              data-testid="settings-more-options"
-              data-open={foldOpen ? "true" : "false"}
-              className="rounded-2xl border border-white/[0.06] bg-white/[0.015]"
-            >
-              <button
-                type="button"
-                aria-expanded={foldOpen}
-                aria-controls={`settings-more-${active}`}
-                onClick={() => setMoreOpen((m) => ({ ...m, [active]: !foldOpen }))}
-                className="flex w-full items-center gap-3 px-3 py-3 text-left"
-              >
-                {foldOpen ? <ChevronDown size={15} className="text-zinc-400" aria-hidden /> : <ChevronRight size={15} className="text-zinc-400" aria-hidden />}
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-medium text-zinc-300">{moreOptionsLabel(folded.length, foldChanged.length)}</span>
-                  <span className="block text-[12px] text-zinc-500">Expert settings and raw values. Most people never need these.</span>
-                  {foldChanged.length > 0 && (
-                    <span data-testid="settings-more-changed" className="block text-[12px] text-tone-warn">
-                      Changed: {foldChanged.map((d) => d.label).join(", ")}
-                      {foldUnsaved.length > 0 ? ` (${foldUnsaved.length} not saved yet)` : ""}.
-                    </span>
-                  )}
-                </span>
-              </button>
-              {foldOpen && (
-                <div id={`settings-more-${active}`} className="border-t border-white/[0.06]">
-                  {foldedSections.map((sec) => {
-                    const Line = sec && !sections.includes(sec) ? SECTION_LINES[sec] : undefined;
-                    return (
-                    <div key={sec || "_"}>
+          {(groups === null && !loadError) || sections.length > 0 || folded.length > 0 || changedKeys.length > 0 || saved || error ? (
+            <div className="space-y-6" data-testid="settings-schema-group">
+              {groups === null && !loadError ? (
+                <LoaderInline label="Loading settings…" />
+              ) : (
+                sections.map((sec) => {
+                  const rows = shown.filter((d) => (q ? (groups?.find((g) => g.id === d.group)?.label ?? d.group) : d.section) === sec);
+                  // 37-a: a section's line is drawn where its everyday rows are
+                  // (the folded copy below is then left out, so never twice).
+                  const Line = !q && sec ? SECTION_LINES[sec] : undefined;
+                  return (
+                    <section key={sec || "_"} className="rounded-2xl border border-white/[0.06] bg-white/[0.015]">
                       {sec && <h3 className="px-3 pt-3 text-[13px] font-medium text-zinc-400">{sec}</h3>}
                       {Line ? <Line /> : null}
-                      <div className="divide-y divide-white/[0.04]">{folded.filter((d) => d.section === sec).map(row)}</div>
+                      <div className="divide-y divide-white/[0.04]">{rows.map(row)}</div>
+                    </section>
+                  );
+                })
+              )}
+
+              {/* Wave D item 32: the group's advanced and JSON rows, folded. The
+                  rows exist only while the fold is open (a direct link opens it);
+                  the button says how many wait inside. */}
+              {folded.length > 0 && (
+                <section
+                  data-testid="settings-more-options"
+                  data-open={foldOpen ? "true" : "false"}
+                  className="rounded-2xl border border-white/[0.06] bg-white/[0.015]"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={foldOpen}
+                    aria-controls={`settings-more-${active}`}
+                    onClick={() => setMoreOpen((m) => ({ ...m, [active]: !foldOpen }))}
+                    className="flex w-full items-center gap-3 px-3 py-3 text-left"
+                  >
+                    {foldOpen ? <ChevronDown size={15} className="text-zinc-400" aria-hidden /> : <ChevronRight size={15} className="text-zinc-400" aria-hidden />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] font-medium text-zinc-300">{moreOptionsLabel(folded.length, foldChanged.length)}</span>
+                      <span className="block text-[12px] text-zinc-500">Expert settings and raw values. Most people never need these.</span>
+                      {foldChanged.length > 0 && (
+                        <span data-testid="settings-more-changed" className="block text-[12px] text-tone-warn">
+                          Changed: {foldChanged.map((d) => d.label).join(", ")}
+                          {foldUnsaved.length > 0 ? ` (${foldUnsaved.length} not saved yet)` : ""}.
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  {foldOpen && (
+                    <div id={`settings-more-${active}`} className="border-t border-white/[0.06]">
+                      {foldedSections.map((sec) => {
+                        const Line = sec && !sections.includes(sec) ? SECTION_LINES[sec] : undefined;
+                        return (
+                        <div key={sec || "_"}>
+                          {sec && <h3 className="px-3 pt-3 text-[13px] font-medium text-zinc-400">{sec}</h3>}
+                          {Line ? <Line /> : null}
+                          <div className="divide-y divide-white/[0.04]">{folded.filter((d) => d.section === sec).map(row)}</div>
+                        </div>
+                        );
+                      })}
                     </div>
-                    );
-                  })}
+                  )}
+                </section>
+              )}
+
+              {(changedKeys.length > 0 || saved || error) && (
+                <div
+                  data-testid="settings-save-bar"
+                  className="sticky bottom-3 z-30 flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-ink-900/95 px-4 py-3 shadow-xl backdrop-blur"
+                >
+                  {changedKeys.length > 0 && (
+                    <>
+                      <span className="text-[13px] text-zinc-300">
+                        {changedKeys.length} unsaved change{changedKeys.length === 1 ? "" : "s"}
+                      </span>
+                      <button type="button" onClick={() => void save()} disabled={saving} className="btn-accent btn-sm">
+                        {saving ? <LoaderInline label="Saving…" /> : "Save changes"}
+                      </button>
+                      <button type="button" onClick={() => setForm(original)} className="btn-ghost btn-sm">
+                        Reset
+                      </button>
+                    </>
+                  )}
+                  {saved && changedKeys.length === 0 && (
+                    <span className="flex items-center gap-3">
+                      <SuccessNote>
+                        Saved {saved.count} setting{saved.count === 1 ? "" : "s"}.
+                      </SuccessNote>
+                      {saved.action_id && (
+                        <button type="button" onClick={() => void undoSave()} className="btn-ghost btn-sm inline-flex items-center gap-1">
+                          <RotateCcw size={12} aria-hidden /> Undo
+                        </button>
+                      )}
+                    </span>
+                  )}
+                  {error && <ErrorNote>{error}</ErrorNote>}
                 </div>
               )}
-            </section>
-          )}
+            </div>
+          ) : null}
 
           {themeCard && (
             <div id="appearance" data-testid="settings-appearance" className="scroll-mt-20">
@@ -903,40 +958,6 @@ export function SettingsHome() {
           {!q && active === "permissions" && <LedgerPanel refreshKey={ledgerKey} />}
         </div>
       </div>
-
-      {(changedKeys.length > 0 || saved || error) && (
-        <div
-          data-testid="settings-save-bar"
-          className="sticky bottom-3 z-30 flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-ink-900/95 px-4 py-3 shadow-xl backdrop-blur"
-        >
-          {changedKeys.length > 0 && (
-            <>
-              <span className="text-[13px] text-zinc-300">
-                {changedKeys.length} unsaved change{changedKeys.length === 1 ? "" : "s"}
-              </span>
-              <button type="button" onClick={() => void save()} disabled={saving} className="btn-accent btn-sm">
-                {saving ? <LoaderInline label="Saving…" /> : "Save changes"}
-              </button>
-              <button type="button" onClick={() => setForm(original)} className="btn-ghost btn-sm">
-                Reset
-              </button>
-            </>
-          )}
-          {saved && changedKeys.length === 0 && (
-            <span className="flex items-center gap-3">
-              <SuccessNote>
-                Saved {saved.count} setting{saved.count === 1 ? "" : "s"}.
-              </SuccessNote>
-              {saved.action_id && (
-                <button type="button" onClick={() => void undoSave()} className="btn-ghost btn-sm inline-flex items-center gap-1">
-                  <RotateCcw size={12} aria-hidden /> Undo
-                </button>
-              )}
-            </span>
-          )}
-          {error && <ErrorNote>{error}</ErrorNote>}
-        </div>
-      )}
     </PageShell>
   );
 }

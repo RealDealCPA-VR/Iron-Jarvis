@@ -1387,7 +1387,7 @@ function ConnectionCard({
                 <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                   {authMethodShown(conn) === "oauth" ? (
                     <>
-                      <ShieldCheck size={11} /> OAuth 2.0
+                      <ShieldCheck size={11} /> Account sign-in
                     </>
                   ) : (
                     <>
@@ -1539,7 +1539,7 @@ function ConnectionCard({
                       }}
                       onBlur={() => void saveRename(ep)}
                       aria-label="Server name"
-                      className="w-32 shrink-0 rounded-md border border-accent/40 bg-ink-950 px-1.5 py-0.5 text-[11px] text-zinc-100 outline-none"
+                      className="w-32 shrink-0 rounded-md border border-accent/40 bg-ink-950 px-1.5 py-0.5 text-[11px] text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                     />
                   ) : (
                     <button
@@ -1549,12 +1549,12 @@ function ConnectionCard({
                         setRenaming(ep.id);
                       }}
                       title={`${ep.label} (click to rename)`}
-                      className="group/rn flex max-w-[9rem] shrink-0 items-center gap-1 truncate rounded px-1 py-0.5 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-white/[0.06]"
+                      className="group/rn flex max-w-[9rem] shrink-0 items-center gap-1 truncate rounded px-1 py-0.5 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                     >
                       <span className="truncate">{ep.label}</span>
                       <Pencil
                         size={10}
-                        className="shrink-0 text-zinc-600 opacity-0 transition-opacity group-hover/rn:opacity-100"
+                        className="shrink-0 text-zinc-600 opacity-0 transition-opacity group-hover/rn:opacity-100 group-focus-visible/rn:opacity-100 [@media(hover:none)]:opacity-100"
                       />
                     </button>
                   )}

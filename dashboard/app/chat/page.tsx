@@ -2724,10 +2724,9 @@ const ComposerInput = memo(function ComposerInput({
             : "Message Iron Jarvis…"
       }
       // v1.326.0 (calm chat W1-2): the box is the top of the composer card,
-      // not a field of its own: no border, no fill, no focus ring (the caret
-      // is the cue; the card's edge does not change on focus). It takes the
-      // whole width above the toolbar at every size.
-      className="block max-h-40 min-h-[2.75rem] w-full resize-none bg-transparent px-[18px] pb-1 pt-3 text-sm leading-6 text-zinc-100 caret-accent outline-none placeholder:text-zinc-500"
+      // not a field of its own: no border, no fill, quiet on mouse click,
+      // with a subtle keyboard focus-visible cue for Tab navigation.
+      className="block max-h-40 min-h-[2.75rem] w-full resize-none rounded-t-[24px] bg-transparent px-[18px] pb-1 pt-3 text-sm leading-6 text-zinc-100 caret-accent outline-none placeholder:text-zinc-500 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/40"
     />
     {long && (
       <div
@@ -9172,16 +9171,45 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
       if (surfaceHiddenRef.current) return;
+      const active = document.activeElement;
+      const inPlus = Boolean(toolsOpen && active && toolsPopRef.current?.contains(active));
+      const inTools = Boolean(toolMenuOpen && active && toolMenuRef.current?.contains(active));
       setToolsOpen(false);
       setToolMenuOpen(false);
       setProjMenuOpen(false);
       if (askInDockRef.current) return;
       e.preventDefault();
       e.stopPropagation();
+      if (inPlus) plusBtnRef.current?.focus();
+      else if (inTools) toolMenuRef.current?.querySelector<HTMLButtonElement>('[data-testid="composer-tools"]')?.focus();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [toolsOpen, toolMenuOpen, projMenuOpen]);
+
+  /** Arrow / Home / End focus movement inside composer popover menus. */
+  function onComposerMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]"),
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    const idx = items.indexOf(document.activeElement as HTMLElement);
+    const next =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? items.length - 1
+          : e.key === "ArrowDown"
+            ? idx < 0
+              ? 0
+              : (idx + 1) % items.length
+            : idx <= 0
+              ? items.length - 1
+              : idx - 1;
+    items[next]?.focus();
+  }
 
   function toggleTool(name: string) {
     setSelectedTools((prev) =>
@@ -17247,7 +17275,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               setToolMenuOpen(false);
                             }}
                             aria-expanded={toolsOpen}
-                            aria-haspopup="true"
+                            aria-haspopup="menu"
                             aria-label="Open the chat menu"
                             title="Attach files, a working folder, skills and workflows"
                             className={`grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-white/[0.07] transition-colors hover:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
@@ -17258,7 +17286,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           </button>
                           {toolsOpen && (
                             <div
+                              role="menu"
+                              aria-label="Chat menu"
+                              data-testid="composer-plus-menu"
                               data-fit-ignore=""
+                              onKeyDown={onComposerMenuKeyDown}
                               className="absolute bottom-full left-0 z-20 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
                             >
                               <button
@@ -17268,7 +17300,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                   fileRef.current?.click();
                                 }}
                                 disabled={uploading || attachments.length >= MAX_ATTACHMENTS}
-                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] disabled:opacity-40"
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-40"
                               >
                                 <Paperclip size={14} className="shrink-0 text-zinc-400" />
                                 Attach files or photos
@@ -17282,7 +17314,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                 }}
                                 // v1.356.0 (G75): what the folder is FOR, in plain words.
                                 title={workingFolderTitle(workspaceDir)}
-                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06]"
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                               >
                                 <FolderOpen size={14} className="shrink-0 text-zinc-400" />
                                 {workspaceDir ? "Change the working folder" : "Choose a working folder"}
@@ -17298,7 +17330,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                     clearChatFolder();
                                   }}
                                   title={CLEAR_CHAT_FOLDER_TITLE}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06]"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                                 >
                                   <X size={14} className="shrink-0 text-zinc-400" />
                                   No folder for this chat
@@ -17318,7 +17350,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                     ensureSkills();
                                   }}
                                   aria-expanded={plusSub === "skills"}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06]"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                                 >
                                   <Sparkles size={14} className="shrink-0 text-zinc-400" />
                                   Skills
@@ -17401,7 +17433,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                       ? "A run card can't be kept in a messaging conversation. Run it from the Workflows page instead."
                                       : undefined
                                   }
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                                 >
                                   <GitBranch size={14} className="shrink-0 text-zinc-400" />
                                   Run a workflow…
@@ -17550,7 +17582,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               setProjMenuOpen(false);
                             }}
                             aria-expanded={toolMenuOpen}
-                            aria-haspopup="true"
+                            aria-haspopup="menu"
                             aria-label={`Tools: ${toolsChip.text}`}
                             title={fitOn("tools") ? iconOnlyTitle(toolsChip.text, toolsChip.title) : toolsChip.title}
                             className={`${composerChipClass(toolsChip.on)}${
@@ -17576,8 +17608,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           </button>
                           {toolMenuOpen && (
                             <div
+                              role="menu"
+                              aria-label="Tools menu"
                               data-fit-ignore=""
                               data-testid="composer-tools-menu"
+                              onKeyDown={onComposerMenuKeyDown}
                               className="absolute bottom-full left-0 z-20 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
                             >
                               <button
@@ -17588,7 +17623,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                 aria-checked={webArmed}
                                 // v1.356.0 (G75): Turn on / Turn off, never arm / disarm.
                                 title={webSwitchTitle(webArmed, webRoom, MAX_TOOLS)}
-                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] disabled:opacity-40"
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-40"
                               >
                                 <Globe size={14} className="shrink-0 text-zinc-400" />
                                 Web &amp; research
@@ -17619,7 +17654,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                 role="switch"
                                 aria-checked={autoTools}
                                 title="Each request turns on the safe tools it needs (files, documents, web, images)"
-                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06]"
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                               >
                                 <Sparkles size={14} className="shrink-0 text-zinc-400" />
                                 Auto tools
@@ -17697,7 +17732,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                     ensureConnectorCatalog();
                                   }}
                                   aria-expanded={plusSub === "connectors"}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06]"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                                 >
                                   <PlugZap size={14} className="shrink-0 text-zinc-400" />
                                   Connections

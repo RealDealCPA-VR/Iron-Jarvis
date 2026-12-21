@@ -267,7 +267,7 @@ function BlockBody({
       <div
         key={typingKey}
         {...typingAttrs(typing)}
-        className="min-h-[1.5em] whitespace-pre-wrap rounded font-mono text-[13px] leading-relaxed outline-none"
+        className="min-h-[1.5em] whitespace-pre-wrap rounded font-mono text-[13px] leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       />
     );
   }
@@ -323,7 +323,7 @@ function BlockBody({
         <p
           key={typingKey}
           {...typingAttrs(typing)}
-          className={`${size} min-h-[1.5em] whitespace-pre-wrap leading-relaxed outline-none ${block.list ? "pl-4" : ""}`}
+          className={`${size} min-h-[1.5em] whitespace-pre-wrap rounded leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${block.list ? "pl-4" : ""}`}
         />
       );
     }

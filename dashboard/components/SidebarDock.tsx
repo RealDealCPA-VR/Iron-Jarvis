@@ -41,12 +41,15 @@ export function dockTitle(p: Pick<DockPartInfo, "label" | "note">): string {
 export function SidebarDock({
   variant,
   after,
+  collapsed = false,
 }: {
   variant: "rail" | "drawer";
   /** Drawn after the parts' icons, in the same row, ALWAYS (with no part
    *  reporting too): a plain way in that opens no panel. AppSidebar passes
    *  the Settings gear. */
   after?: ReactNode;
+  /** Icon-only mode when a caller renders a collapsed rail; expanded by default. */
+  collapsed?: boolean;
 }) {
   const dock = useDock();
   const pathname = usePathname() ?? "";
@@ -160,7 +163,16 @@ export function SidebarDock({
         <div ref={setPanel} data-testid="sidebar-dock-body" className="min-h-0 flex-1 overflow-y-auto pb-1" />
       </section>
       {parts.length > 0 || after ? (
-        <div role="toolbar" aria-label="More in the sidebar" className="flex shrink-0 items-center gap-1 px-2 pt-1.5">
+        <div
+          role="toolbar"
+          aria-label="More in the sidebar"
+          data-collapsed={collapsed ? "true" : undefined}
+          className={`flex shrink-0 flex-wrap items-center gap-1 px-2 pt-1.5 ${
+            collapsed
+              ? ""
+              : "[&>[data-testid=sidebar-dock-settings]]:inline-flex [&>[data-testid=sidebar-dock-settings]]:w-auto [&>[data-testid=sidebar-dock-settings]]:items-center [&>[data-testid=sidebar-dock-settings]]:gap-1.5 [&>[data-testid=sidebar-dock-settings]]:px-2 [&>[data-testid=sidebar-dock-settings]]:after:text-[11px] [&>[data-testid=sidebar-dock-settings]]:after:font-medium [&>[data-testid=sidebar-dock-settings]]:after:leading-none [&>[data-testid=sidebar-dock-settings]]:after:content-[attr(aria-label)]"
+          }`}
+        >
           {parts.map((p) => {
             const on = openPart?.key === p.key;
             const loud = p.tone !== "quiet" && p.count > 0;
@@ -175,11 +187,20 @@ export function SidebarDock({
                 aria-label={dockTitle(p)}
                 title={dockTitle(p)}
                 onClick={() => toggleDock(p.key)}
-                className={`relative grid h-8 w-8 place-items-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+                className={`relative rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+                  collapsed
+                    ? "grid h-8 w-8 place-items-center"
+                    : "inline-flex h-8 max-w-full items-center gap-1.5 px-2 text-[11px] font-medium"
+                } ${
                   on ? "bg-white/[0.08] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200"
                 }`}
               >
-                <p.icon size={15} aria-hidden />
+                <p.icon size={collapsed ? 15 : 14} aria-hidden className="shrink-0" />
+                {!collapsed ? (
+                  <span data-testid={`sidebar-dock-label-${p.key}`} aria-hidden className="truncate leading-none">
+                    {p.label}
+                  </span>
+                ) : null}
                 {loud ? (
                   <span
                     data-testid={`sidebar-dock-count-${p.key}`}

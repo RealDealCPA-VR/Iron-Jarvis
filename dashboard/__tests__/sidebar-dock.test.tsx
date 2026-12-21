@@ -84,6 +84,8 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { AppSidebar } from "@/components/AppSidebar";
+import { DockPart, SidebarDock } from "@/components/SidebarDock";
+import { FolderKanban } from "lucide-react";
 import OtherToolChats from "@/components/chat/OtherToolChats";
 import { HarnessSidebar, terminalsDock, terminalsNote } from "@/components/harness/HarnessSidebar";
 import type { RailPane } from "@/components/terminal/PaneRail";
@@ -267,6 +269,32 @@ describe("Other tools and Projects are icons at the foot of the sidebar", () => 
     fireEvent.click(screen.getByTestId("sidebar-dock-settings"));
     expect(panel().hidden).toBe(true);
     expect(screen.getByTestId("sidebar-dock").getAttribute("data-open")).toBeNull();
+  });
+
+  it("shows short text labels when expanded and stays icon-only when collapsed", async () => {
+    render(<AppSidebar />);
+    await afterFirstRead();
+    const projects = await screen.findByTestId("sidebar-dock-projects");
+    expect(within(projects).getByTestId("sidebar-dock-label-projects").textContent).toBe("Projects");
+    expect(projects.getAttribute("aria-label")).toBe("Projects · 1");
+    expect(projects.parentElement?.className).toContain("after:content-[attr(aria-label)]");
+    cleanup();
+    resetDock();
+    render(
+      <>
+        <SidebarDock variant="drawer" collapsed />
+        <DockPart
+          info={{ key: "projects", label: "Projects", icon: FolderKanban, note: "1", count: 1, tone: "quiet" }}
+          inline={(list) => <div>{list}</div>}
+        >
+          <div />
+        </DockPart>
+      </>,
+    );
+    const collapsedProjects = await screen.findByTestId("sidebar-dock-projects");
+    expect(collapsedProjects.getAttribute("aria-label")).toBe("Projects · 1");
+    expect(within(collapsedProjects).queryByTestId("sidebar-dock-label-projects")).toBeNull();
+    expect(collapsedProjects.parentElement?.getAttribute("data-collapsed")).toBe("true");
   });
 });
 

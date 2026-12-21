@@ -80,7 +80,7 @@ export default function SelfDevPage() {
       <Reveal>
         <PageHeader
           title="Self-development"
-          subtitle="Let Iron Jarvis improve its own source. A Maintainer agent works on a throwaway git worktree of this repo — every change is review-gated and never merges on its own."
+          subtitle="Let Iron Jarvis improve its own source. A Maintainer agent works in its own working copy of this project folder — every change is review-gated and never merges on its own."
         />
       </Reveal>
 
@@ -113,7 +113,7 @@ export default function SelfDevPage() {
                   </div>
 
                   <div className="space-y-1">
-                    <SectionLabel>{data.enabled ? "Repo it works on" : "Repo it would edit"}</SectionLabel>
+                    <SectionLabel>{data.enabled ? "Project folder it works on" : "Project folder it would edit"}</SectionLabel>
                     <div className="break-all rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2 font-mono text-[11px] text-zinc-400">
                       {data.repo_root ?? "— not found —"}
                     </div>
@@ -155,7 +155,7 @@ export default function SelfDevPage() {
                   </div>
                   <p className="flex items-start gap-2 text-[11px] leading-relaxed text-zinc-500">
                     <ShieldCheck size={14} className="mt-0.5 shrink-0 text-accent-soft/80" />
-                    The Maintainer edits and tests on an isolated worktree. Its changes land as a
+                    The Maintainer edits and tests in its own working copy of the folder. Its changes land as a
                     review you approve on the{" "}
                     <Link href="/kanban" className="text-accent-soft hover:text-accent">
                       Kanban board
