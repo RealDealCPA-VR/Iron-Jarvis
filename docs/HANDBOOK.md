@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.786.0 (2026-11-19).*
+holds itself to. Current as of v1.787.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,12 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Icon-only dock at the foot of the sidebar (v1.787.0)
+
+The dock at the bottom left of the sidebar (**Other tools**, **Terminals**, **Projects**, and **Settings**) is back to one clean row of icons with hover tooltips and no visible text labels, so the foot of the sidebar stays uncluttered.
 
 ---
 

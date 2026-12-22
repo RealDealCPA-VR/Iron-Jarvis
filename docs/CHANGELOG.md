@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.787.0
+
+**Icon-only dock at the foot of the sidebar.** The dock at the bottom left of the sidebar (**Other tools**, **Terminals**, **Projects**, and **Settings**) is back to one clean row of icons with hover tooltips and no visible text labels, so the foot of the sidebar stays uncluttered.
+
 ## v1.786.0
 
 **Calmer chat, visible updates, instant theme switching, and cleaner Projects.** This release keeps Iron Jarvis's exact layout — **Chat | Code** at the top, the four-place sidebar, and **Projects** and **Settings** at the bottom-left — while making everyday chat, updates, theme switching, Quick Ask, and projects feel smoother and easier to read.
@@ -77,7 +81,3 @@
 ## v1.763.0
 
 **No more thick bar under the coding sessions.** After you archived a coding session, a thick grey bar could appear under the list of coding sessions, just above the icons at the foot of the sidebar.
-
-## v1.762.0
-
-**On Windows, a night task the sealed room cannot hold is fenced.** Some projects only run on Windows, so the sealed room (which is Linux inside) cannot hold them, and until now their night tasks ran as you, with nothing around them.
