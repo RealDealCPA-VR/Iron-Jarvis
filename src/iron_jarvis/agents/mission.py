@@ -831,7 +831,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "coding_record": ("looked up how each model did in this folder", "coding record"),
     # Plug-in plan P1a–P1c: what you plugged in. Twin: lib/runWords.ts AGENT_TOOLS.
     "plugin_list": ("listed what you plugged in", "list of what you plugged in"),
-    "plugin_inspect": ("inspected something to plug in", "inspection of something to plug in"),
+    "plugin_inspect": ("checked something to plug in", "check of something to plug in"),
     "plugin_scope_set": ("changed which project uses an extension or web service", "project scope change"),
     # Next leaps 15-b: what memory gave a reply, and That's wrong. Twin:
     # lib/runWords.ts AGENT_TOOLS.

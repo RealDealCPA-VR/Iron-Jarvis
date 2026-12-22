@@ -241,7 +241,9 @@
     "pixio_status",
     "pixio_upload",
     "plan_update",
+    "plugin_inspect",
     "plugin_list",
+    "plugin_scope_set",
     "pptx_edit",
     "pr_comments_list",
     "pr_comments_quiet",
@@ -574,7 +576,9 @@
     "pixio_status": "check on a media generation",
     "pixio_upload": "publish a file for a media generation",
     "plan_update": "update its plan",
+    "plugin_inspect": "check something to plug in",
     "plugin_list": "list what you plugged in",
+    "plugin_scope_set": "change which project uses an extension or web service",
     "pptx_edit": "change a file",
     "pr_comments_list": "read the review comments on a pull request",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
@@ -1463,9 +1467,17 @@
       "Updated its plan",
       "Updating its plan"
     ],
+    "plugin_inspect": [
+      "Checked something to plug in",
+      "Checking something to plug in"
+    ],
     "plugin_list": [
       "Listed what you plugged in",
       "Listing what you plugged in"
+    ],
+    "plugin_scope_set": [
+      "Changed which project uses an extension or web service",
+      "Changing which project uses an extension or web service"
     ],
     "pr_comments_list": [
       "Read the review comments on a pull request",
@@ -2009,7 +2021,9 @@
     "pixio_status": "",
     "pixio_upload": "",
     "plan_update": "",
+    "plugin_inspect": "",
     "plugin_list": "",
+    "plugin_scope_set": "",
     "pptx_edit": "change",
     "pr_comments_list": "",
     "pr_comments_quiet": "",

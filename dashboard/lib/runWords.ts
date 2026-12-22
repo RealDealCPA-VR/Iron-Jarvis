@@ -360,7 +360,7 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   coding_record: { did: "Looked up how each model did in this folder", noun: "coding record" },
   // Plug-in plan P1a–P1c: what you plugged in (agents/mission.py is the twin).
   plugin_list: { did: "Listed what you plugged in", noun: "list of what you plugged in" },
-  plugin_inspect: { did: "Inspected something to plug in", noun: "inspection of something to plug in" },
+  plugin_inspect: { did: "Checked something to plug in", noun: "check of something to plug in" },
   plugin_scope_set: { did: "Changed which project uses an extension or web service", noun: "project scope change" },
   // Next leaps 15-b: what memory gave a reply, and That's wrong.
   memory_used: { did: "Looked up what memory gave a reply", noun: "memory lookup" },

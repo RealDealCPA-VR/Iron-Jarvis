@@ -46,6 +46,7 @@ PC_ONLY_TOOLS: dict[str, tuple[str, str]] = {
     "app_switch": ("_APPS_WORDS", "switching an app on lets it reach this PC's tools again"),
     "mcp_server_add": ("_APPS_WORDS", "a tool server reaches this PC's tools and data"),
     "web_service_add": ("_APPS_WORDS", "a web service is sent this PC's data"),
+    "plugin_scope_set": ("_APPS_WORDS", "switching an extension or web service on for a project lets it reach this PC's tools and data"),
     # where a model's words are sent (11-a)
     "model_server_add": ("_MODEL_SERVERS_WORDS", "a model server is a new place your words are sent"),
     "model_server_default": ("_MODEL_SERVERS_WORDS", "the default model server is where your words go"),
@@ -213,10 +214,13 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('PATCH', '/plugins/scope'): 'apps',
     ('POST', '/plugins/undo/{undo_id}'): 'apps',
     ('PATCH', '/plugins/{kind}/{item_id}/reach'): 'apps',
+    ('POST', '/plugins/{kit_id}/check-update'): 'apps',
+    ('POST', '/plugins/{kit_id}/mute-updates'): 'apps',
     ('POST', '/plugins/{kit_id}/remove'): 'apps',
     ('POST', '/plugins/{kit_id}/rollback'): 'apps',
     ('GET', '/plugins/{kit_id}/screen'): 'apps',
     ('POST', '/plugins/{kit_id}/screen-ask'): 'apps',
+    ('POST', '/plugins/{kit_id}/update'): 'apps',
     # model_servers
     ('POST', '/connections/local-servers/{key}/connect'): 'model_servers',
     ('POST', '/fleet/nodes'): 'model_servers',

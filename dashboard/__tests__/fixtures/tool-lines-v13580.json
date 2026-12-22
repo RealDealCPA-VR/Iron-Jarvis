@@ -876,9 +876,17 @@
       "ok": "updated its plan",
       "failed": "tried a plan update and it failed"
     },
+    "plugin_inspect": {
+      "ok": "checked something to plug in",
+      "failed": "tried a check of something to plug in and it failed"
+    },
     "plugin_list": {
       "ok": "listed what you plugged in",
       "failed": "tried a list of what you plugged in and it failed"
+    },
+    "plugin_scope_set": {
+      "ok": "changed which project uses an extension or web service",
+      "failed": "tried a project scope change and it failed"
     },
     "pr_comments_list": {
       "ok": "read the review comments on a pull request",

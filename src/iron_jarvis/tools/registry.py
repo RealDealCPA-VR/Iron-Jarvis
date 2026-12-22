@@ -1315,9 +1315,14 @@ class ToolRegistry:
                 if _scope_deny:
                     deny_reason, deny_label = _scope_deny, "switched off for this project"
                 else:
-                    from ..providers.egress import current_scope as _egress_scope
+                    _is_local_only = bool(getattr(ctx, "local_only", False))
+                    if not _is_local_only:
+                        try:
+                            from ..providers.egress import current_scope as _egress_scope
 
-                    _is_local_only = bool(getattr(ctx, "local_only", False)) or bool(_egress_scope().on)
+                            _is_local_only = bool(_egress_scope().on)
+                        except Exception:  # noqa: BLE001 — fail closed when egress scope is unreadable
+                            _is_local_only = True
                     _reach_deny = _check_reach(
                         _home,
                         name,

@@ -119,6 +119,7 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       "channel_connect",
       "app_connect",
       "app_switch",
+      "plugin_scope_set",
       "app_disconnect",
       "app_import",
       "channel_remove",

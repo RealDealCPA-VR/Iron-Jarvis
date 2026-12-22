@@ -59,9 +59,9 @@ def _collect_client_names(platform: Any) -> list[str]:
     engine = getattr(platform, "engine", None)
     if engine is not None:
         try:
-            from ..workmap.clients.store import load_map
+            from ..workmap.clients.store import load_wall_map
 
-            cmap = load_map(engine)
+            cmap = load_wall_map(engine)
             for table in (cmap.names, cmap.waiting_names):
                 for cname, _sig, aliases in table.values():
                     if isinstance(cname, str) and len(cname.strip()) >= 3:
