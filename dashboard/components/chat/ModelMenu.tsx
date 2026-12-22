@@ -578,7 +578,7 @@ function AccountState({ state }: { state: MenuAccount["state"] }) {
  *  come from lib/modelMenuPlacement). A column: the filter box on top, the
  *  rows scrolling under it, "Make this my default" at the bottom. */
 const MODEL_MENU =
-  "fixed z-50 flex w-60 max-w-[calc(100vw-1rem)] flex-col rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40";
+  "fixed z-50 flex w-60 max-w-[calc(100vw-1rem)] flex-col rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40";
 /** The open menu's id, named by the chip (`aria-controls`): on the page's
  *  top layer the menu is no longer the element after the chip, so a screen
  *  reader is told where it is. One menu is open at a time. */
@@ -609,7 +609,7 @@ const PHONE_QUERY = "(max-width: 639.98px)";
 
 /** A provider's model panel: beside its row. */
 const MODEL_PANEL =
-  "absolute right-full z-30 mr-1 w-56 rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40";
+  "absolute right-full z-30 mr-1 w-56 rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40";
 /** v1.376.0 (IJ harness): below `sm` the panel opens UNDER its row, inside
  *  the menu — beside it, a phone's window has no room on the left (the
  *  menu sits by Send at the right edge), so an account's models could not

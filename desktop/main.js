@@ -413,6 +413,23 @@ let dashboardProc = null;
 let loadingWin = null;
 let mainWin = null;
 let spotlightWin = null;
+let lastSpotlightScheme = "dark";
+
+function hexIsLight(hex) {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
+  if (!m) return false;
+  const lum = 0.299 * parseInt(m[1], 16) + 0.587 * parseInt(m[2], 16) + 0.114 * parseInt(m[3], 16);
+  return lum > 140;
+}
+
+function syncSpotlightTheme() {
+  if (!spotlightWin || spotlightWin.isDestroyed()) return;
+  try {
+    spotlightWin.webContents.send("spotlight:theme", lastSpotlightScheme);
+  } catch {
+    /* ignore while loading/closing */
+  }
+}
 let tray = null;
 let shuttingDown = false;
 // isQuitting distinguishes "user wants to fully exit" (tear everything down)
@@ -3658,8 +3675,8 @@ function createSpotlightWindow() {
   const w = 620;
   spotlightWin = new BrowserWindow({
     width: w,
-    // 36-b: room for the three presses and the chips under the box.
-    height: 220,
+    // 36-b: room for multiline input, the three presses and chips under the box.
+    height: 260,
     x: Math.round((width - w) / 2),
     y: 180,
     frame: false,
@@ -3699,7 +3716,13 @@ function createSpotlightWindow() {
   // it again exactly as the first one of the day does.
   const win = spotlightWin;
   win.on("hide", () => scheduleSpotlightDestroy(win));
-  win.on("show", () => cancelSpotlightDestroy());
+  win.on("show", () => {
+    cancelSpotlightDestroy();
+    if (typeof syncSpotlightTheme === "function") syncSpotlightTheme();
+  });
+  win.webContents.on("did-finish-load", () => {
+    if (typeof syncSpotlightTheme === "function") syncSpotlightTheme();
+  });
   spotlightWin.on("closed", () => {
     cancelSpotlightDestroy();
     spotlightWin = null;
@@ -7139,6 +7162,8 @@ function installSpotlightIpc() {
       const symbolColor = String(opts?.symbolColor ?? "");
       if (!/^#[0-9a-f]{6}$/i.test(color) || !/^#[0-9a-f]{6}$/i.test(symbolColor))
         return false;
+      lastSpotlightScheme = hexIsLight(color) ? "light" : "dark";
+      syncSpotlightTheme();
       // v1.317.0: the window that ASKED — a pop-out themes its own buttons
       // (they stayed dark on a light theme, because only mainWin was set).
       let target = null;

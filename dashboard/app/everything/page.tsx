@@ -131,7 +131,22 @@ export default function EverythingPage() {
         >
           <Icon size={15} className="mt-0.5 shrink-0 text-accent-soft" aria-hidden />
           <span className="min-w-0">
-            <span className="block text-[13px] text-zinc-100">{s.label}</span>
+            <span className="flex items-center gap-1.5 text-[13px] text-zinc-100">
+              <span className="truncate">{s.label}</span>
+              {s.href.startsWith("/help") && (
+                <span
+                  data-testid="everything-guide-badge"
+                  className="shrink-0 rounded-full border border-white/10 bg-white/[0.04] px-1.5 py-px text-[10px] text-zinc-400"
+                >
+                  Guide
+                </span>
+              )}
+              {s.href === "/marketplace" && (
+                <span className="shrink-0 rounded-full border border-white/10 bg-white/[0.04] px-1.5 py-px text-[10px] text-zinc-400">
+                  Apps
+                </span>
+              )}
+            </span>
             <span className="block text-[12px] leading-snug text-zinc-500">{s.blurb}</span>
           </span>
         </Link>

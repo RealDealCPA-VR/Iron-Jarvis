@@ -114,12 +114,17 @@ export function ExtensionSettings({
       data-testid={`extension-settings-${name}`}
       className="mt-2 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-[12px] text-zinc-300"
     >
-      <div className="mb-2 text-[13px] font-medium text-zinc-200">How Iron Jarvis uses it</div>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-zinc-200">How Iron Jarvis uses it</span>
+        <span className="rounded-full border border-tone-success/25 bg-tone-success/[0.08] px-2 py-0.5 text-[10px] font-medium text-tone-success">
+          Applies immediately
+        </span>
+      </div>
       <label className="block">
         <span className="mb-1 block text-zinc-400">Who asks before its tools run</span>
         <select
           data-testid={`extension-approval-${name}`}
-          className="w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1"
+          className="w-full rounded-lg border border-white/10 bg-ink-900 px-2 py-1 text-zinc-100"
           value={now.approval ?? ""}
           disabled={!!locked}
           onChange={(e) => {

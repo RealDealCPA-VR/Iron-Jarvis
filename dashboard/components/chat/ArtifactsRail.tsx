@@ -556,7 +556,11 @@ export function ArtifactsRail({
                 onClick={() => void copyPath(it.path)}
                 aria-label={`Copy path to ${base}`}
                 title={`Copy the full path\n${it.path}`}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-accent-soft"
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-all hover:bg-white/[0.06] hover:text-accent-soft ${
+                  copiedPath === it.path
+                    ? "opacity-100"
+                    : "[@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                }`}
               >
                 {copiedPath === it.path ? (
                   <Check
@@ -574,7 +578,11 @@ export function ArtifactsRail({
                 disabled={openingPath !== null}
                 aria-label={`Open ${base}`}
                 title={`Open ${base} in its app`}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-40"
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-all hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-40 ${
+                  openingPath === it.path
+                    ? "opacity-100"
+                    : "[@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                }`}
               >
                 {openingPath === it.path ? (
                   <Loader2 size={12} className="animate-spin" />
@@ -623,7 +631,11 @@ export function ArtifactsRail({
                   title={
                     promoteDisabledReason ?? `Add ${base} to project knowledge`
                   }
-                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-40"
+                  className={`grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-all hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-40 ${
+                    promotingPath === it.path || promotedPath === it.path
+                      ? "opacity-100"
+                      : "[@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                  }`}
                 >
                   {promotingPath === it.path ? (
                     <Loader2 size={12} className="animate-spin" />
@@ -651,7 +663,7 @@ export function ArtifactsRail({
                   onClick={(e) => e.stopPropagation()}
                   aria-label={`Download ${base}`}
                   title={`Download ${base}`}
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-accent-soft"
+                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-all hover:bg-white/[0.06] hover:text-accent-soft [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                 >
                   <Download size={12} />
                 </a>
@@ -665,7 +677,7 @@ export function ArtifactsRail({
                   }}
                   aria-label={`Remove ${base} from this chat`}
                   title="Remove — forget this file on this thread"
-                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-tone-danger"
+                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-all hover:bg-white/[0.06] hover:text-tone-danger [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                 >
                   <X size={12} />
                 </button>

@@ -462,7 +462,7 @@ export function MemoryUsed({
               zIndex: 60,
             }}
             data-leaving={leaving ? "true" : "false"}
-            className={`max-h-[60vh] overflow-y-auto rounded-xl border border-white/[0.08] bg-zinc-900/95 px-3 py-2.5 text-[12px] text-zinc-300 shadow-xl backdrop-blur motion-safe:transition-opacity motion-safe:duration-300 ${
+            className={`max-h-[60vh] overflow-y-auto rounded-xl border border-white/[0.08] bg-ink-900/95 px-3 py-2.5 text-[12px] text-zinc-300 shadow-xl backdrop-blur motion-safe:transition-opacity motion-safe:duration-300 ${
               leaving ? "opacity-0" : "opacity-100"
             }`}
           >

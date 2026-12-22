@@ -12,7 +12,6 @@ import {
   HelpCircle,
   LayoutGrid,
   MessageSquare,
-  MoveUpRight,
   Plus,
 } from "lucide-react";
 import { recordOpen } from "@/lib/appTiles";
@@ -23,6 +22,7 @@ import { useChatProjects } from "@/lib/chatList";
 import { NEW_CHAT_EVENT, claimChatSlot, releaseChatSlot } from "@/lib/sidebarSlot";
 import { EVERYTHING_TAB_EVENT, PINS_EVENT, SIDEBAR_HREFS, readPins, surfaceFor, type Surface } from "@/lib/surfaces";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
+import { UpdatePill } from "@/components/UpdatePill";
 import { Button } from "@/components/ui";
 import { MoodOrb } from "@/components/MoodOrb";
 import SidebarChats from "@/components/chat/SidebarChats";
@@ -428,6 +428,7 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
   );
   return (
     <div ref={footerRef} data-testid="sidebar-footer" className="relative px-2 pb-1.5 pt-0.5">
+      {!phoneDoor && <UpdatePill variant="sidebar" />}
       <div className="flex items-center gap-2">
         {phoneDoor ? (
           <div
@@ -524,15 +525,6 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
               <kbd className="rounded border border-white/10 px-1 font-sans">Ctrl K</kbd> searches everything
             </div>
           )}
-          <a
-            role="menuitem"
-            href="https://github.com/RealDealCPA-VR/Iron-Jarvis/blob/master/DEPLOY.md"
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-1 rounded-lg px-3 py-2 text-[12px] text-zinc-400 hover:bg-white/[0.06]"
-          >
-            Deploy to a server <MoveUpRight size={11} />
-          </a>
         </div>
       )}
     </div>

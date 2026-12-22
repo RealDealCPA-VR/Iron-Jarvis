@@ -17,6 +17,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  ArrowUp,
   Bot,
   Check,
   ChevronDown,
@@ -117,6 +118,106 @@ const TABS: { id: TabId; label: string; icon: ReactNode }[] = [
   { id: "media", label: "Media", icon: <Images size={14} /> },
   { id: "activity", label: "Activity", icon: <History size={14} /> },
 ];
+
+/** Inline scoped Project Chat composer + recent chats in this project
+ *  (Claude-Projects-style unified workspace: start chatting right on the
+ *  project page or resume any project conversation in one click). */
+function ProjectChatStarter({
+  projectId,
+  projectName,
+  archived,
+}: {
+  projectId: string;
+  projectName: string;
+  archived: boolean;
+}) {
+  const router = useRouter();
+  const [draft, setDraft] = useState("");
+  const threadsApi = useApi<{
+    threads?: { id: string; title?: string; updated_at?: string | null; message_count?: number }[];
+  }>(`/chat/threads?project_id=${encodeURIComponent(projectId)}&limit=6`);
+  const threads = Array.isArray(threadsApi.data?.threads) ? threadsApi.data!.threads : [];
+
+  function submit() {
+    const q = draft.trim();
+    if (!q || archived) return;
+    router.push(`/chat?project=${encodeURIComponent(projectId)}&ask=${encodeURIComponent(q)}`);
+  }
+
+  return (
+    <div className="mb-5 space-y-3" data-testid="project-chat-starter">
+      {!archived && (
+        <div
+          data-testid="project-inline-composer"
+          className="rounded-2xl border border-white/10 bg-ink-900/70 p-3 shadow-sm transition-colors focus-within:border-accent/40"
+        >
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            rows={2}
+            aria-label={`Start a new chat in ${projectName}`}
+            placeholder={`Start a new chat in ${projectName}…`}
+            className="w-full resize-none bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+          />
+          <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+            <span className="text-[11px] text-zinc-500">
+              Grounded in this project&apos;s instructions, folder &amp; knowledge
+            </span>
+            <button
+              type="button"
+              data-testid="project-inline-send"
+              onClick={submit}
+              disabled={!draft.trim()}
+              aria-label={`Send message in ${projectName}`}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-ink-950 transition-colors hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ArrowUp size={13} aria-hidden />
+              Chat
+            </button>
+          </div>
+        </div>
+      )}
+
+      {threads.length > 0 && (
+        <div data-testid="project-recent-chats" className="space-y-1.5">
+          <div className="flex items-center justify-between px-0.5 text-[12px] font-medium text-zinc-400">
+            <span className="inline-flex items-center gap-1.5">
+              <MessageSquare size={12} aria-hidden className="text-accent-soft/80" />
+              Project chats
+            </span>
+            <Link
+              href={`/chat?project=${encodeURIComponent(projectId)}`}
+              className="text-[11px] text-zinc-500 transition-colors hover:text-accent-soft"
+            >
+              Open full chat →
+            </Link>
+          </div>
+          <ul className="divide-y divide-white/[0.05] overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.015]">
+            {threads.map((t) => (
+              <li key={t.id}>
+                <Link
+                  href={`/chat?thread=${encodeURIComponent(t.id)}`}
+                  className="flex items-center justify-between gap-3 px-3 py-2 text-[13px] text-zinc-200 transition-colors hover:bg-white/[0.04]"
+                >
+                  <span className="min-w-0 truncate">{(t.title ?? "").trim() || "(untitled chat)"}</span>
+                  {t.updated_at && (
+                    <span className="shrink-0 text-[11px] text-zinc-500">{timeAgo(t.updated_at)}</span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** One media artifact from GET /creative/items?project_id=…. */
 interface ProjectMediaItem {
@@ -616,7 +717,9 @@ function ProjectWorkspaceInner({
       ? `${project.default_provider}::${project.default_model}`
       : "";
   const archived = project?.status === "archived";
-  const showRail = tab === "tasks";
+  // Persistent right workspace rail: Instructions, Memory bases and Files &
+  // Knowledge stay visible beside every tab (Claude Projects parity).
+  const showRail = true;
 
   return (
     <PageShell>
@@ -795,14 +898,14 @@ function ProjectWorkspaceInner({
                       size={11}
                       className={`shrink-0 ${
                         project.root && project.root_exists === false
-                          ? "text-amber-500"
+                          ? "text-tone-warn"
                           : ""
                       }`}
                     />
                     {project.root ? (
                       <span
                         className={`min-w-0 truncate font-mono ${
-                          project.root_exists === false ? "text-amber-400" : ""
+                          project.root_exists === false ? "text-tone-warn" : ""
                         }`}
                         title={project.root}
                       >
@@ -814,7 +917,7 @@ function ProjectWorkspaceInner({
                     {project.root && project.root_exists === false && (
                       <span
                         title="This folder no longer exists on disk — file tasks will fail until you update it"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-400/30 bg-amber-400/[0.12] px-1.5 py-0.5 font-medium text-amber-500"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-tone-warn/30 bg-tone-warn/[0.12] px-1.5 py-0.5 font-medium text-tone-warn"
                       >
                         <AlertTriangle size={10} className="shrink-0" /> folder missing / moved —
                         update it
@@ -1016,154 +1119,6 @@ function ProjectWorkspaceInner({
               </div>
 
               {headerError && <ErrorNote>{headerError}</ErrorNote>}
-
-              {/* Custom instructions (collapsible) */}
-              <div className="rounded-2xl border hairline bg-white/[0.02]">
-                <button
-                  type="button"
-                  onClick={() => setInstrOpen((o) => !o)}
-                  aria-expanded={instrOpen}
-                  className="flex w-full items-center gap-2 px-4 py-3 text-sm font-medium text-zinc-200"
-                >
-                  {instrOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                  <Sparkles size={14} className="text-accent-soft/80" />
-                  Custom instructions
-                  {project.instructions && !instrOpen && (
-                    <span className="ml-1 text-[11px] font-normal text-zinc-500">· set</span>
-                  )}
-                </button>
-                {instrOpen && (
-                  <div className="space-y-2 border-t hairline px-4 py-3">
-                    <p className="text-[12px] text-zinc-500">
-                      Given to every chat and task in this project — set the tone, rules, and
-                      preferences the AI should always follow.
-                    </p>
-                    <textarea
-                      value={instrDraft}
-                      onChange={(e) => setInstrDraft(e.target.value)}
-                      rows={5}
-                      aria-label="Custom instructions"
-                      placeholder="e.g. Always cite sources. Prefer concise bullet points. Never touch files outside this folder."
-                      className="field resize-y text-sm"
-                    />
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void savePatch({ instructions: instrDraft }, "instructions")}
-                        disabled={savingField === "instructions"}
-                        className="btn-accent"
-                      >
-                        {savingField === "instructions" ? (
-                          <LoaderInline label="Saving…" />
-                        ) : (
-                          "Save instructions"
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Memory bases (v1.110.0). Binding is opt-in: an empty list
-                  searches everything, which is what every project did before
-                  this existed. Naming bases NARROWS recall — the point being a
-                  client project that reads that client's notes and not the
-                  rest of the firm's. */}
-              <div className="rounded-2xl border hairline bg-white/[0.02]">
-                <button
-                  type="button"
-                  onClick={() => setBasesOpen((o) => !o)}
-                  aria-expanded={basesOpen}
-                  className="flex w-full items-center gap-2 px-4 py-3 text-sm font-medium text-zinc-200"
-                >
-                  {basesOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                  <Database size={14} className="text-accent-soft/80" />
-                  Memory bases
-                  <span className="ml-1 text-[11px] font-normal text-zinc-500">
-                    ·{" "}
-                    {basesDraft.length === 0
-                      ? "all"
-                      : `${basesDraft.length} selected`}
-                  </span>
-                </button>
-                {basesOpen && (
-                  <div className="space-y-2.5 border-t hairline px-4 py-3">
-                    <p className="text-[12px] text-zinc-500">
-                      Which long-term memory this project reads from. Leave
-                      everything unticked to search them all — tick specific
-                      bases to keep this project&apos;s recall to just those.
-                    </p>
-                    {ltmSources.length === 0 ? (
-                      <p className="text-[12px] text-zinc-500">
-                        No memory bases yet —{" "}
-                        <Link href="/memory?scope=longterm" className="text-accent-soft hover:underline">
-                          add one on the Memory page
-                        </Link>
-                        .
-                      </p>
-                    ) : (
-                      <ul className="grid gap-1.5 sm:grid-cols-2">
-                        {ltmSources.map((name) => {
-                          const on = basesDraft.includes(name);
-                          return (
-                            <li key={name}>
-                              <label
-                                className={`flex cursor-pointer items-center gap-2 rounded-lg border p-2 transition-colors ${
-                                  on
-                                    ? "border-accent/30 bg-accent/[0.06]"
-                                    : "border-white/[0.06] hover:bg-white/[0.03]"
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={on}
-                                  onChange={() =>
-                                    setBasesDraft((prev) =>
-                                      prev.includes(name)
-                                        ? prev.filter((n) => n !== name)
-                                        : [...prev, name],
-                                    )
-                                  }
-                                  className="accent-accent"
-                                  aria-label={`Use the ${name} memory base`}
-                                />
-                                <span className="truncate font-mono text-[12px] text-zinc-200">
-                                  {name}
-                                </span>
-                              </label>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void savePatch({ memory_sources: basesDraft }, "memory_sources")
-                        }
-                        disabled={savingField === "memory_sources"}
-                        className="btn-accent"
-                      >
-                        {savingField === "memory_sources" ? (
-                          <LoaderInline label="Saving…" />
-                        ) : (
-                          "Save memory bases"
-                        )}
-                      </button>
-                      {basesDraft.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setBasesDraft([])}
-                          className="btn-ghost text-xs"
-                        >
-                          Use all bases
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
             </div>
           </Reveal>
 
@@ -1230,16 +1185,23 @@ function ProjectWorkspaceInner({
                   </Card>
                 ) : (
                   tab === "tasks" && (
-                    <ProjectTasks
-                      projectId={id}
-                      hasRoot={!!project.root}
-                      sessions={detail.data?.sessions ?? []}
-                      reloadSessions={detail.reload}
-                      // v1.309.0: the header's team read, handed down so
-                      // "Assign to" offers the team first without a second
-                      // GET of the same path (null until it lands / on 404).
-                      team={teamApi.data ? (teamApi.data.team ?? []) : null}
-                    />
+                    <>
+                      <ProjectChatStarter
+                        projectId={id}
+                        projectName={project.name}
+                        archived={archived}
+                      />
+                      <ProjectTasks
+                        projectId={id}
+                        hasRoot={!!project.root}
+                        sessions={detail.data?.sessions ?? []}
+                        reloadSessions={detail.reload}
+                        // v1.309.0: the header's team read, handed down so
+                        // "Assign to" offers the team first without a second
+                        // GET of the same path (null until it lands / on 404).
+                        team={teamApi.data ? (teamApi.data.team ?? []) : null}
+                      />
+                    </>
                   )
                 )}
                 {tab === "board" && (
@@ -1263,7 +1225,160 @@ function ProjectWorkspaceInner({
                 )}
               </div>
               {showRail && (
-                <aside className="min-w-0">
+                <aside className="min-w-0 space-y-4">
+                  {/* Persistent Instructions card (moved out of bloated header stack) */}
+                  <div
+                    data-testid="project-rail-instructions"
+                    className="rounded-2xl border hairline bg-white/[0.02]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setInstrOpen((o) => !o)}
+                      aria-expanded={instrOpen}
+                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13px] font-medium text-zinc-200"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Sparkles size={13} className="text-accent-soft/80" />
+                        Custom instructions
+                      </span>
+                      <span className="text-[11px] font-normal text-accent-soft">
+                        {instrOpen ? "Done" : project.instructions ? "Edit" : "Add"}
+                      </span>
+                    </button>
+                    {!instrOpen && (
+                      <p className="border-t hairline px-3.5 py-2.5 text-[12px] leading-relaxed text-zinc-400">
+                        {project.instructions ? (
+                          <span className="line-clamp-3 whitespace-pre-wrap">{project.instructions}</span>
+                        ) : (
+                          <span className="italic text-zinc-500">
+                            Set tone, rules, and conventions every chat and task here follows.
+                          </span>
+                        )}
+                      </p>
+                    )}
+                    {instrOpen && (
+                      <div className="space-y-2 border-t hairline px-3.5 py-3">
+                        <textarea
+                          value={instrDraft}
+                          onChange={(e) => setInstrDraft(e.target.value)}
+                          rows={5}
+                          aria-label="Custom instructions"
+                          placeholder="e.g. Always cite sources. Prefer concise bullet points. Never touch files outside this folder."
+                          className="field resize-y text-sm"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void savePatch({ instructions: instrDraft }, "instructions")}
+                            disabled={savingField === "instructions"}
+                            className="btn-accent btn-sm"
+                          >
+                            {savingField === "instructions" ? (
+                              <LoaderInline label="Saving…" />
+                            ) : (
+                              "Save instructions"
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Persistent Memory bases card */}
+                  <div
+                    data-testid="project-rail-memory-bases"
+                    className="rounded-2xl border hairline bg-white/[0.02]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setBasesOpen((o) => !o)}
+                      aria-expanded={basesOpen}
+                      className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-[13px] font-medium text-zinc-200"
+                    >
+                      {basesOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      <Database size={13} className="text-accent-soft/80" />
+                      Memory bases
+                      <span className="ml-auto text-[11px] font-normal text-zinc-500">
+                        {basesDraft.length === 0 ? "all" : `${basesDraft.length} selected`}
+                      </span>
+                    </button>
+                    {basesOpen && (
+                      <div className="space-y-2.5 border-t hairline px-3.5 py-3">
+                        <p className="text-[12px] text-zinc-500">
+                          Which long-term memory this project reads from. Leave unticked to search them all.
+                        </p>
+                        {ltmSources.length === 0 ? (
+                          <p className="text-[12px] text-zinc-500">
+                            No memory bases yet —{" "}
+                            <Link href="/memory?scope=longterm" className="text-accent-soft hover:underline">
+                              add one on the Memory page
+                            </Link>
+                            .
+                          </p>
+                        ) : (
+                          <ul className="space-y-1.5">
+                            {ltmSources.map((name) => {
+                              const on = basesDraft.includes(name);
+                              return (
+                                <li key={name}>
+                                  <label
+                                    className={`flex cursor-pointer items-center gap-2 rounded-lg border p-2 transition-colors ${
+                                      on
+                                        ? "border-accent/30 bg-accent/[0.06]"
+                                        : "border-white/[0.06] hover:bg-white/[0.03]"
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={on}
+                                      onChange={() =>
+                                        setBasesDraft((prev) =>
+                                          prev.includes(name)
+                                            ? prev.filter((n) => n !== name)
+                                            : [...prev, name],
+                                        )
+                                      }
+                                      className="accent-accent"
+                                      aria-label={`Use the ${name} memory base`}
+                                    />
+                                    <span className="truncate font-mono text-[12px] text-zinc-200">
+                                      {name}
+                                    </span>
+                                  </label>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void savePatch({ memory_sources: basesDraft }, "memory_sources")
+                            }
+                            disabled={savingField === "memory_sources"}
+                            className="btn-accent btn-sm"
+                          >
+                            {savingField === "memory_sources" ? (
+                              <LoaderInline label="Saving…" />
+                            ) : (
+                              "Save memory bases"
+                            )}
+                          </button>
+                          {basesDraft.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setBasesDraft([])}
+                              className="btn-ghost text-xs"
+                            >
+                              Use all bases
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <KnowledgePanel projectId={id} />
                 </aside>
               )}

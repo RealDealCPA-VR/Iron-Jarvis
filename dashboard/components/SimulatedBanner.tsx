@@ -152,7 +152,7 @@ export function SimulatedBanner() {
       onClick={(e) => {
         if (openConnect()) e.preventDefault();
       }}
-      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/30 px-2.5 py-1 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/15"
+      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-tone-warn/30 px-2.5 py-1 text-xs font-medium text-tone-warn transition-colors hover:bg-tone-warn/15"
     >
       <Cable size={12} aria-hidden="true" /> {CONNECT_A_MODEL}
     </Link>
@@ -164,20 +164,20 @@ export function SimulatedBanner() {
       role="status"
       aria-live="polite"
       data-testid="simulated-banner"
-      className="border-b border-amber-500/25 bg-amber-500/[0.08] backdrop-blur-sm"
+      className="border-b border-tone-warn/25 bg-tone-warn/[0.08] backdrop-blur-sm"
     >
       {/* v1.447.0 (calm sweep): the sentence keeps at least 12rem, so on a
           phone the buttons wrap under it instead of squeezing it into one
           word per line. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 sm:px-6 lg:px-10">
-        <TriangleAlert size={15} className="shrink-0 text-amber-300" aria-hidden="true" />
+        <TriangleAlert size={15} className="shrink-0 text-tone-warn" aria-hidden="true" />
         {top ? (
           <>
             {/* v1.445.0: the ONE press that sets the default everywhere (new
                 chats, agents, schedules), never only this one chat. */}
-            <p className="min-w-[12rem] flex-1 text-[13px] leading-snug text-amber-100/90">
-              <span className="font-semibold text-amber-200">{DEMO_STATE}</span>
-              <span className="text-amber-100/70">
+            <p className="min-w-[12rem] flex-1 text-[13px] leading-snug text-zinc-200">
+              <span className="font-semibold text-tone-warn">{DEMO_STATE}</span>
+              <span className="text-zinc-300">
                 {" "}
                 — {top.label} is ready to answer but not chosen yet, so replies are {DEMO_REPLIES}.
               </span>
@@ -188,7 +188,7 @@ export function SimulatedBanner() {
               disabled={pressBusy !== null}
               title={top.where ? `Your words ${top.where}. Used for every chat, agent and schedule.` : "Used for every chat, agent and schedule."}
               onClick={() => void press(top, (_p, label) => setDoneText(chosenNote(label)))}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/30 px-2.5 py-1 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/15 disabled:opacity-50"
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-tone-warn/30 px-2.5 py-1 text-xs font-medium text-tone-warn transition-colors hover:bg-tone-warn/15 disabled:opacity-50"
             >
               <Sparkles size={12} aria-hidden="true" /> Use {top.label} for answers
             </button>
@@ -198,7 +198,7 @@ export function SimulatedBanner() {
                 onClick={() => {
                   if (!openConnect()) openModelMenu();
                 }}
-                className="shrink-0 text-xs text-amber-100/70 underline-offset-2 hover:text-amber-100 hover:underline"
+                className="shrink-0 text-xs text-zinc-300 underline-offset-2 hover:text-zinc-100 hover:underline"
               >
                 Other choices
               </button>
@@ -207,7 +207,7 @@ export function SimulatedBanner() {
               <span
                 role={pressNote.kind === "error" ? "alert" : undefined}
                 data-testid="simulated-banner-note"
-                className="basis-full text-xs text-amber-100/80"
+                className="basis-full text-xs text-tone-warn"
               >
                 {pressNote.text}
               </span>
@@ -215,9 +215,9 @@ export function SimulatedBanner() {
           </>
         ) : hasRealProvider ? (
           <>
-            <p className="min-w-[12rem] flex-1 text-[13px] leading-snug text-amber-100/90">
-              <span className="font-semibold text-amber-200">{DEMO_STATE}</span>
-              <span className="text-amber-100/70">
+            <p className="min-w-[12rem] flex-1 text-[13px] leading-snug text-zinc-200">
+              <span className="font-semibold text-tone-warn">{DEMO_STATE}</span>
+              <span className="text-zinc-300">
                 {" "}
                 — a model is connected but not chosen yet, so replies are {DEMO_REPLIES}.
               </span>
@@ -225,16 +225,16 @@ export function SimulatedBanner() {
             <button
               type="button"
               onClick={openModelMenu}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/30 px-2.5 py-1 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/15"
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-tone-warn/30 px-2.5 py-1 text-xs font-medium text-tone-warn transition-colors hover:bg-tone-warn/15"
             >
               <Cpu size={12} aria-hidden="true" /> Choose a model
             </button>
           </>
         ) : (
           <>
-            <p className="min-w-[12rem] flex-1 text-[13px] leading-snug text-amber-100/90">
-              <span className="font-semibold text-amber-200">{DEMO_STATE}</span>
-              <span className="text-amber-100/70">
+            <p className="min-w-[12rem] flex-1 text-[13px] leading-snug text-zinc-200">
+              <span className="font-semibold text-tone-warn">{DEMO_STATE}</span>
+              <span className="text-zinc-300">
                 {" "}
                 — no AI model is connected, so replies are {DEMO_REPLIES}.
               </span>

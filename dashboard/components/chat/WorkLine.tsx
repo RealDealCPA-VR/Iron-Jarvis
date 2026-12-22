@@ -1047,9 +1047,15 @@ function WorkLineImpl(props: WorkInput) {
         data-testid="work-line"
         data-kind="answered"
         data-outcome={cut ? "cut-off" : "ok"}
-        className="mb-2"
+        className={cut ? "mb-2" : "mb-1"}
       >
-        <p className="flex w-full min-w-0 items-center gap-2 border-b border-white/[0.08] pb-2 text-[13px] text-zinc-500">
+        <p
+          className={
+            cut
+              ? "flex w-full min-w-0 items-center gap-2 border-b border-white/[0.08] pb-2 text-[13px] text-zinc-500"
+              : "flex w-full min-w-0 items-center gap-1.5 border-b border-white/[0.08] pb-1.5 text-[13px] text-zinc-500 opacity-70"
+          }
+        >
           {cut ? (
             <TriangleAlert
               size={14}
@@ -1058,7 +1064,7 @@ function WorkLineImpl(props: WorkInput) {
               className="shrink-0 text-tone-warn"
             />
           ) : (
-            <Check size={14} aria-hidden="true" data-testid="work-line-check" className="shrink-0" />
+            <Check size={12} aria-hidden="true" data-testid="work-line-check" className="shrink-0 opacity-75" />
           )}
           <span data-testid="work-summary" className={`min-w-0 truncate ${cut ? "text-tone-warn" : ""}`.trim()}>
             {summary}

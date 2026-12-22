@@ -2,7 +2,42 @@
 <meta charset="utf-8" />
 <title>Iron Jarvis — Quick Ask</title>
 <style>
-  :root { color-scheme: dark; }
+  :root {
+    color-scheme: dark;
+    --bg: rgba(10, 12, 17, 0.94);
+    --border: rgba(34, 211, 238, 0.28);
+    --border-drop: rgba(34, 211, 238, 0.8);
+    --shadow: 0 20px 60px -12px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.03) inset, 0 0 40px -8px rgba(34,211,238,0.22);
+    --fg: #e5e7eb;
+    --placeholder: #64748b;
+    --muted: #94a3b8;
+    --muted-2: #64748b;
+    --pill-bg: rgba(255,255,255,0.035);
+    --pill-border: rgba(255,255,255,0.09);
+    --chip-fg: #cffafe;
+    --chip-bg: rgba(34,211,238,0.10);
+    --chip-border: rgba(34,211,238,0.30);
+    --accent: #22d3ee;
+    --err: #fb7185;
+  }
+  :root[data-scheme="light"] {
+    color-scheme: light;
+    --bg: rgba(248, 250, 252, 0.96);
+    --border: rgba(14, 116, 144, 0.28);
+    --border-drop: rgba(14, 116, 144, 0.8);
+    --shadow: 0 20px 50px -12px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.06) inset;
+    --fg: #0f172a;
+    --placeholder: #64748b;
+    --muted: #475569;
+    --muted-2: #64748b;
+    --pill-bg: rgba(15, 23, 42, 0.04);
+    --pill-border: rgba(15, 23, 42, 0.12);
+    --chip-fg: #0e7490;
+    --chip-bg: rgba(14, 116, 144, 0.10);
+    --chip-border: rgba(14, 116, 144, 0.28);
+    --accent: #0891b2;
+    --err: #e11d48;
+  }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
   body {
     font-family: ui-sans-serif, system-ui, "Segoe UI", sans-serif;
@@ -10,64 +45,65 @@
   }
   .card {
     width: 100%; box-sizing: border-box;
-    background: rgba(10, 12, 17, 0.92);
-    border: 1px solid rgba(34, 211, 238, 0.28);
+    background: var(--bg);
+    border: 1px solid var(--border);
     border-radius: 16px;
-    box-shadow: 0 20px 60px -12px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.03) inset,
-                0 0 40px -8px rgba(34,211,238,0.25);
+    box-shadow: var(--shadow);
     backdrop-filter: blur(14px);
     padding: 14px 16px;
   }
-  .card.drop { border-color: rgba(34, 211, 238, 0.8); }
-  .row { display: flex; align-items: center; gap: 12px; }
+  .card.drop { border-color: var(--border-drop); }
+  .row { display: flex; align-items: flex-start; gap: 12px; }
   .orb {
+    margin-top: 2px;
     width: 26px; height: 26px; flex: 0 0 auto; border-radius: 50%;
     background: radial-gradient(circle at 50% 45%, #67e8f9 0%, #22d3ee 40%, rgba(34,211,238,0.15) 70%, transparent 72%);
     box-shadow: 0 0 14px 2px rgba(34,211,238,0.55);
   }
-  input {
+  textarea {
     flex: 1 1 auto; min-width: 0; background: transparent; border: none; outline: none;
-    color: #e5e7eb; font-size: 17px; letter-spacing: 0.1px;
+    color: var(--fg); font: inherit; font-size: 16px; line-height: 1.45; letter-spacing: 0.1px;
+    resize: none; overflow-y: auto; max-height: 96px; padding: 2px 0;
   }
-  input::placeholder { color: #64748b; }
+  textarea::placeholder { color: var(--placeholder); }
   /* 36-b: three quiet presses under the box; the chips they add. */
   .adds { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
   .add {
-    font: inherit; font-size: 12px; color: #94a3b8; cursor: pointer;
-    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);
+    font: inherit; font-size: 12px; color: var(--muted); cursor: pointer;
+    background: var(--pill-bg); border: 1px solid var(--pill-border);
     border-radius: 999px; padding: 3px 10px;
   }
-  .add:hover:not(:disabled), .add:focus-visible { color: #e5e7eb; border-color: rgba(34,211,238,0.45); outline: none; }
+  .add:hover:not(:disabled), .add:focus-visible { color: var(--fg); border-color: var(--border-drop); outline: none; }
   .add:disabled { opacity: 0.5; cursor: default; }
   .chips { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
   .chips:empty { display: none; }
   .chip {
     display: inline-flex; align-items: center; gap: 4px; max-width: calc(50% - 3px); box-sizing: border-box;
-    font-size: 12px; color: #cffafe; background: rgba(34,211,238,0.10);
-    border: 1px solid rgba(34,211,238,0.30); border-radius: 8px; padding: 2px 4px 2px 8px;
+    font-size: 12px; color: var(--chip-fg); background: var(--chip-bg);
+    border: 1px solid var(--chip-border); border-radius: 8px; padding: 2px 4px 2px 8px;
   }
   .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip button {
-    font: inherit; color: #94a3b8; background: transparent; border: none; cursor: pointer;
+    font: inherit; color: var(--muted); background: transparent; border: none; cursor: pointer;
     padding: 0 4px; border-radius: 4px; line-height: 1;
   }
-  .chip button:hover, .chip button:focus-visible { color: #e5e7eb; outline: none; background: rgba(255,255,255,0.06); }
+  .chip button:hover, .chip button:focus-visible { color: var(--fg); outline: none; background: var(--pill-bg); }
   .hint {
     margin-top: 8px; display: flex; justify-content: space-between; gap: 8px;
-    font-size: 11px; color: #64748b;
+    font-size: 11px; color: var(--muted-2);
   }
   kbd {
-    font-family: inherit; font-size: 10px; color: #94a3b8;
-    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
+    font-family: inherit; font-size: 10px; color: var(--muted);
+    background: var(--pill-bg); border: 1px solid var(--pill-border);
     border-radius: 5px; padding: 1px 5px;
   }
-  .status { color: #22d3ee; }
-  .status.err { color: #fb7185; }
+  .status { color: var(--accent); }
+  .status.err { color: var(--err); }
 </style>
 <div class="card" id="card">
   <div class="row">
     <div class="orb" id="orb"></div>
-    <input id="task" autofocus placeholder="Tell Iron Jarvis what to do…" autocomplete="off" spellcheck="false" />
+    <textarea id="task" rows="1" autofocus placeholder="Tell Iron Jarvis what to do…" autocomplete="off" spellcheck="true"></textarea>
   </div>
   <div class="adds" role="group" aria-label="Add to your question">
     <button type="button" class="add" data-kind="copied">What I copied</button>
@@ -77,7 +113,7 @@
   <div class="chips" id="chips" aria-live="polite"></div>
   <div class="hint">
     <span id="status">The answer opens here.</span>
-    <span><kbd>Enter</kbd> send &nbsp; <kbd>Esc</kbd> close</span>
+    <span><kbd>Enter</kbd> send &nbsp; <kbd>Shift+Enter</kbd> new line &nbsp; <kbd>Esc</kbd> close</span>
   </div>
 </div>
 <script>
@@ -93,6 +129,14 @@
     status.textContent = text;
     status.className = "status" + (err ? " err" : "");
   }
+  function fitHeight() {
+    input.style.height = "auto";
+    input.style.height = Math.min(96, Math.max(24, input.scrollHeight)) + "px";
+  }
+  function applyScheme(scheme) {
+    document.documentElement.dataset.scheme = scheme === "light" ? "light" : "dark";
+  }
+  window.spotlight?.onTheme?.((scheme) => applyScheme(scheme));
   // The chips are LABELS the main process sent back (never what was copied,
   // never a path). Drawn as text, never as markup: a file's name is data.
   function renderChips(chips) {
@@ -172,13 +216,15 @@
     })();
   });
   input.addEventListener("input", () => {
+    fitHeight();
     window.spotlight?.draft?.(input.value.trim().length > 0);
   });
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { window.spotlight?.close(); }
   });
   input.addEventListener("keydown", async (e) => {
-    if (e.key !== "Enter") return;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
     const task = input.value.trim();
     if (!task) {
       if (chipsEl.children.length > 0) setStatus("Type your question first.");
@@ -200,7 +246,9 @@
       const res = await window.spotlight.submit(task);
       if (res && res.ok) {
         setStatus("✓ Opening the answer…");
-        setTimeout(() => window.spotlight?.close(), 550);
+        // Synchronous close — openQuickAnswer() has already hidden the box,
+        // avoiding any half-second overlap flash behind the answer window.
+        window.spotlight?.close();
       } else {
         setStatus((res && res.error) || "Could not start the task.", true);
         input.disabled = false;
@@ -220,6 +268,7 @@
   // box is a new question, and main has let go of the last one's).
   window.spotlight?.onShow(() => {
     input.disabled = false; input.value = "";
+    fitHeight();
     renderChips([]);
     adding = 0;
     sending = false;

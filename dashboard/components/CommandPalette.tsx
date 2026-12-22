@@ -239,6 +239,15 @@ const DEEP_LINK_ITEMS: PaletteRow[] = [
     icon: Database,
   },
   {
+    id: "deep:new-chat",
+    kind: "action",
+    label: "New chat",
+    blurb: "Start a fresh conversation with Iron Jarvis.",
+    aliases: ["new chat", "start chat", "fresh chat", "new conversation", "chat"],
+    href: "/chat?new=1",
+    icon: MessageSquare,
+  },
+  {
     id: "deep:add-base",
     kind: "page",
     label: "Memory → Add a memory base",
@@ -1592,7 +1601,7 @@ export function CommandPalette() {
               id="ij-palette-list"
               role="listbox"
               aria-label="Results"
-              className="max-h-80 overflow-y-auto p-2"
+              className="max-h-[min(32rem,60vh)] overflow-y-auto p-2"
             >
               {rows.map((row, i) => {
                 const Icon = row.icon;
@@ -1627,7 +1636,14 @@ export function CommandPalette() {
                     >
                       <Icon size={16} aria-hidden="true" className={on ? "text-accent" : "text-zinc-500"} />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">{row.label}</span>
+                        <span className="flex items-center gap-2">
+                          <span className="truncate font-medium">{row.label}</span>
+                          {row.id.startsWith("setting-chat:") && (
+                            <span className="shrink-0 rounded-full border border-white/10 bg-white/[0.04] px-1.5 py-px text-[10px] font-normal text-zinc-400">
+                              In chat
+                            </span>
+                          )}
+                        </span>
                         {row.parts?.length ? (
                           // The matching line, as TEXT NODES. The markers the
                           // index puts around matched terms became structure at

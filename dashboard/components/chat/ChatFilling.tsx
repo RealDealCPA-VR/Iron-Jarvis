@@ -55,6 +55,7 @@ export function ChatFilling({
   onClose,
   replyRunning = false,
   returnFocusTo,
+  rightOffsetPx,
 }: {
   /** The saved chat (null: not saved yet, so there is no record to read). */
   threadId: string | null;
@@ -64,6 +65,8 @@ export function ChatFilling({
   /** Where focus goes on close when what opened the list is gone (the "⋯"
    *  menu's row unmounts as it opens the list): the page's named target. */
   returnFocusTo?: () => HTMLElement | null;
+  /** Width of an open right drawer so this overlay never collides beneath it. */
+  rightOffsetPx?: number;
 }) {
   const [load, setLoad] = useState<Load>(threadId ? { state: "loading" } : { state: "ready", filling: NOTHING });
   // Counts the replies that ended while the list was open (the falling edge
@@ -153,7 +156,8 @@ export function ChatFilling({
       aria-label={FILLING_TITLE}
       tabIndex={-1}
       data-testid="chat-filling"
-      className="fixed bottom-24 right-4 z-40 max-h-[min(70vh,560px)] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/[0.06] bg-ink-950/95 p-3 text-left shadow-xl outline-none backdrop-blur"
+      style={rightOffsetPx ? { right: `${rightOffsetPx + 16}px` } : undefined}
+      className="fixed bottom-24 right-4 z-50 max-h-[min(70vh,560px)] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/[0.06] bg-ink-900/95 p-3 text-left shadow-xl outline-none backdrop-blur"
     >
       <button
         type="button"

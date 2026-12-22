@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("spotlight", {
   close: () => ipcRenderer.send("spotlight:close"),
   // Register a callback fired each time the overlay is shown (clear + focus).
   onShow: (cb) => ipcRenderer.on("spotlight:show", () => cb()),
+  // Theme scheme sync ("light" | "dark") from the dashboard's active theme.
+  onTheme: (cb) => ipcRenderer.on("spotlight:theme", (_e, scheme) => cb(scheme)),
   // 36-b: "What I copied" ("copied"), "My screen" ("screen"), "Add a file"
   // ("file"). The MAIN process reads, uploads and keeps what was added; this
   // page gets back labels only ({ok, chips: [{id, label}], error?}). Nothing

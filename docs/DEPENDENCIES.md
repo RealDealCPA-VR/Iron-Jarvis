@@ -382,7 +382,7 @@ path assembled from pieces, so search before you delete a route.
 | `/onboarding` | `daemon/routes/settings.py` | app/chat, components, components/overview, components/settings, lib |
 | `/peers` | `daemon/routes/peers.py` | app/chat, components/agents, components/buildCode, components/harness, components/settings, lib |
 | `/phone` | `daemon/routes/phone.py` | components/settings, lib |
-| `/plugins` | `daemon/routes/plugins.py` | components/plugins, lib |
+| `/plugins` | `daemon/routes/plugins.py` | app/chat, components/plugins, components/settings, lib |
 | `/problem-reports` | `daemon/routes/problem_reports.py` | lib |
 | `/profile` | `daemon/routes/profile.py`, `daemon/routes/profile_share.py` | components/buildCode, components/memory, components/settings |
 | `/projects` | `daemon/routes/projects.py` | app/chat, app/filesearch, app/help, app/projects, app/reflex, app/schedules, app/sessions, components, components/agents, components/chat, components/overview, components/project, components/settings, components/terminal, lib |

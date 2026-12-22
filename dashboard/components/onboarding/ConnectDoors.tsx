@@ -486,6 +486,25 @@ export function ConnectDoors({
   /* v1.355.0 (G73): "Download a starter model" opens a Build pane running the
      download (lib/starterModel: the Sign in press's door and pane hint). */
   const starter = useStarterModel();
+  // 1-click "Download & use local model": when the user asks to download and
+  // immediately switch to Ollama, auto-invoke `press(ollamaCandidate)` the
+  // moment the download settles into "done" (once per download).
+  const [autoUseStarter, setAutoUseStarter] = useState(false);
+  const autoUsedStarterRef = useRef(false);
+  const autoUseActionRef = useRef<() => void>(() => {});
+  autoUseActionRef.current = () => {
+    void press(ollamaCandidate, (provider, label) => {
+      onEnabled?.(provider);
+      onChosen?.(label);
+    });
+  };
+  useEffect(() => {
+    if (!autoUseStarter || autoUsedStarterRef.current) return;
+    if (starter.download?.state !== "done") return;
+    autoUsedStarterRef.current = true;
+    setAutoUseStarter(false);
+    autoUseActionRef.current();
+  }, [autoUseStarter, starter.download?.state]);
 
   // --- key door (the pre-v1.197.0 form, unchanged) -------------------------
   const [keyProvider, setKeyProvider] = useState<KeyProvider>("anthropic");
@@ -1032,20 +1051,42 @@ export function ConnectDoors({
               )}
               {(!starter.download || starter.download.state === "stopped" || starter.download.state === "failed") && (
                 <>
-                  <button
-                    type="button"
-                    data-testid="starter-model-download"
-                    onClick={() => void starter.start()}
-                    disabled={starter.busy || (ollamaKnown && !ollamaOnPc)}
-                    className="mt-1.5 flex w-fit items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {starter.busy ? (
-                      <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Download size={13} aria-hidden="true" />
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    {demo && ollamaOnPc && !ollamaHasModel && (
+                      <button
+                        type="button"
+                        data-testid="ollama-download-and-use"
+                        onClick={() => {
+                          autoUsedStarterRef.current = false;
+                          setAutoUseStarter(true);
+                          void starter.start();
+                        }}
+                        disabled={starter.busy || pressBusy !== null}
+                        className="flex w-fit items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-ink-950 shadow-glow-sm transition-colors hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {starter.busy ? (
+                          <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download size={13} aria-hidden="true" />
+                        )}
+                        Download &amp; use local model
+                      </button>
                     )}
-                    Download a starter model
-                  </button>
+                    <button
+                      type="button"
+                      data-testid="starter-model-download"
+                      onClick={() => void starter.start()}
+                      disabled={starter.busy || (ollamaKnown && !ollamaOnPc)}
+                      className="flex w-fit items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {starter.busy ? (
+                        <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Download size={13} aria-hidden="true" />
+                      )}
+                      Download a starter model
+                    </button>
+                  </div>
                   {ollamaKnown && !ollamaOnPc && (
                     <span data-testid="starter-model-wait" className="mt-1 block text-zinc-500">
                       Install Ollama first (step 1) — this turns on by itself once Ollama is on this PC.

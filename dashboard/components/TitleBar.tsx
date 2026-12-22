@@ -9,6 +9,7 @@ import { popoutBridge, type PopoutBridge } from "@/lib/desktopShell";
 import { QUICK_ASK_WINDOW_TITLE, isAnswerWindow } from "@/lib/quickAnswer";
 import { SIDEBAR_W_MD, toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
 import { CHAT_BESIDE_WORDS, besideShownOn, toggleChatBeside, useChatBesideOpen } from "@/lib/chatBeside";
+import { UpdatePill } from "@/components/UpdatePill";
 
 /** The desktop bridge surface this component uses (preload.js exposes it). */
 interface DesktopBridge {
@@ -389,6 +390,11 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
             <PanelRight size={14} strokeWidth={2} />
           </button>
         )}
+
+        {/* Quiet in-app Update pill: shown in the title bar when the sidebar
+            is hidden or on narrow screens (when the sidebar is visible on md+,
+            SidebarFooter hosts the single pill so it is never duplicated). */}
+        {!isPopout && <UpdatePill variant="bar" className={sidebarHidden ? "" : "md:hidden"} />}
 
         {/* Right slot: status/notification chrome supplied by the layout. Also
             no-drag — whatever the caller puts here is interactive by nature. */}

@@ -657,6 +657,31 @@ export function SettingsHome() {
     }
   }
 
+  function syncHash(hash: string) {
+    try {
+      if (typeof window === "undefined" || !window.location.pathname.startsWith("/settings")) return;
+      const next = hash ? `/settings#${encodeURIComponent(hash)}` : "/settings";
+      if (`${window.location.pathname}${window.location.hash}` !== next) {
+        window.history.replaceState(window.history.state, "", next);
+      }
+    } catch {
+      /* no history (tests) */
+    }
+  }
+
+  function selectGroup(groupId: string) {
+    setActive(groupId);
+    setQuery("");
+    setPhoneList(false);
+    syncHash(groupId);
+  }
+
+  function toggleSub(subId: string) {
+    const next = openSub === subId ? "" : subId;
+    setOpenSub(next);
+    syncHash(next || active);
+  }
+
   if (legacy) return <LegacySettingsForm />;
 
   const q = deferredQuery.trim();
@@ -752,10 +777,7 @@ export function SettingsHome() {
                 <li key={g.id}>
                   <button
                     type="button"
-                    onClick={() => {
-                      setActive(g.id);
-                      setPhoneList(false);
-                    }}
+                    onClick={() => selectGroup(g.id)}
                     className="flex w-full items-center gap-3 px-4 py-3 text-left"
                   >
                     <span className="min-w-0 flex-1">
@@ -774,10 +796,7 @@ export function SettingsHome() {
                 <button
                   type="button"
                   aria-current={!q && g.id === active ? "page" : undefined}
-                  onClick={() => {
-                    setActive(g.id);
-                    setQuery("");
-                  }}
+                  onClick={() => selectGroup(g.id)}
                   className={`w-full rounded-lg px-3 py-2 text-left text-[13px] ${
                     !q && g.id === active ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-300 hover:bg-white/[0.04]"
                   }`}
@@ -810,13 +829,24 @@ export function SettingsHome() {
                 <p className="text-[13px] text-zinc-400">{group.description}</p>
               </div>
               {(active === "models" || active === "connections") && (
-                <Link
-                  href="/fleet"
-                  data-testid="settings-model-servers-link"
-                  className="inline-flex items-center gap-1 rounded-sm text-[12px] text-accent-soft hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-                >
-                  Model servers <ArrowRight size={12} aria-hidden />
-                </Link>
+                <div className="flex flex-wrap items-center gap-3">
+                  {active === "connections" && (
+                    <Link
+                      href="/plugins"
+                      data-testid="settings-plugins-link"
+                      className="inline-flex items-center gap-1 rounded-sm text-[12px] text-accent-soft hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                    >
+                      Manage extensions <ArrowRight size={12} aria-hidden />
+                    </Link>
+                  )}
+                  <Link
+                    href="/fleet"
+                    data-testid="settings-model-servers-link"
+                    className="inline-flex items-center gap-1 rounded-sm text-[12px] text-accent-soft hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                  >
+                    Model servers <ArrowRight size={12} aria-hidden />
+                  </Link>
+                </div>
               )}
             </div>
           )}
@@ -951,7 +981,7 @@ export function SettingsHome() {
                 <button
                   type="button"
                   aria-expanded={open}
-                  onClick={() => setOpenSub(open ? "" : s.id)}
+                  onClick={() => toggleSub(s.id)}
                   className="flex w-full items-center gap-3 px-4 py-3 text-left"
                 >
                   {open ? <ChevronDown size={15} className="text-zinc-400" /> : <ChevronRight size={15} className="text-zinc-400" />}

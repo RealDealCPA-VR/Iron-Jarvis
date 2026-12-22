@@ -2271,7 +2271,7 @@ function Bubble({ role, children }: { role: ChatMessage["role"]; children: React
       <div className="flex justify-end">
         <div
           data-testid="user-bubble"
-          className="min-w-0 max-w-[85%] whitespace-pre-wrap break-words rounded-[20px] bg-accent/[0.1] px-4 py-2.5 text-sm leading-relaxed text-zinc-100 [overflow-wrap:anywhere] sm:max-w-[72%]"
+          className="min-w-0 max-w-[85%] whitespace-pre-wrap break-words rounded-[20px] bg-accent/[0.11] px-4 py-2.5 text-sm leading-relaxed text-zinc-100 ring-1 ring-inset ring-accent/20 shadow-sm [overflow-wrap:anywhere] sm:max-w-[72%]"
         >
           {children}
         </div>
@@ -2836,7 +2836,7 @@ const SlashPicker = memo(function SlashPicker({
   }
 
   return (
-    <div className="absolute bottom-full left-3 right-3 z-20 mb-2 overflow-hidden rounded-xl border border-white/10 bg-zinc-900 shadow-lg shadow-black/40">
+    <div className="absolute bottom-full left-3 right-3 z-20 mb-2 overflow-hidden rounded-xl border border-white/10 bg-ink-900 shadow-lg shadow-black/40">
       {promptMatches.length > 0 && (
         <div role="listbox" aria-label="Prompts from your apps" className="max-h-40 overflow-y-auto border-b border-white/[0.06] p-1">
           <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
@@ -3159,7 +3159,7 @@ const AtPicker = memo(function AtPicker({
       style={fit ? { maxHeight: fit.maxHeight } : undefined}
       className={`absolute left-3 right-3 z-20 ${
         below ? "top-full mt-2" : "bottom-full mb-2"
-      } max-h-[min(28rem,60vh)] overflow-y-auto rounded-xl border border-white/10 bg-zinc-900 shadow-lg shadow-black/40`}
+      } max-h-[min(28rem,60vh)] overflow-y-auto rounded-xl border border-white/10 bg-ink-900 shadow-lg shadow-black/40`}
     >
       {resourceMatches.length > 0 && (
         <div role="listbox" aria-label="From your apps" className={`${sectionCap("max-h-40")} border-b border-white/[0.06] p-1`}>
@@ -4108,7 +4108,7 @@ const MessageRow = memo(function MessageRow({
           screen without a hover (receiptLoud above). */}
       <div
         data-testid="reply-actions"
-        className={`-ml-1.5 mt-1 flex flex-wrap items-center text-zinc-500 ${
+        className={`-ml-1.5 mt-1.5 flex flex-wrap items-center gap-0.5 text-zinc-500 ${
           isLast || receiptLoud
             ? ""
             : "opacity-0 transition-opacity focus-within:opacity-100 has-[form]:opacity-100 has-[[aria-expanded=true]]:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-100"
@@ -4161,16 +4161,18 @@ const MessageRow = memo(function MessageRow({
             aria-pressed={reading}
             title={reading ? "Stop reading" : "Read aloud"}
             aria-label={reading ? "Stop reading" : "Read aloud"}
-            className={`${REPLY_ACTION_BTN} ${reading ? "!text-accent-soft" : ""}`}
+            className={`${REPLY_ACTION_BTN} ${reading ? "!text-accent-soft opacity-100" : "opacity-60 hover:opacity-100 focus-visible:opacity-100"}`}
           >
             {reading ? <VolumeX size={12} /> : <Volume2 size={12} />}
           </button>
         )}
         {!readOnly && (
-          <PromoteKnowledgeButton
-            disabledReason={projectId ? null : "Bind this chat to a project first."}
-            onPromote={() => h.promote(m.content)}
-          />
+          <span className={projectId ? "" : "opacity-55 hover:opacity-100 focus-within:opacity-100 transition-opacity"}>
+            <PromoteKnowledgeButton
+              disabledReason={projectId ? null : "Bind this chat to a project first."}
+              onPromote={() => h.promote(m.content)}
+            />
+          </span>
         )}
         {/* v1.656.0: COPY AS A FIX REQUEST — this one reply, from Iron
             Jarvis's own records, for the coding agent that fixes Iron Jarvis.
@@ -4178,7 +4180,9 @@ const MessageRow = memo(function MessageRow({
             newest reply is still being written (its records are not in yet),
             and never on an earlier message drawn read-only. */}
         {m.turnId && threadId && !readOnly && !(isLast && busy) && (
-          <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
+          <span className="contents [&>button]:opacity-55 [&>button]:hover:opacity-100 [&>button]:focus-visible:opacity-100">
+            <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
+          </span>
         )}
         {/* v1.325.0: the answers a Try again kept, "‹ 1 / 2 ›". */}
         {versions && !readOnly && (
@@ -15090,7 +15094,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         {projMenuOpen && (
           <div
             data-fit-ignore=""
-            className={`absolute left-0 z-20 max-h-64 w-60 overflow-y-auto rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40 ${
+            className={`absolute left-0 z-20 max-h-64 w-60 overflow-y-auto rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40 ${
               above ? "top-full mt-2" : "bottom-full mb-2"
             }`}
           >
@@ -15259,7 +15263,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                             : { top: threadMenu.y }),
                           transformOrigin: threadMenu.up ? "bottom right" : "top right",
                         }}
-                        className="z-50 w-56 rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
+                        className="z-50 w-56 rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40"
                       >
                         {archivedView ? (
                           <button
@@ -16826,7 +16830,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     {/* v1.324.0: an app's prompt — fill its blanks, and its text
                         lands in the box (never sent by itself). */}
                     {promptForm && (
-                      <div className="absolute bottom-full left-3 right-3 z-30 mb-2 rounded-xl border border-white/10 bg-zinc-900 p-3 shadow-lg shadow-black/40">
+                      <div className="absolute bottom-full left-3 right-3 z-30 mb-2 rounded-xl border border-white/10 bg-ink-900 p-3 shadow-lg shadow-black/40">
                         <div className="mb-2 flex items-center gap-2">
                           <span className="text-[12px] text-zinc-300">
                             {promptForm.title || promptForm.name}
@@ -17307,7 +17311,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               data-testid="composer-plus-menu"
                               data-fit-ignore=""
                               onKeyDown={onComposerMenuKeyDown}
-                              className="absolute bottom-full left-0 z-20 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
+                              className="absolute bottom-full left-0 z-20 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40"
                             >
                               <button
                                 type="button"
@@ -17625,7 +17629,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               data-fit-ignore=""
                               data-testid="composer-tools-menu"
                               onKeyDown={onComposerMenuKeyDown}
-                              className="absolute bottom-full left-0 z-20 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
+                              className="absolute bottom-full left-0 z-20 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40"
                             >
                               <button
                                 type="button"
@@ -17882,14 +17886,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                         ))}
                                       </div>
                                     )}
-                                    <Link
-                                      href="/marketplace"
-                                      onClick={() => setToolMenuOpen(false)}
-                                      className="mt-0.5 flex w-full items-center gap-2 rounded-lg border-t hairline px-2.5 py-2 text-left text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-accent-soft"
-                                    >
-                                      <Store size={13} className="shrink-0" />
-                                      Directory ↗
-                                    </Link>
+                                    <div className="mt-0.5 flex items-center gap-1 border-t hairline pt-0.5">
+                                      <Link
+                                        href="/plugins"
+                                        onClick={() => setToolMenuOpen(false)}
+                                        className="flex flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-accent-soft"
+                                      >
+                                        <Wrench size={13} className="shrink-0" />
+                                        Manage extensions ↗
+                                      </Link>
+                                      <Link
+                                        href="/marketplace"
+                                        onClick={() => setToolMenuOpen(false)}
+                                        className="flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-left text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-accent-soft"
+                                      >
+                                        <Store size={13} className="shrink-0" />
+                                        Directory ↗
+                                      </Link>
+                                    </div>
                                   </div>
                                 )}
                               </div>
@@ -18093,7 +18107,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     </button>
                     )}
                     {mapOpen && (
-                      <div className="fixed bottom-24 right-4 z-40 w-[min(26rem,calc(100vw-2rem))]">
+                      <div
+                        className="fixed bottom-24 right-4 z-50 w-[min(26rem,calc(100vw-2rem))]"
+                        style={workspaceOpen && !compact ? { right: `${railW + 16}px` } : undefined}
+                      >
                         <ConversationMap
                           messages={messages}
                           onJump={jumpToMessage}
@@ -18124,6 +18141,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         onClose={closeFilling}
                         replyRunning={busy}
                         returnFocusTo={fillingReturnTarget}
+                        rightOffsetPx={workspaceOpen && !compact ? railW : undefined}
                       />
                     ) : null}
                     {/* Redesign S9 (Q7): a detected model, one tap — never picked
@@ -18146,7 +18164,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         question (lib/dockAsk.escAnswersCard; the others'
                         line names Enter only). */}
                     {(!compact || askInDock) && (
-                    <span data-testid="composer-key-hint" className="hidden sm:inline">
+                    <span data-testid="composer-key-hint" className="hidden text-[11px] text-zinc-500/70 sm:inline">
                       {askInDock
                         ? dockAskKeyHint(dockAsks[0].kind, dockAsks[0], {
                             escAnswers: escAnswersCard(dockAsks[0], compact),
@@ -18234,6 +18252,22 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   Board / Media are not repeated here: the top bar holds them
                   (ProjectViewTabs). Parts in components/chat/ProjectPanelParts. */}
               <div data-testid="project-panel-body" className="flex min-h-0 flex-1 flex-col">
+                {(working || previewPath) ? (
+                  <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b hairline pb-2">
+                    <button
+                      type="button"
+                      data-testid="project-panel-back-to-files"
+                      onClick={() => {
+                        setWorking(null);
+                        setPreviewPath(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+                    >
+                      ← Back to {activeProject ? activeProject.name : "files"}
+                    </button>
+                  </div>
+                ) : (
+                  <>
                 <PanelSection
                   label="Project"
                   testId="project-panel-project"
@@ -18291,6 +18325,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     value={railTab}
                     onSelect={setRailTab}
                   />
+                )}
+                  </>
                 )}
                 <div
                   id="project-panel-tabpanel"

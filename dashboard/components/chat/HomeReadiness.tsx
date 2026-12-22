@@ -135,7 +135,7 @@ export function machineText(h: HomeReadiness): string {
  *  the chat home — in the step's own words, with what to do RIGHT HERE. The
  *  connect step is the doors' (no line); an unknown step reads its title. */
 export const NEXT_STEP_WORDS: Readonly<Record<string, string>> = {
-  first_session: "Give it a task — ask for something in the box below.",
+  first_session: "Give it a task — ask for something in the box above.",
   work_with_document: "Work with a document — drop a PDF or spreadsheet into the box and ask for a summary.",
   teach_style: "Teach it your style — say “From now on, keep answers short”, or rate a reply with 👍 or 👎.",
 };
@@ -171,7 +171,10 @@ export function ChosenLine({ label }: { label: string }) {
 export function MachineLine({ h }: { h: HomeReadiness | null }) {
   if (!h || !showMachineLine(h)) return null;
   return (
-    <p data-testid="home-machine" className="text-center text-[12px] text-zinc-500">
+    <p
+      data-testid="home-machine"
+      className={`text-center ${h.requiredMissing ? "text-[12px] text-tone-warn" : "text-[11px] text-zinc-500/80"}`}
+    >
       {machineText(h)} ·{" "}
       <Link href="/everything#status" className={QUIET_LINK}>
         Details
