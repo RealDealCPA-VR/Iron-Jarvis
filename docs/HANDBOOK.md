@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.785.0 (2026-11-19).*
+holds itself to. Current as of v1.786.0 (2026-11-19).*
 
 ---
 
@@ -135,7 +135,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Calmer chat, visible updates, instant theme switching, and cleaner Projects (v1.785.0)
+## Calmer chat, visible updates, instant theme switching, and cleaner Projects (v1.786.0)
 
 This release keeps Iron Jarvis's exact layout — **Chat | Code** at the top, the four-place sidebar, and **Projects** and **Settings** at the bottom-left — while making everyday chat, updates, theme switching, Quick Ask, and projects feel smoother and easier to read.
 

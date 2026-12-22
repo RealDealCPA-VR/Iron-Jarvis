@@ -2271,7 +2271,7 @@ function Bubble({ role, children }: { role: ChatMessage["role"]; children: React
       <div className="flex justify-end">
         <div
           data-testid="user-bubble"
-          className="min-w-0 max-w-[85%] whitespace-pre-wrap break-words rounded-[20px] bg-accent/[0.11] px-4 py-2.5 text-sm leading-relaxed text-zinc-100 ring-1 ring-inset ring-accent/20 shadow-sm [overflow-wrap:anywhere] sm:max-w-[72%]"
+          className="min-w-0 max-w-[85%] whitespace-pre-wrap break-words rounded-[20px] bg-accent/[0.1] px-4 py-2.5 text-sm leading-relaxed text-zinc-100 ring-1 ring-inset ring-accent/20 shadow-sm [overflow-wrap:anywhere] sm:max-w-[72%]"
         >
           {children}
         </div>
@@ -4180,9 +4180,7 @@ const MessageRow = memo(function MessageRow({
             newest reply is still being written (its records are not in yet),
             and never on an earlier message drawn read-only. */}
         {m.turnId && threadId && !readOnly && !(isLast && busy) && (
-          <span className="contents [&>button]:opacity-55 [&>button]:hover:opacity-100 [&>button]:focus-visible:opacity-100">
-            <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
-          </span>
+          <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
         )}
         {/* v1.325.0: the answers a Try again kept, "‹ 1 / 2 ›". */}
         {versions && !readOnly && (

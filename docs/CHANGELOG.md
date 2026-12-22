@@ -2,7 +2,7 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
-## v1.785.0
+## v1.786.0
 
 **Calmer chat, visible updates, instant theme switching, and cleaner Projects.** This release keeps Iron Jarvis's exact layout — **Chat | Code** at the top, the four-place sidebar, and **Projects** and **Settings** at the bottom-left — while making everyday chat, updates, theme switching, Quick Ask, and projects feel smoother and easier to read.
 

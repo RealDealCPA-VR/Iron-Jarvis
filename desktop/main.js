@@ -3716,8 +3716,8 @@ function createSpotlightWindow() {
   // it again exactly as the first one of the day does.
   const win = spotlightWin;
   win.on("hide", () => scheduleSpotlightDestroy(win));
+  win.on("show", () => cancelSpotlightDestroy());
   win.on("show", () => {
-    cancelSpotlightDestroy();
     if (typeof syncSpotlightTheme === "function") syncSpotlightTheme();
   });
   win.webContents.on("did-finish-load", () => {

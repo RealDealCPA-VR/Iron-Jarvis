@@ -24,6 +24,10 @@
  * user's own hardware is under ONE "Local models" row (the owner: "all local
  * models should simply be behind one option"); here the Ollama row became
  * that row. Nothing else in the menu changed (model-menu-local-group.test).
+ *
+ * v1.786.0 (an INTENDED change, fixture regenerated): ModelMenu panels use
+ * theme-aware `bg-ink-900` instead of hardcoded `bg-zinc-900` so Light mode
+ * renders popovers cleanly without dark slabs. Nothing else changed.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
