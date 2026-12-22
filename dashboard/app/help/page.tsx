@@ -7,31 +7,18 @@ import remarkGfm from "remark-gfm";
 import {
   Boxes,
   Bot,
-  Workflow,
-  CalendarClock,
-  Database,
-  FileText,
-  FileSearch,
-  PlugZap,
-  MonitorCog,
-  GitBranch,
   ArrowRight,
   CheckCircle2,
   Eye,
   Smartphone,
   MessageCircle,
   MessageSquare,
-  FolderKanban,
-  SquareTerminal,
-  Images,
   GraduationCap,
   LifeBuoy,
-  Megaphone,
   KeyRound,
   ShieldCheck,
   BookOpen,
   Keyboard,
-  UserRound,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -45,6 +32,8 @@ import { BUILD_BLURB, CODING_SESSION, CODING_VIEW_NAME } from "@/lib/buildWords"
 import { HELP_GUIDE_EVENT, announceHelpLink, headingSlug, readGuideLink, sectionMatches, textOf } from "@/lib/helpLinks";
 import { FEATURE_ROWS } from "@/lib/featureRows";
 import { HELP_PLACES, HELP_PROJECTS, HELP_SETTINGS } from "@/lib/helpPlaces";
+import { RELOCATED, relocatedHref } from "@/lib/relocated";
+import { surfaceFor } from "@/lib/surfaces";
 import { Card, ErrorNote, LoaderInline, SkeletonRows } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -60,112 +49,59 @@ interface Subsystem {
 /** The question the "Something not working?" card types into a new chat. */
 const HEALTH_QUESTION = "Something is broken. Can you check what's wrong?";
 
+function canonicalHref(href: string): string {
+  const to = RELOCATED[href];
+  return to ? relocatedHref(to.base, {}, to.extra) : href;
+}
+
+function surfaceCard(href: string, descOverride?: string): Subsystem | null {
+  const s = surfaceFor(href);
+  if (!s) return null;
+  return {
+    href: canonicalHref(s.href),
+    title: s.label,
+    icon: s.icon,
+    desc: descOverride ?? s.blurb,
+  };
+}
+
+// Derived from the single surface manifest (lib/surfaces.ts + lib/relocated.ts)
+// so Help stays in lock-step with canonical routes, labels and blurbs. The four
+// hero surfaces lead (pinned by help-v1198.test.tsx).
 const SUBSYSTEMS: Subsystem[] = [
-  // The hero surfaces lead (v1.198.0); the sidebar's places themselves are the
-  // "Where things are" card above (lib/helpPlaces, v1.450.0).
-  {
-    href: "/chat",
-    title: "Chat",
-    icon: MessageSquare,
-    desc: "One surface for everything — ask, attach files, type / for skills; big tasks escalate themselves.",
-  },
-  {
-    href: "/projects",
-    title: "Projects",
-    icon: FolderKanban,
-    // v1.316.0: plain words for a busy professional ("the context spine" is
-    // our own architecture term, not help).
-    desc: "A home for each piece of work: a brief, instructions, a real folder and saved knowledge that every chat and task inside it starts from.",
-  },
-  {
-    href: "/terminals",
-    title: "Build",
-    icon: SquareTerminal,
-    // v1.406.0 (part 1): the terminals only, in one plain line — the
-    // same words as Ctrl K and Everything (lib/buildWords).
-    desc: BUILD_BLURB,
-  },
-  {
-    href: "/creative",
-    title: "Creative",
-    icon: Images,
-    desc: "Generate images, video, music and speech; browse it all in a library.",
-  },
-  {
-    href: "/you",
-    title: "You",
-    icon: UserRound,
-    desc: "Who you are, how you want answers written, and which language — carried into every model, in chat and in agent runs alike.",
-  },
-  {
-    href: "/sessions",
-    title: "Agent runs",
-    icon: Boxes,
-    desc: "Hand an agent a task in plain language and watch it work the task end to end, step by step.",
-  },
-  {
-    href: "/agents",
-    title: "Agents",
-    icon: Bot,
-    desc: "Give Jarvis one objective and watch the team work it — the result first, the agents underneath. Your team: the built-in roles plus any custom agents you define.",
-  },
-  {
-    href: "/workflows",
-    title: "Workflows",
-    icon: Workflow,
-    desc: "Join several steps into one repeatable piece of work that runs start to finish.",
-  },
-  {
-    href: "/schedules",
-    title: "Schedules",
-    icon: CalendarClock,
-    desc: "Run tasks on a recurring or one-time schedule — pick a friendly preset, no cron syntax needed.",
-  },
-  {
-    href: "/memory?scope=longterm",
-    title: "Memory & long-term memory",
-    icon: Database,
-    desc: "Search and append durable notes across the built-in memory base and your own Obsidian or Notion bases.",
-  },
-  {
-    href: "/documents",
-    title: "Documents",
-    icon: FileText,
-    desc: "Read and write files in your workspace so agents can work with real documents.",
-  },
-  {
-    href: "/filesearch",
-    title: "File search",
-    icon: FileSearch,
-    desc: "Find files and matching text across your project folders in a flash.",
-  },
-  {
-    href: "/connections",
-    title: "Connections & secrets",
-    icon: PlugZap,
-    desc: "Connect a model with an API key or a sign-in. Keys are stored encrypted and never shown again.",
-  },
-  {
-    href: "/channels",
-    title: "Notifications",
-    icon: Megaphone,
-    desc: "Where alerts go — and a destination can be two-way, so you chat with Iron Jarvis from your phone.",
-  },
-  {
-    href: "/computeruse",
-    title: "Browser",
-    icon: MonitorCog,
-    desc: "Pair your own Chrome or Edge with the browser add-on, so Jarvis can see your open tabs, read the page you are looking at and, with your OK, click and type there for you.",
-  },
-  {
-    href: "/self-dev",
-    title: "Self-development",
-    icon: GitBranch,
-    // v1.316.0: "throwaway worktree" said in words. The review gate stays in
-    // the sentence — it is the safety promise of this page (self-dev/page.tsx:
-    // "every change is review-gated and never merges on its own").
-    desc: "Let a Maintainer agent improve Iron Jarvis's own code in a separate copy — every change waits for your review and never merges on its own.",
-  },
+  ...[
+    surfaceCard(
+      "/chat",
+      "One surface for everything — ask, attach files, type / for skills; big tasks escalate themselves.",
+    ),
+    surfaceCard(
+      "/projects",
+      "A home for each piece of work: a brief, instructions, a real folder and saved knowledge that every chat and task inside it starts from.",
+    ),
+    surfaceCard("/terminals", BUILD_BLURB),
+    surfaceCard(
+      "/creative",
+      "Generate images, video, music and speech; browse it all in a library.",
+    ),
+    surfaceCard("/plugins"),
+    surfaceCard("/improvements"),
+    surfaceCard("/you"),
+    surfaceCard("/sessions"),
+    surfaceCard("/agents"),
+    surfaceCard("/workflows"),
+    surfaceCard("/schedules"),
+    surfaceCard("/reflex"),
+    surfaceCard("/memory"),
+    surfaceCard("/documents"),
+    surfaceCard("/filesearch"),
+    surfaceCard("/clients"),
+    surfaceCard("/skills"),
+    surfaceCard("/fleet"),
+    surfaceCard("/connections"),
+    surfaceCard("/channels"),
+    surfaceCard("/computeruse"),
+    surfaceCard("/self-dev"),
+  ].filter((x): x is Subsystem => x !== null),
   {
     // v1.353.0 (G66): self-care was never mentioned anywhere a new user looks.
     // Since v1.344.0 chat can read Jarvis's own health (app_health,

@@ -214,8 +214,10 @@ describe("35 — one connections front door", () => {
     fireEvent.click(screen.getByTestId("connections-door-extensions"));
     expect(onGo).toHaveBeenCalledWith("permissions", "permissions-tools");
     expect(screen.getByTestId("connections-door-model-servers").getAttribute("href")).toBe(
-      "/connections?focus=endpoints",
+      "/settings?section=connections-accounts&focus=endpoints",
     );
+    fireEvent.click(screen.getByTestId("connections-door-remote"));
+    expect(onGo).toHaveBeenCalledWith("connections", "connections-computers");
     expect(DISCOVER_DOORS.map((d) => d.id)).toEqual([
       "apps",
       "models",

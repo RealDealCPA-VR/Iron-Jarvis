@@ -1301,37 +1301,47 @@ class ToolRegistry:
         if not deny_reason:
             _home = getattr(getattr(ctx, "config", None), "home", None)
             if _home:
-                from ..kits.scope import check_tool_allowed as _check_scope
+                from ..kits.scope import (
+                    check_tool_allowed as _check_scope,
+                    extension_name_for_tool as _ext_name_for_tool,
+                    web_service_id_for_tool as _ws_id_for_tool,
+                )
                 from ..kits.reach import check_tool_reach as _check_reach
 
-                _scope_deny = _check_scope(
-                    _home,
-                    name,
-                    tool,
-                    args if isinstance(args, dict) else None,
-                    project_id=getattr(ctx, "project_id", None),
-                    workspace=getattr(ctx, "workspace", None),
-                )
-                if _scope_deny:
-                    deny_reason, deny_label = _scope_deny, "switched off for this project"
-                else:
-                    _is_local_only = bool(getattr(ctx, "local_only", False))
-                    if not _is_local_only:
-                        try:
-                            from ..providers.egress import current_scope as _egress_scope
-
-                            _is_local_only = bool(_egress_scope().on)
-                        except Exception:  # noqa: BLE001 — fail closed when egress scope is unreadable
-                            _is_local_only = True
-                    _reach_deny = _check_reach(
+                _args_dict = args if isinstance(args, dict) else None
+                if _ext_name_for_tool(name, tool) or _ws_id_for_tool(name, _args_dict, tool):
+                    # Offload policy file reads and DB-backed web-service base_url
+                    # lookups off the event loop so synchronous I/O never stalls it.
+                    _scope_deny = await asyncio.to_thread(
+                        _check_scope,
                         _home,
                         name,
                         tool,
-                        args if isinstance(args, dict) else None,
-                        local_only=_is_local_only,
+                        _args_dict,
+                        project_id=getattr(ctx, "project_id", None),
+                        workspace=getattr(ctx, "workspace", None),
                     )
-                    if _reach_deny:
-                        deny_reason, deny_label = _reach_deny, "outside allowed reach"
+                    if _scope_deny:
+                        deny_reason, deny_label = _scope_deny, "switched off for this project"
+                    else:
+                        _is_local_only = bool(getattr(ctx, "local_only", False))
+                        if not _is_local_only:
+                            try:
+                                from ..providers.egress import current_scope as _egress_scope
+
+                                _is_local_only = bool(_egress_scope().on)
+                            except Exception:  # noqa: BLE001 — fail closed when egress scope is unreadable
+                                _is_local_only = True
+                        _reach_deny = await asyncio.to_thread(
+                            _check_reach,
+                            _home,
+                            name,
+                            tool,
+                            _args_dict,
+                            local_only=_is_local_only,
+                        )
+                        if _reach_deny:
+                            deny_reason, deny_label = _reach_deny, "outside allowed reach"
 
         # `_store_as` (v1.159.0): put the RESULT IN A VARIABLE instead of in the
         # context window.

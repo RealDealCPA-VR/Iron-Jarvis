@@ -293,6 +293,24 @@ def _effective_policies(home: Path | str, kind: str, item_id: str) -> list[dict[
     return out
 
 
+def _service_hosts(tool: Any, item_id: str) -> list[str]:
+    """Extract the configured host for a saved REST web service when reachable via ``tool._registry``."""
+    registry = getattr(tool, "_registry", None) if tool is not None else None
+    if registry is None:
+        return []
+    try:
+        stored = getattr(registry, "stored_config", None)
+        cfg = stored(item_id) if callable(stored) else None
+        base_url = str((cfg or {}).get("base_url") or "").strip() if isinstance(cfg, dict) else ""
+        if base_url:
+            parsed = urlparse(base_url)
+            if parsed.hostname:
+                return [parsed.hostname.lower()]
+    except Exception:  # noqa: BLE001 — never fail enforcement lookup
+        return []
+    return []
+
+
 def check_tool_reach(
     home: Path | str | None,
     tool_name: str,
@@ -308,7 +326,7 @@ def check_tool_reach(
     if not home:
         return None
     ext = extension_name_for_tool(tool_name, tool)
-    ws_id = web_service_id_for_tool(tool_name, args)
+    ws_id = web_service_id_for_tool(tool_name, args, tool)
     kind = "extension" if ext else ("web_service" if ws_id else "")
     item_id = ext or ws_id or ""
     if not kind or not item_id:
@@ -328,6 +346,10 @@ def check_tool_reach(
         return None
 
     arg_hosts = _extract_hosts(args)
+    if kind == "web_service":
+        for h in _service_hosts(tool, item_id):
+            if h not in arg_hosts:
+                arg_hosts.append(h)
     arg_paths = _extract_paths(args)
 
     for policy in policies:
@@ -335,16 +357,25 @@ def check_tool_reach(
         allowed_hosts = {str(h).lower() for h in (policy.get("hosts") or [])}
         bound_folder = str(policy.get("folder") or "").strip()
 
-        # Check network hosts in arguments.
-        if level == "sealed" and arg_hosts:
-            return f"'{item_id}' is Sealed (no network access), so reaching {arg_hosts[0]} was stopped."
-        if level == "may_reach" and arg_hosts:
-            disallowed = [h for h in arg_hosts if h not in allowed_hosts]
-            if disallowed:
+        # Check network hosts in arguments (and configured base_url for web services).
+        if level == "sealed" and (arg_hosts or kind == "web_service"):
+            if arg_hosts:
+                return f"'{item_id}' is Sealed (no network access), so reaching {arg_hosts[0]} was stopped."
+            return f"'{item_id}' is Sealed (no network access), so calling this web service was stopped."
+        if level == "may_reach":
+            if kind == "web_service" and not arg_hosts:
+                allowed_text = ", ".join(sorted(allowed_hosts)) if allowed_hosts else "none configured"
                 return (
-                    f"'{item_id}' may only reach {', '.join(sorted(allowed_hosts))}; "
-                    f"reaching {disallowed[0]} was stopped."
+                    f"'{item_id}' may only reach {allowed_text}; "
+                    "its target address could not be verified, so the call was stopped."
                 )
+            if arg_hosts:
+                disallowed = [h for h in arg_hosts if h not in allowed_hosts]
+                if disallowed:
+                    return (
+                        f"'{item_id}' may only reach {', '.join(sorted(allowed_hosts))}; "
+                        f"reaching {disallowed[0]} was stopped."
+                    )
 
         # Check folder confinement when bound to a folder (Sealed or May reach).
         if bound_folder and level in ("sealed", "may_reach"):

@@ -846,6 +846,10 @@ export interface Connection {
 export interface ConnectionTestResult {
   ok: boolean;
   detail: string;
+  kind?: string;
+  title?: string;
+  fix?: string;
+  technical?: string;
 }
 
 export interface OAuthStart {

@@ -49,7 +49,7 @@ def _channel_config_problem(ctype: str, config: dict) -> str | None:
             "the one-paste app manifest above to create the app in seconds."
         )
     if ctype == "discord":
-        if config.get("webhook_url"):
+        if config.get("webhook_url_secret") or config.get("webhook_url"):
             return None
         return (
             "Discord needs an Incoming Webhook URL — in Discord: the channel → "
@@ -246,7 +246,7 @@ def saved_fields(fields: list[dict], spec: dict) -> tuple[list[str], dict[str, s
         if not key:
             continue
         if f.get("secret"):
-            if spec.get(f"{key}_secret"):
+            if spec.get(f"{key}_secret") or (key in HIDDEN_VALUES and spec.get(key)):
                 saved.append(key)
             continue
         val = spec.get(key)
@@ -604,6 +604,11 @@ def register(app: FastAPI, d) -> None:
                     old_ref = prior.get(f"{key}_secret")
                     if isinstance(old_ref, str) and old_ref:
                         config[f"{key}_secret"] = old_ref
+                    elif key in HIDDEN_VALUES and prior.get(key):
+                        # Transparently migrate a legacy plaintext webhook URL into the encrypted vault on save.
+                        secret_name = f"channel_{name}_{key}"
+                        pending_secrets[secret_name] = str(prior[key])
+                        config[f"{key}_secret"] = secret_name
                 elif key in prior and prior[key] not in (None, ""):
                     config[key] = prior[key]
                 continue

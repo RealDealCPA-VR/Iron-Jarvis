@@ -46,4 +46,5 @@ export function announceSettingsLink(href: string): void {
   const target = settingsTarget(href);
   if (!target) return;
   window.dispatchEvent(new CustomEvent<SettingsTarget>(SETTINGS_OPEN_EVENT, { detail: target }));
+  queueMicrotask(() => window.dispatchEvent(new Event("ij:location-change")));
 }

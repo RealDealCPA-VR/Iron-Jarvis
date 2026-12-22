@@ -1,7 +1,15 @@
-// Deep-link wrapper: /ltm renders the unified memory surface with the
-// Long-term scope preselected (old links keep working).
-import { MemorySurface } from "@/components/memory/MemorySurface";
+import { redirect } from "next/navigation";
+import { relocatedHref, type SearchParams } from "@/lib/relocated";
 
-export default function LtmPage() {
-  return <MemorySurface initialScope="longterm" />;
+/**
+ * Deep-link redirect: /ltm lands on /memory?scope=longterm (forwarding any
+ * query params) so users get the complete unified Memory surface including
+ * BrainUnsaved, MemoryBaseHealth, MemoryReview and NotBroughtUp.
+ */
+export default async function LtmPage({
+  searchParams,
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
+  redirect(relocatedHref("/memory", await searchParams, { scope: "longterm" }));
 }

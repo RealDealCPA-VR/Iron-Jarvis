@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, type RefObject } from "react";
+import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
+import { SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
 
 /* -------------------------------------------------------------------------- */
 /*  Deep-link focus: land on the CARD, not just the page                       */
@@ -77,59 +79,96 @@ export function useFocusRef<T extends HTMLElement>(key: string): RefObject<T | n
   useEffect(() => {
     if (!key || typeof window === "undefined") return;
 
-    let wanted: string | null = null;
-    try {
-      wanted = new URLSearchParams(window.location.search).get("focus");
-    } catch {
-      // Malformed query strings should never take a page down.
-      return;
-    }
-    if (wanted !== key) return;
-
-    const el = ref.current;
-    if (!el) return; // conditionally-rendered target: nothing to focus, no crash
-
-    const smooth = !prefersReducedMotion();
-
     // Only ever REMOVE what we actually added. Some highlight classes (notably
     // `rounded-2xl`) legitimately appear in a target's own className; blindly
     // stripping them at the end of the flash would delete styling React put
     // there and never restores, since className never re-renders.
     let added: string[] = [];
+    let raf = 0;
     let timer = 0;
+    let activeEl: T | null = null;
 
-    // Defer one frame: on first paint the page is still settling (Reveal's
-    // fade-up, data-driven cards mounting), so a scroll issued synchronously
-    // can aim at a position that no longer exists a frame later.
-    const raf = requestAnimationFrame(() => {
-      try {
-        el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
-      } catch {
-        // Older engines reject the options object — fall back to the boolean form.
-        try {
-          el.scrollIntoView();
-        } catch {
-          /* ignore */
-        }
+    const clearPending = () => {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
       }
-      added = HIGHLIGHT_CLASSES.filter((c) => !el.classList.contains(c));
-      el.classList.add(...added);
-      // The timer starts HERE, not alongside the rAF: a background tab freezes
-      // rAF but not setTimeout, so a sibling timer would expire before the ring
-      // was ever drawn and the highlight would then stick forever.
-      timer = window.setTimeout(() => {
-        el.classList.remove(...added);
+      if (timer) {
+        window.clearTimeout(timer);
+        timer = 0;
+      }
+      if (activeEl && added.length > 0) {
+        activeEl.classList.remove(...added);
         added = [];
-      }, HIGHLIGHT_MS);
-    });
+      }
+    };
+
+    const trigger = () => {
+      const el = ref.current;
+      if (!el) return; // conditionally-rendered target: nothing to focus, no crash
+      clearPending();
+      activeEl = el;
+      const smooth = !prefersReducedMotion();
+
+      // Defer one frame: on first paint the page is still settling (Reveal's
+      // fade-up, data-driven cards mounting), so a scroll issued synchronously
+      // can aim at a position that no longer exists a frame later.
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        try {
+          el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+        } catch {
+          // Older engines reject the options object — fall back to the boolean form.
+          try {
+            el.scrollIntoView();
+          } catch {
+            /* ignore */
+          }
+        }
+        added = HIGHLIGHT_CLASSES.filter((c) => !el.classList.contains(c));
+        el.classList.add(...added);
+        // The timer starts HERE, not alongside the rAF: a background tab freezes
+        // rAF but not setTimeout, so a sibling timer would expire before the ring
+        // was ever drawn and the highlight would then stick forever.
+        timer = window.setTimeout(() => {
+          timer = 0;
+          el.classList.remove(...added);
+          added = [];
+        }, HIGHLIGHT_MS);
+      });
+    };
+
+    const matchesUrl = (): boolean => {
+      try {
+        return new URLSearchParams(window.location.search).get("focus") === key;
+      } catch {
+        // Malformed query strings should never take a page down.
+        return false;
+      }
+    };
+
+    if (matchesUrl()) trigger();
+
+    const onSettingsOpen = (e: Event) => {
+      const target = (e as CustomEvent<SettingsTarget>).detail;
+      if (target?.focus === key) trigger();
+    };
+    const onLocation = () => {
+      if (matchesUrl()) trigger();
+    };
+
+    window.addEventListener(SETTINGS_OPEN_EVENT, onSettingsOpen);
+    window.addEventListener(LOCATION_CHANGE_EVENT, onLocation);
+    window.addEventListener("popstate", onLocation);
 
     // Unmounting mid-flash must not leave a permanent ring behind on a reused
     // DOM node, and must not fire a scroll into a page that has moved on.
     return () => {
-      cancelAnimationFrame(raf);
-      if (timer) window.clearTimeout(timer);
-      el.classList.remove(...added);
-      added = [];
+      window.removeEventListener(SETTINGS_OPEN_EVENT, onSettingsOpen);
+      window.removeEventListener(LOCATION_CHANGE_EVENT, onLocation);
+      window.removeEventListener("popstate", onLocation);
+      clearPending();
+      activeEl = null;
     };
   }, [key]);
 

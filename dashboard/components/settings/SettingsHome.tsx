@@ -44,6 +44,7 @@ import { VoiceSectionLines } from "@/components/settings/WakeWordLine";
 import { TalkKeyLine } from "@/components/settings/TalkKeyLine";
 import { settingsRowLabel } from "@/lib/settingsRows";
 import { SETTINGS_HASH, SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
+import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
 
 const ThemeMaker = dynamic(
   () => import("@/components/ThemeMaker").then((m) => ({ default: m.ThemeMaker })),
@@ -528,7 +529,9 @@ export function SettingsHome() {
         setOpenSub(section);
         // 43-c (second review): opened from another page's link, the
         // section is brought into view too (it used to open out of sight).
-        scrollSoon(section);
+        // Skip when an inner ?focus=<key> (e.g. focus=endpoints) is targeting
+        // a specific card inside the section so scrollSoon doesn't race it.
+        if (!focus) scrollSoon(section);
       }
     }
   }, [load, scrollSoon]);
@@ -552,7 +555,7 @@ export function SettingsHome() {
         setActive(t.section.split("-")[0]);
         if (t.section.includes("-")) {
           setOpenSub(t.section);
-          scrollSoon(t.section);
+          if (!t.focus) scrollSoon(t.section);
         }
       }
     };
@@ -612,16 +615,33 @@ export function SettingsHome() {
     return ["auto", ...rows.filter((r) => r.available && r.provider).map((r) => String(r.provider)), "mock"];
   }, [health]);
 
+  const syncHash = useCallback((hash: string) => {
+    try {
+      if (typeof window === "undefined" || !window.location.pathname.startsWith("/settings")) return;
+      const next = hash ? `/settings#${encodeURIComponent(hash)}` : "/settings";
+      if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== next) {
+        window.history.replaceState(window.history.state, "", next);
+        window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT));
+      }
+    } catch {
+      /* no history (tests) */
+    }
+  }, []);
+
   // Open a group (and one of its sections) from inside the page — the
   // access summary's "Manage apps" / "Review" presses.
-  const goTo = useCallback((groupId: string, sub?: string) => {
-    setQuery("");
-    setActive(groupId);
-    setPhoneList(false);
-    if (!sub) return;
-    setOpenSub(sub);
-    scrollSoon(sub);
-  }, [scrollSoon]);
+  const goTo = useCallback(
+    (groupId: string, sub?: string) => {
+      setQuery("");
+      setActive(groupId);
+      setPhoneList(false);
+      syncHash(sub || groupId);
+      if (!sub) return;
+      setOpenSub(sub);
+      scrollSoon(sub);
+    },
+    [scrollSoon, syncHash],
+  );
 
   async function save() {
     setSaving(true);
@@ -654,18 +674,6 @@ export function SettingsHome() {
       refresh();
     } catch (e) {
       setError((e as { message?: string })?.message || "Couldn't undo.");
-    }
-  }
-
-  function syncHash(hash: string) {
-    try {
-      if (typeof window === "undefined" || !window.location.pathname.startsWith("/settings")) return;
-      const next = hash ? `/settings#${encodeURIComponent(hash)}` : "/settings";
-      if (`${window.location.pathname}${window.location.hash}` !== next) {
-        window.history.replaceState(window.history.state, "", next);
-      }
-    } catch {
-      /* no history (tests) */
     }
   }
 

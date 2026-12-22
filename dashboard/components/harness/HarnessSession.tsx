@@ -307,6 +307,7 @@ import {
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { HarnessStartFolder } from "@/components/harness/HarnessStartFolder";
 import { noteSessionUsed } from "@/lib/emptySessions";
+import { staysOnThisNetwork } from "@/lib/localOnly";
 import { LOCAL_ONLY_LINE } from "@/lib/sessionRail";
 import { cardLineIndex } from "@/lib/prComments";
 import {
@@ -518,9 +519,10 @@ function LiveText({
     if (it.kind === "text") lastText = i;
     else lastRun = i;
   });
+  const hasThinking = Boolean(thinking && thinking.trim());
   return (
     <>
-      {thinking ? <ThinkingDisclosure text={thinking} live={!settling} /> : null}
+      {hasThinking ? <ThinkingDisclosure text={thinking} live={!settling} /> : null}
       {items.map((it, i) =>
         it.kind === "steps" ? (
           i === lastRun ? (
@@ -539,8 +541,8 @@ function LiveText({
           </div>
         ),
       )}
-      {!text && !stream.tools.length && !settling ? (
-        <div className="flex items-center gap-2 text-[13px] text-zinc-500">
+      {!text && !hasThinking && !stream.tools.length && !settling ? (
+        <div data-testid="harness-live-thinking" className="flex items-center gap-2 text-[13px] text-zinc-500">
           <Loader2 size={12} className="animate-spin" />
           {stream.prepStep ? phaseLabel(stream.prepStep) : "Thinking…"}
           <TurnClock since={stream.startedAt ?? null} />
@@ -3742,9 +3744,17 @@ export function HarnessSession({
   const sessionChoice = ownDefault ? `${ownDefault}::${ownDefaultRow?.model ?? ""}` : choice;
   // v1.376.0: one group per company, and the Iron-Proxy accounts in it
   // (lib/harnessModelMenu); the chat's menu never gets this.
+  // Under Local only, filter the model menu to models that stay on this PC
+  // or network (matching HarnessStartComposer), so a Local only session never
+  // offers cloud models mid-session.
+  const sessionLocalOnly = Boolean(view?.setup.localOnly);
+  const menuModels = useMemo(
+    () => (sessionLocalOnly ? catalog.models.filter((m) => staysOnThisNetwork(m)) : catalog.models),
+    [catalog.models, sessionLocalOnly],
+  );
   const companies = useMemo(
-    () => companyMenu(catalog.models, accounts, sessionAccount(view?.account, vendor, accounts ?? null), sessionChoice),
-    [catalog.models, accounts, view?.account, vendor, sessionChoice],
+    () => companyMenu(menuModels, accounts, sessionAccount(view?.account, vendor, accounts ?? null), sessionChoice),
+    [menuModels, accounts, view?.account, vendor, sessionChoice],
   );
   // Review: the reasoning row is looked up in the FOLDED list, by the pick as
   // that list spells it. A keyless Anthropic's model picked under Claude Code
@@ -3918,6 +3928,22 @@ export function HarnessSession({
                     · planning
                   </span>
                 ) : null}
+                {view.setup.localOnly ? (
+                  <button
+                    type="button"
+                    data-testid="harness-local-only-mark"
+                    onClick={() => setMenuOpen(true)}
+                    title={
+                      view.setup.localOnlyHolds.length > 0
+                        ? sessionLocalOnlyHeldWords(view.setup.localOnlyHolds)
+                        : `${LOCAL_ONLY_LINE} Click to manage in session actions.`
+                    }
+                    className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-tone-success transition-colors hover:bg-white/[0.06]"
+                  >
+                    <House size={11} aria-hidden />
+                    Local only
+                  </button>
+                ) : null}
               </p>
             ) : (
               <p
@@ -3942,6 +3968,22 @@ export function HarnessSession({
                     <Lock size={11} aria-hidden />
                     {SEALED_MARK}
                   </span>
+                ) : null}
+                {view.setup.localOnly ? (
+                  <button
+                    type="button"
+                    data-testid="harness-local-only-mark"
+                    onClick={() => setMenuOpen(true)}
+                    title={
+                      view.setup.localOnlyHolds.length > 0
+                        ? sessionLocalOnlyHeldWords(view.setup.localOnlyHolds)
+                        : `${LOCAL_ONLY_LINE} Click to manage in session actions.`
+                    }
+                    className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-tone-success transition-colors hover:bg-white/[0.06]"
+                  >
+                    <House size={11} aria-hidden />
+                    Local only
+                  </button>
                 ) : null}
               </p>
             )}
@@ -4830,9 +4872,10 @@ export function HarnessSession({
                   open={modelMenuOpen}
                   onOpenChange={setModelMenuOpen}
                   choice={choice}
-                  models={catalog.models}
+                  models={menuModels}
                   trigger={trigger}
                   onPick={(v, account) => void pickModel(v, account)}
+                  localOnlyLine={view.setup.localOnly ? "Local only: models on this PC or your network" : null}
                   companies={companies}
                   recordFolder={view.noFolder ? null : view.git?.checkout || view.folder}
                 />

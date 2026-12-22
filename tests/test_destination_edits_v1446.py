@@ -166,7 +166,8 @@ def test_another_type_carries_nothing(tmp_path):
     _chat_made_email(c)
     r = _save(c, {"webhook_url": HOOK}, name="inbox", ctype="discord")
     assert r.status_code == 200, r.text
-    assert set(_stored(c, "inbox")) == {"type", "webhook_url"}
+    assert set(_stored(c, "inbox")) == {"type", "webhook_url_secret"}
+    assert c.app.state.platform.secrets.get(_stored(c, "inbox")["webhook_url_secret"]) == HOOK
 
 
 # --- 3. the email two-way boxes -------------------------------------------------
@@ -242,8 +243,9 @@ def test_add_refuses_a_name_already_in_use_in_plain_words(tmp_path):
     assert r.status_code == 409
     assert r.json()["detail"] == NAME_IN_USE.format(name="phone")
     assert "press Edit on it" in r.json()["detail"]
-    # The old destination is untouched.
-    assert _stored(c)["webhook_url"] == HOOK
+    # The old destination is untouched (stored encrypted in the vault, v1.789.0).
+    assert "webhook_url" not in _stored(c)
+    assert c.app.state.platform.secrets.get(_stored(c)["webhook_url_secret"]) == HOOK
 
 
 def test_add_refuses_a_built_in_name(tmp_path):
@@ -260,7 +262,8 @@ def test_a_save_without_the_flag_still_replaces(tmp_path):
     assert _save(c, {"webhook_url": HOOK}).status_code == 200
     other = "https://discord.com/api/webhooks/2/other"
     assert _save(c, {"webhook_url": other}).status_code == 200
-    assert _stored(c)["webhook_url"] == other
+    assert "webhook_url" not in _stored(c)
+    assert c.app.state.platform.secrets.get(_stored(c)["webhook_url_secret"]) == other
 
 
 def test_a_bad_name_answer_says_the_rule(tmp_path):

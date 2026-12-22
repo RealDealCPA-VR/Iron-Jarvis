@@ -149,6 +149,8 @@ interface Connector {
    *  check's own text, shown only on hover). */
   checked?: boolean | null;
   technical?: string | null;
+  /** Credentials can be saved, but no live check or tools are wired up yet. */
+  not_wired?: boolean | null;
 }
 
 interface ConnectorsResponse {
@@ -599,8 +601,9 @@ function ConnectorCard({
   // state: never green, the line says what to do and the Sign in press is
   // right under it.
   const health = cardHealth(c);
+  const notWired = Boolean(c.connected && (c.status === "not_wired" || c.not_wired === true));
   const off = health === "off";
-  const healthy = health === "working";
+  const healthy = health === "working" && !notWired;
   const signinNeeded = health === "signin";
   const attention = health === "attention";
   // v1.353.0 (G45): the needs said before Connect.
@@ -626,7 +629,7 @@ function ConnectorCard({
       className={`card-surface relative flex flex-col gap-3.5 p-5 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-card-hover hover:ring-1 hover:ring-accent/20 ${
         healthy
           ? "ring-1 ring-emerald-500/25 shadow-[0_0_24px_-10px_rgba(52,211,153,0.35)]"
-          : attention || signinNeeded
+          : attention || signinNeeded || notWired
             ? "ring-1 ring-tone-warn/30"
             : ""
       }`}
@@ -648,6 +651,15 @@ function ConnectorCard({
         {healthy ? (
           <span className="shrink-0">
             <Badge value="Connected" tone="green" />
+          </span>
+        ) : notWired ? (
+          <span className="shrink-0">
+            <Badge
+              value="Saved · no tools yet"
+              tone="amber"
+              keepCase
+              data-testid={`connector-not-wired-badge-${c.id}`}
+            />
           </span>
         ) : signinNeeded ? (
           /* v1.358.0 (lane 8D): saved and loaded, but nobody signed in to
@@ -794,6 +806,14 @@ function ConnectorCard({
                Microsoft to finish."), right above the card's Sign in press. */
             <p data-testid={`connector-signin-line-${c.id}`} className="text-[12px] text-tone-warn">
               {(c.detail ?? "").trim() || "Sign in to finish."}
+            </p>
+          ) : notWired ? (
+            <p
+              data-testid={`connector-not-wired-${c.id}`}
+              title={(c.technical ?? "").trim() || undefined}
+              className="text-[12px] text-tone-warn"
+            >
+              {(c.detail ?? "").trim() || "Credentials saved, but live check and tools are not yet wired up."}
             </p>
           ) : c.connect_via === "api_key" && c.status === "failed" ? (
             /* v1.358.0 (lane 8D): a key checked and refused says so here

@@ -179,7 +179,7 @@ function runs.
 | `peers` | messaging | 13 | **10**: agents, assignments, comm, daemon, fleet, harness, phone, platform, settings, workmap | core, daemon, fleet, tools | agents, comm, computeruse, detections, harness, providers, webhooks |
 | `reflex` | automations | 6 | **10**: agents, daemon, goals, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, browser, comm, computeruse, documents, goals, harness, providers, scheduling, tools, triggers, workflows |
 | `triggers` | automations | 6 | **10**: comm, daemon, goals, guide, motivation, platform, reflex, settings, webhooks, workflows | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |
-| `connectors` | connections | 8 | **8**: capability_search, daemon, kits, mcp, onboarding, settings, terminals, tools | core, mcp | daemon, detections, ltm, providers, tools |
+| `connectors` | connections | 8 | **8**: capability_search, daemon, kits, mcp, onboarding, settings, terminals, tools | core, mcp | connections, daemon, detections, ltm, providers, tools |
 | `desktop` | browser | 10 | **8**: agents, daemon, desktop_act_worker, desktop_worker, kits, onboarding, platform, scheduling | browser, core, tools | agents, computeruse, deliverables, detections, scheduling |
 | `ltm` | memory | 16 | **8**: brain, connectors, daemon, kits, memory, platform, providers, settings | core, documents, tools | detections, mcp, providers |
 | `mcpserver` | connections | 7 | **8**: agents, daemon, hosted, memory, onboarding, platform, settings, workmap | __init__, core, hosted, mcp, tools, workmap | agents, browser, computeruse, daemon, detections, documents, platform, projects, workflows |
@@ -203,6 +203,7 @@ function runs.
 | `templates` | agents | 1 | **5**: daemon, learning, platform, scheduling, skills | core | goals |
 | `blackboard` | agents | 4 | **4**: agents, daemon, platform, worklist | core, tools | none |
 | `brain` | memory | 5 | **4**: agents, daemon, platform, settings | core, ltm, tools | computeruse, detections, providers, skills |
+| `connections` | connections | 7 | **4**: connectors, daemon, kits, platform | core | providers |
 | `envelope` | providers | 10 | **4**: agents, daemon, providers, settings | none | core, fleet |
 | `guide` | memory | 3 | **4**: agents, daemon, onboarding, platform | tools | __init__, agents, capability_search, core, goals, personas, reflex, settings, skills, triggers, workflows |
 | `integrations` | connections | 7 | **4**: daemon, kits, platform, settings | core, tools | detections, webhooks |
@@ -212,7 +213,6 @@ function runs.
 | `artifacts` | agents | 3 | **3**: creative, daemon, platform | core | none |
 | `capability` | memory | 5 | **3**: daemon, inbox, platform | core, tools | none |
 | `codehost` | build | 1 | **3**: daemon, hosted, sandbox | none | __init__, core, hosted |
-| `connections` | connections | 7 | **3**: daemon, kits, platform | core | providers |
 | `creative` | documents | 2 | **3**: daemon, media, tools | core | artifacts |
 | `excel_worker` | documents | 1 | **3**: daemon, documents, office_worker | none | none |
 | `inbox` | memory | 3 | **3**: daemon, platform, settings | core, tools | capability, capability_search, coach, daemon, goals, harness, improve, improvement, learning, memory, motivation, providers, scheduling, settings, skills, workmap |
@@ -336,7 +336,7 @@ path assembled from pieces, so search before you delete a route.
 | `/changes` | `daemon/routes/change_results.py`, `daemon/routes/undo.py` | lib |
 | `/chat` | `daemon/routes/agents.py`, `daemon/routes/chat.py`, `daemon/routes/chat_changes.py`, `daemon/routes/fix_request.py`, `daemon/routes/fleet.py`, `daemon/routes/followups.py`, `daemon/routes/mcp_interact.py` | app, app/chat, app/creative, app/documents, app/help, app/projects, app/terminals, components, components/chat, components/harness, components/settings, components/terminal, lib |
 | `/checks` | `daemon/routes/checks.py` | lib |
-| `/clients` | `daemon/routes/clients.py` | lib |
+| `/clients` | `daemon/routes/clients.py` | app/help, lib |
 | `/coach` | `daemon/routes/coach.py` | components/agents |
 | `/code-artifacts` | `daemon/routes/codelab.py` | app/artifacts |
 | `/comm` | `daemon/routes/comm.py` | app/chat, app/schedules, components/chat, components/settings, lib |
@@ -355,7 +355,7 @@ path assembled from pieces, so search before you delete a route.
 | `/events` | `daemon/routes/system.py` | components, lib |
 | `/excel` | `daemon/routes/documents.py` | components, components/chat |
 | `/filesearch` | `daemon/routes/knowledge.py` | app/filesearch, app/help, components/settings, lib |
-| `/fleet` | `daemon/routes/fleet.py` | app/fleet, app/usage, components/connections, components/fleet, components/settings, lib |
+| `/fleet` | `daemon/routes/fleet.py` | app/fleet, app/help, app/usage, components/connections, components/fleet, components/settings, lib |
 | `/fs` | `daemon/routes/fsbrowse.py` | app/creative, components, components/terminal, lib |
 | `/goals` | `daemon/routes/goals.py` | app/autonomy, components, components/browser, components/chat, lib |
 | `/grants` | `daemon/routes/grants.py` | app/autonomy, components, components/settings, components/workflow |
@@ -364,7 +364,7 @@ path assembled from pieces, so search before you delete a route.
 | `/helpdocs` | `daemon/routes/helpdocs.py` | app/help |
 | `/history` | `daemon/routes/history.py` | components |
 | `/improvement` | `daemon/routes/learning.py` | components/memory |
-| `/improvements` | `daemon/routes/improvements.py` | components, components/memory, components/settings, lib |
+| `/improvements` | `daemon/routes/improvements.py` | app/help, components, components/memory, components/settings, lib |
 | `/integrations` | `daemon/routes/comm.py` | components/connections, components/plugins |
 | `/iron-proxy` | `daemon/routes/iron_proxy.py` | components/connections, components/harness, components/terminal, lib |
 | `/lessons` | `daemon/routes/learning.py` | app/documents, components/memory, lib |
@@ -372,7 +372,7 @@ path assembled from pieces, so search before you delete a route.
 | `/maintenance` | `daemon/routes/settings.py` | components/overview, components/settings |
 | `/mcp` | `daemon/routes/agents.py`, `daemon/routes/mcp_interact.py`, `daemon/routes/mcp_sign_in.py`, `daemon/routes/mcpserver.py`, `daemon/routes/public_list.py` | components/onboarding, components/plugins, components/settings, components/tools, lib |
 | `/media` | `daemon/routes/creative.py` | app/chat, lib |
-| `/memory` | `daemon/routes/learning.py`, `daemon/routes/meaning.py`, `daemon/routes/memory_fix.py`, `daemon/routes/memory_review.py`, `daemon/routes/preferences.py` | app/documents, app/help, app/projects, components, components/chat, components/memory, components/settings, lib |
+| `/memory` | `daemon/routes/learning.py`, `daemon/routes/meaning.py`, `daemon/routes/memory_fix.py`, `daemon/routes/memory_review.py`, `daemon/routes/preferences.py` | app/documents, app/help, app/lessons, app/ltm, app/projects, components, components/chat, components/memory, components/settings, lib |
 | `/metrics` | `daemon/routes/system.py` | none |
 | `/missions` | `daemon/routes/sessions.py` | app/chat, components/agents |
 | `/models` | `daemon/routes/connections.py` | app/terminals, lib |
@@ -382,13 +382,13 @@ path assembled from pieces, so search before you delete a route.
 | `/onboarding` | `daemon/routes/settings.py` | app/chat, components, components/overview, components/settings, lib |
 | `/peers` | `daemon/routes/peers.py` | app/chat, components/agents, components/buildCode, components/harness, components/settings, lib |
 | `/phone` | `daemon/routes/phone.py` | components/settings, lib |
-| `/plugins` | `daemon/routes/plugins.py` | app/chat, components/plugins, components/settings, lib |
+| `/plugins` | `daemon/routes/plugins.py` | app/chat, app/help, components/plugins, components/settings, lib |
 | `/problem-reports` | `daemon/routes/problem_reports.py` | lib |
 | `/profile` | `daemon/routes/profile.py`, `daemon/routes/profile_share.py` | components/buildCode, components/memory, components/settings |
 | `/projects` | `daemon/routes/projects.py` | app/chat, app/filesearch, app/help, app/projects, app/reflex, app/schedules, app/sessions, components, components/agents, components/chat, components/overview, components/project, components/settings, components/terminal, lib |
 | `/proposals` | `daemon/routes/autonomy.py` | app/autonomy, lib |
 | `/providers` | `daemon/routes/connections.py` | components/connections, components/onboarding, components/settings |
-| `/reflex` | `daemon/routes/reflex.py` | app/reflex, app/sentinels, app/webhooks, components, components/browser, components/workflow, lib |
+| `/reflex` | `daemon/routes/reflex.py` | app/help, app/reflex, app/sentinels, app/webhooks, components, components/browser, components/workflow, lib |
 | `/rehearsals` | `daemon/routes/rehearsals.py` | app/autonomy, app/reflex, app/schedules, components, components/chat, components/workflow |
 | `/repeats` | `daemon/routes/repeats.py` | lib |
 | `/reports` | `daemon/routes/reports.py` | lib |
@@ -404,7 +404,7 @@ path assembled from pieces, so search before you delete a route.
 | `/sessions` | `daemon/routes/sessions.py`, `daemon/routes/undo.py` | app/chat, app/creative, app/help, app/projects, app/schedules, app/self-dev, app/sessions, app/templates, components, components/agents, components/chat, components/kanban, components/project, components/sessions, components/terminal, lib |
 | `/settings` | `daemon/routes/access_summary.py`, `daemon/routes/settings.py` | app/autonomy, app/chat, app/filesearch, app/fleet, app/help, app/self-dev, app/sentinels, components, components/browser, components/buildCode, components/chat, components/connections, components/harness, components/improvements, components/onboarding, components/overview, components/plugins, components/settings, lib |
 | `/shutdown` | `daemon/routes/system.py` | components/settings |
-| `/skills` | `daemon/routes/agents.py`, `daemon/routes/skill_learning.py`, `daemon/routes/skills_curator.py` | app/chat, app/creative, app/skills, app/terminals, components, components/harness, components/settings, components/skills, lib |
+| `/skills` | `daemon/routes/agents.py`, `daemon/routes/skill_learning.py`, `daemon/routes/skills_curator.py` | app/chat, app/creative, app/help, app/skills, app/terminals, components, components/harness, components/settings, components/skills, lib |
 | `/sources` | `daemon/routes/documents.py` | components, components/chat |
 | `/starts` | `daemon/routes/triggers.py` | app/reflex, components/workflow |
 | `/system` | `daemon/routes/system.py` | none |
@@ -443,7 +443,7 @@ files `--impact` names.
 | @xyflow/react | `^12.11.1` | components/workflow |
 | framer-motion | `^12.42.0` | app/chat, components, components/kanban |
 | lucide-react | `^1.21.0` | app, app/activity, app/artifacts, app/autonomy, app/chat, app/creative, app/documents, app/everything, app/filesearch, app/fleet, app/help, app/memory, app/projects, app/reflex, app/schedules, app/self-dev, app/sentinels, app/sessions, app/skills, app/templates, app/terminals, app/usage, app/webhooks, app/workflows, components, components/accounts, components/activity, components/agents, components/archive, components/autonomy, components/browser, components/buildCode, components/canvas, components/capability, components/chat, components/connections, components/council, components/fleet, components/folders, components/harness, components/improvements, components/kanban, components/memory, components/onboarding, components/overview, components/plugins, components/project, components/projects, components/sessions, components/settings, components/skills, components/team, components/templates, components/terminal, components/tools, components/usage, components/work, components/workflow, lib |
-| next | `^15.1.6` | app, app/activity, app/agents, app/artifacts, app/channels, app/chat, app/computeruse, app/connections, app/creative, app/documents, app/everything, app/fleet, app/help, app/integrations, app/kanban, app/marketplace, app/projects, app/reflex, app/schedules, app/secrets, app/self-dev, app/sentinels, app/sessions, app/skills, app/templates, app/terminals, app/tools, app/train, app/updates, app/usage, app/webhooks, app/workflows, app/you, components, components/activity, components/agents, components/browser, components/buildCode, components/chat, components/clients, components/connections, components/fleet, components/folders, components/harness, components/improvements, components/kanban, components/memory, components/onboarding, components/overview, components/plugins, components/project, components/projects, components/sessions, components/settings, components/terminal, components/tools, components/work, components/workflow |
+| next | `^15.1.6` | app, app/activity, app/agents, app/artifacts, app/channels, app/chat, app/computeruse, app/connections, app/creative, app/documents, app/everything, app/fleet, app/help, app/integrations, app/kanban, app/lessons, app/ltm, app/marketplace, app/projects, app/reflex, app/schedules, app/secrets, app/self-dev, app/sentinels, app/sessions, app/skills, app/templates, app/terminals, app/tools, app/train, app/updates, app/usage, app/webhooks, app/workflows, app/you, components, components/activity, components/agents, components/browser, components/buildCode, components/chat, components/clients, components/connections, components/fleet, components/folders, components/harness, components/improvements, components/kanban, components/memory, components/onboarding, components/overview, components/plugins, components/project, components/projects, components/sessions, components/settings, components/terminal, components/tools, components/work, components/workflow |
 | react | `^19.0.0` | app, app/activity, app/agents, app/artifacts, app/autonomy, app/chat, app/clients, app/creative, app/documents, app/everything, app/filesearch, app/fleet, app/help, app/memory, app/projects, app/reflex, app/schedules, app/self-dev, app/sentinels, app/sessions, app/skills, app/templates, app/terminals, app/usage, app/webhooks, app/workflows, components, components/accounts, components/activity, components/agents, components/archive, components/browser, components/buildCode, components/canvas, components/capability, components/chat, components/clients, components/connections, components/council, components/fleet, components/folders, components/harness, components/help, components/improvements, components/kanban, components/memory, components/onboarding, components/overview, components/plugins, components/project, components/schedules, components/sessions, components/settings, components/skills, components/team, components/templates, components/terminal, components/tools, components/usage, components/work, components/workflow, lib |
 | react-dom | `^19.0.0` | app/chat, app/terminals, components, components/buildCode, components/chat, components/harness |
 | react-force-graph-3d | `^1.29.1` | components/memory |

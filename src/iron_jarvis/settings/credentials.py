@@ -365,20 +365,35 @@ class CredentialStore:
         from .records import apply_channel
 
         secrets = self.platform.secrets
+        vault = f"channel_{channel}_webhook_url"
         with self._lock:
             cfg = self._webhook_channel(channel)
             if cfg is None:
                 raise CredentialError(f"There is no Discord destination called {channel!r}.")
             change_id = new_id("sec")
-            prior = str(cfg.get("webhook_url") or "")
+            prior_ref = str(cfg.get("webhook_url_secret") or "")
+            prior = (
+                (secrets.get(prior_ref) if prior_ref else None)
+                or secrets.get(vault)
+                or str(cfg.get("webhook_url") or "")
+            )
             backup = ""
             if prior:
                 backup = f"{BACKUP_PREFIX}{change_id}"
                 secrets.set(backup, prior, kind="password")
-            apply_channel(self.platform, channel, {**cfg, "webhook_url": value})
+            secrets.set(vault, value, kind="token", description=f"Discord webhook URL for {channel}")
+            # Scrub any legacy plaintext webhook_url from config.toml and store only the vault key.
+            next_cfg = {k: v for k, v in cfg.items() if k != "webhook_url"}
+            next_cfg["webhook_url_secret"] = vault
+            apply_channel(self.platform, channel, next_cfg)
+            if prior_ref and prior_ref != vault:
+                try:
+                    secrets.delete(prior_ref)
+                except Exception:  # noqa: BLE001 — leftover vault key is not a failed save
+                    pass
             status = "replaced" if prior else "stored"
             action_id = self._journal(
-                name, "", backup, bool(prior), status, actor, change_id,
+                name, vault, backup, bool(prior), status, actor, change_id,
                 extra={"channel": channel, "field": "webhook_url"}, stamp=stamp,
             )
         return {"secret": name, "label": sdef.label, "status": status, "action_id": action_id}
@@ -387,6 +402,7 @@ class CredentialStore:
         from .records import apply_channel
 
         secrets = self.platform.secrets
+        vault = f"channel_{channel}_webhook_url"
         cfg = self._webhook_channel(channel)
         if cfg is None:
             return f"undo: the destination {channel} is no longer there"
@@ -394,12 +410,22 @@ class CredentialStore:
             prior = secrets.get(backup)
             if prior is None:
                 return f"undo: the earlier value of {name} is no longer kept"
-            apply_channel(self.platform, channel, {**cfg, "webhook_url": prior})
+            secrets.set(vault, prior, kind="token", description=f"Discord webhook URL for {channel}")
+            next_cfg = {k: v for k, v in cfg.items() if k != "webhook_url"}
+            next_cfg["webhook_url_secret"] = vault
+            apply_channel(self.platform, channel, next_cfg)
             secrets.delete(backup)
             return f"undo: restored the earlier {name}"
-        cfg = dict(cfg)
-        cfg.pop("webhook_url", None)
-        apply_channel(self.platform, channel, cfg)
+        next_cfg = dict(cfg)
+        old_ref = str(next_cfg.pop("webhook_url_secret", "") or "")
+        next_cfg.pop("webhook_url", None)
+        for ref in {vault, old_ref}:
+            if ref:
+                try:
+                    secrets.delete(ref)
+                except Exception:  # noqa: BLE001
+                    pass
+        apply_channel(self.platform, channel, next_cfg)
         return f"undo: removed {name}"
 
     def _pack_row_prior(self, connector_id: str, vault: str) -> str:

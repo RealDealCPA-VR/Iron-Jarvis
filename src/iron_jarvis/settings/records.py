@@ -2658,7 +2658,7 @@ _LEFT_FIELDS: dict[str, tuple[str, ...]] = {
 #: Notifications page's ``_NOT_CARRIED`` treats it the same way).
 _LEFT_WHOLE: dict[str, tuple[str, ...]] = {
     "app": ("auth",),
-    "channel": ("webhook_url", "last_test_ok", "last_test_at"),
+    "channel": ("webhook_url", "webhook_url_secret", "last_test_ok", "last_test_at"),
 }
 
 #: The kinds whose Undo of a ``report_here`` change (its snapshot is marked)

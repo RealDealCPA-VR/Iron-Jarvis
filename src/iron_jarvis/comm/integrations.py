@@ -77,6 +77,7 @@ def channel_integrations() -> list[IntegrationSpec]:
             "communication",
             "Post to a Discord channel via an incoming webhook.",
             config_fields=["webhook_url"],
+            secret_fields=["webhook_url_secret"],
         ),
         IntegrationSpec(
             "telegram",

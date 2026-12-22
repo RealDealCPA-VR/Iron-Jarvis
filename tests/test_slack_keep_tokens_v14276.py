@@ -153,7 +153,8 @@ def test_another_type_under_the_same_name_carries_nothing(tmp_path):
     r = _save(client, {"webhook_url": "https://discord.test/hook"}, ctype="discord")
     assert r.status_code == 200, r.text
     cfg = _stored(client)
-    assert cfg == {"type": "discord", "webhook_url": "https://discord.test/hook"}
+    assert cfg == {"type": "discord", "webhook_url_secret": "channel_hq_webhook_url"}
+    assert _secret(client, "channel_hq_webhook_url") == "https://discord.test/hook"
 
 
 def test_a_new_destination_starts_from_nothing(tmp_path):

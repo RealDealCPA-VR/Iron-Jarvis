@@ -21,6 +21,8 @@ import { useDaemon } from "@/lib/daemon";
 import { useChatProjects } from "@/lib/chatList";
 import { NEW_CHAT_EVENT, claimChatSlot, releaseChatSlot } from "@/lib/sidebarSlot";
 import { EVERYTHING_TAB_EVENT, PINS_EVENT, SIDEBAR_HREFS, readPins, surfaceFor, type Surface } from "@/lib/surfaces";
+import { LOCATION_CHANGE_EVENT, RELOCATED, matchesRelocated, relocatedHref } from "@/lib/relocated";
+import { announceSettingsLink } from "@/lib/settingsOpen";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { UpdatePill } from "@/components/UpdatePill";
 import { Button } from "@/components/ui";
@@ -209,6 +211,15 @@ function NavRow({
           // view switches to Chat (the navigation alone changed only the
           // address — Next keeps the page).
           if (s.href === "/chat") announceChatView("chat");
+          const reloc = RELOCATED[s.href];
+          if (reloc && typeof window !== "undefined") {
+            const targetHref = relocatedHref(reloc.base, {}, reloc.extra);
+            if (reloc.base === "/settings" && window.location.pathname.startsWith("/settings")) {
+              announceSettingsLink(targetHref);
+            }
+            queueMicrotask(() => window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT)));
+            requestAnimationFrame(() => window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT)));
+          }
           onNavigate?.();
         }}
         // v1.353.0 (G66): hovering a row says what the place is for (its
@@ -551,7 +562,29 @@ export function SidebarBody({
   // list names itself and carries its own New button and count).
   const onBuild = BUILD_PATHS.includes(pathname);
   const pageList = onChat || onBuild;
-  const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  const [loc, setLoc] = useState({ search: "", hash: "" });
+  useEffect(() => {
+    const sync = () => {
+      if (typeof window === "undefined") return;
+      const nextSearch = window.location.search ?? "";
+      const nextHash = window.location.hash ?? "";
+      setLoc((prev) => (prev.search === nextSearch && prev.hash === nextHash ? prev : { search: nextSearch, hash: nextHash }));
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    window.addEventListener("hashchange", sync);
+    window.addEventListener(LOCATION_CHANGE_EVENT, sync);
+    const nav = (window as unknown as { navigation?: EventTarget }).navigation;
+    nav?.addEventListener?.("currententrychange", sync);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener("hashchange", sync);
+      window.removeEventListener(LOCATION_CHANGE_EVENT, sync);
+      nav?.removeEventListener?.("currententrychange", sync);
+    };
+  }, [pathname]);
+  const isActive = (href: string) =>
+    pathname === href || pathname.startsWith(`${href}/`) || matchesRelocated(href, pathname, loc.search, loc.hash);
   // v1.406.0 (part 1): the Chat row is lit on the chat page (home is a chat),
   // in either of its views.
   const rowActive = (href: string) => (href === "/chat" ? onChat : isActive(href));

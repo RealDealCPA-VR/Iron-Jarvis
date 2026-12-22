@@ -647,6 +647,19 @@ class ConnectionRegistry:
                 ),
                 "kind": "no_credential",
             }
+        # Unwired practice apps never claim a passing check (even offline with
+        # no prober attached): credentials stay saved, tools/live check are not
+        # wired yet.
+        from .probe import UNWIRED_PROVIDERS
+
+        if provider in UNWIRED_PROVIDERS:
+            return {
+                "ok": False,
+                "detail": (
+                    f"{provider} credentials are saved, but live check and tools are not wired yet"
+                ),
+                "kind": "not_wired",
+            }
         # Real reachability probe (when wired): actually hit the provider so a
         # bad/expired/revoked credential is caught HERE, not at the first session
         # (where it would silently fall back to mock). Presence-only when no prober.
@@ -688,7 +701,11 @@ class ConnectionRegistry:
         with self._lock:  # credential delete + status row commit together
             for name in filter(None, names):
                 try:
-                    self.secrets.delete(name)
+                    try:
+                        self.secrets.delete(name, case_insensitive=True)
+                    except TypeError:
+                        # Test doubles with a single-arg delete(name) signature.
+                        self.secrets.delete(name)
                 except Exception:  # deleting an absent secret must not break disconnect
                     pass
             return self._upsert(

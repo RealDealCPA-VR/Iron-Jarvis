@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import Engine
+from sqlalchemy import Engine, func
 from sqlmodel import select
 
 from ..core.db import session_scope
@@ -243,7 +243,7 @@ class SecretsManager:
         loss unreachable. A secret the key cannot open reads as absent; the
         loss is logged ONCE per process and ``key_valid()`` carries the truth.
         """
-        row = self._find(name)
+        row = self._resolve_row(name)
         if row is None:
             return None
         try:
@@ -272,11 +272,31 @@ class SecretsManager:
 
     # -- metadata -----------------------------------------------------------
     def exists(self, name: str) -> bool:
-        return self._find(name) is not None
+        return self._resolve_row(name) is not None
 
-    def delete(self, name: str) -> bool:
-        """Delete a secret by name; returns True if a row was removed."""
+    def delete(self, name: str, *, case_insensitive: bool = False) -> bool:
+        """Delete a secret by name; returns True if at least one row was removed.
+
+        When ``case_insensitive=True`` (and ``name`` is not an internal ``__``
+        key), also deletes any case-variant rows that :meth:`get` would match
+        via its case-insensitive fallback (e.g. removing ``OPENAI_API_KEY`` when
+        disconnecting ``openai_api_key``).
+        """
         with session_scope(self.engine) as db:
+            if case_insensitive and name and not name.startswith("__"):
+                rows = list(
+                    db.exec(
+                        select(SecretRecord).where(
+                            func.lower(SecretRecord.name) == name.lower()
+                        )
+                    )
+                )
+                if not rows:
+                    return False
+                for row in rows:
+                    db.delete(row)
+                db.commit()
+                return True
             row = db.exec(select(SecretRecord).where(SecretRecord.name == name)).first()
             if row is None:
                 return False
@@ -300,8 +320,26 @@ class SecretsManager:
         ]
 
     # -- internals ----------------------------------------------------------
+    def _resolve_row(self, name: str) -> SecretRecord | None:
+        row = self._find(name)
+        if row is None and name and not name.startswith("__"):
+            # Safe case-insensitive fallback ONLY when exact lookup misses
+            # (e.g. a user stored "OPENAI_API_KEY" while the app looks up
+            # "openai_api_key"). Exact-case matches always win above.
+            row = self._find_case_insensitive(name)
+        return row
+
     def _find(self, name: str) -> SecretRecord | None:
         with session_scope(self.engine) as db:
             return db.exec(
                 select(SecretRecord).where(SecretRecord.name == name)
+            ).first()
+
+    def _find_case_insensitive(self, name: str) -> SecretRecord | None:
+        low = name.lower()
+        with session_scope(self.engine) as db:
+            return db.exec(
+                select(SecretRecord)
+                .where(func.lower(SecretRecord.name) == low)
+                .order_by(SecretRecord.updated_at.desc())
             ).first()

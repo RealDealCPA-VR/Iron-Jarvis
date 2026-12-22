@@ -19,6 +19,9 @@ export function relocatedHref(base: string, params: SearchParams, extra: Record<
   return s ? `${base}?${s}` : base;
 }
 
+/** Dispatched when an in-page Settings hash/section changes via replaceState. */
+export const LOCATION_CHANGE_EVENT = "ij:location-change";
+
 /** Where each relocated route now lives. */
 export const RELOCATED: Readonly<Record<string, { base: string; extra: Record<string, string> }>> = {
   "/connections": { base: "/settings", extra: { section: "connections-accounts" } },
@@ -32,3 +35,34 @@ export const RELOCATED: Readonly<Record<string, { base: string; extra: Record<st
   "/updates": { base: "/settings", extra: { section: "system-updates" } },
   "/kanban": { base: "/sessions", extra: { view: "board" } },
 };
+
+/**
+ * True when the current `pathname` + `search` (or Settings `#section` hash)
+ * matches the canonical target of a `RELOCATED` route — e.g. pinned
+ * `/connections` while at `/settings?section=connections-accounts` (or
+ * `/settings#connections-accounts`), or pinned `/kanban` while at
+ * `/sessions?view=board`.
+ */
+export function matchesRelocated(
+  href: string,
+  pathname: string,
+  search: string,
+  hash = "",
+): boolean {
+  const target = RELOCATED[href];
+  if (!target) return false;
+  if (pathname !== target.base && !pathname.startsWith(`${target.base}/`)) return false;
+  const params = new URLSearchParams(search);
+  const allParamsMatch = Object.entries(target.extra).every(([k, v]) => params.get(k) === v);
+  if (allParamsMatch) return true;
+  if (target.base === "/settings" && target.extra.section && !params.get("section") && hash) {
+    let cleanHash = hash.replace(/^#/, "");
+    try {
+      cleanHash = decodeURIComponent(cleanHash);
+    } catch {
+      /* malformed hash: compare raw */
+    }
+    return cleanHash === target.extra.section;
+  }
+  return false;
+}

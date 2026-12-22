@@ -190,7 +190,12 @@ export function PopularPlugins({ items, onConnected, openCatalogId, onOpenedCata
           setDoneMsg(`Added ${selected.name}. Open Tools to finish signing in.`);
         }
       } else {
-        const res = await post<{ auth_url?: string; url?: string; detail?: string }>(
+        const res = await post<{
+          auth_url?: string;
+          url?: string;
+          detail?: string;
+          test?: { ok?: boolean; detail?: string };
+        }>(
           `/connectors/${encodeURIComponent(selected.id)}/connect`,
           { values },
         );
@@ -198,6 +203,8 @@ export function PopularPlugins({ items, onConnected, openCatalogId, onOpenedCata
         if (authUrl && typeof window !== "undefined") {
           window.open(authUrl, "_blank", "noopener,noreferrer");
           setDoneMsg(`Started sign-in for ${selected.name} in your browser.`);
+        } else if (res?.test?.ok === false && res.test.detail) {
+          setDoneMsg(res.test.detail);
         } else {
           setDoneMsg(`${selected.name} is connected.`);
         }

@@ -4947,7 +4947,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
                      "Jarvis, so it does not listen at all."},
         ],
         "discord": [
-            {"key": "webhook_url", "label": "Webhook URL", "secret": False,
+            {"key": "webhook_url", "label": "Webhook URL", "secret": True,
              "help": "Channel → Edit → Integrations → Webhooks."},
         ],
         "telegram": [

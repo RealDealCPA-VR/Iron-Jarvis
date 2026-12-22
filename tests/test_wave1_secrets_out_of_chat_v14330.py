@@ -98,12 +98,14 @@ async def test_a_discord_destination_is_finished_on_the_secure_card_where_the_no
     status, raw = await _asgi_post(app, "/config/secret", {"name": "channel.team", "value": URL})
     assert status == 200, raw
     assert SECRET_TAIL.encode() not in raw
-    # Exactly where the Notifications page keeps it: the destination's own
-    # settings (comm.channels.DiscordChannel reads `webhook_url`), not a vault row.
-    assert p.config.comm["channels"]["team"] == {"type": "discord", "webhook_url": URL}
+    # Stored encrypted in the vault (never plaintext in config.toml); DiscordChannel
+    # resolves `webhook_url_secret` transparently at send time (v1.789.0).
+    assert p.config.comm["channels"]["team"] == {"type": "discord", "webhook_url_secret": "channel_team_webhook_url"}
+    assert "webhook_url" not in p.config.comm["channels"]["team"]
+    assert p.secrets.get("channel_team_webhook_url") == URL
     assert p.secrets.get("channel_team_token") is None
     live = p.notifier.get("team")
-    assert live is not None and live.config.get("webhook_url") == URL
+    assert live is not None and live.config.get("webhook_url_secret") == "channel_team_webhook_url"
     # The Notifications page sees it saved, and never shows its value.
     row = next(r for r in TestClient(app).get("/comm/channels").json()["channels"] if r["name"] == "team")
     assert "webhook_url" in row["saved_fields"] and "webhook_url" not in (row.get("values") or {})
@@ -117,19 +119,25 @@ def test_replacing_a_discord_webhook_on_the_card_is_undone_to_the_old_one(tmp_pa
     app = create_app(str(tmp_path))
     client = TestClient(app)
     p = app.state.platform
+    # Legacy plaintext config is transparently upgraded into the encrypted vault on save.
     records.apply_channel(p, "team", {"type": "discord", "webhook_url": URL})
     res = client.post("/config/secret", json={"name": "channel.team", "value": NEW_URL})
     assert res.status_code == 200 and res.json()["status"] == "replaced"
-    assert p.config.comm["channels"]["team"]["webhook_url"] == NEW_URL
+    assert "webhook_url" not in p.config.comm["channels"]["team"]
+    assert p.config.comm["channels"]["team"]["webhook_url_secret"] == "channel_team_webhook_url"
+    assert p.secrets.get("channel_team_webhook_url") == NEW_URL
     assert client.post(f"/undo/{res.json()['action_id']}").status_code == 200
-    assert p.config.comm["channels"]["team"]["webhook_url"] == URL
-    assert p.notifier.get("team").config.get("webhook_url") == URL
-    # A card store for a destination that had none: Undo removes it.
+    assert "webhook_url" not in p.config.comm["channels"]["team"]
+    assert p.secrets.get("channel_team_webhook_url") == URL
+    assert p.notifier.get("team").config.get("webhook_url_secret") == "channel_team_webhook_url"
+    # A card store for a destination that had none: Undo removes it from both config and vault.
     records.apply_channel(p, "fresh", {"type": "discord"})
     res = client.post("/config/secret", json={"name": "channel.fresh", "value": URL})
     assert res.status_code == 200 and res.json()["status"] == "stored"
     assert client.post(f"/undo/{res.json()['action_id']}").status_code == 200
     assert "webhook_url" not in p.config.comm["channels"]["fresh"]
+    assert "webhook_url_secret" not in p.config.comm["channels"]["fresh"]
+    assert p.secrets.get("channel_fresh_webhook_url") is None
 
 
 def test_the_card_refuses_what_is_not_a_webhook_address(tmp_path):

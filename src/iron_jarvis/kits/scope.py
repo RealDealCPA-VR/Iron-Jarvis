@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ SCOPED_KINDS: frozenset[str] = frozenset({"extension", "web_service", "memory_ba
 
 _LOCK = threading.RLock()
 _CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, Any]]] = {}
+_LISTED_SERVICE_RX = re.compile(r"^(.*\S)\s*\(([a-z0-9_]+)\)$")
 
 
 def _utc_now() -> str:
@@ -252,13 +254,37 @@ def extension_name_for_tool(tool_name: str, tool: Any = None) -> str | None:
     return None
 
 
-def web_service_id_for_tool(tool_name: str, args: dict[str, Any] | None = None) -> str | None:
-    """If a tool call invokes a saved web service, return its service id."""
-    if tool_name in ("call_integration", "web_service_call", "integration_call") and isinstance(args, dict):
-        for key in ("integration_id", "service_id", "id", "name"):
+def web_service_id_for_tool(
+    tool_name: str,
+    args: dict[str, Any] | None = None,
+    tool: Any = None,
+) -> str | None:
+    """If a tool call invokes a saved web service, return its canonical service id.
+
+    Supports the registered ``rest_call`` tool (parameter ``service`` — resolved
+    against ``tool._registry`` via :func:`integrations.hookups.find_hookup` when
+    available so display names like ``"My CRM"`` or ``"My CRM (my_crm)"`` map to
+    the stored id ``"my_crm"``) as well as legacy/test aliases.
+    """
+    if tool_name in ("rest_call", "call_integration", "web_service_call", "integration_call") and isinstance(args, dict):
+        for key in ("service", "integration_id", "service_id", "id", "name"):
             val = args.get(key)
             if isinstance(val, str) and val.strip():
-                return val.strip()
+                raw = val.strip()
+                registry = getattr(tool, "_registry", None) if tool is not None else None
+                if registry is not None:
+                    try:
+                        from ..integrations.hookups import find_hookup
+
+                        spec = find_hookup(registry, raw)
+                        if spec is not None and getattr(spec, "id", None):
+                            return str(spec.id)
+                    except Exception:  # noqa: BLE001 — fall through to raw identifier
+                        pass
+                listed = _LISTED_SERVICE_RX.match(raw)
+                if listed is not None:
+                    return listed.group(2)
+                return raw
     return None
 
 
@@ -283,7 +309,7 @@ def check_tool_allowed(
         ov = get_override(home, "extension", ext, project_id=project_id, workspace=workspace)
         if ov is False:
             return f"The '{ext}' extension is switched off for this project — `{tool_name}` was not run."
-    ws_id = web_service_id_for_tool(tool_name, args)
+    ws_id = web_service_id_for_tool(tool_name, args, tool)
     if ws_id is not None:
         ov = get_override(home, "web_service", ws_id, project_id=project_id, workspace=workspace)
         if ov is False:
@@ -346,4 +372,5 @@ __all__ = [
     "list_scopes",
     "normalize_scope_key",
     "set_project_scope",
+    "web_service_id_for_tool",
 ]

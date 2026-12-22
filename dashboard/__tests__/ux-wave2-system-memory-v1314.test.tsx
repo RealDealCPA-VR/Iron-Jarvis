@@ -984,7 +984,7 @@ describe("Secrets — kinds in words, a placeholder that is not a fake value", (
   it("storing still POSTs the raw kind token", async () => {
     S.responses["/secrets"] = SECRETS;
     const { container } = render(<SecretsPage />);
-    fireEvent.change(screen.getByPlaceholderText("OPENAI_API_KEY"), { target: { value: "X_TOKEN" } });
+    fireEvent.change(screen.getByPlaceholderText("openai_api_key"), { target: { value: "X_TOKEN" } });
     fireEvent.change(container.querySelector('input[type="password"]') as HTMLInputElement, {
       target: { value: "s3cret" },
     });

@@ -1,17 +1,18 @@
 import { redirect } from "next/navigation";
+import { RELOCATED, relocatedHref, type SearchParams } from "@/lib/relocated";
 
 /**
- * Integrations merged into Connections (v1.100.0).
+ * Integrations merged into Connections (v1.100.0), which now lives under
+ * Settings › Connections › Accounts & keys (`RELOCATED["/connections"]`).
  *
- * These were two sidebar entries for one job. Integrations was mostly a
- * directory pointing at pages the sidebar already listed, and its one real
- * feature — direct REST hookups — was buried underneath it. Both now live on
- * /connections as a single hub.
- *
- * Kept as a redirect rather than deleted: the route is referenced by older
- * notes, bookmarks and anything a user pinned, and a 404 is a worse answer than
- * landing where the feature actually went.
+ * Single-hop redirect forwarding any query parameters directly to the
+ * canonical target (no double-redirect bounce or dropped query).
  */
-export default function IntegrationsPage() {
-  redirect("/connections");
+export default async function IntegrationsPage({
+  searchParams,
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
+  const to = RELOCATED["/connections"];
+  redirect(relocatedHref(to.base, await searchParams, to.extra));
 }

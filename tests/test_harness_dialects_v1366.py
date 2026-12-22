@@ -45,7 +45,10 @@ def platform(tmp_path_factory):
     ("openai", "gpt-5.1", "gpt"),
     ("codex-cli", "gpt-5.6-terra", "gpt"),
     ("custom", "o3-mini", "gpt"),
-    ("openrouter", "openai/gpt-oss-120b", "gpt"),
+    ("openrouter", "openai/gpt-5.1", "gpt"),
+    # Open-weights gpt-oss models route to generic (file/shell tools, not Codex V4A apply_patch).
+    ("openrouter", "openai/gpt-oss-120b", "generic"),
+    ("ollama", "gpt-oss:20b", "generic"),
     ("custom", "glm-5.3-flash", "glm"),
     ("fleet-spark", "GLM-5.3-Flash-Think", "glm"),
     ("custom", "qwen3-coder-30b", "qwen"),
@@ -131,9 +134,11 @@ def test_the_claude_dialect_is_claude_codes_names_and_arguments():
     retired = set(INVENTORY["claude_code"]["removed_or_renamed"]["retired names (binary set CPe)"])
     aliases = set(INVENTORY["claude_code"]["removed_or_renamed"]["aliases (binary map g)"])
     legacy = {"MultiEdit", "LS"}  # permission-rule / compat names the models know
+    # Span-edit anchors exposed on Edit for local/DeepSeek models using the Claude dialect (v1.789.0).
+    span_extras = {"Edit": {"start", "end", "near_line"}}
     for tool in D.CLAUDE.tools:
         if tool.name in params:
-            extra = set(tool.input_schema["properties"]) - params[tool.name]
+            extra = set(tool.input_schema["properties"]) - params[tool.name] - span_extras.get(tool.name, set())
             assert not extra, (tool.name, extra)
         else:
             assert tool.name in retired | legacy, tool.name

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.788.1 (2026-11-19).*
+holds itself to. Current as of v1.789.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,16 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Safer plug-ins, honest practice apps, encrypted alerts, and sharper local coding tools (v1.789.0)
+
+This release fixes ten reliability, privacy, and local-model defects across Plug-ins, Settings, and **Chat › Code**.
+
+**Plug-in reach and honest practice apps.** Saved web services called through `rest_call` now obey **Sealed** and **May reach** boundaries against their configured server addresses, failing closed when an address cannot be verified. Plug-ins now read connected accounts live without silently falling back to an empty list. Practice and tax apps whose live tools are not wired yet (QuickBooks Online, TaxDome, Karbon, ShareFile, and DocuSign) sit in their own **Practice & tax apps** group, save credentials honestly as **Saved · no tools yet**, and never show false failure or fake ready badges.
+
+**Encrypted Discord alerts, Local only in Code, and smoother navigation.** Discord alert webhook addresses are now stored encrypted in the vault (migrating existing plain-text entries automatically on save), and vault lookups match key names regardless of upper or lower case while disconnecting removes every casing cleanly. **Chat › Code** now shows a persistent clickable **Local only** pill in the session header, filters the model picker to local models when Local only is active, drops duplicate thinking spinners, routes `gpt-oss` models to the generic tool dialect, exposes line-span edits across Qwen and Claude/DeepSeek dialects, and keeps typed parameter signatures when more than 24 tools are active. Legacy routes redirect in one hop with query parameters intact, sidebar pins track Settings section changes, and **Settings › Connections** jumps straight to **Another computer** and **Model servers** in place.
 
 ---
 

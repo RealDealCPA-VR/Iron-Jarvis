@@ -116,7 +116,7 @@ export default function SecretsPage() {
                   <input
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="OPENAI_API_KEY"
+                    placeholder="openai_api_key"
                     className="field font-mono"
                   />
                 </div>

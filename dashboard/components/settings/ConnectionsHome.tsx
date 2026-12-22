@@ -26,12 +26,14 @@
  * tabs, quiet rows, one line per thing.
  */
 
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { get } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
+import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
+import { announceSettingsLink, settingsTarget } from "@/lib/settingsOpen";
 import { providerDisplay } from "@/lib/onboarding";
 import { realModelRows } from "@/lib/demoExit";
 import { cardHealth, type CardHealth } from "@/lib/directoryHealth";
@@ -88,7 +90,7 @@ export const DISCOVER_DOORS: readonly Door[] = [
     id: "model-servers",
     label: "Your own model servers",
     blurb: "A model running on another computer on your network.",
-    href: "/connections?focus=endpoints",
+    href: "/settings?section=connections-accounts&focus=endpoints",
   },
   {
     id: "extensions",
@@ -106,8 +108,8 @@ export const DISCOVER_DOORS: readonly Door[] = [
   {
     id: "remote",
     label: "Another computer",
-    blurb: "An agent, or another Iron Jarvis, on another computer.",
-    href: "/agents?view=team",
+    blurb: "Pair another computer running Iron Jarvis to hand it tasks.",
+    section: "connections-computers",
   },
 ];
 
@@ -278,8 +280,25 @@ function DoorRow({ door, open }: { door: Door; open: (d: Door) => void }) {
     </>
   );
   const cls = "flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-white/[0.03]";
+  const onHrefClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!door.href || typeof window === "undefined") return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    // Already on /settings: navigate in-place so non-Navigation-API browsers
+    // and jsdom open the target section and fire deep-link focus reliably.
+    const target = settingsTarget(door.href);
+    if (target && window.location.pathname.startsWith("/settings")) {
+      e.preventDefault();
+      try {
+        window.history.replaceState(window.history.state, "", door.href);
+        window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT));
+      } catch {
+        /* tests without history */
+      }
+      announceSettingsLink(door.href);
+    }
+  };
   return door.href ? (
-    <Link href={door.href} data-testid={`connections-door-${door.id}`} className={cls}>
+    <Link href={door.href} onClick={onHrefClick} data-testid={`connections-door-${door.id}`} className={cls}>
       {body}
     </Link>
   ) : (

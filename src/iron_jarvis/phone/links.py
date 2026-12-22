@@ -429,7 +429,8 @@ def reach_of(channel: Any, own: frozenset[str] = frozenset()) -> Reach:
         if kind == "discord":
             # A Discord destination is a webhook, and a webhook posts to a
             # server channel; nothing here can tell a direct message.
-            return Reach(SHARED, WHY_DISCORD) if _text(cfg.get("webhook_url")) else Reach(UNKNOWN, WHY_CANNOT_TELL)
+            has_hook = bool(_text(cfg.get("webhook_url_secret")) or _text(cfg.get("webhook_url")))
+            return Reach(SHARED, WHY_DISCORD) if has_hook else Reach(UNKNOWN, WHY_CANNOT_TELL)
         return Reach(UNKNOWN, WHY_CANNOT_TELL)
     except Exception:  # noqa: BLE001 — cannot tell: no link
         return Reach(UNKNOWN, WHY_CANNOT_TELL)

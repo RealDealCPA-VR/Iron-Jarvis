@@ -224,9 +224,13 @@ def family_for(provider: str, model: str) -> str:
     for family in ("glm", "qwen", "deepseek"):
         if family in mid:
             return family
+    name = rest if vendor and rest else mid
+    # Open-weights gpt-oss models (Ollama/llama.cpp/OpenRouter) are NOT trained
+    # on Codex's V4A apply_patch grammar; keep them on Jarvis's own file/shell tools.
+    if "gpt-oss" in name:
+        return "generic"
     if prov in ("openai", "codex-cli") or vendor == "openai":
         return "gpt"
-    name = rest if vendor and rest else mid
     if name.startswith(("gpt-", "gpt5", "gpt6", "codex")) or (
         len(name) > 1 and name[0] == "o" and name[1].isdigit()
     ):
@@ -464,6 +468,9 @@ def _edit(args: dict[str, Any], armed: frozenset) -> tuple[str, dict[str, Any]]:
     _put(out, "old", _first(args, "old_string", "old"))
     _put(out, "new", _first(args, "new_string", "new"))
     _put(out, "replace_all", _bool(args.get("replace_all")))
+    _put(out, "start", args.get("start"))
+    _put(out, "end", args.get("end"))
+    _put(out, "near_line", _int(args.get("near_line")))
     return "edit_file", out
 
 
@@ -479,6 +486,9 @@ def _multi_edit(args: dict[str, Any], armed: frozenset) -> tuple[str, dict[str, 
                 _put(item, "old", _first(e, "old_string", "old"))
                 _put(item, "new", _first(e, "new_string", "new"))
                 _put(item, "replace_all", _bool(e.get("replace_all")))
+                _put(item, "start", e.get("start"))
+                _put(item, "end", e.get("end"))
+                _put(item, "near_line", _int(e.get("near_line")))
                 mapped.append(item)
             else:
                 mapped.append(e)
@@ -852,29 +862,39 @@ _CLAUDE_TOOLS: tuple[DialectTool, ...] = (
         "Edit",
         "Performs an exact string replacement in a file. old_string must match the file exactly "
         "once, indentation included: the edit is refused when the text is missing or appears more "
-        "than once (add surrounding lines to make it unique, or set replace_all). Line endings "
-        "are kept.",
+        "than once (add surrounding lines to make it unique, or set replace_all). Or give start "
+        "and end instead of old_string to replace a multi-line block by its first and last line. "
+        "Line endings are kept.",
         _obj({
             "file_path": _d("The path to the file to modify", _S),
             "old_string": _d("The text to replace", _S),
             "new_string": _d("The text to replace it with (must be different from old_string)", _S),
             "replace_all": _d("Replace all occurrences of old_string (default false)", _B),
-        }, ["file_path", "old_string", "new_string"]),
+            "start": _d("Instead of old_string: the first line of the block to replace (a line or two, not the block)", _S),
+            "end": _d("With start: the last line of the block (omit to replace the start line alone)", _S),
+            "near_line": _d("With start: the block's 1-based line number when the file holds several like it", _I),
+        }, ["file_path", "new_string"]),
         ("edit_file",), _edit,
     ),
     DialectTool(
         "MultiEdit",
         "Makes several exact edits to ONE file in a single call. Each edit is applied to the "
         "result of the ones before it, with Edit's rule (old_string must match exactly once unless "
-        "replace_all). All or nothing: if any edit fails, the file is not changed.",
+        "replace_all; or give start and end instead of old_string for a block). All or nothing: "
+        "if any edit fails, the file is not changed.",
         _obj({
             "file_path": _d("The path to the file to modify", _S),
             "edits": {
                 "type": "array",
                 "description": "Edits to apply in order",
                 "items": _obj({
-                    "old_string": _S, "new_string": _S, "replace_all": _B,
-                }, ["old_string", "new_string"]),
+                    "old_string": _S,
+                    "new_string": _S,
+                    "replace_all": _B,
+                    "start": _S,
+                    "end": _S,
+                    "near_line": _I,
+                }, ["new_string"]),
             },
         }, ["file_path", "edits"]),
         ("multi_edit",), _multi_edit,
@@ -1291,11 +1311,17 @@ _QWEN_TOOLS: tuple[DialectTool, ...] = (
     DialectTool(
         "edit",
         "Replaces text within a file. old_string must match exactly once (whitespace and "
-        "indentation included) unless replace_all is true.",
+        "indentation included) unless replace_all is true. Or give start and end instead of "
+        "old_string to replace a multi-line block by its first and last line.",
         _obj({
-            "file_path": _S, "old_string": _S, "new_string": _S,
+            "file_path": _S,
+            "old_string": _S,
+            "new_string": _S,
             "replace_all": _d("Replace every occurrence of old_string.", _B),
-        }, ["file_path", "old_string", "new_string"]),
+            "start": _d("Instead of old_string: the first line of the block to replace (a line or two, not the block).", _S),
+            "end": _d("With start: the last line of the block (omit to replace the start line alone).", _S),
+            "near_line": _d("With start: the block's 1-based line number when the file holds several like it.", _I),
+        }, ["file_path", "new_string"]),
         ("edit_file",), _edit,
     ),
     DialectTool(
@@ -1393,7 +1419,9 @@ QWEN = Dialect(
     }),
     prompt="Your tools use Qwen Code's names and shapes: {tools}.",
     hints=(
-        (("read_file", "edit"), (), "Read a file before you edit it and copy old_string exactly."),
+        (("read_file", "edit"), (),
+         "Read a file before you edit it and copy old_string exactly. "
+         "To replace a block of several lines, give edit start and end instead of retyping old_string."),
         (("glob", "grep_search"), (), "Find code with glob and grep_search rather than shell commands."),
     ),
     source="QwenLM/qwen-code @ 13a4fea5 (packages/core/src/tools, read 2026-10-21)",

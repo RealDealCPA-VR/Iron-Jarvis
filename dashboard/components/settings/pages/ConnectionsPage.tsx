@@ -33,6 +33,8 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
+import { SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
 import { get, post, put, patch, del, ApiError } from "@/lib/api";
 import {
   EndpointModelPicker,
@@ -445,6 +447,24 @@ const META: Record<string, ProviderMeta> = {
     placeholder: "key (optional for local servers)",
   },
   mock: { icon: MoonStar, tint: "text-tone-warn" },
+  quickbooks_online: {
+    icon: Globe,
+    tint: "text-tone-success",
+    docsUrl: "https://developer.intuit.com/app/developer/qbo/docs/develop/authentication-and-authorization/oauth-2.0",
+    docsLabel: "Intuit Developer Portal",
+  },
+  sharefile: {
+    icon: Globe,
+    tint: "text-tone-info",
+    docsUrl: "https://api.sharefile.com/docs/",
+    docsLabel: "ShareFile API portal",
+  },
+  docusign: {
+    icon: Globe,
+    tint: "text-tone-violet",
+    docsUrl: "https://developers.docusign.com/platform/auth/",
+    docsLabel: "DocuSign Apps and Keys",
+  },
 };
 
 function metaFor(provider: string): ProviderMeta {
@@ -467,7 +487,7 @@ type ConnRow = Connection & { oauth_client_configured?: boolean };
  * (most new providers are models), so no card is ever dropped; every card
  * keeps its `conn-card-${provider}` id (deep links and Fleet target it).
  */
-type ConnGroupKey = "ai" | "drives" | "creative";
+type ConnGroupKey = "ai" | "drives" | "creative" | "practice";
 const CONN_GROUPS: { key: ConnGroupKey; title: string; hint: string }[] = [
   { key: "ai", title: "AI models", hint: "Where answers come from." },
   {
@@ -476,6 +496,11 @@ const CONN_GROUPS: { key: ConnGroupKey; title: string; hint: string }[] = [
     hint: "Files Jarvis can search and remember.",
   },
   { key: "creative", title: "Creative media", hint: "Images, video and audio." },
+  {
+    key: "practice",
+    title: "Practice & tax apps",
+    hint: "Accounting, client files and e-signature accounts. Credentials stay in the vault; live tools are not wired yet.",
+  },
 ];
 const GROUP_OF: Record<string, ConnGroupKey> = {
   dropbox: "drives",
@@ -483,6 +508,11 @@ const GROUP_OF: Record<string, ConnGroupKey> = {
   onedrive: "drives",
   box: "drives",
   pixio: "creative",
+  quickbooks_online: "practice",
+  taxdome: "practice",
+  karbon: "practice",
+  sharefile: "practice",
+  docusign: "practice",
 };
 /** Order inside AI models: the big model makers first, your own endpoint
  *  last. A fixed order (not "connected first"), so a card never jumps away
@@ -545,6 +575,9 @@ function StatusPill({ conn }: { conn: Connection }) {
   if (conn.status === "no_tools") {
     tone = "amber";
     label = "0 tools · restart";
+  } else if (conn.connected && groupOf(conn.provider) === "practice") {
+    tone = "amber";
+    label = "Saved · no tools yet";
   } else if (conn.connected) {
     tone = "green";
     // Inherited (v1.230.0, U5): connected THROUGH the logged-in CLI, no key
@@ -619,6 +652,7 @@ function ConnectionCard({
   const meta = metaFor(conn.provider);
   const Icon = meta.icon;
   const isCustom = conn.provider === "custom";
+  const isPractice = groupOf(conn.provider) === "practice";
   // v1.354.0 (G47): connected THROUGH a keyless server that answers. The card
   // keeps its endpoint list and add form then (that IS the connection; there
   // is no key to test or disconnect), only the pill says it works.
@@ -732,8 +766,25 @@ function ConnectionCard({
   // choice (localStorage); read after mount so the server render matches.
   const [serversOpen, setServersOpen] = useState(false);
   useEffect(() => {
-    setServersOpen(readModelServersOpen());
-  }, []);
+    const focusEndpoints =
+      isCustom && typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("focus") === "endpoints"
+        : false;
+    setServersOpen(focusEndpoints || readModelServersOpen());
+    if (!isCustom || typeof window === "undefined") return;
+    const onOpen = (e: Event) => {
+      if ((e as CustomEvent<SettingsTarget>).detail?.focus === "endpoints") setServersOpen(true);
+    };
+    const onLoc = () => {
+      if (new URLSearchParams(window.location.search).get("focus") === "endpoints") setServersOpen(true);
+    };
+    window.addEventListener(SETTINGS_OPEN_EVENT, onOpen);
+    window.addEventListener(LOCATION_CHANGE_EVENT, onLoc);
+    return () => {
+      window.removeEventListener(SETTINGS_OPEN_EVENT, onOpen);
+      window.removeEventListener(LOCATION_CHANGE_EVENT, onLoc);
+    };
+  }, [isCustom]);
   function toggleServers() {
     const next = !serversOpen;
     setServersOpen(next);
@@ -1417,6 +1468,14 @@ function ConnectionCard({
           {conn.detail}
         </p>
       ) : null}
+      {isPractice ? (
+        <p
+          data-testid="conn-unwired-note"
+          className="rounded-lg border border-tone-warn/20 bg-tone-warn/[0.06] px-2.5 py-1.5 text-[11px] leading-relaxed text-tone-warn"
+        >
+          Not yet connected to tools. Credentials stay saved in the vault, with no live check or app actions wired yet.
+        </p>
+      ) : null}
 
       {/* Body */}
       {isMock ? (
@@ -1446,24 +1505,25 @@ function ConnectionCard({
               {afterNote}
             </p>
           )}
-          {isDefault ? (
-            <span
-              title="Jarvis answers with this by default"
-              data-testid="conn-default-mark"
-              className="inline-flex min-h-7 items-center gap-1.5 whitespace-nowrap px-2.5 py-1 text-xs font-medium text-tone-success"
-            >
-              <Check size={14} /> Default
-            </span>
-          ) : (
-            <button
-              onClick={makeDefault}
-              disabled={busy}
-              title={`Have Jarvis answer with ${conn.display_name} by default`}
-              className={`${CALM_ACTION} whitespace-nowrap`}
-            >
-              {busy ? <LoaderInline label="Setting…" /> : <><Star size={14} /> Make default</>}
-            </button>
-          )}
+          {!isPractice &&
+            (isDefault ? (
+              <span
+                title="Jarvis answers with this by default"
+                data-testid="conn-default-mark"
+                className="inline-flex min-h-7 items-center gap-1.5 whitespace-nowrap px-2.5 py-1 text-xs font-medium text-tone-success"
+              >
+                <Check size={14} /> Default
+              </span>
+            ) : (
+              <button
+                onClick={makeDefault}
+                disabled={busy}
+                title={`Have Jarvis answer with ${conn.display_name} by default`}
+                className={`${CALM_ACTION} whitespace-nowrap`}
+              >
+                {busy ? <LoaderInline label="Setting…" /> : <><Star size={14} /> Make default</>}
+              </button>
+            ))}
           <button onClick={runTest} disabled={busy} className={`${CALM_ACTION} whitespace-nowrap`}>
             {busy ? <LoaderInline label="Testing…" /> : <><CheckCircle2 size={14} /> Test</>}
           </button>
@@ -1917,7 +1977,13 @@ function ConnectionCard({
               )}
             </>
           );
-          return test.ok ? <SuccessNote>{body}</SuccessNote> : <ErrorNote>{body}</ErrorNote>;
+          return test.ok ? (
+            <SuccessNote>{body}</SuccessNote>
+          ) : test.kind === "not_wired" ? (
+            <WarnNote>{body}</WarnNote>
+          ) : (
+            <ErrorNote>{body}</ErrorNote>
+          );
         })()}
       {saveWarn && <WarnNote>{saveWarn}</WarnNote>}
       {error && <ErrorNote>{error}</ErrorNote>}

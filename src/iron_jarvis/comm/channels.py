@@ -332,7 +332,12 @@ class SlackChannel(Channel):
 
 
 class DiscordChannel(Channel):
-    """Discord via incoming webhook. config: ``{"webhook_url": "..."}``."""
+    """Discord via incoming webhook.
+
+    Prefers an encrypted vault reference ``{"webhook_url_secret": "..."}`` and
+    falls back transparently to a legacy plaintext ``{"webhook_url": "..."}``
+    so existing configurations keep working without interruption.
+    """
 
     name = "discord"
     #: H-31 (review 6): a webhook's ``content`` holds at most 2,000
@@ -341,8 +346,13 @@ class DiscordChannel(Channel):
     chunk_limit = 2000
 
     def send(self, message: str, **kw: Any) -> dict[str, Any]:
-        webhook = self.config.get("webhook_url")
+        secret_name = self.config.get("webhook_url_secret")
+        webhook = self._resolve_secret(secret_name) or self.config.get("webhook_url")
         if not webhook:
+            if secret_name:
+                return self._fail(
+                    "discord: saved webhook_url secret could not be read from the vault"
+                )
             return self._fail("discord: config needs `webhook_url`")
         return self._post(webhook, {"content": message})
 

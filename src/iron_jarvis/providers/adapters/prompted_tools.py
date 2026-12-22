@@ -30,14 +30,27 @@ from typing import Any
 
 from .base import LLMAdapter, LLMMessage, LLMResponse, ToolCall
 
-#: Above this many tools the rendered section switches to name+first-sentence
-#: only — an agent run can arm dozens of tools and a small local model loses
-#: the contract in a wall of JSON schemas long before it loses the tool names.
+#: Above this many tools the rendered section switches from full JSON Schema
+#: blocks to compact typed parameter signatures (e.g.
+#: ``- edit_file(path: str, old?: str, new: str) — ...``) so a small local
+#: model keeps every parameter name and required flag without drowning in
+#: verbose schema boilerplate.
 COMPACT_THRESHOLD = 24
 
-#: Per-tool clip bounds (full mode) — keep the rendered section prompt-sized.
+#: Per-tool clip bounds — keep the rendered section prompt-sized.
 _DESC_CLIP = 300
 _SCHEMA_CLIP = 600
+_COMPACT_SIG_CLIP = 260
+_COMPACT_MAX_PARAMS = 16
+
+_SHORT_TYPES: dict[str, str] = {
+    "string": "str",
+    "integer": "int",
+    "number": "num",
+    "boolean": "bool",
+    "array": "list",
+    "object": "obj",
+}
 
 #: Malformed replies get at most this many repair rounds before the wrapper
 #: degrades to returning the raw text as a plain answer.
@@ -103,6 +116,95 @@ def _spec_fields(spec: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
     return str(spec.get("name") or ""), str(spec.get("description") or ""), params
 
 
+_COMPACT_ENUM_MAX = 5
+_COMPACT_ENUM_CLIP = 40
+
+
+def _short_type(prop: Any) -> str:
+    """Concise type label for a JSON Schema property (never raises)."""
+    if not isinstance(prop, dict):
+        return "any"
+    enum_vals = prop.get("enum")
+    if isinstance(enum_vals, list) and enum_vals:
+        scalars = [v for v in enum_vals if isinstance(v, (str, int, float, bool))]
+        if len(scalars) == len(enum_vals) and len(scalars) <= _COMPACT_ENUM_MAX:
+            rendered = "|".join(str(v) for v in scalars)
+            if rendered and len(rendered) <= _COMPACT_ENUM_CLIP:
+                return rendered
+    raw_type = prop.get("type")
+    if isinstance(raw_type, list):
+        parts: list[str] = []
+        for t in raw_type:
+            if not t or t == "null":
+                continue
+            if t == "array" and isinstance(prop.get("items"), dict):
+                inner = _short_type(prop["items"])
+                parts.append(f"list[{inner}]" if inner and len(inner) <= 24 else "list")
+            else:
+                parts.append(_SHORT_TYPES.get(str(t), str(t)))
+        return "|".join(parts) if parts else "any"
+    if raw_type == "array":
+        items = prop.get("items")
+        if isinstance(items, dict):
+            inner = _short_type(items)
+            if inner and len(inner) <= 24:
+                return f"list[{inner}]"
+        return "list"
+    if isinstance(raw_type, str) and raw_type:
+        return _SHORT_TYPES.get(raw_type, raw_type)
+    if isinstance(enum_vals, list) and enum_vals:
+        return "str"
+    return "any"
+
+
+def _compact_signature(params: dict[str, Any]) -> str:
+    """Render a compact typed parameter list like ``(path: str, new: str, old?: str)``.
+
+    Required parameters are placed first (in schema order) followed by optional
+    parameters (in schema order) so truncation at :data:`_COMPACT_MAX_PARAMS`
+    or :data:`_COMPACT_SIG_CLIP` trims trailing optional parameters and never
+    drops a required parameter. Returns ``""`` when the tool declares no
+    properties so zero-arg tools stay minimal.
+    """
+    props = params.get("properties")
+    if not isinstance(props, dict) or not props:
+        return ""
+    raw_req = params.get("required")
+    req = set(raw_req) if isinstance(raw_req, (list, tuple, set)) else set()
+    req_items = [(k, v) for k, v in props.items() if str(k) in req]
+    opt_items = [(k, v) for k, v in props.items() if str(k) not in req]
+    ordered = req_items + opt_items
+    parts: list[str] = []
+    limit = max(_COMPACT_MAX_PARAMS, len(req_items))
+    truncated = len(ordered) > limit
+    for key, schema in ordered[:limit]:
+        name = str(key)
+        opt = "" if name in req else "?"
+        parts.append(f"{name}{opt}: {_short_type(schema)}")
+    if truncated:
+        parts.append("…")
+    inner = ", ".join(parts)
+    if len(inner) > _COMPACT_SIG_CLIP:
+        req_parts = [f"{str(k)}: {_short_type(v)}" for k, v in req_items]
+        req_inner = ", ".join(req_parts)
+        if req_parts and len(req_inner) + 3 <= _COMPACT_SIG_CLIP:
+            kept = list(req_parts)
+            for p in parts[len(req_parts) :]:
+                if p == "…":
+                    continue
+                candidate = ", ".join(kept + [p, "…"])
+                if len(candidate) <= _COMPACT_SIG_CLIP:
+                    kept.append(p)
+                else:
+                    break
+            inner = ", ".join(kept + ["…"])
+        elif req_parts:
+            inner = f"{req_inner}, …" if opt_items else req_inner
+        else:
+            inner = inner[: _COMPACT_SIG_CLIP - 1].rstrip(", ") + "…"
+    return f"({inner})"
+
+
 def render_tools_section(tools: list[dict[str, Any]]) -> str:
     """The system-prompt section: contract + few-shot + bounded tool list."""
     compact = len(tools) > COMPACT_THRESHOLD
@@ -112,7 +214,8 @@ def render_tools_section(tools: list[dict[str, Any]]) -> str:
         if not name:
             continue
         if compact:
-            lines.append(f"- {name} — {_first_sentence(desc)}")
+            sig = _compact_signature(params)
+            lines.append(f"- {name}{sig} — {_first_sentence(desc)}")
         else:
             entry = f"- {name} — {_clip(desc.strip(), _DESC_CLIP)}"
             if params:

@@ -893,6 +893,7 @@ _TEST_FIX: dict[str, str] = {
     "not_connected": "Connect it on this page first.",
     "no_credential": "Paste a key and press Connect.",
     "unchecked": "There is no quick check for it. A chat with it shows it works.",
+    "not_wired": "Your credentials stay saved in the vault, but no live check or tools are wired for this app yet.",
     "account": "Start a chat with it to check that it answers.",
     "inherited": "No API key is needed.",
     "own_server": "Verify tools on its row asks it now.",
@@ -911,11 +912,15 @@ def probe_test_words(result: dict[str, Any], provider: str, manager: Any = None)
     from ...providers import failure_words as fw
 
     try:
+        from ...connections.specs import BUILTIN_SPECS
+
         ok = bool(result.get("ok"))
         kind = str(result.get("kind") or "")
         name = fw.plain_name(provider, manager) or provider
+        if name == provider and provider in BUILTIN_SPECS:
+            name = BUILTIN_SPECS[provider].display_name
         Name = fw.heading(name)
-        technical = "" if ok else fw.mask_failure_text(str(result.get("detail") or ""))[:400]
+        technical = "" if (ok or kind == "not_wired") else fw.mask_failure_text(str(result.get("detail") or ""))[:400]
         title = ""
         if kind in ("refused_key", "http"):
             status = result.get("status")
@@ -943,6 +948,8 @@ def probe_test_words(result: dict[str, Any], provider: str, manager: Any = None)
             title = f"{Name} has no key saved"
         elif kind == "unchecked":
             title = f"{Name} is connected"
+        elif kind == "not_wired":
+            title = f"{Name} is not yet connected to tools"
         elif kind == "account":
             title = f"{Name} is connected through your ChatGPT account"
         elif kind == "inherited":
@@ -1476,7 +1483,7 @@ def register(app: FastAPI, d) -> None:
         tested: dict[str, Any] | None = None
         if check:
             tested = check_key_first(d, provider, body.key)
-            if tested is not None and not tested.get("ok"):
+            if tested is not None and not tested.get("ok") and tested.get("kind") != "not_wired":
                 return {
                     "provider": provider,
                     "status": "not_saved",

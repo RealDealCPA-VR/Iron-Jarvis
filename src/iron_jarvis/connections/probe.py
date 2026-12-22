@@ -33,14 +33,26 @@ _PROBES: dict[str, tuple[str, str]] = {
 
 _TIMEOUT_SECONDS = 12.0
 
+#: Practice & accounting connections that currently store credentials in the
+#: vault only — neither a live verification endpoint nor callable app tools are
+#: wired yet, so probing them must say so honestly rather than returning ok=True.
+UNWIRED_PROVIDERS: frozenset[str] = frozenset({
+    "quickbooks_online",
+    "taxdome",
+    "karbon",
+    "sharefile",
+    "docusign",
+})
+
 #: v1.420.0 (C6.6): the KINDS a probe answer can be, so the route words it
 #: (``daemon/routes/connections.probe_words``) instead of printing the raw
 #: text. ``ok`` the credential was accepted; ``unchecked`` connected but no
-#: live check exists for it; ``account`` an account sign-in (ChatGPT) that
-#: a model-list probe cannot check; ``unreachable`` the provider could not be
-#: reached; ``refused_key`` it answered 401/403; ``http`` it answered another
-#: error status (``status``), which says nothing about the key.
-PROBE_KINDS = ("ok", "unchecked", "account", "unreachable", "refused_key", "http")
+#: live check exists for it; ``not_wired`` credentials can be saved, but no
+#: live check or app tools are wired yet; ``account`` an account sign-in
+#: (ChatGPT) that a model-list probe cannot check; ``unreachable`` the provider
+#: could not be reached; ``refused_key`` it answered 401/403; ``http`` it
+#: answered another error status (``status``), which says nothing about the key.
+PROBE_KINDS = ("ok", "unchecked", "not_wired", "account", "unreachable", "refused_key", "http")
 
 
 class ProbeResult(tuple):
@@ -81,6 +93,8 @@ def kind_of(provider: str, ok: bool, detail: str) -> ProbeResult:
             kind = "unreachable"
         elif "via chatgpt account" in low:
             kind = "account"
+        elif "not wired yet" in low or "not yet connected to tools" in low:
+            kind = "not_wired"
         elif "no live probe available" in low:
             kind = "unchecked"
         elif ok and ("credential accepted" in low or "credential is valid" in low):
@@ -111,6 +125,13 @@ def live_probe(provider: str, credential: str) -> tuple[bool, str]:
     cheaply verify them, so we don't claim failure. Network errors return
     ``(False, ...)`` with an actionable message.
     """
+    if provider in UNWIRED_PROVIDERS:
+        return ProbeResult(
+            False,
+            f"{provider} credentials are saved, but live check and tools are not wired yet",
+            kind="not_wired",
+            provider=provider,
+        )
     spec = _PROBES.get(provider)
     if spec is None:
         return ProbeResult(

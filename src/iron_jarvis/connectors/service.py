@@ -474,6 +474,10 @@ def _signin_state(platform, connector, server: str, cfg: "dict | None", row: dic
 #: hash tells "the key checked" from a key changed since (the Connections
 #: page, the chat's card), whose verdict is then unknown again.
 _KEY_CHECKS: dict[str, tuple[str, bool, str]] = {}
+#: Companion map of probe ``kind`` (e.g. ``"not_wired"``) for entries in
+#: ``_KEY_CHECKS``. Kept separate so ``_KEY_CHECKS`` retains its 3-tuple shape
+#: and ``_KEY_CHECKS.clear()`` in tests automatically invalidates stale kinds.
+_KEY_CHECK_KINDS: dict[str, str] = {}
 _KEY_LOCK = threading.Lock()
 
 
@@ -504,6 +508,11 @@ def note_key_check(platform, provider: str, result: "dict | None") -> None:
             return
         with _KEY_LOCK:
             _KEY_CHECKS[provider] = (fp, bool(result.get("ok")), str(result.get("detail") or ""))
+            kind = str(result.get("kind") or "")
+            if kind:
+                _KEY_CHECK_KINDS[provider] = kind
+            else:
+                _KEY_CHECK_KINDS.pop(provider, None)
     except Exception:  # noqa: BLE001
         pass
 
@@ -512,6 +521,7 @@ def forget_key_check(provider: str) -> None:
     """Drop what was learned about a provider's key (it was removed)."""
     with _KEY_LOCK:
         _KEY_CHECKS.pop(provider, None)
+        _KEY_CHECK_KINDS.pop(provider, None)
 
 
 def key_check(platform, provider: str) -> "tuple[bool, str] | None":
@@ -526,13 +536,40 @@ def key_check(platform, provider: str) -> "tuple[bool, str] | None":
     return entry[1], entry[2]
 
 
-def key_check_line(connector, ok: bool, detail: str) -> str:
+def _key_check_kind(platform, provider: str) -> str:
+    """Return the recorded probe ``kind`` for the current key, or ``""``."""
+    with _KEY_LOCK:
+        entry = _KEY_CHECKS.get(provider)
+        kind = _KEY_CHECK_KINDS.get(provider, "")
+    if entry is None or entry[0] != _key_fingerprint(platform, provider):
+        return ""
+    return kind
+
+
+def _is_not_wired(provider: str, detail: str, kind: str = "") -> bool:
+    """True when a provider's check result reflects an unwired practice app."""
+    if kind == "not_wired":
+        return True
+    low = (detail or "").lower()
+    if "not wired" in low or "not yet connected to tools" in low:
+        return True
+    from ..connections.probe import UNWIRED_PROVIDERS
+
+    return provider in UNWIRED_PROVIDERS
+
+
+def key_check_line(connector, ok: bool, detail: str, *, kind: str = "") -> str:
     """The card's sentence for a key check, in plain words (the probe's own
     text names the provider by its id and an HTTP code)."""
     name = connector.name
     if ok:
         return f"{name} accepted the key."
     low = (detail or "").lower()
+    if kind == "not_wired" or "not wired" in low or "not yet connected to tools" in low:
+        return (
+            f"{name} credentials are saved, but live check and tools are "
+            "not yet wired up."
+        )
     if "could not reach" in low or "probe failed" in low:
         return f"Couldn't reach {name} to check the key. Press Test to try again."
     if "probe returned http" in low:
@@ -695,10 +732,15 @@ def _status_for(
         checked = key_check(platform, connector.provider)
         if checked is not None:
             ok, raw = checked
+            kind = _key_check_kind(platform, connector.provider)
             row["checked"] = True
             if not ok:
-                row["status"] = "failed"
-                row["detail"] = key_check_line(connector, False, raw)
+                if _is_not_wired(connector.provider, raw, kind):
+                    row["status"] = "not_wired"
+                    row["not_wired"] = True
+                else:
+                    row["status"] = "failed"
+                row["detail"] = key_check_line(connector, False, raw, kind=kind)
                 row["reason"] = row["detail"]
                 row["technical"] = raw
     if connector.connect_via == "oauth":
@@ -714,6 +756,14 @@ def _status_for(
             # v1.353.0 (G45): a signed-in drive searches NOTHING until a
             # memory base points at one of its folders; the card says so.
             row["memory_source"] = connector.provider in memory_kinds
+    # Any connected non-MCP app whose provider is in UNWIRED_PROVIDERS (API-key
+    # or OAuth — TaxDome, Karbon, QuickBooks Online, ShareFile, DocuSign) stays
+    # honest: never green "connected", never "failed" / "didn't accept this key".
+    if row["connected"] and row.get("status") != "not_wired" and _is_not_wired(connector.provider, ""):
+        row["status"] = "not_wired"
+        row["not_wired"] = True
+        row["detail"] = key_check_line(connector, False, "", kind="not_wired")
+        row["reason"] = row["detail"]
     return row
 
 
@@ -1118,10 +1168,14 @@ def _connect_api_key(platform, connector, values: dict[str, Any]) -> dict[str, A
         result = {"ok": False, "detail": "probe failed"}
     note_key_check(platform, connector.provider, result)
     ok = bool(result.get("ok"))
+    kind = str(result.get("kind") or "")
     return {
         "ok": True,
         "connector": connector.id,
-        "test": {"ok": ok, "detail": key_check_line(connector, ok, str(result.get("detail") or ""))},
+        "test": {
+            "ok": ok,
+            "detail": key_check_line(connector, ok, str(result.get("detail") or ""), kind=kind),
+        },
     }
 
 

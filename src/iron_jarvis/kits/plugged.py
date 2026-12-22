@@ -132,8 +132,14 @@ def _popular_entries(platform: Any) -> list[dict[str, Any]]:
     try:
         conns = getattr(platform, "connections", None)
         if conns is not None:
-            for item in conns.list_all():
+            reader = getattr(conns, "status", None) or getattr(conns, "list_all", None)
+            rows_conn = reader() if callable(reader) else []
+            for item in rows_conn or []:
+                if not isinstance(item, dict):
+                    continue
                 pid = str(item.get("provider") or "")
+                if not pid:
+                    continue
                 if item.get("connected"):
                     connected_providers.add(pid)
                 if item.get("oauth_client_configured"):
