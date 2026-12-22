@@ -135,15 +135,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: |
+            dashboard/pnpm-lock.yaml
+            extensions/chrome/pnpm-lock.yaml
 
       - name: Install dashboard deps
         working-directory: dashboard
@@ -202,7 +206,7 @@ jobs:
         if: matrix.part == 1
         shell: bash
         run: |
-          for f in desktop/main.js desktop/preload.js desktop/spotlight-preload.js desktop/windowState.js desktop/afterPack.js desktop/builder-signed.js; do
+          for f in desktop/main.js desktop/preload.js desktop/spotlight-preload.js desktop/windowState.js desktop/afterPack.js desktop/builder-signed.js desktop/integrity.js; do
             [ -f "$f" ] && node --check "$f"
           done
 
@@ -238,10 +242,24 @@ jobs:
           python-version: "3.12"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
       - name: Sync Python deps
         run: uv sync --extra dev
+
+      - name: Check whether this shard needs dashboard deps
+        id: shard_plan
+        shell: bash
+        run: |
+          files="$(uv run python scripts/ci_shards.py --shards 30 --index ${{ matrix.shard }})"
+          if grep -qE '(^|[[:space:]])tests/(test_update_rehearsal_v1338|test_harness_checkers_v1387)\.py([[:space:]]|$)' <<< "$files"; then
+            echo "need_dash=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_dash=false" >> "$GITHUB_OUTPUT"
+          fi
 
       # Next leaps 16-b: tests/test_next_leaps_16b_builtin.py reads the REAL
       # search model that comes with Iron Jarvis (its tokenizer, its vectors,
@@ -259,19 +277,25 @@ jobs:
 
       # tests/test_update_rehearsal_v1338.py draws a restored pane's bytes
       # with the dashboard's @xterm/headless (dashboard/scripts/render-
-      # terminal.cjs), so the shard that holds it needs Node and the
-      # dashboard's packages.
-      - name: Set up Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
+      # terminal.cjs), and tests/test_harness_checkers_v1387.py runs the real
+      # tsc from dashboard/node_modules/typescript, so only the shard(s) that
+      # hold those tests need the dashboard's packages installed.
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: |
+            extensions/chrome/pnpm-lock.yaml
+            dashboard/pnpm-lock.yaml
+
       - name: Install dashboard deps
+        if: steps.shard_plan.outputs.need_dash == 'true'
         working-directory: dashboard
         run: pnpm install --frozen-lockfile
 
@@ -339,17 +363,47 @@ jobs:
           python-version: "3.12"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v3
-
-      - name: Set up Node 20
-        uses: actions/setup-node@v4
+        uses: astral-sh/setup-uv@v7
         with:
-          node-version: "20"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: |
+            dashboard/pnpm-lock.yaml
+            desktop/pnpm-lock.yaml
+            extensions/chrome/pnpm-lock.yaml
+
+      - name: Cache offline voice model (Vosk)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/vosk-model
+          key: vosk-model-small-en-us-0.15
+
+      - name: Cache Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: dashboard/.next/cache
+          key: next-cache-win-${{ hashFiles('dashboard/pnpm-lock.yaml', 'dashboard/next.config.mjs') }}-${{ hashFiles('dashboard/app/**', 'dashboard/components/**', 'dashboard/lib/**') }}
+          restore-keys: |
+            next-cache-win-${{ hashFiles('dashboard/pnpm-lock.yaml', 'dashboard/next.config.mjs') }}-
+
+      - name: Cache PyInstaller work directory
+        uses: actions/cache@v4
+        with:
+          path: packaging/build
+          key: pyinstaller-win-${{ hashFiles('uv.lock', 'packaging/ironjarvis.spec') }}
+          restore-keys: |
+            pyinstaller-win-
 
       - name: Sync Python deps (creates .venv with pyinstaller + vosk)
         # --extra voice pulls Vosk so the frozen daemon bundles offline speech-to-
@@ -587,7 +641,7 @@ jobs:
     concurrency:
       group: release-publish-v${{ needs.plan.outputs.version }}
       cancel-in-progress: false
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     # v1.353.0 (G37): THE RELEASE PAGE SAYS WHICH FILE TO TAKE AND WHAT TO
     # PRESS AT THE WINDOWS WARNING. Someone sent the latest-release link saw
@@ -625,7 +679,9 @@ jobs:
           python-version: "3.12"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
 
       - name: Fetch the installer files the build job kept
         uses: actions/download-artifact@v4

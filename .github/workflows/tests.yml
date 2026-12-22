@@ -49,7 +49,10 @@ jobs:
           python-version: "3.12"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
       - name: Sync Python deps
         run: uv sync --extra dev
@@ -104,15 +107,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: |
+            dashboard/pnpm-lock.yaml
+            extensions/chrome/pnpm-lock.yaml
+
+      - name: Cache Next.js build cache
+        if: matrix.part == 1
+        uses: actions/cache@v4
+        with:
+          path: dashboard/.next/cache
+          key: next-cache-tests-win-${{ hashFiles('dashboard/pnpm-lock.yaml', 'dashboard/next.config.mjs') }}-${{ hashFiles('dashboard/app/**', 'dashboard/components/**', 'dashboard/lib/**') }}
+          restore-keys: |
+            next-cache-tests-win-${{ hashFiles('dashboard/pnpm-lock.yaml', 'dashboard/next.config.mjs') }}-
 
       - name: Install dashboard deps
         working-directory: dashboard
@@ -183,15 +199,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: extensions/chrome/pnpm-lock.yaml
 
       - name: Install browser add-on deps
         working-directory: extensions/chrome
@@ -224,3 +242,4 @@ jobs:
           node --check windowState.js
           node --check afterPack.js
           node --check builder-signed.js
+          node --check integrity.js

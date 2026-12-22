@@ -2,6 +2,7 @@
 // so `next build` never touches the daemon.
 
 import { NOT_MODIFIED, rememberEtag } from "./etag";
+import { isFreshGet } from "./getCoalesce";
 // v1.354.0 (G30): a status-0 error says the app's name, never "daemon
 // offline" — every surface that prints `err.message` shows it.
 import { OFFLINE_WORDS } from "./offlineWords";
@@ -208,8 +209,25 @@ export function phoneSignedOut(
   return true;
 }
 
+// Coalesce identical concurrent plain GETs (e.g. AppSidebar + ChatPage both
+// requesting /projects, /backgrounds, /autonomy, or /settings/device during
+// initial hydration). Entries expire from coalescing after COALESCE_WINDOW_MS
+// so a hung request from an unmounted view never traps later readers, are
+// cleared in `.finally()` so sequential reads are never cached, and are cleared
+// on any mutating request so a post-write GET never joins a pre-write request.
+const COALESCE_WINDOW_MS = 100;
+interface InflightPlainGet {
+  promise: Promise<unknown>;
+  startedAt: number;
+  fetchRef: typeof fetch;
+}
+const inflightPlainGets = new Map<string, InflightPlainGet>();
+
 export async function api<T>(path: string, init?: ApiInit): Promise<T> {
   const { timeoutMs, ifNoneMatch, pageRead, ...rest } = init || {};
+  if (!isPageRead(rest.method, pageRead)) {
+    inflightPlainGets.clear();
+  }
   const controller = timeoutMs ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let res: Response;
@@ -299,8 +317,32 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
   return data;
 }
 
-export const get = <T>(path: string, opts?: { timeoutMs?: number; ifNoneMatch?: string }) =>
-  api<T>(path, opts);
+export const get = <T>(path: string, opts?: { timeoutMs?: number; ifNoneMatch?: string }): Promise<T> => {
+  if (!opts?.ifNoneMatch && !opts?.timeoutMs && path !== "/health" && !isFreshGet(path)) {
+    const now = Date.now();
+    const existing = inflightPlainGets.get(path);
+    if (
+      existing &&
+      existing.fetchRef === globalThis.fetch &&
+      now - existing.startedAt >= 0 &&
+      now - existing.startedAt < COALESCE_WINDOW_MS
+    ) {
+      return existing.promise as Promise<T>;
+    }
+    const entry: InflightPlainGet = {
+      promise: undefined as unknown as Promise<unknown>,
+      startedAt: now,
+      fetchRef: globalThis.fetch,
+    };
+    const p = api<T>(path, opts).finally(() => {
+      if (inflightPlainGets.get(path) === entry) inflightPlainGets.delete(path);
+    });
+    entry.promise = p;
+    inflightPlainGets.set(path, entry);
+    return p;
+  }
+  return api<T>(path, opts);
+};
 
 export const post = <T>(
   path: string,

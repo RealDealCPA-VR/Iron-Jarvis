@@ -66,6 +66,11 @@ MCP_STDIO_SUBCOMMAND = "mcp-stdio"
 #: daemon (~20 MB instead of the whole app). Same arguments as the hidden
 #: ``codehost`` subcommand: ``codehost [--launch] <home>``.
 CODEHOST_SUBCOMMAND = "codehost"
+#: Fast path for the packaged desktop app's exact daemon launch shape:
+#: ``serve --host <host> --port <port> --root <root>``. Skips Typer, Rich
+#: (~230 ms), and ``harness_bench``. Bare ``["serve"]`` or any other option
+#: still falls through to Typer (pinned by ``test_entry_fast_paths_v1333``).
+SERVE_SUBCOMMAND = "serve"
 
 
 def _fast_path(argv: list[str]) -> int | None:
@@ -150,6 +155,25 @@ def _fast_path(argv: list[str]) -> int | None:
         from iron_jarvis.mcpserver.stdio_shim import main as shim_main
 
         return shim_main([MCP_STDIO_SUBCOMMAND, url] if url else [MCP_STDIO_SUBCOMMAND])
+    if (
+        len(argv) == 7
+        and argv[0] == SERVE_SUBCOMMAND
+        and argv[1] == "--host"
+        and argv[3] == "--port"
+        and argv[5] == "--root"
+        and not argv[2].startswith("-")
+        and not argv[4].startswith("-")
+        and not argv[6].startswith("-")
+    ):
+        try:
+            port = int(argv[4])
+        except ValueError:
+            return None
+        if not (1 <= port <= 65535):
+            return None
+        from iron_jarvis.daemon.serve_fast import run_serve
+
+        return run_serve(host=argv[2], port=port, root=argv[6])
     return None
 
 

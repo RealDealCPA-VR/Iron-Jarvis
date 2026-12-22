@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.787.0 (2026-11-19).*
+holds itself to. Current as of v1.788.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,16 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Faster launch and smaller downloads (v1.788.0)
+
+This release speeds up opening Iron Jarvis and trims download size while keeping every offline feature and safety check intact.
+
+**Faster launch.** On repeat opens of an already-verified copy, Iron Jarvis skips the blocking full-folder scan before launch and checks its files asynchronously in the background instead (fresh copies and post-upgrade launches still run the full upfront check). While Iron Jarvis finishes starting, the main window pre-warms in the background and appears the instant the app is ready, coalescing duplicate startup reads along the way. The built-in Guide also loads its reference docs lazily on first use, and the packaged launch path skips unnecessary command-line setup.
+
+**Smaller downloads.** Unused Chromium language packs, build-only dashboard packages, and third-party test suites/headers are trimmed from the packaged bundle — cutting the Windows package by nearly 40 MB and removing over 5,000 unpacked files — so new versions download, unpack, and scan noticeably faster. Offline speech recognition and offline semantic search stay bundled out of the box.
 
 ---
 

@@ -75,4 +75,30 @@ function verifyManifest(resourcesDir, manifest) {
   return { ok: missing.length === 0 && mismatched.length === 0, checked, missing, mismatched };
 }
 
-module.exports = { MANIFEST_NAME, manifestPath, buildManifest, verifyManifest };
+// Asynchronous non-blocking equivalent for background verification on repeat
+// boots whose install stamp already passed a full synchronous check.
+async function verifyManifestAsync(resourcesDir, manifest, concurrency = 64) {
+  const missing = [];
+  const mismatched = [];
+  const entries = Object.entries((manifest && manifest.files) || {});
+  const checked = entries.length;
+  const limit = Math.max(1, concurrency || 64);
+  for (let i = 0; i < entries.length; i += limit) {
+    const slice = entries.slice(i, i + limit);
+    await Promise.all(
+      slice.map(async ([key, size]) => {
+        let st;
+        try {
+          st = await fs.promises.stat(path.join(resourcesDir, key));
+        } catch {
+          missing.push(key);
+          return;
+        }
+        if (typeof size === "number" && st.size !== size) mismatched.push(key);
+      })
+    );
+  }
+  return { ok: missing.length === 0 && mismatched.length === 0, checked, missing, mismatched };
+}
+
+module.exports = { MANIFEST_NAME, manifestPath, buildManifest, verifyManifest, verifyManifestAsync };

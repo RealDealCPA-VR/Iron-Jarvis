@@ -159,9 +159,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v3
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - name: Sync Python deps
         run: uv sync --extra dev
+      - name: Check whether this part needs dashboard deps
+        id: shard_plan
+        run: |
+          files="$(uv run python scripts/ci_shards.py --shards 6 --index ${{ matrix.shard }})"
+          if grep -qE '(^|[[:space:]])tests/(test_update_rehearsal_v1338|test_harness_checkers_v1387)\.py([[:space:]]|$)' <<< "$files"; then
+            echo "need_dash=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_dash=false" >> "$GITHUB_OUTPUT"
+          fi
       # Next leaps 16-b: the REAL search model for its tests (SHA-256 checked).
       - name: The search model that comes with Iron Jarvis (kept between runs)
         uses: actions/cache@v4
@@ -170,13 +182,18 @@ jobs:
           key: meaning-model-${{ hashFiles('src/iron_jarvis/meaning_model.py', 'packaging/meaning-model/LICENSE') }}
       - name: Fetch or check the search model
         run: uv run python scripts/fetch_meaning_model.py desktop/resources/meaning-model
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
       - uses: pnpm/action-setup@v4
         with:
           version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: |
+            extensions/chrome/pnpm-lock.yaml
+            dashboard/pnpm-lock.yaml
       - name: Install dashboard deps
+        if: steps.shard_plan.outputs.need_dash == 'true'
         working-directory: dashboard
         run: pnpm install --frozen-lockfile
       - name: Build the browser add-on (three Python tests read the built folder)
@@ -279,12 +296,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: v${{ needs.plan.outputs.version }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
       - uses: pnpm/action-setup@v4
         with:
           version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: |
+            dashboard/pnpm-lock.yaml
+            extensions/chrome/pnpm-lock.yaml
       - name: Install dashboard deps
         working-directory: dashboard
         run: pnpm install --frozen-lockfile
@@ -321,13 +342,45 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v3
-      - uses: actions/setup-node@v4
+      - uses: astral-sh/setup-uv@v7
         with:
-          node-version: "20"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - uses: pnpm/action-setup@v4
         with:
           version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: |
+            dashboard/pnpm-lock.yaml
+            desktop/pnpm-lock.yaml
+            extensions/chrome/pnpm-lock.yaml
+      - name: Cache offline voice model (Vosk)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/vosk-model
+          key: vosk-model-small-en-us-0.15
+      - name: Cache search model
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/meaning-model
+          key: meaning-model-${{ hashFiles('src/iron_jarvis/meaning_model.py', 'packaging/meaning-model/LICENSE') }}
+      - name: Cache Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: dashboard/.next/cache
+          key: next-cache-linux-${{ hashFiles('dashboard/pnpm-lock.yaml', 'dashboard/next.config.mjs') }}-${{ hashFiles('dashboard/app/**', 'dashboard/components/**', 'dashboard/lib/**') }}
+          restore-keys: |
+            next-cache-linux-${{ hashFiles('dashboard/pnpm-lock.yaml', 'dashboard/next.config.mjs') }}-
+      - name: Cache PyInstaller work directory
+        uses: actions/cache@v4
+        with:
+          path: packaging/build
+          key: pyinstaller-linux-${{ hashFiles('uv.lock', 'packaging/ironjarvis.spec') }}
+          restore-keys: |
+            pyinstaller-linux-
       - name: Freeze the service (with the voice part, as the Windows installer has it)
         run: |
           uv sync --extra dev --extra voice
@@ -382,8 +435,10 @@ jobs:
         working-directory: desktop
         run: |
           mkdir -p resources && cd resources
-          curl -fsSL --retry 3 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-          unzip -q vosk.zip && mv vosk-model-small-en-us-0.15 vosk-model && rm vosk.zip
+          if [ ! -d vosk-model/am ]; then
+            curl -fsSL --retry 3 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+            unzip -q vosk.zip && mv vosk-model-small-en-us-0.15 vosk-model && rm vosk.zip
+          fi
           test -d vosk-model/am
       # H-27: the builder's afterPack step starts the packed program to prove
       # Hold to talk's keyboard hook LOADS from it, and the hook's X11 toolkit

@@ -122,6 +122,14 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
   // response clears them.
   useEffect(() => onUnauthorizedChange(setUnauthorized), []);
   useEffect(() => onRequestErrorChange(setRequestError), []);
+  // Desktop shell pre-warms the hidden window while the service boots, then
+  // fires `ij-service-ready` the instant /health passes so we poll immediately.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onReady = () => refresh();
+    window.addEventListener("ij-service-ready", onReady);
+    return () => window.removeEventListener("ij-service-ready", onReady);
+  }, [refresh]);
   // v1.226.0: ANY data request that failed to reach the daemon means we were
   // offline, whatever the 5s poll saw. Drop the known-online flag and re-poll
   // now, so the next good /health walks the offline->online edge (epoch +1 ->

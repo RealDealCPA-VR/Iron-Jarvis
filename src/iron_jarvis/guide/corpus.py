@@ -27,6 +27,7 @@ import logging
 import math
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -562,6 +563,41 @@ def live_sections(platform, app=None) -> list[Section]:
 
 # ------------------------------------------------------------------- the index
 
+#: Stateless mtime/size-keyed cache of parsed bundled Markdown docs so
+#: repeated ``create_app()`` / ``GuideIndex`` constructions do not re-split
+#: ~1,800 sections on every call. Holds only immutable ``Section`` objects and
+#: plain stats dicts — never a platform or app.
+_DOC_CACHE_LOCK = threading.Lock()
+_DOC_PARSE_CACHE: dict[tuple[str, int, int, str, str], tuple[tuple[Section, ...], dict[str, Any]]] = {}
+_DOC_CACHE_MAX = 64
+
+
+def _load_parsed_doc(slug: str, rel: str, title: str) -> tuple[tuple[Section, ...], dict[str, Any]]:
+    path = doc_path(rel)
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size, slug, title)
+    with _DOC_CACHE_LOCK:
+        hit = _DOC_PARSE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    text = path.read_text(encoding="utf-8", errors="replace")
+    secs = split_markdown(slug, title, text)
+    if slug == "handbook":
+        mark_release_history(secs)
+    meta = {
+        "slug": slug,
+        "file": Path(rel).name,
+        "title": title,
+        "sections": len(secs),
+        "chars": len(text),
+    }
+    entry = (tuple(secs), meta)
+    with _DOC_CACHE_LOCK:
+        if len(_DOC_PARSE_CACHE) >= _DOC_CACHE_MAX:
+            _DOC_PARSE_CACHE.clear()
+        _DOC_PARSE_CACHE[key] = entry
+    return entry
+
 
 class GuideIndex:
     """Bundled docs + live catalogs, searchable. One per platform (see
@@ -571,32 +607,65 @@ class GuideIndex:
     def __init__(self, platform=None, app=None) -> None:
         self.platform = platform
         self.app = app
-        self.docs: list[Section] = []
-        self.loaded: list[dict[str, Any]] = []
-        self.missing: list[dict[str, Any]] = []
+        self._docs: list[Section] = []
+        self._loaded: list[dict[str, Any]] = []
+        self._missing: list[dict[str, Any]] = []
+        self._docs_loaded = False
         self._live: list[Section] = []
         self._live_at = 0.0
-        self.reload_docs()
+
+    def _ensure_docs(self) -> None:
+        if not self._docs_loaded:
+            self.reload_docs()
+
+    @property
+    def docs(self) -> list[Section]:
+        self._ensure_docs()
+        return self._docs
+
+    @docs.setter
+    def docs(self, value: list[Section]) -> None:
+        self._docs = value
+        self._docs_loaded = True
+
+    @property
+    def loaded(self) -> list[dict[str, Any]]:
+        self._ensure_docs()
+        return self._loaded
+
+    @loaded.setter
+    def loaded(self, value: list[dict[str, Any]]) -> None:
+        self._loaded = value
+        self._docs_loaded = True
+
+    @property
+    def missing(self) -> list[dict[str, Any]]:
+        self._ensure_docs()
+        return self._missing
+
+    @missing.setter
+    def missing(self, value: list[dict[str, Any]]) -> None:
+        self._missing = value
+        self._docs_loaded = True
 
     # -- loading -------------------------------------------------------------
 
     def reload_docs(self) -> None:
-        self.docs, self.loaded, self.missing = [], [], []
+        docs: list[Section] = []
+        loaded: list[dict[str, Any]] = []
+        missing: list[dict[str, Any]] = []
         for slug, rel, title in BUNDLED_DOCS:
-            path = doc_path(rel)
             try:
-                text = path.read_text(encoding="utf-8", errors="replace")
+                secs, meta = _load_parsed_doc(slug, rel, title)
             except OSError as exc:
-                self.missing.append({"slug": slug, "file": Path(rel).name, "error": str(exc)})
+                missing.append({"slug": slug, "file": Path(rel).name, "error": str(exc)})
                 continue
-            secs = split_markdown(slug, title, text)
-            if slug == "handbook":
-                mark_release_history(secs)
-            self.docs.extend(secs)
-            self.loaded.append(
-                {"slug": slug, "file": Path(rel).name, "title": title,
-                 "sections": len(secs), "chars": len(text)}
-            )
+            docs.extend(secs)
+            loaded.append(dict(meta))
+        self._docs = docs
+        self._loaded = loaded
+        self._missing = missing
+        self._docs_loaded = True
 
     def live(self, *, force: bool = False) -> list[Section]:
         if self.platform is None:

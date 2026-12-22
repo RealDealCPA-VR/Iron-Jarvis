@@ -7,6 +7,16 @@ const nextConfig = {
   output: "standalone",
   // Lint is run separately; never let it block the production build proof.
   eslint: { ignoreDuringBuilds: true },
+  // No page uses next/image server optimization; disabling it lets standalone
+  // tracing omit ~28 MB of unused sharp/@img native binaries + typescript.
+  images: { unoptimized: true },
+  outputFileTracingExcludes: {
+    "*": [
+      "node_modules/@img/**",
+      "node_modules/sharp/**",
+      "node_modules/typescript/**",
+    ],
+  },
   // Tree-shake large barrel packages (lucide-react, simple-icons, framer-motion)
   // across every route without changing any rendered markup or behaviour.
   experimental: {

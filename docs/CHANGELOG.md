@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.788.0
+
+**Faster launch and smaller downloads.** This release speeds up opening Iron Jarvis and trims download size while keeping every offline feature and safety check intact.
+
 ## v1.787.0
 
 **Icon-only dock at the foot of the sidebar.** The dock at the bottom left of the sidebar (**Other tools**, **Terminals**, **Projects**, and **Settings**) is back to one clean row of icons with hover tooltips and no visible text labels, so the foot of the sidebar stays uncluttered.
@@ -77,7 +81,3 @@
 ## v1.763.1
 
 **A client's work stays here however another app names its folder, and a chart is "placed" only where the page shows it.** **Another app cannot get round the client check by naming a folder another way.** When Claude desktop, Claude Code or Codex hands Jarvis a task, asks for its result, starts a workflow or records a chat, Iron Jarvis now checks the folder where it really is, not only as the app wrote it.
-
-## v1.763.0
-
-**No more thick bar under the coding sessions.** After you archived a coding session, a thick grey bar could appear under the list of coding sessions, just above the icons at the foot of the sidebar.

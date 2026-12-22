@@ -5,6 +5,7 @@ import { ApiError, get } from "./api";
 import { cacheSet, cachedGet } from "./apiCache";
 import { useDaemonEpoch } from "./daemonEpoch";
 import { etagOf, isNotModified } from "./etag";
+import { withFreshGet } from "./getCoalesce";
 import { useDocumentVisible } from "./useDocumentVisible";
 
 export interface ApiState<T> {
@@ -56,10 +57,11 @@ function sharedGet<T>(
   if (flight && flight.promise === avoid) flight = undefined;
   if (!flight) {
     // The call forms are unchanged — ~70 suites mock `get` and some assert
-    // the exact arguments: one-argument unless we hold an ETag.
-    const promise: Promise<unknown> = ifNoneMatch
-      ? get<T>(path, { ifNoneMatch })
-      : get<T>(path);
+    // the exact arguments: one-argument unless we hold an ETag. Explicit
+    // reload() (`!join`) and stall-recovery ticks (`avoid !== null`) bypass
+    // api.ts's plain-GET coalescer so they always send a fresh wire request.
+    const issue = () => (ifNoneMatch ? get<T>(path, { ifNoneMatch }) : get<T>(path));
+    const promise: Promise<unknown> = !join || avoid !== null ? withFreshGet(path, issue) : issue();
     const fresh: Flight = { promise, waiters: 0 };
     flight = fresh;
     inflight.set(key, fresh);

@@ -795,6 +795,87 @@ def _db_is_corrupt(db_path: str | Path) -> bool:
 #: A valid SQLite database (or a 0-byte new file) begins with this 16-byte magic.
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 
+#: In-memory pre-migrated blank SQLite file bytes keyed by ``_schema_fingerprint()``.
+#: Holds ONLY raw bytes (never an Engine, connection, or Platform) so repeat
+#: fresh-DB boots (e.g. ~12,000 tests) copy a ready schema in ~2 ms instead of
+#: executing ~860 DDL/migration/index statements every time.
+_TEMPLATE_LOCK = threading.Lock()
+_BLANK_DB_TEMPLATES: dict[str, bytes] = {}
+_BLANK_DB_TEMPLATE_MAX = 4
+_ORIG_INIT_DB: Any = None
+_ORIG_RECONCILE_ADDITIVE: Any = None
+_ORIG_ENSURE_INDEXES: Any = None
+_ORIG_ENSURE_FTS: Any = None
+_ORIG_RUN_MIGRATIONS: Any = None
+_ORIG_CREATE_ALL: Any = None
+
+
+def _template_seed_allowed() -> bool:
+    """True only when no DDL/migration helper has been monkeypatched by a test."""
+    if _ORIG_INIT_DB is None:
+        return False
+    return (
+        init_db is _ORIG_INIT_DB
+        and _reconcile_additive_columns is _ORIG_RECONCILE_ADDITIVE
+        and _ensure_indexes is _ORIG_ENSURE_INDEXES
+        and _ensure_fts is _ORIG_ENSURE_FTS
+        and run_migrations is _ORIG_RUN_MIGRATIONS
+        and SQLModel.metadata.create_all == _ORIG_CREATE_ALL
+    )
+
+
+def _blank_db_bytes(fp: str) -> bytes | None:
+    """Return (building once per schema fingerprint) a migrated blank SQLite file."""
+    with _TEMPLATE_LOCK:
+        cached = _BLANK_DB_TEMPLATES.get(fp)
+    if cached is not None:
+        return cached
+    import tempfile
+
+    with _TEMPLATE_LOCK:
+        cached = _BLANK_DB_TEMPLATES.get(fp)
+        if cached is not None:
+            return cached
+        with tempfile.TemporaryDirectory(prefix="ij_db_tpl_") as td:
+            tpl_path = Path(td) / "template.db"
+            tpl_eng = make_engine(tpl_path)
+            try:
+                init_db(tpl_eng)
+                with tpl_eng.connect() as conn:
+                    conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+                    conn.exec_driver_sql("PRAGMA journal_mode=DELETE")
+            finally:
+                tpl_eng.dispose()
+            raw = tpl_path.read_bytes()
+        if len(_BLANK_DB_TEMPLATES) >= _BLANK_DB_TEMPLATE_MAX:
+            _BLANK_DB_TEMPLATES.clear()
+        _BLANK_DB_TEMPLATES[fp] = raw
+        return raw
+
+
+def _seed_blank_db(path: Path) -> bool:
+    """Seed a brand-new/empty DB path from the cached blank schema template."""
+    if not _template_seed_allowed():
+        return False
+    try:
+        if path.exists() and path.stat().st_size > 0:
+            return False
+    except OSError:
+        return False
+    try:
+        _register_search_models()
+        _register_profile_models()
+        _register_late_models()
+        fp = _schema_fingerprint()
+        raw = _blank_db_bytes(fp)
+        if not raw:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        return True
+    except Exception:  # noqa: BLE001 — fall back to standard create_all path
+        return False
+
 
 def open_db(db_path: str | Path) -> Engine:
     """Open + initialize the DB, self-healing a CONFIRMED-corrupt one so the daemon
@@ -824,7 +905,20 @@ def open_db(db_path: str | Path) -> Engine:
         if header != _SQLITE_MAGIC:
             quarantine_db(path, "not a SQLite database (bad header)")
 
+    seeded = False if is_mem else _seed_blank_db(path)
     engine = make_engine(db_path)
+    if seeded:
+        try:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO _ironjarvis_meta(key,value) VALUES(:k,:v) "
+                        "ON CONFLICT(key) DO UPDATE SET value=:v"
+                    ),
+                    {"k": OLDER_KEPT_SINCE_KEY, "v": datetime.now(timezone.utc).isoformat()},
+                )
+        except Exception:  # noqa: BLE001
+            pass
     err: BaseException | None = None
     try:
         init_db(engine)
@@ -1555,3 +1649,13 @@ def persist_event(engine: Engine, event: Event) -> None:
 
 def dumps(value: Any) -> str:
     return json.dumps(value, default=str)
+
+
+# Snapshot original function references for _template_seed_allowed() so any
+# test monkeypatching DDL/migration helpers bypasses the blank-DB seed.
+_ORIG_INIT_DB = init_db
+_ORIG_RECONCILE_ADDITIVE = _reconcile_additive_columns
+_ORIG_ENSURE_INDEXES = _ensure_indexes
+_ORIG_ENSURE_FTS = _ensure_fts
+_ORIG_RUN_MIGRATIONS = run_migrations
+_ORIG_CREATE_ALL = SQLModel.metadata.create_all

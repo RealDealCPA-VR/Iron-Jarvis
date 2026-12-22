@@ -2455,8 +2455,18 @@ function waitForDashboard(timeoutMs, intervalMs) {
           if (body.length < 256 * 1024) body += c; // cap: the marker is in <head>
         });
         res.on("end", () => {
-          if (/iron\s*jarvis/i.test(body)) resolve();
-          else retry("a different app answered on this port");
+          if (/iron\s*jarvis/i.test(body)) {
+            if (typeof onDashboardReady === "function") {
+              try {
+                onDashboardReady();
+              } catch {
+                /* prewarm never blocks the health gate */
+              }
+            }
+            resolve();
+          } else {
+            retry("a different app answered on this port");
+          }
         });
         res.on("error", () => retry());
       });
@@ -2832,9 +2842,105 @@ function clearUpdatePending() {
 // anything and, on damage, offers a one-click repair from the already-
 // downloaded installer instead of a crash loop.
 
-function verifyInstallIntegrity() {
+function installVerifiedStampFile() {
+  return userDataDir ? path.join(userDataDir, "install-verified.json") : "";
+}
+
+function readInstallManifestStat() {
+  try {
+    const p = integrity.manifestPath(RES_DIR);
+    const st = fs.statSync(p);
+    return { path: p, mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return null;
+  }
+}
+
+function matchesVerifiedStamp(manifestStat) {
+  if (!manifestStat) return null;
+  const stampFile = installVerifiedStampFile();
+  if (!stampFile) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(stampFile, "utf8"));
+    const curVer = safeAppVersion();
+    if (
+      raw &&
+      raw.version === curVer &&
+      raw.mtimeMs === manifestStat.mtimeMs &&
+      raw.size === manifestStat.size &&
+      typeof raw.checked === "number" &&
+      raw.checked > 0
+    ) {
+      return raw;
+    }
+  } catch {
+    /* absent or unreadable -> run full sync check */
+  }
+  return null;
+}
+
+function writeVerifiedStamp(manifestStat, checked) {
+  const stampFile = installVerifiedStampFile();
+  if (!stampFile || !manifestStat) return;
+  try {
+    fs.writeFileSync(
+      stampFile,
+      JSON.stringify({
+        version: safeAppVersion(),
+        mtimeMs: manifestStat.mtimeMs,
+        size: manifestStat.size,
+        checked,
+      }),
+      "utf8"
+    );
+  } catch {
+    /* non-fatal */
+  }
+}
+
+function verifyInstallIntegrityInBackground() {
+  if (!IS_PACKAGED || !integrity || typeof integrity.verifyManifestAsync !== "function") return;
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(integrity.manifestPath(RES_DIR), "utf8"));
+  } catch {
+    return;
+  }
+  integrity
+    .verifyManifestAsync(RES_DIR, manifest)
+    .then((res) => {
+      if (!res || res.ok) return;
+      const log = fileLogger("desktop");
+      log(
+        `[integrity] DAMAGED install (background check): ${res.missing.length} missing, ` +
+          `${res.mismatched.length} wrong-size (of ${res.checked} checked)\n`
+      );
+      for (const f of res.missing.slice(0, 20)) log(`[integrity] missing: ${f}\n`);
+      for (const f of res.mismatched.slice(0, 20)) log(`[integrity] wrong size: ${f}\n`);
+      try {
+        const stampFile = installVerifiedStampFile();
+        if (stampFile && fs.existsSync(stampFile)) fs.unlinkSync(stampFile);
+      } catch {
+        /* ignore */
+      }
+      if (!shuttingDown) handleCorruptInstall(res);
+    })
+    .catch(() => {
+      /* background check never crashes the app */
+    });
+}
+
+function verifyInstallIntegrity(opts = {}) {
   const clean = { ok: true, checked: 0, missing: [], mismatched: [] };
   if (!IS_PACKAGED || !integrity) return clean;
+  const manifestStat = readInstallManifestStat();
+  if (opts && opts.allowCached && manifestStat) {
+    const hit = matchesVerifiedStamp(manifestStat);
+    if (hit) {
+      setImmediate(verifyInstallIntegrityInBackground);
+      return { ok: true, checked: hit.checked, missing: [], mismatched: [], cached: true };
+    }
+  }
   let manifest;
   try {
     manifest = JSON.parse(fs.readFileSync(integrity.manifestPath(RES_DIR), "utf8"));
@@ -2842,7 +2948,9 @@ function verifyInstallIntegrity() {
     return clean; // pre-manifest install — nothing to verify against
   }
   const res = integrity.verifyManifest(RES_DIR, manifest);
-  if (!res.ok) {
+  if (res.ok) {
+    writeVerifiedStamp(manifestStat, res.checked);
+  } else {
     const log = fileLogger("desktop");
     log(
       `[integrity] DAMAGED install: ${res.missing.length} missing, ` +
@@ -3210,7 +3318,67 @@ function installSpellcheckMenu(win) {
   });
 }
 
+let mainWinReadyToShow = false;
+let mainWinShowAllowed = true;
+
+function revealMainWindow() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  mainWin.show();
+  if (loadingWin && !loadingWin.isDestroyed()) loadingWin.close();
+  loadingWin = null;
+}
+
+function notifyWindowDaemonReady(win) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.webContents
+      .executeJavaScript("window.dispatchEvent(new Event('ij-service-ready'))")
+      .catch(() => {});
+  } catch {
+    /* renderer not ready yet — it will poll on mount */
+  }
+}
+
+function prewarmMainWindow() {
+  if (START_HIDDEN || shuttingDown || bootComplete || (mainWin && !mainWin.isDestroyed())) return;
+  createMainWindow({ prewarm: true });
+}
+
+function discardPrewarmedMainWindow() {
+  if (!mainWin || mainWin.isDestroyed() || mainWinShowAllowed) return;
+  const win = mainWin;
+  mainWin = null;
+  mainWinReadyToShow = false;
+  mainWinShowAllowed = true;
+  try {
+    win.destroy();
+  } catch {
+    /* already gone */
+  }
+}
+
+function onDashboardReady() {
+  prewarmMainWindow();
+}
+
 function createMainWindow() {
+  const opts = arguments[0] || {};
+  const prewarm = !!(opts && opts.prewarm);
+  // Promoting a window that was pre-warmed while the daemon finished booting:
+  // Chromium + Next.js + React are already loaded, so reveal immediately and
+  // notify the renderer that the daemon is ready.
+  if (!prewarm && mainWin && !mainWin.isDestroyed()) {
+    mainWinShowAllowed = true;
+    notifyWindowDaemonReady(mainWin);
+    if (mainWinReadyToShow) revealMainWindow();
+    if (pendingProtocolPath) {
+      mainWin.loadURL(`${DASHBOARD_URL}${pendingProtocolPath}`);
+      pendingProtocolPath = "";
+    }
+    return;
+  }
+  mainWinReadyToShow = false;
+  mainWinShowAllowed = !prewarm;
   const { bounds, center } = initialBounds();
 
   mainWin = new BrowserWindow({
@@ -3256,9 +3424,8 @@ function createMainWindow() {
   watchMainForQuickSigns(mainWin);
 
   mainWin.once("ready-to-show", () => {
-    mainWin.show();
-    if (loadingWin && !loadingWin.isDestroyed()) loadingWin.close();
-    loadingWin = null;
+    mainWinReadyToShow = true;
+    if (mainWinShowAllowed) revealMainWindow();
   });
 
   // Safety net for the token: if the preload's localStorage write didn't take
@@ -3378,6 +3545,8 @@ function createMainWindow() {
 
   mainWin.on("closed", () => {
     mainWin = null;
+    mainWinReadyToShow = false;
+    mainWinShowAllowed = true;
     // v1.361.0 (lane 11A): closed to the tray, ONE pop-out speaks for the app.
     announcePopoutSpeaker();
   });
@@ -10314,8 +10483,10 @@ async function startup() {
     // under the crash supervisor (auto-restart with backoff).
     //
     // FIRST: the install-integrity gate. A half-extracted update must repair,
-    // not boot into a crash loop (the v1.124.0 incident).
-    const integrityResult = verifyInstallIntegrity();
+    // not boot into a crash loop (the v1.124.0 incident). A post-update boot
+    // always verifies synchronously; a repeat boot of an already-verified
+    // install checks its stamp and verifies asynchronously in the background.
+    const integrityResult = verifyInstallIntegrity({ allowCached: !pendingUpdate });
     if (!integrityResult.ok) {
       handleCorruptInstall(integrityResult);
       return;
@@ -10463,6 +10634,7 @@ async function startup() {
   try {
     if (daemonGate.status === "rejected") throw daemonGate.reason;
   } catch (err) {
+    discardPrewarmedMainWindow();
     // A failed health gate on a DAMAGED install (e.g. files were still being
     // extracted when the pre-spawn check ran) routes to repair, not the
     // generic port-conflict message.
@@ -10519,6 +10691,7 @@ async function startup() {
   // window and no splash to focus (the --hidden case) — that launch was the
   // user asking for the app, so open it now rather than staying invisible.
   if (START_HIDDEN && !showWindowWhenReady) {
+    discardPrewarmedMainWindow();
     // Login boot: stay in the tray — the window is created on demand (tray
     // click / hotkey / second launch). Close the splash if one exists.
     if (loadingWin && !loadingWin.isDestroyed()) loadingWin.close();

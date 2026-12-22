@@ -154,6 +154,20 @@ export class EventsHub {
     this.connected = false;
   }
 
+  /** Immediately retry connecting when the desktop shell signals that the
+   *  daemon is ready (eliminates the up-to-2.5s reconnect wait on pre-warmed
+   *  startup windows). No-op if already connected or actively connecting. */
+  reconnectNow() {
+    if (this.listeners.size === 0 || this.connected) return;
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
+    if (this.retry) {
+      clearTimeout(this.retry);
+      this.retry = null;
+    }
+    this.attempts = 0;
+    this.connect();
+  }
+
   private setConnected(value: boolean) {
     if (this.connected === value) return;
     this.connected = value;
@@ -179,6 +193,12 @@ export function EventsProvider({ children, hub }: { children?: ReactNode; hub?: 
   if (!ref.current) ref.current = hub ?? new EventsHub();
   const owned = ref.current;
   useEffect(() => owned.subscribe({}), [owned]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onReady = () => owned.reconnectNow();
+    window.addEventListener("ij-service-ready", onReady);
+    return () => window.removeEventListener("ij-service-ready", onReady);
+  }, [owned]);
   return createElement(EventsContext.Provider, { value: owned }, children);
 }
 

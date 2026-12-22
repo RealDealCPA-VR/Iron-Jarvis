@@ -288,6 +288,25 @@ def _not_playwright_node(entry) -> bool:
     names = [str(part).replace("\\", "/").lower() for part in entry[:2]]
     return not any(n.endswith("playwright/driver/node.exe") for n in names)
 
+
+_BLOAT_KEEP_PREFIXES = ("iron_jarvis/", "ijdocs/", "playwright/", "vosk/", "winpty/", "magika/", "onnxruntime/")
+_BLOAT_DIR_PARTS = frozenset(("tests", "testing", "benchmarks", "examples"))
+_BLOAT_EXTS = (".pyi", ".pxd", ".pyx", ".c", ".h", ".hpp")
+
+
+def _not_bloat_data(entry) -> bool:
+    """Drop non-runtime third-party test suites, type stubs, and C headers from
+    a.datas so updates extract and scan fewer files with zero behaviour change."""
+    dest = str(entry[0]).replace("\\", "/").lower()
+    if dest.startswith(_BLOAT_KEEP_PREFIXES):
+        return True
+    parts = dest.split("/")
+    if any(p in _BLOAT_DIR_PARTS for p in parts[:-1]):
+        return False
+    if dest.endswith(_BLOAT_EXTS):
+        return False
+    return True
+
 # --- The SEALED ROOM (next leaps 29-a) ----------------------------------------
 # Night tasks' commands run in a room driven through the `docker` / `podman`
 # CLI as a child process (sandbox/room.py): nothing to bundle, and the docker
@@ -332,8 +351,10 @@ a = Analysis(
     optimize=0,
 )
 
-# v1.376.0 review (item 8): no node.exe of Playwright's (see above).
+# v1.376.0 review (item 8): no node.exe of Playwright's (see above), and strip
+# non-runtime third-party test suites/headers/stubs to keep installs lean.
 a.datas = [e for e in a.datas if _not_playwright_node(e)]
+a.datas = [e for e in a.datas if _not_bloat_data(e)]
 a.binaries = [e for e in a.binaries if _not_playwright_node(e)]
 
 pyz = PYZ(a.pure)

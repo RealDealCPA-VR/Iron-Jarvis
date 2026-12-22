@@ -3441,7 +3441,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
             except Exception:  # noqa: BLE001 — shutdown never raises
                 pass
 
+    from .route_cache import CachedAPIRoute
+
     app = FastAPI(title="Iron Jarvis", version=__version__, lifespan=lifespan)
+    app.router.route_class = CachedAPIRoute
     # Optional bearer-token auth (env IRONJARVIS_TOKEN) — required for a public
     # deployment; no-op locally.
     from .auth import (

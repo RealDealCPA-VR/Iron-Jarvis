@@ -228,7 +228,18 @@ exports.default = async function afterPack(context, deps = {}) {
     console.warn(`[afterPack] standalone node_modules missing (${src}) — did the dashboard build run?`);
     return;
   }
-  fs.cpSync(src, dst, { recursive: true, dereference: true, force: true });
+  const SKIP_STANDALONE_PKGS = new Set(["typescript", "sharp", "@img"]);
+  fs.cpSync(src, dst, {
+    recursive: true,
+    dereference: true,
+    force: true,
+    filter: (sourcePath) => {
+      const rel = path.relative(src, sourcePath).replace(/\\/g, "/");
+      if (!rel) return true;
+      const top = rel.split("/")[0];
+      return !SKIP_STANDALONE_PKGS.has(top);
+    },
+  });
   const ok = fs.existsSync(path.join(dst, "next"));
   console.log(`[afterPack] staged dashboard node_modules -> ${dst} (next present: ${ok})`);
   if (!ok) throw new Error("[afterPack] node_modules/next did not land — dashboard would not boot");
