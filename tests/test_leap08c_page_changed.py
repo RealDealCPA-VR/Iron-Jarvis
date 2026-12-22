@@ -225,6 +225,33 @@ async def test_a_paused_goals_page_is_not_read_and_the_loop_runs_only_while_one_
         await waker.stop()
 
 
+async def test_settle_waits_for_cross_thread_refresh_started_by_create_goal(desk, monkeypatch):
+    """v1.788.1: create_goal runs store.create on a worker thread, so
+    note_changed queues refresh() cross-thread; settle() must wait for that
+    refresh even when _waking_goals is slow on a busy Linux runner."""
+    import time
+
+    _app, p, _clock = desk
+    real_wg = W._waking_goals
+
+    def slow_wg(eng):
+        time.sleep(0.05)
+        return real_wg(eng)
+
+    monkeypatch.setattr(W, "_waking_goals", slow_wg)
+    pages = _Pages()
+    waker = W.GoalWaker(p, reader=pages)
+    waker.start(asyncio.get_running_loop())
+    try:
+        await waker.settle()
+        assert not waker.loop_running()
+        await _goal(p)
+        await waker.settle()
+        assert waker.loop_running(), "settle() returned before cross-thread refresh armed the loop"
+    finally:
+        await waker.stop()
+
+
 async def test_a_page_that_cannot_be_read_says_so_and_wakes_nothing(desk, monkeypatch):
     app, p, clock = desk
     monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))

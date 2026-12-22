@@ -1022,6 +1022,8 @@ class GoalWaker:
         self._task: "asyncio.Task | None" = None
         self._wake: "asyncio.Event | None" = None
         self._jobs: set = set()
+        self._thread_lock = threading.Lock()
+        self._thread_futs: set = set()
         self._hub_off: dict[str, Callable[[], None]] = {}
         #: The kinds the armed goals wake on, and whether any loop work is
         #: owed (a page watched by an active goal, or a held start).
@@ -1062,6 +1064,10 @@ class GoalWaker:
             self._jobs.add(fut)
             fut.add_done_callback(self._jobs.discard)
 
+    def _drop_thread_fut(self, fut: Any) -> None:
+        with self._thread_lock:
+            self._thread_futs.discard(fut)
+
     def note_changed(self, db_engine: Any, goal_id: str) -> None:
         """A goal's wake or state changed (any thread): look again."""
         loop = self._loop
@@ -1075,9 +1081,13 @@ class GoalWaker:
             self._job(asyncio.ensure_future(self.refresh()))
         else:
             try:
-                asyncio.run_coroutine_threadsafe(self.refresh(), loop)
+                cfut = asyncio.run_coroutine_threadsafe(self.refresh(), loop)
             except RuntimeError:  # the loop closed
                 pass
+            else:
+                with self._thread_lock:
+                    self._thread_futs.add(cfut)
+                cfut.add_done_callback(self._drop_thread_fut)
 
     async def refresh(self) -> None:
         """Read which goals wake on what; arm the hub and the loop to match.
@@ -1358,7 +1368,15 @@ class GoalWaker:
         return out
 
     async def settle(self) -> None:
-        """Tests: wait for every try this waker started."""
+        """Tests: wait for every try and refresh this waker started (including
+        cross-thread refreshes queued from worker threads via note_changed)."""
         from ..core.tasks import drain_tasks
 
-        await drain_tasks(self._jobs)
+        for _ in range(32):
+            await drain_tasks(self._jobs)
+            with self._thread_lock:
+                pending = [f for f in self._thread_futs if not f.done()]
+            if not pending and not self._jobs:
+                return
+            if pending:
+                await asyncio.gather(*(asyncio.wrap_future(f) for f in pending), return_exceptions=True)
