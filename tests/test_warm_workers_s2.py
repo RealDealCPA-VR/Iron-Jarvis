@@ -77,6 +77,15 @@ def _wait_dead(pid: int, limit: float = 5.0) -> bool:
     return not _pid_alive(pid)
 
 
+def _wait_until(predicate, limit: float = 5.0) -> bool:
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return bool(predicate())
+
+
 def _fake_warm_worker_script(tmp_path: Path, name: str, *, crash_on_op: str = "") -> list[str]:
     """A lightweight warm JSON-lines worker script that returns its PID and
     echoes request metadata so tests can verify PID reuse, crash recovery,
@@ -144,6 +153,7 @@ def _fake_warm_worker_script(tmp_path: Path, name: str, *, crash_on_op: str = ""
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="local_ocr.recognize_many checks win32")
 def test_local_ocr_reuses_same_worker_pid_uses_image_paths_recovers_and_closes(tmp_path, monkeypatch):
     argv = _fake_warm_worker_script(tmp_path, "fake_ocr")
     monkeypatch.setattr(LO, "_worker_argv", lambda: argv)
@@ -180,6 +190,39 @@ def test_local_ocr_reuses_same_worker_pid_uses_image_paths_recovers_and_closes(t
         LO.close_worker()
 
 
+def test_local_ocr_pool_reuses_pid_recovers_on_kill_and_closes(tmp_path, monkeypatch):
+    """Cross-platform warm pool pin: PID reuse, external kill recovery (with
+    automatic zombie reaping on POSIX), and clean close_worker() teardown."""
+    argv = _fake_warm_worker_script(tmp_path, "fake_ocr_pool")
+    monkeypatch.setattr(LO, "_worker_argv", lambda: argv)
+    monkeypatch.setattr(LO, "WORKER_START_S", 5.0)
+    LO.close_worker()
+    try:
+        r1 = LO._ask_worker({"op": "ping"}, 5.0)
+        r2 = LO._ask_worker({"op": "ping"}, 5.0)
+        assert r1 and r2 and r1["ok"] is True and r2["ok"] is True
+        pid1 = r1["pid"]
+        assert r2["pid"] == pid1 and _pid_alive(pid1)
+
+        proc1 = LO._POOL._child.proc
+        procs.kill_tree(proc1)
+        assert _wait_dead(pid1)
+        assert _wait_until(lambda: proc1.returncode is not None and LO._POOL._child is None, limit=3.0)
+
+        r3 = LO._ask_worker({"op": "ping"}, 5.0)
+        assert r3 and r3["ok"] is True
+        pid3 = r3["pid"]
+        assert pid3 != pid1 and _pid_alive(pid3)
+
+        stopped = LO.close_worker()
+        assert len(stopped) == 1
+        assert _wait_dead(pid3)
+        assert _wait_dead(stopped[0])
+        assert not LO._POOL.running()
+    finally:
+        LO.close_worker()
+
+
 def test_local_ocr_recovers_when_warm_worker_exits_on_idle(tmp_path, monkeypatch):
     argv = _fake_warm_worker_script(tmp_path, "fake_ocr_idle")
     monkeypatch.setattr(LO, "_worker_argv", lambda: argv)
@@ -190,8 +233,13 @@ def test_local_ocr_recovers_when_warm_worker_exits_on_idle(tmp_path, monkeypatch
         r1 = LO._ask_worker({"op": "ping"}, 5.0)
         assert r1 and r1["ok"] is True
         pid1 = r1["pid"]
-        # Wait for worker's own idle watchdog to exit cleanly.
+        proc1 = LO._POOL._child.proc
+        # Wait for worker's own idle watchdog to exit cleanly AND be reaped
+        # by the reader thread (prevents POSIX zombies on Linux/macOS).
         assert _wait_dead(pid1, limit=5.0), "warm OCR worker did not exit on idle timeout"
+        assert _wait_until(lambda: proc1.returncode is not None and LO._POOL._child is None, limit=3.0), (
+            "idle-exited warm OCR worker was not reaped and cleared from pool"
+        )
         # Next call automatically spawns a fresh worker.
         r2 = LO._ask_worker({"op": "ping"}, 5.0)
         assert r2 and r2["ok"] is True and r2["pid"] != pid1
@@ -251,14 +299,16 @@ def test_ocr_worker_reuses_event_loop_caches_engine_and_accepts_image_path_and_b
 def test_real_ocr_worker_subprocess_reuses_pid_and_exits_on_idle(monkeypatch):
     """Drives the REAL ``iron_jarvis.ocr_worker`` module (ping op, no WinRT
     required) to verify real subprocess PID reuse + idle auto-exit."""
-    monkeypatch.setenv("IRONJARVIS_WORKER_IDLE_S", "0.3")
+    monkeypatch.setenv("IRONJARVIS_WORKER_IDLE_S", "0.5")
     LO.close_worker()
     try:
         r1 = LO._ask_worker({"op": "ping"}, 10.0)
         r2 = LO._ask_worker({"op": "ping"}, 10.0)
         assert r1 and r2 and r1["ok"] is True and r2["ok"] is True
         assert r1["pid"] == r2["pid"]
+        proc = LO._POOL._child.proc
         assert _wait_dead(r1["pid"], limit=5.0)
+        assert _wait_until(lambda: proc.returncode is not None and LO._POOL._child is None, limit=3.0)
     finally:
         LO.close_worker()
 
@@ -417,14 +467,16 @@ def test_real_desktop_worker_serve_and_idle_exit():
 
 def test_audio_worker_reuses_warm_pid_exits_on_idle_and_caches_vosk_model(monkeypatch):
     # (a) Real audio_worker subprocess reuses PID across consecutive requests and exits on idle.
-    monkeypatch.setenv("IRONJARVIS_WORKER_IDLE_S", "0.3")
+    monkeypatch.setenv("IRONJARVIS_WORKER_IDLE_S", "0.5")
     AW.close_worker()
     try:
         r1 = AW.ask_warm({"op": "ping"}, timeout=10.0)
         r2 = AW.ask_warm({"op": "ping"}, timeout=10.0)
         assert r1 and r2 and r1["ok"] is True and r2["ok"] is True
         assert r1["pid"] == r2["pid"]
+        proc = AW._POOL._child.proc
         assert _wait_dead(r1["pid"], limit=5.0)
+        assert _wait_until(lambda: proc.returncode is not None and AW._POOL._child is None, limit=3.0)
     finally:
         AW.close_worker()
 

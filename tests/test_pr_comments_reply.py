@@ -53,8 +53,10 @@ UNSAFE = 'Thanks! 100% "done" ^ & | < > — ok\r\nsecond line'
 def _no_real_gh(monkeypatch):
     no_real_gh(monkeypatch)
     W._ANSWER_RUNS.clear()
+    W._SAYING.clear()
     yield
     W._ANSWER_RUNS.clear()
+    W._SAYING.clear()
     B.forget_gh_state()
 
 
@@ -81,6 +83,17 @@ async def _answer_all(app, sid: str, ids: list[str]) -> None:
     run = W._ANSWER_RUNS.get(sid)
     assert run is not None and run.task is not None
     await asyncio.wait_for(asyncio.shield(run.task), 180.0)
+    # The closing line is written in a background task (_say_when_free in
+    # W._SETTLING) and answering_run stays True (W._SAYING) until that task
+    # completes and its done callback runs. Wait for it so callers checking
+    # view["_"]["answering_run"] do not race the background writer.
+    pending = [t for t in list(W._SETTLING) if not t.done()]
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), 30.0)
+    for _ in range(100):
+        if not W.answer_closing(sid):
+            break
+        await asyncio.sleep(0.01)
 
 
 def _remote(w: dict) -> str:

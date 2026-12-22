@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.784.0 (2026-11-19).*
+holds itself to. Current as of v1.785.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,16 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Calmer chat, visible updates, instant theme switching, and cleaner Projects (v1.785.0)
+
+This release keeps Iron Jarvis's exact layout — **Chat | Code** at the top, the four-place sidebar, and **Projects** and **Settings** at the bottom-left — while making everyday chat, updates, theme switching, Quick Ask, and projects feel smoother and easier to read.
+
+**Visible in-app updates and instant theme switching.** When a new version finishes downloading, an update pill appears right in the app (in the sidebar foot and the top bar when the sidebar is collapsed) so you can click **Restart to update** without hunting through Settings. Switching between **Dark**, **Light**, and **System** now updates every screen immediately without waiting for a reload.
+
+**Calmer chat, multiline Quick Ask, and a unified Projects workspace.** Chat replies, work lines, memory popovers, model menus, and the sample-mode strip are quieter and easier to scan, while keeping **Chat** and **Code** right where they belong. **Quick Ask** (`Ctrl+Shift+Space`) now accepts multiline prompts (`Shift+Enter`), copies answers in one click, and jumps straight to the full chat. **Projects** opens on a unified workspace with overview, chats, files, and memory in one clean flow, **Settings** sections sync cleanly with the page URL, and idle background helpers (OCR, audio, Office, and desktop) are reaped cleanly as soon as they exit on Linux and macOS.
 
 ---
 

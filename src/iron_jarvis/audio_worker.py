@@ -614,11 +614,12 @@ def _worker_argv() -> list[str]:
 
 
 class _Child:
-    def __init__(self, proc: Any, argv: list[str]) -> None:
+    def __init__(self, proc: Any, argv: list[str], on_eof: Any = None) -> None:
         self.proc = proc
         self.argv = argv
         self.lines: "queue.Queue[bytes | None]" = queue.Queue()
         self.fresh = True
+        self._on_eof = on_eof
         threading.Thread(target=self._read, name="audio-worker-out", daemon=True).start()
 
     def _read(self) -> None:
@@ -629,6 +630,15 @@ class _Child:
             pass
         finally:
             self.lines.put(None)
+            try:
+                self.proc.wait(timeout=REAP_S)
+            except Exception:  # noqa: BLE001
+                pass
+            if self._on_eof is not None:
+                try:
+                    self._on_eof(self)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def alive(self) -> bool:
         try:
@@ -657,7 +667,8 @@ class AudioWorkerPool:
 
         pid = getattr(child.proc, "pid", None)
         try:
-            procs.kill_tree(child.proc)
+            if sys.platform == "win32" or child.alive():
+                procs.kill_tree(child.proc)
             try:
                 child.proc.wait(timeout=REAP_S)
             except Exception:  # noqa: BLE001
@@ -674,6 +685,12 @@ class AudioWorkerPool:
                 except Exception:  # noqa: BLE001
                     pass
         return [int(pid)] if pid else []
+
+    def _reap_if_current(self, child: _Child) -> None:
+        with self._lock:
+            if self._child is child:
+                self._child = None
+                self._end(child)
 
     def _on_end_all(self, session_id: "str | None") -> list[int]:
         return self.close() if session_id is None else []
@@ -692,7 +709,7 @@ class AudioWorkerPool:
             stderr=subprocess.DEVNULL,
         )
         self.started += 1
-        return _Child(proc, cmd)
+        return _Child(proc, cmd, on_eof=self._reap_if_current)
 
     def _read_answer(self, child: _Child, budget: float) -> dict[str, Any]:
         end = time.monotonic() + budget
