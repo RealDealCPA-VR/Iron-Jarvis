@@ -316,6 +316,79 @@ def test_b1_may_reach_fails_closed_on_unverifiable_url_handles_ports_and_offload
     assert "could not be verified" in deny_no_reg.lower()
 
 
+def test_b1_local_only_rest_call_honors_card_approval_while_enforcing_unapproved_and_sealed(
+    tmp_path: Path,
+) -> None:
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    home = Path(platform.config.home)
+    add_hookup(platform, name="Acme CRM", base_url="https://api.acme.example")
+    rest_tool = platform.registry.get("rest_call")
+    assert rest_tool is not None
+
+    called: list[str] = []
+    rest_tool._call_blocking = lambda sid, m, p, b: (  # type: ignore[method-assign]
+        called.append(p)
+        or {"ok": True, "status": 200, "reason": "OK", "text": "ok", "content_type": "text/plain"}
+    )
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    ctx = ToolContext(
+        workspace=ws,
+        session_id="s-lo-card",
+        agent_run_id="r-lo-card",
+        config=platform.config,
+        event_bus=platform.event_bus,
+        engine=platform.engine,
+    )
+
+    with egress.local_only_scope(True):
+        # (a) Unapproved rest_call in Local-only mode (card_allow=None) is blocked.
+        res_unapproved = asyncio.run(
+            platform.registry.invoke(
+                "rest_call",
+                {"service": "Acme CRM", "path": "/contacts"},
+                ctx,
+                platform.permissions,
+                session_allow=["rest_call"],
+            )
+        )
+        assert res_unapproved.ok is False
+        assert "local only" in (res_unapproved.error or "").lower()
+        assert called == []
+
+        # (b) Explicitly card-approved rest_call (card_allow={"rest_call"}) is allowed when no Sealed policy exists.
+        res_approved = asyncio.run(
+            platform.registry.invoke(
+                "rest_call",
+                {"service": "Acme CRM", "path": "/contacts"},
+                ctx,
+                platform.permissions,
+                session_allow=["rest_call"],
+                card_allow={"rest_call"},
+            )
+        )
+        assert res_approved.ok is True, res_approved.error
+        assert called == ["/contacts"]
+
+        # (c) Even with card_allow={"rest_call"}, an explicit P6 Sealed policy STILL blocks it!
+        reach.set_reach(home, "web_service", "acme_crm", "sealed", approved=True)
+        res_sealed = asyncio.run(
+            platform.registry.invoke(
+                "rest_call",
+                {"service": "Acme CRM", "path": "/contacts"},
+                ctx,
+                platform.permissions,
+                session_allow=["rest_call"],
+                card_allow={"rest_call"},
+            )
+        )
+        assert res_sealed.ok is False
+        assert "sealed" in (res_sealed.error or "").lower()
+        assert called == ["/contacts"]
+
+
 # --------------------------------------------------------------------------- #
 # B2 — /plugins reads ConnectionRegistry.status() (not missing list_all())
 # --------------------------------------------------------------------------- #

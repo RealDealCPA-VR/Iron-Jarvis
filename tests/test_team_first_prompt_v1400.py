@@ -74,6 +74,14 @@ REGENERATED AGAIN, v1.636.0: the ``edit_file`` and ``multi_edit`` descriptions s
 block's first and last line may be "a line or two each" (they said "one line
 each"). Checked in the diff of the capture: those words only.
 
+REGENERATED AGAIN, v1.789.1 (Phase 1 B6, ``tests/test_review_phase1_v1789.py``):
+the ``CLAUDE`` dialect's ``Edit`` and ``MultiEdit`` specs and the ``QWEN``
+dialect's ``edit`` spec gain ``start`` / ``end`` / ``near_line`` span-edit
+parameters (``old_string`` no longer required), and ``QWEN``'s system prompt
+gains its one-sentence span-edit hint ("To replace a block of several lines,
+give edit start and end instead of retyping old_string."). Checked in the diff
+of the capture: nothing else moved.
+
 REGENERATED AGAIN (the care lines, ``tests/test_harness_prompt_care.py``).
 Checked before it was written, by taking the additions back out of the new
 capture and comparing with the v1.425.0 one: every key's system prompt

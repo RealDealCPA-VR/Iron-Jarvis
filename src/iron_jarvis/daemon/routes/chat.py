@@ -8047,6 +8047,7 @@ async def chat_stream(
                         not _unarmed and _ask_first(tc)
                         and _mode is not PermissionMode.DENY
                     )
+                    _plan["local_ask"] = bool(_local_ask)
                     # v1.367.0 (IJ harness Phase 4): the plan door
                     # (exit_plan_mode) cards in EVERY posture, alone, once —
                     # the v1.350.0 approve_plan rules. MIRROR NOTE:
@@ -8945,7 +8946,16 @@ async def chat_stream(
                                 else frozenset(card_grants | _p["card_once"])
                             )}
                             if _held(d.platform, tc.name, ctx)
-                            else {}
+                            else (
+                                # v1.789.1: an explicitly approved once-only Local-only
+                                # card (e.g. rest_call in a Local-only chat) conveys its
+                                # per-call consent into ToolRegistry.invoke so
+                                # kits/reach honors the user's explicit approval while
+                                # still blocking unapproved calls and P6 Sealed policies.
+                                {"card_allow": frozenset(_p["card_once"])}
+                                if _p.get("local_ask") and _p.get("carded") and _p["card_once"]
+                                else {}
+                            )
                         ),
                         # v1.246.0 — lock-step with chat_turn.
                         deadline_s=chat_tool_deadline(d.platform),

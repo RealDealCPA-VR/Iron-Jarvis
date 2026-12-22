@@ -1339,6 +1339,7 @@ class ToolRegistry:
                             tool,
                             _args_dict,
                             local_only=_is_local_only,
+                            card_approved=bool(card_allow and name in card_allow),
                         )
                         if _reach_deny:
                             deny_reason, deny_label = _reach_deny, "outside allowed reach"

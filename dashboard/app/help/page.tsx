@@ -54,14 +54,14 @@ function canonicalHref(href: string): string {
   return to ? relocatedHref(to.base, {}, to.extra) : href;
 }
 
-function surfaceCard(href: string, descOverride?: string): Subsystem | null {
+function surfaceCard(href: string, opts?: { desc?: string }): Subsystem | null {
   const s = surfaceFor(href);
   if (!s) return null;
   return {
     href: canonicalHref(s.href),
     title: s.label,
     icon: s.icon,
-    desc: descOverride ?? s.blurb,
+    desc: opts?.desc ?? s.blurb,
   };
 }
 
@@ -70,19 +70,18 @@ function surfaceCard(href: string, descOverride?: string): Subsystem | null {
 // hero surfaces lead (pinned by help-v1198.test.tsx).
 const SUBSYSTEMS: Subsystem[] = [
   ...[
-    surfaceCard(
-      "/chat",
-      "One surface for everything — ask, attach files, type / for skills; big tasks escalate themselves.",
-    ),
-    surfaceCard(
-      "/projects",
-      "A home for each piece of work: a brief, instructions, a real folder and saved knowledge that every chat and task inside it starts from.",
-    ),
-    surfaceCard("/terminals", BUILD_BLURB),
-    surfaceCard(
-      "/creative",
-      "Generate images, video, music and speech; browse it all in a library.",
-    ),
+    surfaceCard("/chat", {
+      desc: "One surface for everything — ask, attach files, type / for skills; big tasks escalate themselves.",
+    }),
+    surfaceCard("/projects", {
+      desc: "A home for each piece of work: a brief, instructions, a real folder and saved knowledge that every chat and task inside it starts from.",
+    }),
+    surfaceCard("/terminals", {
+      desc: BUILD_BLURB,
+    }),
+    surfaceCard("/creative", {
+      desc: "Generate images, video, music and speech; browse it all in a library.",
+    }),
     surfaceCard("/plugins"),
     surfaceCard("/improvements"),
     surfaceCard("/you"),

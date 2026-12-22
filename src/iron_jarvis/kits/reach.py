@@ -318,6 +318,7 @@ def check_tool_reach(
     args: dict[str, Any] | None,
     *,
     local_only: bool = False,
+    card_approved: bool = False,
 ) -> str | None:
     """Enforce P6 reach policy and Local-only network refusal at ``ToolRegistry.invoke``.
 
@@ -333,14 +334,17 @@ def check_tool_reach(
         return None
 
     policies = _effective_policies(home, kind, item_id)
-    # Local only blocks any remote / network-reaching extension or web service by name.
+    # Local only blocks any remote / network-reaching extension or web service by name,
+    # except a web_service call the user just explicitly approved via its once-only
+    # Local-only card (explicit P6 reach policies below still enforce even then).
     if local_only:
-        is_remote_tool = bool(getattr(tool, "remote_http", False)) or kind == "web_service"
-        any_net_policy = any(p.get("level") == "may_reach" and p.get("hosts") for p in policies)
-        if is_remote_tool or any_net_policy:
-            return f"'{item_id}' reaches the network and cannot run in Local only mode."
-        if _extract_hosts(args):
-            return f"'{item_id}' tried to reach a network address during Local only mode and was stopped."
+        if not (kind == "web_service" and card_approved):
+            is_remote_tool = bool(getattr(tool, "remote_http", False)) or kind == "web_service"
+            any_net_policy = any(p.get("level") == "may_reach" and p.get("hosts") for p in policies)
+            if is_remote_tool or any_net_policy:
+                return f"'{item_id}' reaches the network and cannot run in Local only mode."
+            if _extract_hosts(args):
+                return f"'{item_id}' tried to reach a network address during Local only mode and was stopped."
 
     if not policies:
         return None
