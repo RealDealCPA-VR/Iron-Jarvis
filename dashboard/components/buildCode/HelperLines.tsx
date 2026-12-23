@@ -12,6 +12,7 @@
  * on a helper.
  */
 
+import { memo } from "react";
 import { helperStateWords, type CodeHelper, type CodeSessionView } from "@/lib/buildApp";
 
 const OPEN =
@@ -23,7 +24,7 @@ function stateTone(state: CodeHelper["state"]): string {
   return "text-zinc-500";
 }
 
-export function HelperLines({
+export const HelperLines = memo(function HelperLines({
   helpers,
   handedFrom,
   onOpen,
@@ -72,4 +73,4 @@ export function HelperLines({
       ))}
     </div>
   );
-}
+});

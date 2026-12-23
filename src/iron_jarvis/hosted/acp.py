@@ -48,11 +48,13 @@ from .events import (
     OUTPUT_CHARS,
     TEXT_CHARS,
     clip,
+    clip_tail,
     make,
     make_done,
     one_line,
     unified_new_file,
     unified_replace,
+    with_full,
 )
 
 def _hint(command: dict[str, Any]) -> str:
@@ -65,8 +67,8 @@ def _hint(command: dict[str, Any]) -> str:
 #: The ACP version both drivers speak (opencode 1.18.18 and grok 1.0.70 answer 1).
 PROTOCOL_VERSION = 1
 REQUEST_TIMEOUT_S = 60.0
-#: A running command's output is redrawn at most this often.
-UPDATE_EVERY_S = 1.0
+#: A running command's output is redrawn at most 4 times a second (matches Claude/Codex).
+UPDATE_EVERY_S = 0.25
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                ".webp": "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -141,11 +143,33 @@ def tool_title(name: str, kind: str, args: dict[str, Any]) -> str:
     return f"Use {name}" if name else "Use a tool"
 
 
-def _input_line(args: Any) -> str:
+def _input_json(args: Any) -> str:
     try:
-        return clip(json.dumps(args, ensure_ascii=False, sort_keys=True), INPUT_CHARS)
+        return json.dumps(args, ensure_ascii=False, sort_keys=True)
     except (TypeError, ValueError):
         return ""
+
+
+def _input_line(args: Any) -> str:
+    return clip(_input_json(args), INPUT_CHARS)
+
+
+def _clip_output_tail(out: str) -> str:
+    """Masked tail of a long output (keeps the final lines/error, bounded work)."""
+    if len(out) <= OUTPUT_CHARS * 4:
+        return clip_tail(out, OUTPUT_CHARS)
+    res = clip_tail(out[-(OUTPUT_CHARS * 4):], OUTPUT_CHARS)
+    return res if res.startswith("…") else ("…" + res[-(OUTPUT_CHARS - 1):])
+
+
+def _parent_of(u: dict[str, Any]) -> str:
+    """The helper step id an ACP tool update belongs to, when reported."""
+    meta = u.get("_meta") if isinstance(u.get("_meta"), dict) else {}
+    for key in ("parentToolCallId", "parent_tool_call_id", "parent_tool_use_id"):
+        val = u.get(key) or meta.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
 
 
 def content_diff(content: Any) -> str:
@@ -242,6 +266,11 @@ class AcpDriver(Driver):
 
     #: How a person names the tool (words on cards and notices).
     LABEL = "The coding tool"
+    #: Never serialize ``mcp_servers`` (carries Iron Jarvis's HTTP bearer token)
+    #: into codehost snapshots.
+    STATE_SKIP = Driver.STATE_SKIP | frozenset({"mcp_servers"})
+    STATE_DICT_CAPS = {"_tools": 50, "_tool_parent": 200}
+    STATE_TEXT_CAPS = {"_tools": 24_000}
 
     def __init__(self, **kw: Any) -> None:
         super().__init__(**kw)
@@ -264,9 +293,12 @@ class AcpDriver(Driver):
         self._cost_start: float | None = None
         #: toolCallId -> (name, acp kind, input) of a tool that has not ended.
         self._tools: dict[str, tuple[str, str, dict[str, Any]]] = {}
+        self._tool_parent: dict[str, str] = {}
         self._updated: dict[str, float] = {}
-        #: The text of each answer item, in order (its text_done at its end).
-        self._texts: dict[str, str] = {}
+        #: The text chunks of each answer item, in order (joined lazily on
+        #: close so streaming avoids O(N^2) string copies).
+        self._texts: dict[str, list[str]] = {}
+        self._text_lens: dict[str, int] = {}
         self._text_open = ""
         self.options: list[dict[str, Any]] = []
         self.agent_capabilities: dict[str, Any] = {}
@@ -684,7 +716,7 @@ class AcpDriver(Driver):
                 item = f"{self._tag}-{u.get('messageId') or 'm'}"
                 self._close_text(except_item=item)
                 self._text_open = item
-                self._texts[item] = (self._texts.get(item, "") + str(text))[-TEXT_CHARS:]
+                self._append_text(item, str(text))
                 self.emit(make("text", item=item, delta=clip(text, TEXT_CHARS)))
         elif kind == "agent_thought_chunk":
             text = (u.get("content") or {}).get("text") if isinstance(u.get("content"), dict) else None
@@ -704,10 +736,43 @@ class AcpDriver(Driver):
                     steps.append({"text": clip(e.get("content") or "", 300), "status": st})
             self.emit(make("plan", steps=steps))
 
+    def _append_text(self, item: str, chunk: str) -> None:
+        if len(chunk) >= TEXT_CHARS:
+            self._texts[item] = [chunk[-TEXT_CHARS:]]
+            self._text_lens[item] = TEXT_CHARS
+            return
+        buf = self._texts.get(item)
+        if buf is None:
+            buf = []
+            self._texts[item] = buf
+            total = 0
+        elif isinstance(buf, str):
+            # Backward-compatible with snapshots saved before chunked lists.
+            total = len(buf)
+            buf = [buf]
+            self._texts[item] = buf
+        else:
+            total = self._text_lens.get(item, sum(len(p) for p in buf))
+        buf.append(chunk)
+        total += len(chunk)
+        if total > TEXT_CHARS * 2:
+            tail = "".join(buf)[-TEXT_CHARS:]
+            self._texts[item] = [tail]
+            total = len(tail)
+        self._text_lens[item] = total
+
+    def _pop_text(self, item: str) -> str:
+        buf = self._texts.pop(item, None)
+        self._text_lens.pop(item, None)
+        if not buf:
+            return ""
+        joined = buf if isinstance(buf, str) else "".join(buf)
+        return joined[-TEXT_CHARS:] if len(joined) > TEXT_CHARS else joined
+
     def _close_text(self, except_item: str = "") -> None:
         item = self._text_open
         if item and item != except_item:
-            text = self._texts.pop(item, "")
+            text = self._pop_text(item)
             if text.strip():
                 self.emit(make("text_done", item=item, text=clip(text, TEXT_CHARS)))
             self._text_open = ""
@@ -728,16 +793,23 @@ class AcpDriver(Driver):
             args = u["rawInput"]
         acp_kind = str(u.get("kind") or acp_kind)
         status = str(u.get("status") or "pending")
+        parent = _parent_of(u) or self._tool_parent.get(tid, "")
+        if parent:
+            self._tool_parent[tid] = parent
         self._tools[tid] = (name, acp_kind, args)
         ours = {"completed": "done", "failed": "failed"}.get(status, "running")
         if ours == "running" and not first:
             now = asyncio.get_running_loop().time()
             if known is not None and known[2] and now - self._updated.get(tid, -UPDATE_EVERY_S) < UPDATE_EVERY_S:
-                return  # a command's running output: at most one row update a second
+                return  # a command's running output: at most 4 row updates a second
             self._updated[tid] = now
         kind = self.tool_kind(name, acp_kind)
         ev = make("tool", item=tid, kind=kind, name=clip(name, 120), title=self.tool_title(name, kind, args),
                   input=_input_line(args), status=ours)
+        if ours == "running" and not first:
+            ev["partial"] = True
+        if parent:
+            ev["parent"] = parent
         path = _path_of(args)
         if path and kind in ("read", "edit", "write"):
             ev["path"] = clip(path, 500)
@@ -749,11 +821,17 @@ class AcpDriver(Driver):
             if diff:
                 ev["diff"] = clip(diff, DIFF_CHARS)
         out = output_of(u)
-        if out and (ours != "running" or kind == "command"):
-            ev["output"] = clip(out[-OUTPUT_CHARS * 2:], OUTPUT_CHARS)
         if ours != "running":
+            with_full(ev, input_text=_input_json(args), output_text=out if out else None)
+            if out and "output_chars" in ev:
+                # Keep the tail on screen so the final output / exit error is visible
+                # while the log keeps up to OUTPUT_FULL_CHARS for "Show all".
+                ev["output"] = _clip_output_tail(out)
             self._tools.pop(tid, None)
             self._updated.pop(tid, None)
+            self._tool_parent.pop(tid, None)
+        elif out and kind == "command":
+            ev["output"] = _clip_output_tail(out)
         self.emit(ev)
 
     # -- the end of a turn --
@@ -767,6 +845,8 @@ class AcpDriver(Driver):
         """The turn ended: what a tool still running becomes (nothing, by
         default — the tool says each one's end itself)."""
         self._tools.clear()
+        self._updated.clear()
+        self._tool_parent.clear()
 
     def _end(self, stop: str) -> None:
         if not self.turn_open:
@@ -774,9 +854,10 @@ class AcpDriver(Driver):
         self.turn_open = False
         self._close_text()
         for item in list(self._texts):
-            text = self._texts.pop(item)
+            text = self._pop_text(item)
             if text.strip():
                 self.emit(make("text_done", item=item, text=clip(text, TEXT_CHARS)))
+        self._text_lens.clear()
         self.end_turn_tools()
         self._interrupting = False
         cost = self.turn_cost()

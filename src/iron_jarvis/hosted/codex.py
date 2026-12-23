@@ -575,6 +575,10 @@ class CodexDriver(Driver):
         #: new message is sent — never applied to a later turn.
         self._stop_unsent = False
         self._items: dict[str, dict[str, Any]] = {}
+        #: Sub-agent threadId -> parent collabAgentToolCall item id, and
+        #: running item id -> parent item id (for nested helper rendering).
+        self._thread_parent: dict[str, str] = {}
+        self._item_parent: dict[str, str] = {}
         self._usage = {"input": 0, "output": 0, "cache_read": 0}
         self._errored = False
         self._interrupting = False
@@ -611,6 +615,11 @@ class CodexDriver(Driver):
         self._plan_text = ""
         self._held = ""
         self._stopping = False
+
+    #: Bound in-flight item snapshots so a huge diff or command output never
+    #: bloats the periodic codehost state blob (matches ClaudeDriver).
+    STATE_DICT_CAPS = {"_items": 50, "_out": 50, "_thread_parent": 200, "_item_parent": 100}
+    STATE_TEXT_CAPS = {"_items": 24_000, "_out": 24_000, "_plan_text": 24_000}
 
     # -- v1.441.0 (g1): the Session tab's controls --------------------------------
     #: Codex's own ``mcpServer/oauth/login`` (``hosted/session_controls``).
@@ -1239,6 +1248,10 @@ class CodexDriver(Driver):
         # v1.441.0 (g1): its background terminals ended with it.
         self._terminals = []
         self._terminal_count = 0
+        self._items.clear()
+        self._out.clear()
+        self._thread_parent.clear()
+        self._item_parent.clear()
 
     # -- the harness's side (ON THE LOOP) ---------------------------------------
     def on_message(self, obj: dict[str, Any]) -> None:
@@ -1391,6 +1404,39 @@ class CodexDriver(Driver):
         "item/reasoning/textDelta", "turn/plan/updated", "error", "turn/completed", "model/rerouted",
     })
 
+    def _record_collab_threads(self, item: dict[str, Any]) -> None:
+        """Map any sub-agent threadIds spawned by a ``collabAgentToolCall``
+        back to that helper step so child steps nest under it."""
+        tp = getattr(self, "_thread_parent", None)
+        if not isinstance(tp, dict):
+            return
+        iid = str(item.get("id") or "")
+        if not iid:
+            return
+        children: list[str] = []
+        raw_ids = item.get("receiverThreadIds")
+        if isinstance(raw_ids, list):
+            children.extend(str(t) for t in raw_ids if isinstance(t, str) and t)
+        single = item.get("receiverThreadId")
+        if isinstance(single, str) and single:
+            children.append(single)
+        states = item.get("agentsStates")
+        if isinstance(states, dict):
+            children.extend(str(k) for k in states if isinstance(k, str) and k)
+        for tid in children:
+            if tid and tid != self.session_id:
+                tp[tid] = iid
+        while len(tp) > 200:
+            tp.pop(next(iter(tp)))
+
+    def _parent_for_thread(self, p: dict[str, Any]) -> str:
+        if not self._other_thread(p):
+            return ""
+        tp = getattr(self, "_thread_parent", None)
+        if not isinstance(tp, dict):
+            return ""
+        return tp.get(str(p.get("threadId") or ""), "")
+
     def _on_notification(self, method: str, p: dict[str, Any]) -> None:
         if method in self._THREAD_FRAMES and self._other_thread(p):
             return
@@ -1402,15 +1448,16 @@ class CodexDriver(Driver):
             if kind in ("agentMessage", "plan", "userMessage", "contextCompaction", "reasoning"):
                 return
         if method == "item/started":
-            self._item_started(p.get("item") or {})
+            self._item_started(p.get("item") or {}, parent=self._parent_for_thread(p))
         elif method == "item/completed":
-            self._item_completed(p.get("item") or {})
+            self._item_completed(p.get("item") or {}, parent=self._parent_for_thread(p))
         elif method in ("item/agentMessage/delta", "item/plan/delta"):
             # v1.441.0: in Plan, the plan itself is the reply's text.
             if p.get("delta"):
                 self.emit(make("text", item=str(p.get("itemId") or ""), delta=clip(p["delta"], TEXT_CHARS)))
         elif method == "item/commandExecution/outputDelta":
-            self._output_delta(str(p.get("itemId") or ""), str(p.get("delta") or ""))
+            self._output_delta(str(p.get("itemId") or ""), str(p.get("delta") or ""),
+                               parent=self._parent_for_thread(p))
         elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
             if p.get("delta"):
                 self.emit(make("thinking", item=str(p.get("itemId") or ""), delta=clip(p["delta"], TEXT_CHARS)))
@@ -1480,7 +1527,7 @@ class CodexDriver(Driver):
             if reached:
                 self.emit(make("notice", text=f"Codex says this account reached its {clip(reached, 40)} limit."))
 
-    def _item_started(self, item: dict[str, Any]) -> None:
+    def _item_started(self, item: dict[str, Any], *, parent: str = "") -> None:
         iid = str(item.get("id") or "")
         t = item.get("type")
         if t == "userMessage":
@@ -1489,34 +1536,58 @@ class CodexDriver(Driver):
             if ref:
                 self.note_read(ref)
             return
-        self._items[iid] = item
+        if t == "collabAgentToolCall":
+            self._record_collab_threads(item)
         ev = self._tool_event(item, "running")
         if ev is not None:
+            if iid:
+                self._items[iid] = item
+                while len(self._items) > 100:
+                    self._items.pop(next(iter(self._items)))
+                if parent:
+                    ip = getattr(self, "_item_parent", None)
+                    if isinstance(ip, dict):
+                        ip[iid] = parent
+                        while len(ip) > 100:
+                            ip.pop(next(iter(ip)))
+            if parent:
+                ev["parent"] = parent
             self.emit(ev)
 
-    def _item_completed(self, item: dict[str, Any]) -> None:
+    def _item_completed(self, item: dict[str, Any], *, parent: str = "") -> None:
         iid = str(item.get("id") or "")
         t = item.get("type")
         if t in ("agentMessage", "plan"):
+            self._items.pop(iid, None)
             if str(item.get("text") or "").strip():
                 self.emit(make("text_done", item=iid, text=clip(item["text"], TEXT_CHARS)))
                 if t == "plan":
                     self._plan_text = str(item["text"])
             return
         if t == "contextCompaction":
+            self._items.pop(iid, None)
             self.emit(make("notice", text="Codex compacted the conversation to make room."))
             return
-        self._items[iid] = item
+        if t == "collabAgentToolCall":
+            self._record_collab_threads(item)
         self._out.pop(iid, None)
+        ip = getattr(self, "_item_parent", None)
+        stored_parent = ip.pop(iid, "") if isinstance(ip, dict) else ""
+        parent_id = parent or stored_parent
         status = str(item.get("status") or "completed")
         failed = status in ("failed", "declined") or (
             t == "commandExecution" and isinstance(item.get("exitCode"), int) and item["exitCode"] != 0
         )
         ev = self._tool_event(item, "failed" if failed else "done")
         if ev is not None:
+            if parent_id:
+                ev["parent"] = parent_id
             self.emit(ev)
+        # Evict the completed item so large diffs/outputs do not linger in RAM
+        # or ride every periodic codehost snapshot.
+        self._items.pop(iid, None)
 
-    def _output_delta(self, iid: str, delta: str) -> None:
+    def _output_delta(self, iid: str, delta: str, *, parent: str = "") -> None:
         """v1.418.0 (C4.2): a running command's output as it arrives — its
         row updated with the newest part (``partial``), ≤ 4 times a second."""
         if not iid or not delta:
@@ -1536,6 +1607,10 @@ class CodexDriver(Driver):
             return
         ev["output"] = clip_tail(st["tail"], OUTPUT_CHARS)
         ev["partial"] = True
+        ip = getattr(self, "_item_parent", None)
+        parent_id = parent or (ip.get(iid, "") if isinstance(ip, dict) else "")
+        if parent_id:
+            ev["parent"] = parent_id
         st["sent"] = now
         st["dirty"] = False
         self.emit(ev)
@@ -1661,6 +1736,10 @@ class CodexDriver(Driver):
         self.emit(_seen.attach(make("usage", **self._usage, list_price=True), self))
         self.turn_open = False
         self._stop_unsent = False  # v1.512.0 (A11): never carried to a later turn
+        self._items.clear()
+        self._out.clear()
+        self._thread_parent.clear()
+        self._item_parent.clear()
         self.emit(make("done", stop=stop))
         # v1.441.0 (g1): a command the model left running is a background
         # terminal now — read them (and follow them while any runs).

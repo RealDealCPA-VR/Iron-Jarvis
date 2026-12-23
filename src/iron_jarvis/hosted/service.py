@@ -61,6 +61,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 import weakref
@@ -103,7 +104,7 @@ from . import antigravity_agents as AGA
 from . import branching as BR
 from . import jarvis_tools as JT
 from . import news as NEWS
-from .events import TEXT_CHARS, EventLog, clip, coalesce_into, make, session_dir
+from .events import TEXT_CHARS, EventAccumulator, EventLog, clip, coalesce_into, make, session_dir
 from . import history as HIST  # v1.418.0 (C4.6, C4.11)
 from . import queued as Q  # v1.418.0 (C4.8)
 from . import programs as PG  # v1.422.0 (B4, C4.7)
@@ -183,10 +184,10 @@ DEFAULT_EVENTS = 2000
 #: text; past it only the non-delta events are kept (``text_done`` still
 #: carries every answer whole).
 MAX_TURN_CHARS = 8_000_000
-#: v1.472.0: a live viewer's streamed pieces are merged for this long before
-#: they are sent (one message instead of one per piece). Under a frame at
-#: 25 a second, so nothing looks later; a word is never held longer.
-LIVE_MERGE_S = 0.04
+#: v1.472.0 / v1.796: a live viewer's streamed pieces are merged for this long
+#: before they are sent (one message instead of one per piece). 60 fps cadence
+#: (16 ms) keeps streaming smooth while still batching multi-token bursts.
+LIVE_MERGE_S = 0.016
 #: The interrupt route answers within this (the harness is told; the turn
 #: ends when it says so, or when its process goes).
 INTERRUPT_WAIT_S = 5.0
@@ -732,13 +733,27 @@ def pane_harness(pane: Any) -> str | None:
 def pane_exited(pane: Any) -> bool:
     """Is the terminal back at its SHELL prompt (the CLI has exited)? A row
     Claude Code drew can end like a prompt, so its own screen furniture in the
-    last lines says it still runs (``routes/terminals._claude_ui_visible``)."""
+    last lines says it still runs (``routes/terminals._claude_ui_visible``).
+    For custom prompts (Starship, Oh My Posh) that don't match built-in shell
+    prompt regexes, falls back to ``pane.running_program() is None`` when the
+    pane backs a real shell process (``shell_pid > 0``)."""
     from ..daemon.routes.terminals import _claude_ui_visible
     from ..terminals.handoff import at_shell_prompt
 
     try:
         tail = pane.output_tail()
-        return bool(at_shell_prompt(tail, pane.shell)) and not _claude_ui_visible(tail)
+        if not tail or not str(tail).strip():
+            return False
+        if _claude_ui_visible(tail):
+            return False
+        if at_shell_prompt(tail, pane.shell):
+            return True
+        running_prog = getattr(pane, "running_program", None)
+        if callable(running_prog):
+            shell_pid = getattr(pane, "shell_pid", None)
+            if isinstance(shell_pid, int) and shell_pid > 0:
+                return running_prog() is None
+        return False
     except Exception:  # noqa: BLE001
         return False
 
@@ -1032,15 +1047,70 @@ def sse(event: str, data: Any) -> str:
     return _sse(event, data)
 
 
+def sse_tagged(position: str, event: str, data: Any) -> str:
+    """One SSE frame tagged with its incremental resume cursor ``id: <i>:<c>``."""
+    return f"id: {position}\n" + sse(event, data)
+
+
+def _event_pos(index: int, ev: dict[str, Any], revs: dict[int, int] | None = None) -> str:
+    kind = ev.get("type")
+    if kind in ("text", "thinking"):
+        return f"{index}:{len(str(ev.get('delta') or ''))}"
+    if kind == "tool" and revs:
+        return f"{index}:{revs.get(index, 0)}"
+    return f"{index}:0"
+
+
+def _events_after(
+    events: list[dict[str, Any]],
+    after: str,
+    *,
+    revs: dict[int, int] | None = None,
+    shrunk: set[int] | None = None,
+) -> list[tuple[str, dict[str, Any]]] | None:
+    """``[(cursor, ev)]`` strictly after resume cursor ``after`` (``<i>:<c>``),
+    or None when *after* is invalid, out of range, or points into a delta whose
+    length shrank from masking (caller falls back to a full replay)."""
+    try:
+        i_s, c_s = str(after or "").strip().split(":", 1)
+        i, c = int(i_s), int(c_s)
+    except (TypeError, ValueError):
+        return None
+    if i < 0 or c < 0 or i >= len(events):
+        return None
+    ev = events[i]
+    kind = ev.get("type")
+    out: list[tuple[str, dict[str, Any]]] = []
+    if kind in ("text", "thinking"):
+        if shrunk and i in shrunk and c > 0:
+            return None
+        text = str(ev.get("delta") or "")
+        if c > len(text):
+            return None
+        if c < len(text):
+            out.append((f"{i}:{len(text)}", {**ev, "delta": text[c:]}))
+    elif kind == "tool":
+        rev = (revs or {}).get(i, 0)
+        if c > rev:
+            return None
+        if c < rev:
+            out.append((f"{i}:{rev}", ev))
+    elif c != 0:
+        return None
+    for j in range(i + 1, len(events)):
+        out.append((_event_pos(j, events[j], revs), events[j]))
+    return out
+
+
 class HostedTurn:
     """One message and everything the harness did with it."""
 
     def __init__(self, turn_id: str, sid: str) -> None:
         self.id = turn_id
         self.sid = sid
-        #: The replay: consecutive deltas of one item merged (masked again
-        #: after the merge), bounded by :data:`MAX_TURN_CHARS`.
-        self.events: list[dict[str, Any]] = []
+        #: Chunked coalescing accumulator (bounded by :data:`MAX_TURN_CHARS`):
+        #: O(1) per streamed delta, joined & seam-redacted lazily on read.
+        self._buf = EventAccumulator()
         self.status = "running"
         self._followers: set[asyncio.Queue] = set()
         self.finished = asyncio.Event()
@@ -1068,6 +1138,14 @@ class HostedTurn:
         self.stop_asked_at: float | None = None
 
     @property
+    def events(self) -> list[dict[str, Any]]:
+        return self._buf.materialize()
+
+    @events.setter
+    def events(self, rows: list[dict[str, Any]]) -> None:
+        self._buf = EventAccumulator(list(rows))
+
+    @property
     def running(self) -> bool:
         return self.status == "running"
 
@@ -1081,7 +1159,7 @@ class HostedTurn:
             pass  # replay past its bound: only non-delta events are kept
         else:
             self._chars += len(str(delta or ""))
-            coalesce_into(self.events, ev)
+            self._buf.append(ev)
         for q in list(self._followers):
             q.put_nowait(ev)
 
@@ -1094,11 +1172,31 @@ class HostedTurn:
             q.put_nowait(None)
         self.finished.set()
 
-    async def follow(self) -> AsyncIterator[str]:
-        """Everything so far as one chunk, then each new event, until the end.
+    def events_after(self, after: str) -> list[tuple[str, dict[str, Any]]] | None:
+        """Return ``[(cursor, ev)]`` strictly after *after*, or None for full replay."""
+        return _events_after(self._buf.materialize(), after, revs=self._buf.revs, shrunk=self._buf.shrunk)
+
+    async def follow(self, *, after: str | None = None) -> AsyncIterator[str]:
+        """Everything so far (or only what came after cursor *after*) as one
+        chunk, then each new event tagged with its cursor, until the end.
         Snapshot and subscription in one step (no await between)."""
         q: asyncio.Queue = asyncio.Queue()
-        head = "".join(sse(e["type"], e) for e in self.events)
+        events = self._buf.materialize()
+        revs = dict(self._buf.revs)
+        tail = _events_after(events, after, revs=revs, shrunk=self._buf.shrunk) if after else None
+        if tail is not None:
+            head = "".join(sse_tagged(pos, e["type"], e) for pos, e in tail)
+        else:
+            head = "".join(sse_tagged(_event_pos(j, e, revs), e["type"], e) for j, e in enumerate(events))
+        # Track the follower's cursor state across live batches so every live
+        # frame carries an exact resumable ``id: <i>:<c>`` without re-scanning.
+        last_ev: dict[str, Any] | None = events[-1] if events else None
+        cur_idx = len(events) - 1
+        cur_c = (
+            len(str(last_ev.get("delta") or ""))
+            if last_ev is not None and last_ev.get("type") in ("text", "thinking")
+            else (revs.get(cur_idx, 0) if last_ev is not None and last_ev.get("type") == "tool" else 0)
+        )
         running = self.running
         if running:
             self._followers.add(q)
@@ -1112,7 +1210,19 @@ class HostedTurn:
                 if ev is None:
                     return
                 batch, ended = await _gather_live(q, ev)
-                yield "".join(sse(e["type"], e) for e in batch)
+                parts: list[str] = []
+                for e in batch:
+                    if last_ev is not None and EV._mergeable(last_ev, e):
+                        cur_c += len(str(e.get("delta") or ""))
+                    elif last_ev is not None and EV._replaces_partial(last_ev, e):
+                        cur_c += 1
+                        last_ev = e
+                    else:
+                        cur_idx += 1
+                        cur_c = len(str(e.get("delta") or "")) if e.get("type") in ("text", "thinking") else 0
+                        last_ev = e
+                    parts.append(sse_tagged(f"{cur_idx}:{cur_c}", e["type"], e))
+                yield "".join(parts)
                 if ended:
                     return
         finally:
@@ -1125,13 +1235,13 @@ def _is_piece(ev: dict[str, Any]) -> bool:
 
 async def _gather_live(q: asyncio.Queue, first: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     """v1.472.0: ``first`` and what follows it, merged the replay's way
-    (:func:`.events.coalesce_into`: pieces of one item joined and masked
-    again, a step's partial update replaced by the newer one). A streamed
+    (:class:`.events.EventAccumulator`: pieces of one item joined and seam-masked
+    in O(N), a step's partial update replaced by the newer one). A streamed
     piece waits up to :data:`LIVE_MERGE_S` for more; anything else is sent
     with whatever is already queued. Returns the batch and whether the turn
     ended (its ``None`` was taken off the queue)."""
-    batch: list[dict[str, Any]] = []
-    coalesce_into(batch, first)
+    acc = EventAccumulator()
+    acc.append(first)
     if _is_piece(first):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + LIVE_MERGE_S
@@ -1144,18 +1254,24 @@ async def _gather_live(q: asyncio.Queue, first: dict[str, Any]) -> tuple[list[di
             except TimeoutError:
                 break
             if nxt is None:
-                return batch, True
-            coalesce_into(batch, nxt)
+                return acc.materialize(), True
+            acc.append(nxt)
             if not _is_piece(nxt):
                 break
     while True:
         try:
             nxt = q.get_nowait()
         except asyncio.QueueEmpty:
-            return batch, False
+            return acc.materialize(), False
         if nxt is None:
-            return batch, True
-        coalesce_into(batch, nxt)
+            return acc.materialize(), True
+        acc.append(nxt)
+
+
+#: Tool kinds that are strictly read-only and cannot mutate workspace files;
+#: any other tool kind (edit, write, command, task, mcp, other) abandons a
+#: still-running background pre-turn git snapshot immediately.
+_READ_ONLY_TOOL_KINDS = frozenset({"read", "search", "web", "todo"})
 
 
 class LiveSession:
@@ -1188,6 +1304,9 @@ class LiveSession:
         self.opening = False
         #: The process must restart before the next message (an effort change).
         self.restart = False
+        #: True when ``self.restart`` was set solely because of a mode switch
+        #: (cleared when a round-trip toggle back clears driver.restart_needed).
+        self._mode_restart = False
         self.limit: Any = None
         #: v1.422.0 (B5): when that limit resets (``_emit`` reads it at the card).
         self.limit_reset: Any = None
@@ -1197,6 +1316,13 @@ class LiveSession:
         #: v1.441.0: the newest message's reference being written beside the
         #: log (``hosted/branching``); a reply's end waits for it.
         self.ref_save: asyncio.Future | None = None
+        #: Background pre-turn git snapshot task & synchronous abandon flag;
+        #: awaited on turn end (never blocks warm-turn stdin dispatch).
+        self.ckpt_save: asyncio.Task | None = None
+        self.ckpt_abandon: threading.Event | None = None
+        #: Separate, non-cancellable rewind-undo-close task (Undo is always
+        #: closed by the send path even when the git snapshot is abandoned).
+        self.undo_close: asyncio.Task | None = None
         self.limit_since = ""
         self.last_error = ""
         #: The Iron-Proxy account the session runs on ("" = this PC's login).
@@ -1261,10 +1387,10 @@ class LiveSession:
     KEPT_ON_RETOOL = frozenset({
         "sid", "log", "lock", "turn", "asks", "phones", "notes", "last_active", "last_heard", "claim",
         "title", "folder", "looked_at", "unread", "queue", "starting", "starting_conv", "opening",
-        "id_save", "ref_save", "proc", "driver",
+        "id_save", "ref_save", "ckpt_save", "ckpt_abandon", "undo_close", "proc", "driver",
     })
     RESET_ON_RETOOL = frozenset({
-        "harness", "restart", "limit", "limit_since", "limit_reset", "last_error", "account", "steers",
+        "harness", "restart", "_mode_restart", "limit", "limit_since", "limit_reset", "last_error", "account", "steers",
         "caps", "stopped_why", "first_step_proc", "first_step_at", "keeping", "stopped_programs",
         "stopped_note", "stopped_after_s", "kept", "no_host_said", "open_steps", "pi_folder_note",
     })
@@ -1278,6 +1404,7 @@ class LiveSession:
         assert self.proc is None and self.driver is None, "the old tool's process is stopped first"
         self.harness = harness
         self.restart = False
+        self._mode_restart = False
         self.limit, self.limit_since, self.limit_reset = None, "", None
         self.last_error = ""
         self.account = ""
@@ -2715,7 +2842,14 @@ class HostedService:
                     # v1.413.0: OpenCode's permission rules are its process's
                     # own environment: a new process takes them, before the
                     # next message (the conversation is reopened).
+                    if not live.restart:
+                        live._mode_restart = True
                     live.restart = True
+                elif live._mode_restart:
+                    # Mode toggled back to the running process's mode and
+                    # nothing else requested a restart.
+                    live.restart = False
+                    live._mode_restart = False
             else:
                 applied["mode"] = "next"
             fields["mode"] = mode
@@ -2729,6 +2863,7 @@ class HostedService:
                 else:
                     applied["model"] = "next"
                     if live and live.running and row.harness in (CLAUDE, PI, OPENCODE, GROK, ANTIGRAVITY):
+                        live._mode_restart = False
                         live.restart = True  # back to the CLI's default: a restart
                 fields["model"] = model
             if body.get("effort") is not None:
@@ -2749,6 +2884,7 @@ class HostedService:
                     # took it live — ClaudeDriver.set_effort reads it back); Pi's
                     # own default (no --thinking) applies only to a process
                     # started without one.
+                    live._mode_restart = False
                     live.restart = True
                 fields["effort"] = effort
         except Refused as refused:
@@ -2787,6 +2923,7 @@ class HostedService:
                 if live is not None:
                     live.caps = merged
                     if live.running and needs:
+                        live._mode_restart = False
                         live.restart = True
                     # MC1 (third fix plan): the state kept beside a running
                     # tool for a restart carries the boxes — keep it now, so
@@ -2807,6 +2944,7 @@ class HostedService:
                 things = PT.found_words(got["found"])
                 if live is not None:
                     if live.running:
+                        live._mode_restart = False
                         live.restart = True
                     self._emit(live, make("notice", text=(W.PI_FOLDER_LOAD_NOW if load
                                                           else W.PI_FOLDER_SKIP_NOW).format(things=things)))
@@ -3165,6 +3303,7 @@ class HostedService:
                 self._said_stopped(live, ended, why="restart")
                 live.stopped_programs, live.stopped_note = [], ""  # said now, in this very reply
         live.restart = False
+        live._mode_restart = False
         argv0 = await asyncio.to_thread(binary_for, row.harness)  # a PATH walk: off the loop
         if argv0 is None:
             raise Refused(W.NOT_INSTALLED.format(label=W.label(row.harness)))
@@ -3384,9 +3523,12 @@ class HostedService:
         if HL.enabled():
             # v1.422.0: the tool runs in the CODE HOST, which outlives an Iron
             # Jarvis restart (hosted/hostlink.py); no host = started as before.
+            # Never store raw-token ``acp_servers`` in ``live.kept`` (it would
+            # be serialized into codehost snapshots); the token is kept only as
+            # its SHA-256 digest via ``svc.tokens.digests``.
             proc: Any = HL.new_process(argv, env=env, cwd=row.folder, name=f"hosted-{row.id}",
                                        ends_left_behind=ends_left_behind, home=self.home, sid=row.id)
-            live.kept = {"rules_note": rules_note, "acp_servers": list(connection.acp_servers)}
+            live.kept = {"rules_note": rules_note}
         else:
             proc = HarnessProcess(argv, env=env, cwd=row.folder, name=f"hosted-{row.id}",
                                   ends_left_behind=ends_left_behind)
@@ -3445,6 +3587,7 @@ class HostedService:
             # tool DOES take Iron Jarvis's tools (a newer Antigravity) — too
             # late for this process, which got none: the next message starts
             # it again with them, so a ticked box is never shown on for nothing.
+            live._mode_restart = False
             live.restart = True
         pending = self._renames.pop(row.id, "")
         if pending:
@@ -3672,6 +3815,15 @@ class HostedService:
             return
         if turn is not None and turn.running:
             ev["turn"] = turn.id
+        if ev.get("type") == "tool" and ev.get("kind") not in _READ_ONLY_TOOL_KINDS:
+            # Any non-read-only tool (edit, write, command, task, mcp, other)
+            # may mutate workspace files: signal abandon synchronously so a
+            # worker thread about to run or finish snapshot_tree() drops it,
+            # and cancel ONLY the git snapshot (never undo_close).
+            if live.ckpt_abandon is not None:
+                live.ckpt_abandon.set()
+            if live.ckpt_save is not None and not live.ckpt_save.done():
+                live.ckpt_save.cancel()
         OS.note(live.open_steps, ev)  # v1.427.2
         if ev.get("type") == "resolved":
             # v1.414.0: a card answered (anywhere), expired or stopped: its way
@@ -3746,6 +3898,37 @@ class HostedService:
                 await asyncio.wait_for(asyncio.shield(saving), ID_SAVE_WAIT_S)
             except Exception:  # noqa: BLE001 — the done still goes out
                 log.debug("a Code-view message's reference was still being written", exc_info=True)
+        undo = live.undo_close
+        if undo is not None and not undo.done():
+            # Undo is ALWAYS closed by the send path even if the git snapshot
+            # was abandoned or cancelled.
+            try:
+                await asyncio.shield(undo)
+            except Exception:  # noqa: BLE001 — undo-close never blocks done
+                log.debug("a Code-view turn's undo close was still finishing", exc_info=True)
+        if live.undo_close is undo:
+            live.undo_close = None
+        ckpt = live.ckpt_save
+        abandon = live.ckpt_abandon
+        if ckpt is not None and not ckpt.done():
+            if self._closing or (stop == "interrupted" and turn.unsent):
+                if abandon is not None:
+                    abandon.set()
+                ckpt.cancel()
+            else:
+                # Wait for the background pre-turn git snapshot task (already
+                # self-bounded by PN.record_turn_start_async) before done.
+                try:
+                    await asyncio.shield(ckpt)
+                except asyncio.CancelledError:
+                    if not ckpt.cancelled():
+                        raise
+                except Exception:  # noqa: BLE001 — the done still goes out
+                    log.debug("a Code-view turn's checkpoint was still being recorded", exc_info=True)
+        if live.ckpt_save is ckpt:
+            live.ckpt_save = None
+        if live.ckpt_abandon is abandon:
+            live.ckpt_abandon = None
         error = live.last_error
         try:
             await asyncio.to_thread(store.update, self.engine, live.sid, last_error=error)
@@ -4118,7 +4301,7 @@ class HostedService:
             # tool's first word of this conversation, before its summary.
             raise Refused(TS.CARRY_AFTER_SWITCH.format(label=W.label(row.harness)))
         builtin = await self._pi_typed(row, live, text, files) if row.harness == PI and not carry else None
-        if row.harness in (CLAUDE, GROK) and not carry:
+        if row.harness in T.SETTING_HARNESSES and not carry:
             builtin = await self._typed_setting(row, live, text, files)
         if comments:
             # v1.544.0: a command of the tool's own takes no comments (as it
@@ -4322,6 +4505,7 @@ class HostedService:
         in one line; no Pi process is started for them."""
         if name == "reload":
             if live.running:
+                live._mode_restart = False
                 live.restart = True
                 said = "Pi will read your extensions, skills and templates again before your next message."
             else:
@@ -4377,6 +4561,8 @@ class HostedService:
         self._emit(live, user)
         started = False
         resumed = False  # v1.545.0: on a conversation the tool was switched back to, not yet answered
+        ckpt_task: asyncio.Task | None = None
+        ckpt_abandon: threading.Event | None = None
         turn.unsent = True  # v1.425.0 (review, B7): not the tool's yet (``interrupt``)
         try:
             if not carry:
@@ -4394,9 +4580,9 @@ class HostedService:
             # dropped (the tool may already be working).
             from . import panes as PN
 
-            if builtin is not None and row.harness in (CLAUDE, GROK):
-                # v1.439.0: /model or /effort typed for Claude Code or Grok —
-                # the chips' own path, no turn of the tool's.
+            if builtin is not None and row.harness in T.SETTING_HARNESSES:
+                # v1.439.0: /model or /effort typed for Claude Code, Grok,
+                # Antigravity or OpenCode — the chips' own path, no turn.
                 await self._typed_setting_run(live, row, *builtin)
                 return
             if builtin is not None and builtin[0] in P.SETTING_BUILTINS:
@@ -4410,15 +4596,44 @@ class HostedService:
                 # page starts now (the tool's start runs meanwhile); it is
                 # kept right before the tool hears the message (``ET.hold``).
                 await ET.begin(self, live, row, turn, text, carry=carry)
-            # v1.543.0: a message is starting, so no earlier rewind can be
-            # undone any more — said here, whether or not the folder's
-            # checkpoint below is recorded in time.
+            # v1.543.0 + v1.796: close earlier rewind undos (separate, never
+            # cancelled by mutating tools) and capture this turn's start git
+            # tree CONCURRENTLY off the pre-stdin critical path so warm turns
+            # send stdin with 0ms git wall. Any non-read-only tool sets
+            # ``ckpt_abandon`` synchronously and cancels ONLY ``ckpt_task``;
+            # both are awaited at ``_end_turn``.
             from . import checkpoints as CK
 
-            await asyncio.to_thread(CK.close_undo_in_folder, self.home, self.engine, live.sid,
-                                    str(getattr(row, "folder", "") or ""))
-            await PN.record_turn_start_async(self.home, live.sid, str(getattr(row, "folder", "") or ""), turn.id,
-                                             uid=str(user.get("at") or ""))  # v1.543.0: the checkpoint's message
+            folder_str = str(getattr(row, "folder", "") or "")
+            uid_str = str(user.get("at") or "")
+
+            async def _close_undo() -> None:
+                try:
+                    await asyncio.to_thread(CK.close_undo_in_folder, self.home, self.engine, live.sid, folder_str)
+                except Exception:  # noqa: BLE001 — undo-close never fails a turn
+                    log.debug("could not close rewind undo for a Code-view turn", exc_info=True)
+
+            ckpt_abandon = threading.Event()
+            live.ckpt_abandon = ckpt_abandon
+
+            async def _capture_checkpoint() -> None:
+                tok = PN._ACTIVE_ABANDON.set(ckpt_abandon)
+                try:
+                    if not turn.running or ckpt_abandon.is_set():
+                        return
+                    await PN.record_turn_start_async(self.home, live.sid, folder_str, turn.id, uid=uid_str)
+                except asyncio.CancelledError:
+                    ckpt_abandon.set()
+                    raise
+                except Exception:  # noqa: BLE001 — checkpoint never fails a turn
+                    log.debug("could not record a Code-view turn's start checkpoint", exc_info=True)
+                finally:
+                    PN._ACTIVE_ABANDON.reset(tok)
+
+            live.undo_close = asyncio.create_task(_close_undo())
+            ckpt_task = asyncio.create_task(_capture_checkpoint())
+            live.ckpt_save = ckpt_task
+            cold_start = False
             async with live.lock:
                 # v1.512.0 (second review H2): looked at again once the lock
                 # is held — a Stop, a delete, an archive or a shutdown that
@@ -4446,6 +4661,7 @@ class HostedService:
                     # refuses that; a guard): what started is stopped.
                     await self._stop_process(live, end_turn=False, lock_held=True)
                     raise _StoppedWhileWaiting()
+                cold_start = before is None or live.proc is not before
             started = True
             if live.driver is None:
                 raise HarnessGone("the coding tool stopped")
@@ -4454,6 +4670,12 @@ class HostedService:
                 # before picture are kept BEFORE the tool hears it (bounded):
                 # a tool's own file writes cannot be held, so its message is.
                 await ET.hold(self, live, turn)
+            if cold_start and ckpt_task is not None and not ckpt_task.done():
+                # On a cold start / restart, ckpt_task overlapped concurrently
+                # with process launch + handshake; finish awaiting it only if
+                # the process started faster than git. Warm turns never block
+                # pre-stdin.
+                await ckpt_task
             if not turn.running or turn.ending:
                 # v1.425.0 (B7): Stop ended this turn while its tool started (or
                 # while it waited for a place): the tool never hears it.
@@ -4540,6 +4762,11 @@ class HostedService:
                 self._emit(live, W.generic_error(live.harness, f"{type(exc).__name__}: {exc}"))
                 await self._end_turn(live, "failed")
         finally:
+            if not started:
+                if ckpt_abandon is not None:
+                    ckpt_abandon.set()
+                if ckpt_task is not None and not ckpt_task.done():
+                    ckpt_task.cancel()
             if turn.running and not turn.ending:  # never leave a follower hanging
                 await asyncio.shield(self._end_turn(live, "failed"))
             if resumed:
@@ -4716,14 +4943,22 @@ class HostedService:
         self._evict_turns()
         return self.turns.get(turn_id)
 
-    async def replay(self, sid: str, turn_id: str) -> str | None:
-        """A turn this process no longer holds, from the session's log."""
+    async def replay(self, sid: str, turn_id: str, *, after: str | None = None) -> str | None:
+        """A turn this process no longer holds, from the session's log.
+        Supports optional incremental cursor ``after=<i>:<c>``."""
         await self._row(sid)
         log_ = self.live[sid].log if sid in self.live else EventLog(self.home, sid)
         events, _total, _dropped = await asyncio.to_thread(log_.read, 0, turn=turn_id)
         if not events:
             return None
-        return "".join(sse(e.get("type") or "notice", e) for e in events)
+        coalesced = EV.coalesce(events)
+        tail = _events_after(coalesced, after) if after else None
+        if tail is not None:
+            return "".join(sse_tagged(pos, e.get("type") or "notice", e) for pos, e in tail)
+        return "".join(
+            sse_tagged(_event_pos(j, e), e.get("type") or "notice", e)
+            for j, e in enumerate(coalesced)
+        )
 
     async def answer(self, sid: str, request_id: str, decision: str, message: str = "",
                      answers: Any = None, *, actor: str = "app") -> dict[str, Any]:
@@ -5258,7 +5493,7 @@ class HostedService:
         return await self._row(sid)
 
     # -- terminals -----------------------------------------------------------------
-    async def open_terminal(self, sid: str) -> dict[str, Any]:
+    async def open_terminal(self, sid: str, *, cols: int | None = None, rows: int | None = None) -> dict[str, Any]:
         row = await self._row(sid)
         live = self.live.get(sid)
         if live and live.turn and live.turn.running:
@@ -5309,7 +5544,10 @@ class HostedService:
             await self._stop_process(live)  # two processes on one session corrupt it
             if ended:
                 self._said_stopped(live, ended, why="terminal")
-            session = await asyncio.to_thread(self._launch_terminal, row, hid)
+            if cols is not None or rows is not None:
+                session = await asyncio.to_thread(self._launch_terminal, row, hid, cols=cols, rows=rows)
+            else:
+                session = await asyncio.to_thread(self._launch_terminal, row, hid)
             # The row is now the terminal's until that terminal's CLI has exited.
             await asyncio.to_thread(store.update, self.engine, sid, terminal_id=str(session.id))
         finally:
@@ -5317,7 +5555,15 @@ class HostedService:
                 live.claim = ""
         # v1.418.0 (C4.6): what the user does in that terminal shows here later.
         await asyncio.to_thread(HIST.mark_outside, self.home, sid, "terminal")
-        return {"terminal_id": session.id}
+        out: dict[str, Any] = {"terminal_id": session.id}
+        info_fn = getattr(session, "info", None)
+        if callable(info_fn):
+            from ..daemon.routes.terminals import pane_row
+
+            pane = await asyncio.to_thread(lambda: pane_row(self.platform, info_fn()))
+            if isinstance(pane, dict):
+                out["pane"] = pane
+        return out
 
     def _in_a_terminal(self, row: Any) -> bool:
         """BLOCKING: is ``row``'s conversation already running in a Build
@@ -5328,7 +5574,7 @@ class HostedService:
         return terminal_holds(self.platform, row.harness_session_id, harness=row.harness,
                               rows=store.list_rows(self.engine))
 
-    def _launch_terminal(self, row: Any, hid: str) -> Any:
+    def _launch_terminal(self, row: Any, hid: str, *, cols: int | None = None, rows: int | None = None) -> Any:
         """BLOCKING: a Build terminal in the session's folder, on the
         session's account, typing the harness's own resume line."""
         from ..daemon.routes.terminals import launch_pane
@@ -5341,33 +5587,39 @@ class HostedService:
         acc = store.account_record(row)
         accounts = (PA.from_recorded({W.PROXY[row.harness]: acc})[0] if acc and row.harness in W.PROXY
                     else PA.PaneAccounts())
+        launch_kw: dict[str, Any] = {"cli": cli, "cwd": row.folder}
+        if isinstance(cols, int) and cols >= 2:
+            launch_kw["cols"] = cols
+        if isinstance(rows, int) and rows >= 2:
+            launch_kw["rows"] = rows
+        launch_body = TerminalLaunch(**launch_kw)
         if row.harness == OPENCODE:
             # OpenCode's own way back into a saved session: `--session <id>`
             # (its TUI, in the session's folder).
             command = f"{entry['command']} --session {hid}"
-            return launch_pane(self.platform, TerminalLaunch(cli=cli, cwd=row.folder),
+            return launch_pane(self.platform, launch_body,
                                accounts=accounts, command=command)
         if row.harness == GROK:
             # Grok's own way back into a saved session: `--resume <id>` (its TUI).
             command = f"{entry['command']} --resume {hid}"
-            return launch_pane(self.platform, TerminalLaunch(cli=cli, cwd=row.folder),
+            return launch_pane(self.platform, launch_body,
                                accounts=accounts, command=command)
         if row.harness == ANTIGRAVITY:
             # Antigravity's own way back into a saved conversation (its docs).
             command = f"{entry['command']} --conversation {hid}"
-            return launch_pane(self.platform, TerminalLaunch(cli=cli, cwd=row.folder),
+            return launch_pane(self.platform, launch_body,
                                accounts=accounts, command=command)
         if row.harness == PI:
             # Pi's own way back into a saved session: `--session <id>`.
             command = f"{entry['command']} --session {hid}"
-            return launch_pane(self.platform, TerminalLaunch(cli=cli, cwd=row.folder),
+            return launch_pane(self.platform, launch_body,
                                accounts=accounts, command=command)
         if row.harness == CLAUDE:
             command = f"{entry['command']} --resume {hid}"
-            return launch_pane(self.platform, TerminalLaunch(cli=cli, cwd=row.folder),
+            return launch_pane(self.platform, launch_body,
                                accounts=accounts, command=command, claude_session_id=hid)
         command = f"{entry['command']} resume {hid}"
-        return launch_pane(self.platform, TerminalLaunch(cli=cli, cwd=row.folder),
+        return launch_pane(self.platform, launch_body,
                            accounts=accounts, command=command)
 
     async def from_terminal(self, pane_id: str) -> dict[str, Any]:
@@ -5386,10 +5638,10 @@ class HostedService:
         async with self._handover():
             harness, hid, title, acc = await asyncio.to_thread(self._pane_facts, pane)
             recorded = str(getattr(pane, "claude_session_id", None) or "")
-            if harness == CLAUDE and _SID_RX.match(recorded) and recorded != hid:
-                # The terminal moved to this conversation (`/clear`): it is the
-                # one the pane ran last, so it is the one it records now (its
-                # restart Resume, a second press and the hold read it).
+            if harness == CLAUDE and _SID_RX.match(hid) and recorded != hid:
+                # The terminal moved to this conversation (`/clear`) or ran a
+                # hand-typed `claude` resolved via disk_sessions: record it on
+                # the pane so restart Resume, a second press and holds read it.
                 try:
                     pane.claude_session_id = hid
                 except Exception:  # noqa: BLE001 - a pane that keeps no record
@@ -5459,6 +5711,19 @@ class HostedService:
         if not hid or not typable_sid(harness, hid):
             since = _pane_since(pane)
             found = disk_sessions(harness, home, str(pane.cwd or ""), since=since)
+            if len(found) > 1 and harness == CLAUDE:
+                # Hand-typed `claude` in a folder that already has another
+                # Code-view session or live terminal: exclude conversations
+                # already owned elsewhere before refusing as ambiguous.
+                terminals = getattr(self.platform, "terminals", None)
+                every = store.list_rows(self.engine)
+                taken = {str(r.harness_session_id or "") for r in every if r.harness == CLAUDE}
+                taken |= TS.held_ids(self.home, every, CLAUDE)
+                if terminals is not None:
+                    taken |= other_terminal_ids(terminals, str(getattr(pane, "id", "") or ""))
+                unclaimed = [s for s in found if str(s.get("id") or "") not in taken]
+                if unclaimed:
+                    found = unclaimed
             if len(found) != 1:
                 raise Refused(W.CANNOT_TELL.format(label=W.label(harness)))
             hid, title = str(found[0].get("id") or ""), str(found[0].get("title") or "")

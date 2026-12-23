@@ -153,8 +153,12 @@ describe("H-39: a Build terminal asks the daemon before it types a coding tool",
   it("the Launch menu types the tool after the daemon's yes (the control)", async () => {
     pane();
     await pressLaunch();
-    await waitFor(() => expect(hooks.typed).toEqual(["claude"]));
-    expect(hooks.patches).toEqual([{ path: "/terminals/t1", body: { agent_cli: "claude" } }]);
+    await waitFor(() => expect(hooks.typed).toHaveLength(1));
+    expect(hooks.typed[0]).toMatch(/^claude --session-id [0-9a-f-]{36}$/);
+    const sid = hooks.typed[0].slice("claude --session-id ".length);
+    expect(hooks.patches).toEqual([
+      { path: "/terminals/t1", body: { agent_cli: "claude", claude_session_id: sid } },
+    ]);
     expect(screen.queryByTestId("pane-launch-refused")).toBeNull();
   });
 
@@ -173,7 +177,8 @@ describe("H-39: a Build terminal asks the daemon before it types a coding tool",
     hooks.patchFails = { status: 0, message: "Iron Jarvis is not reachable" };
     pane();
     await pressLaunch();
-    await waitFor(() => expect(hooks.typed).toEqual(["claude"]));
+    await waitFor(() => expect(hooks.typed).toHaveLength(1));
+    expect(hooks.typed[0]).toMatch(/^claude --session-id [0-9a-f-]{36}$/);
     expect(screen.queryByTestId("pane-launch-refused")).toBeNull();
   });
 

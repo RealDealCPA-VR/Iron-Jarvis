@@ -20,7 +20,7 @@
  * dismisses it for good (this browser). Never automatic.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import { get, patch, put } from "@/lib/api";
 import {
   JARVIS_TOOL_LABELS,
@@ -38,7 +38,7 @@ import { decodeShareView, fileLine, shareSentence, type ShareCli } from "@/lib/p
 
 const SESSIONS = "/build/app/sessions";
 
-export function JarvisToolsChip({
+export const JarvisToolsChip = memo(function JarvisToolsChip({
   session,
   toolName,
   onChanged,
@@ -158,7 +158,7 @@ export function JarvisToolsChip({
       ) : null}
     </div>
   );
-}
+});
 
 function dismissed(cli: string): boolean {
   try {

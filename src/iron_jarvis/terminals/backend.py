@@ -283,16 +283,52 @@ class WinPtyBackend:
 
 
 # --------------------------------------------------------------------------- #
-# POSIX PTY backend (stdlib pty + select)                                     #
+# POSIX PTY backend (stdlib pty + blocking reader thread)                     #
 # --------------------------------------------------------------------------- #
+#: Bound on waiting for a non-blocking POSIX PTY master fd to accept a large
+#: write (e.g. a multi-KB paste) before giving up on a wedged terminal.
+_POSIX_WRITE_WAIT_S = 5.0
+
+
 class PosixPtyBackend:
-    """POSIX pseudo-terminal backend using ``pty.fork`` + ``select``."""
+    """POSIX pseudo-terminal backend using ``pty.fork`` + pushing reader thread.
+
+    Mirrors :class:`ConPtyBackend`: sets ``pushes_output = True`` so a
+    :class:`TerminalSession` installs ``set_output_handler`` before ``start``
+    and receives raw bytes directly from a blocking ``select``/``os.read``
+    thread with zero 10 ms polling. Direct callers that omit
+    ``set_output_handler`` keep working via ``read_nonblocking()``.
+    """
+
+    pushes_output = True
 
     def __init__(self) -> None:
         self._pid: int | None = None
         self._fd: int | None = None
         self._exit_code: int | None = None
         self._closed = False
+        self._on_output = None
+        self._on_eof = None
+        self._eof = threading.Event()
+        self._stop_read = threading.Event()
+        self._queue: "queue.Queue[bytes]" = queue.Queue()
+        self._reader_thread: threading.Thread | None = None
+
+    @property
+    def pid(self) -> int | None:
+        return self._pid
+
+    def set_output_handler(self, on_output, on_eof=None) -> None:
+        """Install callbacks invoked from the reader thread on each chunk/EOF."""
+        self._on_output = on_output
+        self._on_eof = on_eof
+
+    @property
+    def output_finished(self) -> bool:
+        """True once the reader thread has drained to EOF (or no reader ran)."""
+        if self._reader_thread is None:
+            return True
+        return self._eof.is_set()
 
     def start(
         self,
@@ -365,6 +401,54 @@ class PosixPtyBackend:
         except Exception:  # pragma: no cover - defensive
             pass
         self.resize(cols, rows)
+        if self._on_output is not None:
+            self._eof.clear()
+            self._stop_read.clear()
+            self._reader_thread = threading.Thread(
+                target=self._read_loop, name="posix-pty-read", daemon=True
+            )
+            self._reader_thread.start()
+
+    def _read_loop(self) -> None:
+        import select
+
+        try:
+            while not self._stop_read.is_set() and not self._closed:
+                fd = self._fd
+                if fd is None:
+                    break
+                try:
+                    ready, _, _ = select.select([fd], [], [], 0.25)
+                except InterruptedError:
+                    continue
+                except (OSError, ValueError):
+                    break
+                if not ready:
+                    continue
+                try:
+                    data = os.read(fd, 65536)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    break  # Linux raises EIO on master PTY when slave closes
+                if not data:
+                    break
+                handler = self._on_output
+                if handler is None:
+                    self._queue.put(data)
+                    continue
+                try:
+                    handler(data)
+                except Exception:  # noqa: BLE001 — consumer error must not end stream
+                    _log().debug("posix pty output handler raised", exc_info=True)
+        finally:
+            self._eof.set()
+            eof = self._on_eof
+            if eof is not None:
+                try:
+                    eof()
+                except Exception:  # noqa: BLE001
+                    _log().debug("posix pty eof handler raised", exc_info=True)
 
     def write(self, data: str | bytes) -> None:
         if self._fd is None:
@@ -373,12 +457,47 @@ class PosixPtyBackend:
             raise RuntimeError("backend not started")
         if isinstance(data, str):
             data = data.encode("utf-8")
-        try:
-            os.write(self._fd, data)
-        except (BlockingIOError, OSError):  # pragma: no cover - pipe closed
-            pass
+        if not data:
+            return
+        import select
+        import time as _time
+
+        view = memoryview(data)
+        deadline = _time.monotonic() + _POSIX_WRITE_WAIT_S
+        while view:
+            fd = self._fd
+            if fd is None or self._closed:
+                return
+            try:
+                written = os.write(fd, view)
+            except BlockingIOError:
+                left = deadline - _time.monotonic()
+                if left <= 0:
+                    return
+                try:
+                    select.select([], [fd], [], min(0.1, left))
+                except InterruptedError:
+                    continue
+                except (OSError, ValueError):
+                    return
+                continue
+            except InterruptedError:
+                continue
+            except OSError:  # pragma: no cover - pipe closed
+                return
+            if written <= 0:
+                return
+            view = view[written:]
 
     def read_nonblocking(self, max_bytes: int = 65536) -> bytes:
+        if self._reader_thread is not None:
+            buf = bytearray()
+            while len(buf) < max_bytes:
+                try:
+                    buf += self._queue.get_nowait()
+                except queue.Empty:
+                    break
+            return bytes(buf)
         if self._fd is None:
             return b""
         import select
@@ -439,6 +558,7 @@ class PosixPtyBackend:
 
     def kill(self) -> None:
         if self._pid is None:
+            self._stop_read.set()
             return
         import signal
 
@@ -475,6 +595,7 @@ class PosixPtyBackend:
         # wait; if the shell is still not gone, close our side of the
         # terminal, which lets it go, and wait a little more.
         if not self._reap(pid, _REAP_WAIT_S):
+            self._stop_read.set()
             fd, self._fd = self._fd, None
             self._closed = True
             if fd is not None:
@@ -483,6 +604,16 @@ class PosixPtyBackend:
                 except OSError:
                     pass
             self._reap(pid, _REAP_WAIT_S)
+        else:
+            self._stop_read.set()
+            if self._reader_thread is not None:
+                fd, self._fd = self._fd, None
+                self._closed = True
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
         # The pid is FREED by that reap and the OS may hand it to an unrelated
         # process — and `kill()` is called twice for real on every session (the
         # manager kills a closed pane, `purge_dead` RETAINS the dead session and

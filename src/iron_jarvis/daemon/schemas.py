@@ -1556,6 +1556,16 @@ class TerminalCreate(BaseModel):
     shell: str | None = None
     cols: int = 80
     rows: int = 24
+
+    @field_validator("cols", mode="before")
+    @classmethod
+    def _default_cols(cls, v: Any) -> Any:
+        return 80 if v is None else v
+
+    @field_validator("rows", mode="before")
+    @classmethod
+    def _default_rows(cls, v: Any) -> Any:
+        return 24 if v is None else v
     #: v1.217.0 additive. `name` is the pane's human handle (agents address
     #: panes by it); `agent_cli` is what the caller is about to start in it,
     #: which beats sniffing the scrollback for the same answer. Both optional
@@ -1601,6 +1611,16 @@ class TerminalLaunch(BaseModel):
     cols: int = 100
     rows: int = 30
 
+    @field_validator("cols", mode="before")
+    @classmethod
+    def _default_launch_cols(cls, v: Any) -> Any:
+        return 100 if v is None else v
+
+    @field_validator("rows", mode="before")
+    @classmethod
+    def _default_launch_rows(cls, v: Any) -> Any:
+        return 30 if v is None else v
+
 
 class TerminalUpdate(BaseModel):
     """A PARTIAL update to a live pane (v1.217.0).
@@ -1619,6 +1639,9 @@ class TerminalUpdate(BaseModel):
     #: the pane's Resume offer. Send "" to dismiss it (clicking Resume records
     #: the CLI in `agent_cli` and clears this in the same PATCH).
     resume_cli: str | None = None
+    #: Claude Code conversation UUID minted when launching Claude Code in an
+    #: existing pane (`--session-id <uuid>`) so handoff/Continue can find it.
+    claude_session_id: str | None = None
     #: v1.238.0. PARTIAL twice over: omitting the field keeps every capability,
     #: and a mapping that names only some of the five keeps the rest. The
     #: Capabilities popover toggles one box at a time, so a whole-mapping

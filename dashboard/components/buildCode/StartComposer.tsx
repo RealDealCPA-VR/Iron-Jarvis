@@ -37,6 +37,7 @@
  */
 
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -60,6 +61,7 @@ import { CONTINUE_SENTENCE, continuedTitle } from "@/lib/pickUp";
 import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
 import { ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker } from "@/components/buildCode/ModelPicker";
+import { useMenuClose } from "@/components/buildCode/useMenuClose";
 import { RemoteChip } from "@/components/RemoteChip";
 import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
 import { AtMenu, PickedChips } from "@/components/harness/HarnessComposerMenus";
@@ -67,7 +69,7 @@ import { useProjectFilesState } from "@/lib/atMenuFiles";
 import { atMenuRows, expandAtPick, READ_LIMIT_WORDS, READ_PER_MESSAGE, type AtFile } from "@/lib/buildComposer";
 import { spliceToken, tokenAt } from "@/lib/slash";
 import { slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
-import { SLASH_ROWS, pickCommand, slashAt } from "@/lib/buildAppHistory";
+import { SLASH_ROWS, nextMode, pickCommand, slashAt } from "@/lib/buildAppHistory";
 import { useFolderDefaults } from "@/components/folders/FolderDefaultsPanel";
 import { toolStartWants } from "@/lib/buildAppSwitch";
 import {
@@ -415,15 +417,19 @@ export function StartComposer({
    *  `/word` Esc closed it on, and the one line a terminal-only command says. */
   const [caret, setCaret] = useState(0);
   const [menuIndex, setMenuIndex] = useState(0);
-  const [menuShut, setMenuShut] = useState<string | null>(null);
+  const [menuShut, setMenuShut] = useState<number | null>(null);
   const [slashNote, setSlashNote] = useState<string | null>(null);
   const caretAfterPick = useRef<number | null>(null);
   /** v1.412.0: pictures and files for the first message (uploaded). */
   const att = useHarnessAttachments();
   // A start held for an upload runs this render's `start` when it settles.
   const startRef = useRef<(override?: string, title?: string) => Promise<void>>(async () => undefined);
+  const accountBoxRef = useRef<HTMLDivElement | null>(null);
+  const accountBtnRef = useRef<HTMLButtonElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const accountShift = useInsideWindow(accountMenuRef, accountOpen);
+  const closeAccount = useCallback(() => setAccountOpen(false), []);
+  useMenuClose(accountOpen, accountBoxRef, closeAccount, accountBtnRef);
   // v1.426.0 (E5): the folder's defaults for new sessions — a chip the user
   // touched wins; an untouched one shows the folder's value.
   const folderDefaults = useFolderDefaults(folder);
@@ -543,26 +549,34 @@ export function StartComposer({
 
   // ── v1.557.0: the `/` list, before a session exists ──
   // The chosen tool's own commands and skills for the chosen folder (or for
-  // none), read when the menu opens: `/word` at the start of a line, as in a
-  // session's box.
-  const slash = busy ? null : slashAt(text, caret);
-  const slashKey = slash ? `${slash.start}:${slash.query}` : null;
+  // none), read when the menu opens: `/word` at the start of a line, or
+  // `$word` for Codex skills, as in a session's box.
+  const toolCommands = tool?.commands;
+  const allowDollar = tool?.id === "codex" || (toolCommands?.some((c) => c.prefix === "$") ?? false);
+  const slash = busy ? null : slashAt(text, caret, { dollar: allowDollar });
+  const slashKey = slash ? `${slash.trigger ?? "/"}:${slash.start}:${slash.query}` : null;
+  const slashStart = slash ? slash.start : null;
   const commandsPath = tool
     ? `/build/app/commands?harness=${encodeURIComponent(tool.id)}${folder ? `&folder=${encodeURIComponent(folder)}` : ""}`
     : null;
   const listed = useToolCommands(slashKey !== null, commandsPath);
-  const toolCommands = tool?.commands;
   const commands: readonly ToolCommand[] = useMemo(
     () => (listed.commands && listed.commands.length ? listed.commands : (toolCommands ?? [])),
     [listed.commands, toolCommands],
   );
   const slashQuery = slash ? slash.query : null;
-  const menuRows = useMemo(
-    () => (slashQuery === null ? [] : slashMenuRows(commands, slashQuery, SLASH_ROWS)),
-    [commands, slashQuery],
-  );
-  const menuOpen = slashKey !== null && menuShut !== slashKey;
-  const menuWords = menuOpen && tool ? slashStatusWords(tool.label, listed.reading, commands.length) : null;
+  const slashTrigger = slash?.trigger;
+  const menuRows = useMemo(() => {
+    if (slashQuery === null) return [];
+    const pool = slashTrigger === "$" ? commands.filter((c) => c.prefix === "$") : commands;
+    return slashMenuRows(pool, slashQuery, SLASH_ROWS);
+  }, [commands, slashQuery, slashTrigger]);
+  useEffect(() => {
+    if (slashStart === null || (menuShut !== null && menuShut !== slashStart)) setMenuShut(null);
+  }, [slashStart, menuShut]);
+  const menuOpen = slashKey !== null && menuShut !== slashStart;
+  const menuWords =
+    menuOpen && tool && slashTrigger !== "$" ? slashStatusWords(tool.label, listed.reading, commands.length) : null;
   useEffect(() => {
     setMenuIndex(0);
   }, [slashKey]);
@@ -577,6 +591,28 @@ export function StartComposer({
     boxRef.current?.setSelectionRange?.(at, at);
     setCaret(at);
   }, [text]);
+  // Smooth auto-grow: identical 3-row resting height, expands up to 200px as
+  // the user writes multiple lines.
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    if (!text) {
+      el.style.height = "";
+      el.style.overflowY = "";
+      return;
+    }
+    el.style.height = "auto";
+    const sh = el.scrollHeight;
+    if (sh > 0) {
+      const cap = 200;
+      const next = Math.min(sh, cap);
+      el.style.height = `${next}px`;
+      el.style.overflowY = sh > cap ? "auto" : "hidden";
+    } else {
+      el.style.height = "";
+      el.style.overflowY = "";
+    }
+  }, [text]);
 
   function pickSlash(cmd: ToolCommand) {
     boxRef.current?.focus({ preventScroll: true });
@@ -584,7 +620,7 @@ export function StartComposer({
       // A command only the tool's own terminal has: the one line says why,
       // and nothing is typed.
       setSlashNote(`/${cmd.name}: ${cmd.note}`);
-      setMenuShut(slashKey);
+      setMenuShut(slashStart);
       return;
     }
     if (!slash) return;
@@ -758,7 +794,7 @@ export function StartComposer({
     }
     if (e.key === "Escape" && menuOpen) {
       e.preventDefault();
-      setMenuShut(slashKey);
+      setMenuShut(slashStart);
       return;
     }
     if (atToken) {
@@ -782,6 +818,16 @@ export function StartComposer({
         e.preventDefault();
         return;
       }
+    }
+    // Shift+Tab cycles ordinary modes (never into Full access or agent:*).
+    if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && tool) {
+      const m = nextMode(tool, mode.id);
+      if (m) {
+        e.preventDefault();
+        touched.current.mode = true;
+        setMode({ id: m, confirm: false });
+      }
+      return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -882,6 +928,9 @@ export function StartComposer({
                     role="option"
                     aria-selected={i === menuIndex}
                     data-testid={`code-start-command-${cmd.name}`}
+                    ref={(el) => {
+                      if (i === menuIndex) el?.scrollIntoView?.({ block: "nearest" });
+                    }}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => pickSlash(cmd)}
                     className={`flex w-full items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] ${
@@ -1000,8 +1049,9 @@ export function StartComposer({
             <RemoteChip testId="code-start-remote" />
 
             {showAccount ? (
-              <div className="relative">
+              <div ref={accountBoxRef} className="relative">
                 <button
+                  ref={accountBtnRef}
                   type="button"
                   data-testid="code-start-account"
                   aria-haspopup="menu"

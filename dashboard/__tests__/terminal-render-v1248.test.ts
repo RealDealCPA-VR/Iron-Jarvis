@@ -348,14 +348,16 @@ describe("GPU rendering: a context only while the terminal is on screen", () => 
 /* ---- parked rail panes ------------------------------------------------------ */
 
 describe("a rail pane behind the focused one parks — and keeps listening", () => {
-  it("parks off-screen without a context, keeps its view and socket; unparks with no replay", async () => {
+  it("parks off-screen keeping its GPU context warm in the LRU pool, keeps its view and socket; unparks with no replay or GPU recreate", async () => {
     const { host, term, sock, owner, view, where } = await liveHost();
     await settleGpu();
+    expect(FakeGpu.all).toHaveLength(1);
 
     host.park(owner);
     expect(host.isParked).toBe(true);
     expect(inLot(host)).toBe(true);
-    expect(host.gpuActive).toBe(false);
+    // Warm in the LRU pool (<= GPU_POOL_MAX) so tab switching back never flashes.
+    expect(host.gpuActive).toBe(true);
     sock.frame(bytes(5)); // the program keeps printing
     expect(view.outputs).toHaveLength(1); // …and the rail still hears it (badges)
 
@@ -364,8 +366,14 @@ describe("a rail pane behind the focused one parks — and keeps listening", () 
     expect(where.contains(host.wrapper)).toBe(true);
     await settleGpu();
     expect(host.gpuActive).toBe(true);
+    expect(FakeGpu.all).toHaveLength(1); // reused warm context — no recreate flash
     expect(FakeSocket.all).toEqual([sock]); // no reconnect
     expect(term.resets).toBe(1); // no wipe-and-replay
+
+    // Explicit detach still releases the WebGL context immediately.
+    host.park(owner, { detachGpu: true });
+    expect(host.gpuActive).toBe(false);
+    expect(FakeGpu.all[0].disposed).toBe(true);
   });
 
   it("only the mount that holds the host may park or unpark it", async () => {
@@ -541,7 +549,7 @@ describe("the pane and page wiring (source-pinned)", () => {
     // tab draw through ONE helper (renderTerminalPane), which hands the pane
     // the parked flag its caller decided.
     expect(page).toContain("parked={o.parked}");
-    expect(page).toContain("parked: activeId !== t.id,");
+    expect(page).toMatch(/parked:\s*[^,\n]*activeId !== t\.id/);
     // The session's terminal parks while its tab is not the one on screen.
     // v1.406.0 (part 1, moved on purpose): the coding sessions are the chat
     // page's Code view, which draws that tab's terminal itself.

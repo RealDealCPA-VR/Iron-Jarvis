@@ -35,7 +35,7 @@
  * "working" without it. The faint glow round the ring never changes.
  */
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { memo, useEffect, useState, type CSSProperties } from "react";
 import { backgroundWorkWords, type CodeSession } from "@/lib/buildApp";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import {
@@ -234,11 +234,12 @@ export function WorkingRing({ sign, moving }: { sign: Sign; moving: boolean }) {
   return <Ring sign={sign} moving={moving} />;
 }
 
-export function WorkingSign({
+export const WorkingSign = memo(function WorkingSign({
   session,
   toolName,
   running,
   asking,
+  stopping = false,
   floating = false,
   compact = false,
 }: {
@@ -248,6 +249,8 @@ export function WorkingSign({
   running: boolean;
   /** A card waits on the user (the plain "working" sign steps aside). */
   asking: boolean;
+  /** Stop was just pressed and the interrupt request is in flight. */
+  stopping?: boolean;
   /** The reader scrolled up: the sign floats over the conversation's text
    *  and gets a soft pill behind it. */
   floating?: boolean;
@@ -304,7 +307,7 @@ export function WorkingSign({
           {sign.kind === "reply" ? (
             <p data-testid="code-working" className="flex min-w-0 items-center gap-2.5">
               <Ring sign={sign} moving={moving} />
-              <span className={`${PRIMARY} ${hideWords}`}>{words.primary}</span>
+              <span className={`${PRIMARY} ${hideWords}`}>{stopping ? "Stopping…" : words.primary}</span>
             </p>
           ) : sign.kind === "commands" ? (
             <>
@@ -339,4 +342,4 @@ export function WorkingSign({
       ) : null}
     </div>
   );
-}
+});

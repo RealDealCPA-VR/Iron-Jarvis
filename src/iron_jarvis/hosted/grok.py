@@ -419,6 +419,8 @@ class GrokDriver(AcpDriver):
         #: (None until it answers); the ones it did not push are off.
         self._mcp_listed: list[str] | None = None
         self._mcp_list_task: asyncio.Task | None = None
+        self._started_mode = self.mode
+        self.restart_needed = False
 
     def argv(self, *, session_id: str, resume: bool) -> list[str]:
         # The folder is the process's own working folder; the session is
@@ -471,6 +473,8 @@ class GrokDriver(AcpDriver):
                 await self._set_effort(self.effort)
             else:
                 self.emit(make("notice", text=W.GROK_NO_SUCH_EFFORT.format(effort=self.effort)))
+        self._started_mode = self.mode
+        self.restart_needed = False
         self.emit(make("session", harness=HARNESS, harness_session_id=sid,
                        model=clip(self._current("model") or self.model, 120), cwd=clip(self.cwd, 500),
                        mode=self.mode))
@@ -673,10 +677,12 @@ class GrokDriver(AcpDriver):
 
     async def set_mode(self, mode: str) -> str:
         """A mode is the session's own ``_meta``, given when Grok opens (or
-        reopens) it — so a change is a NEW process before the next message
-        (``restart_needed``), which reopens the same conversation."""
-        if MODES.get(mode, "ask") != MODES.get(self.mode, "ask"):
-            self.restart_needed = True
+        reopens) it — so a change from the process's started mode is a NEW
+        process before the next message (``restart_needed``), which reopens the
+        same conversation. Toggling back to the started mode clears
+        ``restart_needed``."""
+        started = getattr(self, "_started_mode", self.mode)
+        self.restart_needed = MODES.get(mode, "ask") != MODES.get(started, "ask")
         self.mode = mode
         return "next" if self.restart_needed or self.turn_open else "now"
 
@@ -782,7 +788,13 @@ class GrokDriver(AcpDriver):
                 kind = self.tool_kind(name, acp_kind)
                 if kind == "command":
                     self.close_after_stop = True
-                self.emit(make("tool", item=tid, kind=kind, name=clip(name, 120),
-                               title=self.tool_title(name, kind, args), input=_input_line(args),
-                               status="failed", output=STOPPED_TOOL))
+                ev = make("tool", item=tid, kind=kind, name=clip(name, 120),
+                          title=self.tool_title(name, kind, args), input=_input_line(args),
+                          status="failed", output=STOPPED_TOOL)
+                parent = self._tool_parent.get(tid, "")
+                if parent:
+                    ev["parent"] = parent
+                self.emit(ev)
         self._tools.clear()
+        self._updated.clear()
+        self._tool_parent.clear()

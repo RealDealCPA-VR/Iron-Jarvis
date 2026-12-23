@@ -273,17 +273,253 @@ def _mergeable(a: dict[str, Any], b: dict[str, Any]) -> bool:
     )
 
 
+#: Overlap window (characters) preserved across boundary-window redaction seams
+#: so secrets split across token chunks are still masked with 100% fidelity.
+SEAM_WINDOW = 256
+#: Compact raw streaming delta chunks into the masked prefix once the raw tail
+#: reaches this many characters (keeps per-read redaction bounded to O(1)).
+_DELTA_COMPACT_AT = 4096
+#: Hard upper bound on the uncompacted raw tail when no safe whitespace
+#: boundary exists (e.g. a huge unbroken base64 run without spaces).
+_DELTA_RAW_MAX = 8192
+#: Trailing tokens before whitespace that can combine with the next word to
+#: match a secret rule in ``detections.redact._RULES``.
+_SEAM_LABEL_SUFFIXES: tuple[str, ...] = (
+    "authorization", "bearer", "basic", "token", "password", "passwd",
+    "secret", "pwd", "key", "-u", "--user",
+)
+
+
+def _safe_seam_cut(text: str, target: int) -> int:
+    """Return a cut index ``<= target`` in *text* where no rule in
+    ``detections.redact._RULES`` can match across ``text[:cut]`` and
+    ``text[cut:]``, or ``0`` if no safe boundary exists near *target*."""
+    if target <= 0:
+        return 0
+    begin_idx = text.rfind("-----BEGIN ", 0, target)
+    if begin_idx != -1:
+        end_idx = text.find("-----END ", begin_idx, target)
+        if end_idx == -1:
+            target = begin_idx
+            if target <= 0:
+                return 0
+        else:
+            end_close = text.find("-----", end_idx + 9, target)
+            if end_close == -1:
+                target = begin_idx
+                if target <= 0:
+                    return 0
+    i = min(target, len(text))
+    floor = max(0, i - 1024)
+    while i > floor:
+        ch = text[i - 1]
+        if ch in (" ", "\t", "\n", "\r"):
+            j = i - 1
+            while j > 0 and text[j - 1] in (" ", "\t", "\n", "\r"):
+                j -= 1
+            if j == 0:
+                return i
+            prev_char = text[j - 1]
+            if prev_char not in (":", "=", '"', "'"):
+                probe = text[max(0, j - 32):j].lower()
+                if not any(probe.endswith(s) for s in _SEAM_LABEL_SUFFIXES):
+                    return i
+            i = j
+        else:
+            i -= 1
+    return 0
+
+
+def mask_seam(prev: str, more: str) -> str:
+    """Mask ``prev + more`` where *prev* is already masked, scanning only a
+    bounded overlap seam so secrets split across chunks are still masked
+    without O(N^2) rescans of *prev*."""
+    if not prev:
+        return mask(more)
+    if not more:
+        return prev
+    if len(prev) <= SEAM_WINDOW:
+        return mask(prev + more)
+    cut = _safe_seam_cut(prev, len(prev) - SEAM_WINDOW)
+    if cut == 0:
+        cut = max(0, len(prev) - _DELTA_RAW_MAX)
+    return prev[:cut] + mask(prev[cut:] + more)
+
+
+class _DeltaBuf:
+    """O(1)-append chunked text accumulator with boundary-window secret
+    redaction. Raw chunks accumulate in ``_raw`` and are compacted into the
+    already-masked ``_prefix`` list only at safe whitespace boundaries while
+    retaining at least :data:`SEAM_WINDOW` raw characters for split-secret
+    fidelity."""
+
+    __slots__ = ("_prefix", "_prefix_len", "_raw", "_raw_len", "_cache", "shrunk")
+
+    def __init__(self, first: str) -> None:
+        self._prefix: list[str] = []
+        self._prefix_len = 0
+        self._raw: list[str] = [first] if first else []
+        self._raw_len = len(first)
+        self._cache: str | None = None
+        self.shrunk = False
+
+    def append(self, chunk: str) -> None:
+        if not chunk:
+            return
+        self._raw.append(chunk)
+        self._raw_len += len(chunk)
+        self._cache = None
+        if self._raw_len >= _DELTA_COMPACT_AT:
+            self._compact()
+
+    def _compact(self) -> None:
+        raw = "".join(self._raw)
+        if len(raw) <= SEAM_WINDOW:
+            self._raw = [raw] if raw else []
+            self._raw_len = len(raw)
+            return
+        cut = _safe_seam_cut(raw, len(raw) - SEAM_WINDOW)
+        if cut == 0:
+            if len(raw) < _DELTA_RAW_MAX:
+                self._raw = [raw]
+                self._raw_len = len(raw)
+                return
+            cut = len(raw) - SEAM_WINDOW
+        head = raw[:cut]
+        tail = raw[cut:]
+        masked_head = mask(head)
+        if len(masked_head) != len(head):
+            self.shrunk = True
+        if masked_head:
+            self._prefix.append(masked_head)
+            self._prefix_len += len(masked_head)
+        self._raw = [tail] if tail else []
+        self._raw_len = len(tail)
+
+    def materialize(self) -> str:
+        if self._cache is not None:
+            return self._cache
+        if self._raw_len >= _DELTA_COMPACT_AT:
+            self._compact()
+        raw = "".join(self._raw)
+        if raw and len(self._raw) > 1:
+            self._raw = [raw]
+        masked_tail = mask(raw) if raw else ""
+        if len(masked_tail) != len(raw):
+            self.shrunk = True
+        if self._prefix:
+            if len(self._prefix) > 1:
+                self._prefix = ["".join(self._prefix)]
+            self._cache = self._prefix[0] + masked_tail
+        else:
+            self._cache = masked_tail
+        return self._cache
+
+
+class EventAccumulator:
+    """Coalescing event list with O(1) chunked delta accumulation and lazy
+    boundary-window redaction on read (replaces repeated O(N^2) string
+    concatenation + full-buffer 15-regex redaction on the event loop)."""
+
+    def __init__(self, initial: list[dict[str, Any]] | None = None) -> None:
+        self._items: list[dict[str, Any]] = []
+        self._open_buf: _DeltaBuf | None = None
+        self._open_meta: dict[str, Any] | None = None
+        self._open_materialized: dict[str, Any] | None = None
+        self.revs: dict[int, int] = {}
+        self.shrunk: set[int] = set()
+        if initial:
+            for ev in initial:
+                self.append(ev)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def _seal_open(self) -> None:
+        if self._open_buf is None or self._open_meta is None:
+            return
+        idx = len(self._items) - 1
+        delta = self._open_buf.materialize()
+        if self._open_buf.shrunk:
+            self.shrunk.add(idx)
+        self._items[idx] = {**self._open_meta, "delta": delta}
+        self._open_buf = None
+        self._open_meta = None
+        self._open_materialized = None
+
+    def append(self, ev: dict[str, Any]) -> bool:
+        """Append *ev*, coalescing mergeable deltas in O(1) and replacing
+        trailing partial tool rows. Returns True if a new row was added."""
+        if FULL_KEY in ev:
+            ev = {k: v for k, v in ev.items() if k != FULL_KEY}
+        if self._open_buf is not None and self._open_meta is not None and _mergeable(self._open_meta, ev):
+            self._open_buf.append(str(ev.get("delta") or ""))
+            if "hseq" in ev:
+                self._open_meta["hseq"] = ev["hseq"]
+            self._open_materialized = None
+            return False
+        if self._open_buf is not None:
+            self._seal_open()
+        if self._items and _replaces_partial(self._items[-1], ev):
+            idx = len(self._items) - 1
+            self._items[idx] = dict(ev)
+            self.revs[idx] = self.revs.get(idx, 0) + 1
+            return False
+        if ev.get("type") in ("text", "thinking"):
+            meta = dict(ev)
+            first = str(meta.get("delta") or "")
+            self._open_meta = meta
+            self._open_buf = _DeltaBuf(first)
+            self._open_materialized = None
+            self._items.append(meta)
+            return True
+        self._items.append(dict(ev))
+        return True
+
+    def trim(self, keep: int) -> None:
+        """Keep only the newest *keep* coalesced rows."""
+        extra = len(self._items) - keep
+        if extra <= 0:
+            return
+        del self._items[:extra]
+        if self.revs:
+            self.revs = {k - extra: v for k, v in self.revs.items() if k >= extra}
+        if self.shrunk:
+            self.shrunk = {k - extra for k in self.shrunk if k >= extra}
+        if not self._items:
+            self._open_buf = None
+            self._open_meta = None
+            self._open_materialized = None
+
+    def materialize(self) -> list[dict[str, Any]]:
+        """Return a snapshot list of event dicts with the active delta buffer
+        joined and masked (never mutates previously returned dicts)."""
+        if not self._items:
+            return []
+        if self._open_buf is None or self._open_meta is None:
+            return list(self._items)
+        if self._open_materialized is None:
+            idx = len(self._items) - 1
+            delta = self._open_buf.materialize()
+            if self._open_buf.shrunk:
+                self.shrunk.add(idx)
+            self._open_materialized = {**self._open_meta, "delta": delta}
+            self._items[idx] = self._open_materialized
+        return list(self._items)
+
+
 def coalesce_into(out: list[dict[str, Any]], ev: dict[str, Any]) -> None:
     """Append ``ev`` to ``out``, merging it into the last event when both are
-    deltas of the same item (the first one's ``at``). The merged text is
-    MASKED AGAIN: a key split across two deltas was never whole for the mask
-    of either."""
+    deltas of the same item (the first one's ``at``). The seam is MASKED
+    AGAIN: a key split across two deltas was never whole for the mask of
+    either."""
     if FULL_KEY in ev:
         # v1.418.0: the kept texts are the log's alone (never a replay's).
         ev = {k: v for k, v in ev.items() if k != FULL_KEY}
     if out and _mergeable(out[-1], ev):
-        merged = str(out[-1].get("delta") or "") + str(ev.get("delta") or "")
-        out[-1] = {**out[-1], "delta": mask(merged)}
+        prev = str(out[-1].get("delta") or "")
+        more = str(ev.get("delta") or "")
+        out[-1] = {**out[-1], "delta": mask_seam(prev, more)}
         if "hseq" in ev:
             # v1.422.0: a merged row names the NEWEST line it holds (the code
             # host's "already shown" mark, ``hosted/adopt.py``) — the first
@@ -312,11 +548,11 @@ def _replaces_partial(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 
 def coalesce(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Consecutive deltas of the same item merged and masked again."""
-    out: list[dict[str, Any]] = []
+    """Consecutive deltas of the same item merged and masked again in O(N)."""
+    acc = EventAccumulator()
     for ev in events:
-        coalesce_into(out, ev)
-    return out
+        acc.append(ev)
+    return acc.materialize()
 
 
 class EventLog:

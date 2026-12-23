@@ -52,6 +52,7 @@
     "title": "Read hello.txt",
     "input": "{\"filePath\": \"C:\\\\work\\\\demo\\\\hello.txt\"}",
     "status": "running",
+    "partial": true,
     "path": "C:\\work\\demo\\hello.txt",
     "turn": "turn-1"
    },
@@ -136,6 +137,7 @@
     "title": "Write note.txt",
     "input": "{\"content\": \"ZEBRA\", \"filePath\": \"C:\\\\work\\\\demo\\\\note.txt\"}",
     "status": "running",
+    "partial": true,
     "path": "C:\\work\\demo\\note.txt",
     "diff": "--- /dev/null\n+++ b/C:/work/demo/note.txt\n@@ -0,0 +1,1 @@\n+ZEBRA",
     "turn": "turn-1"
@@ -240,6 +242,7 @@
     "title": "Run echo hi",
     "input": "{\"command\": \"echo hi\", \"cwd\": \"C:\\\\work\\\\demo\"}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -327,6 +330,7 @@
     "title": "Run echo one",
     "input": "{\"command\": \"echo one\", \"cwd\": \"C:\\\\work\\\\demo\"}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -375,6 +379,7 @@
     "title": "Run echo two",
     "input": "{\"command\": \"echo two\", \"cwd\": \"C:\\\\work\\\\demo\"}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -487,6 +492,7 @@
     "title": "Run ping -n 20 127.0.0.1",
     "input": "{\"command\": \"ping -n 20 127.0.0.1\", \"cwd\": \"C:\\\\work\\\\demo\", \"timeout\": 60000}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -575,6 +581,7 @@
     "title": "Run ping -n 8 127.0.0.1",
     "input": "{\"command\": \"ping -n 8 127.0.0.1\", \"cwd\": \"C:\\\\work\\\\demo\"}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {

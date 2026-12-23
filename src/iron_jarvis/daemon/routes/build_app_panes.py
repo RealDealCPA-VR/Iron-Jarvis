@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from ...hosted import history as HIST
 from ...hosted import panes as PN
 from ...hosted import service as S
 from ...hosted import session_controls as SC
@@ -71,13 +72,20 @@ def register(app: FastAPI, d: Any) -> None:
     def svc() -> S.HostedService:
         return S.service_for(d.platform)
 
-    async def _session(sid: str) -> tuple[Any, list[dict[str, Any]], Any]:
+    async def _session(sid: str, *, allow_tail_only: bool = False) -> tuple[Any, list[dict[str, Any]], Any]:
         service = svc()
         try:
             row = await service._row(sid)
         except S.Refused as r:
             raise HTTPException(status_code=r.status, detail=r.sentence) from None
         live = service.live.get(sid)
+        if live is not None and isinstance(live.log, HIST.TailLog):
+            got = live.log.served(HIST.TAIL_EVENTS)
+            if got is None and not live.log.seeded:
+                await asyncio.to_thread(live.log.seed)
+                got = live.log.served(HIST.TAIL_EVENTS)
+            if got is not None and (got.get("older") is None or allow_tail_only):
+                return row, got["events"], live
         log_ = live.log if live is not None else EventLog(service.home, sid)
         events, _total, _dropped = await asyncio.to_thread(log_.read, EVENTS_READ)
         return row, events, live
@@ -92,11 +100,15 @@ def register(app: FastAPI, d: Any) -> None:
         """What this session changed, and from WHICH source (``git`` | ``tool``
         | ``none``) with its limits in words. ``scope=turn``: one message's
         own changes (v1.420.0). Revert is the one way back (git only)."""
-        row, events, live = await _session(sid)
+        is_turn = scope == PN.SCOPE_TURN
+        want_turn = str(turn or "")[:120]
+        row, events, live = await _session(sid, allow_tail_only=is_turn)
+        if is_turn and want_turn and not any(e.get("turn") == want_turn for e in events):
+            row, events, live = await _session(sid, allow_tail_only=False)
         return await asyncio.to_thread(
             PN.changes_view, row, events, _tool_name(row.harness),
-            scope=PN.SCOPE_TURN if scope == PN.SCOPE_TURN else PN.SCOPE_SESSION,
-            turn=str(turn or "")[:120], home=svc().home, sid=sid, running=_turn_running(live),
+            scope=PN.SCOPE_TURN if is_turn else PN.SCOPE_SESSION,
+            turn=want_turn, home=svc().home, sid=sid, running=_turn_running(live),
         )
 
     @app.post("/build/app/sessions/{sid}/changes/revert")
@@ -172,7 +184,7 @@ def register(app: FastAPI, d: Any) -> None:
         Pi's stats) while its process runs and no reply is in the way, else
         the total it said after its last reply. Never starts the tool, never
         a model call."""
-        row, events, _live = await _session(sid)
+        row, events, _live = await _session(sid, allow_tail_only=True)
         return await svc().context_view(row, events)
 
     @app.get("/build/app/sessions/{sid}/overview")
@@ -182,7 +194,7 @@ def register(app: FastAPI, d: Any) -> None:
         v1.441.0 (g1): plus the tool's own background work it can stop
         (``background_work``, only when the tool offers it) and each MCP
         row's ``actions``."""
-        row, events, live = await _session(sid)
+        row, events, live = await _session(sid, allow_tail_only=True)
         running = bool(live is not None and live.running)
         pid = live.proc.pid if running and live.proc is not None else None
         view = await asyncio.to_thread(PN.session_view, row, events, pid, running, d.platform)

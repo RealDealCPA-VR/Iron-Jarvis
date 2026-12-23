@@ -93,6 +93,7 @@
     "title": "Run echo hello-from-agy",
     "input": "{\"CommandLine\": \"echo hello-from-agy\", \"WaitMsBeforeAsync\": 3000, \"command\": \"echo hello-from-agy\", \"toolSummary\": \"echo test\"}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -189,6 +190,7 @@
     "title": "Run echo hello-from-agy",
     "input": "{\"CommandLine\": \"echo hello-from-agy\", \"WaitMsBeforeAsync\": 3000, \"command\": \"echo hello-from-agy\", \"toolSummary\": \"echo test\"}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -372,6 +374,7 @@
     "title": "Run echo hello-from-agy",
     "input": "{\"CommandLine\": \"echo hello-from-agy\", \"WaitMsBeforeAsync\": 3000, \"command\": \"echo hello-from-agy\", \"toolSummary\": \"echo test\"}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -468,6 +471,7 @@
     "title": "Ask you a question",
     "input": "{\"questions\": [{\"options\": [\"(Recommended) Blue\", \"Red\"], \"question\": \"Which color?\"}]}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -570,6 +574,7 @@
     "title": "Ask you a question",
     "input": "{\"questions\": [{\"options\": [\"(Recommended) Blue\", \"Red\"], \"question\": \"Which color?\"}]}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {
@@ -672,6 +677,7 @@
     "title": "Ask you a question",
     "input": "{\"questions\": [{\"options\": [\"(Recommended) Blue\", \"Red\"], \"question\": \"Which color?\"}]}",
     "status": "running",
+    "partial": true,
     "turn": "turn-1"
    },
    {

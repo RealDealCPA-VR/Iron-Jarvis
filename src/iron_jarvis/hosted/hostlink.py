@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -82,6 +83,21 @@ def _key(home: Any) -> str:
     return os.path.normcase(os.path.abspath(str(home)))
 
 
+#: ``(tool_id, seq)`` for the line currently being dispatched to a driver on
+#: the asyncio task (or a task it spawned). Stored in a ContextVar so unrelated
+#: concurrent HTTP tasks (/answer, /steer, /interrupt, /turn) always see None.
+_CURRENT_LINE: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
+    "ij_codehost_current_line", default=None,
+)
+
+
+def _encode_payload(payload: Any) -> bytes:
+    """Serialize a dict snapshot payload to UTF-8 JSON bytes (off the loop)."""
+    if isinstance(payload, (bytes, bytearray)):
+        return bytes(payload)
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
 class HostLost(RuntimeError):
     """The connection to the code host is gone."""
 
@@ -107,7 +123,7 @@ class HostLink:
         self._lock = threading.Lock()
         self._pending: dict[int, list[Any]] = {}
         self._procs: dict[str, "RemoteProcess"] = {}
-        self._q: collections.deque[tuple[dict[str, Any], bytes]] = collections.deque()
+        self._q: collections.deque[tuple[dict[str, Any], Any]] = collections.deque()
         self._cv = threading.Condition()
         threading.Thread(target=self._read_loop, name="codehost-link-read", daemon=True).start()
         threading.Thread(target=self._send_loop, name="codehost-link-send", daemon=True).start()
@@ -117,8 +133,9 @@ class HostLink:
         return [t for t in self.welcome.get("tools") or [] if isinstance(t, dict)]
 
     # -- sending -----------------------------------------------------------------
-    def send(self, header: dict[str, Any], payload: bytes = b"") -> None:
-        """Queue one message (never blocks)."""
+    def send(self, header: dict[str, Any], payload: Any = b"") -> None:
+        """Queue one message (never blocks). *payload* may be bytes or a
+        JSON-serializable dict (encoded on the sender thread off the loop)."""
         with self._cv:
             if not self.alive:
                 return
@@ -134,7 +151,12 @@ class HostLink:
                     return
                 header, payload = self._q.popleft()
             try:
-                CH.send_frame(self.sock, header, payload)
+                raw = _encode_payload(payload)
+            except Exception:  # noqa: BLE001 — bad snapshot payload never kills the link
+                log.warning("could not encode a code host payload", exc_info=True)
+                continue
+            try:
+                CH.send_frame(self.sock, header, raw)
             except OSError:
                 self._lost()
                 return
@@ -329,6 +351,8 @@ def _hello(home: Any, rec: dict[str, Any]) -> tuple[socket.socket, Any, dict[str
     except (OSError, ValueError, TypeError):
         return None
     try:
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.settimeout(CONNECT_TIMEOUT_S + 2.0)
         CH.send_frame(sock, {"t": "hello", "token": str(rec.get("token") or ""), "protocol": CH.PROTOCOL,
                              "version": __version__})
@@ -512,8 +536,12 @@ class RemoteProcess:
         #: answer leaves the tool on the list the next link stops.
         self.stop_confirmed = False
         self.exit_code: int | None = None
-        #: The line being handed to the driver right now (None between lines).
-        self.current: int | None = None
+        #: The line currently settling in _drain() (for pre-registered Future
+        #: callbacks and snapshot boundary gating; never leaked to HTTP tasks).
+        self._drain_seq: int | None = None
+        #: A snapshot timer fired while _drain() was mid-line; flush it as soon
+        #: as the line finishes so rapid output bursts never starve snapshots.
+        self._snap_pending = False
         #: The newest line fully handed over.
         self.last_seq = 0
         #: v1.422.0 (adoption): ``(shown, written)`` — lines at or below
@@ -522,8 +550,8 @@ class RemoteProcess:
         self.replay: tuple[int, int] | None = None
         #: Called (on the loop) when the lines kept over a restart are read.
         self.on_replayed: Callable[[], None] | None = None
-        #: ``() -> (state bytes, busy)`` — what is kept for a restart.
-        self.snapshot_source: Callable[[], tuple[bytes, bool]] | None = None
+        #: ``() -> (state bytes|dict, busy)`` — what is kept for a restart.
+        self.snapshot_source: Callable[[], tuple[Any, bool]] | None = None
         #: The host could not be reached: a plain child of the daemon.
         self.local: HarnessProcess | None = None
         self.link: HostLink | None = None
@@ -543,6 +571,12 @@ class RemoteProcess:
         self._snap_failed = False
 
     # -- what the service reads -----------------------------------------------------
+    @property
+    def current(self) -> int | None:
+        """The line seq being processed in the current task's context, or None."""
+        cur = _CURRENT_LINE.get()
+        return cur[1] if cur is not None and cur[0] == self.tool_id else None
+
     @property
     def alive(self) -> bool:
         if self.local is not None:
@@ -671,20 +705,28 @@ class RemoteProcess:
             if kind == "line":
                 seq, obj = item[1], item[2]
                 if obj is not None and self._on_message is not None:
-                    self.current = seq
-                    token = ASK_SEED.set([f"{self.tool_id[:8]}-{seq}", 0])
+                    self._drain_seq = seq
                     try:
-                        self._on_message(obj)
-                    except Exception:  # noqa: BLE001 — a line never ends the session
-                        log.warning("a coding tool's line could not be read", exc_info=True)
+                        line_token = _CURRENT_LINE.set((self.tool_id, seq))
+                        token = ASK_SEED.set([f"{self.tool_id[:8]}-{seq}", 0])
+                        try:
+                            self._on_message(obj)
+                        except Exception:  # noqa: BLE001 — a line never ends the session
+                            log.warning("a coding tool's line could not be read", exc_info=True)
+                        finally:
+                            ASK_SEED.reset(token)
+                            _CURRENT_LINE.reset(line_token)
+                        # One loop turn for future callbacks and tasks started by
+                        # this line: tasks spawned inside _on_message inherited
+                        # _CURRENT_LINE via ContextVar copy, while unrelated HTTP
+                        # tasks (/answer, /steer, /interrupt, /turn) see None.
+                        await asyncio.sleep(0)
                     finally:
-                        ASK_SEED.reset(token)
-                    # One loop turn while this line is still current: what it
-                    # set going (a future's callback, a task's first step)
-                    # belongs to it.
-                    await asyncio.sleep(0)
-                    self.current = None
+                        self._drain_seq = None
                 self.last_seq = max(self.last_seq, seq)
+                if self._snap_pending and self.replay is None and not self._hold:
+                    self._snap_pending = False
+                    self._take_snapshot()
                 self._want_snapshot(SNAP_AFTER_LINE_S)
             elif kind == "replayed":
                 self.replay = None
@@ -722,15 +764,22 @@ class RemoteProcess:
         self._snap_timer = None
         if not self.alive or self.snapshot_source is None or self.link is None:
             return
-        if self.current is not None or self.replay is not None or self._hold:
+        if self.replay is not None or self._hold:
             self._want_snapshot(0.02)
             return
+        if self._drain_seq is not None:
+            # Flush right after this line settles in _drain() instead of
+            # deferring forever under rapid output bursts.
+            self._snap_pending = True
+            return
+        self._snap_pending = False
         got = self._state()
         if got is not None:
             self.link.send({"t": "snapshot", "tool": self.tool_id, "seq": self.last_seq, "busy": got[1]}, got[0])
 
-    def _state(self) -> tuple[bytes, bool] | None:
-        """ON THE LOOP: the state to keep now, or None (none can be made)."""
+    def _state(self) -> tuple[Any, bool] | None:
+        """ON THE LOOP: the state (bytes or JSON-serializable dict) to keep
+        now, or None (none can be made)."""
         if self.snapshot_source is None:
             return None
         try:
@@ -752,13 +801,15 @@ class RemoteProcess:
         if self._snap_timer is not None:
             self._snap_timer.cancel()
             self._snap_timer = None
-        if self.current is None and self.replay is None and not self._hold:
+        if self._drain_seq is None and self.current is None and self.replay is None and not self._hold:
             self._take_snapshot()
 
     def silent(self) -> bool:
         """ON THE LOOP: the line being read again was ALREADY shown before
         the restart — what it says is not said twice."""
         cur = self.current
+        if cur is None:
+            cur = self._drain_seq
         return self.replay is not None and cur is not None and cur <= self.replay[0]
 
     # -- write ------------------------------------------------------------------------
@@ -795,21 +846,47 @@ class RemoteProcess:
             return
         self._write(obj, self.last_seq)
 
-    def _write(self, obj: dict[str, Any], after: int, state: tuple[bytes, bool] | None = None) -> None:
+    def _write(self, obj: dict[str, Any], after: int, state: tuple[Any, bool] | None = None) -> None:
         lk = self.link
         if lk is None or not self.alive:
             raise HarnessGone("the coding tool is not running")
         data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
         header: dict[str, Any] = {"t": "write", "tool": self.tool_id, "after": int(after)}
         if state is not None:
-            header.update({"snap": len(state[0]), "snap_seq": int(after), "busy": state[1]})
-            data = state[0] + data
+            try:
+                snap_bytes = _encode_payload(state[0])
+            except Exception:  # noqa: BLE001 — write still goes even if snapshot fails
+                snap_bytes = b""
+            if snap_bytes:
+                header.update({"snap": len(snap_bytes), "snap_seq": int(after), "busy": state[1]})
+                data = snap_bytes + data
         try:
             reply, _ = lk.request(header, data, timeout=WRITE_REPLY_S)
         except (HostLost, TimeoutError) as exc:
             raise HarnessGone(f"the coding tool stopped reading its input ({type(exc).__name__})") from exc
         if not reply.get("ok"):
             raise HarnessGone(f"the coding tool stopped reading its input ({reply.get('error') or 'gone'})")
+
+    def member_pids(self) -> list[int]:
+        """BLOCKING: PIDs inside this tool's Windows Job in the code host (or
+        the local Job when running without a host)."""
+        if self.local is not None:
+            from ..core import procs
+
+            job = procs._job_of(getattr(self.local, "proc", None))
+            if job is not None and not getattr(job, "closed", False):
+                return [int(p) for p in job.member_pids()]
+            return []
+        lk = self.link
+        if lk is None or not self.alive:
+            return []
+        try:
+            reply, _ = lk.request({"t": "members", "tool": self.tool_id}, timeout=2.0)
+            if reply.get("ok") and isinstance(reply.get("pids"), list):
+                return [int(p) for p in reply["pids"] if isinstance(p, int) and not isinstance(p, bool)]
+        except Exception:  # noqa: BLE001
+            log.debug("could not read a Code-view tool's remote job members", exc_info=True)
+        return []
 
     def stderr_text(self) -> str:
         if self.local is not None:

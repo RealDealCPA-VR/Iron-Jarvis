@@ -106,7 +106,7 @@ class FakeSocket {
   static all: FakeSocket[] = [];
   readyState = 0;
   binaryType = "";
-  sent: string[] = [];
+  sent: Array<string | Uint8Array> = [];
   closed = false;
   onopen: (() => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
@@ -115,8 +115,13 @@ class FakeSocket {
   constructor(public id: string) {
     FakeSocket.all.push(this);
   }
-  send(d: string) {
+  send(d: string | Uint8Array) {
     this.sent.push(d);
+  }
+  /** Decode every binary stdin frame sent on this socket as UTF-8 text. */
+  sentText(): string[] {
+    const dec = new TextDecoder("utf-8");
+    return this.sent.map((f) => (ArrayBuffer.isView(f) ? dec.decode(f) : f));
   }
   close() {
     this.closed = true;
@@ -378,7 +383,8 @@ describe("a real re-attach: the replay is delimited, its answers dropped", () =>
     expect(host.isReplaying).toBe(false);
     term.emit("\x1b[?1;2c"); // a LIVE query's answer must reach the program
 
-    expect(sock.sent).toEqual(["typed", "\x1b[?1;2c"]);
+    expect(sock.sent.every((f) => ArrayBuffer.isView(f))).toBe(true);
+    expect(sock.sentText()).toEqual(["typed", "\x1b[?1;2c"]);
   });
 
   it("tells the page which frames are catch-up, so it badges only new output", async () => {
@@ -416,7 +422,8 @@ describe("a real re-attach: the replay is delimited, its answers dropped", () =>
     vi.advanceTimersByTime(REPLAY_FALLBACK_MS);
     expect(host.isReplaying).toBe(false);
     terms[0].emit("\x1b[?1;2c");
-    expect(sock.sent).toEqual(["\x1b[?1;2c"]);
+    expect(sock.sent.every((f) => ArrayBuffer.isView(f))).toBe(true);
+    expect(sock.sentText()).toEqual(["\x1b[?1;2c"]);
   });
 
   it("a superseded attach's late parse cannot end the NEW attach's replay", async () => {
@@ -475,7 +482,8 @@ describe("links", () => {
     expect(host.send("ls\r")).toBe(false); // still connecting
     lastSocket().open();
     expect(host.send("ls\r")).toBe(true);
-    expect(lastSocket().sent).toEqual(["ls\r"]);
+    expect(ArrayBuffer.isView(lastSocket().sent[0])).toBe(true);
+    expect(lastSocket().sentText()).toEqual(["ls\r"]);
   });
 });
 

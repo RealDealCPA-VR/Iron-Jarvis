@@ -200,12 +200,21 @@ export const MAX_QUEUED = 5;
 // ── the `/` menu (C4.8) ─────────────────────────────────────────────────────
 
 /** `/word` at the START of a line, ending at the caret: where it starts and
- *  what is typed after the slash. null = no `/` menu. */
-export function slashAt(text: string, caret: number = text.length): { start: number; query: string } | null {
+ *  what is typed after the slash. When `opts.dollar` is true (Codex skills),
+ *  also opens on `$word` at a word boundary (`trigger: "$"`). null = no menu. */
+export function slashAt(
+  text: string,
+  caret: number = text.length,
+  opts?: { dollar?: boolean },
+): { start: number; query: string; trigger?: "$" } | null {
   const before = text.slice(0, Math.max(0, Math.min(caret, text.length)));
   const m = /(^|\n)\/(\S*)$/.exec(before);
-  if (!m) return null;
-  return { start: m.index + m[1].length, query: m[2] };
+  if (m) return { start: m.index + m[1].length, query: m[2] };
+  if (opts?.dollar) {
+    const d = /(^|\s)\$(\S*)$/.exec(before);
+    if (d) return { start: d.index + d[1].length, query: d[2], trigger: "$" };
+  }
+  return null;
 }
 
 /** The text with the `/word` at `start` replaced by the picked command —

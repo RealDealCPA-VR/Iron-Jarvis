@@ -48,6 +48,11 @@ from typing import Any
 CLAUDE = "claude-code"
 GROK = "grok"
 ANTIGRAVITY = "antigravity"
+OPENCODE = "opencode"
+
+#: The harnesses whose typed ``/model`` and ``/effort`` set the session chips
+#: directly through ``HostedService._typed_setting``.
+SETTING_HARNESSES: tuple[str, ...] = (CLAUDE, GROK, ANTIGRAVITY, OPENCODE)
 
 #: The typed built-ins that set a chip (both tools).
 SETTINGS: tuple[str, ...] = ("model", "effort")
@@ -130,7 +135,7 @@ def typed_builtin(harness: str, text: Any, commands: list[dict[str, Any]] | None
     """``(name, words)`` when the message is one of the commands done here
     (a setting, a terminal-only Claude Code built-in, a Grok approval
     command); None for anything else (it goes to the tool as before)."""
-    if harness not in (CLAUDE, GROK, ANTIGRAVITY):
+    if harness not in SETTING_HARNESSES:
         return None
     got = parse(text)
     if got is None:

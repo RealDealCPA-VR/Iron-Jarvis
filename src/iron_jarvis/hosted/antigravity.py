@@ -767,6 +767,9 @@ class AntigravityDriver(AcpDriver):
         self._fail_read: asyncio.Future | None = None
         #: Set when a change can only apply to a NEW process (Full access).
         self.restart_needed = False
+        #: Mode this live process was started with, and its current live ACP mode.
+        self._started_mode = self.mode
+        self._live_mode = self.mode
         #: The user declined a card this turn (Antigravity then ends its reply).
         self._declined = False
         #: v1.441.0 (review A1): the native ids of the cards and questions
@@ -908,6 +911,9 @@ class AntigravityDriver(AcpDriver):
         wanted = MODES.get(self.mode, "default")
         if wanted != "default":
             await self.request("session/set_mode", {"sessionId": sid, "modeId": wanted})
+        self._started_mode = self.mode
+        self._live_mode = self.mode
+        self.restart_needed = False
         self.emit(make("session", harness=HARNESS, harness_session_id=sid,
                        model=clip(self._current("model") or self.model, 120), cwd=clip(self.cwd, 500),
                        mode=self.mode))
@@ -968,10 +974,17 @@ class AntigravityDriver(AcpDriver):
         mapped = MODES_BY_ACP.get(mode_id)
         if not mapped:
             return
+        if self.restart_needed:
+            # A process restart is queued for a pending mode (e.g. Full access
+            # or a custom agent): track the running process's live mode without
+            # clobbering the pending mode or invoking on_mode.
+            self._live_mode = mapped
+            return
         if mapped == OWN and (self.mode == "full" or agent_of(self.mode)):
             return
         if mapped != self.mode:
             self.mode = mapped
+            self._live_mode = mapped
             if callable(self.on_mode):
                 try:
                     self.on_mode(mapped)
@@ -1166,22 +1179,24 @@ class AntigravityDriver(AcpDriver):
     async def set_mode(self, mode: str) -> str:
         """Own rules / Auto edits / Plan change live (``session/set_mode``,
         from the next prompt — measured); Full access is a flag, so going to
-        or from it is a NEW process before the next message."""
+        or from it is a NEW process before the next message. Toggling back to
+        the mode this process started with clears ``restart_needed``."""
         from .antigravity_agents import agent_of
 
-        if agent_of(mode) != agent_of(self.mode):
+        started = getattr(self, "_started_mode", self.mode)
+        if agent_of(mode) != agent_of(started) or (mode == "full") != (started == "full"):
             # v1.447.0: an agent is a flag too (``--agent``) — a new process
             # (the service refuses this once the conversation exists).
             self.restart_needed = True
             self.mode = mode
             return "next"
-        if (mode == "full") != (self.mode == "full"):
-            self.restart_needed = True
-            self.mode = mode
-            return "next"
-        if self.session_id and MODES.get(mode) != MODES.get(self.mode):
+        live_mode = getattr(self, "_live_mode", self.mode)
+        if (self.session_id and mode != "full" and not agent_of(mode)
+                and MODES.get(mode) != MODES.get(live_mode)):
             await self.request("session/set_mode", {"sessionId": self.session_id,
                                                     "modeId": MODES.get(mode, "default")})
+            self._live_mode = mode
+        self.restart_needed = False
         self.mode = mode
         return "next" if self.turn_open else "now"
 
@@ -1377,11 +1392,17 @@ class AntigravityDriver(AcpDriver):
 
         for tid, (name, acp_kind, args) in list(self._tools.items()):
             kind = self.tool_kind(name, acp_kind)
-            self.emit(make("tool", item=tid, kind=kind, name=clip(name, 120),
-                           title=self.tool_title(name, kind, args), input=_input_line(args),
-                           status="failed" if self._interrupting else STOPPED,
-                           output=STOPPED_TOOL if self._interrupting else UNREPORTED_TOOL))
+            ev = make("tool", item=tid, kind=kind, name=clip(name, 120),
+                      title=self.tool_title(name, kind, args), input=_input_line(args),
+                      status="failed" if self._interrupting else STOPPED,
+                      output=STOPPED_TOOL if self._interrupting else UNREPORTED_TOOL)
+            parent = self._tool_parent.get(tid, "")
+            if parent:
+                ev["parent"] = parent
+            self.emit(ev)
         self._tools.clear()
+        self._updated.clear()
+        self._tool_parent.clear()
 
     def after_restore(self) -> None:
         super().after_restore()

@@ -348,17 +348,16 @@ def pane_row(platform, info: dict[str, Any]) -> dict[str, Any]:
 
 
 def _code_view_flag(platform, info: dict[str, Any], row: dict[str, Any]) -> None:
-    """v1.409.0: ``can_open_in_code: true`` on a row whose Claude Code / Codex
-    has exited and a conversation can be named (Build's Code view opens it).
-    Additive and ONLY when true: every other row is byte-identical. Cheap:
-    only a claude/codex pane's cached tail is read."""
-    if str(info.get("agent_cli") or info.get("resume_cli") or "").lower() not in ("claude", "codex"):
-        return
+    """v1.409.0+: ``can_open_in_code: true`` on a row whose coding CLI
+    (Claude Code, Codex, Pi, OpenCode, Grok, Antigravity) has exited and a
+    conversation can be named (Build's Code view opens it). Additive and ONLY
+    when true: every other row is byte-identical. Cheap: only a supported
+    coding-tool pane's cached tail is read."""
     try:
-        from ...hosted.service import can_open_in_code
+        from ...hosted.service import can_open_in_code, pane_harness
 
         session = platform.terminals.get(info["id"])
-        if session is not None and can_open_in_code(session):
+        if session is not None and pane_harness(session) is not None and can_open_in_code(session):
             row["can_open_in_code"] = True
     except Exception:  # noqa: BLE001 — a row never breaks over this
         pass
@@ -688,6 +687,10 @@ def launch_pane(
     # screen in the pane's tail so the attach replays it (the sign-in pane's
     # pattern), and answer ConPTY's start-up query meanwhile.
     session.start_autodrain()
+    # Wait briefly for a newly spawned real shell to emit its first bytes
+    # (banner / prompt) before typing commands so early ConPTY / PSReadLine
+    # initialization does not eat or garble the launch line.
+    _wait_for_shell_output(session)
     # v1.445.0: a pane started on THIS PC's own login for Claude Code or
     # Codex (the connect door's and Settings' Sign in press) is watched for
     # the CLI's own "signed in" words, which re-check the shared sign-in
@@ -718,6 +721,35 @@ def launch_pane(
     command = launch_line(cat, session.shell)
     session.write(command if command.endswith(" ") else command + "\r")
     return session
+
+
+#: How long ``launch_pane`` waits for a newly spawned real shell to emit its
+#: first bytes before typing the launch line into it.
+_LAUNCH_READY_WAIT_S = 1.5
+_LAUNCH_READY_POLL_S = 0.05
+
+
+def _wait_for_shell_output(session, timeout_s: float = _LAUNCH_READY_WAIT_S) -> bool:
+    """Wait briefly for a real newly spawned shell to emit initial output
+    (banner/prompt) before ``launch_pane`` types into it. No-process test
+    backends (``shell_pid is None``) return immediately without sleeping."""
+    if getattr(session, "output_seq", 0) > 0:
+        return True
+    if getattr(session, "shell_pid", None) is None:
+        return False
+    deadline = time.monotonic() + timeout_s
+    while getattr(session, "alive", False) and getattr(session, "output_seq", 0) == 0:
+        if time.monotonic() >= deadline:
+            return False
+        if not getattr(session, "pushes_output", False):
+            try:
+                session.read()
+            except Exception:  # noqa: BLE001
+                pass
+            if getattr(session, "output_seq", 0) > 0:
+                return True
+        time.sleep(_LAUNCH_READY_POLL_S)
+    return getattr(session, "output_seq", 0) > 0
 
 
 #: "Start fresh with a handoff" (v1.303.2): the pause between typing /exit
@@ -786,8 +818,17 @@ def _quit_claude(session) -> bool:
     while time.monotonic() < deadline:
         if not session.alive:
             return False
-        if session.output_seq != seq and at_shell_prompt(session.output_tail(), session.shell):
-            return True
+        if session.output_seq != seq:
+            tail = session.output_tail()
+            if at_shell_prompt(tail, session.shell):
+                return True
+            if (
+                getattr(session, "shell_pid", None) is not None
+                and callable(getattr(session, "running_program", None))
+                and session.running_program() is None
+                and not _claude_ui_visible(tail)
+            ):
+                return True
         if not nudged and time.monotonic() >= nudge_at:
             session.write("\r")
             nudged = True
@@ -1045,7 +1086,7 @@ def register(app: FastAPI, d) -> None:
 
             _session = d.platform.terminals.get(info["id"])
             if _session is not None:
-                _check = _folder_check.row_for(_session)
+                _check = _folder_check.row_for(_session, background=True)
                 if _check:
                     row["check"] = _check
             # v1.303.2: a pane "continue on the next account" opened — did
@@ -1461,6 +1502,8 @@ def register(app: FastAPI, d) -> None:
                 session.setup_job = None
         if body.resume_cli is not None:  # v1.245.0: Resume/Dismiss clear it
             session.resume_cli = body.resume_cli.strip() or None
+        if body.claude_session_id is not None:
+            session.claude_session_id = body.claude_session_id.strip() or None
         if body.capabilities is not None:
             # A MERGE, not a replacement — see TerminalUpdate.capabilities. The
             # pane token is NOT re-minted: `PaneTokenStore.resolve` reads the
@@ -1623,6 +1666,10 @@ def register(app: FastAPI, d) -> None:
                     break
                 if data:
                     await ws.send_bytes(data)
+                    if sub.has_pending:
+                        # Yield between slices so incoming flow pause frames can
+                        # take effect promptly during a multi-MB backlog drain.
+                        await asyncio.sleep(0)
                     continue
                 if not session.alive and session.output_finished:
                     await close_exited()  # tell the client WHY, then stop
@@ -1635,9 +1682,13 @@ def register(app: FastAPI, d) -> None:
                     await asyncio.sleep(0.01)
 
         out = asyncio.create_task(pump_output())
-        # One repaint nudge per attach (armed until the pane's first resize,
-        # which it always sends right after opening — see TerminalPane.onopen).
+        # Smart repaint wiggle: only nudge full-screen apps with a `rows - 1`
+        # resize on reconnects to an existing session or when already in
+        # alt-screen (NOT on a fresh shell spawn or right after restart_at_size).
         repaint_pending = True
+        attach_seq = getattr(session, "_attach_count", 1)
+        alt_screen = bool(getattr(getattr(session, "_modes", None), "alt", False))
+        wiggle_needed = attach_seq > 1 or alt_screen
         # Fourth plan TM4: a restored shell's second start (up to
         # RESTART_START_WAIT_S) runs as ONE background task per socket, so
         # the keys after it are read at once (a key keeps the old shell). A
@@ -1646,10 +1697,11 @@ def register(app: FastAPI, d) -> None:
 
         async def restart_then_resize(cols: int, rows: int, wiggle: bool) -> None:
             try:
-                await asyncio.to_thread(session.restart_at_size, cols, rows)
-                if wiggle and rows > 1:
-                    await asyncio.to_thread(session.resize, cols, rows - 1)
-                await asyncio.to_thread(session.resize, cols, rows)
+                restarted = await asyncio.to_thread(session.restart_at_size, cols, rows)
+                if not restarted:
+                    if wiggle and rows > 1:
+                        await asyncio.to_thread(session.resize, cols, rows - 1)
+                    await asyncio.to_thread(session.resize, cols, rows)
                 while True:  # no await between the last look and the end
                     later, restart["size"] = restart["size"], None
                     if later is None:
@@ -1667,13 +1719,21 @@ def register(app: FastAPI, d) -> None:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
                     break
+                raw_bytes = msg.get("bytes")
                 text = msg.get("text")
                 try:
-                    if text is not None:
-                        try:
-                            obj = json.loads(text)
-                        except (ValueError, TypeError):
-                            obj = None
+                    if raw_bytes is not None:
+                        # Binary frames carry raw user keystrokes/pastes — never
+                        # inspected as JSON control, so pasting literal
+                        # `{"type":"flow","paused":true}` cannot hijack stdout.
+                        await asyncio.to_thread(session.write_input, raw_bytes)
+                    elif text is not None:
+                        obj = None
+                        if text.startswith("{"):
+                            try:
+                                obj = json.loads(text)
+                            except (ValueError, TypeError):
+                                obj = None
                         if isinstance(obj, dict) and obj.get("type") == "resize":
                             cols, rows = int(obj["cols"]), int(obj["rows"])
                             running = restart["task"]
@@ -1693,11 +1753,13 @@ def register(app: FastAPI, d) -> None:
                                 # the cursor and keys land over the prompt.
                                 # Third plan TM2: bounded; one that failed is
                                 # tried again at the next resize. Fourth plan
-                                # TM4: in the background (see above), the
-                                # wiggle and the resize after it, in this order.
+                                # TM4: in the background (see above), skipping
+                                # the wiggle when restart_at_size succeeds.
                                 restart["size"] = None
                                 restart["task"] = asyncio.create_task(
-                                    restart_then_resize(cols, rows, repaint_pending)
+                                    restart_then_resize(
+                                        cols, rows, repaint_pending and wiggle_needed
+                                    )
                                 )
                                 repaint_pending = False
                                 continue
@@ -1708,20 +1770,19 @@ def register(app: FastAPI, d) -> None:
                             # showed a blocky patchwork (live-hit 2026-07-16).
                             # A resize wiggle (one row down, then back) makes
                             # the app itself repaint every cell at the right
-                            # size; a line-mode shell just ignores it.
+                            # size; skip it on a fresh shell spawn where no TUI
+                            # is reconnecting.
                             # Third plan TM18: a resize is a call into the
                             # console host (it can wait on it): off the loop.
-                            if repaint_pending and rows > 1:
+                            do_wiggle = repaint_pending and wiggle_needed and rows > 1
+                            if do_wiggle:
                                 await asyncio.to_thread(session.resize, cols, rows - 1)
-                            elif not repaint_pending and (cols, rows) == (
-                                session.cols,
-                                session.rows,
-                            ):
+                            elif (cols, rows) == (session.cols, session.rows):
                                 # A same-size resize (v1.245.0) changes nothing
                                 # for the pane, but ConPTY reflows the buffer and
                                 # a running TUI repaints its whole screen — and a
-                                # dragged window edge sent dozens a second. The
-                                # attach's FIRST resize still always wiggles.
+                                # dragged window edge sent dozens a second.
+                                repaint_pending = False
                                 continue
                             repaint_pending = False
                             await asyncio.to_thread(session.resize, cols, rows)
@@ -1732,20 +1793,13 @@ def register(app: FastAPI, d) -> None:
                             paused = obj.get("paused")
                             if isinstance(paused, bool):
                                 flow["paused"] = paused
+                                sub.set_paused(paused)
                                 if not paused:
                                     wake.set()  # flush what queued, in order
                         else:
-                            # OFF the loop, in order (v1.333.0): a write into a
-                            # console that is not reading blocks in WriteFile,
-                            # and on the loop that froze every pane, chat and
-                            # poll. This handler awaits each write before it
-                            # receives the next frame, so keystrokes never
-                            # reorder. `write_input` also drops a mouse report
-                            # sent to a shell with nothing running in it
-                            # (terminals/modes.py, the overnight bug).
+                            # Legacy text-frame stdin compatibility (older
+                            # clients / tests). OFF the loop, in order.
                             await asyncio.to_thread(session.write_input, text)
-                    elif msg.get("bytes") is not None:
-                        await asyncio.to_thread(session.write_input, msg["bytes"])
                 except Exception:  # noqa: BLE001 — input must never crash the WS
                     # v1.245.0: only a DEAD shell gets 4000 ("shell exited") —
                     # the one close a pane never reconnects from. A malformed

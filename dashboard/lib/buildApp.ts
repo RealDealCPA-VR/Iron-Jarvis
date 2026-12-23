@@ -261,14 +261,54 @@ export function commandExtras(raw: Record<string, unknown>): { source?: CommandS
   return out;
 }
 
-/** v1.429.0: the `/` menu's rows for what is typed after the slash. A row
- *  that is only a note (one of Pi's terminal-only commands) shows only once
- *  its name is being typed — never a silent gap, never a crowded menu. */
+/** v1.429.0: the `/` menu's rows for what is typed after the slash, ranked by
+ *  match quality: exact > prefix > segment/substring > fuzzy in-order >
+ *  description substring. A row that is only a note (one of Pi's terminal-only
+ *  commands) shows only once its name is being typed — never a silent gap,
+ *  never a crowded menu. */
+function slashHoldsInOrder(text: string, q: string): boolean {
+  let at = 0;
+  for (let i = 0; i < q.length; i += 1) {
+    at = text.indexOf(q[i], at);
+    if (at < 0) return false;
+    at += 1;
+  }
+  return true;
+}
+
 export function slashMenuRows(commands: readonly ToolCommand[], query: string, max: number): ToolCommand[] {
-  const q = query.toLowerCase();
-  return commands
-    .filter((c) => (c.note ? q.length > 0 && c.name.toLowerCase().startsWith(q) : c.name.toLowerCase().includes(q)))
-    .slice(0, max);
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    const out: ToolCommand[] = [];
+    for (const c of commands) {
+      if (c.note) continue;
+      out.push(c);
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+  const byName: { cmd: ToolCommand; score: number; index: number }[] = [];
+  const byDesc: ToolCommand[] = [];
+  for (let i = 0; i < commands.length; i += 1) {
+    const c = commands[i];
+    const name = c.name.toLowerCase();
+    if (c.note) {
+      if (name.startsWith(q)) byName.push({ cmd: c, score: name === q ? 0 : 1, index: i });
+      continue;
+    }
+    let score = -1;
+    if (name === q) score = 0;
+    else if (name.startsWith(q)) score = 1;
+    else if (name.includes(q)) score = 2;
+    else if (slashHoldsInOrder(name, q)) score = 3;
+    if (score >= 0) byName.push({ cmd: c, score, index: i });
+    else if (c.description && c.description.toLowerCase().includes(q)) byDesc.push(c);
+  }
+  if (byName.length > 0) {
+    byName.sort((a, b) => a.score - b.score || a.index - b.index);
+    return byName.slice(0, max).map((r) => r.cmd);
+  }
+  return byDesc.slice(0, max);
 }
 
 /** v1.429.0: a model as the menus show it — `group` is its provider (Pi
@@ -2602,6 +2642,82 @@ export function planChecklistSteps(steps: readonly { text: string; status: PlanS
       | "running"
       | "waiting",
   }));
+}
+
+/** Coalesce consecutive streaming `text`/`thinking` deltas and partial running
+ *  `tool` snapshots without altering the folded conversation. Prevents settled
+ *  turns from retaining 10k-30k raw delta objects in memory. */
+export function compactEvents(events: readonly CodeEvent[]): CodeEvent[] {
+  if (events.length <= 1) return events.slice();
+  const out: CodeEvent[] = [];
+  for (const ev of events) {
+    const prev = out.length ? out[out.length - 1] : null;
+    if (prev && ev.type === "text" && prev.type === "text" && prev.item === ev.item && (prev.parent ?? "") === (ev.parent ?? "")) {
+      out[out.length - 1] = { ...prev, delta: prev.delta + ev.delta, at: ev.at || prev.at };
+      continue;
+    }
+    if (prev && ev.type === "text_done" && prev.type === "text" && prev.item === ev.item && (prev.parent ?? "") === (ev.parent ?? "")) {
+      out[out.length - 1] = { ...ev, text: ev.text || prev.delta };
+      continue;
+    }
+    if (
+      prev &&
+      ev.type === "thinking" &&
+      prev.type === "thinking" &&
+      prev.item === ev.item &&
+      (prev.parent ?? "") === (ev.parent ?? "")
+    ) {
+      out[out.length - 1] = { ...prev, delta: prev.delta + ev.delta };
+      continue;
+    }
+    if (
+      prev &&
+      ev.type === "tool" &&
+      prev.type === "tool" &&
+      prev.item === ev.item &&
+      (prev.parent ?? "") === (ev.parent ?? "") &&
+      prev.status === "running"
+    ) {
+      out[out.length - 1] = {
+        ...ev,
+        name: ev.name || prev.name,
+        title: ev.title || prev.title,
+        input: ev.input || prev.input,
+        output: ev.output || prev.output,
+        path: ev.path || prev.path,
+        line: ev.line ?? prev.line,
+        diff: ev.diff || prev.diff,
+      };
+      continue;
+    }
+    out.push(ev);
+  }
+  return out;
+}
+
+/** Reconcile drawn streaming events with a saved record after a turn ends.
+ *  Disk records coalesce thousands of streamed `text`/`thinking` deltas into a
+ *  single `text_done`, so raw array lengths are NOT comparable: comparing
+ *  compacted/folded logical items lets settled turns replace raw deltas
+ *  cleanly without ever blanking an unwritten turn. */
+export function reconcileSettledEvents(drawn: CodeEvent[], saved: CodeEvent[]): CodeEvent[] {
+  const compacted = compactEvents(drawn);
+  if (!saved.length) return compacted.length ? withNewerNotices(compacted, saved) : saved;
+  if (!compacted.length) return saved;
+  const savedConv = foldConversation(saved);
+  const drawnConv = foldConversation(compacted);
+  if (savedConv.items.length >= drawnConv.items.length) {
+    // Also ensure the saved record didn't drop the newest reply's text.
+    const lastSavedText = [...savedConv.items].reverse().find((it) => it.kind === "text");
+    const lastDrawnText = [...drawnConv.items].reverse().find((it) => it.kind === "text");
+    if (
+      !lastDrawnText ||
+      (lastSavedText && lastSavedText.kind === "text" && lastDrawnText.kind === "text" && lastSavedText.text.length >= lastDrawnText.text.length)
+    ) {
+      return saved;
+    }
+  }
+  return withNewerNotices(compacted, saved);
 }
 
 /** v1.483.1: `drawn` plus every notice in `saved` newer than anything in

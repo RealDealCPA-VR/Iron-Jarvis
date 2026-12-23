@@ -137,14 +137,26 @@ def test_a_same_size_resize_is_ignored_but_the_attach_still_wiggles(tmp_path, mo
     backends: list[RecordingBackend] = []
     client = _app(tmp_path, monkeypatch, backends)
     tid = client.post("/terminals", json={}).json()["id"]
+    # Initial attach of a fresh shell skips the gratuitous rows-1 wiggle and
+    # still deduplicates repeated same-size resizes.
     with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
         assert _recv(ws) == b""
-        for _ in range(5):  # the attach's first resize + four identical ones
+        for _ in range(5):  # the initial resize + four identical ones
             ws.send_text(json.dumps({"type": "resize", "cols": 100, "rows": 30}))
         ws.send_text(json.dumps({"type": "resize", "cols": 120, "rows": 30}))
         ws.send_text("done\n")
         _until(ws, b"done")
-    assert backends[0].resizes == [(100, 29), (100, 30), (120, 30)]
+    assert backends[0].resizes == [(100, 30), (120, 30)]
+
+    # Reconnect attach to an existing session DOES wiggle once (even at the same
+    # size) to force a clean TUI repaint, then still ignores duplicate resizes.
+    with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
+        _until(ws, b"done")
+        for _ in range(4):
+            ws.send_text(json.dumps({"type": "resize", "cols": 120, "rows": 30}))
+        ws.send_text("again\n")
+        _until(ws, b"again")
+    assert backends[0].resizes == [(100, 30), (120, 30), (120, 29), (120, 30)]
 
 
 # --- the snapshot keeps up -------------------------------------------------------------

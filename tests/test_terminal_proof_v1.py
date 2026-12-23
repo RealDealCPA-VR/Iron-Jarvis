@@ -305,6 +305,13 @@ async def open_terminal(c, folder: Path) -> str:
 async def activity_check(c, tid: str):
     r = await c.get("/terminals/activity")
     assert r.status_code == 200, r.text
+    # GET /terminals/activity offloads folder_check.snapshot() to a background
+    # refresh worker so polls never stall; wait for that worker and re-read
+    # when a refresh was queued.
+    if FC.has_pending():
+        await asyncio.to_thread(FC.wait_pending)
+        r = await c.get("/terminals/activity")
+        assert r.status_code == 200, r.text
     return next((p.get("check") for p in r.json()["panes"] if p["id"] == tid), None)
 
 

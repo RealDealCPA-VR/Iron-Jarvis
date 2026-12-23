@@ -260,13 +260,21 @@ export default function TerminalsPage() {
     buildView === "terminal" ? "/terminals/activity" : null,
     2500,
   );
+  const [codeMounted, setCodeMounted] = useState<boolean>(() => buildView === "code");
+  const buildViewRef = useRef<BuildView>(buildView);
+  buildViewRef.current = buildView;
+  const openCodeIdRef = useRef<string | null>(null);
+  const terminalsRef = useRef<TerminalInfo[]>(terminals);
+  terminalsRef.current = terminals;
   const [codeLink, setCodeLink] = useState<{ id: string | null; seq: number }>({ id: null, seq: 0 });
   const [handoff, setHandoff] = useState<{ folder: string; seq: number } | null>(null);
   const [offerNote, setOfferNote] = useState<string | null>(null);
   const chooseView = useCallback((next: BuildView) => {
+    buildViewRef.current = next;
     setBuildView(next);
+    if (next === "code") setCodeMounted(true);
     keepBuildView(next);
-    writeBuildViewToAddress(next);
+    writeBuildViewToAddress(next, next === "code" ? openCodeIdRef.current : undefined);
   }, []);
   useEffect(() => {
     let fromAddress: BuildView | null = null;
@@ -281,9 +289,14 @@ export default function TerminalsPage() {
       /* no address: the remembered choice */
     }
     const next = fromAddress ?? rememberedBuildView() ?? "terminal";
+    buildViewRef.current = next;
     setBuildView(next);
+    if (next === "code") setCodeMounted(true);
     keepBuildView(next);
-    if (linked) setCodeLink({ id: linked, seq: 1 });
+    if (linked) {
+      openCodeIdRef.current = linked;
+      setCodeLink({ id: linked, seq: 1 });
+    }
     if (folderParam) {
       setHandoff((cur) => ({ folder: folderParam!, seq: (cur?.seq ?? 0) + 1 }));
       try {
@@ -295,33 +308,38 @@ export default function TerminalsPage() {
       }
     }
     // A remembered Code view puts itself in the address (a reload keeps it).
-    if (next === "code" && fromAddress !== "code") writeBuildViewToAddress("code");
+    if (next === "code" && fromAddress !== "code") writeBuildViewToAddress("code", linked);
   }, []);
   // A link to a Code view session pressed while Build is open (the bell):
   // Next keeps this page, so the link announces itself (lib/buildApp).
-  // A link to a terminal shows the Terminal view.
   useEffect(() => {
     const onCode = (e: Event) => {
       const id = sessionOfEvent(e);
       if (!id) return;
+      openCodeIdRef.current = id;
       setCodeLink((cur) => ({ id, seq: cur.seq + 1 }));
       chooseView("code");
     };
-    const onTerminal = () => chooseView("terminal");
     window.addEventListener(BUILD_CODE_EVENT, onCode);
-    window.addEventListener(BUILD_TERMINAL_EVENT, onTerminal);
     return () => {
       window.removeEventListener(BUILD_CODE_EVENT, onCode);
-      window.removeEventListener(BUILD_TERMINAL_EVENT, onTerminal);
     };
   }, [chooseView]);
   /** Open in terminal landed (the Code view's menu): show that terminal —
-   *  the page's own terminal link (it reads the list again and focuses it). */
-  const showOpenedTerminal = useCallback((terminalId: string) => {
-    window.dispatchEvent(new CustomEvent(BUILD_TERMINAL_EVENT, { detail: { id: terminalId } }));
+   *  passing any returned pane row avoids a wrong-pane flash and extra GET. */
+  const showOpenedTerminal = useCallback((terminalId: string, pane?: TerminalInfo) => {
+    window.dispatchEvent(
+      new CustomEvent(BUILD_TERMINAL_EVENT, {
+        detail: pane ? { id: terminalId, pane } : { id: terminalId },
+      }),
+    );
   }, []);
   const noteCodeSession = useCallback((id: string | null) => {
-    writeBuildViewToAddress("code", id);
+    openCodeIdRef.current = id;
+    setCodeLink((cur) => (cur.id === id ? cur : { ...cur, id }));
+    if (buildViewRef.current === "code") {
+      writeBuildViewToAddress("code", id);
+    }
   }, []);
 
   // A RENAME MUST LAND ON THE FIRST FRAME. The activity poll is the source of
@@ -689,8 +707,9 @@ export default function TerminalsPage() {
     if (v === "chat") {
       setChatOpened((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
     } else {
-      // Back on the terminal: whatever it printed is on screen now, so the
-      // "new terminal output" badge has nothing left to announce (v1.212.0).
+      // Back on the terminal: focus this pane so TerminalPane's unpark
+      // restores keyboard focus synchronously, and clear the unseen badge.
+      setFocusedId(id);
       setUnseenTermOutput((prev) => {
         if (!prev[id]) return prev;
         const next = { ...prev };
@@ -840,9 +859,9 @@ export default function TerminalsPage() {
           setOfferNote("The conversation could not be opened in Build's Code view.");
           return;
         }
+        openCodeIdRef.current = made.id;
         setCodeLink((cur) => ({ id: made.id, seq: cur.seq + 1 }));
         chooseView("code");
-        writeBuildViewToAddress("code", made.id);
       } catch (e) {
         setOfferNote(e instanceof Error && e.message ? e.message : "The conversation could not be opened in Build's Code view.");
       }
@@ -875,25 +894,47 @@ export default function TerminalsPage() {
   }, []);
 
   // Harness gaps (fix 2): a link to a terminal pressed while Build is open
-  // (the Sign in press under a coding session's failed reply opened one):
-  // the same-page navigation keeps this page's state, so the terminal is
-  // announced (lib/buildLinks BUILD_TERMINAL_EVENT). The list was read once,
-  // so a terminal started elsewhere is read again and added; then the
-  // Terminals view shows it, like a `?focus=` link at load (not remembered).
+  // (or Open in terminal from Code view). When the event already carries the
+  // created pane row (or the terminal is already loaded locally), add/focus
+  // and flip to Terminal in ONE synchronous batch — zero wrong-pane flash and
+  // zero extra GET /terminals round-trip. Legacy callers without a pane row
+  // still fetch /terminals before switching view so the new pane lands focused.
   useEffect(() => {
     let alive = true;
     const onLink = (e: Event) => {
       const id = sessionOfEvent(e);
-      if (!id) return;
+      if (!id) {
+        chooseView("terminal");
+        return;
+      }
+      const rawPane = (e as CustomEvent<{ pane?: unknown }>).detail?.pane;
+      const pane =
+        rawPane && typeof rawPane === "object" && (rawPane as { id?: unknown }).id === id
+          ? ({ ...(rawPane as TerminalInfo), alive: (rawPane as TerminalInfo).alive ?? true } as TerminalInfo)
+          : null;
+      if (pane) {
+        setTerminals((prev) => (prev.some((t) => t.id === id) ? prev : [...prev, pane]));
+        setFocusedId(id);
+        chooseView("terminal");
+        return;
+      }
+      if (terminalsRef.current.some((t) => t.id === id && t.alive)) {
+        setFocusedId(id);
+        chooseView("terminal");
+        return;
+      }
       get<{ terminals: TerminalInfo[] }>("/terminals")
         .then((res) => {
           if (!alive) return;
           const found = (res?.terminals ?? []).find((t) => t.id === id && t.alive);
           if (found) setTerminals((prev) => (prev.some((t) => t.id === id) ? prev : [...prev, found]));
           setFocusedId(id);
+          chooseView("terminal");
         })
         .catch(() => {
-          if (alive) setFocusedId(id);
+          if (!alive) return;
+          setFocusedId(id);
+          chooseView("terminal");
         });
     };
     window.addEventListener(BUILD_TERMINAL_EVENT, onLink);
@@ -901,7 +942,7 @@ export default function TerminalsPage() {
       alive = false;
       window.removeEventListener(BUILD_TERMINAL_EVENT, onLink);
     };
-  }, []);
+  }, [chooseView]);
 
   // Re-attach to existing sessions + load the shell list on mount.
   useEffect(() => {
@@ -1271,7 +1312,7 @@ export default function TerminalsPage() {
         onFocus={() => bringToFront(t.id)}
         onClose={o.onClose}
         onWriterReady={(w) => registerWriter(t.id, w)}
-        onOutput={(chunk) => noteTermOutput(t.id, chunk)}
+        onOutput={views[t.id] === "chat" ? (chunk) => noteTermOutput(t.id, chunk) : undefined}
         models={models}
         aiClis={aiClis}
         aiClisState={aiClisState}
@@ -1294,14 +1335,14 @@ export default function TerminalsPage() {
       open: (cwd) => addTerminal(cwd, undefined, true),
       render: (info, { parked, onClose }) =>
         renderPaneRef.current(info, {
-          focused: !parked,
-          parked,
+          focused: !parked && buildView === "code",
+          parked: parked || buildView !== "code",
           reserveViewToggle: false,
           onClose,
         }),
       close: (id) => closeTerminal(id),
     }),
-    [terminals, addTerminal, closeTerminal],
+    [terminals, addTerminal, closeTerminal, buildView],
   );
 
   if (movedTo) {
@@ -1388,29 +1429,55 @@ export default function TerminalsPage() {
         />
       </Reveal>
 
-      {buildView === "code" ? (
-        <Reveal>
-          <div id="build-view-panel-code" role="tabpanel" aria-labelledby="build-view-tab-code">
-            <BuildCodeView
-              initialSession={codeLink.id}
-              linkSeq={codeLink.seq}
-              startFolder={handoff?.folder ?? newFolder}
-              handoffFolder={handoff?.folder ?? null}
-              handoffSeq={handoff?.seq ?? 0}
-              onSessionChange={noteCodeSession}
-              onOpenedTerminal={showOpenedTerminal}
-              terminal={codeTerminalApi}
-            />
-          </div>
-        </Reveal>
-      ) : (
-      // The terminals, exactly as before (no wrapper element: the Terminal
-      // view's markup is today's page).
-      <>
+      {/* Keep both BuildCodeView (mounted lazily on first visit) and the
+          Terminal stage (TerminalPane + PaneChat) mounted across Code <->
+          Terminal toggles using CSS visibility + inert parking — instant
+          zero-flicker switching with zero lost drafts, SSE streams, or
+          in-flight PaneChat turns. */}
+      <div className="relative">
+      {codeMounted ? (
+        <div
+          id="build-view-panel-code"
+          role="tabpanel"
+          aria-labelledby="build-view-tab-code"
+          aria-hidden={buildView !== "code" || undefined}
+          inert={buildView !== "code"}
+          style={{ visibility: buildView === "code" ? "visible" : "hidden" }}
+          className={
+            buildView === "code"
+              ? undefined
+              : "pointer-events-none absolute inset-0 overflow-hidden"
+          }
+        >
+          <BuildCodeView
+            active={buildView === "code"}
+            initialSession={codeLink.id}
+            linkSeq={codeLink.seq}
+            startFolder={handoff?.folder ?? newFolder}
+            handoffFolder={handoff?.folder ?? null}
+            handoffSeq={handoff?.seq ?? 0}
+            onSessionChange={noteCodeSession}
+            onOpenedTerminal={showOpenedTerminal}
+            terminal={codeTerminalApi}
+          />
+        </div>
+      ) : null}
+
+      <div
+        aria-hidden={buildView !== "terminal" || undefined}
+        inert={buildView !== "terminal"}
+        style={{ visibility: buildView === "terminal" ? "visible" : "hidden" }}
+        className={
+          buildView === "terminal"
+            ? "space-y-6"
+            : "pointer-events-none absolute inset-0 space-y-6 overflow-hidden"
+        }
+      >
 
       {/* v1.445.0 (ease-of-use review, item 11): the subtitle (behind the
           title, a hover popover that cannot hold a link) names Chat › Code;
           this is that mention as a real link, one quiet line. */}
+      {buildView === "terminal" ? (
       <p data-testid="build-to-chat-code" className="-mt-2 text-[12px] text-zinc-500">
         {TO_CHAT_CODE_LEAD}{" "}
         <Link
@@ -1421,15 +1488,16 @@ export default function TerminalsPage() {
         </Link>
         .
       </p>
+      ) : null}
 
-      {offline && (
+      {buildView === "terminal" && offline && (
         <Reveal>
           <OfflineHint detail="Terminals and the directory tree both need it running." />
         </Reveal>
       )}
       {/* v1.329.0 (calm chat): one plain line in the danger tone, never a
           red bordered card. The daemon's own words carry the path. */}
-      {loadFailure && (
+      {buildView === "terminal" && loadFailure && (
         <Reveal>
           <LoadFailedLine
             thing={TERMINALS_THING}
@@ -1443,7 +1511,7 @@ export default function TerminalsPage() {
           />
         </Reveal>
       )}
-      {error && (
+      {buildView === "terminal" && error && (
         <Reveal>
           <p
             role="alert"
@@ -1455,7 +1523,7 @@ export default function TerminalsPage() {
         </Reveal>
       )}
 
-      {codeOffer && (
+      {buildView === "terminal" && codeOffer && (
         <Reveal>
           <div data-testid="build-code-offer" className="flex flex-wrap items-center gap-2 text-[13px] text-zinc-400">
             <span>{codeViewOfferWords(codeOffer)}</span>
@@ -1477,7 +1545,7 @@ export default function TerminalsPage() {
         </Reveal>
       )}
 
-      <Reveal>
+      <div>
         <div className="flex flex-col gap-5 lg:flex-row">
           {/* THE RAIL (v1.218.0) — Build's spine. Every pane in one column with
               its live state; clicking one brings it into focus in the workspace
@@ -1488,7 +1556,7 @@ export default function TerminalsPage() {
               (max-h-56; PaneRail's own list scrolls inside it); the full
               height — minus the demo strip, like every full-height module —
               is lg-only. Layout only: no terminal behaviour changes. */}
-          {!loading && (() => {
+          {buildView === "terminal" && !loading && (() => {
             const rail = (
               <PaneRail
                 panes={railPanes}
@@ -1700,8 +1768,8 @@ export default function TerminalsPage() {
                             style={{ visibility: view === "chat" ? "hidden" : "visible" }}
                           >
                             {renderTerminalPane(t, {
-                              focused: focusedId === t.id,
-                              parked: activeId !== t.id,
+                              focused: buildView === "terminal" && focusedId === t.id && view !== "chat",
+                              parked: buildView !== "terminal" || activeId !== t.id || view === "chat",
                               reserveViewToggle: true,
                               onClose: () => setPendingClose(t.id),
                             })}
@@ -2062,9 +2130,9 @@ export default function TerminalsPage() {
             </div>
           </div>
         </div>
-      </Reveal>
-      </>
-      )}
+      </div>
+      </div>
+      </div>
     </PageShell>
   );
 }

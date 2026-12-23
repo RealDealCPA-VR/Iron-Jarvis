@@ -49,7 +49,7 @@ class HostedSessionRecord(SQLModel, table=True):
     harness_session_id: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow, index=True)
-    archived_at: datetime | None = None
+    archived_at: datetime | None = Field(default=None, index=True)
     #: The last failure in plain words ("" = none).
     last_error: str = ""
     #: v1.414.0: the session's Capabilities — the five boxes a Build
@@ -68,7 +68,7 @@ class HostedSessionRecord(SQLModel, table=True):
     #: v1.474.0 (Hand off): the Code session whose coding tool started this
     #: one as a helper (``hosted/handoff``). "" = a session the user started.
     #: A helper can never hand off again. NULL on older rows = "".
-    handed_from: str | None = Field(default="")
+    handed_from: str | None = Field(default="", index=True)
     #: Next leaps 23-a (the council): the Chat › Code attempts turn this
     #: session is one tool attempt of (``"<thread>:<turn>"``, written once by
     #: ``harness/council.run_tool``). Its reply is judged by the council's own

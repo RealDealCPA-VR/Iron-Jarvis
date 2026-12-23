@@ -343,7 +343,13 @@ def spec_of(live: Any) -> tuple[str, int | None, Any, float | None]:
 
     proc = getattr(live, "proc", None)
     pid = getattr(proc, "pid", None) if proc is not None else None
-    job = procs._job_of(getattr(proc, "proc", None)) if proc is not None else None
+    raw_proc = getattr(proc, "proc", None) if proc is not None else None
+    if raw_proc is None and proc is not None and getattr(proc, "local", None) is not None:
+        raw_proc = getattr(proc.local, "proc", None)
+    job = procs._job_of(raw_proc) if raw_proc is not None else None
+    if job is None and proc is not None and callable(getattr(proc, "member_pids", None)):
+        # RemoteProcess queries the code host's Job members off the loop.
+        job = proc
     return (live.sid, pid if isinstance(pid, int) else None, job, first_step(live))
 
 

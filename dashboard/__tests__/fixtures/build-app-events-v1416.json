@@ -41,6 +41,7 @@
     "title": "Read hello.txt",
     "input": "{\"target_file\": \"hello.txt\", \"variant\": \"ReadFile\"}",
     "status": "running",
+    "partial": true,
     "path": "hello.txt",
     "turn": "turn-1"
    },
@@ -195,6 +196,7 @@
     "title": "Write notes.md",
     "input": "{\"content\": \"banana\\n\", \"file_path\": \"C:\\\\work\\\\demo\\\\notes.md\", \"variant\": \"Write\"}",
     "status": "running",
+    "partial": true,
     "path": "C:\\work\\demo\\notes.md",
     "diff": "--- /dev/null\n+++ b/C:/work/demo/notes.md\n@@ -0,0 +1,1 @@\n+banana",
     "turn": "turn-1"
@@ -344,6 +346,7 @@
     "title": "Write a.md",
     "input": "{\"content\": \"one\\n\", \"file_path\": \"C:\\\\work\\\\demo\\\\a.md\", \"variant\": \"Write\"}",
     "status": "running",
+    "partial": true,
     "path": "C:\\work\\demo\\a.md",
     "diff": "--- /dev/null\n+++ b/C:/work/demo/a.md\n@@ -0,0 +1,1 @@\n+one",
     "turn": "turn-1"
@@ -386,6 +389,7 @@
     "title": "Write b.md",
     "input": "{\"content\": \"two\\n\", \"file_path\": \"C:\\\\work\\\\demo\\\\b.md\", \"variant\": \"Write\"}",
     "status": "running",
+    "partial": true,
     "path": "C:\\work\\demo\\b.md",
     "diff": "--- /dev/null\n+++ b/C:/work/demo/b.md\n@@ -0,0 +1,1 @@\n+two",
     "turn": "turn-1"
@@ -485,6 +489,7 @@
     "title": "Run python --version",
     "input": "{\"command\": \"python --version\", \"description\": \"Check Python version\", \"is_background\": false, \"variant\": \"Bash\"}",
     "status": "running",
+    "partial": true,
     "output": "Check Python version",
     "turn": "turn-1"
    },
@@ -581,6 +586,7 @@
     "title": "Run python --version",
     "input": "{\"command\": \"python --version\", \"description\": \"Check Python version\", \"is_background\": false, \"variant\": \"Bash\"}",
     "status": "running",
+    "partial": true,
     "output": "Check Python version",
     "turn": "turn-1"
    },
@@ -804,6 +810,7 @@
     "title": "Run ping -n 30 127.0.0.1",
     "input": "{\"block_until_ms\": 45000, \"command\": \"ping -n 30 127.0.0.1\", \"description\": \"Ping localhost 30 times and wait\", \"is_background\": false, \"variant\": \"Bash\"}",
     "status": "running",
+    "partial": true,
     "output": "Ping localhost 30 times and wait",
     "turn": "turn-1"
    },
@@ -882,6 +889,7 @@
     "title": "Run ping -n 8 127.0.0.1",
     "input": "{\"command\": \"ping -n 8 127.0.0.1\", \"description\": \"Ping localhost 8 times and wait\", \"is_background\": false, \"variant\": \"Bash\"}",
     "status": "running",
+    "partial": true,
     "output": "Ping localhost 8 times and wait",
     "turn": "turn-1"
    },
@@ -1086,6 +1094,7 @@
     "title": "Write auto.md",
     "input": "{\"content\": \"ok\", \"file_path\": \"C:\\\\work\\\\demo\\\\auto.md\", \"variant\": \"Write\"}",
     "status": "running",
+    "partial": true,
     "path": "C:\\work\\demo\\auto.md",
     "diff": "--- /dev/null\n+++ b/C:/work/demo/auto.md\n@@ -0,0 +1,1 @@\n+ok",
     "turn": "turn-1"

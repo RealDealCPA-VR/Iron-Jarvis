@@ -739,20 +739,92 @@ export function clipImageOutcome(value: unknown, name?: string): ClipImage {
 // components/terminal/paneHost.ts (v1.243.0), because it now outlives this
 // component. That file's header says why.
 
-/** Best-effort utf-8 decode of ONE PTY frame for the page's peek strip
- *  (v1.213.0). A frame boundary may split a multi-byte sequence — the
- *  replacement chars that produces are stripped by paneStatusCore.stripAnsi,
- *  never shown. Anything undecodable is honestly "" (no output claimed). */
+const frameDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
+const PEEK_DECODE_MAX_BYTES = 4096;
+
+/** Best-effort utf-8 decode of the tail of ONE PTY frame for the page's peek
+ *  strip (v1.213.0). Reuses a single TextDecoder and slices at most the last
+ *  4 KB so large 128 KB bursts do not stall the main thread. */
 function decodeFrame(data: unknown): string {
-  if (typeof data === "string") return data;
+  if (typeof data === "string") {
+    return data.length > PEEK_DECODE_MAX_BYTES ? data.slice(-PEEK_DECODE_MAX_BYTES) : data;
+  }
   if (typeof ArrayBuffer !== "undefined" && data instanceof ArrayBuffer) {
+    if (!frameDecoder) return "";
     try {
-      return new TextDecoder("utf-8").decode(new Uint8Array(data));
+      const view =
+        data.byteLength > PEEK_DECODE_MAX_BYTES
+          ? new Uint8Array(data, data.byteLength - PEEK_DECODE_MAX_BYTES)
+          : new Uint8Array(data);
+      return frameDecoder.decode(view);
     } catch {
       return "";
     }
   }
   return "";
+}
+
+/** Mint a UUID v4 for launching Claude Code in an existing pane with
+ *  `--session-id <uuid>` (matching `POST /terminals/launch`). */
+export function newClaudeSessionId(): string {
+  const c = typeof crypto !== "undefined" ? crypto : null;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+/** Quote a dropped local file/folder path for safe insertion into a live shell
+ *  without control characters (never submits a newline). */
+export function quoteTerminalPath(raw: string): string {
+  const clean = String(raw ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim();
+  if (!clean) return "";
+  if (!/[\s"'&|;<>()$*?]/.test(clean)) return clean;
+  if (!clean.includes('"')) return `"${clean}"`;
+  if (!clean.includes("'")) return `'${clean}'`;
+  return `"${clean.replace(/"/g, '\\"')}"`;
+}
+
+/** Resolve local filesystem paths for dropped non-image files using Electron's
+ *  `window.ironjarvis.pathForFile` bridge (empty list when unavailable). */
+export function droppedFilePaths(
+  files: File[],
+  pathForFile?: (file: File) => string,
+): string[] {
+  if (!pathForFile || !files.length) return [];
+  const out: string[] = [];
+  for (const f of files) {
+    try {
+      const p = quoteTerminalPath(pathForFile(f));
+      if (p) out.push(p);
+    } catch {
+      /* skip unreadable drop item */
+    }
+  }
+  return out;
+}
+
+/** Should Shift+Enter emit `ESC CR` (`\x1b\r`) for multiline prompt input?
+ *  Only when a coding CLI is active in this pane — leaves plain shells untouched. */
+export function isShiftEnterMultiline(
+  e: Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "metaKey" | "altKey">,
+  activeCli: string | null | undefined,
+): boolean {
+  return Boolean(activeCli) && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+}
+
+/** Reconcile local `paneCli` when the daemon's `agentCli` prop changes:
+ *  seed from a truthy `agentCli`, clear on truthy->falsy exit transitions,
+ *  and preserve local `cur` when `agentCli` was never provided (`undefined`). */
+export function nextPaneCli(
+  cur: string,
+  prevAgentCli: string | null | undefined,
+  agentCli: string | null | undefined,
+): string {
+  if (agentCli) return cur || agentCli;
+  if (prevAgentCli) return "";
+  return cur;
 }
 
 export function TerminalPane({
@@ -1078,11 +1150,21 @@ export function TerminalPane({
   // Studio's `_studio_cli`). "" = a plain shell — the server falls back to a
   // bare quoted path.
   const [paneCli, setPaneCli] = useState("");
-  // The pane's terminal outlives this component (v1.243.0) but this state
-  // does not: seed it from what the daemon recorded at launch, so a snippet
-  // sent after a return visit is still formatted for the CLI in the pane.
+  const [liveCwd, setLiveCwd] = useState<string | null>(null);
   useEffect(() => {
-    if (agentCli) setPaneCli((cur) => cur || agentCli);
+    setLiveCwd(null);
+  }, [info.id]);
+  const activeCliRef = useRef("");
+  activeCliRef.current = agentCli || paneCli;
+  // The pane's terminal outlives this component (v1.243.0) but this state
+  // does not: seed it from what the daemon recorded at launch, and clear it
+  // when `agentCli` transitions from truthy back to empty/null (CLI exited)
+  // so Shift+Enter does not keep emitting ESC CR into a plain shell.
+  const prevAgentCliRef = useRef<string | null | undefined>(agentCli);
+  useEffect(() => {
+    const prev = prevAgentCliRef.current;
+    prevAgentCliRef.current = agentCli;
+    setPaneCli((cur) => nextPaneCli(cur, prev, agentCli));
   }, [agentCli]);
 
   // --- naming this pane (v1.217.0) -----------------------------------------
@@ -1130,23 +1212,29 @@ export function TerminalPane({
     setLaunchRefused(null);
     // TELL THE DAEMON (v1.217.0) what is about to start: the launch is typed
     // into an already running shell, so the server never learns otherwise.
+    // For Claude Code, mint and record `--session-id <uuid>` just like
+    // `POST /terminals/launch` so handoff / Continue / Open in Code work.
     // H-39: told FIRST — in a sealed room's copy the daemon says no (409, in
     // its own words) and nothing is typed. Any other failure types as before
     // (the classifier falls back to sniffing — a worse answer, not a wrong one).
-    patch(`/terminals/${info.id}`, { agent_cli: cli.id }).then(
-      () => typeLaunch(cli, true),
+    const claudeSessionId = cli.id === "claude" ? newClaudeSessionId() : null;
+    const req = claudeSessionId
+      ? patch(`/terminals/${info.id}`, { agent_cli: cli.id, claude_session_id: claudeSessionId })
+      : patch(`/terminals/${info.id}`, { agent_cli: cli.id });
+    req.then(
+      () => typeLaunch(cli, true, claudeSessionId),
       (err: unknown) => {
         const refused = sealedCopyRefusal(err);
         if (refused) setLaunchRefused(refused);
-        else typeLaunch(cli, false);
+        else typeLaunch(cli, false, claudeSessionId);
       },
     );
   }
 
-  function typeLaunch(cli: AiCli, recorded: boolean) {
-    if (!hostRef.current?.send(cli.command)) {
-      // The shell went away meanwhile: nothing typed, so nothing recorded.
-      if (recorded) patch(`/terminals/${info.id}`, { agent_cli: "" }).catch(() => {});
+  function typeLaunch(cli: AiCli, recorded: boolean, claudeSessionId: string | null = null) {
+    const command = claudeSessionId ? `${cli.command} --session-id ${claudeSessionId}` : cli.command;
+    if (!hostRef.current?.send(command)) {
+      if (recorded) patch(`/terminals/${info.id}`, claudeSessionId ? { agent_cli: "", claude_session_id: "" } : { agent_cli: "" }).catch(() => {});
       return;
     }
     setPaneCli(cli.id); // remember it for snippet delivery
@@ -1574,7 +1662,11 @@ export function TerminalPane({
         // window focus (a phone may have resized the PTY in the meantime).
         const size = `${term.cols}x${term.rows}`;
         if (!force && host.sentSize === size) return;
-        if (host.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }))) {
+        const sendCtrl =
+          typeof host.sendControl === "function"
+            ? (s: string) => host!.sendControl(s)
+            : (s: string) => host!.send(s);
+        if (sendCtrl(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }))) {
           host.sentSize = size;
         }
       }
@@ -1656,6 +1748,30 @@ export function TerminalPane({
         term?.scrollPages(1);
         return false;
       }
+      // Shift+Enter inserts a multiline newline (`ESC CR`) inside coding CLIs
+      // without altering normal shell Enter behavior.
+      if (isShiftEnterMultiline(e, activeCliRef.current)) {
+        e.preventDefault();
+        host?.send("\x1b\r");
+        return false;
+      }
+      // Classic terminal clipboard bindings: Ctrl+Insert copies, Shift+Insert pastes.
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key === "Insert") {
+        if (term?.hasSelection()) {
+          e.preventDefault();
+          writeClip(term.getSelection()).catch(() => {});
+          term.clearSelection();
+          return false;
+        }
+      }
+      if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Insert") {
+        if (ijBridge?.clipboardReadImage) {
+          e.preventDefault();
+          pasteFromClipboard();
+          return false;
+        }
+        return false;
+      }
       return true;
     };
 
@@ -1689,41 +1805,46 @@ export function TerminalPane({
       h.keyHandler = keyHandler;
       reconnectRef.current = () => h.reconnectNow();
       h.adopt(holder, owner, {
-        onConn: (s, lost) => {
-          setState(s);
-          setLostLink(lost);
-        },
-        // The socket (re)opened: claim the size. The daemon's repaint wiggle
-        // keys off an attach's first resize.
-        onOpen: () => {
-          doFit();
-          sendResize(true); // a new attach claims its size even when unchanged
-        },
-        onOutput: (data, replaying) => {
-          // v1.212.0: tell the page NEW output landed (throttled) so a pane
-          // showing its chat layer can badge the terminal toggle. Every server
-          // frame on this socket IS PTY output — the daemon only sends PTY
-          // reads, the scrollback replay, the end-of-replay marker (which the
-          // host consumes) and the exit note. The (re)attach replay is skipped
-          // EXACTLY (v1.243.0): the daemon ends it with an empty frame and the
-          // host says which frames came before it, so `replayGuardUntil` is no
-          // longer a guess on the clock — "forever" while replaying, "never"
-          // after. The ~300ms throttle and the page's view gate still apply.
-          const replayGuardUntil = replaying ? Number.POSITIVE_INFINITY : 0;
-          const at = outputNotifyAt(
-            data,
-            Date.now(),
-            lastOutputNotifyRef.current,
-            replayGuardUntil,
-          );
-          if (at !== null) {
-            lastOutputNotifyRef.current = at;
-            // Decode ONLY the notifying frame (v1.213.0) — the throttle already
-            // decided the page wants a glimpse; suppressed frames cost nothing.
-            onOutputRef.current?.(decodeFrame(data));
-          }
-        },
-      });
+          onConn: (s, lost) => {
+            setState(s);
+            setLostLink(lost);
+          },
+          // The socket (re)opened: claim the size. The daemon's repaint wiggle
+          // keys off an attach's first resize.
+          onOpen: () => {
+            doFit();
+            sendResize(true); // a new attach claims its size even when unchanged
+          },
+          onOutput: (data, replaying) => {
+            // Skip throttling and UTF-8 decoding entirely when no callback is listening.
+            if (!onOutputRef.current) return;
+            // v1.212.0: tell the page NEW output landed (throttled) so a pane
+            // showing its chat layer can badge the terminal toggle. Every server
+            // frame on this socket IS PTY output — the daemon only sends PTY
+            // reads, the scrollback replay, the end-of-replay marker (which the
+            // host consumes) and the exit note. The (re)attach replay is skipped
+            // EXACTLY (v1.243.0): the daemon ends it with an empty frame and the
+            // host says which frames came before it, so `replayGuardUntil` is no
+            // longer a guess on the clock — "forever" while replaying, "never"
+            // after. The ~300ms throttle and the page's view gate still apply.
+            const replayGuardUntil = replaying ? Number.POSITIVE_INFINITY : 0;
+            const at = outputNotifyAt(
+              data,
+              Date.now(),
+              lastOutputNotifyRef.current,
+              replayGuardUntil,
+            );
+            if (at !== null) {
+              lastOutputNotifyRef.current = at;
+              // Decode ONLY the notifying frame (v1.213.0) — the throttle already
+              // decided the page wants a glimpse; suppressed frames cost nothing.
+              onOutputRef.current?.(decodeFrame(data));
+            }
+          },
+          onCwd: (cwd) => {
+            setLiveCwd(cwd);
+          },
+        }, { parked: parkedRef.current });
       holder.addEventListener("contextmenu", onContextMenu);
       holder.addEventListener("wheel", onWheel, { passive: false, capture: true });
       holder.addEventListener("paste", onPaste, true);
@@ -1749,6 +1870,10 @@ export function TerminalPane({
         sendResize();
       };
       if (parkedRef.current) h.park(owner);
+      else if (h.isOnScreen === false) {
+        h.reveal?.(holder, owner);
+        sendResize();
+      }
 
       ro = new ResizeObserver(() => scheduleFit());
       ro.observe(holder);
@@ -1776,7 +1901,9 @@ export function TerminalPane({
           typeof check === "function"
             ? check.call(holder, { checkVisibilityCSS: true, visibilityProperty: true })
             : true;
-        if (holderVisible) term?.focus();
+        if (!parkedRef.current) {
+          if (holderVisible) term?.focus();
+        }
       }
     })();
 
@@ -1821,6 +1948,10 @@ export function TerminalPane({
     }
     if (!h.isParked) return;
     h.unpark(holder, owner);
+    // Focus synchronously on unpark — do NOT wait 2 rAFs (~33ms) for
+    // waitForStableSize or initial keystrokes after clicking a rail tab or
+    // flipping back from Chat -> Terminal are dropped.
+    if (paneFocusedRef.current) h.term.focus();
     let cancelled = false;
     void (async () => {
       await waitForStableSize(holder);
@@ -1833,6 +1964,16 @@ export function TerminalPane({
       cancelled = true;
     };
   }, [parked]);
+
+  const prevFocusedRef = useRef(focused);
+  useEffect(() => {
+    const wasFocused = prevFocusedRef.current;
+    prevFocusedRef.current = focused;
+    if (!wasFocused && focused && !parkedRef.current) {
+      const h = hostRef.current;
+      if (h && !h.isParked) h.term.focus();
+    }
+  }, [focused]);
 
   return (
     <div
@@ -1867,6 +2008,14 @@ export function TerminalPane({
         const files = imageFilesFromDrop(e.nativeEvent);
         if (!files.length) {
           const dropped = Array.from(e.dataTransfer?.files ?? []);
+          const pathForFile = (
+            window as unknown as { ironjarvis?: { pathForFile?: (file: File) => string } }
+          ).ironjarvis?.pathForFile;
+          const paths = droppedFilePaths(dropped, pathForFile);
+          if (paths.length > 0 && hostRef.current?.send(`${paths.join(" ")} `)) {
+            termRef.current?.focus();
+            return;
+          }
           pushFailedSnip(
             dropped[0]?.name || "dropped file",
             dropped.length > 1
@@ -1946,9 +2095,9 @@ export function TerminalPane({
         <PaneAccountChip paneId={info.id} accounts={paneAccounts} agentCli={agentCli || paneCli} />
         <span
           className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-500"
-          title={info.cwd}
+          title={liveCwd || info.cwd}
         >
-          {info.cwd}
+          {liveCwd || info.cwd}
         </span>
         {/* v1.329.0: the pane's tools, as ONE group that gives way first when
             the header is narrow (a phone, a small canvas pane): the model

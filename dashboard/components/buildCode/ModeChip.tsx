@@ -22,9 +22,10 @@
  * its name while armed: that is an instruction, not a description.
  */
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Shield, ShieldAlert } from "lucide-react";
 import { RowHintBox, useRowHint } from "@/components/RowHint";
+import { useMenuClose } from "@/components/buildCode/useMenuClose";
 import { isFullAccess, modeLabel, type CodingTool, type HiddenMode, type ToolMode } from "@/lib/buildApp";
 
 /** What Full access does, said in its pause box (its row says only its name). */
@@ -57,7 +58,7 @@ const QUIET_BTN =
 /** The mode menu. Choosing an ordinary mode is one press; a DANGEROUS one
  *  (Full access) arms first ("Press again…") and only the second press
  *  chooses it, reported with `confirm: true`. */
-export function ModeChip({
+export const ModeChip = memo(function ModeChip({
   tool,
   value,
   onChange,
@@ -73,8 +74,12 @@ export function ModeChip({
   const [open, setOpen] = useState(false);
   const [armed, setArmed] = useState<string | null>(null);
   const armedAt = useRef(0);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [shift, setShift] = useState(0);
+  const closeMenu = useCallback(() => setOpen(false), []);
+  useMenuClose(open, boxRef, closeMenu, buttonRef);
   const modes = tool?.modes ?? [];
   const hidden = tool?.hiddenModes ?? [];
   const dangerous = isFullAccess(value, tool);
@@ -118,8 +123,9 @@ export function ModeChip({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   return (
-    <div className="relative" data-testid={testId}>
+    <div ref={boxRef} className="relative" data-testid={testId}>
       <button
+        ref={buttonRef}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -252,6 +258,6 @@ export function ModeChip({
       ) : null}
     </div>
   );
-}
+});
 
 export default ModeChip;

@@ -289,6 +289,120 @@ def _asks_device_attributes(data: bytes) -> bool:
 #: KB — so only a genuinely stalled reader (a phone on a dead link) ever hits it.
 ATTACH_BACKLOG_MAX_BYTES = 8 * 1024 * 1024
 
+#: Maximum payload packed into a single WebSocket binary output frame. Keeps
+#: xterm responsive and lets FLOW_HIGH (512 KiB) engage promptly instead of
+#: stalling the renderer on an 8 MB burst after unpause.
+OUTPUT_FRAME_MAX_BYTES = 128 * 1024
+
+
+class _TailRing:
+    """O(1) amortized bounded byte ring buffer backed by ``deque[bytes]``.
+
+    Replaces contiguous 256 KB ``bytearray`` head-shifts on every PTY read
+    while exposing the small sequence/bytes interface existing callers and
+    tests use on ``session._tail`` (``len``, ``bytes``, ``+=``, ``[:0] =``,
+    ``clear``, slicing).
+    """
+
+    __slots__ = ("_chunks", "_size", "_limit")
+
+    def __init__(self, limit: int = TAIL_MAX_BYTES) -> None:
+        self._chunks: deque[bytes] = deque()
+        self._size = 0
+        self._limit = limit
+
+    def append(self, data: bytes) -> bool:
+        """Append ``data`` and head-trim to ``_limit``. Returns True if trimmed."""
+        if not data:
+            return False
+        chunk = bytes(data)
+        self._chunks.append(chunk)
+        self._size += len(chunk)
+        return self._trim()
+
+    def _trim(self) -> bool:
+        if self._size <= self._limit:
+            return False
+        excess = self._size - self._limit
+        while excess > 0 and self._chunks:
+            head = self._chunks[0]
+            if len(head) <= excess:
+                self._chunks.popleft()
+                self._size -= len(head)
+                excess -= len(head)
+            else:
+                self._chunks[0] = head[excess:]
+                self._size -= excess
+                excess = 0
+        return True
+
+    def prepend(self, data: bytes) -> None:
+        if not data:
+            return
+        chunk = bytes(data)
+        self._chunks.appendleft(chunk)
+        self._size += len(chunk)
+
+    def clear(self) -> None:
+        self._chunks.clear()
+        self._size = 0
+
+    def tail_bytes(self, n: int) -> bytes:
+        """Return at most the newest ``n`` bytes without joining older chunks."""
+        if n <= 0 or not self._chunks:
+            return b""
+        if n >= self._size:
+            return bytes(self)
+        need = n
+        parts: list[bytes] = []
+        for chunk in reversed(self._chunks):
+            if len(chunk) >= need:
+                parts.append(chunk[-need:])
+                break
+            parts.append(chunk)
+            need -= len(chunk)
+        parts.reverse()
+        return b"".join(parts)
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __bool__(self) -> bool:
+        return self._size > 0
+
+    def __bytes__(self) -> bytes:
+        if not self._chunks:
+            return b""
+        if len(self._chunks) == 1:
+            return self._chunks[0]
+        return b"".join(self._chunks)
+
+    def __iadd__(self, data: bytes | bytearray | memoryview) -> "_TailRing":
+        if data:
+            chunk = bytes(data)
+            self._chunks.append(chunk)
+            self._size += len(chunk)
+        return self
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            start, stop, step = key.indices(self._size)
+            if step == 1 and stop == self._size:
+                return self.tail_bytes(self._size - start)
+            return bytes(self)[key]
+        return bytes(self)[key]
+
+    def __setitem__(self, key, value) -> None:
+        if isinstance(key, slice) and key.start is None and key.stop == 0 and key.step is None:
+            self.prepend(bytes(value))
+            return
+        raw = bytearray(bytes(self))
+        raw[key] = value
+        self._chunks.clear()
+        if raw:
+            self._chunks.append(bytes(raw))
+        self._size = len(raw)
+
 
 class OutputSubscription:
     """One attached pane's share of a session's live output (v1.243.0).
@@ -315,6 +429,7 @@ class OutputSubscription:
         self._chunks: deque[bytes] = deque()
         self._size = 0
         self.overflowed = False
+        self._paused = False
         # v1.248.0: called — from whichever thread pushed — after every push,
         # on overflow, and when the session's output ends. The route's pump
         # sleeps until it fires instead of polling every 10 ms. Must be cheap
@@ -324,6 +439,28 @@ class OutputSubscription:
     def set_waker(self, waker: "Callable[[], None] | None") -> None:
         """Install the callback that wakes this attach's sender (v1.248.0)."""
         self._waker = waker
+
+    def set_paused(self, paused: bool) -> None:
+        """Pause/resume wake notifications for this attach. While paused,
+        incoming chunks queue silently (zero event-loop busy-spin) and only an
+        overflow or a subsequent unpause wakes the pump."""
+        wake_now = False
+        with self._lock:
+            was = self._paused
+            self._paused = bool(paused)
+            if was and not self._paused and (self._chunks or self.overflowed):
+                wake_now = True
+        if wake_now:
+            self._wake()
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @property
+    def has_pending(self) -> bool:
+        with self._lock:
+            return bool(self._chunks)
 
     def _wake(self) -> None:
         waker = self._waker
@@ -343,17 +480,43 @@ class OutputSubscription:
             self.overflowed = True
             self._chunks.clear()
             self._size = 0
-        self._wake()
+            self._wake()
+            return
+        if not self._paused:
+            self._wake()
 
-    def take(self) -> bytes:
-        """Everything delivered since the last take, as one chunk (``b""`` if none)."""
+    def take(self, max_bytes: int | None = OUTPUT_FRAME_MAX_BYTES) -> bytes:
+        """Take queued output (``b""`` if none), bounded by default to
+        :data:`OUTPUT_FRAME_MAX_BYTES` (128 KiB) so a multi-MB backlog drains
+        in smooth slices instead of one giant WebSocket frame."""
         with self._lock:
             if not self._chunks:
                 return b""
-            data = b"".join(self._chunks)
-            self._chunks.clear()
-            self._size = 0
-        return data
+            if max_bytes is None or max_bytes <= 0 or self._size <= max_bytes:
+                if len(self._chunks) == 1:
+                    data = self._chunks.popleft()
+                else:
+                    data = b"".join(self._chunks)
+                    self._chunks.clear()
+                self._size = 0
+                return data
+            parts: list[bytes] = []
+            taken = 0
+            while self._chunks and taken < max_bytes:
+                head = self._chunks[0]
+                room = max_bytes - taken
+                if len(head) <= room:
+                    parts.append(self._chunks.popleft())
+                    taken += len(head)
+                else:
+                    if not parts:
+                        # A single chunk larger than max_bytes: slice its head.
+                        parts.append(head[:room])
+                        self._chunks[0] = head[room:]
+                        taken += room
+                    break
+            self._size -= taken
+        return parts[0] if len(parts) == 1 else b"".join(parts)
 
 
 class TerminalSession:
@@ -396,8 +559,12 @@ class TerminalSession:
         # snapshot and its live share can never overlap or leave a gap.
         self._read_lock = threading.Lock()
         self._subscribers: list[OutputSubscription] = []
-        # Bounded tail of recent output — context for the per-terminal AI assist.
-        self._tail = bytearray()
+        # How many live WebSocket attaches this session has seen (1 = initial
+        # attach of a fresh shell; >1 = reconnect).
+        self._attach_count = 0
+        # Bounded O(1) deque ring buffer of recent output — context for the
+        # per-terminal AI assist and scrollback replay on re-attach.
+        self._tail_buf: Any = _TailRing(TAIL_MAX_BYTES)
         # True once the tail has been head-trimmed (or restored from a sliced
         # snapshot): its first bytes may sit mid-sequence, so replay serves
         # from a safe boundary instead (see _safe_replay_start).
@@ -830,14 +997,36 @@ class TerminalSession:
         if self._mouse_watch_due:
             self._start_mouse_watch()
 
+    @property
+    def _tail(self) -> Any:
+        return self._tail_buf
+
+    @_tail.setter
+    def _tail(self, value: Any) -> None:
+        if isinstance(value, _TailRing):
+            self._tail_buf = value
+            return
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            ring = _TailRing(TAIL_MAX_BYTES)
+            if value:
+                ring._chunks.append(bytes(value))
+                ring._size = len(value)
+            self._tail_buf = ring
+            return
+        self._tail_buf = value
+
     def _record_locked(self, data: bytes) -> bool:
         """THE one place terminal output is processed. The caller holds
         ``_read_lock``. Returns whether the terminal's DA1 question needs the
         SESSION's answer (see :func:`_asks_device_attributes`)."""
-        self._tail += data
-        if len(self._tail) > TAIL_MAX_BYTES:
-            del self._tail[: len(self._tail) - TAIL_MAX_BYTES]
-            self._tail_truncated = True
+        if isinstance(self._tail_buf, _TailRing):
+            if self._tail_buf.append(data):
+                self._tail_truncated = True
+        else:
+            self._tail_buf += data
+            if len(self._tail_buf) > TAIL_MAX_BYTES:
+                del self._tail_buf[: len(self._tail_buf) - TAIL_MAX_BYTES]
+                self._tail_truncated = True
         self.last_output_at = time.monotonic()
         self.output_seq += 1
         # v1.333.0: follow the mouse/paste switches as they are printed; the
@@ -881,9 +1070,10 @@ class TerminalSession:
         the read lock, so no chunk can land between them — every byte is in
         the replay or in the subscription, never both and never neither."""
         with self._read_lock:
-            history = self.scrollback_bytes()
+            history = self._scrollback_bytes_locked()
             sub = OutputSubscription(self._read_lock, limit)
             self._subscribers.append(sub)
+            self._attach_count += 1
         self.add_consumer()
         return history, sub
 
@@ -992,23 +1182,36 @@ class TerminalSession:
         Only the last ~32KB is decoded — the AI needs a short window, and the
         full scrollback can be up to :data:`TAIL_MAX_BYTES`. The window is cut
         at a byte offset, so it is decoded by :func:`_utf8_window` (v1.248.0)."""
-        text = _utf8_window(bytes(self._tail[-OUTPUT_TAIL_BYTES:]))
+        with self._read_lock:
+            raw = (
+                self._tail_buf.tail_bytes(OUTPUT_TAIL_BYTES)
+                if isinstance(self._tail_buf, _TailRing)
+                else bytes(self._tail_buf[-OUTPUT_TAIL_BYTES:])
+            )
+        text = _utf8_window(raw)
         return _ANSI_RE.sub("", text)
 
     def output_tail_is_whole(self) -> bool:
         """True when :meth:`output_tail` holds EVERYTHING this pane printed
         since it started: nothing scrolled out of it (v1.499.1, terminal help's
         client folder: a ``cd`` that scrolled out cannot be seen)."""
-        return not self._tail_truncated and len(self._tail) <= OUTPUT_TAIL_BYTES
+        with self._read_lock:
+            return not self._tail_truncated and len(self._tail_buf) <= OUTPUT_TAIL_BYTES
+
+    def _scrollback_bytes_locked(self) -> bytes:
+        """Caller holds ``_read_lock``."""
+        raw = bytes(self._tail_buf)
+        if self._tail_truncated:
+            return raw[_safe_replay_start(raw):]
+        return raw
 
     def scrollback_bytes(self) -> bytes:
         """The raw recent output (with ANSI intact) to REPLAY into a re-attaching
         pane so it renders its history instead of a blank screen. A truncated
         tail is served from a safe boundary — its raw head can sit mid escape
         sequence / mid code point and would render as garbage."""
-        if self._tail_truncated:
-            return bytes(self._tail[_safe_replay_start(self._tail):])
-        return bytes(self._tail)
+        with self._read_lock:
+            return self._scrollback_bytes_locked()
 
     def resize(self, cols: int, rows: int) -> None:
         self.cols = cols

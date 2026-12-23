@@ -234,6 +234,11 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Slow fallback interval for `/changes` when event-driven tool-completion
+ *  refreshes (`changesTick`) are active, avoiding heavy 5s git-diff polls
+ *  while the model is only streaming text. */
+export const CODE_CHANGES_FALLBACK_POLL_MS = 30_000;
+
 /** One read of `/build/app/sessions/{id}/{part}`, again on `refresh` and every
  *  few seconds while `running` (only while the window is on screen). */
 function usePaneRead<T>(
@@ -249,6 +254,7 @@ function usePaneRead<T>(
    *  the old one is dropped at once (never drawn under the new one's name)
    *  and the pane is read again. "" = the facts are no tool's own. */
   owner = "",
+  pollMs: number = CODE_PANES_POLL_MS,
 ): { data: T | null; error: string | null; again: () => void } {
   const [got, setGot] = useState<{ owner: string; data: T | null; error: string | null }>({ owner, data: null, error: null });
   // (Read for another owner: not this one's. Decided while drawing, so not
@@ -286,7 +292,7 @@ function usePaneRead<T>(
   const tick = useCallback(() => {
     if (inFlight.current === 0) again();
   }, [again]);
-  useVisibleInterval(tick, CODE_PANES_POLL_MS, running);
+  useVisibleInterval(tick, pollMs, running && pollMs > 0);
   return { data, error, again };
 }
 
@@ -299,6 +305,7 @@ export const CodePanes = memo(function CodePanes({
   tools,
   events,
   running,
+  changesTick,
   onSend,
   comments = false,
   severalTools = false,
@@ -313,6 +320,10 @@ export const CodePanes = memo(function CodePanes({
   events: readonly CodeEvent[];
   /** A reply is running. */
   running: boolean;
+  /** Event-driven refresh counter incremented when a file-changing or command
+   *  tool completes. When supplied, `/changes` refreshes on tool completion
+   *  (plus a gentle 30s fallback) instead of hammering git diff every 5s. */
+  changesTick?: number;
   /** v1.415.0: send a message as the user would (Claude Code's own
    *  `/compact`, from the Context drop-down). */
   onSend?: (text: string) => void;
@@ -386,6 +397,7 @@ export const CodePanes = memo(function CodePanes({
             sessionId={session.id}
             toolName={editedBy}
             refresh={refresh}
+            changesTick={changesTick}
             running={running}
             comments={comments}
             git={session.git ?? null}
@@ -416,6 +428,7 @@ export const CodePanes = memo(function CodePanes({
             editedBy={editedBy}
             events={events}
             refresh={refresh}
+            changesTick={changesTick}
             running={running}
             onOpenChanges={() => choose("changes")}
             onSend={onSend}
@@ -453,6 +466,7 @@ function ChangesPane({
   sessionId,
   toolName,
   refresh,
+  changesTick,
   running,
   comments,
   git = null,
@@ -462,6 +476,7 @@ function ChangesPane({
   sessionId: string;
   toolName: string;
   refresh: number;
+  changesTick?: number;
   running: boolean;
   comments: boolean;
   /** 22-b: the session works on its own branch (Chat › Code's Branch view,
@@ -480,7 +495,14 @@ function ChangesPane({
   // Chat › Code does: that view says so and keeps its merge's result and Undo.
   const hasBranch = !!git;
   const { data, error, again } = usePaneRead<CodeChanges>(
-    sessionId, "changes", decodeCodeChanges, refresh, running, changesQuery(scope),
+    sessionId,
+    "changes",
+    decodeCodeChanges,
+    refresh + (changesTick ?? 0),
+    running,
+    changesQuery(scope),
+    "",
+    changesTick !== undefined ? CODE_CHANGES_FALLBACK_POLL_MS : CODE_PANES_POLL_MS,
   );
   const onCountRef = useRef(onCountChange);
   onCountRef.current = onCountChange;
@@ -788,6 +810,7 @@ function SessionPaneTab({
   editedBy,
   events,
   refresh,
+  changesTick,
   running,
   onOpenChanges,
   onSend,
@@ -800,6 +823,7 @@ function SessionPaneTab({
   editedBy: string;
   events: readonly CodeEvent[];
   refresh: number;
+  changesTick?: number;
   running: boolean;
   onOpenChanges: () => void;
   onSend?: (text: string) => void;
@@ -807,7 +831,16 @@ function SessionPaneTab({
   // v1.545.0: what a TOOL reported (what runs under it, its extensions, its
   // usage, its context) is the session's tool's: read again when it changes.
   const over = usePaneRead<CodeOverview>(session.id, "overview", decodeCodeOverview, refresh, running, "", session.tool);
-  const changes = usePaneRead<CodeChanges>(session.id, "changes", decodeCodeChanges, refresh, running);
+  const changes = usePaneRead<CodeChanges>(
+    session.id,
+    "changes",
+    decodeCodeChanges,
+    refresh + (changesTick ?? 0),
+    running,
+    "",
+    "",
+    changesTick !== undefined ? CODE_CHANGES_FALLBACK_POLL_MS : CODE_PANES_POLL_MS,
+  );
   const usage = usePaneRead<CodeUsage>(session.id, "usage", decodeCodeUsage, refresh, false, "", session.tool);
   // v1.415.0: the tool's own breakdown (read again when a reply ends).
   const cctx = usePaneRead<CodeContext>(session.id, "context", decodeCodeContext, refresh, false, "", session.tool);

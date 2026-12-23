@@ -368,6 +368,7 @@ class Tool:
         self.lines: deque[tuple[int, bytes]] = deque()
         self.buffered = 0
         self.overflowed = False
+        self._dropped_upto = 0
         self.snapshot: bytes = b""
         self.snap_seq = 0
         self.busy = False
@@ -416,8 +417,9 @@ class Tool:
                     self.buffered += len(line) + 16
                     self.last_out = _now()
                     while self.buffered > MAX_TOOL_BUFFER and self.lines:
-                        _, old = self.lines.popleft()
-                        self.buffered -= len(old) + 16
+                        dropped_seq, old = self.lines.popleft()
+                        self.buffered = max(0, self.buffered - (len(old) + 16))
+                        self._dropped_upto = max(self._dropped_upto, dropped_seq)
                         self.overflowed = True
                     conn = self.conn
                     if conn is not None:
@@ -501,7 +503,25 @@ class Tool:
             self.busy = bool(busy)
             while self.lines and self.lines[0][0] <= seq:
                 _, old = self.lines.popleft()
-                self.buffered -= len(old) + 16
+                self.buffered = max(0, self.buffered - (len(old) + 16))
+            if self.overflowed and seq >= self._dropped_upto:
+                self.overflowed = False
+
+    def member_pids(self) -> list[int]:
+        """PIDs currently inside this tool's Windows Job object (so the daemon
+        can protect reparented dev servers under codehost)."""
+        from iron_jarvis.core import procs
+
+        proc = self.proc
+        if proc is None or self.exited:
+            return []
+        job = procs._job_of(proc)
+        if job is None or getattr(job, "closed", False):
+            return []
+        try:
+            return [int(p) for p in job.member_pids()]
+        except Exception:  # noqa: BLE001
+            return []
 
     def summary(self) -> dict[str, Any]:
         with self.lock:
@@ -657,6 +677,10 @@ class Host:
         self.wake()
 
     def serve_conn(self, sock: socket.socket) -> None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         sock.settimeout(HELLO_WAIT_S)
         conn = Conn(sock, self)
         why = caller_refused(sock)
@@ -775,6 +799,10 @@ class Host:
             if tool is not None:
                 tool.note_started()
             conn.send({"t": "re", "re": re, "ok": True})
+        elif kind == "members":
+            tool = self.tools.get(str(h.get("tool") or ""))
+            pids = tool.member_pids() if tool is not None else []
+            conn.send({"t": "re", "re": re, "ok": True, "pids": pids})
         elif kind == "forget":
             with self.lock:
                 tool = self.tools.get(str(h.get("tool") or ""))

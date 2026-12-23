@@ -41,6 +41,7 @@ included).
 
 from __future__ import annotations
 
+import contextvars
 import os
 import subprocess
 import threading
@@ -755,6 +756,51 @@ def _write_tree(folder: str, idx: str, *, watch_rules: bool = False) -> str:
     return tree.out.strip()
 
 
+_REPO_PATHS_CACHE: dict[str, tuple[tuple[int, int, int], str, str, str]] = {}
+_REPO_PATHS_LOCK = threading.Lock()
+
+
+def _git_dir_sig(toplevel: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.lstat(os.path.join(toplevel, ".git"))
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _kept_repo_paths(folder: str) -> tuple[str, str, str]:
+    """``(index_path, exclude_path, toplevel)`` for *folder*, cached by ``.git``
+    stat so warm turns avoid spawning an extra ``git rev-parse`` subprocess."""
+    from . import checkpoints as CK
+
+    own = CK.store_env(folder)
+    cache_key = "" if own else os.path.normcase(os.path.abspath(folder))
+    if cache_key:
+        with _REPO_PATHS_LOCK:
+            hit = _REPO_PATHS_CACHE.get(cache_key)
+        if hit is not None:
+            sig, src, exclude, toplevel = hit
+            same_root = cache_key == os.path.normcase(os.path.abspath(toplevel))
+            if _git_dir_sig(toplevel) == sig and (same_root or not os.path.lexists(os.path.join(folder, ".git"))):
+                return src, exclude, toplevel
+    where = _git(["rev-parse", "--git-path", "index", "--git-path", "info/exclude",
+                  "--show-toplevel"], folder)
+    lines = [ln.strip() for ln in where.out.splitlines()] if where.ok else []
+    if len(lines) < 3 or not lines[0] or not lines[2]:
+        raise GitUnreadable(where)
+    src = os.path.join(folder, lines[0])
+    exclude = os.path.join(folder, lines[1])
+    toplevel = lines[2]
+    if cache_key:
+        sig = _git_dir_sig(toplevel)
+        if sig is not None:
+            with _REPO_PATHS_LOCK:
+                if len(_REPO_PATHS_CACHE) >= 64:
+                    _REPO_PATHS_CACHE.pop(next(iter(_REPO_PATHS_CACHE)))
+                _REPO_PATHS_CACHE[cache_key] = (sig, src, exclude, toplevel)
+    return src, exclude, toplevel
+
+
 def snapshot_tree(folder: str, *, keep: "Path | str | None" = None) -> str:
     """The folder as it is NOW, as a git tree: the user's index copied into a
     throwaway file, ``git add -A .`` into THAT copy (the session's folder
@@ -806,13 +852,8 @@ def snapshot_tree(folder: str, *, keep: "Path | str | None" = None) -> str:
     import tempfile
 
     if keep is not None:
-        where = _git(["rev-parse", "--git-path", "index", "--git-path", "info/exclude",
-                      "--show-toplevel"], folder)
-        lines = [ln.strip() for ln in where.out.splitlines()] if where.ok else []
-        if len(lines) < 3 or not lines[0] or not lines[2]:
-            raise GitUnreadable(where)
-        src = os.path.join(folder, lines[0])
-        rules = _rules_print(folder, os.path.join(folder, lines[1]), lines[2])
+        src, exclude, toplevel = _kept_repo_paths(folder)
+        rules = _rules_print(folder, exclude, toplevel)
         path = Path(str(keep))
         with _kept_lock(path):
             # Review (v1.425.0): a git this code ran and then KILLED at its
@@ -956,6 +997,8 @@ def _record_start(home: Any, sid: str, folder: str, turn_id: str, abandon: "thre
     store is in use. Raises :class:`GitUnreadable`."""
     from . import checkpoints as CK
 
+    if abandon is not None and abandon.is_set():
+        return None
     tree = snapshot_tree(folder, keep=kept_index(home, sid))  # v1.425.0 (C3)
     if abandon is not None and abandon.is_set():
         return None
@@ -973,10 +1016,17 @@ def _record_start(home: Any, sid: str, folder: str, turn_id: str, abandon: "thre
 #: How long a message waits for its start to be recorded (v1.420.0 review):
 #: past it the message goes on and that turn falls back to the idle read.
 TURN_START_WAIT_S = 3.0
+#: Active synchronous-abandon event propagated from ``HostedService._drive``
+#: into :func:`record_turn_start_async` without breaking callers/tests that
+#: wrap ``record_turn_start_async`` with its legacy keyword signature.
+_ACTIVE_ABANDON: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "ij_turn_ckpt_abandon", default=None,
+)
 
 
 async def record_turn_start_async(home: Any, sid: str, folder: str, turn_id: str, *,
-                                  bound: float = TURN_START_WAIT_S, uid: str = "") -> str | None:
+                                  bound: float = TURN_START_WAIT_S, uid: str = "",
+                                  abandon: "threading.Event | None" = None) -> str | None:
     """:func:`record_turn_start` off the event loop, waited for at most
     *bound* seconds (v1.420.0 review, the service's hook). A record that
     comes back later is dropped (*abandon*); a cancel (Stop) drops it too and
@@ -985,15 +1035,15 @@ async def record_turn_start_async(home: Any, sid: str, folder: str, turn_id: str
 
     if not folder:
         return None
-    abandon = threading.Event()
+    ev = abandon if abandon is not None else (_ACTIVE_ABANDON.get() or threading.Event())
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(record_turn_start, home, sid, folder, turn_id, abandon=abandon, uid=uid), bound)
+            asyncio.to_thread(record_turn_start, home, sid, folder, turn_id, abandon=ev, uid=uid), bound)
     except asyncio.CancelledError:
-        abandon.set()
+        ev.set()
         raise
     except Exception:  # noqa: BLE001 — a time limit or a fault never fails a turn
-        abandon.set()
+        ev.set()
         return None
 
 

@@ -232,6 +232,9 @@ _CLI_MARKS: dict[str, re.Pattern[str]] = {
     "claude": re.compile(r"\b(?:claude code|anthropic|/help for help)\b", re.I),
     "codex": re.compile(r"\bcodex\b", re.I),
     "pi": re.compile(r"\bpi\b(?:\s+v?\d|\s+cli|\s+coding)", re.I),
+    "opencode": re.compile(r"\bopencode\b", re.I),
+    "grok": re.compile(r"\b(?:grok(?:\s+cli|\s+code|\s+agent|\s+v?\d)|xai/grok)\b", re.I),
+    "agy": re.compile(r"\b(?:antigravity(?:\s+cli|\s+v?\d|\s+agent)?|agy\s+(?:v?\d|acp|cli))\b", re.I),
 }
 
 

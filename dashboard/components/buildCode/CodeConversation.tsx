@@ -29,8 +29,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Markdown, MemoMarkdown } from "@/components/Markdown";
+import { CodeBlock } from "@/components/chat/CodeBlock";
 import { MediaGroup } from "@/components/MediaLightbox";
-import { settledSplit } from "@/lib/streamSplit";
+import { settledSplit, splitOpenFence } from "@/lib/streamSplit";
 import { StepDetailPanel, WorkRow } from "@/components/chat/WorkLine";
 import { ThinkingDisclosure } from "@/components/chat/ThinkingDisclosure";
 import { PlanChecklist } from "@/components/chat/PlanChecklist";
@@ -521,10 +522,19 @@ interface ReceiptFacts {
  *  group for both parts, so the lightbox walks the whole reply. */
 function LiveReplyText({ content }: { content: string }) {
   const cut = settledSplit(content);
+  const tail = cut > 0 ? content.slice(cut) : content;
+  const openFence = splitOpenFence(tail);
   return (
     <MediaGroup>
       {cut > 0 && <MemoMarkdown content={content.slice(0, cut)} />}
-      <Markdown content={cut > 0 ? content.slice(cut) : content} />
+      {openFence ? (
+        <>
+          {openFence.before ? <MemoMarkdown content={openFence.before} /> : null}
+          <CodeBlock code={openFence.code} lang={openFence.lang || null} />
+        </>
+      ) : (
+        <Markdown content={tail} />
+      )}
     </MediaGroup>
   );
 }

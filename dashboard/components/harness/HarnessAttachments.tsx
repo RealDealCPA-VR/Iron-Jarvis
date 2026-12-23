@@ -101,11 +101,19 @@ export function leftOutWords(left: readonly { label?: string; name: string }[], 
   return `${what} (${names.join(", ")}${more}): one message carries at most ${max} files. Send these in another message.`;
 }
 
-/** The files a clipboard paste carries (none for plain text). */
+/** The files a clipboard paste carries (none for plain text). Falls back to
+ *  `clipboardData.items` when Chromium/Electron leaves `data.files` empty. */
 export function pastedFiles(data: DataTransfer | null): File[] {
   if (!data) return [];
   const out: File[] = [];
   for (const f of Array.from(data.files ?? [])) out.push(f);
+  if (out.length === 0 && data.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== "file") continue;
+      const f = item.getAsFile?.();
+      if (f) out.push(f);
+    }
+  }
   return out;
 }
 
@@ -122,13 +130,13 @@ export interface ReadLimit {
   words: string;
 }
 
-export function useHarnessAttachments(limit?: ReadLimit) {
+export function useHarnessAttachments(limit?: ReadLimit, initialFiles?: readonly HarnessFile[]) {
   const limitRef = useRef(limit);
   limitRef.current = limit;
-  const [files, setFiles] = useState<HarnessFile[]>([]);
+  const [files, setFiles] = useState<HarnessFile[]>(() => (initialFiles?.length ? [...initialFiles] : []));
   const [uploading, setUploading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const filesRef = useRef<HarnessFile[]>([]);
+  const filesRef = useRef<HarnessFile[]>(files);
   filesRef.current = files;
   /** True from the first file picked until every upload settled (the state
    *  lags a render; a send pressed in that window must still wait). */

@@ -53,6 +53,7 @@ from . import events as _E
 from .events import (
     INPUT_CHARS,
     OUTPUT_CHARS,
+    EventAccumulator,
     EventLog,
     clip,
     coalesce_into,
@@ -195,8 +196,8 @@ class TailLog(EventLog):
         super().__init__(home, sid)
         self.keep = max(1, int(keep))
         self._tail_lock = threading.Lock()
-        #: Events this process appended (coalesced, the newest ``keep``).
-        self.mine: list[dict[str, Any]] = []
+        #: Events this process appended (chunked coalescer, the newest ``keep``).
+        self._mine_buf = EventAccumulator()
         #: How many coalesced entries this process appended in all.
         self.mine_total = 0
         #: The seq of the first event this process appended (None = none yet).
@@ -211,6 +212,16 @@ class TailLog(EventLog):
         self.dropped = 0
         self.seeded = False
 
+    @property
+    def mine(self) -> list[dict[str, Any]]:
+        with self._tail_lock:
+            return self._mine_buf.materialize()
+
+    @mine.setter
+    def mine(self, rows: list[dict[str, Any]]) -> None:
+        with self._tail_lock:
+            self._mine_buf = EventAccumulator(list(rows))
+
     def append(self, event: dict[str, Any]) -> None:  # noqa: D401 — EventLog's own
         # The kept texts come off the CALLER's dict in place (the events
         # module's rule: the same dict goes to the turn's watchers next) and
@@ -224,12 +235,9 @@ class TailLog(EventLog):
         with self._tail_lock:
             if self.first_seq is None:
                 self.first_seq = seq
-            before = len(self.mine)
-            coalesce_into(self.mine, stamped)
-            if len(self.mine) > before:
+            if self._mine_buf.append(stamped):
                 self.mine_total += 1
-            if len(self.mine) > self.keep:
-                del self.mine[: len(self.mine) - self.keep]
+            self._mine_buf.trim(self.keep)
         super().append(stamped)
 
     def seed(self) -> None:
@@ -271,8 +279,8 @@ class TailLog(EventLog):
             if not self.seeded:
                 return None
             limit = max(1, int(limit))
-            mine = list(self.mine)
-            overflow = self.mine_total > len(self.mine)
+            mine = self._mine_buf.materialize()
+            overflow = self.mine_total > len(mine)
             prior = list(self.prior)
             prior_cut = self.prior_total > len(self.prior)
             total = self.prior_total + self.mine_total

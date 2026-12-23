@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool
 
@@ -92,6 +92,14 @@ class AppAnswer(BaseModel):
     decision: str
     message: str | None = None
     answers: Any = None
+
+
+class AppOpenTerminal(BaseModel):
+    """Optional viewport dimensions so the opened terminal starts at the
+    frontend's exact cols/rows (avoiding double reflow)."""
+
+    cols: int | None = Field(default=None, ge=2, le=500)
+    rows: int | None = Field(default=None, ge=2, le=200)
 
 
 class AppContinue(BaseModel):
@@ -304,13 +312,14 @@ def register(app: FastAPI, d: Any) -> None:
             return _refused(r)
 
     @app.get("/build/app/sessions/{sid}/turns/{turn_id}/stream")
-    async def app_rejoin(sid: str, turn_id: str):
+    async def app_rejoin(sid: str, turn_id: str, request: Request, after: str = ""):
+        cursor = (after or "").strip() or (request.headers.get("last-event-id") or "").strip() or None
         service = svc()
         turn = service.turn(turn_id)
         if turn is not None and turn.sid == sid:
-            return _follow_response(turn.follow())
+            return _follow_response(turn.follow(after=cursor))
         try:
-            replay = await service.replay(sid, turn_id)
+            replay = await service.replay(sid, turn_id, after=cursor)
         except S.Refused as r:
             raise _http(r) from None
         if replay is None:
@@ -356,9 +365,13 @@ def register(app: FastAPI, d: Any) -> None:
             raise _http(r) from None
 
     @app.post("/build/app/sessions/{sid}/open-terminal")
-    async def app_open_terminal(sid: str) -> dict[str, Any]:
+    async def app_open_terminal(sid: str, body: AppOpenTerminal | None = None) -> dict[str, Any]:
         try:
-            return await svc().open_terminal(sid)
+            return await svc().open_terminal(
+                sid,
+                cols=body.cols if body is not None else None,
+                rows=body.rows if body is not None else None,
+            )
         except S.Refused as r:
             raise _http(r) from None
 

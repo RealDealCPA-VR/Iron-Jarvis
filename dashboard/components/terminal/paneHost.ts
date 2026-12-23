@@ -142,6 +142,120 @@ export const WEBGL_PREF_KEY = "ij.build.webgl";
 /** A host stops trying the GPU after this many lost contexts. */
 export const GPU_MAX_LOSSES = 3;
 
+/** Small LRU pool of live WebGL2 contexts kept warm across rail tab switches
+ *  so clicking between active terminals never flashes through a context
+ *  teardown/recreate while staying well under browser per-page WebGL limits. */
+export const GPU_POOL_MAX = 4;
+
+/** Maximum base64 payload accepted from OSC 52 clipboard write sequences. */
+export const OSC52_MAX_B64_CHARS = 1024 * 1024;
+
+const stdinEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+const osc52Decoder = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
+
+/** Decode an OSC 52 payload (`<selection>;<base64>`) for clipboard WRITE only.
+ *  Read queries (`?`), empty/invalid payloads, and oversize payloads return null. */
+export function decodeOsc52Write(data: string): string | null {
+  if (typeof data !== "string") return null;
+  const sep = data.indexOf(";");
+  if (sep < 0) return null;
+  const b64 = data.slice(sep + 1).trim();
+  if (!b64 || b64 === "?" || b64.length > OSC52_MAX_B64_CHARS) return null;
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return osc52Decoder ? osc52Decoder.decode(bytes) : bin;
+  } catch {
+    return null;
+  }
+}
+
+/** Parse an OSC 7 working-directory URI (`file://<host>/<encoded-path>`) into a
+ *  displayable local path, or null if malformed / non-file / contains controls. */
+export function parseOsc7Cwd(data: string): string | null {
+  if (typeof data !== "string") return null;
+  const trimmed = data.trim();
+  if (!/^file:\/\//i.test(trimmed)) return null;
+  const rest = trimmed.slice(7);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return null;
+  let path = rest.slice(slash);
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (!path || /[\x00-\x1f\x7f]/.test(path)) return null;
+  // Windows drive path encoded in a file:// URI: `/C:/Users/...` or `/C:\Users\...` -> `C:\Users\...`
+  if (/^\/[A-Za-z]:(?:[\\/]|$)/.test(path)) {
+    path = path.slice(1).replace(/\//g, "\\");
+  }
+  return path;
+}
+
+const URL_LINK_RE = /https?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/g;
+
+/** Find clickable `http://` / `https://` URLs on a single terminal line,
+ *  trimming trailing sentence punctuation and unbalanced closing brackets. */
+export function findUrlsInLine(
+  line: string,
+): Array<{ start: number; end: number; url: string }> {
+  const out: Array<{ start: number; end: number; url: string }> = [];
+  if (!line || !line.includes("://")) return out;
+  URL_LINK_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = URL_LINK_RE.exec(line)) !== null) {
+    let url = m[0];
+    while (url.length > 0) {
+      const last = url[url.length - 1];
+      if (last === "." || last === "," || last === ";" || last === ":" || last === "!" || last === "?") {
+        url = url.slice(0, -1);
+        continue;
+      }
+      if (last === ")" || last === "]" || last === "}") {
+        const open = last === ")" ? "(" : last === "]" ? "[" : "{";
+        let opens = 0;
+        let closes = 0;
+        for (let i = 0; i < url.length; i += 1) {
+          if (url[i] === open) opens += 1;
+          else if (url[i] === last) closes += 1;
+        }
+        if (closes > opens) {
+          url = url.slice(0, -1);
+          continue;
+        }
+      }
+      break;
+    }
+    if (url.length > 8 && /^https?:\/\/[^/\s]+/i.test(url)) {
+      out.push({ start: m.index, end: m.index + url.length, url });
+    }
+  }
+  return out;
+}
+
+function writeHostClipboard(text: string): void {
+  if (typeof window === "undefined") return;
+  const bridge = (
+    window as unknown as {
+      ironjarvis?: { clipboardWriteText?: (t: string) => Promise<unknown> };
+    }
+  ).ironjarvis;
+  if (bridge?.clipboardWriteText) {
+    bridge.clipboardWriteText(text).catch(() => {});
+  } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {});
+  }
+}
+
+/** LRU set of hosts currently holding a live WebGL2 addon (oldest first). */
+const gpuPool = new Set<PaneHost>();
+
+export function gpuPoolSize(): number {
+  return gpuPool.size;
+}
+
 export function webglWanted(): boolean {
   return readPref(WEBGL_PREF_KEY) !== "off";
 }
@@ -292,6 +406,8 @@ export interface PaneHostView {
   /** The socket just opened. Fit and send the size — the daemon's repaint
    *  wiggle keys off an attach's first resize. */
   onOpen(): void;
+  /** Live working directory reported by the shell via OSC 7 (optional). */
+  onCwd?(cwd: string): void;
 }
 
 export class PaneHost {
@@ -311,6 +427,8 @@ export class PaneHost {
   /** The mounted pane's keyboard handler (clipboard, scrollback keys). Null
    *  while parked: nothing can be typed into a parked terminal. */
   keyHandler: ((e: KeyboardEvent) => boolean) | null = null;
+  /** Latest live working directory reported via OSC 7, or null if never sent. */
+  cwd: string | null = null;
   /** The last size the mounted pane sent the daemon ("COLSxROWS"), so a
    *  ResizeObserver tick that changed nothing sends nothing (v1.245.0). A
    *  fresh attach always sends: the pane forces its open-time resize. */
@@ -321,6 +439,7 @@ export class PaneHost {
   private gpu: GpuAddon | null = null;
   private gpuLoading = false;
   private gpuLosses = 0;
+  private readonly termDisposables: Array<{ dispose(): void }> = [];
   /** The terminal is in a pane's holder (not in the lot). */
   private onScreen = false;
   /** Parked BY a still-mounted pane — a rail pane behind the focused one. */
@@ -369,6 +488,86 @@ export class PaneHost {
       this.send(d);
     });
     term.attachCustomKeyEventHandler((e) => (this.keyHandler ? this.keyHandler(e) : true));
+    // OSC 52 clipboard write (never read `?`, never during scrollback replay).
+    const parser = (
+      term as unknown as {
+        parser?: {
+          registerOscHandler?: (
+            ident: number,
+            callback: (data: string) => boolean,
+          ) => { dispose(): void };
+        };
+      }
+    ).parser;
+    const osc52 = parser?.registerOscHandler?.(52, (data: string) => {
+      if (this.replaying) return true;
+      const text = decodeOsc52Write(data);
+      if (text !== null) writeHostClipboard(text);
+      return true;
+    });
+    if (osc52) this.termDisposables.push(osc52);
+    // OSC 7 live working directory tracking.
+    const osc7 = parser?.registerOscHandler?.(7, (data: string) => {
+      const next = parseOsc7Cwd(data);
+      if (next && next !== this.cwd) {
+        this.cwd = next;
+        this.view?.onCwd?.(next);
+      }
+      return true;
+    });
+    if (osc7) this.termDisposables.push(osc7);
+    // Zero-dependency clickable http(s):// URL link provider.
+    const registerLink = (
+      term as unknown as {
+        registerLinkProvider?: (provider: {
+          provideLinks(
+            bufferLineNumber: number,
+            callback: (
+              links:
+                | Array<{
+                    range: {
+                      start: { x: number; y: number };
+                      end: { x: number; y: number };
+                    };
+                    text: string;
+                    activate: (event: MouseEvent, text: string) => void;
+                  }>
+                | undefined,
+            ) => void,
+          ): void;
+        }) => { dispose(): void };
+      }
+    ).registerLinkProvider;
+    const linkDisp = registerLink?.call(term, {
+      provideLinks: (bufferLineNumber, callback) => {
+        try {
+          const line = term.buffer?.active?.getLine?.(bufferLineNumber - 1);
+          const text = line?.translateToString?.(true) ?? "";
+          const found = findUrlsInLine(text);
+          if (!found.length) {
+            callback(undefined);
+            return;
+          }
+          callback(
+            found.map((m) => ({
+              range: {
+                start: { x: m.start + 1, y: bufferLineNumber },
+                end: { x: m.end, y: bufferLineNumber },
+              },
+              text: m.url,
+              activate: (_ev, url) => {
+                if (typeof window !== "undefined" && /^https?:\/\//i.test(url)) {
+                  window.open(url, "_blank", "noopener,noreferrer");
+                }
+              },
+            })),
+          );
+        } catch {
+          callback(undefined);
+        }
+      },
+    });
+    if (linkDisp) this.termDisposables.push(linkDisp);
   }
 
   /** True while the (re)attach replay is still being parsed. */
@@ -392,6 +591,11 @@ export class PaneHost {
   /** Parked by a still-mounted pane (the rail): off-screen, view kept. */
   get isParked(): boolean {
     return this.paneParked;
+  }
+
+  /** Currently displayed on screen (not parked and not released). */
+  get isOnScreen(): boolean {
+    return this.onScreen;
   }
 
   /** A WebGL renderer is live on this terminal right now. */
@@ -429,15 +633,22 @@ export class PaneHost {
    * ignored (a Rail ⇄ Canvas flip mounts the new pane before React is done
    * with the old one).
    */
-  adopt(holder: HTMLElement, owner: object, view: PaneHostView): void {
+  adopt(
+    holder: HTMLElement,
+    owner: object,
+    view: PaneHostView,
+    opts?: { parked?: boolean },
+  ): void {
     if (this.disposed) return;
+    const startParked = Boolean(opts?.parked);
     this.owner = owner;
     this.view = view;
     this.paneParked = false;
     if (this.wrapper.parentElement !== holder) holder.appendChild(this.wrapper);
-    this.onScreen = true;
-    this.attachGpu();
+    this.onScreen = !startParked;
+    if (!startParked) this.attachGpu();
     view.onConn(this.state, this.lostLink);
+    if (this.cwd) view.onCwd?.(this.cwd);
     // A link that dropped while nobody was looking (the daemon restarted for
     // an update while you were on another page) heals on return — never a
     // Reconnect button for an outage that is already over.
@@ -449,7 +660,7 @@ export class PaneHost {
    *  the lot has rows the paused renderer never painted). */
   settle(): void {
     // Parked by its pane: the reader's place is kept for the unpark.
-    if (this.paneParked) return;
+    if (this.paneParked || !this.onScreen) return;
     const at = this.parkedAt;
     this.parkedAt = null;
     try {
@@ -471,8 +682,9 @@ export class PaneHost {
     this.view = null;
     this.keyHandler = null;
     if (this.disposed) return;
-    // A pane that had already parked it recorded the reader's place then.
-    if (!this.paneParked) this.rememberPlace();
+    // A pane that was already parked or never shown on screen keeps the
+    // reader's place it recorded when it was last visible.
+    if (!this.paneParked && this.onScreen) this.rememberPlace();
     this.paneParked = false;
     this.onScreen = false;
     this.detachGpu();
@@ -482,29 +694,40 @@ export class PaneHost {
   /**
    * PARK WITHOUT LETTING GO (v1.248.0). A rail pane behind the focused one is
    * still MOUNTED — its header shows the pane's state and its output still
-   * badges the rail — but nobody can see its terminal, which kept a renderer
-   * (and would keep a GPU context) busy drawing into a hidden box. The
-   * terminal moves to the lot exactly as on release; the VIEW and the OWNER
-   * stay, so output and connection changes keep reaching the pane, and
-   * nothing reconnects or replays. `unpark` puts it back.
+   * badges the rail — but nobody can see its terminal. The terminal moves to
+   * the lot; the VIEW and OWNER stay, so output and connection changes keep
+   * reaching the pane, and nothing reconnects or replays.
+   *
+   * Live WebGL2 contexts are kept warm in a small LRU pool (`GPU_POOL_MAX`)
+   * across tab switches to eliminate teardown/recreate flashes, evicting the
+   * oldest parked context when over cap. Pass `{ detachGpu: true }` to release
+   * the WebGL context immediately (and `release()` / `dispose()` always do).
    */
-  park(owner: object): void {
+  park(owner: object, opts?: { detachGpu?: boolean }): void {
     if (this.owner !== owner || this.disposed || this.paneParked) return;
-    this.rememberPlace();
+    if (this.onScreen) this.rememberPlace();
     this.paneParked = true;
     this.onScreen = false;
-    this.detachGpu();
+    if (opts?.detachGpu) this.detachGpu();
     parkingLot().appendChild(this.wrapper);
   }
 
   /** The pane is the focused one again: back into its holder, GPU and all.
    *  The pane then waits for a stable size, fits, and calls `settle`. */
   unpark(holder: HTMLElement, owner: object): void {
-    if (this.owner !== owner || this.disposed || !this.paneParked) return;
+    if (this.owner !== owner || this.disposed) return;
+    if (!this.paneParked && this.onScreen) return;
     this.paneParked = false;
     if (this.wrapper.parentElement !== holder) holder.appendChild(this.wrapper);
     this.onScreen = true;
     this.attachGpu();
+  }
+
+  /** Transition a host adopted with `{ parked: true }` onto screen if `parked`
+   *  flips false mid-mount, restoring any unsettled scroll place cleanly. */
+  reveal(holder: HTMLElement, owner: object): void {
+    this.unpark(holder, owner);
+    this.settle();
   }
 
   private rememberPlace(): void {
@@ -549,10 +772,20 @@ export class PaneHost {
     this.connect();
   }
 
-  /** Type into the live shell. HONEST when down: a closed or absent socket
-   *  sends nothing and returns false, so a caller can refuse instead of
-   *  pretending the text landed. */
+  /** Type into the live shell as a WebSocket BINARY frame so user pastes
+   *  (including literal JSON like `{"type":"flow","paused":true}`) can never
+   *  be mistaken for in-band control frames. HONEST when down: a closed or
+   *  absent socket sends nothing and returns false. */
   send(text: string): boolean {
+    const live = this.ws;
+    if (!live || live.readyState !== WS_OPEN) return false;
+    live.send(stdinEncoder ? stdinEncoder.encode(text) : text);
+    return true;
+  }
+
+  /** Send a JSON control frame (`resize`, `flow`) as a WebSocket TEXT frame,
+   *  strictly separated from binary stdin frames. */
+  sendControl(text: string): boolean {
     const live = this.ws;
     if (!live || live.readyState !== WS_OPEN) return false;
     live.send(text);
@@ -578,6 +811,13 @@ export class PaneHost {
     }
     this.onScreen = false;
     this.detachGpu();
+    for (const d of this.termDisposables.splice(0)) {
+      try {
+        d.dispose();
+      } catch {
+        /* already disposed */
+      }
+    }
     try {
       this.term.dispose();
     } catch {
@@ -725,14 +965,18 @@ export class PaneHost {
    *  socket; the state changes only when the frame was actually sent. */
   private sendFlow(paused: boolean): void {
     if (!this.flowOn) return;
-    const live = this.ws;
-    if (!live || live.readyState !== WS_OPEN) return;
-    live.send(JSON.stringify({ type: "flow", paused }));
+    if (!this.sendControl(JSON.stringify({ type: "flow", paused }))) return;
     this.flowPaused = paused;
   }
 
   private attachGpu(): void {
-    if (this.gpu || this.gpuLoading || this.disposed || !this.gpuLoader) return;
+    if (this.gpu) {
+      // Already warm in the LRU pool: promote to MRU with zero teardown flash.
+      gpuPool.delete(this);
+      gpuPool.add(this);
+      return;
+    }
+    if (this.gpuLoading || this.disposed || !this.gpuLoader) return;
     if (this.gpuLosses >= GPU_MAX_LOSSES) return;
     this.gpuLoading = true;
     this.gpuLoader().then(
@@ -741,6 +985,26 @@ export class PaneHost {
         // Parked (or closed) while the renderer was loading: a hidden pane
         // must not hold one of the page's few GPU contexts.
         if (!make || this.disposed || !this.onScreen || this.gpu) return;
+        // Enforce LRU pool cap before allocating a new WebGL2 context.
+        while (gpuPool.size >= GPU_POOL_MAX) {
+          let victim: PaneHost | null = null;
+          for (const h of gpuPool) {
+            if (h !== this && !h.onScreen) {
+              victim = h;
+              break;
+            }
+          }
+          if (!victim) {
+            for (const h of gpuPool) {
+              if (h !== this) {
+                victim = h;
+                break;
+              }
+            }
+          }
+          if (!victim) break;
+          victim.detachGpu();
+        }
         let addon: GpuAddon | null = null;
         try {
           addon = make();
@@ -757,6 +1021,8 @@ export class PaneHost {
           return;
         }
         this.gpu = addon;
+        gpuPool.delete(this);
+        gpuPool.add(this);
         const live = addon;
         addon.onContextLoss?.(() => {
           if (this.gpu !== live) return;
@@ -773,6 +1039,7 @@ export class PaneHost {
   }
 
   private detachGpu(): void {
+    gpuPool.delete(this);
     const addon = this.gpu;
     this.gpu = null;
     if (!addon) return;
@@ -925,4 +1192,5 @@ export function resetPaneHostsForTests(): void {
   hosts.clear();
   building.clear();
   doomed.clear();
+  gpuPool.clear();
 }

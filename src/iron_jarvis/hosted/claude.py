@@ -970,8 +970,26 @@ class ClaudeDriver(Driver):
     #: input is read again only when its result comes — a few are ever open),
     #: and an input's text is kept to what the log keeps of it anyway (a
     #: Write of a whole file would otherwise ride every state kept).
-    STATE_DICT_CAPS = {"_tools": 50, "_tool_parent": 400}
+    STATE_DICT_CAPS = {
+        "_tools": 50,
+        "_tool_parent": 400,
+        "_streams": 50,
+        "_stream_text": 64,
+        "_settled": 64,
+        "_thought": 64,
+        "_uuids": 64,
+    }
     STATE_TEXT_CAPS = {"_tools": 24_000}
+
+    _MAX_MSG_TRACK = 64
+    _MAX_OPEN_TOOLS = 200
+    _MAX_TOOL_PARENT = 400
+    _MAX_UUIDS = 64
+
+    @staticmethod
+    def _bound_dict(d: dict[Any, Any], cap: int) -> None:
+        while len(d) > cap:
+            d.pop(next(iter(d)))
 
     def after_restore(self) -> None:
         """v1.422.0: a reply's end held back for a note (``_held``) waits on a
@@ -1070,6 +1088,9 @@ class ClaudeDriver(Driver):
             self.emit(make("notice", text=note))
         mid = str(uuid.uuid4())
         self._uuids[mid] = ref
+        self._bound_dict(self._uuids, self._MAX_UUIDS)
+        if self._queued:
+            self._queued.intersection_update(self._uuids)
         return {
             "type": "user",
             "message": {"role": "user", "content": content},
@@ -1079,6 +1100,8 @@ class ClaudeDriver(Driver):
         }
 
     async def send_user(self, text: str, files: list[str]) -> None:
+        self._uuids.clear()
+        self._queued.clear()
         msg = await self._user_message(text, files, "")
         self._turn_mid = str(msg.get("uuid") or "")
         self._turn_started = False
@@ -1506,6 +1529,15 @@ class ClaudeDriver(Driver):
         self._task_titles.clear()
         self._task_place.clear()
         self._stopping.clear()
+        self._tools.clear()
+        self._tool_parent.clear()
+        self._streams.clear()
+        self._stream_text.clear()
+        self._settled.clear()
+        self._streamed.clear()
+        self._thought.clear()
+        self._uuids.clear()
+        self._queued.clear()
         self._alone = False
 
     # -- the harness's side (ON THE LOOP) ---------------------------------------
@@ -1769,7 +1801,14 @@ class ClaudeDriver(Driver):
                 self.emit(make("notice", text=text))
 
     def _stream(self, parent: str) -> dict[str, Any]:
-        return self._streams.setdefault(parent, {"msg": "", "blocks": {}})
+        st = self._streams.setdefault(parent, {"msg": "", "blocks": {}})
+        if len(self._streams) > self._MAX_MSG_TRACK:
+            for key in list(self._streams):
+                if key != parent and key != "":
+                    self._streams.pop(key, None)
+                    if len(self._streams) <= self._MAX_MSG_TRACK:
+                        break
+        return st
 
     def _on_stream(self, ev: dict[str, Any], parent: str = "") -> None:
         st = self._stream(parent)
@@ -1779,6 +1818,9 @@ class ClaudeDriver(Driver):
             st["blocks"] = {}
             if st["msg"]:
                 self._streamed.add(st["msg"])
+                if len(self._streamed) > self._MAX_MSG_TRACK * 2:
+                    active = {s.get("msg") for s in self._streams.values() if s.get("msg")} | set(self._stream_text)
+                    self._streamed.intersection_update(active)
         elif t == "content_block_start":
             idx = int(ev.get("index") or 0)
             block = ev.get("content_block") or {}
@@ -1787,6 +1829,7 @@ class ClaudeDriver(Driver):
             st["blocks"][idx] = {"type": block.get("type"), "item": item}
             if block.get("type") == "text":
                 self._stream_text.setdefault(msg, []).append(item)
+                self._bound_dict(self._stream_text, self._MAX_MSG_TRACK)
             elif block.get("type") == "tool_use":
                 # v1.418.0 (C4.2): the step's row from the moment the model
                 # starts writing it, not once the whole input has arrived.
@@ -1813,12 +1856,14 @@ class ClaudeDriver(Driver):
                 block["tail"] = (block["tail"] + piece)[-PARTIAL_TAIL_CHARS:]
                 block["n"] += len(piece)
                 block["dirty"] = True
-                if block["tool"] not in self._tools and time.monotonic() - block["sent"] >= PARTIAL_EVERY_S:
+                if (not block.get("settled") and block["tool"] not in self._tools
+                        and time.monotonic() - block["sent"] >= PARTIAL_EVERY_S):
                     self._partial_tool(block, parent)
         elif t == "content_block_stop":
             idx = int(ev.get("index") or 0)
-            block = st["blocks"].get(idx) or {}
-            if block.get("tool") and block.get("dirty") and block["tool"] not in self._tools:
+            block = st["blocks"].pop(idx, None) or {}
+            if (block.get("tool") and block.get("dirty") and not block.get("settled")
+                    and block["tool"] not in self._tools):
                 # The last words written since the previous update.
                 self._partial_tool(block, parent)
 
@@ -1848,6 +1893,7 @@ class ClaudeDriver(Driver):
         items = self._stream_text.get(msg) or []
         k = self._settled.get(msg, 0)
         self._settled[msg] = k + 1
+        self._bound_dict(self._settled, self._MAX_MSG_TRACK)
         return items[k] if k < len(items) else f"{msg}:t{k}"
 
     def _on_assistant(self, obj: dict[str, Any]) -> None:
@@ -1872,6 +1918,7 @@ class ClaudeDriver(Driver):
                 # from the message itself.
                 k = self._thought.get(msg, 0)
                 self._thought[msg] = k + 1
+                self._bound_dict(self._thought, self._MAX_MSG_TRACK)
                 self.emit(_with_parent(
                     make("thinking", item=f"{msg}:k{k}", delta=clip(block["thinking"], TEXT_CHARS)), parent))
             elif bt == "tool_use":
@@ -1881,8 +1928,17 @@ class ClaudeDriver(Driver):
         tid = str(block.get("id") or "")
         name = str(block.get("name") or "")
         inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-        self._tools[tid] = (name, inp)
-        self._tool_parent[tid] = parent
+        if tid:
+            self._tools[tid] = (name, inp)
+            self._bound_dict(self._tools, self._MAX_OPEN_TOOLS)
+            self._tool_parent[tid] = parent
+            self._bound_dict(self._tool_parent, self._MAX_TOOL_PARENT)
+            st = self._streams.get(parent)
+            if isinstance(st, dict):
+                for sb in (st.get("blocks") or {}).values():
+                    if isinstance(sb, dict) and sb.get("tool") == tid:
+                        sb["settled"] = True
+                        sb["dirty"] = False
         kind = tool_kind(name)
         ev = make("tool", item=tid, kind=kind, name=clip(name, 120), title=tool_title(name, inp),
                   input=_input_line(inp), status="running")
@@ -1910,7 +1966,7 @@ class ClaudeDriver(Driver):
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
             tid = str(block.get("tool_use_id") or "")
-            name, inp = self._tools.get(tid, ("", {}))
+            name, inp = self._tools.pop(tid, ("", {}))
             failed = bool(block.get("is_error"))
             kind = tool_kind(name)
             ev = make("tool", item=tid, kind=kind, name=clip(name, 120),
@@ -1949,7 +2005,10 @@ class ClaudeDriver(Driver):
                         ev["line"] = 1
                     else:
                         later_line = _edit_needle(name, inp)
-            self.emit(_with_parent(ev, parent or self._tool_parent.get(tid, "")))
+            stored_parent = (self._tool_parent.get(tid, "") if kind == "task"
+                             else self._tool_parent.pop(tid, ""))
+            parent_id = parent or stored_parent
+            self.emit(_with_parent(ev, parent_id))
             if later_line and path:
                 self._find_line(ev, str(path), later_line)
 
@@ -2089,6 +2148,24 @@ class ClaudeDriver(Driver):
             self._hold_timer = None
         self._interrupting = False
         self.turn_open = False
+        if not self._tasks:
+            # No background helpers left: release every per-turn tracking table.
+            self._tools.clear()
+            self._tool_parent.clear()
+            self._streams.clear()
+            self._stream_text.clear()
+            self._settled.clear()
+            self._streamed.clear()
+            self._thought.clear()
+        else:
+            # Background helpers may still emit child steps after the main
+            # reply ends; drop only the finished main stream and bound maps.
+            self._streams.pop("", None)
+            self._bound_dict(self._stream_text, self._MAX_MSG_TRACK)
+            self._bound_dict(self._settled, self._MAX_MSG_TRACK)
+            self._bound_dict(self._thought, self._MAX_MSG_TRACK)
+            active = {s.get("msg") for s in self._streams.values() if s.get("msg")} | set(self._stream_text)
+            self._streamed.intersection_update(active)
         self.emit(done)
 
     def _arm_hold(self) -> None:

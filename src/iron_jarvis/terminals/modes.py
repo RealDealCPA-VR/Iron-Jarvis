@@ -97,32 +97,50 @@ class ModeTracker:
     def feed(self, data: bytes) -> None:
         if not data:
             return
-        window = self._carry + data
-        self._carry = window[-_CARRY_BYTES:]
-        if b"\x1b[?" not in window and b"\x1bc" not in window:
+        carry = self._carry
+        if len(data) >= _CARRY_BYTES:
+            self._carry = data[-_CARRY_BYTES:]
+        else:
+            self._carry = (carry + data)[-_CARRY_BYTES:]
+
+        if carry:
+            # Inspect ONLY the tiny <=96-byte seam across the chunk boundary
+            # instead of copying a full 64 KB `carry + data` buffer on every read.
+            seam = carry + data[:_CARRY_BYTES]
+            if b"\x1b[?" in seam or b"\x1bc" in seam:
+                boundary = len(carry)
+                for m in _DECSET_RX.finditer(seam):
+                    # Apply only sequences that actually straddle the boundary;
+                    # matches wholly inside `carry` ran on the previous chunk and
+                    # matches starting inside `data` run below in order.
+                    if m.start() < boundary < m.end():
+                        self._apply_match(m)
+
+        if b"\x1b[?" not in data and b"\x1bc" not in data:
             return
-        # Re-applying a switch from the carried bytes is harmless: the
-        # switches are applied IN ORDER, so the newest one always wins.
-        for m in _DECSET_RX.finditer(window):
-            if m.group(1) is None:  # RIS: everything back to the defaults
-                self.tracking.clear()
-                self.paste = False
-                self.alt = False
+        for m in _DECSET_RX.finditer(data):
+            self._apply_match(m)
+
+    def _apply_match(self, m: re.Match[bytes]) -> None:
+        if m.group(1) is None:  # RIS: everything back to the defaults
+            self.tracking.clear()
+            self.paste = False
+            self.alt = False
+            return
+        on = m.group(2) == b"h"
+        for part in m.group(1).split(b";"):
+            if not part.isdigit():
                 continue
-            on = m.group(2) == b"h"
-            for part in m.group(1).split(b";"):
-                if not part.isdigit():
-                    continue
-                mode = int(part)
-                if mode in MOUSE_TRACKING:
-                    if on:
-                        self.tracking.add(mode)
-                    else:
-                        self.tracking.discard(mode)
-                elif mode == BRACKETED_PASTE:
-                    self.paste = on
-                elif mode in ALT_SCREEN:
-                    self.alt = on
+            mode = int(part)
+            if mode in MOUSE_TRACKING:
+                if on:
+                    self.tracking.add(mode)
+                else:
+                    self.tracking.discard(mode)
+            elif mode == BRACKETED_PASTE:
+                self.paste = on
+            elif mode in ALT_SCREEN:
+                self.alt = on
 
     def reset(self) -> None:
         """What :data:`MODE_RESET` does to a terminal, applied to the tracker."""

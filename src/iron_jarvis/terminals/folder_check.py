@@ -56,6 +56,7 @@ applied only when nothing reset the state meanwhile (``gen``).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import hashlib
 import logging
@@ -137,6 +138,10 @@ class _Pane:
 
 _LOCK = threading.Lock()
 _PANES: "dict[str, _Pane]" = {}
+_REFRESH_POOL = concurrent.futures.ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="folder-check"
+)
+_INFLIGHT: "set[concurrent.futures.Future[None]]" = set()
 
 
 def _now() -> float:
@@ -245,21 +250,49 @@ def _pane(pid: str, folder: str) -> _Pane:
     return p
 
 
-def row_for(session: Any, activity: Any = None) -> "dict[str, Any] | None":
-    """BLOCKING: the ``check`` of one terminal's activity row, or None.
+def row_for(session: Any, activity: Any = None, *, background: bool = False) -> "dict[str, Any] | None":
+    """The ``check`` of one terminal's activity row, or None.
     ``activity``: the session's ``activity()`` (read here when not given).
-    Works out the offer (see the module) and NEVER starts a check. Never
-    raises."""
+    Works out the offer (see the module) and NEVER starts a check. When
+    ``background=True`` (used by ``GET /terminals/activity``), any needed git
+    snapshot runs on the bounded background refresh worker so the activity poll
+    returns immediately with the latest cached view. Never raises."""
     try:
         if activity is None:
             activity = session.activity()
-        return _row_for(session, activity)
+        return _row_for(session, activity, background=background)
     except Exception:  # noqa: BLE001 — the activity row never fails on this
         log.debug("a terminal's check could not be read", exc_info=True)
         return None
 
 
-def _row_for(session: Any, activity: Any) -> "dict[str, Any] | None":
+def _finish_read(pid: str, p: _Pane, folder: str, need: str, seq: int, state: str, gen: int) -> None:
+    snap = None
+    try:
+        snap = snapshot(folder)
+    except Exception:  # noqa: BLE001 — never fail a background worker
+        log.debug("a terminal's folder snapshot failed", exc_info=True)
+    finally:
+        with _LOCK:
+            p.reading = False
+            if _PANES.get(pid) is p and p.gen == gen:
+                p.read_at = _now()
+                if need == "baseline":
+                    if snap is not None:
+                        p.baseline, p.baseline_seq = snap, seq
+                elif snap is not None and p.baseline is not None:
+                    p.read_key = (seq, state)
+                    moved = snap.digest != p.baseline.digest
+                    if need == "offer":
+                        p.offer = moved
+                    if moved and _ran(p.result):
+                        # The last check's line describes an older folder.
+                        # (A "Not checked" line describes none: it stays
+                        # beside the offer.)
+                        p.result = None
+
+
+def _row_for(session: Any, activity: Any, *, background: bool = False) -> "dict[str, Any] | None":
     pid = str(getattr(session, "id", "") or "")
     folder = str(getattr(session, "cwd", "") or "")
     if not pid:
@@ -270,6 +303,7 @@ def _row_for(session: Any, activity: Any) -> "dict[str, Any] | None":
     alive = bool(getattr(session, "alive", False))
     quiet = bool(cli) and alive and state in QUIET
     need = ""
+    gen = 0
     with _LOCK:
         p = _pane(pid, folder)
         if not quiet:
@@ -293,30 +327,40 @@ def _row_for(session: Any, activity: Any) -> "dict[str, Any] | None":
             p.reading = True
             gen = p.gen
     if need:
-        snap = None
-        try:
-            snap = snapshot(folder)
-        finally:
-            with _LOCK:
-                p.reading = False
-                if _PANES.get(pid) is p and p.gen == gen:
-                    p.read_at = _now()
-                    if need == "baseline":
-                        if snap is not None:
-                            p.baseline, p.baseline_seq = snap, seq
-                    elif snap is not None and p.baseline is not None:
-                        p.read_key = (seq, state)
-                        moved = snap.digest != p.baseline.digest
-                        if need == "offer":
-                            p.offer = moved
-                        if moved and _ran(p.result):
-                            # The last check's line describes an older folder.
-                            # (A "Not checked" line describes none: it stays
-                            # beside the offer.)
-                            p.result = None
+        if background:
+            try:
+                fut = _REFRESH_POOL.submit(_finish_read, pid, p, folder, need, seq, state, gen)
+            except RuntimeError:  # pool shutting down
+                with _LOCK:
+                    p.reading = False
+            else:
+                with _LOCK:
+                    _INFLIGHT.add(fut)
+                fut.add_done_callback(_drop_inflight)
+        else:
+            _finish_read(pid, p, folder, need, seq, state, gen)
     with _LOCK:
         p = _PANES.get(pid)
         return _view(p, quiet) if p is not None else None
+
+
+def _drop_inflight(fut: "concurrent.futures.Future[None]") -> None:
+    with _LOCK:
+        _INFLIGHT.discard(fut)
+
+
+def has_pending() -> bool:
+    """True while any background folder refresh is still running."""
+    with _LOCK:
+        return bool(_INFLIGHT)
+
+
+def wait_pending(timeout: float = 10.0) -> None:
+    """Wait for any in-flight background folder refreshes to settle (test seam)."""
+    with _LOCK:
+        pending = list(_INFLIGHT)
+    if pending:
+        concurrent.futures.wait(pending, timeout=timeout)
 
 
 def _view(p: _Pane, quiet: bool) -> "dict[str, Any] | None":
@@ -649,10 +693,11 @@ def reset() -> None:
     stop_all("gone")
     with _LOCK:
         _PANES.clear()
+    wait_pending(timeout=2.0)
 
 
 __all__ = [
     "ASK_WORDS", "CHECKING_WORDS", "NOT_GIT", "QUIET", "READ_EVERY_S", "Refused", "Snapshot", "dismiss",
-    "for_chat", "forget", "line_for", "parse_status", "press", "prune", "row_for", "snapshot", "state_of", "stop",
-    "stop_all",
+    "for_chat", "forget", "has_pending", "line_for", "parse_status", "press", "prune", "row_for", "snapshot",
+    "state_of", "stop", "stop_all", "wait_pending",
 ]

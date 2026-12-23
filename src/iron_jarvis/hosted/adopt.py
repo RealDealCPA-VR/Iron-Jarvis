@@ -152,9 +152,13 @@ def _carry_state(turn: Any) -> dict[str, Any] | None:
         return {"why": str(carry.get("why") or ""), "pressed": bool(carry.get("pressed"))}
 
 
-def state_blob(svc: Any, live: Any) -> tuple[bytes, bool]:
-    """ON THE LOOP: the session's state as kept by the host (see 1. above)."""
+def state_data(svc: Any, live: Any) -> tuple[dict[str, Any], bool]:
+    """ON THE LOOP: capture the session's state as a detached JSON-safe dict
+    (encoding to UTF-8 JSON bytes runs off the event loop in ``hostlink``).
+    Never includes raw-token ``acp_servers``."""
     turn = live.turn if live.turn is not None and live.turn.running and not live.turn.ending else None
+    raw_kept = getattr(live, "kept", {}) or {}
+    kept_clean = {k: v for k, v in raw_kept.items() if k != "acp_servers"} if isinstance(raw_kept, dict) else {}
     service = {
         "turn": {"id": turn.id, "started_at": _iso(turn.started_at), "carry": _carry_state(turn)}
         if turn is not None else None,
@@ -164,16 +168,23 @@ def state_blob(svc: Any, live: Any) -> tuple[bytes, bool]:
         "folder": live.folder,
         "restart": bool(live.restart),
         "token": svc.tokens.digests.get(live.sid, ""),
-        "kept": dict(getattr(live, "kept", {}) or {}),
+        "kept": kept_clean,
     }
     blob = {"v": STATE_VERSION, "harness": live.harness,
             "driver": live.driver.state() if live.driver is not None else {}, "service": service}
-    return json.dumps(blob, ensure_ascii=False).encode("utf-8"), busy(live)
+    return blob, busy(live)
+
+
+def state_blob(svc: Any, live: Any) -> tuple[bytes, bool]:
+    """The session's state as UTF-8 JSON bytes (see 1. above)."""
+    data, is_busy = state_data(svc, live)
+    return json.dumps(data, ensure_ascii=False).encode("utf-8"), is_busy
 
 
 def watch(svc: Any, live: Any, proc: HL.RemoteProcess) -> None:
-    """Keep this session's state in the host from now on."""
-    proc.snapshot_source = lambda: state_blob(svc, live)
+    """Keep this session's state in the host from now on (JSON encoding runs
+    off the event loop on the link's sender / write worker thread)."""
+    proc.snapshot_source = lambda: state_data(svc, live)
 
 
 # --------------------------------------------------------------------------- #
@@ -426,14 +437,34 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
     async def write(obj: dict[str, Any]) -> None:
         await proc.awrite(obj)
 
+    from ..kits.scope import filter_mcp_servers_for_context
+
     kept_service = service.get("kept") if isinstance(service.get("kept"), dict) else {}
+    kept_clean = {k: v for k, v in kept_service.items() if k != "acp_servers"}
+    raw_acp = kept_service.get("acp_servers") if isinstance(kept_service.get("acp_servers"), list) else []
+    # Never carry raw bearer tokens from legacy snapshots; only re-scope
+    # non-credential entries (the running ACP process already holds its live
+    # session MCP connection, authenticated by the SHA-256 digest restored below).
+    safe_acp = [
+        s for s in raw_acp
+        if isinstance(s, dict) and not any(
+            isinstance(h, dict) and str(h.get("name") or "").lower() == "authorization"
+            for h in (s.get("headers") or [])
+        )
+    ]
+    scoped_acp = filter_mcp_servers_for_context(
+        svc.home,
+        safe_acp,
+        project_id=getattr(row, "project_id", None),
+        workspace=row.folder,
+    )
     driver = svc._new_driver(live, row, write, emit=emit, ask=ask,
-                             rules_note=str(kept_service.get("rules_note") or ""),
-                             acp_servers=kept_service.get("acp_servers") or [])
+                             rules_note=str(kept_clean.get("rules_note") or ""),
+                             acp_servers=scoped_acp)
     driver.restore(kept.get("driver") if isinstance(kept.get("driver"), dict) else {})
     held["driver"] = driver
     proc.ends_left_behind = bool(getattr(driver, "notes_started_on_stop", False))
-    live.kept = dict(kept_service)
+    live.kept = kept_clean
     live.open_steps = dict(facts.get("open_steps") or {})  # v1.427.2
     live.title = str(service.get("title") or row.title or "")
     # MC1 (third fix plan): the boxes come from the SESSION'S RECORD — what

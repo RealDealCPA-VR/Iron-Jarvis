@@ -93,6 +93,7 @@ from .events import (
     OUTPUT_CHARS,
     TEXT_CHARS,
     clip,
+    clip_tail,
     make,
     make_done,
     one_line,
@@ -129,8 +130,8 @@ REQUEST_TIMEOUT_S = 30.0
 #: After a ``handled`` prompt (an extension command), how long a run it
 #: starts by itself has to begin before the turn ends.
 HANDLED_GRACE_S = 2.0
-#: A running command's output is redrawn at most this often.
-UPDATE_EVERY_S = 1.0
+#: A running command's output is redrawn at most 4 times a second (matches Claude/Codex).
+UPDATE_EVERY_S = 0.25
 #: v1.429.0: Pi refreshes its model catalogs in the background at start
 #: (main.js: bounded by 15 s); the list is read again after that.
 REREAD_MODELS_S = 16.0
@@ -416,11 +417,23 @@ def tool_title(name: str, args: dict[str, Any]) -> str:
     return f"Use {name}" if name else "Use a tool"
 
 
-def _input_line(args: Any) -> str:
+def _input_json(args: Any) -> str:
     try:
-        return clip(json.dumps(args, ensure_ascii=False, sort_keys=True), INPUT_CHARS)
+        return json.dumps(args, ensure_ascii=False, sort_keys=True)
     except (TypeError, ValueError):
         return ""
+
+
+def _input_line(args: Any) -> str:
+    return clip(_input_json(args), INPUT_CHARS)
+
+
+def _parent_of(obj: dict[str, Any]) -> str:
+    for key in ("parentToolCallId", "parent_tool_call_id", "parent_tool_use_id"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
 
 
 def edit_diff(name: str, args: dict[str, Any]) -> str:
@@ -762,6 +775,7 @@ class PiDriver(Driver):
         self._tag = uuid.uuid4().hex[:8]
         #: toolCallId -> (name, args), for a tool that started and has not ended.
         self._running: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._tool_parent: dict[str, str] = {}
         self._updated: dict[str, float] = {}
         self._usage = {"input": 0, "output": 0, "cache_read": 0}
         self._cost = 0.0
@@ -1048,7 +1062,7 @@ class PiDriver(Driver):
             return  # at most one row update a second, as a tool's own output
         b["shown"] = now
         ev = self._shell_event("running")
-        ev["output"] = clip(b["out"][-OUTPUT_CHARS * 2:], OUTPUT_CHARS)
+        ev["output"] = clip_tail(b["out"], OUTPUT_CHARS)
         ev["partial"] = True
         self.emit(ev)
 
@@ -1486,7 +1500,13 @@ class PiDriver(Driver):
         name = str(obj.get("toolName") or "")
         args = obj.get("args") if isinstance(obj.get("args"), dict) else {}
         self._running[tid] = (name, args)
-        self.emit(self._tool_event(tid, name, args, "running"))
+        parent = _parent_of(obj)
+        if parent and tid:
+            self._tool_parent[tid] = parent
+        ev = self._tool_event(tid, name, args, "running")
+        if parent:
+            ev["parent"] = parent
+        self.emit(ev)
 
     def _tool_update(self, obj: dict[str, Any]) -> None:
         tid = str(obj.get("toolCallId") or "")
@@ -1494,23 +1514,30 @@ class PiDriver(Driver):
         out = result_text(obj.get("partialResult"))
         now = asyncio.get_running_loop().time()
         if now - self._updated.get(tid, -UPDATE_EVERY_S) < UPDATE_EVERY_S:
-            return  # a command's running output: at most one row update a second
+            return  # a command's running output: at most 4 row updates a second
         if out.strip():
             self._updated[tid] = now
             ev = self._tool_event(tid, name, args, "running")
-            ev["output"] = clip(out[-OUTPUT_CHARS * 2:], OUTPUT_CHARS)
+            ev["output"] = clip_tail(out[-(OUTPUT_CHARS * 4):] if len(out) > OUTPUT_CHARS * 4 else out, OUTPUT_CHARS)
             ev["partial"] = True  # v1.418.0 (C4.2): still arriving
+            parent = _parent_of(obj) or self._tool_parent.get(tid, "")
+            if parent:
+                ev["parent"] = parent
             self.emit(ev)
 
     def _tool_ended(self, obj: dict[str, Any]) -> None:
         tid = str(obj.get("toolCallId") or "")
         name, args = self._running.pop(tid, None) or (str(obj.get("toolName") or ""), {})
         self._updated.pop(tid, None)
+        stored_parent = self._tool_parent.pop(tid, "")
+        parent = _parent_of(obj) or stored_parent
         result = obj.get("result")
         failed = bool(obj.get("isError"))
         ev = self._tool_event(tid, name, args, "failed" if failed else "done")
         # v1.418.0 (C4.4): the first part on screen, the rest kept in the log.
-        with_full(ev, output_text=result_text(result))
+        with_full(ev, input_text=_input_json(args), output_text=result_text(result))
+        if parent:
+            ev["parent"] = parent
         patch = result_patch(result)
         if patch:
             ev["diff"] = clip(patch, DIFF_CHARS)
@@ -1671,6 +1698,8 @@ class PiDriver(Driver):
         self._steer_order = []
         self._interrupting = False
         self._running.clear()
+        self._updated.clear()
+        self._tool_parent.clear()
         if self._handled is not None:
             self._handled.cancel()
             self._handled = None

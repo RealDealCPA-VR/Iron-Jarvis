@@ -40,6 +40,7 @@
  */
 
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -205,7 +206,18 @@ function panelStyle(place: ModelMenuPlacement | null): CSSProperties {
     : { left: place.left, top: place.top, maxHeight: place.maxHeight };
 }
 
-export function ModelPicker({
+function isInertOrHidden(el: HTMLElement | null): boolean {
+  if (!el || !el.isConnected) return true;
+  if (el.closest("[inert], [hidden]")) return true;
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    if ((cur as HTMLElement & { inert?: boolean }).inert) return true;
+    if (cur.style.visibility === "hidden" || cur.style.display === "none") return true;
+  }
+  if (typeof el.checkVisibility === "function" && !el.checkVisibility({ visibilityProperty: true })) return true;
+  return false;
+}
+
+export const ModelPicker = memo(function ModelPicker({
   tools,
   value,
   onChange,
@@ -469,17 +481,23 @@ export function ModelPicker({
     // the panel's height.)
   }, [open, !!footer]);
 
+  const openPanelRef = useRef(openPanel);
+  openPanelRef.current = openPanel;
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const hasTools = Boolean(tools?.length);
   useEffect(() => {
-    if (!shortcut || disabled || !tools?.length) return;
+    if (!shortcut || disabled || !hasTools) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isPickerShortcut(e)) return;
+      if (isInertOrHidden(chipRef.current)) return;
       e.preventDefault();
-      if (open) close();
-      else openPanel();
+      if (openNow.current) closeRef.current();
+      else openPanelRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [shortcut, disabled, tools, open, openPanel, close]);
+  }, [shortcut, disabled, hasTools]);
 
   function defaultHeld(r: ModelRow): boolean {
     return !asking && r.id === "" && !!defaultModelHeld && value.model !== "";
@@ -852,4 +870,4 @@ export function ModelPicker({
       ) : null}
     </div>
   );
-}
+});

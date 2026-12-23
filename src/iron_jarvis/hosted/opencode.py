@@ -988,6 +988,8 @@ class OpenCodeDriver(AcpDriver):
         self.agents_path: Path | None = None
         #: A notice to say once the session is open (a rule of the user's own).
         self.rules_note = ""
+        self._started_mode = self.mode
+        self.restart_needed = False
 
     def failure_event(self, said: str) -> dict[str, Any]:
         return failure_event(said)
@@ -1046,6 +1048,8 @@ class OpenCodeDriver(AcpDriver):
                 await self._set_option("effort", self.effort)
             else:
                 self.emit(make("notice", text=W.OPENCODE_NO_SUCH_EFFORT.format(effort=self.effort)))
+        self._started_mode = self.mode
+        self.restart_needed = False
         self.emit(make("session", harness=HARNESS, harness_session_id=sid,
                        model=clip(self._current("model") or self.model, 120), cwd=clip(self.cwd, 500),
                        mode=self.mode))
@@ -1128,13 +1132,11 @@ class OpenCodeDriver(AcpDriver):
     async def set_mode(self, mode: str) -> str:
         """Every mode is the process's own environment — the permission posture
         and (v1.413.0 review) Plan's edit refusal (``permission_env``) — so any
-        change is a NEW process before the next message (``restart_needed``),
-        where ``open`` sets the agent. Nothing switches live: a running reply
-        goes on under the mode it started with, as the notice says (switching
-        only the agent live put OpenCode's plan agent on the old process's
-        rules, where an edit was a card, not a refusal)."""
-        if posture_agent(mode) != posture_agent(self.mode):
-            self.restart_needed = True
+        change from the process's started mode is a NEW process before the next
+        message (``restart_needed``), where ``open`` sets the agent. Toggling
+        back to the started mode clears ``restart_needed``."""
+        started = getattr(self, "_started_mode", self.mode)
+        self.restart_needed = posture_agent(mode) != posture_agent(started)
         self.mode = mode
         return "next" if self.restart_needed or self.turn_open else "now"
 

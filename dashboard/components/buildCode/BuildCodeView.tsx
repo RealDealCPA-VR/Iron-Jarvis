@@ -50,13 +50,14 @@
  */
 
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MutableRefObject,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -67,10 +68,9 @@ import { SendToComputer } from "@/components/chat/SendToComputer";
 import { ASK_THE_COUNCIL, ASK_THE_COUNCIL_RUNNING, CodeCouncilAsk } from "@/components/council/CodeCouncil";
 import { codeHint, computersThatTakeChats, sendToLabel } from "@/lib/handOver";
 import { decodePeers } from "@/lib/otherComputers";
+import type { TerminalInfo } from "@/lib/types";
 import {
   AlertTriangle,
-  Archive,
-  ArrowUp,
   ChevronDown,
   History,
   FolderOpen,
@@ -80,8 +80,6 @@ import {
   Search,
   Server,
   ShieldAlert,
-  Square,
-  UserRound,
   X,
 } from "lucide-react";
 import { ApiError, del, get, patch, post, put } from "@/lib/api";
@@ -90,11 +88,17 @@ import { ConfirmButton } from "@/components/ui";
 import { streamSSE } from "@/lib/useChatStream";
 import { mintTurnId } from "@/lib/turnRejoin";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
-import { matchProjectEntries, useProjectFilesState, type ProjectEntry } from "@/lib/atMenuFiles";
 import { StartComposer, lastPick } from "@/components/buildCode/StartComposer";
 import { SessionEditorProvider } from "@/components/harness/OpenInEditor";
-import { scrollToLatest } from "@/lib/transcriptRepin";
-import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
+import { scrollToLatest, useRepinOnGrowth } from "@/lib/transcriptRepin";
+import { TAKES_TYPING } from "@/lib/dockAsk";
+import { HARNESS_COLUMN } from "@/components/harness/harnessLook";
+import {
+  CodeComposer,
+  type CodeComposerHandle,
+  type ComposerPayload,
+  type SessionDraft,
+} from "@/components/buildCode/CodeComposer";
 import { CodeConversation, typedShowMeTurn, worksInOwnCopy, type MessageActions } from "@/components/buildCode/CodeConversation";
 import { requestShowMe } from "@/lib/replyPictures";
 import type { ProofActions } from "@/components/buildCode/ProofLine";
@@ -153,14 +157,7 @@ import {
   type ArchiveDrag,
   type ArchiveRow,
 } from "@/lib/harnessArchive";
-import {
-  AttachButton,
-  AttachmentChips,
-  pastedFiles,
-  useHarnessAttachments,
-  type HarnessFile,
-} from "@/components/harness/HarnessAttachments";
-import { CommentChips, useCodeComments } from "@/components/harness/CommentChips";
+import { type HarnessFile } from "@/components/harness/HarnessAttachments";
 import {
   buildCodeCommentsKey,
   clearComments,
@@ -174,12 +171,9 @@ import {
 } from "@/lib/codeComments";
 import {
   OPEN_IN_TERMINAL,
-  keepsLastTitle,
-  ownSignInTitle,
   accountWords,
   appliedNextWords,
-  defaultEffortWords,
-  defaultModelWords,
+  compactEvents,
   cutForRejoin,
   decodeDiskSessions,
   diskListPath,
@@ -190,6 +184,7 @@ import {
   isArchived,
   isFullAccess,
   modeLabel,
+  reconcileSettledEvents,
   reuseItems,
   decodeCodeEvent,
   decodeItemText,
@@ -197,29 +192,21 @@ import {
   decodeCodeSessionView,
   decodeCodeSessions,
   decodeTryChoices,
-  effortsFor,
   decodeCodingTools,
-  withNewerNotices,
   changeLines,
   foldConversationFrom,
   type FoldMemo,
   groupByFolder,
   keepsLastOf,
   piFolderOf,
-  piShellHint,
   PI_FOLDER_LOAD_LABEL,
   PI_FOLDER_SKIP_LABEL,
   type PiFolder,
-  modeIsDangerous,
   sessionFolderWords,
   sessionRowLine,
   backgroundRereadMs,
   CODE_SEEN_BEAT_MS,
   closeToolWords,
-  modelGroups,
-  oneMillionLabel,
-  slashMenuRows,
-  signsInItself,
   sessionTitle,
   conversationMarkdown,
   EXPORT_NOTHING,
@@ -244,7 +231,6 @@ import {
 } from "@/lib/buildApp";
 import {
   LOAD_EARLIER,
-  SLASH_ROWS,
   commandHints,
   collectAllEvents,
   decodeEventsPage,
@@ -254,15 +240,11 @@ import {
   effortWhileRunning,
   eventsPagePath,
   modelWhileRunning,
-  nextMode,
   olderOf,
-  pickCommand,
   prependEvents,
   queuedBackWords,
   queuedLine,
-  slashAt,
   wordsBack,
-  workingPlaceholder,
   type OlderInfo,
   type QueuedMessage,
 } from "@/lib/buildAppHistory";
@@ -295,8 +277,9 @@ export const CODE_WAIT_REREAD_MS = 15_000;
 // v1.412.0: the mode chip lives in its own file (the start composer uses it
 // too); its two-press timings are re-exported here, where tests read them.
 export { FULL_ARM_GUARD_MS, FULL_DISARM_MS, ModeChip } from "@/components/buildCode/ModeChip";
-import { ModelPicker, type PickerControl, type PickerField } from "@/components/buildCode/ModelPicker";
+import { type PickerControl, type PickerField } from "@/components/buildCode/ModelPicker";
 import { RemoteChip } from "@/components/RemoteChip";
+const MemoRemoteChip = memo(RemoteChip);
 import { HandoffWaiting, SwitchConfirm } from "@/components/buildCode/ToolSwitch";
 import {
   SWITCH_ANSWER_LOST,
@@ -320,8 +303,6 @@ import {
   type SwitchPreference,
 } from "@/lib/buildAppSwitch";
 import { ModeChip } from "@/components/buildCode/ModeChip";
-import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
-import { slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
 import { decodeCarry, type CarryFacts } from "@/lib/buildCodeCarry";
 import { LOOKING_BEAT_MS, noteLooking, stopLooking } from "@/lib/buildWatching";
 import { JarvisToolsChip, ProfileShareOffer } from "@/components/buildCode/JarvisTools";
@@ -338,6 +319,106 @@ import {
 } from "@/components/PaneEdge";
 /** "At the bottom" for the transcript, in pixels. */
 const BOTTOM_SLACK_PX = 48;
+/** Once detached by upward scroll, stay detached until within this tight band of bottom. */
+const REATTACH_SLACK_PX = 8;
+/** Client-side LRU cache cap for decoded `CodeSessionView` entries. */
+export const SESSION_CACHE_MAX = 20;
+
+export interface SessionCacheEntry {
+  view: CodeSessionView;
+  summaryFacts: ArchiveSummaryFacts | null;
+  handoffPending: HandoffPending | null;
+  branch: BranchFacts | null;
+  carryFacts: CarryFacts;
+  hints: Record<string, string>;
+  queued: QueuedMessage[];
+  older: OlderInfo;
+}
+
+export function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const hit = map.get(key);
+  if (hit === undefined) return undefined;
+  map.delete(key);
+  map.set(key, hit);
+  return hit;
+}
+
+export function lruSet<K, V>(map: Map<K, V>, key: K, val: V, max: number = SESSION_CACHE_MAX): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Structural equality check for 15s `readList()` polls so unchanged session
+ *  lists keep their reference and skip re-rendering the sidebar. */
+export function sameCodeSessions(prev: readonly CodeSession[] | null, next: readonly CodeSession[]): boolean {
+  if (!prev || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.tool !== b.tool ||
+      a.folder !== b.folder ||
+      a.title !== b.title ||
+      a.account !== b.account ||
+      a.accountName !== b.accountName ||
+      a.model !== b.model ||
+      a.effort !== b.effort ||
+      a.mode !== b.mode ||
+      a.toolSessionId !== b.toolSessionId ||
+      a.updatedAt !== b.updatedAt ||
+      a.archivedAt !== b.archivedAt ||
+      a.lastError !== b.lastError ||
+      a.source !== b.source ||
+      a.running !== b.running ||
+      a.waiting !== b.waiting ||
+      a.background !== b.background ||
+      a.backgroundHelpers !== b.backgroundHelpers ||
+      a.selfReply !== b.selfReply ||
+      a.ciWatching !== b.ciWatching ||
+      a.ciUnset !== b.ciUnset ||
+      a.keepNote !== b.keepNote ||
+      a.stoppedNote !== b.stoppedNote ||
+      a.noFolder !== b.noFolder ||
+      a.handedFrom !== b.handedFrom ||
+      a.canBranch !== b.canBranch ||
+      a.checking !== b.checking ||
+      a.picturing !== b.picturing ||
+      a.checkout !== b.checkout ||
+      a.pullRequestUrl !== b.pullRequestUrl ||
+      a.programs.length !== b.programs.length ||
+      a.jarvisTools?.memory !== b.jarvisTools?.memory ||
+      a.jarvisTools?.browser !== b.jarvisTools?.browser ||
+      a.jarvisTools?.handoff !== b.jarvisTools?.handoff ||
+      a.git?.prUrl !== b.git?.prUrl ||
+      a.git?.branch !== b.git?.branch ||
+      a.git?.removed !== b.git?.removed
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Mounted inside the transcript scroller so `scrollRef.current` is guaranteed
+ *  non-null when `useRepinOnGrowth` attaches its ResizeObserver. */
+function TranscriptRepin({
+  scrollRef,
+  bottomRef,
+  following,
+}: {
+  scrollRef: RefObject<HTMLElement | null>;
+  bottomRef: RefObject<HTMLElement | null>;
+  following: () => boolean;
+}) {
+  useRepinOnGrowth(scrollRef, bottomRef, following);
+  return null;
+}
 
 /** One frame later (or as soon as possible where there are no frames). */
 function nextFrame(fn: () => void): () => void {
@@ -360,8 +441,11 @@ function pinToBottom(sentinel: Element | null): void {
 export function applyEvents(prev: CodeEvent[], arrived: readonly CodeEvent[], optimistic: { current: CodeEvent | null }): CodeEvent[] {
   // v1.472.0: ONE copy of the list per frame (it was copied once per event
   // that arrived, so a burst of streamed words cost the list's length each).
+  // Also coalesce consecutive text/thinking deltas within the newly arrived
+  // burst (never mutating `prev`'s slots, so incremental folding stays O(1)).
   if (!arrived.length) return prev;
   const out = prev.slice();
+  const baseLen = prev.length;
   for (const ev of arrived) {
     if (ev.type === "resolved" && out.some((e) => e.type === "resolved" && e.requestId === ev.requestId)) continue;
     if (ev.type === "user" && optimistic.current) {
@@ -369,6 +453,22 @@ export function applyEvents(prev: CodeEvent[], arrived: readonly CodeEvent[], op
       optimistic.current = null;
       if (i >= 0) {
         out[i] = ev;
+        continue;
+      }
+    }
+    if (out.length > baseLen) {
+      const tail = out[out.length - 1];
+      if (ev.type === "text" && tail.type === "text" && tail.item === ev.item && (tail.parent ?? "") === (ev.parent ?? "")) {
+        out[out.length - 1] = { ...tail, delta: tail.delta + ev.delta, at: ev.at || tail.at };
+        continue;
+      }
+      if (
+        ev.type === "thinking" &&
+        tail.type === "thinking" &&
+        tail.item === ev.item &&
+        (tail.parent ?? "") === (ev.parent ?? "")
+      ) {
+        out[out.length - 1] = { ...tail, delta: tail.delta + ev.delta };
         continue;
       }
     }
@@ -395,8 +495,6 @@ function errorWords(e: unknown, fallback: string): string {
 }
 
 // ── one session ─────────────────────────────────────────────────────────────
-
-type MenuRow = { kind: "command"; cmd: ToolCommand } | { kind: "file"; entry: ProjectEntry };
 
 /** v1.545.0: the account chip's title in a session that has switched its
  *  coding tool (the account may no longer be the one it was made with). */
@@ -465,6 +563,11 @@ function keepSameBranch(prev: BranchFacts | null, next: BranchFacts | null): Bra
 function SessionPane({
   sessionId,
   tools,
+  active = true,
+  cachedView = null,
+  onCacheView,
+  initialSessionDraft = null,
+  onDraftChange,
   onChanged,
   onOpenedTerminal,
   onArchived,
@@ -482,8 +585,14 @@ function SessionPane({
   terminal?: SessionTerminalApi;
   sessionId: string;
   tools: readonly CodingTool[];
+  /** False when Build › Code is parked hidden behind Terminal view. */
+  active?: boolean;
+  cachedView?: SessionCacheEntry | null;
+  onCacheView?: (id: string, entry: SessionCacheEntry) => void;
+  initialSessionDraft?: SessionDraft | null;
+  onDraftChange?: (id: string, draft: SessionDraft | null) => void;
   onChanged: (s: CodeSession) => void;
-  onOpenedTerminal: (terminalId: string) => void;
+  onOpenedTerminal: (terminalId: string, pane?: TerminalInfo) => void;
   /** v1.453.0: with the daemon's words when the summary was not written. */
   onArchived: (id: string, note?: string) => void;
   /** v1.453.0: "Bring back" on an archived session's summary card. */
@@ -508,31 +617,33 @@ function SessionPane({
   /** v1.475.0: the model picker opened (the page may read the lists again). */
   onPickerOpen?: () => void;
 }) {
-  const [session, setSession] = useState<CodeSession | null>(null);
+  const initialCache = cachedView && cachedView.view.session.id === sessionId ? cachedView : null;
+  const [session, setSession] = useState<CodeSession | null>(() => initialCache?.view.session ?? null);
+  const sessionRef = useRef<CodeSession | null>(session);
+  sessionRef.current = session;
   // v1.500.2: the right-hand panel's width, dragged on its left edge
   // (components/PaneEdge); null: the standard width.
   const [paneWidth, setPaneWidth] = usePaneWidth(BUILD_CODE_PANE_WIDTH_KEY);
   /** v1.474.0 (Hand off): this session's helpers, and the session a helper
    *  belongs to. */
-  const [helpers, setHelpers] = useState<CodeHelper[]>([]);
-  const [handedFrom, setHandedFrom] = useState<CodeSessionView["handedFrom"]>(null);
-  const [events, setEvents] = useState<CodeEvent[]>([]);
+  const [helpers, setHelpers] = useState<CodeHelper[]>(() => initialCache?.view.helpers ?? []);
+  const [handedFrom, setHandedFrom] = useState<CodeSessionView["handedFrom"]>(() => initialCache?.view.handedFrom ?? null);
+  const [events, setEvents] = useState<CodeEvent[]>(() => initialCache?.view.events ?? []);
   // v1.483.1: what is drawn, read by a change when it is pressed.
   const eventsNowRef = useRef<CodeEvent[]>(events);
   eventsNowRef.current = events;
-  const [extra, setExtra] = useState<CodeEvent[]>([]);
+  const [extra, setExtra] = useState<CodeEvent[]>(() => initialCache?.view.pending ?? []);
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [following, setFollowing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
-  const [text, setText] = useState("");
-  /** v1.418.0 (C4.8): where the caret is in the box (the `/` menu reads it). */
-  const [caret, setCaret] = useState(0);
-  const [files, setFiles] = useState<string[]>([]);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [menuIndex, setMenuIndex] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreBoxRef = useRef<HTMLDivElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeMore = useCallback(() => setMoreOpen(false), []);
+  useMenuClose(moreOpen, moreBoxRef, closeMore, moreBtnRef);
   // Next leaps 41-d: the paired computers whose own card lets this one hand
   // them work (read when the ⋯ menu opens), and the card open for one of
   // them, kept WITH the session it was opened in (41-c's rule: a send that
@@ -556,27 +667,27 @@ function SessionPane({
       live = false;
     };
   }, [moreOpen]);
-  const [viewCommands, setViewCommands] = useState<ToolCommand[] | null>(null);
+  const [viewCommands, setViewCommands] = useState<ToolCommand[] | null>(() => initialCache?.view.commands ?? null);
   /** v1.411.0: the conversation keeps its last model and effort (Pi). */
-  const [keepsLast, setKeepsLast] = useState(false);
+  const [keepsLast, setKeepsLast] = useState(() => initialCache?.view.keepsLast ?? false);
   /** v1.544.0: this Iron Jarvis takes comments on changed code with a
    *  message (the view's `takes_comments`). False until it says so: an older
    *  one would drop them, so no Comment button and no chips are offered. */
-  const [takesComments, setTakesComments] = useState(false);
-  const takesCommentsRef = useRef(false);
+  const [takesComments, setTakesComments] = useState(() => initialCache?.view.takesComments ?? false);
+  const takesCommentsRef = useRef(takesComments);
   takesCommentsRef.current = takesComments;
   /** v1.545.0: this session can go on with another coding tool (the view's
    *  `switches_tool`). False until it says so: an older Iron Jarvis, or a
    *  helper session, keeps the tool fixed as before. */
-  const [switchesTool, setSwitchesTool] = useState(false);
+  const [switchesTool, setSwitchesTool] = useState(() => initialCache?.view.switchesTool ?? false);
   /** v1.545.0: this session has EVER switched its coding tool (the view's
    *  `switched_tools`; true at once after a switch made here). The panes and
    *  each reply's line then say whose work it was, whatever part of the
    *  conversation this window holds. */
-  const [switchedTools, setSwitchedTools] = useState(false);
+  const [switchedTools, setSwitchedTools] = useState(() => initialCache?.view.switchedTools ?? false);
   /** v1.545.0: a summary waits for the tool's next message (the view's
    *  `handoff_pending`). */
-  const [handoffPending, setHandoffPending] = useState<HandoffPending | null>(null);
+  const [handoffPending, setHandoffPending] = useState<HandoffPending | null>(() => initialCache?.handoffPending ?? null);
   /** v1.545.0: the switch being asked about — what was picked, the daemon's
    *  plan once it answered, and whether the second press is out. The ref is
    *  the truth (two picks can arrive in one tick); the state draws it. */
@@ -589,23 +700,19 @@ function SessionPane({
   /** Bumped by every ask and every cancel: an answer to an older ask is dropped. */
   const switchSeqRef = useRef(0);
   const pickerControl = useRef<PickerControl | null>(null);
-  /** The comments waiting above the box (the Changes view adds them under the
-   *  same key: lib/codeComments). */
-  const commentsKey = buildCodeCommentsKey(sessionId);
-  const waitingComments = useCodeComments(takesComments ? commentsKey : null);
   /** v1.431.0: a Pi folder's own extensions Pi skips here (one press loads
    *  them for this session), or the session already loads them. */
-  const [piFolder, setPiFolder] = useState<PiFolder | null>(null);
-  const [dropped, setDropped] = useState(0);
+  const [piFolder, setPiFolder] = useState<PiFolder | null>(() => initialCache?.view.piFolder ?? null);
+  const [dropped, setDropped] = useState(() => initialCache?.view.dropped ?? 0);
   /** v1.453.0: the summary kept from an archive (where it is), or null. */
-  const [summaryFacts, setSummaryFacts] = useState<ArchiveSummaryFacts | null>(null);
+  const [summaryFacts, setSummaryFacts] = useState<ArchiveSummaryFacts | null>(() => initialCache?.summaryFacts ?? null);
   /** v1.418.0 (C4.6): steps loaded with "Load earlier" (oldest first), the
    *  cursor of the page before them, and how many are older still. */
   const [earlierEvents, setEarlierEvents] = useState<CodeEvent[]>([]);
-  const [older, setOlder] = useState<OlderInfo>({ cursor: null, earlier: 0 });
+  const [older, setOlder] = useState<OlderInfo>(() => initialCache?.older ?? { cursor: null, earlier: 0 });
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   /** v1.418.0 (C4.8): messages waiting behind the running reply. */
-  const [queued, setQueued] = useState<QueuedMessage[]>([]);
+  const [queued, setQueued] = useState<QueuedMessage[]>(() => initialCache?.queued ?? []);
   const takingBackRef = useRef(false);
   const takeBackRef = useRef<(() => Promise<void>) | null>(null);
   const earlierCountRef = useRef(0);
@@ -614,7 +721,7 @@ function SessionPane({
   const followedTurnsRef = useRef<Set<string>>(new Set());
   earlierCountRef.current = earlierEvents.length;
   /** v1.418.0 (C4.8): each `/` command's argument hint. */
-  const [hints, setHints] = useState<Record<string, string>>({});
+  const [hints, setHints] = useState<Record<string, string>>(() => initialCache?.hints ?? {});
   /** A quiet word that is not an error ("applies from your next message"). */
   const [info, setInfo] = useState<string | null>(null);
   /** v1.512.0 (second review H1): the tool was told to stop the running
@@ -630,13 +737,15 @@ function SessionPane({
   const [tryChoices, setTryChoices] = useState<TryChoice[]>([]);
   /** v1.422.0 (B3, B5): a reply a restart cut off (Continue) and a limit's
    *  wait that carries on by itself (until when; Cancel). */
-  const [carryFacts, setCarryFacts] = useState<CarryFacts>({ cut: null, wait: null, limitNote: "" });
+  const [carryFacts, setCarryFacts] = useState<CarryFacts>(
+    () => initialCache?.carryFacts ?? { cut: null, wait: null, limitNote: "" },
+  );
   const [continuingCut, setContinuingCut] = useState(false);
   /** Iron Jarvis stopped answering while a reply ran: looked for again. */
   const [lost, setLost] = useState(false);
   /** v1.441.0: what this tool can branch or rewind from (null = an older
    *  Iron Jarvis: nothing offered). */
-  const [branch, setBranch] = useState<BranchFacts | null>(null);
+  const [branch, setBranch] = useState<BranchFacts | null>(() => initialCache?.branch ?? null);
   const [branching, setBranching] = useState(false);
   /** The reader scrolled up while something new arrived. */
   const [jump, setJump] = useState(false);
@@ -644,6 +753,8 @@ function SessionPane({
    *  sign floats over the text then, and gets a pill behind it). */
   const [away, setAway] = useState(false);
   const atBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   /** Events that arrived and are not drawn yet (flushed once a frame). */
   const pendingRef = useRef<CodeEvent[]>([]);
@@ -660,16 +771,24 @@ function SessionPane({
   const genRef = useRef(0);
   const optimisticRef = useRef<CodeEvent | null>(null);
   const answeredRef = useRef<Set<string>>(new Set());
-  const boxRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<CodeComposerHandle | null>(null);
+  const pendingRestoresRef = useRef<Parameters<CodeComposerHandle["restore"]>[0][]>([]);
+  const restoreComposer = useCallback((patch: Parameters<CodeComposerHandle["restore"]>[0]) => {
+    if (composerRef.current) {
+      composerRef.current.restore(patch);
+    } else {
+      pendingRestoresRef.current.push(patch);
+    }
+  }, []);
+  const setComposerRef = useCallback((handle: CodeComposerHandle | null) => {
+    composerRef.current = handle;
+    if (handle && pendingRestoresRef.current.length) {
+      const queuedRestores = pendingRestoresRef.current;
+      pendingRestoresRef.current = [];
+      for (const patch of queuedRestores) handle.restore(patch);
+    }
+  }, []);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  /** v1.412.0: pictures and files pasted, dropped or picked (uploaded). */
-  const att = useHarnessAttachments();
-  /** The box and its "@" picks, read when a send runs (a send held for an
-   *  upload runs later, from an older render). */
-  const textRef = useRef(text);
-  textRef.current = text;
-  const picksRef = useRef(files);
-  picksRef.current = files;
   const runningRef = useRef(running);
   runningRef.current = running;
   /** The notes THIS window sent (only those come back to its box), and the
@@ -681,11 +800,12 @@ function SessionPane({
    *  out) — put back as soon as the answer names them. */
   const returnedEarlyRef = useRef<Set<string>>(new Set());
   const [steering, setSteering] = useState(false);
-  const attRestoreRef = useRef(att.restore);
-  attRestoreRef.current = att.restore;
   const sessionToolRef = useRef("");
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
+  const cacheSnapshotRef = useRef<SessionCacheEntry | null>(initialCache);
+  const onCacheViewRef = useRef(onCacheView);
+  onCacheViewRef.current = onCacheView;
 
   const tool = useMemo(() => tools.find((t) => t.id === session?.tool) ?? null, [tools, session?.tool]);
   sessionToolRef.current = session?.tool ?? "";
@@ -751,9 +871,12 @@ function SessionPane({
     }
     if (notesBackRef.current.has(id)) return;
     notesBackRef.current.add(id);
-    setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}\n${note.text}` : note.text));
-    if (note.files.length) setFiles((cur) => [...cur, ...note.files.filter((f) => !cur.includes(f))]);
-    if (note.uploads.length) attRestoreRef.current(note.uploads);
+    restoreComposer({
+      text: note.text,
+      mode: "append",
+      files: note.files,
+      uploads: note.uploads,
+    });
     setInfo(STEER_RETURNED_WORDS(toolLabel(sessionToolRef.current, toolsRef.current)));
   }, []);
 
@@ -830,7 +953,8 @@ function SessionPane({
         onChanged(view.session);
         setExtra(view.pending);
         setDropped(view.dropped);
-        setSummaryFacts(archiveSummaryFacts(raw));
+        const summaryNext = archiveSummaryFacts(raw);
+        setSummaryFacts(summaryNext);
         if (view.commands) setViewCommands(view.commands);
         setKeepsLast(view.keepsLast);
         // (The ref at once: a send right after this read must not wait for
@@ -847,24 +971,41 @@ function SessionPane({
         setPiFolder(view.piFolder);
         setHelpers(view.helpers);
         setHandedFrom(view.handedFrom);
-        setBranch((prev) => keepSameBranch(prev, decodeBranch(raw)));
+        const decodedBranch = decodeBranch(raw);
+        setBranch((prev) => keepSameBranch(prev, decodedBranch));
         // v1.422.0 (B3, B5): what carries on by itself, and what is offered.
-        setCarryFacts(decodeCarry(raw));
+        const decodedCarry = decodeCarry(raw);
+        setCarryFacts(decodedCarry);
         // v1.418.0 (C4.8): argument hints, and the messages waiting behind
         // the reply (held ones go back to the box).
-        setHints(commandHints((raw as { commands?: unknown } | null)?.commands));
+        const decodedHints = commandHints((raw as { commands?: unknown } | null)?.commands);
+        setHints(decodedHints);
         const q = decodeQueue(raw);
         if (q) {
           setQueued(q.queued);
           if (q.held && q.queued.length) void takeBackRef.current?.();
         }
         // v1.418.0 (C4.6): what is older than this read ("Load earlier").
+        const nextOlder = olderOf(raw, view.events.length);
         if (opts.follow) {
           setEarlierEvents([]);
-          setOlder(olderOf(raw, view.events.length));
+          setOlder(nextOlder);
         } else if (!earlierCountRef.current) {
-          setOlder(olderOf(raw, view.events.length));
+          setOlder(nextOlder);
         }
+        // Cache decoded session view for instant stale-while-revalidate switching.
+        const cacheEntry: SessionCacheEntry = {
+          view,
+          summaryFacts: summaryNext,
+          handoffPending: waits,
+          branch: decodedBranch,
+          carryFacts: decodedCarry,
+          hints: decodedHints,
+          queued: q ? q.queued : [],
+          older: nextOlder,
+        };
+        cacheSnapshotRef.current = cacheEntry;
+        onCacheViewRef.current?.(sessionId, cacheEntry);
         // v1.418.0 (C4.8): a reply that ended and a WAITING message the
         // daemon sent as the next one: that one is followed too.
         // Only a turn this window has not followed yet (a record that still
@@ -886,13 +1027,10 @@ function SessionPane({
           setEvents(view.events);
           setRunning(view.running);
         } else {
-          // After a turn ends: the saved record replaces what was drawn —
-          // unless it holds less (not written yet), which would blank the
-          // reply the user just watched.
-          // v1.483.1: what is kept still gets a notice newer than anything
-          // drawn (a model change's line, read again after the change: the
-          // drawn reply's many small pieces outnumber the saved record).
-          setEvents((prev) => (view.events.length >= prev.length ? view.events : withNewerNotices(prev, view.events)));
+          // After a turn ends: compact raw streaming deltas and replace with
+          // the saved record once it has caught up (never blanking an
+          // unwritten turn, and still carrying newer notices forward).
+          setEvents((prev) => reconcileSettledEvents(prev, view.events));
           setRunning(view.running);
         }
       } catch (e) {
@@ -993,39 +1131,53 @@ function SessionPane({
     [append, load, flushNow],
   );
 
-  // A new session id: start over.
+  // A new session id: revalidate in the background (preserving any LRU-cached
+  // view already initialized for this sessionId so there is no blank spinner flash).
   useEffect(() => {
     genRef.current += 1;
     abortRef.current?.abort();
     optimisticRef.current = null;
     answeredRef.current = new Set();
-    setSession(null);
-    setEvents([]);
-    setExtra([]);
+    if (sessionRef.current?.id !== sessionId) {
+      setSession(null);
+      setEvents([]);
+      setExtra([]);
+      setViewCommands(null);
+      setKeepsLast(false);
+      setTakesComments(false);
+      setSwitchesTool(false);
+      setSwitchedTools(false);
+      setHandoffPending(null);
+      setDropped(0);
+      setEarlierEvents([]);
+      setOlder({ cursor: null, earlier: 0 });
+      setQueued([]);
+      setHints({});
+      setCarryFacts({ cut: null, wait: null, limitNote: "" });
+    }
     setRunning(false);
-    setText("");
-    setFiles([]);
-    att.clear();
+    setStopping(false);
     setNote(null);
     setAskError(null);
-    setViewCommands(null);
-    setKeepsLast(false);
-    setTakesComments(false);
-    setSwitchesTool(false);
-    setSwitchedTools(false);
-    setHandoffPending(null);
     switchSeqRef.current += 1;
     setSwitchAsk(null);
-    setDropped(0);
     setInfo(null);
-    setEarlierEvents([]);
-    setOlder({ cursor: null, earlier: 0 });
-    setQueued([]);
-    setHints({});
-    setCarryFacts({ cut: null, wait: null, limitNote: "" });
     followedTurnsRef.current = new Set();
     void load({ follow: true });
     return () => {
+      // Snapshot latest compacted session events into LRU cache on unmount.
+      const snap = cacheSnapshotRef.current;
+      const curSession = sessionRef.current;
+      if (snap && curSession && curSession.id === sessionId) {
+        onCacheViewRef.current?.(sessionId, {
+          ...snap,
+          view: {
+            ...snap.view,
+            session: curSession,
+            events: compactEvents(eventsNowRef.current),
+          },
+        });
+      }
       genRef.current += 1;
       abortRef.current?.abort();
       cancelFrameRef.current?.();
@@ -1100,12 +1252,21 @@ function SessionPane({
   }, CODE_SEEN_BEAT_MS);
 
   // The newest stays in view only for a reader who is AT the bottom (the
-  // chat's rule); one who scrolled up is left where they are, with "Jump to
-  // latest".
+  // chat's rule); upward wheel/touch/scrollbar intent detaches immediately so
+  // gentle trackpad scrolls never fight 60fps streaming.
+  const detachFollow = useCallback(() => {
+    atBottomRef.current = false;
+    setAway(true);
+  }, []);
+  const isFollowing = useCallback(() => atBottomRef.current, []);
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const at = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
+    const top = el.scrollTop;
+    const dist = el.scrollHeight - top - el.clientHeight;
+    const movedUp = top < lastScrollTopRef.current - 1;
+    lastScrollTopRef.current = top;
+    const at = atBottomRef.current ? !movedUp && dist <= BOTTOM_SLACK_PX : !movedUp && dist <= REATTACH_SLACK_PX;
     atBottomRef.current = at;
     setAway(!at);
     if (at) setJump(false);
@@ -1167,21 +1328,29 @@ function SessionPane({
     });
   }, [sessionId]);
 
-  /** v1.412.0: a note for the reply that is running (Enter while it works):
-   *  through the tool's own way of taking one. No reply running after all
-   *  (409 `not_working`) → it goes as a message. */
-  const steer = useCallback(async () => {
+  /** v1.412.0: a note for the reply that is running (Ctrl+Enter while it
+   *  works): optimistic echo in transcript, rolled back on error. No reply
+   *  running after all (409 `not_working`) → it goes as a message. */
+  const steer = useCallback(async (payload: ComposerPayload) => {
     if (!session || steering) return;
-    const words = textRef.current.trim();
-    const uploads: HarnessFile[] = att.filesRef.current.slice();
-    const picks = picksRef.current.slice();
+    const words = payload.text.trim();
+    const uploads = payload.uploads;
+    const picks = payload.picks;
     const all = [...uploads.map((f) => f.path), ...picks];
     if (!words && !all.length) return;
+    const tempId = `__opt_s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const optSteer: CodeEvent = {
+      type: "steer",
+      at: new Date().toISOString(),
+      id: tempId,
+      text: words,
+      files: all,
+      state: "sent",
+      how: "",
+    };
     setSteering(true);
     setNote(null);
-    setText("");
-    setFiles([]);
-    att.clear();
+    setEvents((prev) => [...prev, optSteer]);
     try {
       const res = await post<{ id?: string; state?: string }>(`${SESSIONS}/${encodeURIComponent(session.id)}/steer`, {
         text: words,
@@ -1190,10 +1359,18 @@ function SessionPane({
       const id = typeof res?.id === "string" ? res.id : "";
       if (id) {
         notesMineRef.current.set(id, { text: words, files: picks, uploads });
+        setEvents((prev) => {
+          const alreadyHasReal = prev.some((e) => e.type === "steer" && e.id === id);
+          if (alreadyHasReal) return prev.filter((e) => !(e.type === "steer" && e.id === tempId));
+          return prev.map((e) => (e.type === "steer" && e.id === tempId ? { ...e, id } : e));
+        });
         // It ended while the note went out: nothing reached the tool.
         if (res?.state === "returned" || returnedEarlyRef.current.has(id)) giveNoteBack(id);
+      } else {
+        setEvents((prev) => prev.filter((e) => !(e.type === "steer" && e.id === tempId)));
       }
     } catch (e) {
+      setEvents((prev) => prev.filter((e) => !(e.type === "steer" && e.id === tempId)));
       const body = e instanceof ApiError ? (e as ApiError & { body?: unknown }).body : null;
       const code = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
       if (code === "not_working") {
@@ -1204,14 +1381,12 @@ function SessionPane({
         void sendRef.current?.(words, all);
         return;
       }
-      setText((cur) => (cur.trim() ? cur : words));
-      setFiles((cur) => (cur.length ? cur : picks));
-      att.restore(uploads);
+      restoreComposer({ text: words, mode: "ifEmpty", files: picks, uploads });
       setNote(errorWords(e, "Your note did not reach the coding tool."));
     } finally {
       setSteering(false);
     }
-  }, [session, steering, att, giveNoteBack]);
+  }, [session, steering, giveNoteBack]);
 
   /** v1.418.0 (C4.8): the waiting messages taken back into the box (the
    *  reply ended with Stop, a failure or an account's limit card — nothing
@@ -1224,12 +1399,16 @@ function SessionPane({
       const items = decodeQueue({ queued: raw?.taken })?.queued ?? [];
       setQueued([]);
       if (!items.length) return;
-      setText((cur) => wordsBack(cur, items));
+      const joined = wordsBack("", items);
       // v1.544.0: their comments go back above the box with their words
       // (a daemon that hands comments back is one that takes them).
       restoreComments(buildCodeCommentsKey(sessionId), items.flatMap((i) => i.comments ?? []));
       const back = items.flatMap((i) => i.files);
-      if (back.length) setFiles((cur) => [...cur, ...back.filter((f) => !cur.includes(f))]);
+      restoreComposer({
+        text: joined,
+        mode: "append",
+        files: back,
+      });
       setInfo(queuedBackWords(toolLabel(sessionToolRef.current, toolsRef.current), items.length));
     } catch (e) {
       setNote(errorWords(e, "Your waiting messages could not be read back."));
@@ -1240,21 +1419,15 @@ function SessionPane({
   takeBackRef.current = takeBack;
   const steerRef = useRef(steer);
   steerRef.current = steer;
-  /** A note for the running reply (Shift+Enter, or its arrow) — after the
-   *  pictures still going up (a note never goes without them). */
-  const sendNote = useCallback(() => {
-    if (att.busyRef.current) att.whenSettled(() => void steerRef.current());
-    else void steerRef.current();
-  }, [att]);
 
-  /** v1.418.0 (C4.8): Enter while it works QUEUES the message: it goes as
-   *  the next message when this reply ends cleanly. No reply running after
-   *  all (409 `not_working`) → it goes as a message now. */
-  const queueIt = useCallback(async () => {
+  /** v1.418.0 (C4.8): Enter while it works QUEUES the message optimistically:
+   *  it appears under the box immediately and rolls back cleanly on error.
+   *  No reply running after all (409 `not_working`) → it goes as a message now. */
+  const queueIt = useCallback(async (payload: ComposerPayload) => {
     if (!session) return;
-    const words = textRef.current.trim();
-    const uploads: HarnessFile[] = att.filesRef.current.slice();
-    const picks = picksRef.current.slice();
+    const words = payload.text.trim();
+    const uploads = payload.uploads;
+    const picks = payload.picks;
     const all = [...uploads.map((f) => f.path), ...picks];
     // v1.544.0: the comments above the box wait with this message (a message
     // may be comments alone). They leave the box with its words.
@@ -1265,15 +1438,21 @@ function SessionPane({
     const has = takesCommentsRef.current && !isTypedCommand(words) && getComments(key).length > 0;
     if (!words && !all.length && !has) return;
     setNote(null);
-    setText("");
-    setFiles([]);
-    att.clear();
     const noted: CodeComment[] = has ? takeComments(key) : [];
+    const notedBody = noted.length ? commentsBody(noted) : [];
+    const tempId = `__opt_q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const optItem: QueuedMessage = {
+      id: tempId,
+      text: words,
+      files: all,
+      ...(notedBody.length ? { comments: notedBody } : {}),
+    };
+    setQueued((cur) => [...cur, optItem]);
     try {
       const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}/queue`, {
         text: words,
         ...(all.length ? { files: all } : {}),
-        ...(noted.length ? { comments: commentsBody(noted) } : {}),
+        ...(notedBody.length ? { comments: notedBody } : {}),
       });
       const q = decodeQueue(raw);
       if (q) {
@@ -1281,6 +1460,7 @@ function SessionPane({
         if (q.held && q.queued.length) void takeBackRef.current?.();
       }
     } catch (e) {
+      setQueued((cur) => cur.filter((x) => x.id !== tempId));
       const body = e instanceof ApiError ? (e as ApiError & { body?: unknown }).body : null;
       const code = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
       if (code === "not_working") {
@@ -1292,13 +1472,11 @@ function SessionPane({
         void sendRef.current?.(words, all, noted, sid);
         return;
       }
-      setText((cur) => (cur.trim() ? cur : words));
-      setFiles((cur) => (cur.length ? cur : picks));
-      att.restore(uploads);
+      restoreComposer({ text: words, mode: "ifEmpty", files: picks, uploads });
       restoreComments(key, noted);
       setNote(errorWords(e, "Your message could not wait for the reply — send it again once it ends."));
     }
-  }, [session, att]);
+  }, [session]);
 
   /** v1.418.0 (C4.8): a waiting message taken off the queue (its ×). */
   const removeQueued = useCallback(
@@ -1355,10 +1533,8 @@ function SessionPane({
   }, [session, older.cursor, loadingEarlier]);
 
   /** `handed`: a message that skips the box (the first message, Retry, a
-   *  pane's press, a note or waiting message whose reply had ended). v1.544.0:
-   *  only a message FROM THE BOX takes the comments waiting above it; a handed
-   *  one carries just the comments handed with it (`handedComments`), and the
-   *  waiting ones stay as chips. */
+   *  pane's press, a note or waiting message whose reply had ended). `boxPayload`
+   *  carries text/picks/uploads from CodeComposer. */
   const send = useCallback(async (
     handed?: string,
     handedFiles?: string[],
@@ -1366,46 +1542,40 @@ function SessionPane({
     /** v1.544.0 review: the session this handed message was written in — it
      *  is never sent to another one. */
     onlyFor?: string,
+    boxPayload?: ComposerPayload,
   ) => {
     if (!session) return;
     if (onlyFor !== undefined && !sameSession(session.id, onlyFor)) {
       restoreComments(buildCodeCommentsKey(onlyFor), handedComments ?? []);
       return;
     }
-    // v1.412.0: a send waits for the pictures still going up (never goes
-    // without them — the v1.275.0 rule); it reads the box when it runs.
-    if (handed === undefined && att.busyRef.current) {
-      att.whenSettled(() => void sendRef.current?.());
+    const fromBox = handed === undefined && boxPayload !== undefined;
+    if (fromBox && runningRef.current) {
+      void queueIt(boxPayload);
       return;
     }
-    if (handed === undefined && runningRef.current) {
-      // v1.418.0 (C4.8): it WAITS for the reply (a note is Shift+Enter).
-      void queueIt();
-      return;
-    }
-    const typedNow = handed ?? textRef.current;
+    const typedNow = handed ?? boxPayload?.text ?? "";
     const words = typedNow.trim();
-    const uploads: HarnessFile[] = handed === undefined ? att.filesRef.current.slice() : [];
-    const picks = handed === undefined ? picksRef.current.slice() : [];
+    const uploads: HarnessFile[] = fromBox ? boxPayload.uploads : [];
+    const picks = fromBox ? boxPayload.picks : [];
     // 27-c (R5.18): "show me it works" typed ALONE presses Show me under the
     // newest reply's pictures (one press path: that row's own), as in Chat ›
     // Code. With anything else in the box it is an ordinary message.
     const showMeTurn = typedShowMeTurn(words, {
-      handed: handed !== undefined,
+      handed: !fromBox,
       files: uploads.length + picks.length,
-      comments: handed === undefined ? getComments(buildCodeCommentsKey(session.id)).length : 0,
+      comments: fromBox ? getComments(buildCodeCommentsKey(session.id)).length : 0,
       ownCopy: worksInOwnCopy(session),
     }, convItemsRef.current);
     if (showMeTurn && requestShowMe(session.id, showMeTurn)) {
-      setText("");
       return;
     }
-    const sent = handed === undefined ? [...uploads.map((f) => f.path), ...picks] : (handedFiles ?? []);
+    const sent = fromBox ? [...uploads.map((f) => f.path), ...picks] : (handedFiles ?? []);
     const commentsKeyNow = buildCodeCommentsKey(session.id);
     // v1.544.0 review: a typed command of the tool's own ("/compact",
     // "/model opus") takes no comments: they stay as chips, unspent.
     const fromBoxComments =
-      handed === undefined &&
+      fromBox &&
       takesCommentsRef.current &&
       !isTypedCommand(words) &&
       getComments(commentsKeyNow).length > 0;
@@ -1413,7 +1583,7 @@ function SessionPane({
     // The comments this message carries: taken out of the store with the
     // box's words (a refusal puts them back), or the ones handed with it.
     const noted: readonly CommentBody[] =
-      handed === undefined ? (fromBoxComments ? takeComments(commentsKeyNow) : []) : (handedComments ?? []);
+      fromBox ? (fromBoxComments ? takeComments(commentsKeyNow) : []) : (handedComments ?? []);
     const notedBody = commentsBody(noted);
     const gen = genRef.current;
     const turnId = mintTurnId();
@@ -1434,11 +1604,6 @@ function SessionPane({
     if (!session.title.trim()) {
       const echo = firstMessageTitle(words);
       if (echo) onChanged({ ...session, title: echo });
-    }
-    if (handed === undefined) {
-      setText("");
-      setFiles([]);
-      att.clear();
     }
     setNote(null);
     setRunning(true);
@@ -1481,16 +1646,45 @@ function SessionPane({
         // went; the words and files go back in the box, with the reason.
         optimisticRef.current = null;
         setEvents((prev) => prev.filter((e) => e !== mine));
-        setText((cur) => (cur.trim() ? cur : typed));
-        // A handed message's files come back by path (they went up already).
-        setFiles((cur) => (cur.length ? cur : handed === undefined ? picks : (handedFiles ?? [])));
-        att.restore(uploads);
+        restoreComposer({
+          text: typed,
+          mode: "ifEmpty",
+          files: fromBox ? picks : (handedFiles ?? []),
+          uploads,
+        });
         setNote(words2);
       },
     );
-  }, [session, follow, onChanged, att, queueIt]);
+  }, [session, follow, onChanged, queueIt]);
   const sendRef = useRef<typeof send | null>(null);
   sendRef.current = send;
+
+  const onSendBox = useCallback(
+    (payload: ComposerPayload): boolean => {
+      if (!sessionRef.current) return false;
+      const words = payload.text.trim();
+      const hasFiles = payload.uploads.length > 0 || payload.picks.length > 0;
+      const commentsKeyNow = buildCodeCommentsKey(sessionRef.current.id);
+      const hasComments =
+        takesCommentsRef.current && !isTypedCommand(words) && getComments(commentsKeyNow).length > 0;
+      if (!words && !hasFiles && !hasComments) return false;
+      if (runningRef.current) {
+        void queueIt(payload);
+        return true;
+      }
+      void sendRef.current?.(undefined, undefined, undefined, undefined, payload);
+      return true;
+    },
+    [queueIt],
+  );
+
+  const onSteerBox = useCallback((payload: ComposerPayload): boolean => {
+    if (!sessionRef.current) return false;
+    if (!payload.text.trim() && !payload.uploads.length && !payload.picks.length) return false;
+    void steerRef.current(payload);
+    return true;
+  }, []);
+
   // v1.472.0: the panes read only the newest message with files from the
   // conversation, so they are handed that one event (the same list while it
   // does not change) and a send that never changes: a streamed word no
@@ -1516,6 +1710,18 @@ function SessionPane({
     paneEventsRef.current = next;
     return next;
   }, [allEvents]);
+  /** Event-driven refresh trigger for CodePanes `/changes`: increments only
+   *  when a file-modifying or command tool finishes (stays constant across
+   *  60fps text/thinking streaming frames so CodePanes draws 0 times). */
+  const changesTick = useMemo(() => {
+    const doneTools = new Set<string>();
+    for (const e of allEvents) {
+      if (e.type === "tool" && e.status === "done" && (e.kind === "edit" || e.kind === "write" || e.kind === "command")) {
+        doneTools.add(e.item);
+      }
+    }
+    return doneTools.size;
+  }, [allEvents]);
 
   // v1.412.0: the start composer's words go as the first message, once.
   const firstRef = useRef<string | null>(firstMessage);
@@ -1538,23 +1744,29 @@ function SessionPane({
     if (running) return;
     stopSeqRef.current += 1;
     setStopPending(null);
+    setStopping(false);
   }, [running]);
 
   const stop = useCallback(() => {
     if (!session) return;
     const seq = stopSeqRef.current;
+    setStopping(true);
     post<{ stop_pending?: unknown; words?: unknown } | null>(
       `${SESSIONS}/${encodeURIComponent(session.id)}/interrupt`,
-    ).then(
-      (r) => {
-        if (seq !== stopSeqRef.current || !runningNowRef.current) return;
-        // v1.512.0 (H1): told, and still running — the daemon's own words,
-        // as sent. Any other answer (stopped, closed) clears the line.
-        const words = r && r.stop_pending === true && typeof r.words === "string" ? r.words : "";
-        setStopPending(words || null);
-      },
-      (e) => setNote(errorWords(e, "Stop did not reach the coding tool.")),
-    );
+    )
+      .then(
+        (r) => {
+          if (seq !== stopSeqRef.current || !runningNowRef.current) return;
+          // v1.512.0 (H1): told, and still running — the daemon's own words,
+          // as sent. Any other answer (stopped, closed) clears the line.
+          const words = r && r.stop_pending === true && typeof r.words === "string" ? r.words : "";
+          setStopPending(words || null);
+        },
+        (e) => setNote(errorWords(e, "Stop did not reach the coding tool.")),
+      )
+      .finally(() => {
+        if (seq === stopSeqRef.current) setStopping(false);
+      });
   }, [session]);
 
   // v1.422.0 (B4): the user's own "Close it now" for a session kept open
@@ -1576,6 +1788,18 @@ function SessionPane({
     async (ask: OpenAsk, a: CodeAnswer) => {
       if (!session) return;
       setAskError(null);
+      const optResolved: CodeEvent = {
+        type: "resolved",
+        at: new Date().toISOString(),
+        requestId: ask.requestId,
+        decision: ask.type === "question" ? (a.decision === "deny" ? "deny" : "answered") : a.decision,
+      };
+      // Optimistically resolve so the card dismisses immediately; roll back on error.
+      answeredRef.current.add(ask.requestId);
+      answerSeqRef.current += 1;
+      setEvents((prev) =>
+        prev.some((e) => e.type === "resolved" && e.requestId === ask.requestId) ? prev : [...prev, optResolved],
+      );
       try {
         await post(`${SESSIONS}/${encodeURIComponent(session.id)}/answer`, {
           request_id: ask.requestId,
@@ -1583,34 +1807,18 @@ function SessionPane({
           ...(a.message ? { message: a.message } : {}),
           ...(a.answers ? { answers: a.answers } : {}),
         });
-        answeredRef.current.add(ask.requestId);
-        answerSeqRef.current += 1;
-        // The stream's own line may have landed first: one line, never two.
-        setEvents((prev) =>
-          prev.some((e) => e.type === "resolved" && e.requestId === ask.requestId)
-            ? prev
-            : [
-                ...prev,
-                {
-                  type: "resolved",
-                  at: new Date().toISOString(),
-                  requestId: ask.requestId,
-                  decision: ask.type === "question" ? (a.decision === "deny" ? "deny" : "answered") : a.decision,
-                },
-              ],
-        );
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) {
           // Answered elsewhere, or the tool stopped asking.
-          answeredRef.current.add(ask.requestId);
-          answerSeqRef.current += 1;
           setEvents((prev) =>
-            prev.some((e) => e.type === "resolved" && e.requestId === ask.requestId)
-              ? prev
-              : [...prev, { type: "resolved", at: "", requestId: ask.requestId, decision: "cancelled" }],
+            prev.map((ev) =>
+              ev === optResolved ? { type: "resolved", at: "", requestId: ask.requestId, decision: "cancelled" } : ev,
+            ),
           );
           return;
         }
+        answeredRef.current.delete(ask.requestId);
+        setEvents((prev) => prev.filter((ev) => ev !== optResolved));
         setAskError(errorWords(e, "The answer did not reach the coding tool. Try again."));
       }
     },
@@ -1707,11 +1915,11 @@ function SessionPane({
   // v1.441.0: a branch just made lands with its message in the box.
   const draftTakenRef = useRef(false);
   useEffect(() => {
-    if (!initialDraft || draftTakenRef.current) return;
+    if (!initialDraft || draftTakenRef.current || !session) return;
     draftTakenRef.current = true;
-    if (initialDraft.text) setText((cur) => (cur.trim() ? cur : initialDraft.text));
+    if (initialDraft.text) restoreComposer({ text: initialDraft.text, mode: "ifEmpty" });
     if (initialDraft.note) setInfo(initialDraft.note);
-  }, [initialDraft]);
+  }, [initialDraft, session]);
 
   /** v1.441.0: Branch from here — a NEW session (the page opens it). */
   const sessionIdNow = session?.id ?? "";
@@ -1750,7 +1958,7 @@ function SessionPane({
         const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(sessionIdNow)}/rewind`, body);
         const a = decodeBranchAnswer(raw);
         if (!a) throw new Error("The conversation could not be rewound.");
-        setText((cur) => (cur.trim() ? cur : a.text));
+        if (a.text) restoreComposer({ text: a.text, mode: "ifEmpty" });
         // v1.544.0: the message's comments go back above the box too.
         restoreComments(buildCodeCommentsKey(sessionIdNow), a.comments);
         setInfo(a.note);
@@ -2137,10 +2345,14 @@ function SessionPane({
     setMoreOpen(false);
     setNote(null);
     try {
-      const res = await post<{ terminal_id?: string }>(`${SESSIONS}/${encodeURIComponent(session.id)}/open-terminal`);
+      const res = await post<{ terminal_id?: string; pane?: TerminalInfo }>(
+        `${SESSIONS}/${encodeURIComponent(session.id)}/open-terminal`,
+      );
       const id = typeof res?.terminal_id === "string" ? res.terminal_id : "";
-      if (id) onOpenedTerminal(id);
-      else setNote("The terminal did not open.");
+      if (id) {
+        if (res?.pane && typeof res.pane === "object" && res.pane.id === id) onOpenedTerminal(id, res.pane);
+        else onOpenedTerminal(id);
+      } else setNote("The terminal did not open.");
     } catch (e) {
       setNote(errorWords(e, "The terminal did not open."));
     }
@@ -2156,126 +2368,6 @@ function SessionPane({
       setNote(errorWords(e, ARCHIVE_FAILED));
     }
   }, [session, onArchived]);
-
-  // ── the `/` and `@` lists ──
-  // v1.418.0 (C4.8): `/` at the start of ANY line (where the caret is).
-  const slash = slashAt(text, caret);
-  const at = /(^|\s)@(\S*)$/.exec(text);
-  const filesState = useProjectFilesState(menuOpen && !!at, session?.folder ?? null);
-  // Keyed on the TEXT a regex found (a new match object each render would
-  // re-run these on every key press).
-  const slashKey = slash ? `${slash.start}:${slash.query}` : null;
-  const atKey = at ? at[0] : null;
-  // v1.557.0: the list is read each time the menu OPENS and looked at again
-  // while the daemon is still reading it. (It used to be asked once, and only
-  // when the view had listed nothing: a view that listed Claude Code's
-  // built-ins while the folder's list was still being read kept the menu
-  // without the user's own skills.) v1.426.0 (E4): a Codex skill is typed
-  // `$<name>`; v1.429.0: each row keeps its kind and (Pi) why it stays in
-  // Pi's own terminal.
-  const listed = useToolCommands(
-    slashKey !== null,
-    session ? `${SESSIONS}/${encodeURIComponent(session.id)}/commands` : null,
-    session?.tool ?? "",
-  );
-  const commands = useMemo(() => {
-    if (listed.commands && listed.commands.length) return listed.commands;
-    if (viewCommands && viewCommands.length) return viewCommands;
-    if (tool && tool.commands.length) return tool.commands;
-    return listed.commands ?? [];
-  }, [listed.commands, viewCommands, tool]);
-  const commandHintsNow = useMemo(() => ({ ...listed.hints, ...hints }), [listed.hints, hints]);
-  const slashWords = slash ? slashStatusWords(toolName, listed.reading, commands.length) : null;
-  const menuRows: MenuRow[] = useMemo(() => {
-    if (slash) {
-      return slashMenuRows(commands, slash.query, SLASH_ROWS).map((cmd) => ({ kind: "command", cmd }));
-    }
-    if (at) {
-      return matchProjectEntries(filesState.listing, at[2], files, 6, { fuzzy: true }).map((entry) => ({ kind: "file", entry }));
-    }
-    return [];
-  }, [slash, at, commands, filesState.listing, files]);
-  useEffect(() => {
-    setMenuOpen(slashKey !== null || atKey !== null);
-    setMenuIndex(0);
-  }, [text, slashKey, atKey]);
-
-  const pick = (row: MenuRow) => {
-    if (row.kind === "command" && row.cmd.note) {
-      // v1.429.0: one of Pi's commands that only its own terminal has — the
-      // one line says why, and nothing is typed.
-      setNote(`/${row.cmd.name}: ${row.cmd.note}`);
-      setMenuOpen(false);
-      boxRef.current?.focus();
-      return;
-    }
-    if (row.kind === "command") {
-      if (slash) {
-        // v1.418.0 (C4.8): only the `/word` is replaced (a line of its own).
-        const done = pickCommand(text, slash, row.cmd.name, row.cmd.prefix ?? "/");
-        setText(done.text);
-        setCaret(done.caret);
-        nextFrame(() => boxRef.current?.setSelectionRange?.(done.caret, done.caret));
-      } else {
-        setText(`${row.cmd.prefix ?? "/"}${row.cmd.name} `);
-      }
-    } else if (at) {
-      const next = text.slice(0, text.length - at[2].length) + `${row.entry.rel} `;
-      setText(next);
-      setCaret(next.length);
-      if (row.entry.kind === "file") setFiles((prev) => (prev.includes(row.entry.path) ? prev : [...prev, row.entry.path]));
-    }
-    setMenuOpen(false);
-    boxRef.current?.focus();
-  };
-
-  const onBoxKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    const showing = menuOpen && menuRows.length > 0;
-    if (showing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-      e.preventDefault();
-      setMenuIndex((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + menuRows.length) % menuRows.length);
-      return;
-    }
-    if (showing && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
-      e.preventDefault();
-      pick(menuRows[Math.min(menuIndex, menuRows.length - 1)]);
-      return;
-    }
-    if (e.key === "Escape" && menuOpen) {
-      e.preventDefault();
-      setMenuOpen(false);
-      return;
-    }
-    // v1.418.0 (C4.8): Esc stops the reply when no menu (and no card — the
-    // box is hidden under one) is open: the same press as Stop.
-    if (e.key === "Escape" && runningRef.current) {
-      e.preventDefault();
-      stop();
-      return;
-    }
-    // Shift+Tab steps the mode (never into Full access: two presses there,
-    // never hijacking Ctrl/⌘/Alt+Shift+Tab).
-    if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && session) {
-      const m = nextMode(tool, session.mode);
-      if (m) {
-        e.preventDefault();
-        void change({ mode: m });
-      }
-      return;
-    }
-    // While it works: Enter queues the message, Ctrl/⌘+Enter sends a note now,
-    // and Shift+Enter always inserts a newline.
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && runningRef.current) {
-      e.preventDefault();
-      sendNote();
-      return;
-    }
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void send();
-    }
-  };
 
   // v1.545.0: the session's tool list is offered only when the daemon says
   // this session can switch (`switches_tool`) and while no reply runs.
@@ -2321,20 +2413,43 @@ function SessionPane({
   useEffect(() => {
     if (wasAsking.current && !askingNow) {
       const ae = document.activeElement;
-      if (!ae || ae === document.body || ae === document.documentElement) boxRef.current?.focus();
+      if (!ae || ae === document.body || ae === document.documentElement) composerRef.current?.focus();
     }
     wasAsking.current = askingNow;
   }, [askingNow]);
 
+  // Global Esc interrupt: stops a running reply even when focus left the
+  // composer (never fires while an approval card, modal, dialog, menu, or
+  // another typing field is open, or while hidden/inert).
+  useEffect(() => {
+    if (!running || askingNow || !active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.key !== "Escape" || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (scrollRef.current?.closest("[inert]")) return;
+      if (moreOpen || rewindAsk !== null || councilAsk !== null || sendTo !== null || composerRef.current?.isMenuOpen()) {
+        return;
+      }
+      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"], [role="dialog"]')) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const box = composerRef.current?.getBoxEl();
+      if (target && target !== box && target.closest(TAKES_TYPING)) return;
+      e.preventDefault();
+      stop();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [running, askingNow, active, moreOpen, rewindAsk, councilAsk, sendTo, stop]);
+
   // v1.414.0: while this session is on screen and its window has focus, the
   // bell knows the user is LOOKING at it (lib/buildWatching — the same note
   // Chat › Code writes): a long reply that ends here says nothing, they
-  // watched it end. The pane is mounted only while Build shows Code.
+  // watched it end. When parked hidden behind Terminal view (`!active`), stop
+  // reporting looking so the bell still announces completions.
   const lookSession = useCallback(() => {
-    if (document.visibilityState === "visible" && document.hasFocus()) noteLooking(sessionId);
+    if (active && document.visibilityState === "visible" && document.hasFocus()) noteLooking(sessionId);
     else stopLooking(sessionId);
-  }, [sessionId]);
-  useVisibleInterval(lookSession, LOOKING_BEAT_MS);
+  }, [sessionId, active]);
+  useVisibleInterval(lookSession, LOOKING_BEAT_MS, active);
   useEffect(() => {
     lookSession();
     window.addEventListener("focus", lookSession);
@@ -2347,6 +2462,79 @@ function SessionPane({
       stopLooking(sessionId);
     };
   }, [sessionId, lookSession]);
+
+  // Stabilized props for memoized CodeComposer / ModelPicker / ModeChip / ReplyGit
+  // (declared above early returns to satisfy Rules of Hooks and prevent 60Hz
+  // listener/re-render churn during token streaming).
+  const sessionToolId = session?.tool ?? "";
+  const sessionModelId = session?.model ?? "";
+  const sessionEffortId = session?.effort ?? "";
+  const ownTools = useMemo(
+    () =>
+      tool
+        ? [tool]
+        : sessionToolId
+          ? decodeCodingTools({ harnesses: [{ id: sessionToolId, label: toolName, installed: true, signed_in: true, models: [] }] })
+          : [],
+    [tool, sessionToolId, toolName],
+  );
+  const pickerTools = useMemo(
+    () => (!canSwitch ? ownTools : tool ? tools : [...ownTools, ...tools]),
+    [canSwitch, ownTools, tool, tools],
+  );
+  const pickerValue = useMemo(
+    () => ({ tool: sessionToolId, model: sessionModelId, effort: sessionEffortId }),
+    [sessionToolId, sessionModelId, sessionEffortId],
+  );
+  const modelLive = useMemo(
+    () => modelWhileRunning(sessionToolId, toolName, running),
+    [sessionToolId, toolName, running],
+  );
+  const effortLive = useMemo(
+    () => effortWhileRunning(sessionToolId, toolName, running, tool?.effortLive === true),
+    [sessionToolId, toolName, running, tool?.effortLive],
+  );
+  const askedTool = useMemo(
+    () => (switchAsk ? (tools.find((t) => t.id === switchAsk.choice.tool) ?? null) : null),
+    [switchAsk, tools],
+  );
+  const switchDraft = useMemo(
+    () =>
+      switchAsk
+        ? {
+            tool: switchAsk.choice.tool,
+            model: switchAsk.choice.model ?? switchAsk.plan?.model ?? "",
+            effort: switchAsk.choice.effort ?? switchAsk.plan?.effort ?? "",
+          }
+        : null,
+    [switchAsk],
+  );
+  const switchFooter = useMemo(
+    () =>
+      switchAsk ? (
+        <SwitchConfirm
+          key={switchAsk.choice.tool}
+          label={switchAsk.plan?.label || toolLabel(switchAsk.choice.tool, askedTool ? [askedTool] : null)}
+          plan={switchAsk.plan}
+          refused={switchAsk.refused}
+          changed={switchAsk.changed}
+          busy={switchAsk.busy}
+          onConfirm={() => void confirmSwitch()}
+          onCancel={() => {
+            cancelSwitch();
+            pickerControl.current?.close();
+          }}
+          onLeave={() => pickerControl.current?.focusList()}
+        />
+      ) : undefined,
+    [switchAsk, askedTool, confirmSwitch, cancelSwitch],
+  );
+  const onModeChange = useCallback(
+    (mode: string, confirm: boolean) => void change(confirm ? { mode, confirm: true } : { mode }),
+    [change],
+  );
+  const onCycleMode = useCallback((mode: string) => void change({ mode }), [change]);
+  const onReplyGitChanged = useCallback(() => void load({ follow: false }), [load]);
 
   if (loadError && !session) {
     return (
@@ -2367,20 +2555,7 @@ function SessionPane({
 
   const asking = conv.asks.length > 0;
   const accountName = accountWords(session, tools);
-  // v1.418.0 (C4.8): which chip changes wait for the reply to end.
-  const modelLive = modelWhileRunning(session.tool, toolName, running);
-  // v1.475.0 review: while the tools' list is not read (still loading, could
-  // not be read, or the tool is no longer installed) the chip still names
-  // the session's tool and model, from the session itself.
-  // (A plain value: this is past the pane's early return, so no hook here.)
-  const ownTools = tool
-    ? [tool]
-    : decodeCodingTools({ harnesses: [{ id: session.tool, label: toolName, installed: true, signed_in: true, models: [] }] });
-  // v1.545.0: a session that can switch lists every coding tool (its own
-  // first when the list does not have it).
-  const pickerTools = !canSwitch ? ownTools : tool ? tools : [...ownTools, ...tools];
-  const askedTool = switchAsk ? (tools.find((t) => t.id === switchAsk.choice.tool) ?? null) : null;
-  const effortLive = effortWhileRunning(session.tool, toolName, running, tool?.effortLive === true);
+  const recordFolder = session.noFolder ? null : session.checkout || session.git?.checkout || session.folder;
   // 22-b (R3.4): Commit and Open a pull request under the newest SETTLED
   // reply: not while it runs, a card waits, Iron Jarvis checks it, or the
   // check's first-time card asks (one main action at a time). Read once per
@@ -2430,8 +2605,9 @@ function SessionPane({
               onInfo={setInfo}
             />
           )}
-          <div className="relative">
+          <div ref={moreBoxRef} className="relative">
             <button
+              ref={moreBtnRef}
               type="button"
               aria-label="More for this session"
               aria-haspopup="menu"
@@ -2584,11 +2760,27 @@ function SessionPane({
         <div
           ref={scrollRef}
           onScroll={onScroll}
+          onWheel={(e) => {
+            if (e.deltaY < 0) detachFollow();
+          }}
+          onTouchStart={(e) => {
+            touchStartYRef.current = e.touches[0]?.clientY ?? null;
+          }}
+          onTouchMove={(e) => {
+            const y = e.touches[0]?.clientY;
+            if (y !== undefined && touchStartYRef.current !== null && y > touchStartYRef.current + 4) {
+              detachFollow();
+            }
+          }}
+          onPointerDown={(e) => {
+            if (e.target === scrollRef.current) detachFollow();
+          }}
           data-testid="code-transcript"
           // v1.420.2: `relative` — the transcript positions (and so clips)
           // what it holds; see HarnessSession's transcript, the same bug.
           className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4"
         >
+          <TranscriptRepin scrollRef={scrollRef} bottomRef={sentinelRef} following={isFollowing} />
           <div className={HARNESS_COLUMN}>
             {/* v1.453.0: the summary written when it was archived (open from
                 "Archived sessions"); folded once it is brought back. */}
@@ -2690,7 +2882,7 @@ function SessionPane({
                 sessionId={session.id}
                 readKey={gitKey}
                 prUrl={session.git?.prUrl || ""}
-                onChanged={() => void load({ follow: false })}
+                onChanged={onReplyGitChanged}
               />
             ) : null}
             {/* The "working" sign: a reply being written, helpers still at
@@ -2702,6 +2894,7 @@ function SessionPane({
               toolName={toolName}
               running={running}
               asking={asking}
+              stopping={stopping}
               floating={away}
               compact={jump}
             />
@@ -2850,13 +3043,6 @@ function SessionPane({
               session switched to; it rides the next message. (Not while a
               reply runs: the message that carries it may be that reply's.) */}
           <HandoffWaiting pending={running ? null : handoffPending} />
-          {/* v1.441.0 review: Pi runs `!words` as a shell command (its own
-              terminal colours the box; here one quiet line says it). */}
-          {piShellHint(session.tool, text) ? (
-            <p role="status" data-testid="code-pi-shell" className="mb-2 px-1 text-[12px] text-zinc-500">
-              {piShellHint(session.tool, text)}
-            </p>
-          ) : null}
           {asking ? (
             <>
               <CodeAskCard
@@ -2875,231 +3061,57 @@ function SessionPane({
                   tool={tool}
                   value={session.mode}
                   testId="code-ask-mode"
-                  onChange={(mode, confirm) => void change(confirm ? { mode, confirm: true } : { mode })}
+                  onChange={onModeChange}
                 />
                 {/* Remote, while the card waits: turn it on to answer from your phone. */}
-                <RemoteChip testId="code-ask-remote" />
+                <MemoRemoteChip testId="code-ask-remote" />
               </div>
             </>
           ) : null}
-          <div
-            data-testid="code-composer"
-            data-code-composer=""
-            hidden={asking}
-            inert={asking}
-            className="relative rounded-[20px] bg-ink-800 shadow-[0_0_0_0.5px_rgb(var(--white)/0.12)]"
-            onDragOver={(e) => {
-              if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
-            }}
-            onDrop={(e) => {
-              const dropped = Array.from(e.dataTransfer?.files ?? []);
-              if (!dropped.length) return;
-              e.preventDefault();
-              void att.add(dropped);
-            }}
-          >
-            {menuOpen && menuRows.length > 0 ? (
-              <ul
-                role="listbox"
-                aria-label={slash ? `${toolName}'s commands` : "Files in this folder"}
-                data-testid={slash ? "code-slash-menu" : "code-at-menu"}
-                className="absolute bottom-full left-0 z-20 mb-2 max-h-64 w-full overflow-auto rounded-xl bg-ink-800 p-1 shadow-card"
-              >
-                {menuRows.map((row, i) => (
-                  <li key={row.kind === "command" ? row.cmd.name : row.entry.path}>
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={i === menuIndex}
-                      data-testid={row.kind === "command" ? `code-command-${row.cmd.name}` : "code-at-file"}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => pick(row)}
-                      className={`flex w-full items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] ${
-                        i === menuIndex ? "bg-white/[0.06] text-zinc-100" : "text-zinc-300"
-                      }`}
-                    >
-                      {row.kind === "command" ? (
-                        <CommandRowBody cmd={row.cmd} hint={commandHintsNow[row.cmd.name]} />
-                      ) : (
-                        <span className="min-w-0 truncate">{row.entry.rel}</span>
-                      )}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : menuOpen && slashWords ? (
-              // v1.557.0: never a silent gap while the list is read.
-              <p
-                data-testid="code-slash-status"
-                role="status"
-                className="absolute bottom-full left-0 mb-2 rounded-xl bg-ink-800 px-3 py-2 text-[12px] text-zinc-500 shadow-card"
-              >
-                {slashWords}
-              </p>
-            ) : menuOpen && at && !filesState.listing ? (
-              <p className="absolute bottom-full left-0 mb-2 rounded-xl bg-ink-800 px-3 py-2 text-[12px] text-zinc-500 shadow-card">
-                {filesState.failed ? "This folder's files could not be read." : "Reading this folder's files…"}
-              </p>
-            ) : null}
-            <AttachmentChips files={att.files} uploading={att.uploading} onRemove={att.remove} />
-            {/* v1.544.0: the comments on changed code that go with the next
-                message (above the box; the toolbar row is unchanged). */}
-            <CommentChips storeKey={takesComments ? commentsKey : null} />
-            {att.problem ? (
-              <p data-testid="code-attach-problem" role="alert" className="px-3 pt-1 text-[12px] text-tone-warn">
-                {att.problem}
-              </p>
-            ) : null}
-            <textarea
-              ref={boxRef}
-              data-testid="code-box"
-              aria-label={`Message ${toolName}`}
-              placeholder={running ? workingPlaceholder(toolName) : `Message ${toolName} — / for commands, @ for files`}
-              rows={2}
-              value={text}
-              onChange={(e) => {
-                setText(e.target.value);
-                setCaret(e.target.selectionStart ?? e.target.value.length);
-              }}
-              onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
-              onKeyDown={onBoxKey}
-              onPaste={(e) => {
-                // A pasted picture is attached; pasted text is typed.
-                const pasted = pastedFiles(e.clipboardData);
-                if (!pasted.length) return;
-                e.preventDefault();
-                void att.add(pasted, { pasted: true });
-              }}
-              className={HARNESS_COMPOSER_BOX}
-            />
-            <div className="flex flex-wrap items-center gap-1 px-2 pb-2">
-              <AttachButton onPick={(picked) => void att.add(picked)} />
-              <span className="sr-only">Coding tool: {toolName}</span>
-              {/* v1.475.0: one chip for the model and its effort; the tool is
-                  fixed once a session exists. v1.418.0 (C4.8) still holds: the
-                  model stays open while a reply runs; only going back to the
-                  default (a new start) waits. A conversation that keeps its last
-                  model offers no way back to the default.
-                  v1.545.0: a session that can switch its coding tool lists the
-                  tools too, while no reply runs. Another tool there is a
-                  QUESTION (never a PATCH): the daemon's plan and the one
-                  confirmation are drawn under the lists. */}
-              <ModelPicker
-                tools={pickerTools}
-                value={{ tool: session.tool, model: session.model, effort: session.effort }}
-                recordFolder={session.noFolder ? null : session.checkout || session.git?.checkout || session.folder}
-                onChange={onPick}
-                lockTool={!canSwitch}
-                toolAsks={canSwitch}
-                draft={
-                  switchAsk
-                    ? {
-                        tool: switchAsk.choice.tool,
-                        model: switchAsk.choice.model ?? switchAsk.plan?.model ?? "",
-                        effort: switchAsk.choice.effort ?? switchAsk.plan?.effort ?? "",
-                      }
-                    : null
-                }
-                footer={
-                  switchAsk ? (
-                    <SwitchConfirm
-                      key={switchAsk.choice.tool}
-                      label={switchAsk.plan?.label || toolLabel(switchAsk.choice.tool, askedTool ? [askedTool] : null)}
-                      plan={switchAsk.plan}
-                      refused={switchAsk.refused}
-                      changed={switchAsk.changed}
-                      busy={switchAsk.busy}
-                      onConfirm={() => void confirmSwitch()}
-                      onCancel={() => {
-                        cancelSwitch();
-                        pickerControl.current?.close();
-                      }}
-                      onLeave={() => pickerControl.current?.focusList()}
-                    />
-                  ) : undefined
-                }
-                onClose={cancelSwitch}
-                control={pickerControl}
-                testId="code-pick"
-                chipTestId="code-model-chip"
-                defaultModelRow={!keepsLast || !session.model}
-                defaultModelLabel={(t) => defaultModelWords(t, keepsLast)}
-                defaultModelHeld={modelLive.defaultHeld ? modelLive.title || "Not while a reply runs" : undefined}
-                keptModelLabel={oneMillionLabel(session.model, tool?.models ?? []) || undefined}
-                defaultEffortRow={!keepsLast || !session.effort}
-                defaultEffortLabel={defaultEffortWords(keepsLast)}
-                defaultEffortHeld={effortLive.defaultHeld ? effortLive.title || "Not while a reply runs" : undefined}
-                effortHeld={effortLive.held ? effortLive.title || "Not while a reply runs" : undefined}
-                title={keepsLast ? keepsLastTitle(session.tool) : modelLive.title || undefined}
-                onOpen={onPickerOpen}
-                shortcut
-              />
-              <ModeChip
-                tool={tool}
-                value={session.mode}
-                onChange={(mode, confirm) => void change(confirm ? { mode, confirm: true } : { mode })}
-              />
-              {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
-              <RemoteChip testId="code-remote" />
-              <span
-                data-testid="code-account-chip"
-                title={
-                  signsInItself(session.tool, tools)
-                    ? ownSignInTitle(session.tool, tools)
-                    : switchedTools
-                      ? // v1.545.0: a session that switched tools may run on
-                        // another account of its group than it was made with.
-                        ACCOUNT_NOW_TITLE
-                      : "The account this session runs on (chosen when it was made)"
-                }
-                className="inline-flex h-7 max-w-[12rem] items-center gap-1.5 truncate px-2 text-[12px] text-zinc-500"
-              >
-                <UserRound size={13} aria-hidden="true" className="shrink-0" />
-                <span className="truncate">{accountName}</span>
-              </span>
-              <span className="ml-auto" />
-              {running && (text.trim() || att.files.length || files.length) ? (
-                <button
-                  type="button"
-                  data-testid="code-steer-send"
-                  disabled={steering}
-                  onClick={sendNote}
-                  aria-label={`Send a note to ${toolName}`}
-                  title={`Send a note to ${toolName} while it works (Ctrl+Enter) — Enter queues it for when it finishes`}
-                  className="grid h-8 w-8 place-items-center rounded-full bg-accent text-ink-950 transition-opacity disabled:opacity-40"
-                >
-                  <ArrowUp size={15} aria-hidden="true" />
-                </button>
-              ) : null}
-              {running ? (
-                <button
-                  type="button"
-                  data-testid="code-stop"
-                  onClick={stop}
-                  aria-label={`Stop ${toolName}`}
-                  className="grid h-8 w-8 place-items-center rounded-full bg-white/[0.08] text-zinc-100 transition-colors hover:bg-white/[0.14]"
-                >
-                  <Square size={13} aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="code-send"
-                  disabled={!text.trim() && !att.files.length && !files.length && !waitingComments.length}
-                  onClick={() => void send()}
-                  aria-label="Send"
-                  className="grid h-8 w-8 place-items-center rounded-full bg-accent text-ink-950 transition-opacity disabled:opacity-40"
-                >
-                  <ArrowUp size={15} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </div>
-          {files.length ? (
-            <p data-testid="code-files" className="mt-1 truncate px-2 text-[11px] text-zinc-500">
-              With: {files.map((f) => f.split(/[\\/]/).pop()).join(", ")}
-            </p>
-          ) : null}
+          <CodeComposer
+            ref={setComposerRef}
+            sessionId={session.id}
+            sessionTool={session.tool}
+            sessionFolder={session.folder}
+            sessionMode={session.mode}
+            sessionModel={session.model}
+            sessionEffort={session.effort}
+            sessionNoFolder={session.noFolder}
+            recordFolder={recordFolder}
+            tools={tools}
+            tool={tool}
+            toolName={toolName}
+            pickerTools={pickerTools}
+            pickerValue={pickerValue}
+            pickerControl={pickerControl}
+            canSwitch={canSwitch}
+            switchedTools={switchedTools}
+            accountName={accountName}
+            accountNowTitle={ACCOUNT_NOW_TITLE}
+            asking={asking}
+            running={running}
+            stopping={stopping}
+            steering={steering}
+            keepsLast={keepsLast}
+            takesComments={takesComments}
+            viewCommands={viewCommands}
+            hints={hints}
+            modelLive={modelLive}
+            effortLive={effortLive}
+            switchDraft={switchDraft}
+            switchFooter={switchFooter}
+            initialDraft={initialSessionDraft}
+            onDraftChange={onDraftChange}
+            onSendBox={onSendBox}
+            onSteerBox={onSteerBox}
+            onStop={stop}
+            onPick={onPick}
+            onCancelSwitch={cancelSwitch}
+            onModeChange={onModeChange}
+            onCycleMode={onCycleMode}
+            onPickerOpen={onPickerOpen}
+            onNote={setNote}
+          />
           {/* v1.418.0 (C4.8): messages waiting for the reply to end (sent
               one by one when it ends cleanly; back in the box otherwise). */}
           {queued.length ? (
@@ -3145,6 +3157,7 @@ function SessionPane({
           tools={tools}
           events={paneEvents}
           running={running}
+          changesTick={changesTick}
           onSend={sendFromPanes}
           comments={takesComments}
           severalTools={switchedTools}
@@ -3163,6 +3176,7 @@ function SessionPane({
 type DiskState = { state: "loading" } | { state: "error"; words: string } | { state: "ok"; rows: DiskSession[] };
 
 export function BuildCodeView({
+  active = true,
   initialSession,
   linkSeq = 0,
   startFolder = null,
@@ -3172,6 +3186,8 @@ export function BuildCodeView({
   onOpenedTerminal,
   terminal,
 }: {
+  /** False when Build › Code is parked hidden behind Terminal view. */
+  active?: boolean;
   /** Phase 3 (v1.791.0): embedded Build terminal API for CodePanes' Terminal tab. */
   terminal?: SessionTerminalApi;
   /** The session the address (or a link) names. */
@@ -3186,10 +3202,22 @@ export function BuildCodeView({
   handoffSeq?: number;
   /** The open session changed (the page puts it in the address). */
   onSessionChange?: (id: string | null) => void;
-  /** Open in terminal landed: the page shows that terminal. */
-  onOpenedTerminal: (terminalId: string) => void;
+  /** Open in terminal landed: the page shows that terminal (with optional pane row to skip GET /terminals). */
+  onOpenedTerminal: (terminalId: string, pane?: TerminalInfo) => void;
 }) {
   const [sessions, setSessions] = useState<CodeSession[] | null>(null);
+  // Client-side LRU cache of decoded session views + per-session composer drafts,
+  // scoped to this mounted BuildCodeView instance (survives Code <-> Terminal
+  // parking without leaking across unit tests).
+  const sessionCacheRef = useRef<Map<string, SessionCacheEntry>>(new Map());
+  const draftsRef = useRef<Map<string, SessionDraft>>(new Map());
+  const cacheSessionView = useCallback((id: string, entry: SessionCacheEntry) => {
+    lruSet(sessionCacheRef.current, id, entry);
+  }, []);
+  const saveSessionDraft = useCallback((id: string, draft: SessionDraft | null) => {
+    if (draft) draftsRef.current.set(id, draft);
+    else draftsRef.current.delete(id);
+  }, []);
   // v1.500.0 (ONE sidebar): the session list lives in the app sidebar
   // (lib/sidebarSlot, the slot Chat's list uses), never in a second column
   // here. With no slot (a pop-out window, or a phone while the ☰ drawer is
@@ -3323,7 +3351,8 @@ export function BuildCodeView({
   const readList = useCallback(() => {
     get<unknown>(SESSIONS)
       .then((raw) => {
-        setSessions(decodeCodeSessions(raw));
+        const decoded = decodeCodeSessions(raw);
+        setSessions((prev) => (sameCodeSessions(prev, decoded) ? prev : decoded));
         const root = (raw as { work_root?: unknown } | null)?.work_root;
         if (typeof root === "string") setWorkRoot(root);
         setListError(null);
@@ -3384,7 +3413,7 @@ export function BuildCodeView({
       if (st.timer) clearTimeout(st.timer);
     };
   }, [readList, readTools]);
-  useVisibleInterval(readList, CODE_LIST_REREAD_MS);
+  useVisibleInterval(readList, CODE_LIST_REREAD_MS, active);
 
   const readArchived = useCallback(() => {
     get<unknown>(`${SESSIONS}?archived=1`)
@@ -3446,6 +3475,7 @@ export function BuildCodeView({
 
   const archived = useCallback(
     (id: string, note?: string) => {
+      sessionCacheRef.current.delete(id);
       setSessions((prev) => (prev ? prev.filter((s) => s.id !== id) : prev));
       if (openId === id) open(null);
       if (showArchived) readArchived();
@@ -3519,10 +3549,17 @@ export function BuildCodeView({
       setRowMenu(null);
       setRowNote(null);
       try {
-        const res = await post<{ terminal_id?: string }>(`${SESSIONS}/${encodeURIComponent(id)}/open-terminal`);
+        const res = await post<{ terminal_id?: string; pane?: TerminalInfo }>(
+          `${SESSIONS}/${encodeURIComponent(id)}/open-terminal`,
+        );
         const tid = typeof res?.terminal_id === "string" ? res.terminal_id : "";
-        if (tid) onOpenedTerminal(tid);
-        else setRowNote("The terminal did not open.");
+        const pane = res?.pane && typeof res.pane === "object" && res.pane.id === tid ? res.pane : undefined;
+        if (tid) {
+          if (pane) onOpenedTerminal(tid, pane);
+          else onOpenedTerminal(tid);
+        } else {
+          setRowNote("The terminal did not open.");
+        }
       } catch (e) {
         setRowNote(errorWords(e, "The terminal did not open."));
       }
@@ -3609,6 +3646,8 @@ export function BuildCodeView({
         // v1.544.0 review: its waiting comments go with it (an archive keeps
         // them; only a delete ends them).
         clearComments(buildCodeCommentsKey(id));
+        sessionCacheRef.current.delete(id);
+        draftsRef.current.delete(id);
         setRowMenu(null);
         setSessions((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
         setArchivedRows((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
@@ -4193,9 +4232,18 @@ export function BuildCodeView({
       </nav>
   );
 
+  const cachedOpenView = useMemo(
+    () => (openId ? lruGet(sessionCacheRef.current, openId) ?? null : null),
+    [openId],
+  );
+  const initialOpenDraft = useMemo(
+    () => (openId ? draftsRef.current.get(openId) ?? null : null),
+    [openId],
+  );
+
   return (
     <div data-testid="build-code-view" className="flex flex-col gap-4 lg:flex-row">
-      {listSlot ? createPortal(sessionList, listSlot) : sessionList}
+      {listSlot ? (active ? createPortal(sessionList, listSlot) : null) : sessionList}
 
       <section
         aria-label="Session"
@@ -4231,6 +4279,11 @@ export function BuildCodeView({
             key={openId}
             sessionId={openId}
             tools={tools ?? []}
+            active={active}
+            cachedView={cachedOpenView}
+            onCacheView={cacheSessionView}
+            initialSessionDraft={initialOpenDraft}
+            onDraftChange={saveSessionDraft}
             onPickerOpen={refreshTools}
             onChanged={noteOpen}
             onOpenedTerminal={onOpenedTerminal}

@@ -67,17 +67,23 @@ def test_first_resize_of_an_attach_wiggles_for_a_full_repaint(tmp_path, monkeypa
     client, backends = _app_with_recording_backends(tmp_path, monkeypatch)
     tid = client.post("/terminals", json={}).json()["id"]
 
+    # First attach of a fresh line-mode shell skips the unnecessary rows-1 wiggle.
     with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
         ws.send_text(json.dumps({"type": "resize", "cols": 100, "rows": 30}))
         _await_echo(ws, "ping")
         b = backends[0]
-        # First resize = the wiggle pair: one row short, then the real size.
-        assert b.resizes[:2] == [(100, 29), (100, 30)]
+        assert b.resizes == [(100, 30)]
 
-        # A LATER user resize repaints on its own — no second wiggle.
+        # A LATER user resize repaints on its own — no wiggle.
         ws.send_text(json.dumps({"type": "resize", "cols": 110, "rows": 31}))
         _await_echo(ws, "pong")
-        assert b.resizes[2:] == [(110, 31)]
+        assert b.resizes == [(100, 30), (110, 31)]
+
+    # Re-attaching to the existing session DOES wiggle once for full-screen TUIs.
+    with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
+        ws.send_text(json.dumps({"type": "resize", "cols": 110, "rows": 31}))
+        _await_echo(ws, "reattach")
+        assert backends[0].resizes == [(100, 30), (110, 31), (110, 30), (110, 31)]
 
     # The session ends up at the size the pane asked for.
     term = {t["id"]: t for t in client.get("/terminals").json()["terminals"]}[tid]
@@ -88,16 +94,31 @@ def test_every_reattach_rearms_the_wiggle(tmp_path, monkeypatch):
     client, backends = _app_with_recording_backends(tmp_path, monkeypatch)
     tid = client.post("/terminals", json={}).json()["id"]
 
+    # Attach 1 (fresh shell at matching 80x24): no spurious wiggle.
     with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
         ws.send_text(json.dumps({"type": "resize", "cols": 80, "rows": 24}))
         _await_echo(ws, "one")
+    # Attach 2 & 3 (reconnects): each re-arms the wiggle pair even at unchanged size.
     with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
         ws.send_text(json.dumps({"type": "resize", "cols": 80, "rows": 24}))
         _await_echo(ws, "two")
+    with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
+        ws.send_text(json.dumps({"type": "resize", "cols": 80, "rows": 24}))
+        _await_echo(ws, "three")
 
-    # Two attaches -> two wiggle pairs, even at an UNCHANGED size (a same-size
-    # resize alone would be a ConPTY no-op and repaint nothing).
     assert backends[0].resizes == [(80, 23), (80, 24), (80, 23), (80, 24)]
+
+
+def test_alt_screen_session_wiggles_even_on_first_attach(tmp_path, monkeypatch):
+    client, backends = _app_with_recording_backends(tmp_path, monkeypatch)
+    tid = client.post("/terminals", json={}).json()["id"]
+    session = client.app.state.platform.terminals.get(tid)
+    session._ingest(b"\x1b[?1049hTUI frame")
+
+    with client.websocket_connect(f"/terminals/{tid}/ws") as ws:
+        ws.send_text(json.dumps({"type": "resize", "cols": 100, "rows": 30}))
+        _await_echo(ws, "alt")
+    assert backends[0].resizes == [(100, 29), (100, 30)]
 
 
 def test_single_row_pane_skips_the_wiggle(tmp_path, monkeypatch):

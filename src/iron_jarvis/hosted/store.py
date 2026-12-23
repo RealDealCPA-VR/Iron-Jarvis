@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import weakref
 from typing import Any
 
-from sqlalchemy import literal_column
+from sqlalchemy import literal_column, text
 from sqlmodel import select
 
 from ..core.db import session_scope
@@ -25,12 +27,40 @@ log = logging.getLogger(__name__)
 EDITABLE = ("title", "model", "effort", "mode")
 
 
+#: Engines whose ``hostedsessionrecord`` table and hot indexes have already
+#: been verified in this process (avoids repeating DDL on every CRUD call).
+_ENSURED_ENGINES: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_ENSURED_LOCK = threading.Lock()
+_HOSTED_INDEXES: tuple[tuple[str, str], ...] = (
+    ("ix_hostedsessionrecord_handed_from", "handed_from"),
+    ("ix_hostedsessionrecord_archived_at", "archived_at"),
+)
+
+
 def ensure_table(engine: Any) -> None:
-    """The table exists (a late model on a DB made before this release)."""
+    """The table and its hot indexes exist (memoized per engine)."""
+    with _ENSURED_LOCK:
+        try:
+            if engine in _ENSURED_ENGINES:
+                return
+        except TypeError:
+            pass
     try:
         HostedSessionRecord.__table__.create(bind=engine, checkfirst=True)  # type: ignore[attr-defined]
+        with engine.begin() as conn:
+            for name, column in _HOSTED_INDEXES:
+                try:
+                    conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON hostedsessionrecord ({column})"))
+                except Exception:  # noqa: BLE001 — non-SQLite / stub engines
+                    pass
     except Exception:  # noqa: BLE001 — the next read says what is wrong
         log.debug("could not create the hosted session table", exc_info=True)
+        return
+    with _ENSURED_LOCK:
+        try:
+            _ENSURED_ENGINES.add(engine)
+        except TypeError:
+            pass
 
 
 def create(engine: Any, **fields: Any) -> HostedSessionRecord:

@@ -34,7 +34,7 @@ import { MemoMarkdown } from "@/components/Markdown";
 import { HARNESS_REPLY_PROSE } from "@/components/harness/harnessLook";
 import { ALLOW_ONCE, DENY } from "@/lib/approvalWords";
 import { DOCK_KEY_ARM_MS } from "@/components/chat/DockAsk";
-import { dockKeyAction, TAKES_TYPING } from "@/lib/dockAsk";
+import { dockKeyAction, ENTER_BLOCKED_MS, ENTER_BLOCKED_NOTE, TAKES_TYPING } from "@/lib/dockAsk";
 import { choiceLetter } from "@/lib/letteredChoices";
 import {
   approvalHeading,
@@ -242,19 +242,32 @@ function QuestionBody({
   busy: boolean;
   onAnswer: (a: CodeAnswer) => void;
 }) {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const [picked, setPicked] = useState<Record<number, string[]>>({});
   const [other, setOther] = useState<Record<number, string>>({});
   const answers = useMemo(() => questionAnswers(ask, picked, other), [ask, picked, other]);
   const ready = Object.keys(answers).length > 0;
-  const pick = (qi: number, label: string, multi: boolean) =>
+  const pick = (qi: number, label: string, multi: boolean) => {
+    const wasSelected = (picked[qi] ?? []).includes(label);
     setPicked((prev) => {
       const cur = prev[qi] ?? [];
       const has = cur.includes(label);
       const next = multi ? (has ? cur.filter((x) => x !== label) : [...cur, label]) : has ? [] : [label];
       return { ...prev, [qi]: next };
     });
+    // Auto-advance focus to the next question on single-choice selection.
+    if (!multi && !wasSelected && qi + 1 < ask.questions.length) {
+      const nextGroup = bodyRef.current?.querySelectorAll<HTMLElement>("[data-choice-group]")[qi + 1];
+      const nextTarget =
+        nextGroup?.querySelector<HTMLElement>('[data-choice-letter="A"], button, input') ?? null;
+      if (nextTarget) {
+        nextTarget.focus({ preventScroll: true });
+        nextTarget.scrollIntoView?.({ block: "nearest" });
+      }
+    }
+  };
   return (
-    <div data-testid="code-ask-question" className="space-y-3 px-4 pb-4 pt-3">
+    <div ref={bodyRef} data-testid="code-ask-question" className="space-y-3 px-4 pb-4 pt-3">
       <p className="text-[13px] font-medium text-zinc-100">{toolName} has a question for you</p>
       {ask.questions.map((q, qi) => (
         <fieldset key={qi} className="space-y-1.5" data-choice-group="">
@@ -356,13 +369,38 @@ export function CodeAskCard({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const shownAtRef = useRef(0);
   const [busy, setBusy] = useState(false);
+  const [enterBlocked, setEnterBlocked] = useState(false);
+  const blockedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enterOkRef = useRef(true);
   enterOkRef.current = enterAllowsCodeAsk(head, dangerousMode);
+  const headTypeRef = useRef<OpenAsk["type"] | null>(null);
+  headTypeRef.current = head?.type ?? null;
+
+  const flashEnterBlocked = useCallback(() => {
+    setEnterBlocked(true);
+    if (blockedTimerRef.current) clearTimeout(blockedTimerRef.current);
+    blockedTimerRef.current = setTimeout(() => {
+      blockedTimerRef.current = null;
+      setEnterBlocked(false);
+    }, ENTER_BLOCKED_MS);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (blockedTimerRef.current) clearTimeout(blockedTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!headId) return;
     shownAtRef.current = Date.now();
     setBusy(false);
+    setEnterBlocked(false);
+    if (blockedTimerRef.current) {
+      clearTimeout(blockedTimerRef.current);
+      blockedTimerRef.current = null;
+    }
     const ae = document.activeElement;
     const composerHadIt = !!ae && !!ae.closest?.("[data-code-composer]");
     if (bodyHasFocus() || composerHadIt) wrapRef.current?.focus({ preventScroll: true });
@@ -380,13 +418,106 @@ export function CodeAskCard({
   const press = useCallback(
     (which: "primary" | "decline"): boolean => {
       if (Date.now() - shownAtRef.current < armDelayMs) return false;
-      if (which === "primary" && !enterOkRef.current) return false;
+      if (which === "primary" && !enterOkRef.current) {
+        flashEnterBlocked();
+        return false;
+      }
       const btn = wrapRef.current?.querySelector<HTMLButtonElement>(`[data-dock-${which}]`);
       if (!btn || btn.disabled) return false;
       btn.click();
       return true;
     },
-    [armDelayMs],
+    [armDelayMs, flashEnterBlocked],
+  );
+
+  /** Single-key shortcuts for approval and question cards. Never fires during
+   *  armDelayMs, with modifiers, on key repeat, or from typing fields; allow
+   *  shortcuts respect `enterOkRef` so safety/Full-access cards stay click-only. */
+  const handleShortcut = useCallback(
+    (
+      e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "repeat">,
+      target: Element | null,
+    ): boolean => {
+      if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return false;
+      if (target instanceof Element && target.closest(TAKES_TYPING)) return false;
+      if (Date.now() - shownAtRef.current < armDelayMs) return false;
+      const k = e.key.toLowerCase();
+      if (headTypeRef.current === "approval") {
+        if (k === "1" || k === "y") {
+          if (!enterOkRef.current) {
+            flashEnterBlocked();
+            return true;
+          }
+          const btn = wrapRef.current?.querySelector<HTMLButtonElement>('[data-testid="code-ask-allow"]');
+          if (btn && !btn.disabled) {
+            btn.click();
+            return true;
+          }
+          return false;
+        }
+        if (k === "2" || k === "s") {
+          if (!enterOkRef.current) {
+            flashEnterBlocked();
+            return true;
+          }
+          const btn = wrapRef.current?.querySelector<HTMLButtonElement>('[data-testid="code-ask-allow-session"]');
+          if (btn && !btn.disabled) {
+            btn.click();
+            return true;
+          }
+          return false;
+        }
+        if (k === "3" || k === "a") {
+          if (!enterOkRef.current) {
+            flashEnterBlocked();
+            return true;
+          }
+          const btn = wrapRef.current?.querySelector<HTMLButtonElement>('[data-testid="code-ask-allow-commands"]');
+          if (btn && !btn.disabled) {
+            btn.click();
+            return true;
+          }
+          return false;
+        }
+        if (k === "4" || k === "n") {
+          const btn = wrapRef.current?.querySelector<HTMLButtonElement>('[data-testid="code-ask-deny"]');
+          if (btn && !btn.disabled) {
+            btn.click();
+            return true;
+          }
+          return false;
+        }
+        if (k === "r") {
+          const btn = wrapRef.current?.querySelector<HTMLButtonElement>('[data-testid="code-ask-redirect"]');
+          if (btn && !btn.disabled) {
+            btn.click();
+            return true;
+          }
+          return false;
+        }
+        return false;
+      }
+      if (headTypeRef.current === "question") {
+        let letter: string | null = null;
+        if (e.key.length === 1 && /^[1-9]$/.test(e.key)) {
+          letter = choiceLetter(Number(e.key) - 1);
+        } else if (e.key.length === 1 && /^[a-z]$/i.test(e.key)) {
+          letter = e.key.toUpperCase();
+        }
+        if (letter) {
+          const group = target?.closest("[data-choice-group]") ?? wrapRef.current?.querySelector("[data-choice-group]");
+          const row = group?.querySelector<HTMLElement>(`[data-choice-letter="${letter}"]`);
+          if (row) {
+            row.click();
+            // Focus stays on the picked row unless auto-advance moved focus to the next group.
+            if (document.activeElement === target || bodyHasFocus()) row.focus({ preventScroll: true });
+            return true;
+          }
+        }
+      }
+      return false;
+    },
+    [armDelayMs, flashEnterBlocked],
   );
 
   // Nothing focused: the keys still answer (unless a dialog is open, or the
@@ -397,35 +528,23 @@ export function CodeAskCard({
       if (e.defaultPrevented || !bodyHasFocus()) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       if (wrapRef.current?.closest("[inert]")) return;
+      if (handleShortcut(e, null)) {
+        e.preventDefault();
+        return;
+      }
       const action = dockKeyAction(e, null, false);
       if (action && press(action)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [headId, press]);
+  }, [headId, press, handleShortcut]);
 
   function onKeyDownCapture(e: ReactKeyboardEvent<HTMLDivElement>) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const target = e.target as Element;
-    // A letter picks the matching lettered choice of its question (never
-    // sends), from inside the card, never from a field that takes typing.
-    if (
-      e.key.length === 1 &&
-      /[a-z]/i.test(e.key) &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      !e.metaKey &&
-      !target.closest(TAKES_TYPING)
-    ) {
-      if (Date.now() - shownAtRef.current < armDelayMs) return;
-      const group = target.closest("[data-choice-group]") ?? wrapRef.current?.querySelector("[data-choice-group]");
-      const row = group?.querySelector<HTMLElement>(`[data-choice-letter="${e.key.toUpperCase()}"]`);
-      if (row) {
-        row.click();
-        row.focus({ preventScroll: true });
-        e.preventDefault();
-        e.stopPropagation();
-      }
+    if (handleShortcut(e, target)) {
+      e.preventDefault();
+      e.stopPropagation();
       return;
     }
     const action = dockKeyAction(
@@ -454,11 +573,13 @@ export function CodeAskCard({
       ref={wrapRef}
       data-testid="code-ask"
       data-kind={head.type}
+      data-sending={busy ? "true" : undefined}
+      aria-busy={busy ? "true" : undefined}
       role="region"
       aria-label={total > 1 ? `A question for you, 1 of ${total}` : "A question for you"}
       tabIndex={-1}
       onKeyDownCapture={onKeyDownCapture}
-      className={`relative z-[1] rounded-[20px] bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${head.type === "approval" ? EDGE_WARN : EDGE_ACCENT}`}
+      className={`relative z-[1] rounded-[20px] bg-ink-800 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${busy ? "opacity-75" : ""} ${head.type === "approval" ? EDGE_WARN : EDGE_ACCENT}`}
     >
       {(total > 1 || onStop) && (
         <div className="-mb-1 flex items-center gap-3 px-4 pt-2.5 text-[12px] text-zinc-500">
@@ -491,6 +612,11 @@ export function CodeAskCard({
       {error ? (
         <p role="alert" data-testid="code-ask-error" className="px-4 pb-3 text-[12px] text-tone-danger">
           {error}
+        </p>
+      ) : null}
+      {enterBlocked ? (
+        <p role="status" data-testid="code-ask-enter-blocked" className="px-4 pb-2 text-[12px] text-tone-warn">
+          {ENTER_BLOCKED_NOTE}
         </p>
       ) : null}
       <p data-testid="code-ask-keys" className="px-4 pb-3 text-[11px] text-zinc-600">
