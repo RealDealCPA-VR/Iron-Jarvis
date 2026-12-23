@@ -34,7 +34,7 @@ import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
 import { slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
 import { ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker, type PickerChoice, type PickerControl, type PickerField } from "@/components/buildCode/ModelPicker";
-import { RemoteChip } from "@/components/RemoteChip";
+import { RemoteChip as RawRemoteChip } from "@/components/RemoteChip";
 import {
   defaultEffortWords,
   defaultModelWords,
@@ -59,7 +59,7 @@ import {
 const SESSIONS = "/build/app/sessions";
 const MAX_COMPOSER_PX = 200;
 
-const MemoRemoteChip = memo(RemoteChip);
+const RemoteChip = memo(RawRemoteChip);
 
 export interface SessionDraft {
   text: string;
@@ -650,7 +650,7 @@ export const CodeComposer = memo(
             />
             <ModeChip tool={tool} value={sessionMode} onChange={onModeChange} />
             {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
-            <MemoRemoteChip testId="code-remote" />
+            <RemoteChip testId="code-remote" />
             <span
               data-testid="code-account-chip"
               title={

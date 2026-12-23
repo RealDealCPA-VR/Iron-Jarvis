@@ -1248,10 +1248,10 @@ class CodexDriver(Driver):
         # v1.441.0 (g1): its background terminals ended with it.
         self._terminals = []
         self._terminal_count = 0
-        self._items.clear()
-        self._out.clear()
-        self._thread_parent.clear()
-        self._item_parent.clear()
+        for attr in ("_items", "_out", "_thread_parent", "_item_parent"):
+            d = getattr(self, attr, None)
+            if isinstance(d, dict):
+                d.clear()
 
     # -- the harness's side (ON THE LOOP) ---------------------------------------
     def on_message(self, obj: dict[str, Any]) -> None:
@@ -1736,10 +1736,10 @@ class CodexDriver(Driver):
         self.emit(_seen.attach(make("usage", **self._usage, list_price=True), self))
         self.turn_open = False
         self._stop_unsent = False  # v1.512.0 (A11): never carried to a later turn
-        self._items.clear()
-        self._out.clear()
-        self._thread_parent.clear()
-        self._item_parent.clear()
+        for attr in ("_items", "_out", "_thread_parent", "_item_parent"):
+            d = getattr(self, attr, None)
+            if isinstance(d, dict):
+                d.clear()
         self.emit(make("done", stop=stop))
         # v1.441.0 (g1): a command the model left running is a background
         # terminal now — read them (and follow them while any runs).

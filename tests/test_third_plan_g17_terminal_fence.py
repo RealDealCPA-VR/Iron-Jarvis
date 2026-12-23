@@ -284,7 +284,9 @@ _READERS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("terminals/manager.py", "TerminalManager._write_scrollbacks", "scrollback_bytes"):
         (1, "saved on this PC"),
     ("terminals/session.py", "TerminalSession.activity", "output_tail"): (1, "state check"),
-    ("terminals/session.py", "TerminalSession.subscribe", "scrollback_bytes"):
+    ("terminals/session.py", "TerminalSession.scrollback_bytes", "_scrollback_bytes_locked"):
+        (1, "public reader (every caller listed separately)"),
+    ("terminals/session.py", "TerminalSession.subscribe", "_scrollback_bytes_locked"):
         (1, "replayed to the screen"),
     ("terminals/signin_watch.py", "default_login_step", "output_tail"): (1, "screen check"),
     ("terminals/signin_watch.py", "watch_signin", "output_tail"): (1, "screen check"),
@@ -292,7 +294,7 @@ _READERS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("tools/pane_tools.py", "_runs_as_command", "output_tail"): (1, "prompt check"),
 }
 
-_READER_NAMES = ("output_tail", "scrollback_bytes")
+_READER_NAMES = ("output_tail", "scrollback_bytes", "_scrollback_bytes_locked")
 
 
 def _source(path: Path) -> str:

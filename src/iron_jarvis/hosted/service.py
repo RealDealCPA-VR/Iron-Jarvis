@@ -4598,41 +4598,49 @@ class HostedService:
                 await ET.begin(self, live, row, turn, text, carry=carry)
             # v1.543.0 + v1.796: close earlier rewind undos (separate, never
             # cancelled by mutating tools) and capture this turn's start git
-            # tree CONCURRENTLY off the pre-stdin critical path so warm turns
-            # send stdin with 0ms git wall. Any non-read-only tool sets
-            # ``ckpt_abandon`` synchronously and cancels ONLY ``ckpt_task``;
-            # both are awaited at ``_end_turn``.
+            # tree. On WARM turns (process already running, no restart), both
+            # run CONCURRENTLY off the pre-stdin critical path so stdin goes
+            # out with 0ms git wall; any non-read-only tool sets ckpt_abandon
+            # synchronously and cancels ONLY ckpt_task. On COLD starts /
+            # restarts, capture runs before acquiring live.lock so delete /
+            # Stop / shutdown abort semantics and SessionStart-hook baselines
+            # remain exact.
             from . import checkpoints as CK
 
             folder_str = str(getattr(row, "folder", "") or "")
             uid_str = str(user.get("at") or "")
+            warm_turn = live.running and not live.restart
 
-            async def _close_undo() -> None:
-                try:
-                    await asyncio.to_thread(CK.close_undo_in_folder, self.home, self.engine, live.sid, folder_str)
-                except Exception:  # noqa: BLE001 — undo-close never fails a turn
-                    log.debug("could not close rewind undo for a Code-view turn", exc_info=True)
+            if warm_turn:
+                async def _close_undo() -> None:
+                    try:
+                        await asyncio.to_thread(CK.close_undo_in_folder, self.home, self.engine, live.sid, folder_str)
+                    except Exception:  # noqa: BLE001 — undo-close never fails a turn
+                        log.debug("could not close rewind undo for a Code-view turn", exc_info=True)
 
-            ckpt_abandon = threading.Event()
-            live.ckpt_abandon = ckpt_abandon
+                ckpt_abandon = threading.Event()
+                live.ckpt_abandon = ckpt_abandon
 
-            async def _capture_checkpoint() -> None:
-                tok = PN._ACTIVE_ABANDON.set(ckpt_abandon)
-                try:
-                    if not turn.running or ckpt_abandon.is_set():
-                        return
-                    await PN.record_turn_start_async(self.home, live.sid, folder_str, turn.id, uid=uid_str)
-                except asyncio.CancelledError:
-                    ckpt_abandon.set()
-                    raise
-                except Exception:  # noqa: BLE001 — checkpoint never fails a turn
-                    log.debug("could not record a Code-view turn's start checkpoint", exc_info=True)
-                finally:
-                    PN._ACTIVE_ABANDON.reset(tok)
+                async def _capture_checkpoint() -> None:
+                    tok = PN._ACTIVE_ABANDON.set(ckpt_abandon)
+                    try:
+                        if not turn.running or ckpt_abandon.is_set():
+                            return
+                        await PN.record_turn_start_async(self.home, live.sid, folder_str, turn.id, uid=uid_str)
+                    except asyncio.CancelledError:
+                        ckpt_abandon.set()
+                        raise
+                    except Exception:  # noqa: BLE001 — checkpoint never fails a turn
+                        log.debug("could not record a Code-view turn's start checkpoint", exc_info=True)
+                    finally:
+                        PN._ACTIVE_ABANDON.reset(tok)
 
-            live.undo_close = asyncio.create_task(_close_undo())
-            ckpt_task = asyncio.create_task(_capture_checkpoint())
-            live.ckpt_save = ckpt_task
+                live.undo_close = asyncio.create_task(_close_undo())
+                ckpt_task = asyncio.create_task(_capture_checkpoint())
+                live.ckpt_save = ckpt_task
+            else:
+                await asyncio.to_thread(CK.close_undo_in_folder, self.home, self.engine, live.sid, folder_str)
+                await PN.record_turn_start_async(self.home, live.sid, folder_str, turn.id, uid=uid_str)
             cold_start = False
             async with live.lock:
                 # v1.512.0 (second review H2): looked at again once the lock
@@ -4671,10 +4679,8 @@ class HostedService:
                 # a tool's own file writes cannot be held, so its message is.
                 await ET.hold(self, live, turn)
             if cold_start and ckpt_task is not None and not ckpt_task.done():
-                # On a cold start / restart, ckpt_task overlapped concurrently
-                # with process launch + handshake; finish awaiting it only if
-                # the process started faster than git. Warm turns never block
-                # pre-stdin.
+                # Fallback if a warm-checked session died before live.lock and
+                # restarted cold.
                 await ckpt_task
             if not turn.running or turn.ending:
                 # v1.425.0 (B7): Stop ended this turn while its tool started (or

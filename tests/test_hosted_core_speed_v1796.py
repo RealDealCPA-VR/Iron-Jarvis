@@ -452,14 +452,15 @@ async def test_remote_process_current_contextvar_isolates_concurrent_writes(tmp_
 
 
 async def test_remote_process_burst_snapshot_never_starves(tmp_path: Path) -> None:
-    snaps: list[dict[str, Any]] = []
+    snaps: list[tuple[dict[str, Any], bytes]] = []
 
     class DummyLink:
         alive = True
 
-        def send(self, header: dict[str, Any], payload: Any = b"") -> None:
+        def send(self, header: dict[str, Any], payload: bytes = b"") -> None:
             if header.get("t") == "snapshot":
-                snaps.append(dict(header))
+                assert isinstance(payload, bytes), f"HostLink.send must receive bytes, got {type(payload)}"
+                snaps.append((dict(header), payload))
 
     loop = asyncio.get_running_loop()
     proc = HL.RemoteProcess(["echo"], env={}, cwd=str(tmp_path), name="claude", home=tmp_path, sid="s-burst")
@@ -478,13 +479,85 @@ async def test_remote_process_burst_snapshot_never_starves(tmp_path: Path) -> No
     for i in range(1, 6):
         proc._inbox.append(("line", i, {"n": i}))
     await proc._drain()
+    if isinstance(proc._snap_timer, asyncio.Task):
+        await proc._snap_timer
     if proc._snap_timer is not None:
         proc._snap_timer.cancel()
 
     # Without _snap_pending, the mid-burst timer firing while _drain_seq != None
     # was dropped and deferred until the burst ended. With _snap_pending, it
-    # fires immediately at the end of line 2.
-    assert any(h.get("seq") == 2 for h in snaps), f"expected snapshot at seq 2 during burst, got {snaps}"
+    # fires immediately at the end of line 2 (and queues strict UTF-8 bytes).
+    assert any(h.get("seq") == 2 and json.loads(p.decode("utf-8")) == {"seq": 2} for h, p in snaps), (
+        f"expected bytes snapshot at seq 2 during burst, got {snaps}"
+    )
+
+
+async def test_remote_process_stale_async_snapshot_dropped_when_awrite_supersedes_same_seq(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sent_snaps: list[tuple[dict[str, Any], bytes]] = []
+    sent_writes: list[tuple[dict[str, Any], bytes]] = []
+
+    class DummyLink:
+        alive = True
+
+        def send(self, header: dict[str, Any], payload: bytes = b"") -> None:
+            if header.get("t") == "snapshot":
+                sent_snaps.append((dict(header), payload))
+
+        def request(self, header: dict[str, Any], payload: bytes = b"", timeout: float = 5.0):
+            sent_writes.append((dict(header), payload))
+            return {"ok": True}, b""
+
+    loop = asyncio.get_running_loop()
+    proc = HL.RemoteProcess(["echo"], env={}, cwd=str(tmp_path), name="claude", home=tmp_path, sid="s-gen")
+    proc.link = DummyLink()  # type: ignore[assignment]
+    proc._loop = loop
+    proc._pid = 1234
+    proc.last_seq = 50
+
+    cur_state: list[tuple[dict[str, Any], bool]] = [({"ver": "old"}, False)]
+    proc.snapshot_source = lambda: cur_state[0]
+
+    old_entered = threading.Event()
+    old_release = threading.Event()
+    real_encode = HL._encode_payload
+
+    def gated_encode(payload: Any) -> bytes:
+        if isinstance(payload, dict) and payload.get("ver") == "old":
+            old_entered.set()
+            old_release.wait(timeout=5.0)
+        return real_encode(payload)
+
+    monkeypatch.setattr(HL, "_encode_payload", gated_encode)
+
+    # 1. Start async snapshot for seq=50 ("old", busy=False); pause mid-encode.
+    proc._take_snapshot()
+    stale_task = proc._snap_timer
+    assert isinstance(stale_task, asyncio.Task)
+    await asyncio.to_thread(old_entered.wait, 5.0)
+    assert old_entered.is_set()
+
+    # 2. While "old" is encoding off-loop, awrite() sends a newer atomic state
+    # at the exact same seq=50 ("new", busy=True).
+    cur_state[0] = ({"ver": "new"}, True)
+    await proc.awrite({"user": "go"})
+
+    # 3. Release the paused worker encoding "old" and let the task settle.
+    old_release.set()
+    try:
+        await stale_task
+    except asyncio.CancelledError:
+        pass
+    if proc._snap_timer is not None:
+        proc._snap_timer.cancel()
+
+    # The newer atomic write snapshot was sent; the stale async snapshot was dropped.
+    assert len(sent_writes) == 1
+    hdr, raw = sent_writes[0]
+    assert hdr.get("snap_seq") == 50 and hdr.get("busy") is True
+    assert json.loads(raw[: hdr["snap"]].decode("utf-8")) == {"ver": "new"}
+    assert sent_snaps == [], f"stale async snapshot at same seq must be dropped, got {sent_snaps}"
 
 
 # --------------------------------------------------------------------------- #

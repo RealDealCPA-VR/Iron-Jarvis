@@ -123,7 +123,7 @@ class HostLink:
         self._lock = threading.Lock()
         self._pending: dict[int, list[Any]] = {}
         self._procs: dict[str, "RemoteProcess"] = {}
-        self._q: collections.deque[tuple[dict[str, Any], Any]] = collections.deque()
+        self._q: collections.deque[tuple[dict[str, Any], bytes]] = collections.deque()
         self._cv = threading.Condition()
         threading.Thread(target=self._read_loop, name="codehost-link-read", daemon=True).start()
         threading.Thread(target=self._send_loop, name="codehost-link-send", daemon=True).start()
@@ -133,9 +133,8 @@ class HostLink:
         return [t for t in self.welcome.get("tools") or [] if isinstance(t, dict)]
 
     # -- sending -----------------------------------------------------------------
-    def send(self, header: dict[str, Any], payload: Any = b"") -> None:
-        """Queue one message (never blocks). *payload* may be bytes or a
-        JSON-serializable dict (encoded on the sender thread off the loop)."""
+    def send(self, header: dict[str, Any], payload: bytes = b"") -> None:
+        """Queue one message (never blocks). *payload* is always UTF-8 bytes."""
         with self._cv:
             if not self.alive:
                 return
@@ -151,12 +150,7 @@ class HostLink:
                     return
                 header, payload = self._q.popleft()
             try:
-                raw = _encode_payload(payload)
-            except Exception:  # noqa: BLE001 — bad snapshot payload never kills the link
-                log.warning("could not encode a code host payload", exc_info=True)
-                continue
-            try:
-                CH.send_frame(self.sock, header, raw)
+                CH.send_frame(self.sock, header, payload)
             except OSError:
                 self._lost()
                 return
@@ -565,8 +559,10 @@ class RemoteProcess:
         self._on_exit: Callable[[int | None], None] | None = None
         self._inbox: collections.deque[tuple[Any, ...]] = collections.deque()
         self._drainer: asyncio.Task | None = None
-        self._snap_timer: asyncio.TimerHandle | None = None
+        self._snap_timer: asyncio.TimerHandle | asyncio.Task | None = None
         self._snap_due = 0.0
+        self._snap_next_delay: float | None = None
+        self._snap_gen = 0
         self._stop_lock = threading.Lock()
         self._snap_failed = False
 
@@ -752,6 +748,12 @@ class RemoteProcess:
     def _want_snapshot(self, delay: float) -> None:
         if self.local is not None or self.snapshot_source is None or self._loop is None:
             return
+        if isinstance(self._snap_timer, asyncio.Task):
+            # Off-loop encoding of a snapshot is in flight: let it finish and
+            # schedule the follow-up right after so kept() never races it.
+            if self._snap_next_delay is None or delay < self._snap_next_delay:
+                self._snap_next_delay = delay
+            return
         due = self._loop.time() + delay
         if self._snap_timer is not None and self._snap_due <= due:
             return
@@ -760,8 +762,9 @@ class RemoteProcess:
         self._snap_due = due
         self._snap_timer = self._loop.call_later(delay, self._take_snapshot)
 
-    def _take_snapshot(self) -> None:
-        self._snap_timer = None
+    def _take_snapshot(self, *, sync: bool = False) -> None:
+        if not isinstance(self._snap_timer, asyncio.Task):
+            self._snap_timer = None
         if not self.alive or self.snapshot_source is None or self.link is None:
             return
         if self.replay is not None or self._hold:
@@ -772,10 +775,52 @@ class RemoteProcess:
             # deferring forever under rapid output bursts.
             self._snap_pending = True
             return
+        if isinstance(self._snap_timer, asyncio.Task) and not sync:
+            self._snap_next_delay = 0.0
+            return
         self._snap_pending = False
         got = self._state()
-        if got is not None:
-            self.link.send({"t": "snapshot", "tool": self.tool_id, "seq": self.last_seq, "busy": got[1]}, got[0])
+        if got is None:
+            return
+        payload, is_busy = got
+        lk = self.link
+        seq = self.last_seq
+        self._snap_gen += 1
+        gen = self._snap_gen
+        if sync or isinstance(payload, (bytes, bytearray)) or self._loop is None:
+            try:
+                raw = _encode_payload(payload)
+            except Exception:  # noqa: BLE001 — bad snapshot payload never kills the link
+                log.warning("could not encode a code host snapshot", exc_info=True)
+                return
+            lk.send({"t": "snapshot", "tool": self.tool_id, "seq": seq, "busy": is_busy}, raw)
+            return
+        # Offload JSON encoding of dict snapshots off the event loop while
+        # keeping HostLink.send() strictly bytes-typed and _snap_timer non-None
+        # until the encoded frame is queued (preserving kept() ordering).
+        self._snap_due = float("inf")
+        self._snap_timer = self._loop.create_task(self._send_snapshot_async(lk, seq, payload, is_busy, gen))
+
+    async def _send_snapshot_async(self, lk: HostLink, seq: int, payload: Any, is_busy: bool, gen: int) -> None:
+        me = asyncio.current_task()
+        try:
+            raw = await asyncio.to_thread(_encode_payload, payload)
+            if self._snap_gen == gen and lk.alive and not self.stopped and not self._ended and self.link is lk:
+                lk.send({"t": "snapshot", "tool": self.tool_id, "seq": seq, "busy": is_busy}, raw)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — bad snapshot payload never kills the link
+            log.warning("could not encode a code host snapshot", exc_info=True)
+        finally:
+            if self._snap_timer is me:
+                self._snap_timer = None
+                nxt = self._snap_next_delay
+                self._snap_next_delay = None
+                if self._snap_pending and self.replay is None and not self._hold:
+                    self._snap_pending = False
+                    self._want_snapshot(0.0)
+                elif nxt is not None and self.alive and not self._hold:
+                    self._want_snapshot(nxt)
 
     def _state(self) -> tuple[Any, bool] | None:
         """ON THE LOOP: the state (bytes or JSON-serializable dict) to keep
@@ -798,11 +843,13 @@ class RemoteProcess:
     def final_snapshot(self) -> None:
         """ON THE LOOP: Iron Jarvis is restarting — keep the state now (not
         in the middle of a line: then the last kept one stands)."""
+        self._snap_gen += 1
         if self._snap_timer is not None:
             self._snap_timer.cancel()
             self._snap_timer = None
+        self._snap_next_delay = None
         if self._drain_seq is None and self.current is None and self.replay is None and not self._hold:
-            self._take_snapshot()
+            self._take_snapshot(sync=True)
 
     def silent(self) -> bool:
         """ON THE LOOP: the line being read again was ALREADY shown before
@@ -836,6 +883,13 @@ class RemoteProcess:
         # one instant after the tool got the message still finds the reply
         # in the kept state — kept a moment later, it could not.
         state = self._state() if cur is None and self.replay is None and not self._hold else None
+        if state is not None:
+            # Supersede any in-flight async snapshot so an older dict encoded
+            # off-loop at the same seq can never overwrite this atomic state.
+            self._snap_gen += 1
+            if isinstance(self._snap_timer, asyncio.Task):
+                self._snap_timer.cancel()
+                self._snap_timer = None
         await asyncio.to_thread(self._write, obj, after, state)
         self._want_snapshot(SNAP_AFTER_WRITE_S)
 

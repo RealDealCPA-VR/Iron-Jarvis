@@ -1525,19 +1525,12 @@ class ClaudeDriver(Driver):
             self._hold_timer.cancel()
             self._hold_timer = None
         self._held = None
-        self._tasks.clear()
-        self._task_titles.clear()
-        self._task_place.clear()
-        self._stopping.clear()
-        self._tools.clear()
-        self._tool_parent.clear()
-        self._streams.clear()
-        self._stream_text.clear()
-        self._settled.clear()
-        self._streamed.clear()
-        self._thought.clear()
-        self._uuids.clear()
-        self._queued.clear()
+        for attr in ("_tasks", "_task_titles", "_task_place", "_stopping", "_tools",
+                     "_tool_parent", "_streams", "_stream_text", "_settled", "_streamed",
+                     "_thought", "_uuids", "_queued"):
+            coll = getattr(self, attr, None)
+            if isinstance(coll, (dict, set)):
+                coll.clear()
         self._alone = False
 
     # -- the harness's side (ON THE LOOP) ---------------------------------------
@@ -1933,7 +1926,8 @@ class ClaudeDriver(Driver):
             self._bound_dict(self._tools, self._MAX_OPEN_TOOLS)
             self._tool_parent[tid] = parent
             self._bound_dict(self._tool_parent, self._MAX_TOOL_PARENT)
-            st = self._streams.get(parent)
+            streams = getattr(self, "_streams", None)
+            st = streams.get(parent) if isinstance(streams, dict) else None
             if isinstance(st, dict):
                 for sb in (st.get("blocks") or {}).values():
                     if isinstance(sb, dict) and sb.get("tool") == tid:
@@ -2148,24 +2142,34 @@ class ClaudeDriver(Driver):
             self._hold_timer = None
         self._interrupting = False
         self.turn_open = False
-        if not self._tasks:
+        if not getattr(self, "_tasks", None):
             # No background helpers left: release every per-turn tracking table.
-            self._tools.clear()
-            self._tool_parent.clear()
-            self._streams.clear()
-            self._stream_text.clear()
-            self._settled.clear()
-            self._streamed.clear()
-            self._thought.clear()
+            for attr in ("_tools", "_tool_parent", "_streams", "_stream_text",
+                         "_settled", "_streamed", "_thought"):
+                coll = getattr(self, attr, None)
+                if isinstance(coll, (dict, set)):
+                    coll.clear()
         else:
             # Background helpers may still emit child steps after the main
             # reply ends; drop only the finished main stream and bound maps.
-            self._streams.pop("", None)
-            self._bound_dict(self._stream_text, self._MAX_MSG_TRACK)
-            self._bound_dict(self._settled, self._MAX_MSG_TRACK)
-            self._bound_dict(self._thought, self._MAX_MSG_TRACK)
-            active = {s.get("msg") for s in self._streams.values() if s.get("msg")} | set(self._stream_text)
-            self._streamed.intersection_update(active)
+            streams = getattr(self, "_streams", None)
+            if isinstance(streams, dict):
+                streams.pop("", None)
+            stream_text = getattr(self, "_stream_text", None)
+            if isinstance(stream_text, dict):
+                self._bound_dict(stream_text, self._MAX_MSG_TRACK)
+            settled = getattr(self, "_settled", None)
+            if isinstance(settled, dict):
+                self._bound_dict(settled, self._MAX_MSG_TRACK)
+            thought = getattr(self, "_thought", None)
+            if isinstance(thought, dict):
+                self._bound_dict(thought, self._MAX_MSG_TRACK)
+            streamed = getattr(self, "_streamed", None)
+            if isinstance(streamed, set):
+                active = ({s.get("msg") for s in (streams.values() if isinstance(streams, dict) else ())
+                           if isinstance(s, dict) and s.get("msg")}
+                          | (set(stream_text) if isinstance(stream_text, dict) else set()))
+                streamed.intersection_update(active)
         self.emit(done)
 
     def _arm_hold(self) -> None:

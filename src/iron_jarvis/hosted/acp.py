@@ -737,9 +737,13 @@ class AcpDriver(Driver):
             self.emit(make("plan", steps=steps))
 
     def _append_text(self, item: str, chunk: str) -> None:
+        lens = getattr(self, "_text_lens", None)
+        if not isinstance(lens, dict):
+            lens = {}
+            self._text_lens = lens
         if len(chunk) >= TEXT_CHARS:
             self._texts[item] = [chunk[-TEXT_CHARS:]]
-            self._text_lens[item] = TEXT_CHARS
+            lens[item] = TEXT_CHARS
             return
         buf = self._texts.get(item)
         if buf is None:
@@ -752,18 +756,20 @@ class AcpDriver(Driver):
             buf = [buf]
             self._texts[item] = buf
         else:
-            total = self._text_lens.get(item, sum(len(p) for p in buf))
+            total = lens.get(item, sum(len(p) for p in buf))
         buf.append(chunk)
         total += len(chunk)
         if total > TEXT_CHARS * 2:
             tail = "".join(buf)[-TEXT_CHARS:]
             self._texts[item] = [tail]
             total = len(tail)
-        self._text_lens[item] = total
+        lens[item] = total
 
     def _pop_text(self, item: str) -> str:
         buf = self._texts.pop(item, None)
-        self._text_lens.pop(item, None)
+        lens = getattr(self, "_text_lens", None)
+        if isinstance(lens, dict):
+            lens.pop(item, None)
         if not buf:
             return ""
         joined = buf if isinstance(buf, str) else "".join(buf)
@@ -793,9 +799,13 @@ class AcpDriver(Driver):
             args = u["rawInput"]
         acp_kind = str(u.get("kind") or acp_kind)
         status = str(u.get("status") or "pending")
-        parent = _parent_of(u) or self._tool_parent.get(tid, "")
+        tp = getattr(self, "_tool_parent", None)
+        parent = _parent_of(u) or (tp.get(tid, "") if isinstance(tp, dict) else "")
         if parent:
-            self._tool_parent[tid] = parent
+            if not isinstance(tp, dict):
+                tp = {}
+                self._tool_parent = tp
+            tp[tid] = parent
         self._tools[tid] = (name, acp_kind, args)
         ours = {"completed": "done", "failed": "failed"}.get(status, "running")
         if ours == "running" and not first:
@@ -829,7 +839,8 @@ class AcpDriver(Driver):
                 ev["output"] = _clip_output_tail(out)
             self._tools.pop(tid, None)
             self._updated.pop(tid, None)
-            self._tool_parent.pop(tid, None)
+            if isinstance(tp, dict):
+                tp.pop(tid, None)
         elif out and kind == "command":
             ev["output"] = _clip_output_tail(out)
         self.emit(ev)
@@ -845,8 +856,10 @@ class AcpDriver(Driver):
         """The turn ended: what a tool still running becomes (nothing, by
         default — the tool says each one's end itself)."""
         self._tools.clear()
-        self._updated.clear()
-        self._tool_parent.clear()
+        for attr in ("_updated", "_tool_parent"):
+            d = getattr(self, attr, None)
+            if isinstance(d, dict):
+                d.clear()
 
     def _end(self, stop: str) -> None:
         if not self.turn_open:
@@ -857,7 +870,9 @@ class AcpDriver(Driver):
             text = self._pop_text(item)
             if text.strip():
                 self.emit(make("text_done", item=item, text=clip(text, TEXT_CHARS)))
-        self._text_lens.clear()
+        lens = getattr(self, "_text_lens", None)
+        if isinstance(lens, dict):
+            lens.clear()
         self.end_turn_tools()
         self._interrupting = False
         cost = self.turn_cost()

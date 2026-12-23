@@ -784,6 +784,7 @@ class GrokDriver(AcpDriver):
         from .acp import _input_line
 
         if self._interrupting:
+            tp = getattr(self, "_tool_parent", None)
             for tid, (name, acp_kind, args) in list(self._tools.items()):
                 kind = self.tool_kind(name, acp_kind)
                 if kind == "command":
@@ -791,10 +792,12 @@ class GrokDriver(AcpDriver):
                 ev = make("tool", item=tid, kind=kind, name=clip(name, 120),
                           title=self.tool_title(name, kind, args), input=_input_line(args),
                           status="failed", output=STOPPED_TOOL)
-                parent = self._tool_parent.get(tid, "")
+                parent = tp.get(tid, "") if isinstance(tp, dict) else ""
                 if parent:
                     ev["parent"] = parent
                 self.emit(ev)
         self._tools.clear()
-        self._updated.clear()
-        self._tool_parent.clear()
+        for attr in ("_updated", "_tool_parent"):
+            d = getattr(self, attr, None)
+            if isinstance(d, dict):
+                d.clear()

@@ -740,6 +740,7 @@ def _steps_plan(args: dict[str, Any]) -> list[dict[str, str]]:
 class AntigravityDriver(AcpDriver):
     harness = HARNESS
     LABEL = LABEL
+    restart_needed = False
 
     def __init__(self, **kw: Any) -> None:
         super().__init__(**kw)
@@ -974,7 +975,7 @@ class AntigravityDriver(AcpDriver):
         mapped = MODES_BY_ACP.get(mode_id)
         if not mapped:
             return
-        if self.restart_needed:
+        if getattr(self, "restart_needed", False):
             # A process restart is queued for a pending mode (e.g. Full access
             # or a custom agent): track the running process's live mode without
             # clobbering the pending mode or invoking on_mode.
@@ -1390,19 +1391,22 @@ class AntigravityDriver(AcpDriver):
         from .acp import _input_line
         from .open_steps import STOPPED
 
+        tp = getattr(self, "_tool_parent", None)
         for tid, (name, acp_kind, args) in list(self._tools.items()):
             kind = self.tool_kind(name, acp_kind)
             ev = make("tool", item=tid, kind=kind, name=clip(name, 120),
                       title=self.tool_title(name, kind, args), input=_input_line(args),
                       status="failed" if self._interrupting else STOPPED,
                       output=STOPPED_TOOL if self._interrupting else UNREPORTED_TOOL)
-            parent = self._tool_parent.get(tid, "")
+            parent = tp.get(tid, "") if isinstance(tp, dict) else ""
             if parent:
                 ev["parent"] = parent
             self.emit(ev)
         self._tools.clear()
-        self._updated.clear()
-        self._tool_parent.clear()
+        for attr in ("_updated", "_tool_parent"):
+            d = getattr(self, attr, None)
+            if isinstance(d, dict):
+                d.clear()
 
     def after_restore(self) -> None:
         super().after_restore()

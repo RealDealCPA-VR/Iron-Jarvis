@@ -1502,7 +1502,11 @@ class PiDriver(Driver):
         self._running[tid] = (name, args)
         parent = _parent_of(obj)
         if parent and tid:
-            self._tool_parent[tid] = parent
+            tp = getattr(self, "_tool_parent", None)
+            if not isinstance(tp, dict):
+                tp = {}
+                self._tool_parent = tp
+            tp[tid] = parent
         ev = self._tool_event(tid, name, args, "running")
         if parent:
             ev["parent"] = parent
@@ -1520,7 +1524,8 @@ class PiDriver(Driver):
             ev = self._tool_event(tid, name, args, "running")
             ev["output"] = clip_tail(out[-(OUTPUT_CHARS * 4):] if len(out) > OUTPUT_CHARS * 4 else out, OUTPUT_CHARS)
             ev["partial"] = True  # v1.418.0 (C4.2): still arriving
-            parent = _parent_of(obj) or self._tool_parent.get(tid, "")
+            tp = getattr(self, "_tool_parent", None)
+            parent = _parent_of(obj) or (tp.get(tid, "") if isinstance(tp, dict) else "")
             if parent:
                 ev["parent"] = parent
             self.emit(ev)
@@ -1529,7 +1534,8 @@ class PiDriver(Driver):
         tid = str(obj.get("toolCallId") or "")
         name, args = self._running.pop(tid, None) or (str(obj.get("toolName") or ""), {})
         self._updated.pop(tid, None)
-        stored_parent = self._tool_parent.pop(tid, "")
+        tp = getattr(self, "_tool_parent", None)
+        stored_parent = tp.pop(tid, "") if isinstance(tp, dict) else ""
         parent = _parent_of(obj) or stored_parent
         result = obj.get("result")
         failed = bool(obj.get("isError"))
@@ -1698,8 +1704,10 @@ class PiDriver(Driver):
         self._steer_order = []
         self._interrupting = False
         self._running.clear()
-        self._updated.clear()
-        self._tool_parent.clear()
+        for attr in ("_updated", "_tool_parent"):
+            d = getattr(self, attr, None)
+            if isinstance(d, dict):
+                d.clear()
         if self._handled is not None:
             self._handled.cancel()
             self._handled = None

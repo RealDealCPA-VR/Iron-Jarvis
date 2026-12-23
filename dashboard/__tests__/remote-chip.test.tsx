@@ -127,7 +127,8 @@ describe("the chip sits beside the model name, where coding is done", () => {
   const read = (p: string) => readFileSync(join(__dirname, "..", p), "utf-8");
   it("Build › Code: the session's composer, its waiting card and the new-session box", () => {
     const code = read("components/buildCode/BuildCodeView.tsx");
-    expect(code).toContain('<RemoteChip testId="code-remote" />');
+    const composer = read("components/buildCode/CodeComposer.tsx");
+    expect(composer).toContain('<RemoteChip testId="code-remote" />');
     expect(code).toContain('<RemoteChip testId="code-ask-remote" />');
     expect(read("components/buildCode/StartComposer.tsx")).toContain('<RemoteChip testId="code-start-remote" />');
   });

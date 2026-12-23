@@ -261,3 +261,64 @@ async def test_antigravity_failed_round_trip_keeps_restart_needed_and_mode_updat
     assert ag.mode == "full" and ag._live_mode == "edits" and synced == []
     assert await ag.set_mode("own") == "now" and ag.restart_needed is False
     assert calls[-1]["params"]["modeId"] == "default" and ag._live_mode == "own"
+
+
+def test_drivers_constructed_via_object_new_tolerate_missing_new_attributes():
+    """Tests such as test_scoreboard_replay_task instantiate drivers via
+    ``object.__new__`` and populate only legacy fields; newly added attributes
+    must never raise AttributeError on those instances."""
+    from iron_jarvis.hosted import claude as CL
+    from iron_jarvis.hosted import codex as CX
+    from iron_jarvis.hosted import pi as PI
+
+    # OpenCode / ACP __new__ without _tool_parent or _text_lens
+    oc = object.__new__(OC.OpenCodeDriver)
+    oc_out: list[dict] = []
+    oc._tools, oc._updated, oc._texts, oc._text_open, oc.emit = {}, {}, {}, "", oc_out.append
+    oc._tool_update({"toolCallId": "m1", "title": "move_file", "kind": "move",
+                     "status": "pending", "rawInput": {"path": "a.py"}}, first=True)
+    oc._tool_update({"toolCallId": "m1", "status": "completed"}, first=False)
+    oc._append_text("t1", "hi")
+    oc._text_open = "t1"
+    oc._close_text()
+    oc.end_turn_tools()
+    assert [e["status"] for e in oc_out if e["type"] == "tool"] == ["running", "done"]
+    assert [e["text"] for e in oc_out if e["type"] == "text_done"] == ["hi"]
+
+    # Antigravity __new__ on_mode_update and end_turn_tools
+    ag = object.__new__(AG.AntigravityDriver)
+    ag_out: list[dict] = []
+    ag.mode, ag.on_mode, ag._tools, ag._interrupting, ag.emit = "own", None, {"t1": ("bash", "execute", {})}, False, ag_out.append
+    ag.on_mode_update("plan")
+    assert ag.mode == "plan"
+    ag.end_turn_tools()
+    assert len(ag_out) == 1
+
+    # Grok __new__ end_turn_tools
+    gr = object.__new__(GR.GrokDriver)
+    gr_out: list[dict] = []
+    gr._tools, gr._interrupting, gr.emit = {"t1": ("run_terminal_command", "execute", {})}, True, gr_out.append
+    gr.end_turn_tools()
+    assert len(gr_out) == 1 and gr.close_after_stop is True
+
+    # Pi __new__ without _tool_parent
+    pi = object.__new__(PI.PiDriver)
+    pi_out: list[dict] = []
+    pi._running, pi._updated, pi.emit = {}, {}, pi_out.append
+    pi._tool_started({"toolCallId": "p1", "toolName": "read", "args": {"path": "a.py"}})
+    pi._tool_ended({"toolCallId": "p1", "toolName": "read", "isError": False, "result": {"content": []}})
+    assert [e["status"] for e in pi_out] == ["running", "done"]
+
+    # Codex __new__ _finish without _thread_parent / _item_parent
+    cx = object.__new__(CX.CodexDriver)
+    cx_out: list[dict] = []
+    cx._usage, cx._items, cx._out, cx._terminal_poll, cx.emit = {"input": 0, "output": 0, "cache_read": 0}, {}, {}, None, cx_out.append
+    cx._finish("completed")
+    assert cx_out[-1]["type"] == "done"
+
+    # Claude __new__ _finish without _streams / _tasks
+    cl = object.__new__(CL.ClaudeDriver)
+    cl_out: list[dict] = []
+    cl._hold_timer, cl._tools, cl._tool_parent, cl.emit = None, {"t1": ("Read", {})}, {"t1": ""}, cl_out.append
+    cl._finish({"type": "done", "stop": "completed"})
+    assert cl._tools == {} and cl._tool_parent == {} and cl_out[-1]["type"] == "done"
