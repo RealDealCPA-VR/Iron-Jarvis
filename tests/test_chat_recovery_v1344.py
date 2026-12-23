@@ -28,8 +28,6 @@ import inspect
 import json
 from typing import Any
 
-import pytest
-
 from iron_jarvis.agents import runtime as agent_runtime
 from iron_jarvis.agents.mission import ask_words
 from iron_jarvis.core.trust import LOW_TRUST_DENY
@@ -492,22 +490,27 @@ def test_the_two_lanes_hold_the_three_seams_lock_step():
     # ``chat_prompt.tools_section``), once, right after the "use them"
     # sentence, and both lanes build their Tools section with it.
     from iron_jarvis.daemon import chat_prompt
+    from iron_jarvis.daemon.chat_engine import post_checks, tool_bookkeeping
 
     one = inspect.getsource(chat_prompt).replace("\r\n", "\n")
     assert one.count('+ "\\n" + ct.RECOVERY_BLOCK') == 1
     head = one.index("Use them when they help; answer directly when they don't.")
     assert one.index('+ "\\n" + ct.RECOVERY_BLOCK') - head < 600
+    tb_src = inspect.getsource(tool_bookkeeping).replace("\r\n", "\n")
+    pc_src = inspect.getsource(post_checks).replace("\r\n", "\n")
+    # M3: the refusal is classified in the shared bookkeeping helper and footnoted in post_checks.
+    assert tb_src.count('refusal_label(getattr(result, "error", None) or "")') == 1
+    assert pc_src.count("refusal_footnotes(refused_tools, surface=") == 2
+    assert "could not run (permission denied)._\"" not in pc_src
     for module in (chat_turn, chat_routes):
         src = inspect.getsource(module).replace("\r\n", "\n")
         where = module.__name__
         assert src.count("_prompt.tools(_stable, lambda: _ToolFacts(") == 1, where
         # M2: the note is applied where the repeat counter is bumped.
         assert src.count("with_second_failure_note(content, _failed_calls[_call_key])") == 1, where
-        # M3: the refusal is classified at the result and footnoted at the reply.
-        assert src.count('refusal_label(result.error or "")') == 1, where
-        # Readiness 12A (moved on purpose): each site also names where the
-        # reply is read (tests/test_build_footnote_words_v1387.py).
-        assert src.count("refusal_footnotes(refused_tools, surface=") == 2, where
+        # M3: both lanes route through the shared refusal classifier & post-turn evaluator.
+        assert src.count("_tool_bookkeeping.classify_tool_refusal(") == 1, where
+        assert src.count("_post_checks.evaluate_post_turn_notes(") == 1, where
         assert "could not run (permission denied)._\"" not in src, (
             f"{where}: the hand-written permission footnote must go through refusal_footnotes"
         )

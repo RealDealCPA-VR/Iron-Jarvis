@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import re
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException
 
@@ -1322,7 +1322,12 @@ def update_mcp_pack(d, name: str, body: McpServerPatchBody) -> dict[str, Any]:
 
 
 
-def register(app: FastAPI, d) -> None:
+def register(
+    app: FastAPI,
+    d,
+    *,
+    register_reload: Callable[[FastAPI, Any], None] | None = None,
+) -> None:
     """Attach custom-tool and MCP extension routes in original ``routes/agents.py`` order."""
     # Custom (agent/user-authored) reusable tools.
     @app.get("/tools/custom")
@@ -1732,27 +1737,16 @@ def register(app: FastAPI, d) -> None:
             "stderr_tail": "",
         }
 
-    @app.post("/mcp/servers/{name}/reload")
-    def reload_mcp_server(name: str) -> dict[str, Any]:
-        """Retry a server that did not start (v1.229.0, audit U4): unload its
-        live tools, connect again through the same loader boot uses, register
-        what it advertises. The load record is refreshed either way, so the row
-        on the Tools page shows the NEW reason (or none) after a Retry — the
-        read-only ``/test`` route proves a config but never changes what agents
-        hold."""
-        # v1.344.0: the reload itself is ``mcp.tools.reload_pack`` — the
-        # ``pack_restart`` tool calls the same function, so a Retry from the
-        # Tools page and one asked for in chat are one reload.
-        try:
-            # Next leaps 45-a: a 401 from an extension that holds no
-            # credential is asked whether it signs in through the browser, as
-            # the add asks it (its row then shows the press).
-            r = _agents_mod().reload_mcp_pack(d, name)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="no such server")
-        # The response shape is pinned byte-for-byte by v1.229.0's tests; what
-        # the reload held back is read off the row (`GET /mcp/servers`).
-        return {"ok": r["ok"], "tools_loaded": r["tools_loaded"], "last_error": r["last_error"]}
+    if register_reload is not None:
+        register_reload(app, d)
+    else:
+        @app.post("/mcp/servers/{name}/reload")
+        def reload_mcp_server(name: str) -> dict[str, Any]:
+            try:
+                r = _agents_mod().reload_mcp_pack(d, name)
+            except KeyError:
+                raise HTTPException(status_code=404, detail="no such server")
+            return {"ok": r["ok"], "tools_loaded": r["tools_loaded"], "last_error": r["last_error"]}
 
     @app.post("/mcp/servers/{name}/tools/{tool}/trust")
     def trust_mcp_tool(name: str, tool: str) -> dict[str, Any]:

@@ -117,11 +117,8 @@ def terminal_usage_kwargs(
     usage_turn: str,
     usage_pending: Any,
     tally: Any,
-    trust_state: Any,
 ) -> dict[str, Any]:
-    """Assemble the canonical keyword dict for ``_persist_chat_usage`` (excluding ``ledger`` and ``tally``)."""
-    from .. import chat_turn as _ct
-
+    """Assemble the canonical keyword dict for ``_persist_chat_usage`` (excluding ``ledger``, ``tally``, ``reply_trust``)."""
     return {
         "provider": provider,
         "model": model,
@@ -136,7 +133,6 @@ def terminal_usage_kwargs(
         "turn_id": usage_turn,
         "pending": usage_pending,
         "cost_source": tally.cost_source,
-        "reply_trust": _ct.reply_trust_of(trust_state),
     }
 
 

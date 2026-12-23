@@ -27,7 +27,6 @@ RestoreSig = Literal[
     "single_prior",
     "per_kind_desc",
     "per_kind_prior",
-    "learned",
 ]
 
 
@@ -229,12 +228,6 @@ RECORD_FAMILIES: tuple[RecordFamily, ...] = (
         restore_sig="single_prior",
         restore_attr="restore_custom_tool",
     ),
-    RecordFamily(
-        id="asked_example",
-        module="..capability_search.learned",
-        kinds=("asked_example",),
-        restore_sig="learned",
-    ),
 )
 
 _FAMILY_BY_KIND: dict[str, RecordFamily] = {
@@ -291,14 +284,6 @@ def restore_delegated(
     if fam is None or fam.restore_sig == "none":
         return None
     mod = _load(fam.restore_module or fam.module)
-    if fam.restore_sig == "learned":
-        try:
-            back = mod.restore(platform.engine, prior)
-        except ValueError as exc:
-            raise error_cls(str(exc)) from None
-        if not back:
-            return "undo: those ways of asking are already kept again"
-        return f"undo: {back} way{'s' if back != 1 else ''} of asking kept again"
     if fam.restore_sig == "kind_desc":
         return getattr(mod, fam.restore_attr)(platform, record, name, prior, desc)
     if fam.restore_sig == "kind_now":

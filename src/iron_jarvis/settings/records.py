@@ -2905,6 +2905,16 @@ def restore(platform: Any, desc: dict[str, Any]) -> str:
         return restore_reflex(platform, name, prior)
     if record == "grant":
         return restore_grant(platform, name, prior)
+    if record == "asked_example":
+        from ..capability_search import learned as _learned
+
+        try:
+            back = _learned.restore(platform.engine, prior)
+        except ValueError as exc:
+            raise RecordError(str(exc)) from None
+        if not back:
+            return "undo: those ways of asking are already kept again"
+        return f"undo: {back} way{'s' if back != 1 else ''} of asking kept again"
     restored = restore_delegated(platform, record, name, prior, desc, error_cls=RecordError)
     if restored is not None:
         return restored

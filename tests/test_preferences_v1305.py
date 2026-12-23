@@ -332,17 +332,23 @@ def test_both_lanes_always_carry_the_key_null_when_none(tmp_path):
 
 
 def test_both_lanes_call_the_same_helper_lock_step():
+    post_checks = (SRC / "daemon/chat_engine/post_checks.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     turn = (SRC / "daemon/chat_turn.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     stream = (SRC / "daemon/routes/chat.py").read_text(encoding="utf-8").replace("\r\n", "\n")
+    # v1.414.0 (moved on purpose): the turn's session id rides along, so a
+    # coding session's correction is quoted as said in a coding session.
+    flat_pc = " ".join(post_checks.split())
+    assert (
+        "await _prefs.suggest_for_turn(platform, body, session_id=session_id)"
+        " if suggest_preferences else None"
+    ) in flat_pc
+    assert '"suggestion": notices.suggestion,' in post_checks
     for src in (turn, stream):
-        # v1.414.0 (moved on purpose): the turn's session id rides along, so a
-        # coding session's correction is quoted as said in a coding session.
-        flat = " ".join(src.split())
-        assert (
-            "await _prefs.suggest_for_turn(platform, body, session_id=session_id)"
-            " if suggest_preferences else None"
-        ) in flat
-        assert '"suggestion": suggestion,' in src
+        assert "_post_checks.run_post_notices(" in src
+        assert "session_id=session_id," in src
+        assert "suggest_preferences=suggest_preferences," in src
+        assert "_post_checks.build_reply_payload(" in src
+        assert "notices=_notices," in src
     # only the dashboard's two routes ask for it — and not for a Build pane
     # (v1.336.0: the stream route computes it ONCE as `suggest`, used by both
     # its daemon-owned and its connection-bound path.)

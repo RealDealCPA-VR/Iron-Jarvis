@@ -95,16 +95,22 @@ def test_other_refusals_keep_their_words_everywhere():
 
 
 def test_both_lanes_pass_the_surface_lock_step():
-    """MIRROR NOTE: every footnote site in both lanes names the surface.
-    (12A review: the stream lane names it through `_footnote_place`, which
-    adds the browser sidebar's — tests/test_readiness_12a_review_v1387.)"""
+    """MIRROR NOTE: every footnote site in the shared post-turn helper names the
+    surface, and both lanes pass their surface into that helper (12A review:
+    the stream lane names it through `_footnote_place`, which adds the browser
+    sidebar's — tests/test_readiness_12a_review_v1387)."""
+    from iron_jarvis.daemon.chat_engine import post_checks
+
+    pc_src = inspect.getsource(post_checks).replace("\r\n", "\n")
+    sites = pc_src.count("refusal_footnotes(refused_tools")
+    named = pc_src.count("refusal_footnotes(refused_tools, surface=footnote_place)")
+    assert sites == named == 2, (post_checks.__name__, sites, named)
     for module in (chat_turn, chat_routes):
-        src = inspect.getsource(module)
-        sites = src.count("refusal_footnotes(refused_tools")
-        named = src.count("refusal_footnotes(refused_tools, surface=")
-        assert sites == named == 2, (module.__name__, sites, named)
-    stream = inspect.getsource(chat_routes)
-    assert stream.count("refusal_footnotes(refused_tools, surface=_footnote_place)") == 2
+        src = inspect.getsource(module).replace("\r\n", "\n")
+        assert src.count("_post_checks.evaluate_post_turn_notes(") == 1, module.__name__
+        assert "footnote_place=" in src, module.__name__
+    stream = inspect.getsource(chat_routes).replace("\r\n", "\n")
+    assert stream.count("footnote_place=_footnote_place,") == 1
     assert "_surface_for(body)" in stream[stream.index("_footnote_place = ("):][:300]
 
 

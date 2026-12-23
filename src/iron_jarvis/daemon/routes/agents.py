@@ -223,6 +223,22 @@ def reload_mcp_pack(d, name: str) -> dict[str, Any]:
     )
 
 
+def _register_reload_mcp_route(app: FastAPI, d) -> None:
+    """Register ``POST /mcp/servers/{name}/reload`` via ``mcp.tools.reload_pack`` (pinned in ``routes/agents.py``)."""
+
+    @app.post("/mcp/servers/{name}/reload")
+    def reload_mcp_server(name: str) -> dict[str, Any]:
+        from ...mcp.tools import reload_pack
+
+        try:
+            r = reload_pack(
+                d.platform, name, home=d.platform.config.home, offer_sign_in=True, persist=d._persist_config
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="no such server")
+        return {"ok": r["ok"], "tools_loaded": r["tools_loaded"], "last_error": r["last_error"]}
+
+
 def _json_list(text: Any) -> list[Any]:
     """A stored JSON list; garbage reads as ``[]`` (v1.435.0: lifted out of
     ``register`` with the agent doors below, which read it too)."""
@@ -1218,7 +1234,7 @@ def register(app: FastAPI, d) -> None:
         }
 
 
-    _agents_mcp.register(app, d)
+    _agents_mcp.register(app, d, register_reload=_register_reload_mcp_route)
 
     @app.post("/agents/{name}/spawn")
     async def spawn_agent_ep(name: str, body: SpawnBody) -> dict[str, Any]:

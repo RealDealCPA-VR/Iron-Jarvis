@@ -772,27 +772,48 @@ def _calls_in(path: Path, func: str) -> set[str]:
     return out
 
 
+def _build_trust_call_args(path: Path, func: str) -> list[dict[str, str]]:
+    """Keyword ``name -> source`` pairs passed to ``build_trust_and_arming_state`` in *func*."""
+    src = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    fn = next(
+        n for n in ast.walk(ast.parse(src))
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == func
+    )
+    out: list[dict[str, str]] = []
+    for n in ast.walk(fn):
+        if (
+            isinstance(n, ast.Call)
+            and getattr(n.func, "id", getattr(n.func, "attr", "")) == "build_trust_and_arming_state"
+        ):
+            out.append({
+                kw.arg: getattr(kw.value, "id", getattr(kw.value, "attr", ""))
+                for kw in n.keywords
+                if kw.arg
+            })
+    return out
+
+
 def test_both_lanes_apply_the_grant_through_the_one_helper():
     """LOCK-STEP PIN: ``run_chat_turn`` (POST /chat) and ``chat_stream``
-    (/chat/stream) each call ``_conversation_grants``. In the POST lane the
-    grant is not observable through behaviour (every armed tool is already
-    its own grant there), so this pin is what keeps that lane from silently
-    dropping the field. Mutation check: delete either call and this goes red.
+    (/chat/stream) each route through ``chat_engine.prep.build_trust_and_arming_state``
+    passing ``conversation_grants_fn=_conversation_grants``, and that shared
+    helper calls ``conversation_grants_fn``."""
+    from iron_jarvis.daemon.chat_engine import prep as prep_mod
 
-    RED TODAY: neither lane calls it.
-    """
+    prep_src = Path(inspect.getsourcefile(prep_mod))
     post_src = Path(inspect.getsourcefile(chat_turn))
     stream_src = Path(inspect.getsourcefile(chat_routes))
-    assert "_conversation_grants" in _calls_in(post_src, "run_chat_turn"), "POST /chat lane"
-    assert "_conversation_grants" in _calls_in(stream_src, "chat_stream"), "/chat/stream lane"
+    assert "conversation_grants_fn" in _calls_in(prep_src, "build_trust_and_arming_state")
+    post_calls = _build_trust_call_args(post_src, "run_chat_turn")
+    stream_calls = _build_trust_call_args(stream_src, "chat_stream")
+    assert any(c.get("conversation_grants_fn") == "_conversation_grants" for c in post_calls), "POST /chat lane"
+    assert any(c.get("conversation_grants_fn") == "_conversation_grants" for c in stream_calls), "/chat/stream lane"
 
 
-def _grant_sinks(path: Path, func: str) -> set[str]:
-    """Names the ``_conversation_grants`` result is UNIONED into inside
-    ``func`` — directly (``x |= {... _conversation_grants(...) ...}`` /
-    ``x.update(...)``) or through one local it was first bound to
-    (``_g = {...}; x |= _g``). A call whose result is discarded or bound to
-    a name nothing reads sinks nowhere."""
+def _grant_sinks(path: Path, func: str, *, call_name: str = "_conversation_grants") -> set[str]:
+    """Names the grant helper's result is UNIONED into inside ``func`` — directly
+    or through one or two local bindings (e.g. ``_t = build_trust_and_arming_state(...);
+    _g = _t.card_grants; card_grants |= _g``)."""
     src = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     fn = next(
         n for n in ast.walk(ast.parse(src))
@@ -802,14 +823,24 @@ def _grant_sinks(path: Path, func: str) -> set[str]:
     def _has_call(node: ast.AST) -> bool:
         return any(
             isinstance(c, ast.Call)
-            and getattr(c.func, "id", getattr(c.func, "attr", "")) == "_conversation_grants"
+            and getattr(c.func, "id", getattr(c.func, "attr", "")) == call_name
             for c in ast.walk(node)
         )
 
     tainted: set[str] = set()
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Assign) and _has_call(n.value):
-            tainted |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+    for _ in range(3):
+        grew = False
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign) and (
+                _has_call(n.value)
+                or any(isinstance(x, ast.Name) and x.id in tainted for x in ast.walk(n.value))
+            ):
+                new = {t.id for t in n.targets if isinstance(t, ast.Name)} - tainted
+                if new:
+                    tainted |= new
+                    grew = True
+        if not grew:
+            break
 
     def _carries(node: ast.AST) -> bool:
         return _has_call(node) or any(
@@ -837,18 +868,27 @@ def _grant_sinks(path: Path, func: str) -> set[str]:
 
 
 def test_both_lanes_union_the_grant_into_the_grant_sets_and_nowhere_else():
-    """Tightens the lock-step pin above (review M6): a lane that CALLS the
-    helper and discards the result (``_unused = {...}``) kept that pin green,
-    and in the POST lane no behaviour shows it. So follow the result: it must
-    be unioned into ``armed_grant`` in both lanes and into ``card_grants`` in
-    the stream lane (strict mode), and never into an ARMING set — a grant
-    never arms."""
+    """Tightens the lock-step pin above (review M6): the shared prep helper
+    unions conversation grants into ``armed_grant`` and nowhere else, both lanes
+    pass ``armed_grant=armed_grant`` into it, the stream lane also unions its
+    ``card_grants`` into ``card_grants``, and neither touches an ARMING set."""
+    from iron_jarvis.daemon.chat_engine import prep as prep_mod
+
+    prep_src = Path(inspect.getsourcefile(prep_mod))
     post_src = Path(inspect.getsourcefile(chat_turn))
     stream_src = Path(inspect.getsourcefile(chat_routes))
-    post = _grant_sinks(post_src, "run_chat_turn")
-    stream = _grant_sinks(stream_src, "chat_stream")
-    assert "armed_grant" in post, f"POST /chat lane drops the grant: sinks={post}"
-    assert {"armed_grant", "card_grants"} <= stream, f"/chat/stream sinks={stream}"
+    prep_sinks = _grant_sinks(prep_src, "build_trust_and_arming_state", call_name="conversation_grants_fn")
+    assert prep_sinks == {"armed_grant"}, f"prep.build_trust_and_arming_state sinks={prep_sinks}"
+
+    post_calls = _build_trust_call_args(post_src, "run_chat_turn")
+    stream_calls = _build_trust_call_args(stream_src, "chat_stream")
+    assert any(c.get("armed_grant") == "armed_grant" for c in post_calls), post_calls
+    assert any(c.get("armed_grant") == "armed_grant" for c in stream_calls), stream_calls
+
+    post = _grant_sinks(post_src, "run_chat_turn", call_name="build_trust_and_arming_state")
+    stream = _grant_sinks(stream_src, "chat_stream", call_name="build_trust_and_arming_state")
+    assert "card_grants" in stream, f"/chat/stream sinks={stream}"
     arming = {"armed", "ask_armed", "tool_specs", "allowed_names", "allowed"}
+    assert not (prep_sinks & arming), f"prep helper arms from a grant: {prep_sinks & arming}"
     assert not (post & arming), f"POST lane arms from a grant: {post & arming}"
     assert not (stream & arming), f"stream lane arms from a grant: {stream & arming}"

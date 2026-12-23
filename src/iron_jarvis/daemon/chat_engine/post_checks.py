@@ -297,6 +297,8 @@ def build_reply_payload(
     step_limit: Any,
     prior_results: list[Any],
     platform: Any,
+    harness_route: dict[str, Any] | None = None,
+    route_order: str = "post",
     post_only_fields: dict[str, Any] | None = None,
     stream_only_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -308,20 +310,39 @@ def build_reply_payload(
     from ...core import auto_approve as _auto
     from .. import chat_turn as _ct
 
+    harness_entry = (
+        harness_route
+        if harness_route is not None
+        else ({"harness": harness.route_info()} if harness is not None else {})
+    )
+    if route_order == "stream":
+        route_head: dict[str, Any] = {
+            "requested": route_requested,
+            "provider": route_provider,
+            "model": route_model,
+            "reason": route_reason,
+            "from": route_from,
+            "why": route_why,
+            "reasoning": route_reasoning,
+        }
+    else:
+        route_head = {
+            "requested": route_requested,
+            "provider": route_provider,
+            "model": route_model,
+            "reason": route_reason,
+            "reasoning": route_reasoning,
+            "from": route_from,
+            "why": route_why,
+        }
     route_obj: dict[str, Any] = {
-        "requested": route_requested,
-        "provider": route_provider,
-        "model": route_model,
-        "reason": route_reason,
-        "reasoning": route_reasoning,
-        "from": route_from,
-        "why": route_why,
+        **route_head,
         "label": _ct.route_label(d.platform, route_provider),
         "text_only": bool(text_only_pick),
         **_egress.route_flags(
             route_provider, getattr(d.platform, "providers", None), str(route_model or "")
         ),
-        **({"harness": harness.route_info()} if harness is not None else {}),
+        **harness_entry,
         **_ct.cut_off_receipt(cut_times, bool(cut_end)),
         **_auto.route_receipt(auto_record),
     }

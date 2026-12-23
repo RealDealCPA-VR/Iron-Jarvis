@@ -1087,7 +1087,8 @@ async def test_every_text_the_look_first_check_handed_the_model_is_in_what_keep_
 
 #: The four files whose model calls hand a reply's or a run's model its
 #: tools: the lookup it writes is checked against what those calls handed.
-_MODEL_CALL_FILES = ("daemon/chat_turn.py", "daemon/routes/chat.py", "daemon/chat_stream.py",
+_MODEL_CALL_FILES = ("daemon/chat_turn.py", "daemon/chat_engine/context.py",
+                     "daemon/routes/chat.py", "daemon/chat_stream.py",
                      "agents/runtime.py")
 
 

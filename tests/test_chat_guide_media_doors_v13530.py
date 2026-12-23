@@ -724,14 +724,18 @@ def test_an_unarmed_app_tool_in_a_real_turn_is_footnoted_in_app_words(app):
 
 
 def test_both_lanes_carry_the_fix_door_and_the_media_line_lock_step():
+    from iron_jarvis.daemon.chat_engine import tool_bookkeeping as tb
+
+    tb_src = inspect.getsource(tb).replace("\r\n", "\n")
+    needle = "door_entries.append(_ct.failure_door_for(tc_name, tc_args, result))"
+    assert tb_src.count(needle) == 1, tb.__name__
+    at = tb_src.index(needle)
+    gate = tb_src.rindex("refused_tools.append((tc_name, label))", 0, at)
+    assert at - gate < 800, f"{tb.__name__}: the fix door drifted from the refusal site"
     for module in (chat_turn, chat_routes):
         src = inspect.getsource(module).replace("\r\n", "\n")
         where = module.__name__
-        needle = "door_entries.append(failure_door_for(tc.name, tc.arguments, result))"
-        assert src.count(needle) == 1, where
-        at = src.index(needle)
-        gate = src.rindex("refused_tools.append((tc.name, _label))", 0, at)
-        assert at - gate < 800, f"{where}: the fix door drifted from the refusal site"
+        assert src.count("_tool_bookkeeping.classify_tool_refusal(") == 1, where
         # Release 12: said through the one builder's Tools section.
         assert src.count("media_unready=_media_unready") == 1, where
         assert src.count("_media_unready = False") == 1, where

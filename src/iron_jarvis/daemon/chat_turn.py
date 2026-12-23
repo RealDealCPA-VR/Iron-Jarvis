@@ -15376,10 +15376,10 @@ async def run_chat_turn(
                 usage_turn=_usage_turn,
                 usage_pending=_usage_pending,
                 tally=_tally,
-                trust_state=_trust_state,
             ),
             ledger=_tally.ledger,  # v1.529.0 (lock-step)
             tally=_tally,  # v1.572.0 (lock-step)
+            reply_trust=reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
         )
 
     async def _billed_await(aw):
@@ -16715,10 +16715,10 @@ async def run_chat_turn(
             usage_turn=_usage_turn,
             usage_pending=_usage_pending,
             tally=_tally,
-            trust_state=_trust_state,
         ),
         ledger=_tally.ledger,  # v1.529.0 (lock-step)
         tally=_tally,  # v1.572.0 (lock-step)
+        reply_trust=reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
     )
     # Third plan CS8: written off the loop; settled immediately so a cancel
     # during post-reply notices never loses the terminal COMPLETED row
@@ -16974,6 +16974,8 @@ async def run_chat_turn(
         step_limit=_step_limit,
         prior_results=_prior_results,
         platform=platform,
+        harness_route={**({"harness": _harness.route_info()} if _harness is not None else {})},
+        route_order="post",
         post_only_fields={
             "attached": len(body.attachments or []),
             "images": len(images),
@@ -16981,7 +16983,6 @@ async def run_chat_turn(
             "thinking": _joined_thinking(_thinking_parts),
         },
     )
-    out["route"].update({**({"harness": _harness.route_info()} if _harness is not None else {})})
     out.update({
         "doors": collect_doors(door_entries),
         "adapted": envelope_adapted,

@@ -6608,10 +6608,10 @@ async def chat_stream(
                     usage_turn=_usage_turn,
                     usage_pending=_usage_pending,
                     tally=_tally,
-                    trust_state=_trust_state,
                 ),
                 ledger=_tally.ledger,  # v1.529.0 (lock-step)
                 tally=_tally,  # v1.572.0 (lock-step)
+                reply_trust=_chat_turn.reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
             )
 
         # THE ROUND BUDGET (v1.247.0) — ONE helper, both lanes. An office
@@ -10054,9 +10054,10 @@ async def chat_stream(
             step_limit=_step_limit,
             prior_results=_prior_results,
             platform=platform,
+            harness_route={**({"harness": _harness.route_info()} if _harness is not None else {})},
+            route_order="stream",
             stream_only_fields=_stream_only,
         )
-        done_frame["route"].update({**({"harness": _harness.route_info()} if _harness is not None else {})})
         done_frame.update({
             "doors": collect_doors(door_entries),
             "adapted": envelope_adapted,
