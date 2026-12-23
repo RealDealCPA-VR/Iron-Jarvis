@@ -10,24 +10,21 @@
 // controls, one primary action), Board is the board itself, and Media is the
 // grid. A state line (loading, offline, empty) is a quiet line, not a box.
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Images, SquareKanban } from "lucide-react";
-import { API_BASE, get, ijToken } from "@/lib/api";
-import { useApi, usePolledApi } from "@/lib/useApi";
-import { useDocumentVisible } from "@/lib/useDocumentVisible";
+import { get } from "@/lib/api";
 import { useEvents } from "@/lib/useEvents";
-import { useReviews } from "@/lib/useReviews";
 import type { SessionView } from "@/lib/types";
-import { Empty, SkeletonRows } from "@/components/ui";
-import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
-import { KanbanBoard } from "@/components/kanban/KanbanBoard";
-import { CodingBoard } from "@/components/kanban/CodingBoard";
-import { ProjectTasks } from "@/components/project/ProjectTasks";
-import { ProjectSchedules } from "@/components/project/ProjectSchedules";
+import {
+  ProjectBoard,
+  ProjectMedia,
+  ProjectTasksView,
+  WORKSPACE_SURFACE_COLUMN,
+  type ProjectSurfaceView,
+} from "@/components/project/ProjectWorkspaceTabs";
 
-export type ProjectSurfaceView = "tasks" | "board" | "media";
+export type { ProjectSurfaceView };
 
 /* ------------------------------------------------- mid-run approvals (P15) */
 
@@ -215,188 +212,14 @@ export function ProjectApprovals({ projectId }: { projectId: string }) {
   );
 }
 
-interface MediaItem {
-  name: string;
-  media: "image" | "video" | "audio" | null;
-  filename: string;
-  url: string;
-}
-
-function mediaSrc(url: string): string {
-  const t = ijToken();
-  const sep = url.includes("?") ? "&" : "?";
-  return `${API_BASE}${url}${t ? `${sep}token=${encodeURIComponent(t)}` : ""}`;
-}
-
-function SurfaceTasks({ projectId, hasRoot }: { projectId: string; hasRoot: boolean }) {
-  const detail = useApi<{ sessions: SessionView[] }>(
-    `/projects/${encodeURIComponent(projectId)}`,
-  );
-  return (
-    <div className="space-y-6">
-      <ProjectTasks
-        projectId={projectId}
-        hasRoot={hasRoot}
-        sessions={detail.data?.sessions ?? []}
-        reloadSessions={detail.reload}
-        bare
-      />
-      {/* v1.169.0: the project's heartbeat — task schedules that run in here,
-          with next fire + last outcome. Renders nothing when there are none. */}
-      <ProjectSchedules projectId={projectId} bare />
-    </div>
-  );
-}
-
-/** The Board surface: the project's coding cards (24-b: the coding work in
- * its folders, said only when there is some) above its agent runs. */
-function SurfaceBoard({ projectId }: { projectId: string }) {
-  return (
-    <div className="space-y-4">
-      <CodingBoard projectId={projectId} embedded />
-      <SurfaceRunsBoard projectId={projectId} />
-    </div>
-  );
-}
-
-function SurfaceRunsBoard({ projectId }: { projectId: string }) {
-  const visible = useDocumentVisible();
-  const { data, error, loading, reload } = usePolledApi<{ sessions: SessionView[] }>(
-    visible ? `/sessions?project_id=${encodeURIComponent(projectId)}` : null,
-    4000,
-  );
-  const sessions = data?.sessions;
-  const reviewsState = useReviews(sessions);
-  const mine = (sessions ?? []).filter((s) => s.project_id === projectId);
-  // v1.354.0 (G59): the user's words ("The board couldn't load. …"), never
-  // "the daemon"; the HTTP code rides the line's title only.
-  if (error && error.status === 0 && mine.length === 0)
-    return (
-      <LoadFailedLine
-        testId="project-board-state"
-        className={`${SURFACE_COLUMN} py-2 text-sm text-zinc-500`}
-        thing="The board"
-        error={error}
-      />
-    );
-  // "No sessions" is a CLAIM and may only be made once a response has landed.
-  // `data` is null until the first /sessions round-trip resolves, so the old
-  // `mine.length === 0` asserted an empty project on every activation of this
-  // surface — the same honesty rule workflows/page.tsx states verbatim:
-  // loading or errored means UNKNOWN, not "you have nothing".
-  // An error is CLAIMED only when there is one. `useDocumentVisible` nulls the
-  // path whenever the tab is hidden, and `useApi` then leaves data null, error
-  // null and loading false — so gating the sentence on `!loading` alone
-  // fabricated an HTTP failure that never happened (and does the same for one
-  // commit on return-to-visible). Trading "you have nothing" for "the daemon
-  // errored" is the same lie wearing a different coat.
-  if (!data)
-    return (
-      <div data-testid="project-board-state" className={SURFACE_COLUMN}>
-        {loading || !error ? (
-          <SkeletonRows rows={3} />
-        ) : (
-          <LoadFailedLine
-            thing="The board"
-            error={error}
-            onRetry={() => {
-              reload();
-              reviewsState.reload();
-            }}
-          />
-        )}
-      </div>
-    );
-  if (mine.length === 0)
-    return (
-      <div data-testid="project-board-state" className={SURFACE_COLUMN}>
-        <Empty icon={<SquareKanban size={22} />}>
-          No sessions in this project yet. Run a task from the Tasks tab.
-        </Empty>
-      </div>
-    );
-  return (
-    <KanbanBoard
-      sessions={mine}
-      reviews={reviewsState.reviews}
-      reload={() => {
-        reload();
-        reviewsState.reload();
-      }}
-      projectId={projectId}
-    />
-  );
-}
-
-function SurfaceMedia({ projectId }: { projectId: string }) {
-  const { data, loading, error, reload } = useApi<{ items: MediaItem[] }>(
-    `/creative/items?project_id=${encodeURIComponent(projectId)}&limit=200`,
-  );
-  const items = data?.items ?? [];
-  return (
-    <section data-testid="project-media" aria-label="Media">
-      {items.length > 0 && (
-        <p className="mb-2 text-[12px] text-zinc-500">
-          {items.length} item{items.length === 1 ? "" : "s"}
-        </p>
-      )}
-      {loading && !data ? (
-        <SkeletonRows rows={3} />
-      ) : error && error.status === 0 ? (
-        <LoadFailedLine thing="Media" error={error} />
-      ) : !data ? (
-        // Same unknown-guard as the Board, and for the same reason: `items`
-        // is `data?.items ?? []`, so a 500/404 used to fall straight through
-        // to "No media in this project yet" — a claim about the project made
-        // from a failed request. No response in hand means UNKNOWN.
-        error ? (
-          <LoadFailedLine thing="Media" error={error} onRetry={reload} />
-        ) : (
-          <SkeletonRows rows={3} />
-        )
-      ) : items.length === 0 ? (
-        <Empty icon={<Images size={22} />}>
-          No media in this project yet. Media made in this project&apos;s chat,
-          or by a project task, lands here.
-        </Empty>
-      ) : (
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
-          {items.map((m) => (
-            <Link
-              key={m.name}
-              href="/creative"
-              title={m.filename}
-              className="group relative block overflow-hidden rounded-xl border border-white/[0.06] bg-ink-900/60"
-            >
-              {m.media === "image" ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={mediaSrc(m.url)}
-                  alt={m.filename}
-                  className="aspect-square w-full object-cover transition-transform group-hover:scale-[1.03]"
-                />
-              ) : (
-                <div className="grid aspect-square w-full place-items-center text-[11px] text-zinc-500">
-                  {m.media ?? "file"}
-                </div>
-              )}
-            </Link>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
 /** The chat transcript's reading column (app/chat/page.tsx: the transcript's
  *  `max-w-[760px]`). Tasks and Media read in it too, so switching tabs keeps
  *  the reading line (v1.329.0, calm chat W6 H1). */
-export const SURFACE_COLUMN = "mx-auto w-full max-w-[760px]";
+export const SURFACE_COLUMN = WORKSPACE_SURFACE_COLUMN;
 
 /** One project surface, selected by `view`, rendered in the chat column.
- *  v1.329.0 (W6 H1): Tasks and Media sit in the chat's centred column. The
- *  Board keeps the full width for its columns (a four- or five-column board
- *  in 760px is cramped); its empty and loading states sit in the column. */
+ *  Phase 4B (v1.793.0): delegates to the unified `ProjectWorkspaceTabs`
+ *  primitives so Chat's project surface and `/projects/[id]` stay in lock-step. */
 export function ProjectSurface({
   projectId,
   hasRoot,
@@ -414,13 +237,15 @@ export function ProjectSurface({
     >
       {/* A paused task's ask outranks the surface it interrupted — it rides
           EVERY view, because the run keeps waiting whichever tab you're on. */}
-      <ProjectApprovals projectId={projectId} />
+      <Fragment key={`approvals-${projectId}`}>
+        <ProjectApprovals projectId={projectId} />
+      </Fragment>
       {view === "tasks" ? (
-        <SurfaceTasks projectId={projectId} hasRoot={hasRoot} />
+        <ProjectTasksView key={`tasks-${projectId}`} projectId={projectId} hasRoot={hasRoot} bare />
       ) : view === "board" ? (
-        <SurfaceBoard projectId={projectId} />
+        <ProjectBoard key={`board-${projectId}`} projectId={projectId} bare />
       ) : (
-        <SurfaceMedia projectId={projectId} />
+        <ProjectMedia key={`media-${projectId}`} projectId={projectId} bare />
       )}
     </div>
   );

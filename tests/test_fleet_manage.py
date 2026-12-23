@@ -131,14 +131,18 @@ def test_removing_an_unknown_node_is_404(client):
 
 def test_the_fleet_page_now_calls_patch_and_delete():
     """The whole defect was a UI that never called these. Assert the page wires
-    them, so a refactor that drops the controls fails here rather than silently
-    returning the fleet to add-only."""
+    them (via the shared ModelServerEditForm in Phase 4B), so a refactor that
+    drops the controls fails here rather than silently returning the fleet to
+    add-only."""
     from pathlib import Path
 
-    src = Path(__file__).resolve().parents[1] / "dashboard" / "app" / "fleet" / "page.tsx"
-    text = src.read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1] / "dashboard"
+    text = (root / "app" / "fleet" / "page.tsx").read_text(encoding="utf-8")
+    panel = (root / "components" / "fleet" / "ModelServersPanel.tsx").read_text(encoding="utf-8")
     assert "/fleet/nodes/${encodeURIComponent(node.id)}" in text
-    assert "patch(" in text and "del<" in text
+    assert "del<" in text
+    assert "<ModelServerEditForm" in text
+    assert "patch(`/fleet/nodes/${encodeURIComponent(nodeId)}`" in panel
     assert "ConfirmButton" in text, "removal must be confirm-gated"
 
 
@@ -303,16 +307,16 @@ def test_the_config_seeded_endpoint_is_listed_like_any_other(client):
 
 
 def test_the_connections_page_lists_seeded_endpoints():
-    """Pin the filter itself — this is the line that hid the seeded slot."""
+    """Pin the filter itself — this is the line that hid the seeded slot
+    (now in the shared ModelServersPanel mounted by ConnectionsPage)."""
     from pathlib import Path
 
-    page = (
-        Path(__file__).resolve().parents[1]
-        / "dashboard" / "components" / "settings" / "pages" / "ConnectionsPage.tsx"
-    )
-    text = page.read_text(encoding="utf-8")
-    assert 'n.source === "user" || n.source === "config"' in text
-    assert "click to rename" in text
+    root = Path(__file__).resolve().parents[1] / "dashboard"
+    conn = (root / "components" / "settings" / "pages" / "ConnectionsPage.tsx").read_text(encoding="utf-8")
+    panel = (root / "components" / "fleet" / "ModelServersPanel.tsx").read_text(encoding="utf-8")
+    assert "<ModelServersPanel" in conn
+    assert 'n.source === "user" || n.source === "config"' in panel
+    assert "click to edit name, address or key" in panel
 
 
 

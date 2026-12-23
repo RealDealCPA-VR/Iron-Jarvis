@@ -9,7 +9,7 @@
 // The Board tab is the ONLY thing that polls /sessions, and only while active.
 
 import dynamic from "next/dynamic";
-import { Suspense, use, useEffect, useState, type ReactNode } from "react";
+import { Suspense, use, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -18,7 +18,6 @@ import {
   ArchiveRestore,
   ArrowLeft,
   ArrowUp,
-  Bot,
   Check,
   ChevronDown,
   Database,
@@ -26,38 +25,27 @@ import {
   Cpu,
   Folder,
   FolderOpen,
-  History,
-  Images,
   MessageSquare,
-  Music,
   Pencil,
-  Play,
   RotateCw,
   Sparkles,
-  SquareKanban,
   Trash2,
   Users,
   Zap,
   ZapOff,
   X,
 } from "lucide-react";
-import { useApi, usePolledApi } from "@/lib/useApi";
+import { useApi } from "@/lib/useApi";
 import { useModels } from "@/lib/useModels";
-import { useDocumentVisible } from "@/lib/useDocumentVisible";
-import { patch, post, del, ApiError, API_BASE, ijToken } from "@/lib/api";
-import { useReviews } from "@/lib/useReviews";
-import { ProjectTasks } from "@/components/project/ProjectTasks";
+import { patch, post, del, ApiError } from "@/lib/api";
 import { ProjectApprovals } from "@/components/project/ProjectSurfaces";
+import {
+  PROJECT_WORKSPACE_TABS,
+  ProjectWorkspaceTabs,
+  type ProjectWorkspaceTab,
+} from "@/components/project/ProjectWorkspaceTabs";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 
-const KanbanBoard = dynamic(
-  () => import("@/components/kanban/KanbanBoard").then((m) => ({ default: m.KanbanBoard })),
-  { ssr: false, loading: () => <SkeletonRows rows={3} /> },
-);
-const CodingBoard = dynamic(
-  () => import("@/components/kanban/CodingBoard").then((m) => ({ default: m.CodingBoard })),
-  { ssr: false, loading: () => <SkeletonRows rows={3} /> },
-);
 const KnowledgePanel = dynamic(
   () => import("@/components/project/KnowledgePanel").then((m) => ({ default: m.KnowledgePanel })),
   { ssr: false },
@@ -81,12 +69,8 @@ import {
 import { PageShell, Reveal } from "@/components/motion";
 import { timeAgo } from "@/lib/format";
 import { missionPath } from "@/lib/mission";
-import { sessionHref } from "@/lib/missionLinks";
-import { ProjectCodingSessions } from "@/components/projects/ProjectCodingSessions";
 // v1.499.0 (leap 3, Phase 3): "Client: Hartleys" when the folder is a client's.
 import { ClientOfFolder } from "@/components/clients/ClientPage";
-// Next leaps 04-c: the Activity tab shows the open items of the project's folder.
-import { ProjectOpenItems } from "@/components/work/WhereThingsStand";
 import { modelPickTitle, modelPickWords } from "@/lib/onboarding";
 
 /** GET /projects/{id} → the project (plus workspace fields) and recent sessions. */
@@ -111,13 +95,7 @@ interface ProjectDetail {
 // surface (full streaming, tool cards, voice) with this project selected in
 // its panel — the header's "Open in Chat" button (and a ?tab=chat redirect
 // for old links) leads there. The hub keeps the management surfaces.
-type TabId = "tasks" | "board" | "media" | "activity";
-const TABS: { id: TabId; label: string; icon: ReactNode }[] = [
-  { id: "tasks", label: "Tasks", icon: <Bot size={14} /> },
-  { id: "board", label: "Board", icon: <SquareKanban size={14} /> },
-  { id: "media", label: "Media", icon: <Images size={14} /> },
-  { id: "activity", label: "Activity", icon: <History size={14} /> },
-];
+type TabId = ProjectWorkspaceTab;
 
 /** Inline scoped Project Chat composer + recent chats in this project
  *  (Claude-Projects-style unified workspace: start chatting right on the
@@ -220,85 +198,6 @@ function ProjectChatStarter({
 }
 
 /** One media artifact from GET /creative/items?project_id=…. */
-interface ProjectMediaItem {
-  name: string;
-  media: "image" | "video" | "audio" | null;
-  filename: string;
-  url: string;
-  created_at: string | null;
-}
-
-/** Media tags can't send the Authorization header — the token rides as ?token=. */
-function mediaSrc(url: string): string {
-  const t = ijToken();
-  const sep = url.includes("?") ? "&" : "?";
-  return `${API_BASE}${url}${t ? `${sep}token=${encodeURIComponent(t)}` : ""}`;
-}
-
-/** The project's CREATIONS — every generation tagged to this project (studio,
- *  pixio, task outputs) via the artifact spine. Ties Creative into the workspace. */
-function ProjectMedia({ projectId }: { projectId: string }) {
-  const { data, loading, error, reload } = useApi<{ items: ProjectMediaItem[] }>(
-    `/creative/items?project_id=${encodeURIComponent(projectId)}&limit=200`,
-  );
-  const items = data?.items ?? [];
-  return (
-    <Card title={items.length ? `Media · ${items.length}` : "Media"} icon={<Images size={15} />}>
-      {loading && !data ? (
-        <SkeletonRows rows={3} />
-      ) : error && error.status === 0 ? (
-        // v1.354.0 (G59): the user's words, never "the daemon".
-        <LoadFailedLine thing="Media" error={error} />
-      ) : !data ? (
-        // The same unknown-guard the Board and Activity carry, and for the same
-        // reason: `items` is `data?.items ?? []`, so a 500/404 fell straight
-        // past the loading branch and the status-0 branch into "No media in
-        // this project yet" — a claim about the PROJECT made from a failed
-        // request. No response in hand means UNKNOWN, never "you have nothing".
-        // The error is named only when there IS one; otherwise this is still
-        // honestly loading-shaped.
-        error ? (
-          <LoadFailedLine thing="Media" error={error} onRetry={reload} />
-        ) : (
-          <SkeletonRows rows={3} />
-        )
-      ) : items.length === 0 ? (
-        <Empty icon={<Images size={22} />}>
-          No media in this project yet — generate something in Creative (or run a media task) while
-          this project is active, and it lands here.
-        </Empty>
-      ) : (
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
-          {items.map((m) => (
-            <Link
-              key={m.name}
-              href="/creative"
-              title={m.filename}
-              className="group block overflow-hidden rounded-lg border border-white/10 transition-colors hover:border-accent/40"
-            >
-              {m.media === "image" ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={mediaSrc(m.url)}
-                  alt={m.filename}
-                  className="aspect-square w-full object-cover"
-                />
-              ) : (
-                <div className="flex aspect-square w-full items-center justify-center bg-white/[0.06] text-zinc-400">
-                  {m.media === "video" ? <Play size={20} /> : <Music size={18} />}
-                </div>
-              )}
-              <div className="truncate px-1.5 py-1 text-[10px] text-zinc-500" title={m.filename}>
-                {m.filename}
-              </div>
-            </Link>
-          ))}
-        </div>
-      )}
-    </Card>
-  );
-}
-
 const BTN_PILL =
   "inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/[0.08] px-2.5 py-1 text-xs font-medium text-accent-soft transition-colors hover:bg-accent/[0.14] disabled:opacity-50";
 const BTN_GHOST =
@@ -328,141 +227,6 @@ function ActiveBadge() {
       <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse-glow shadow-[0_0_8px_2px_rgb(var(--accent-rgb)/0.55)]" />
       Active
     </span>
-  );
-}
-
-/** The project's Board tab: its coding cards (24-b: the coding work in the
- * project's folders, said only when there is some) above its agent runs. */
-function ProjectBoard({ projectId }: { projectId: string }) {
-  return (
-    <div className="space-y-4">
-      <CodingBoard projectId={projectId} embedded />
-      <ProjectRunsBoard projectId={projectId} />
-    </div>
-  );
-}
-
-/** The per-project Kanban — mounted ONLY while the Board tab is active, so a
- * hidden tab never 4s-polls /sessions. */
-function ProjectRunsBoard({ projectId }: { projectId: string }) {
-  // Scoped to this project (cost scales with the project, not all history) and
-  // paused while the tab is hidden. Null path stops the poll but keeps the last
-  // data, so the board renders identically on return.
-  const visible = useDocumentVisible();
-  const { data, error, loading, reload } = usePolledApi<{ sessions: SessionView[] }>(
-    visible ? `/sessions?project_id=${encodeURIComponent(projectId)}` : null,
-    4000,
-  );
-  const sessions = data?.sessions;
-  const reviewsState = useReviews(sessions);
-  const list = sessions ?? [];
-  const mine = list.filter((s) => s.project_id === projectId);
-  const offline = error && error.status === 0;
-
-  function refreshAll() {
-    reload();
-    reviewsState.reload();
-  }
-
-  if (offline && list.length === 0)
-    return (
-      <Card title="Board" icon={<SquareKanban size={15} />}>
-        <LoadFailedLine thing="The board" error={error} />
-      </Card>
-    );
-  // "No sessions in this project yet" is a CLAIM about the project, and it may
-  // only be made once a response has landed. `usePolledApi`'s data is null
-  // until the first /sessions round-trip resolves — and this component mounts
-  // on every Board-tab activation — so the old unguarded `mine.length === 0`
-  // asserted an empty project while the truth was still UNKNOWN. Same rule the
-  // workflows page states verbatim: loading or errored is not "you have nothing".
-  // And an ERROR is only claimed when there IS one: the poll path is null while
-  // the tab is hidden, so `useApi` sits at data=null/error=null/loading=false —
-  // gating the sentence on `!loading` alone fabricated an HTTP failure that
-  // never happened, which is the same lie in a different coat.
-  if (!data)
-    return (
-      <Card title="Board" icon={<SquareKanban size={15} />}>
-        {loading || !error ? (
-          <SkeletonRows rows={3} />
-        ) : (
-          <LoadFailedLine thing="The board" error={error} onRetry={refreshAll} />
-        )}
-      </Card>
-    );
-  if (mine.length === 0)
-    return (
-      <Card title="Board" icon={<SquareKanban size={15} />}>
-        <Empty icon={<SquareKanban size={22} />}>
-          No sessions in this project yet — run a task, or start a chat.
-        </Empty>
-      </Card>
-    );
-  // KanbanBoard filters to projectId itself; pass the full list so its lane math
-  // stays identical to the standalone page.
-  return (
-    <KanbanBoard
-      sessions={list}
-      reviews={reviewsState.reviews}
-      reload={refreshAll}
-      projectId={projectId}
-    />
-  );
-}
-
-/** Live recent activity for the project — polls /sessions (like the Board) so
- *  it never diverges from the Board's freshness or count. */
-function ActivityList({ projectId }: { projectId: string }) {
-  // Same scoped + visibility-paused poll as the Board so the two never diverge.
-  const visible = useDocumentVisible();
-  const { data, error, loading, reload } = usePolledApi<{ sessions: SessionView[] }>(
-    visible ? `/sessions?project_id=${encodeURIComponent(projectId)}` : null,
-    4000,
-  );
-  const sessions = (data?.sessions ?? [])
-    .filter((s) => s.project_id === projectId)
-    .slice(0, 40);
-  return (
-    <Card
-      title={sessions.length ? `Recent activity · ${sessions.length}` : "Recent activity"}
-      icon={<History size={15} />}
-    >
-      {/* Same honesty guard as the Board — and this one never even looked at
-          `error`, so it asserted an empty project while OFFLINE too. No error
-          is claimed unless one exists: a hidden tab nulls the path, leaving
-          data/error null with loading false. */}
-      {!data ? (
-        loading || !error ? (
-          <SkeletonRows rows={3} />
-        ) : (
-          <LoadFailedLine thing="Recent activity" error={error} onRetry={reload} />
-        )
-      ) : sessions.length === 0 ? (
-        <Empty icon={<History size={22} />}>
-          No sessions in this project yet — run a task or start a chat.
-        </Empty>
-      ) : (
-        <ul className="space-y-1.5">
-          {sessions.map((s) => (
-            <li key={s.id}>
-              <Link
-                // v1.309.0: a mission opens on this project's mission screen
-                // (its objective, its team, its result); a plain run keeps
-                // its session page.
-                href={sessionHref(s)}
-                className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.05] bg-white/[0.02] px-3 py-2 transition-colors hover:border-accent/25 hover:bg-white/[0.04]"
-              >
-                <span className="min-w-0 truncate text-xs text-zinc-300">{s.task || s.id}</span>
-                <span className="flex shrink-0 items-center gap-2">
-                  <Badge value={s.status} />
-                  <span className="text-[11px] text-zinc-600">{timeAgo(s.created_at)}</span>
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
   );
 }
 
@@ -555,7 +319,7 @@ function ProjectWorkspaceInner({
   const TAB_KEY = `ij.project.${id}.tab`;
   const urlTab = searchParams.get("tab");
   const paramTab =
-    urlTab && TABS.some((t) => t.id === urlTab) ? (urlTab as TabId) : null;
+    urlTab && PROJECT_WORKSPACE_TABS.some((t) => t.id === urlTab) ? (urlTab as TabId) : null;
   const [tab, setTab] = useState<TabId>(paramTab ?? "tasks");
   // Old ?tab=chat deep links (the chat used to be a tab here) land in the main
   // chat scoped to this project — same conversation, full-featured surface.
@@ -572,9 +336,10 @@ function ProjectWorkspaceInner({
     }
     try {
       const s = window.localStorage.getItem(TAB_KEY);
-      if (s && TABS.some((t) => t.id === s)) setTab(s as TabId);
+      if (s && PROJECT_WORKSPACE_TABS.some((t) => t.id === s)) setTab(s as TabId);
+      else setTab("tasks");
     } catch {
-      /* ignore */
+      setTab("tasks");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, urlTab]);
@@ -1129,102 +894,53 @@ function ProjectWorkspaceInner({
               without a renderer here the ask reached nobody at all. */}
           <ProjectApprovals projectId={id} />
 
-          {/* -------------------------------------------------- tab bar */}
+          {/* --------------------------------------- unified workspace tabs */}
           <Reveal>
-            <div className="flex items-center gap-1 border-b hairline">
-              {TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => chooseTab(t.id)}
-                  aria-pressed={tab === t.id}
-                  className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2 text-sm font-medium transition-colors ${
-                    tab === t.id
-                      ? "border-accent text-accent-soft"
-                      : "border-transparent text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  {t.icon}
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </Reveal>
-
-          {/* -------------------------------------------------- content */}
-          <Reveal>
-            <div className={showRail ? "grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]" : ""}>
-              <div className="min-w-0">
-                {/* An archived project is closed out — don't quietly spawn NEW
-                    tasks into it. Its past work (Board/Activity) stays
-                    readable; running work needs an explicit unarchive. */}
-                {archived && tab === "tasks" ? (
-                  <Card>
-                    <Empty icon={<Archive size={22} />}>
-                      <div className="space-y-3 text-center">
-                        <p>
-                          This project is archived — unarchive it to start new
-                          tasks here.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => void setStatus("active")}
-                          disabled={savingField === "status"}
-                          className={BTN_PILL}
-                        >
-                          {savingField === "status" ? (
-                            <LoaderInline label="…" />
-                          ) : (
-                            <>
-                              <ArchiveRestore size={13} /> Unarchive project
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </Empty>
-                  </Card>
-                ) : (
-                  tab === "tasks" && (
-                    <>
-                      <ProjectChatStarter
-                        projectId={id}
-                        projectName={project.name}
-                        archived={archived}
-                      />
-                      <ProjectTasks
-                        projectId={id}
-                        hasRoot={!!project.root}
-                        sessions={detail.data?.sessions ?? []}
-                        reloadSessions={detail.reload}
-                        // v1.309.0: the header's team read, handed down so
-                        // "Assign to" offers the team first without a second
-                        // GET of the same path (null until it lands / on 404).
-                        team={teamApi.data ? (teamApi.data.team ?? []) : null}
-                      />
-                    </>
-                  )
-                )}
-                {tab === "board" && (
-                  // v1.414.0: the project's coding sessions (Chat › Code and
-                  // Build › Code, found by folder) above its board — nothing
-                  // at all when it has none.
-                  <div className="space-y-4">
-                    <ProjectCodingSessions items={detail.data?.coding_sessions} />
-                    <ProjectBoard projectId={id} />
-                  </div>
-                )}
-                {tab === "media" && <ProjectMedia projectId={id} />}
-                {tab === "activity" && (
-                  // 04-c: what is still open in the project's folder (read once
-                  // when the tab opens, never polled; nothing when nothing is
-                  // open), above its recent activity.
-                  <div className="space-y-4">
-                    <ProjectOpenItems projectId={id} />
-                    <ActivityList projectId={id} />
-                  </div>
-                )}
-              </div>
-              {showRail && (
+            <ProjectWorkspaceTabs
+              projectId={id}
+              hasRoot={!!project.root}
+              tab={tab}
+              onChooseTab={chooseTab}
+              archived={archived}
+              archivedTasksContent={
+                <Card>
+                  <Empty icon={<Archive size={22} />}>
+                    <div className="space-y-3 text-center">
+                      <p>
+                        This project is archived — unarchive it to start new
+                        tasks here.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void setStatus("active")}
+                        disabled={savingField === "status"}
+                        className={BTN_PILL}
+                      >
+                        {savingField === "status" ? (
+                          <LoaderInline label="…" />
+                        ) : (
+                          <>
+                            <ArchiveRestore size={13} /> Unarchive project
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </Empty>
+                </Card>
+              }
+              chatStarter={
+                <ProjectChatStarter
+                  projectId={id}
+                  projectName={project.name}
+                  archived={archived}
+                />
+              }
+              sessions={detail.data?.sessions ?? []}
+              reloadSessions={detail.reload}
+              team={teamApi.data ? (teamApi.data.team ?? []) : null}
+              codingSessions={detail.data?.coding_sessions}
+              rightRail={
+                showRail ? (
                 <aside className="min-w-0 space-y-4">
                   {/* Persistent Instructions card (moved out of bloated header stack) */}
                   <div
@@ -1381,8 +1097,9 @@ function ProjectWorkspaceInner({
 
                   <KnowledgePanel projectId={id} />
                 </aside>
-              )}
-            </div>
+                ) : undefined
+              }
+            />
           </Reveal>
         </>
       ) : null}

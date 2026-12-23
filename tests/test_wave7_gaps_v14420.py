@@ -291,7 +291,7 @@ def test_the_watcher_line_is_what_a_watcher_really_does():
     i = src.index("def add_backlog")
     assert "it never spawns a session" in src[i:i + 1500]
     # v1.506.0 (north-star 8.4): the Autonomy queue is headed "Suggestions".
-    assert "Autonomy → Suggestions" in _read("dashboard/app/sentinels/page.tsx")
+    assert "Autonomy → Suggestions" in _read("dashboard/components/reflex/WatchersPanel.tsx")
     assert {s.key: s.label for s in schema.SETTINGS}["sentinels_enabled"] == "Folder watchers"
     assert Config.model_fields["sentinels_enabled"].default is False
     line = _line("watcher_suggests")

@@ -57,6 +57,7 @@ import {
   X,
 } from "lucide-react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { SourcesDoor } from "@/components/tools/AddPack";
 import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
 import { PopularPlugins, type PopularPluginItem } from "@/components/plugins/PopularPlugins";
@@ -210,6 +211,7 @@ export function PluginsList() {
   const [exportErr, setExportErr] = useState<string | null>(null);
   const [openCatalogId, setOpenCatalogId] = useState<string | null>(null);
   const [prefillTarget, setPrefillTarget] = useState<string>("");
+  const [importOpen, setImportOpen] = useState(false);
   /** The lines a press adds, under the list. */
   const saidRef = useRef<HTMLDivElement | null>(null);
 
@@ -612,6 +614,13 @@ export function PluginsList() {
             {EXPORT_BUNDLE_BUTTON}
           </button>
           <Link
+            href="/skills"
+            data-testid="plugins-open-skills"
+            className="btn-ghost btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            Skills
+          </Link>
+          <Link
             href="/tools"
             data-testid="plugins-open-tools"
             className="btn-ghost btn-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
@@ -995,6 +1004,21 @@ export function PluginsList() {
           onOpenedCatalog={() => setOpenCatalogId(null)}
         />
       )}
+      <details
+        open={importOpen}
+        onToggle={(e) => setImportOpen(e.currentTarget.open)}
+        data-testid="plugins-import-drawer"
+        className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3"
+      >
+        <summary className="cursor-pointer select-none text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200">
+          Import tools from Claude Desktop, Cursor &amp; other apps
+        </summary>
+        {importOpen && (
+          <div className="mt-3">
+            <SourcesDoor onAdded={() => void load()} />
+          </div>
+        )}
+      </details>
       {openScreen && (
         <PluginScreenFrame screen={openScreen} onClose={() => setOpenScreen(null)} />
       )}

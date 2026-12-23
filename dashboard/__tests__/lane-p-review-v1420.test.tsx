@@ -319,20 +319,19 @@ describe("the mission receipt after a failover", () => {
 
 /* ------------------------------------------------------------------ 4 */
 
-// v1.455.0 (readiness Wave H item 31, moved on purpose): the Model servers
-// page's own add form is retired for the ONE form on Settings › Connections;
-// that form now carries the review's rule — the key is on the server BEFORE
-// it is detected again (pinned in tests/test_wave_h_connections_v1455.py and
-// wave-h-connections-rows-v1455.test.tsx). Here: the page links there.
+// Phase 4B (v1.793.0): /fleet and Settings › Connections share ONE
+// <ModelServersPanel /> component (no duplicated form, and the key is vaulted
+// and attached before re-detecting).
 describe("the Fleet key", () => {
-  it("lives on the one form now: the Model servers page links to it", async () => {
+  it("lives on the one shared ModelServersPanel form mounted inline on /fleet", async () => {
     H.gets["/fleet"] = { nodes: [] };
     H.gets["/fleet/usage"] = {};
     window.history.replaceState({}, "", "/fleet");
     render(<FleetPage />);
-    const link = await screen.findByTestId("fleet-add-link");
-    expect(link.querySelector("a")?.getAttribute("href")).toBe("/connections?focus=endpoints");
+    expect(await screen.findByTestId("model-servers-panel")).toBeTruthy();
     expect(screen.queryByTestId("fleet-add-key")).toBeNull();
+    fireEvent.click(screen.getByTestId("fleet-add-toggle"));
+    expect(screen.getByTestId("model-server-add-key")).toBeTruthy();
   });
 });
 

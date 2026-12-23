@@ -164,7 +164,7 @@ const src = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8").repl
 describe("ease item 73's one-line wordings", () => {
   // [file, the new words, the old words that must be gone]
   const ROWS: [string, string, string][] = [
-    ["app/self-dev/page.tsx", '"/settings?focus=self_dev_enabled"', "Open Settings → Advanced"],
+    ["components/improvements/SelfDevPanel.tsx", '"/settings?focus=self_dev_enabled"', "Open Settings → Advanced"],
     ["app/autonomy/page.tsx", "Goals Jarvis works toward on its own, and the switch that stops it all.", "Motivation Layer —"],
     ["lib/nav.ts", "Watch a folder and get a suggestion when files change.", "Always-on watchers"],
     ["components/TitleBar.tsx", 'aria-label="Iron Jarvis: Home"', "Iron Jarvis — Overview"],

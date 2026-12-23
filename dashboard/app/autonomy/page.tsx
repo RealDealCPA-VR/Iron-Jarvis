@@ -1,6 +1,7 @@
 "use client";
 
 import { RehearseFirstLine } from "@/components/RehearseFirstLine";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -646,11 +647,28 @@ export default function AutonomyPage() {
           state — Proposals beside the morning briefing (PageGrid, 2 columns at
           lg; one column on a phone). */}
       <PageGrid cols={2}>
-        {/* Proposals queue */}
+        {/* Suggestions queue */}
         <Reveal>
           <Card
             title={`Suggestions${pending.length ? ` · ${pending.length}` : ""}`}
             icon={<Inbox size={15} />}
+            right={
+              <Link
+                href="/improvements"
+                data-testid="autonomy-improvements-link"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-white/20 hover:text-zinc-100"
+              >
+                <span>Improvements</span>
+                {pending.length > 0 && (
+                  <span
+                    data-testid="autonomy-improvements-count"
+                    className="rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] font-semibold text-accent-soft"
+                  >
+                    {pending.length}
+                  </span>
+                )}
+              </Link>
+            }
           >
             {/* 03-d: the question shows where its Reject was pressed, and
                 takes the focus (components/improvements/AskStopLine). */}
@@ -770,128 +788,17 @@ export default function AutonomyPage() {
         </Reveal>
       </PageGrid>
 
-      {/* Goals from Chat (v1.208.0) — the contract-and-breaker goals: what each
-          goal is bound to, what it has spent against what you allowed, and the
-          controls per state. Live-refreshed on goal.* events. v1.316.0 (UX wave
-          4): they sit BELOW the on/off state and Proposals — a person first
-          needs to know whether autonomy is on and what waits on them. */}
+      {/* Phase 4B (v1.793.0): ONE calm unified Goals section backing both
+          contract/chat goals (/goals) and check-in goals (/autonomy/goals),
+          followed immediately by New goal and Starter goals. */}
       <Reveal>
-        <GoalsSection />
-      </Reveal>
-
-      {/* Standing grants (v1.299.0) — every "Always allow exactly this",
-          revocable. Renders nothing on a daemon without /grants. */}
-      <Reveal>
-        <StandingGrants />
-      </Reveal>
-
-      {/* v1.316.0: one place for the simple kind of goal — its list, its
-          form and the starters as consecutive cards (stacked, so each keeps the
-          full width its own inner grid was laid out for). */}
-      {/* Simple goals (the /autonomy/goals records). v1.316.0 (UX wave 4):
-          was "Standing goals", a second thing called goals with no word on
-          how it differs from Goals from Chat. NOT "Suggest-only goals":
-          the per-goal dial offers Act (low-risk)/Act (all), so that title
-          would be false. The list, its form and the starters now sit
-          together as consecutive cards. */}
-      <Reveal>
-        <Card
-          title={`Simple goals${goalList.length ? ` · ${goalList.length}` : ""}`}
-          icon={<Target size={15} />}
-        >
-          {/* How these differ from Goals from Chat — checked against the
-              engine: a simple goal is read on every check-in
-              (motivation/engine.py); its dial is capped by the page's own
-              setting (effective_level) and "suggest" never acts; a Chat goal
-              is a contract record with its own budget and verifier
-              (goals/models.py). */}
-          <p className="mb-3 max-w-3xl text-xs leading-relaxed text-zinc-500">
-            A sentence Iron Jarvis keeps in mind each time it checks in. Set to
-            Suggest only, it proposes a next step for you to approve; a goal set
-            to Act may take some steps itself (never a high-risk one), within
-            the overall autonomy setting and budget. Goals made in Chat are
-            different — each has its
-            own contract, budget and finish check, and is listed under Goals
-            from Chat.
-          </p>
-          {goals.loading && !goals.data ? (
-            <SkeletonRows rows={4} />
-          ) : goals.error && goals.error.status !== 0 ? (
-            <LoadFailedLine
-              thing="Simple goals"
-              error={goals.error}
-              onRetry={goals.reload}
-              testId="autonomy-goals-failed"
-            />
-          ) : goalList.length === 0 ? (
-            // v1.316.0: names the form instead of pointing — it said "Add one
-            // above" while the form sat below it. One quiet line (like Goals
-            // from Chat's): the form is the very next card, and a tall empty
-            // panel only pushed it down.
-            <p className="text-sm text-zinc-500">
-              No simple goals yet. Write one in New goal or pick a starter —
-              Iron Jarvis will keep it in mind and (within its settings and
-              budget) work toward it.
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {goalList.map((g) => (
-                <div
-                  key={g.id}
-                  className="rounded-xl border border-white/[0.06] bg-white/[0.015] px-4 py-3"
-                >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge value={g.status} tone={statusTone(g.status)} />
-                        <span className="text-[11px] uppercase tracking-wide text-zinc-600">
-                          {g.category} ·{" "}
-                          <span title={`P${g.priority}`}>{priorityWord(g.priority)} priority</span>
-                        </span>
-                      </div>
-                      <p className="mt-1.5 text-sm text-zinc-200">{g.text}</p>
-                      <div className="mt-1.5 text-[11px] text-zinc-600">
-                        {count(g.actions_taken)}/{count(g.action_budget)} actions ·{" "}
-                        {count(g.tokens_spent)}/{count(g.spend_budget)} tokens
-                        {g.last_acted_at ? ` · acted ${timeAgo(g.last_acted_at)}` : ""}
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      {/* Per-goal autonomy dial */}
-                      <select
-                        value={g.autonomy_level}
-                        onChange={(e) =>
-                          patchGoal(g.id, { autonomy_level: e.target.value })
-                        }
-                        title="Per-goal autonomy dial"
-                        className="field !w-auto !py-1 text-xs"
-                      >
-                        {AUTONOMY_LEVELS.map((lvl) => (
-                          <option key={lvl} value={lvl}>
-                            {LEVEL_LABEL[lvl]}
-                          </option>
-                        ))}
-                      </select>
-                      {/* Status */}
-                      <select
-                        value={g.status}
-                        onChange={(e) => patchGoal(g.id, { status: e.target.value })}
-                        title="Goal status"
-                        className="field !w-auto !py-1 text-xs"
-                      >
-                        {GOAL_STATUSES.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
+        <GoalsSection
+          simpleGoals={goalList}
+          simpleLoading={goals.loading && !goals.data}
+          simpleError={goals.error}
+          onReloadSimple={goals.reload}
+          onPatchSimple={patchGoal}
+        />
       </Reveal>
 
       {/* New goal */}
@@ -915,6 +822,23 @@ export default function AutonomyPage() {
           }}
           onError={(m) => flash(null, m)}
         />
+      </Reveal>
+
+      {/* Standing grants (v1.299.0) — every "Always allow exactly this",
+          revocable, with a direct link to Settings › Standing grants. */}
+      <Reveal>
+        <div className="space-y-2">
+          <StandingGrants />
+          <div className="flex justify-end">
+            <Link
+              href="/settings?section=permissions-grants"
+              data-testid="autonomy-grants-settings-link"
+              className="text-xs text-zinc-400 transition-colors hover:text-accent-soft hover:underline"
+            >
+              Manage all standing grants in Settings › Standing grants →
+            </Link>
+          </div>
+        </div>
       </Reveal>
     </PageShell>
   );
@@ -1139,8 +1063,23 @@ function offerKey(goalId: string, offer: Offer): string {
   return goalOfferKey(goalId, offer.tool, offer.args_hash);
 }
 
-function GoalsSection() {
+type GoalKindFilter = "all" | "autonomous" | "checkin";
+
+function GoalsSection({
+  simpleGoals,
+  simpleLoading,
+  simpleError,
+  onReloadSimple,
+  onPatchSimple,
+}: {
+  simpleGoals: Goal[];
+  simpleLoading: boolean;
+  simpleError: ApiError | null;
+  onReloadSimple: () => void;
+  onPatchSimple: (id: string, patch: { status?: string; autonomy_level?: string }) => Promise<void>;
+}) {
   const goals = useLiveGoals();
+  const [filter, setFilter] = useState<GoalKindFilter>("all");
   const [busy, setBusy] = useState<string | null>(null);
   // Leap 06-b: each goal's rehearsal report on screen (one try that spends
   // nothing of its budget and changes nothing), by goal id. A report still
@@ -1350,52 +1289,88 @@ function GoalsSection() {
     }
   }
 
+  const totalCount = list.length + simpleGoals.length;
+  const showAutonomous = filter === "all" || filter === "autonomous";
+  const showCheckin = filter === "all" || filter === "checkin";
+  const anyLoading = (goals.loading && !goals.data) || simpleLoading;
+
   return (
-    // v1.316.0 (UX wave 4): "Goals from Chat" — the page has a second kind of
-    // goal (Simple goals, below), so this title says where these come from.
     <Card
-      title={`Goals from Chat${list.length ? ` · ${list.length}` : ""}`}
+      title={`Goals${totalCount ? ` · ${totalCount}` : ""}`}
       icon={<Flag size={15} />}
-    >
-      <GoalsDigest />
-      {(ok || warn || error) && (
-        <div className="mb-3">
-          {ok ? (
-            <SuccessNote>{ok}</SuccessNote>
-          ) : warn ? (
-            <div
-              data-testid="goal-refusal"
-              className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2.5 text-sm text-amber-200"
+      right={
+        <div
+          role="tablist"
+          aria-label="Filter goals"
+          data-testid="goals-kind-filter"
+          className="inline-flex items-center rounded-lg border border-white/[0.08] bg-white/[0.03] p-0.5 text-xs"
+        >
+          {(
+            [
+              ["all", "All"],
+              ["autonomous", "Autonomous"],
+              ["checkin", "Check-in"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={filter === key}
+              data-testid={`goals-filter-${key}`}
+              onClick={() => setFilter(key)}
+              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                filter === key
+                  ? "bg-white/[0.1] text-zinc-100"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
             >
-              {warn}
-            </div>
-          ) : (
-            <ErrorNote>{error}</ErrorNote>
-          )}
+              {label}
+            </button>
+          ))}
         </div>
-      )}
-      {goals.loading && !goals.data ? (
-        <SkeletonRows rows={3} />
-      ) : goals.error && goals.error.status !== 0 ? (
-        <LoadFailedLine
-          thing="Goals from Chat"
-          error={goals.error}
-          onRetry={goals.reload}
-          testId="autonomy-chat-goals-failed"
-        />
-      ) : list.length === 0 ? (
-        // One quiet line — no CTA to a creation form that doesn't exist.
-        // v1.316.0: and a pointer to the OTHER kind — the New goal form writes
-        // /autonomy/goals (Simple goals), never this /goals list, so the words
-        // must not imply it fills this card.
-        <p className="text-sm text-zinc-500">
-          No goals yet. Goals are born in Chat — ask for something recurring
-          and it takes a seat here, budget and all. For a lighter goal that
-          Iron Jarvis keeps in mind when it checks in, use Simple goals below.
-        </p>
-      ) : (
-        <div className="space-y-2.5">
-          {list.map((g) => {
+      }
+    >
+      <div data-testid="autonomy-unified-goals" className="space-y-3">
+        <GoalsDigest />
+        {(ok || warn || error) && (
+          <div>
+            {ok ? (
+              <SuccessNote>{ok}</SuccessNote>
+            ) : warn ? (
+              <div
+                data-testid="goal-refusal"
+                className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2.5 text-sm text-amber-200"
+              >
+                {warn}
+              </div>
+            ) : (
+              <ErrorNote>{error}</ErrorNote>
+            )}
+          </div>
+        )}
+        {goals.error && goals.error.status !== 0 && (
+          <LoadFailedLine
+            thing="Goals from Chat"
+            error={goals.error}
+            onRetry={goals.reload}
+            testId="autonomy-chat-goals-failed"
+          />
+        )}
+        {simpleError && simpleError.status !== 0 && (
+          <LoadFailedLine
+            thing="Simple goals"
+            error={simpleError}
+            onRetry={onReloadSimple}
+            testId="autonomy-goals-failed"
+          />
+        )}
+        {anyLoading && totalCount === 0 ? (
+          <SkeletonRows rows={3} />
+        ) : (
+          <div className="space-y-2.5">
+            {showAutonomous &&
+              list.map((g) => {
             const contract = g.contract_text ?? "";
             const long = contract.length > CONTRACT_CLIP_AT;
             const open = !!expanded[g.id];
@@ -1819,8 +1794,77 @@ function GoalsSection() {
               </div>
             );
           })}
-        </div>
-      )}
+            {showCheckin &&
+              simpleGoals.map((g) => (
+                <div
+                  key={`simple-${g.id}`}
+                  data-testid={`simple-goal-${g.id}`}
+                  className="rounded-xl border border-white/[0.06] bg-white/[0.015] px-4 py-3"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge value={g.status} tone={statusTone(g.status)} />
+                        <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wide text-zinc-500">
+                          <Target size={11} aria-hidden /> Check-in
+                        </span>
+                        <span className="text-[11px] uppercase tracking-wide text-zinc-600">
+                          {g.category} ·{" "}
+                          <span title={`P${g.priority}`}>{priorityWord(g.priority)} priority</span>
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-sm text-zinc-200">{g.text}</p>
+                      <div className="mt-1.5 text-[11px] text-zinc-600">
+                        {count(g.actions_taken)}/{count(g.action_budget)} actions ·{" "}
+                        {count(g.tokens_spent)}/{count(g.spend_budget)} tokens
+                        {g.last_acted_at ? ` · acted ${timeAgo(g.last_acted_at)}` : ""}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <select
+                        value={g.autonomy_level}
+                        onChange={(e) =>
+                          void onPatchSimple(g.id, { autonomy_level: e.target.value })
+                        }
+                        title="Per-goal autonomy dial"
+                        className="field !w-auto !py-1 text-xs"
+                      >
+                        {AUTONOMY_LEVELS.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {LEVEL_LABEL[lvl]}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={g.status}
+                        onChange={(e) => void onPatchSimple(g.id, { status: e.target.value })}
+                        title="Goal status"
+                        className="field !w-auto !py-1 text-xs"
+                      >
+                        {GOAL_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            {showAutonomous && list.length === 0 && !(goals.error && goals.error.status !== 0) && (
+              <p className="text-sm text-zinc-500">
+                Goals are born in Chat — ask for something recurring and it takes a seat here,
+                budget and all. Or write a check-in goal in New goal below.
+              </p>
+            )}
+            {filter === "checkin" && simpleGoals.length === 0 && !(simpleError && simpleError.status !== 0) && (
+              <p className="text-sm text-zinc-500">
+                No check-in goals yet. Write one in New goal or pick a starter below.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </Card>
   );
 }
@@ -1944,9 +1988,12 @@ function NewGoalCard({
             </>
           )}
         </Button>
-        {/* v1.355.0 (G65): a goal's runs are unattended — an ask waits 5
-            minutes, then that step is skipped. Said under the form. */}
-        <UnattendedAskNote />
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+          <UnattendedAskNote />
+          <Link href="/chat" className="text-accent-soft hover:underline">
+            Start a budgeted goal in Chat →
+          </Link>
+        </div>
         {ok && <SuccessNote>{ok}</SuccessNote>}
       </form>
     </Card>

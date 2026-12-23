@@ -47,9 +47,6 @@ export function ProjectCodingSessions({ items }: { items: unknown }) {
                 <span className="block truncate text-[13px] text-zinc-200">{c.title || "Untitled"}</span>
                 <span className="block text-[11px] text-zinc-500">
                   {c.tool ? `${c.tool} · ` : ""}
-                  {/* v1.449.0 (plan 0h.5 item 18): the word AND its tone are
-                      the ONE status table's (lib/statusWords); a quiet state
-                      (no reply yet) keeps the row's own grey. */}
                   <span className={stateInk(codingStateWords(c))}>{codingStateWords(c).word}</span>
                   {c.updatedAt ? ` · ${timeAgo(c.updatedAt)}` : ""}
                 </span>

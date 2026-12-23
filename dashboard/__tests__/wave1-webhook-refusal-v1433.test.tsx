@@ -56,7 +56,7 @@ vi.mock("@/components/PageHeader", () => ({
   ),
 }));
 
-import WebhooksPage from "@/app/webhooks/page";
+import WebhooksPage from "@/components/reflex/WebhooksPanel";
 
 afterEach(() => {
   cleanup();

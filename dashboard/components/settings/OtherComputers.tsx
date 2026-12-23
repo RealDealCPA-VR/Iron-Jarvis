@@ -35,6 +35,7 @@ import { timeAgo } from "@/lib/format";
 import { fillInFirst, whyDisabled } from "@/lib/whyDisabled";
 import { Button, Card, ConfirmButton, Field, LoaderInline } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { AnotherJarvisCard } from "@/components/agents/AnotherJarvisCard";
 import {
   ADDRESS_LABEL,
   ADDRESS_PLACEHOLDER,
@@ -450,6 +451,7 @@ export function OtherComputers() {
   const [code, setCode] = useState("");
   const [callIt, setCallIt] = useState("");
   const [thisName, setThisName] = useState<string | null>(null);
+  const [manualTunnelOpen, setManualTunnelOpen] = useState(false);
   const epoch = useDaemonEpoch();
   const seq = useRef(0);
   const checked = useRef(false);
@@ -847,6 +849,22 @@ export function OtherComputers() {
             </section>
           </>
         )}
+
+        <details
+          open={manualTunnelOpen}
+          onToggle={(e) => setManualTunnelOpen(e.currentTarget.open)}
+          data-testid="other-computers-manual-tunnel"
+          className="border-t hairline pt-3"
+        >
+          <summary className="cursor-pointer select-none text-[12px] font-medium text-zinc-400 transition-colors hover:text-zinc-200">
+            Advanced: manual tunnel
+          </summary>
+          {manualTunnelOpen && (
+            <div className="mt-3">
+              <AnotherJarvisCard embedded />
+            </div>
+          )}
+        </details>
       </div>
     </Card>
   );

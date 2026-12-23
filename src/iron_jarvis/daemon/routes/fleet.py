@@ -90,6 +90,7 @@ class FleetNodePatch(BaseModel):
     a UI that only toggles ``routable`` can't blank the rest of the record."""
 
     label: str | None = None
+    base_url: str | None = None
     enabled: bool | None = None
     routable: bool | None = None
     tool_use: bool | None = None
@@ -308,6 +309,8 @@ def _catalog_changed(node_id: str) -> None:
         from .connections import invalidate_model_catalog
 
         invalidate_model_catalog(discovery=True, provider=f"fleet-{node_id}")
+        if node_id in ("ollama", "custom"):
+            invalidate_model_catalog(discovery=True, provider=node_id)
     except Exception:  # noqa: BLE001 — the registry revision still moved
         pass
 
@@ -490,15 +493,35 @@ def model_server_address_problem(base_url: str, *, keyed: bool = False) -> str:
     from urllib.parse import urlsplit
 
     text = (base_url or "").strip()
-    if "\\" in text or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+    if not text:
         return ADDRESS_NOT_AN_ADDRESS
+    if "\\" in text or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in text):
+        return ADDRESS_NOT_AN_ADDRESS
+    if "://" not in text:
+        # Reject non-http/https schemes without "://" (e.g. "file:/etc/passwd",
+        # "javascript:alert(1)") while keeping bare "host:port[/path]" and IPv6
+        # literals "[::1]:11434" valid.
+        head = text.split("/", 1)[0]
+        if ":" in head and not head.startswith("["):
+            prefix, rest = head.split(":", 1)
+            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*$", prefix) and not rest.isdigit():
+                return ADDRESS_NOT_AN_ADDRESS
     try:
         parts = urlsplit(text if "://" in text else f"http://{text}")
         has_name = parts.username is not None or parts.password is not None
     except ValueError:
-        return ""
+        return ADDRESS_NOT_AN_ADDRESS
+    if parts.scheme.lower() not in ("http", "https"):
+        return ADDRESS_NOT_AN_ADDRESS
     if has_name or "@" in parts.netloc:
         return ADDRESS_HAS_A_NAME
+    try:
+        _ = parts.port
+        host = parts.hostname
+    except ValueError:
+        return ADDRESS_NOT_AN_ADDRESS
+    if not host:
+        return ADDRESS_NOT_AN_ADDRESS
     if parts.query or parts.fragment or "?" in text or "#" in text:
         return ADDRESS_HAS_MORE
     if keyed and key_would_travel_unencrypted(text):
@@ -1000,18 +1023,60 @@ def register(app: FastAPI, d) -> None:
         current = _node_or_404(node_id)
         _refuse_child(current)
         fields = {k: v for k, v in body.model_dump().items() if v is not None}
-        if "protocol" in fields:
-            fields["protocol"] = _protocol_or_400(
-                fields["protocol"], getattr(current, "base_url", "") or ""
+        url_changed = False
+        if "base_url" in fields:
+            new_url = str(fields["base_url"]).strip()
+            if not new_url:
+                raise HTTPException(status_code=400, detail="base_url is required")
+            effective_key = (
+                fields["api_key_name"]
+                if "api_key_name" in fields
+                else (getattr(current, "api_key_name", "") or "")
             )
+            _address_or_400(new_url, keyed=bool(str(effective_key).strip()))
+            fields["base_url"] = new_url
+            url_changed = new_url != (getattr(current, "base_url", "") or "").strip()
+        effective_url = (
+            str(fields["base_url"])
+            if "base_url" in fields
+            else (getattr(current, "base_url", "") or "")
+        )
+        if "protocol" in fields:
+            fields["protocol"] = _protocol_or_400(fields["protocol"], effective_url)
+        elif url_changed and getattr(current, "protocol", "openai") == "anthropic":
+            _protocol_or_400("anthropic", effective_url)
         if str(fields.get("api_key_name") or "").strip():
             # Second review F7: a key saved for a plain http server outside
             # this network would travel unencrypted. Only the key rule: the
             # saved address itself is not re-judged by an edit.
-            if key_would_travel_unencrypted(getattr(current, "base_url", "") or ""):
+            if key_would_travel_unencrypted(effective_url):
                 raise HTTPException(status_code=400, detail=KEY_WOULD_TRAVEL_UNENCRYPTED)
         if not fields:
             return {"node": _dump(d.fleet.get(node_id))}
+        family_fn = getattr(d.fleet, "family", None)
+        gone = family_fn(node_id) if (url_changed and callable(family_fn)) else [node_id]
+        if url_changed:
+            fields["kind_detected_at"] = 0.0
+            fields["kind_rules"] = 0
+            if node_id != "ollama":
+                fields["kind"] = "unknown"
+        seed_keys = getattr(d.fleet, "_SEED_KEYS", {})
+        seed_url_key = (
+            seed_keys[node_id][0]
+            if (url_changed and getattr(current, "source", "") == "config" and node_id in seed_keys)
+            else ""
+        )
+        if seed_url_key:
+            # Persist config-seeded URL edits through THE one settings writer
+            # so they record a ledger/Undo entry, emit config.changed, hold
+            # ConfigWriter._lock, rearm fleet, and update local providers.
+            from ...settings.writer import SettingError
+            from .settings import config_writer
+
+            try:
+                config_writer(d).apply({seed_url_key: fields["base_url"]}, actor="model_server_edit")
+            except SettingError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
         from ...fleet.registry import ChildNodeError
 
         try:
@@ -1024,6 +1089,36 @@ def register(app: FastAPI, d) -> None:
         # its factory now; one flipped off is unregistered so the router can't
         # pick it again this session.
         final = node or d.fleet.get(node_id)
+        if url_changed and final is not None:
+            children_map = getattr(d.fleet, "_children", None)
+            popped_kids = children_map.pop(node_id, []) if isinstance(children_map, dict) else []
+            reachable_map = getattr(d.fleet, "_reachable", None)
+            if isinstance(reachable_map, dict):
+                for kid in popped_kids:
+                    reachable_map.pop(getattr(kid, "id", ""), None)
+                for gid in gone:
+                    reachable_map.pop(gid, None)
+                reachable_map.pop(node_id, None)
+            if popped_kids and hasattr(d.fleet, "_revision"):
+                d.fleet._revision += 1
+            forget_metrics = getattr(getattr(d, "fleet_sampler", None), "forget_metrics", None)
+            if callable(forget_metrics):
+                try:
+                    forget_metrics(final)
+                except Exception:  # noqa: BLE001
+                    pass
+            _forget_readings(getattr(d, "fleet_sampler", None), gone)
+            if getattr(final, "source", "") == "config" and not seed_url_key:
+                try:
+                    cfg = d.platform.config
+                    d.platform.providers.configure_local(
+                        ollama_base_url=cfg.ollama_base_url,
+                        ollama_model=cfg.ollama_model,
+                        custom_base_url=cfg.custom_base_url,
+                        custom_model=cfg.custom_model,
+                    )
+                except Exception:  # noqa: BLE001 — registry sync can't fail the edit
+                    pass
         try:
             if final is not None and final.routable:
                 d.fleet.register_providers(d.platform.providers)

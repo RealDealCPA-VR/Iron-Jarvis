@@ -221,7 +221,7 @@ describe("the relocated pages are sections (Q4/Q8)", () => {
       expect(to).toContain("focus=x");
     }
     expect(Object.keys(RELOCATED).sort()).toEqual(
-      ["/channels", "/computeruse", "/connections", "/kanban", "/marketplace", "/secrets", "/tools", "/train", "/updates", "/you"].sort(),
+      ["/channels", "/computeruse", "/connections", "/kanban", "/marketplace", "/secrets", "/sentinels", "/tools", "/train", "/updates", "/webhooks", "/you"].sort(),
     );
   });
 });

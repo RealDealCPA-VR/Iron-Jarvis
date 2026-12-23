@@ -38,7 +38,6 @@ import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { timeAgo } from "@/lib/format";
 import { PageGrid } from "@/components/PageGrid";
-import { SkillBundles } from "@/components/templates/SkillBundles";
 // v1.316.0 (UX wave 4, agent-names-raw-lowercase): THE agent-name rule —
 // built-ins read as words, a custom agent keeps the name the user typed. The
 // workflow editor's own label map covers only its five agents, so "guide" or
@@ -356,10 +355,14 @@ export default function TemplatesPage() {
         </Card>
       </Reveal>
 
-      {/* v1.464.0: starter skill bundles the user can choose to load. */}
-      <Reveal>
-        <SkillBundles />
-      </Reveal>
+      {/* v1.793.0 (Phase 4B): starter skill bundles moved to Skills. */}
+      <p className="text-sm text-zinc-400" data-testid="templates-skills-pointer">
+        Looking for ready-made starter skills? Browse and load them on the{" "}
+        <Link href="/skills" className="text-accent-soft underline-offset-2 hover:underline">
+          Skills page
+        </Link>
+        .
+      </p>
 
       <Reveal>
         {/* v1.314.0: PageGrid (wave-1 carry-over) — same 3 columns at lg,

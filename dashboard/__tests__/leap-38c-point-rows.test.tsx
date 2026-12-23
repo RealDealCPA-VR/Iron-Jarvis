@@ -83,7 +83,7 @@ vi.mock("@/components/PageHeader", () => ({
 
 import ReflexPage from "@/app/reflex/page";
 import SchedulesPage from "@/app/schedules/page";
-import SentinelsPage from "@/app/sentinels/page";
+import SentinelsPage from "@/components/reflex/WatchersPanel";
 import { Card } from "@/components/ui";
 import { SettingRow, type SchemaSetting } from "@/components/settings/SettingRow";
 import { meantElement, pointedFrom, type PointedThing } from "@/lib/pageContext";

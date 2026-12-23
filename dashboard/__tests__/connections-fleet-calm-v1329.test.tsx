@@ -283,7 +283,7 @@ describe("source guard: Connections and Fleet use whole pixels and theme tokens"
   const CONN_FILES = readdirSync(CONN_DIR)
     .filter((f) => /\.tsx?$/.test(f))
     .map((f) => `components/connections/${f}`);
-  const MORE = [...CONN_FILES, "lib/fleet.ts"];
+  const MORE = [...CONN_FILES, "components/fleet/ModelServersPanel.tsx", "lib/fleet.ts"];
   const readRel = (rel: string) =>
     readFileSync(path.join(DASH_ROOT, rel), "utf8").replace(/\r\n/g, "\n");
 
@@ -355,7 +355,8 @@ describe("source guard: Connections and Fleet use whole pixels and theme tokens"
   const CALM_FILES = [
     "components/settings/pages/ConnectionsPage.tsx",
     ...CONN_FILES.filter((f) => f.endsWith(".tsx")),
-    "app/fleet/page.tsx",
+    "components/fleet/ModelServersPanel.tsx",
+  "app/fleet/page.tsx",
   ];
 
   it.each(CALM_FILES)("%s draws every Badge and ConfirmButton in the calm variant", (rel) => {

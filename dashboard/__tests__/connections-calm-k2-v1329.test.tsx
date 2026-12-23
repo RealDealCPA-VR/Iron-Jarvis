@@ -269,13 +269,12 @@ describe("EnvelopeRowControls: the provenance chip wears the endpoint rows' one 
     expect(sourceBadge("probe_failed").label).toBe("Measuring failed");
   });
 
-  it("the rows' chip shell has ONE definition, shared by ConnectionsPage and EnvelopeCard", () => {
-    const page = readSrc("components/settings/pages/ConnectionsPage.tsx");
+  it("the rows' chip shell has ONE definition, shared by ModelServersPanel and EnvelopeCard", () => {
+    const panel = readSrc("components/fleet/ModelServersPanel.tsx");
     const env = readSrc("components/connections/EnvelopeCard.tsx");
-    // v1.330.0 (calm M3): the page also takes CALM_ACTION from the same module.
-    expect(page).toMatch(/import \{ (?:CALM_ACTION, )?ENDPOINT_CHIP, ENDPOINT_CHIP_BUTTON \} from "@\/components\/connections\/endpointChip"/);
+    expect(panel).toMatch(/import \{ (?:CALM_ACTION, )?ENDPOINT_CHIP, ENDPOINT_CHIP_BUTTON \} from "@\/components\/connections\/endpointChip"/);
     expect(env).toMatch(/import \{ ENDPOINT_CHIP, ENDPOINT_CHIP_BUTTON \} from "@\/components\/connections\/endpointChip"/);
-    expect(page).not.toMatch(/const ENDPOINT_CHIP\s*=/);
+    expect(panel).not.toMatch(/const ENDPOINT_CHIP\s*=/);
     expect(env).not.toMatch(/const ENDPOINT_CHIP\s*=/);
     expect(env).not.toMatch(/TONE_(?:OK|WARN|NEUTRAL)/);
     // Whole pixels, no literal hue in the shell itself.
@@ -297,6 +296,7 @@ const COPY_FILES = [
   ...readdirSync(path.join(ROOT, CONN_DIR))
     .filter((f) => /\.tsx?$/.test(f))
     .map((f) => `${CONN_DIR}/${f}`),
+  "components/fleet/ModelServersPanel.tsx",
   "app/fleet/page.tsx",
   "lib/fleet.ts",
 ];

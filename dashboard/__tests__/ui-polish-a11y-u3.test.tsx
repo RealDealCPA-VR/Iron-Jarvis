@@ -106,7 +106,7 @@ describe("U3 NotificationBell accessibility & mobile-safe width", () => {
 
 describe("U3 jargon cleanup, touch visibility, and keyboard focus rings", () => {
   it("removes leftover tech jargon across target pages and cards", () => {
-    const selfDev = read("app/self-dev/page.tsx");
+    const selfDev = read("components/improvements/SelfDevPanel.tsx");
     expect(selfDev).not.toMatch(/git worktree|isolated worktree|Repo it works on|Repo it would edit/);
     expect(selfDev).toContain("working copy");
     expect(selfDev).toContain("Project folder it works on");
@@ -119,7 +119,7 @@ describe("U3 jargon cleanup, touch visibility, and keyboard focus rings", () => 
     expect(autonomy).not.toContain("Self-initiated action budget");
     expect(autonomy).not.toContain("Self-initiated token budget");
 
-    const sentinels = read("app/sentinels/page.tsx");
+    const sentinels = read("components/reflex/WatchersPanel.tsx");
     expect(sentinels).toContain("Files & folders");
     expect(sentinels).not.toContain("(filesystem)");
     expect(sentinels).not.toContain("Filesystem is the only watcher kind");
@@ -142,7 +142,7 @@ describe("U3 jargon cleanup, touch visibility, and keyboard focus rings", () => 
   it("exposes hover-only actions on touch devices via [@media(hover:none)]:opacity-100", () => {
     for (const file of [
       "components/project/KnowledgePanel.tsx",
-      "components/settings/pages/ConnectionsPage.tsx",
+      "components/fleet/ModelServersPanel.tsx",
       "components/harness/HarnessSession.tsx",
       "components/kanban/SessionCard.tsx",
       "app/sessions/page.tsx",

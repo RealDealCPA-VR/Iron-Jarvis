@@ -356,12 +356,16 @@ def test_the_reachability_note_names_the_windows_firewall_prompt():
 
 
 def test_the_model_servers_page_links_the_one_add_form():
+    # Phase 4B (v1.793.0): ONE shared <ModelServersPanel /> component is used
+    # by both /fleet and Settings › Connections (zero duplicated form, zero
+    # /fleet -> /connections ping-pong), and re-detects once a key is attached.
     page = _src(DASH / "app" / "fleet" / "page.tsx")
     assert "function AddNodeForm" not in page and "<AddNodeForm" not in page
-    assert 'const ADD_MODEL_SERVER_HREF = "/connections?focus=endpoints";' in page
-    assert "<AddModelServerLink />" in page
+    assert "<ModelServersPanel" in page
     conn = _src(DASH / "components" / "settings" / "pages" / "ConnectionsPage.tsx")
-    assert "/detect`, {})" in conn  # the one form re-detects once a key is on the server
+    assert "<ModelServersPanel" in conn
+    panel = _src(DASH / "components" / "fleet" / "ModelServersPanel.tsx")
+    assert "/detect`, {})" in panel  # the one form re-detects once a key is on the server
 
 
 # --------------------------------------------------------------------------- #

@@ -84,7 +84,7 @@ import { SLACK_OFF_WORDS, sourceOffWords } from "@/lib/reflexRules";
 import { jsonProblem, stepProblemOf } from "@/lib/workflowStepProblems";
 import SchedulesPage from "@/app/schedules/page";
 import ReflexPage from "@/app/reflex/page";
-import SentinelsPage from "@/app/sentinels/page";
+import SentinelsPage from "@/components/reflex/WatchersPanel";
 import { NodeInspector } from "@/components/workflow/NodeInspector";
 import { TonightList, MAKE_REPO_WORDS, REPO_CHECK_MS } from "@/components/harness/TonightList";
 import type { Schedule } from "@/lib/types";

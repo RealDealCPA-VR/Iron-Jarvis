@@ -574,6 +574,20 @@ class FleetRegistry:
         # stored as typed and then drop the whole row on the next load.
         if fields.get("protocol") is not None:
             _check_protocol(fields["protocol"])
+        if "base_url" in fields and fields["base_url"] is not None:
+            new_url = str(fields["base_url"]).strip()
+            if not new_url:
+                raise ValueError("base_url is required")
+            fields["base_url"] = new_url
+            if current.source == "config" and node_id in self._SEED_KEYS:
+                seed_url_key = self._SEED_KEYS[node_id][0]
+                # Daemon HTTP edits persist via ConfigWriter.apply first (ledger
+                # + Undo); keep this fallback only when config wasn't updated yet
+                # (e.g. standalone FleetRegistry.update calls).
+                if getattr(self.config, seed_url_key, None) != new_url:
+                    setattr(self.config, seed_url_key, new_url)
+                    self._revision += 1
+                    self._persist(self.config.home, {seed_url_key: new_url})
         merged = current.model_copy(update={k: v for k, v in fields.items() if v is not None})
         # A seed edited for the first time is PROMOTED to a stored node so the
         # label/capability flags survive, while its base_url stays config-driven.

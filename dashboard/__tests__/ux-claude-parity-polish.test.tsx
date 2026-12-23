@@ -65,7 +65,7 @@ vi.mock("@/components/project/ProjectBrainSelect", () => ({
 vi.mock("@/components/clients/ClientPage", () => ({
   ClientOfFolder: () => null,
 }));
-vi.mock("@/components/projects/ProjectCodingSessions", () => ({
+vi.mock("@/components/project/ProjectCodingSessions", () => ({
   ProjectCodingSessions: () => null,
 }));
 vi.mock("@/components/work/WhereThingsStand", () => ({

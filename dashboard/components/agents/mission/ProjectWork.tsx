@@ -15,7 +15,7 @@ import type { CompletedItem, WaitingItem } from "@/lib/agentWorlds";
 import { WorldBoard } from "@/components/agents/world/WorldBoard";
 import { WaitingList } from "@/components/agents/world/WaitingList";
 import { CompletedList } from "@/components/agents/world/CompletedList";
-import { ProjectCodingSessions } from "@/components/projects/ProjectCodingSessions";
+import { ProjectCodingSessions } from "@/components/project/ProjectCodingSessions";
 import { statusWords } from "@/lib/statusWords";
 
 type Tab = "waiting" | "board" | "completed";

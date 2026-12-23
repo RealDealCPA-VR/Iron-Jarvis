@@ -220,6 +220,7 @@ const CALM_FILES = [
   ...readdirSync(CONN_DIR)
     .filter((f) => f.endsWith(".tsx"))
     .map((f) => `components/connections/${f}`),
+  "components/fleet/ModelServersPanel.tsx",
   "app/fleet/page.tsx",
 ];
 

@@ -8,7 +8,7 @@ integrations, comm channels, an encrypted secrets vault, opt-in computer use, an
 a Next.js control center.
 """
 
-__version__ = "1.792.1"
+__version__ = "1.793.0"
 
 
 def _platform_without_wmi() -> None:

@@ -489,7 +489,7 @@ describe("a landed card makes the page read its rows again", () => {
   it("the pages that list records subscribe, each on its own prefix", () => {
     const pages: [string, RegExp][] = [
       ["app/schedules/page.tsx", /useRecordChanged\(RECORD_KEY_PREFIXES\.schedules, reload\)/],
-      ["app/sentinels/page.tsx", /useRecordChanged\(RECORD_KEY_PREFIXES\.watchers, reload\)/],
+      ["components/reflex/WatchersPanel.tsx", /useRecordChanged\(RECORD_KEY_PREFIXES\.watchers, reload\)/],
       ["app/reflex/page.tsx", /useRecordChanged\(RECORD_KEY_PREFIXES\.rules, reload\)/],
       ["components/workflow/SavedWorkflows.tsx", /useRecordChanged\(RECORD_KEY_PREFIXES\.workflows, reload\)/],
       ["components/workflow/WorkflowCanvas.tsx", /useRecordChanged\(RECORD_KEY_PREFIXES\.workflows, refreshDefs\)/],

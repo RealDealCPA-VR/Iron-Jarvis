@@ -122,8 +122,8 @@ vi.mock("@/components/PageHeader", () => ({
 }));
 
 import ReflexPage from "@/app/reflex/page";
-import SentinelsPage from "@/app/sentinels/page";
-import WebhooksPage from "@/app/webhooks/page";
+import SentinelsPage from "@/components/reflex/WatchersPanel";
+import WebhooksPage from "@/components/reflex/WebhooksPanel";
 import SchedulesPage from "@/app/schedules/page";
 import TemplatesPage from "@/app/templates/page";
 import ChannelsPage from "@/components/settings/pages/NotificationsPage";
@@ -805,7 +805,7 @@ describe("D2 vocabulary.test.ts scans the rest of the automation pages (the veri
   });
 
   it("…and those pages are clean today (so the ratchet holds, not just exists)", () => {
-    for (const f of ["app/webhooks/page.tsx", "app/sentinels/page.tsx", "app/schedules/page.tsx"]) {
+    for (const f of ["components/reflex/WebhooksPanel.tsx", "components/reflex/WatchersPanel.tsx", "app/schedules/page.tsx"]) {
       const code = src(f)
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*\/\/.*$/gm, "");

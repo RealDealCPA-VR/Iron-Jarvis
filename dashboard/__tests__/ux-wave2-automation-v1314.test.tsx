@@ -133,8 +133,8 @@ vi.mock("@/components/PageHeader", () => ({
 }));
 
 import ReflexPage from "@/app/reflex/page";
-import SentinelsPage from "@/app/sentinels/page";
-import WebhooksPage from "@/app/webhooks/page";
+import SentinelsPage from "@/components/reflex/WatchersPanel";
+import WebhooksPage from "@/components/reflex/WebhooksPanel";
 import SchedulesPage from "@/app/schedules/page";
 import TemplatesPage from "@/app/templates/page";
 import AutonomyPage from "@/app/autonomy/page";
@@ -305,7 +305,7 @@ describe("A2 Sentinels: the empty state teaches (suggests, for approval) and ope
   });
 
   it("no sentinel copy claims an absolute 'never acts on its own' (execution flows through the dial)", () => {
-    expect(code("app/sentinels/page.tsx")).not.toMatch(/never acts on its own/i);
+    expect(code("components/reflex/WatchersPanel.tsx")).not.toMatch(/never acts on its own/i);
   });
 });
 
@@ -438,7 +438,7 @@ describe("B Sentinels: the off-banner speaks plainly and has ONE primary", () =>
   });
 
   it("source: no rendered 'no-op' or false 30-second cadence anywhere on the page", () => {
-    const s = code("app/sentinels/page.tsx");
+    const s = code("components/reflex/WatchersPanel.tsx");
     expect(s).not.toMatch(/no-op/);
     expect(s).not.toMatch(/every 30 seconds|about every 30/i);
     expect(s).not.toContain("Poll now");
@@ -1081,7 +1081,7 @@ describe("Review fix: webhook examples are TRUE for a loopback install", () => {
     // fires reflexes bound to that slug — a webhook with no reflex starts
     // nothing, so the Direction option, the events hint and the subtitle must
     // not say it does (the empty state above already says a reflex decides).
-    const s = code("app/webhooks/page.tsx");
+    const s = code("components/reflex/WebhooksPanel.tsx");
     expect(s).not.toMatch(/starts? work here|start work in Iron Jarvis/);
     expect(s).toMatch(/a rule decides what to do/);
   });

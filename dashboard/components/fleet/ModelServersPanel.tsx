@@ -1,0 +1,976 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Boxes, ChevronRight, Pencil, Plug, Plus } from "lucide-react";
+import { del, get, patch, post, ApiError } from "@/lib/api";
+import {
+  EndpointModelPicker,
+  EndpointProtocolChoice,
+  PROTOCOL_BY_HAND,
+  PROTOCOL_LABELS,
+  type EndpointProtocol,
+} from "@/components/connections/EndpointModelPicker";
+import { LocalServerChips, useFetchModelsSoon } from "@/components/connections/LocalServerChips";
+import { LocalServerRows } from "@/components/connections/LocalServerRows";
+import { EnvelopeRowControls } from "@/components/connections/EnvelopeCard";
+import { CALM_ACTION, ENDPOINT_CHIP, ENDPOINT_CHIP_BUTTON } from "@/components/connections/endpointChip";
+import { DefaultImpactLine, defaultReplacedWords, fetchDefaultImpact, type DefaultImpact } from "@/components/connections/DefaultImpact";
+import { Card, ConfirmButton, ErrorNote, LoaderInline, SuccessNote, WarnNote } from "@/components/ui";
+import type { LocalServerPreset } from "@/lib/localServerPresets";
+import { capabilityOf, saveCheckWords, toolsChip, visionChip, type CapView } from "@/lib/modelCapability";
+import {
+  answeredWithErrorNote,
+  HIDE_SERVERS,
+  modelServersCountLine,
+  readModelServersOpen,
+  SHOW_SERVERS,
+  unreachableNote,
+  writeModelServersOpen,
+} from "@/lib/modelServers";
+import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
+import { SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
+import type { ConnectionTestResult } from "@/lib/types";
+
+const ROW_BREAK = "h-0 basis-full";
+const ROW_ACTIONS_BREAK = `order-1 ${ROW_BREAK}`;
+const ROW_ACTION = "order-2";
+const ROW_NOTE = "order-3";
+const ROW_REPORT = "order-4";
+
+export interface EndpointRow {
+  id: string;
+  label: string;
+  seeded: boolean;
+  base_url: string;
+  default_model: string;
+  api_key_name: string;
+  tool_use: boolean | null;
+  vision: boolean | null;
+  caps: CapView;
+  protocol: EndpointProtocol;
+}
+
+export interface EndpointNodeDump {
+  id: string;
+  label?: string;
+  base_url?: string;
+  source?: string;
+  routable?: boolean;
+  default_model?: string;
+  api_key_name?: string;
+  tool_use?: boolean | null;
+  vision?: boolean | null;
+  protocol?: string;
+}
+
+interface EndpointFleetRow {
+  node?: EndpointNodeDump;
+  model_capabilities?: Record<string, CapView> | null;
+}
+
+interface VerifyResult {
+  tool_use: boolean | null;
+  vision?: boolean | null;
+  model?: string;
+  error?: string;
+  answered?: boolean;
+}
+
+export interface ModelServerSaveFeedback {
+  test?: ConnectionTestResult | null;
+  warn?: string | null;
+  error?: string | null;
+}
+
+/**
+ * The ONE add form for model servers, shared by Settings › Connections and
+ * Model servers (`/fleet`): local server chips, address, protocol detection,
+ * model picker, optional encrypted key (vaulted + patched + re-detected), and
+ * live tool verification.
+ */
+export function ModelServerAddForm({
+  onSaved,
+  onCancel,
+  onFeedback,
+}: {
+  onSaved: () => Promise<void> | void;
+  onCancel?: () => void;
+  onFeedback?: (fb: ModelServerSaveFeedback) => void;
+}) {
+  const [epName, setEpName] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [key, setKey] = useState("");
+  const [protocol, setProtocol] = useState<EndpointProtocol>("openai");
+  const [protocolTold, setProtocolTold] = useState<boolean | null>(null);
+  const [protocolOpen, setProtocolOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const formRef = useRef<HTMLFormElement>(null);
+  const fetchModelsSoon = useFetchModelsSoon(formRef);
+
+  function pickLocalServer(preset: LocalServerPreset) {
+    setBaseUrl(preset.baseUrl);
+    setProtocol(preset.protocol);
+    setEpName((typed) => (typed.trim() ? typed : preset.name));
+    setLocalError(null);
+    onFeedback?.({ error: null });
+    fetchModelsSoon();
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!baseUrl.trim() || busy) return;
+    setBusy(true);
+    setLocalError(null);
+    onFeedback?.({ test: null, warn: null, error: null });
+    try {
+      const address = baseUrl.trim();
+      const created = await post<{ node?: { id?: string; label?: string } }>("/fleet/nodes", {
+        base_url: address,
+        label: epName.trim(),
+        routable: true,
+        default_model: model.trim(),
+        protocol,
+      });
+      const nodeId = created.node?.id ?? "";
+      if (key.trim() && nodeId) {
+        const secretName = `endpoint_${nodeId}_key`;
+        await post("/secrets", {
+          name: secretName,
+          value: key.trim(),
+          kind: "api_key",
+          description: `API key for model server ${epName.trim() || address}`,
+        });
+        await patch(`/fleet/nodes/${encodeURIComponent(nodeId)}`, {
+          api_key_name: secretName,
+        });
+        // Re-detect after the key is attached so a keyed server is classified accurately.
+        await post(`/fleet/nodes/${encodeURIComponent(nodeId)}/detect`, {}).catch(() => {});
+      }
+      const shown = epName.trim() || created.node?.label || nodeId || "it";
+      let verifyNote = "";
+      let unreachable: string | null = null;
+      let answeredError: string | null = null;
+      if (nodeId) {
+        try {
+          const v = await post<VerifyResult>(
+            `/fleet/nodes/${encodeURIComponent(nodeId)}/verify`,
+            { model: model.trim() },
+          );
+          if (v.tool_use === null && v.error) {
+            if (v.answered === true) answeredError = v.error;
+            else unreachable = v.error;
+          } else {
+            verifyNote = saveCheckWords(v.tool_use, model.trim() || v.model || "");
+          }
+        } catch (verr) {
+          unreachable = verr instanceof ApiError ? verr.message : String(verr);
+        }
+      }
+      if (answeredError !== null) {
+        onFeedback?.({ warn: answeredWithErrorNote(address, answeredError) });
+      } else if (unreachable !== null) {
+        onFeedback?.({ warn: unreachableNote(address, unreachable) });
+      } else {
+        onFeedback?.({
+          test: {
+            ok: true,
+            detail: `Model server saved. Pick "${shown}" in any model picker.${verifyNote}`,
+          },
+        });
+      }
+      setEpName("");
+      setBaseUrl("");
+      setModel("");
+      setKey("");
+      setProtocol("openai");
+      setProtocolOpen(false);
+      await onSaved();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : String(err);
+      setLocalError(msg);
+      onFeedback?.({ error: msg });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form ref={formRef} onSubmit={(e) => void submit(e)} className="space-y-2.5" data-testid="model-server-add-form">
+      <LocalServerChips onPick={pickLocalServer} />
+      <label className="block space-y-1">
+        <span className="text-[11px] font-medium text-zinc-400">
+          Name <span className="font-normal text-zinc-600">(how it shows in pickers)</span>
+        </span>
+        <input
+          type="text"
+          value={epName}
+          onChange={(e) => setEpName(e.target.value)}
+          placeholder="e.g. vLLM box / Ollama Cloud"
+          autoComplete="off"
+          className="field text-xs"
+        />
+      </label>
+      <label className="block space-y-1">
+        <span className="text-[11px] font-medium text-zinc-400">Server address</span>
+        <input
+          type="text"
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          placeholder="http://localhost:1234/v1"
+          autoComplete="off"
+          autoFocus
+          className="field font-mono text-xs"
+        />
+      </label>
+      {protocolTold === false && (
+        <EndpointProtocolChoice value={protocol} onChange={setProtocol} />
+      )}
+      {protocolTold !== false &&
+        (protocolOpen || (protocolTold === null && protocol !== "openai")) && (
+          <EndpointProtocolChoice
+            value={protocol}
+            onChange={setProtocol}
+            legend={PROTOCOL_BY_HAND}
+          />
+        )}
+      {protocolTold === true && !protocolOpen && (
+        <button
+          type="button"
+          data-testid="endpoint-protocol-change"
+          onClick={() => setProtocolOpen(true)}
+          className="text-[11px] text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline"
+        >
+          Talks to it as {PROTOCOL_LABELS[protocol]}. Change
+        </button>
+      )}
+      <EndpointModelPicker
+        baseUrl={baseUrl}
+        apiKey={key}
+        value={model}
+        onChange={setModel}
+        protocol={protocol}
+        onProtocol={setProtocol}
+        onTold={setProtocolTold}
+      />
+      <input
+        type="password"
+        value={key}
+        onChange={(e) => setKey(e.target.value)}
+        placeholder="Paste your API key"
+        aria-label="API key (optional)"
+        data-testid="model-server-add-key"
+        autoComplete="off"
+        className="field font-mono text-xs"
+      />
+      <p className="text-[11px] leading-relaxed text-zinc-500">
+        The key is optional. Local servers usually don&apos;t need one. If you set it, it is stored encrypted.
+      </p>
+      {localError && !onFeedback && <ErrorNote>{localError}</ErrorNote>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="submit"
+          disabled={busy || !baseUrl.trim()}
+          className="btn-accent flex-1 whitespace-nowrap py-1.5 text-xs"
+        >
+          {busy ? (
+            <LoaderInline label="Saving…" />
+          ) : (
+            <>
+              <Plug size={14} /> Save model server
+            </>
+          )}
+        </button>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={() => {
+              setKey("");
+              setLocalError(null);
+              onFeedback?.({ error: null });
+              onCancel();
+            }}
+            className={CALM_ACTION}
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Inline editor for a saved model server's name, address (`base_url`), and
+ * optional replacement API key. Shared by Connections' saved rows and the
+ * Model servers (`/fleet`) card actions.
+ */
+export function ModelServerEditForm({
+  nodeId,
+  initialLabel,
+  initialBaseUrl,
+  existingKeyName = "",
+  onSaved,
+  onCancel,
+  compact = false,
+}: {
+  nodeId: string;
+  initialLabel: string;
+  initialBaseUrl: string;
+  existingKeyName?: string;
+  onSaved: () => Promise<void> | void;
+  onCancel: () => void;
+  compact?: boolean;
+}) {
+  const [label, setLabel] = useState(initialLabel);
+  const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLabel(initialLabel);
+    setBaseUrl(initialBaseUrl);
+    setApiKey("");
+    setErr(null);
+    // Reset draft/error when switching edited servers, never on background poll ticks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeId]);
+
+  async function save(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (busy) return;
+    const nextLabel = label.trim();
+    const nextUrl = baseUrl.trim();
+    const nextKey = apiKey.trim();
+    if (!nextUrl) {
+      setErr("Server address is required.");
+      return;
+    }
+    const labelChanged = Boolean(nextLabel) && nextLabel !== initialLabel;
+    const urlChanged = nextUrl !== initialBaseUrl;
+    if (!labelChanged && !urlChanged && !nextKey) {
+      onCancel();
+      return;
+    }
+    setBusy(true);
+    setErr(null);
+    try {
+      const body: Record<string, string> = {};
+      if (labelChanged) body.label = nextLabel;
+      if (urlChanged) body.base_url = nextUrl;
+      const secretName = nextKey ? existingKeyName || `endpoint_${nodeId}_key` : "";
+      const keyNameChanged = Boolean(secretName) && secretName !== existingKeyName;
+      if (secretName) {
+        body.api_key_name = secretName;
+      }
+      // Validate & persist the node edit FIRST so an invalid URL, unencrypted
+      // keyed HTTP address, or 409 child refusal never mutates the vault.
+      if (Object.keys(body).length > 0) {
+        await patch(`/fleet/nodes/${encodeURIComponent(nodeId)}`, body);
+      }
+      if (nextKey) {
+        try {
+          await post("/secrets", {
+            name: secretName,
+            value: nextKey,
+            kind: "api_key",
+            description: `API key for model server ${nextLabel || nextUrl}`,
+          });
+        } catch (secretErr) {
+          if (keyNameChanged) {
+            await patch(`/fleet/nodes/${encodeURIComponent(nodeId)}`, {
+              api_key_name: existingKeyName,
+            }).catch(() => {});
+          }
+          throw secretErr;
+        }
+      }
+      if (urlChanged || nextKey) {
+        await post(`/fleet/nodes/${encodeURIComponent(nodeId)}/detect`, {}).catch(() => {});
+      }
+      await onSaved();
+      onCancel();
+    } catch (caught) {
+      setErr(caught instanceof ApiError ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={(e) => void save(e)}
+      data-testid={`model-server-edit-form-${nodeId}`}
+      className={
+        compact
+          ? "flex flex-wrap items-center gap-1.5"
+          : "w-full basis-full space-y-2 rounded-lg border border-white/[0.08] bg-white/[0.02] p-2.5"
+      }
+    >
+      <input
+        autoFocus
+        value={label}
+        onChange={(e) => setLabel(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onCancel();
+        }}
+        disabled={busy}
+        aria-label="Server name"
+        placeholder="Server name"
+        className={
+          compact
+            ? "w-36 rounded-md border border-white/10 bg-ink-950 px-2 py-1 text-xs text-zinc-200 outline-none focus:border-accent/40"
+            : "field text-xs"
+        }
+      />
+      <input
+        value={baseUrl}
+        onChange={(e) => setBaseUrl(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onCancel();
+        }}
+        disabled={busy}
+        aria-label="Server address"
+        placeholder="http://localhost:1234/v1"
+        className={
+          compact
+            ? "w-48 rounded-md border border-white/10 bg-ink-950 px-2 py-1 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
+            : "field font-mono text-xs"
+        }
+      />
+      <input
+        type="password"
+        value={apiKey}
+        onChange={(e) => setApiKey(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onCancel();
+        }}
+        disabled={busy}
+        autoComplete="off"
+        aria-label="New API key (optional)"
+        placeholder="New API key (optional)"
+        className={
+          compact
+            ? "w-40 rounded-md border border-white/10 bg-ink-950 px-2 py-1 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
+            : "field font-mono text-xs"
+        }
+      />
+      <div className="flex items-center gap-1.5">
+        <button
+          type="submit"
+          disabled={busy}
+          data-testid={`model-server-edit-save-${nodeId}`}
+          className="btn-soft min-h-7 px-2.5 py-1 text-xs"
+        >
+          {busy ? "…" : "Save"}
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={busy}
+          className={CALM_ACTION}
+        >
+          Cancel
+        </button>
+      </div>
+      {err && (
+        <span role="alert" className="w-full text-[11px] text-tone-danger">
+          {err}
+        </span>
+      )}
+    </form>
+  );
+}
+
+export interface ModelServersPanelConnectionsProps {
+  variant: "connections";
+  provider: string;
+  defaultProvider: string;
+  suppressRowImpact: boolean;
+  onChanged: () => void;
+  refreshDaemon: () => void;
+  onFeedback: (fb: ModelServerSaveFeedback) => void;
+  renderReportLine?: (ep: EndpointRow) => ReactNode;
+}
+
+export interface ModelServersPanelFleetProps {
+  variant: "fleet";
+  onChanged: () => void;
+  onOpenModels?: () => void;
+  addOpen?: boolean;
+  onAddOpenChange?: (open: boolean) => void;
+  footer?: ReactNode;
+}
+
+export type ModelServersPanelProps =
+  | ModelServersPanelConnectionsProps
+  | ModelServersPanelFleetProps;
+
+/**
+ * Unified Model Servers CRUD panel used on both `Settings › Connections`
+ * (compact folded list + add/edit/verify/delete) and `/fleet` (inline add
+ * form + lazy local auto-detect + link to Models library).
+ */
+export function ModelServersPanel(props: ModelServersPanelProps) {
+  if (props.variant === "fleet") {
+    return <FleetAddPanel {...props} />;
+  }
+  return <ConnectionsServersPanel {...props} />;
+}
+
+function FleetAddPanel({
+  onChanged,
+  onOpenModels,
+  addOpen,
+  onAddOpenChange,
+  footer,
+}: ModelServersPanelFleetProps) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = addOpen !== undefined ? addOpen : internalOpen;
+  const setOpen = (next: boolean) => {
+    if (addOpen === undefined) setInternalOpen(next);
+    onAddOpenChange?.(next);
+  };
+  const [detectOpen, setDetectOpen] = useState(false);
+  const [feedback, setFeedback] = useState<ModelServerSaveFeedback>({});
+
+  return (
+    <Card title="Add a model server" icon={<Plus size={15} />}>
+      <div id="fleet-add-server" data-testid="model-servers-panel" className="space-y-3 text-xs leading-relaxed text-zinc-400">
+        {!open ? (
+          <div className="space-y-2.5">
+            <p>
+              Connect Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI or Anthropic compatible server on this PC or
+              your network. Iron Jarvis reads its models, stores any key encrypted, and checks that it answers.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="fleet-add-toggle"
+                onClick={() => {
+                  setFeedback({});
+                  setOpen(true);
+                }}
+                className="btn-soft inline-flex w-fit items-center gap-1.5 py-1.5 text-xs"
+              >
+                <Plus size={13} aria-hidden /> Add a model server
+              </button>
+              {onOpenModels && (
+                <button
+                  type="button"
+                  data-testid="fleet-open-models"
+                  onClick={onOpenModels}
+                  className={CALM_ACTION}
+                >
+                  <Boxes size={13} aria-hidden /> Download or manage models
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <ModelServerAddForm
+            onSaved={() => {
+              setOpen(false);
+              onChanged();
+            }}
+            onCancel={() => setOpen(false)}
+            onFeedback={setFeedback}
+          />
+        )}
+
+        {feedback.test?.ok && <SuccessNote>{feedback.test.detail}</SuccessNote>}
+        {feedback.warn && <WarnNote>{feedback.warn}</WarnNote>}
+        {feedback.error && <ErrorNote>{feedback.error}</ErrorNote>}
+
+        <details
+          open={detectOpen}
+          onToggle={(e) => setDetectOpen(e.currentTarget.open)}
+          data-testid="fleet-auto-detect"
+          className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2"
+        >
+          <summary className="cursor-pointer select-none text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200">
+            Auto-detect local servers on this PC
+          </summary>
+          {detectOpen && (
+            <div className="mt-2.5">
+              <LocalServerRows />
+            </div>
+          )}
+        </details>
+
+        {footer && <div>{footer}</div>}
+      </div>
+    </Card>
+  );
+}
+
+function ConnectionsServersPanel({
+  provider,
+  defaultProvider,
+  suppressRowImpact,
+  onChanged,
+  refreshDaemon,
+  onFeedback,
+  renderReportLine,
+}: ModelServersPanelConnectionsProps) {
+  const [endpoints, setEndpoints] = useState<EndpointRow[]>([]);
+  const [epBusy, setEpBusy] = useState<string | null>(null);
+  const [epError, setEpError] = useState<string | null>(null);
+  const [epNote, setEpNote] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [serversOpen, setServersOpen] = useState(false);
+  const [epImpact, setEpImpact] = useState<{ id: string; impact: DefaultImpact } | null>(null);
+
+  useEffect(() => {
+    const focusEndpoints =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("focus") === "endpoints"
+        : false;
+    setServersOpen(focusEndpoints || readModelServersOpen());
+    if (typeof window === "undefined") return;
+    const onOpen = (e: Event) => {
+      if ((e as CustomEvent<SettingsTarget>).detail?.focus === "endpoints") setServersOpen(true);
+    };
+    const onLoc = () => {
+      if (new URLSearchParams(window.location.search).get("focus") === "endpoints") setServersOpen(true);
+    };
+    window.addEventListener(SETTINGS_OPEN_EVENT, onOpen);
+    window.addEventListener(LOCATION_CHANGE_EVENT, onLoc);
+    return () => {
+      window.removeEventListener(SETTINGS_OPEN_EVENT, onOpen);
+      window.removeEventListener(LOCATION_CHANGE_EVENT, onLoc);
+    };
+  }, []);
+
+  function toggleServers() {
+    const next = !serversOpen;
+    setServersOpen(next);
+    writeModelServersOpen(next);
+  }
+
+  async function reloadEndpoints() {
+    try {
+      const f = await get<{ nodes?: EndpointFleetRow[] }>("/fleet");
+      const capsById = new Map<string, EndpointFleetRow>();
+      for (const row of f.nodes ?? []) if (row.node?.id) capsById.set(row.node.id, row);
+      setEndpoints(
+        (f.nodes ?? [])
+          .map((row) => row.node)
+          .filter(
+            (n): n is EndpointNodeDump =>
+              Boolean(n && n.id && (n.source === "user" || n.source === "config") && n.routable),
+          )
+          .map((n) => {
+            const caps = capabilityOf(capsById.get(n.id), n.default_model || "", n);
+            return {
+              id: n.id,
+              seeded: n.source === "config",
+              label: n.label || n.id,
+              base_url: n.base_url || "",
+              default_model: n.default_model || "",
+              api_key_name: n.api_key_name || "",
+              tool_use: caps.tool_use ?? null,
+              vision: caps.vision ?? null,
+              caps,
+              protocol: (n.protocol === "anthropic" ? "anthropic" : "openai") as EndpointProtocol,
+            };
+          }),
+      );
+    } catch {
+      /* best-effort list */
+    }
+  }
+
+  useEffect(() => {
+    void reloadEndpoints();
+  }, []);
+
+  const defaultEp =
+    endpoints.find((ep) => defaultProvider === (ep.seeded ? ep.id : `fleet-${ep.id}`)) ?? null;
+  const defaultEpId = defaultEp?.id ?? "";
+  useEffect(() => {
+    let live = true;
+    if (!defaultEpId) {
+      setEpImpact(null);
+      return;
+    }
+    void fetchDefaultImpact([defaultEpId]).then((r) => {
+      if (live) setEpImpact(r ? { id: defaultEpId, impact: r } : null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [defaultEpId]);
+
+  async function verifyEndpoint(ep: EndpointRow) {
+    setEpBusy(ep.id);
+    setEpError(null);
+    onFeedback({ warn: null });
+    try {
+      const v = await post<VerifyResult>(
+        `/fleet/nodes/${encodeURIComponent(ep.id)}/verify`,
+        { model: ep.default_model },
+      );
+      if (v.tool_use === null && v.error) setEpError(`verify: ${v.error}`);
+      void reloadEndpoints();
+    } catch (err) {
+      setEpError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setEpBusy(null);
+    }
+  }
+
+  async function removeEndpoint(ep: EndpointRow) {
+    setEpBusy(ep.id);
+    setEpError(null);
+    setEpNote(null);
+    try {
+      const res = await del<unknown>(`/fleet/nodes/${encodeURIComponent(ep.id)}`);
+      const moved = defaultReplacedWords(res);
+      if (moved) {
+        setEpNote(moved);
+        refreshDaemon();
+      }
+      if (ep.api_key_name) {
+        try {
+          await del(`/secrets/${encodeURIComponent(ep.api_key_name)}`);
+        } catch {
+          /* key may already be gone */
+        }
+      }
+      void reloadEndpoints();
+    } catch (err) {
+      setEpError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setEpBusy(null);
+    }
+  }
+
+  async function removeLegacy(ep: EndpointRow) {
+    setEpBusy("legacy");
+    setEpError(null);
+    setEpNote(null);
+    try {
+      const res = await del<unknown>(`/fleet/nodes/${encodeURIComponent(ep.id)}`);
+      const moved = defaultReplacedWords(res);
+      if (moved) setEpNote(moved);
+      if (ep.id === "custom") {
+        try {
+          await del(`/connections/${encodeURIComponent(ep.id)}`);
+        } catch {
+          /* no stored key */
+        }
+      }
+      void reloadEndpoints();
+      onChanged();
+      refreshDaemon();
+    } catch (err) {
+      setEpError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setEpBusy(null);
+    }
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {endpoints.length > 0 && (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={toggleServers}
+            aria-expanded={serversOpen}
+            aria-controls={`model-servers-list-${provider}`}
+            data-testid="model-servers-toggle"
+            className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-1 text-left text-[11px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200"
+          >
+            <ChevronRight
+              size={14}
+              aria-hidden
+              className={`shrink-0 transition-transform ${serversOpen ? "rotate-90" : ""}`}
+            />
+            <span data-testid="model-servers-count" className="font-medium">
+              {modelServersCountLine(endpoints.length)}
+            </span>
+            <span className="ml-auto shrink-0 text-zinc-500">
+              {serversOpen ? HIDE_SERVERS : SHOW_SERVERS}
+            </span>
+          </button>
+          {serversOpen && (
+            <div
+              id={`model-servers-list-${provider}`}
+              data-testid="model-servers-list"
+              className="space-y-1.5"
+            >
+              {endpoints.map((ep) => {
+                const reportNode = renderReportLine?.(ep);
+                return (
+                  <div
+                    key={ep.id}
+                    data-testid="endpoint-row"
+                    className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`endpoint-row-edit-${ep.id}`}
+                      onClick={() => setEditingId(editingId === ep.id ? null : ep.id)}
+                      title={`${ep.label} (click to edit name, address or key)`}
+                      className="group/rn flex max-w-[9rem] shrink-0 items-center gap-1 truncate rounded px-1 py-0.5 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                    >
+                      <span className="truncate">{ep.label}</span>
+                      <Pencil
+                        size={10}
+                        className="shrink-0 text-zinc-600 opacity-0 transition-opacity group-hover/rn:opacity-100 group-focus-visible/rn:opacity-100 [@media(hover:none)]:opacity-100"
+                      />
+                    </button>
+                    <span
+                      className="min-w-0 flex-1 basis-24 truncate font-mono text-[11px] text-zinc-500"
+                      title={ep.base_url}
+                    >
+                      {ep.base_url}
+                    </span>
+                    <span aria-hidden data-testid="endpoint-row-tags-break" className={ROW_BREAK} />
+                    {ep.protocol === "anthropic" && (
+                      <span
+                        data-testid="endpoint-row-protocol"
+                        className={ENDPOINT_CHIP}
+                        title="Replies use the Anthropic Messages API."
+                      >
+                        Anthropic
+                      </span>
+                    )}
+                    {ep.default_model && (
+                      <span data-testid="endpoint-row-model" className={`${ENDPOINT_CHIP} font-mono`}>
+                        {ep.default_model}
+                      </span>
+                    )}
+                    {ep.vision !== null && (
+                      <span
+                        data-testid="endpoint-row-vision"
+                        className={ENDPOINT_CHIP}
+                        title={visionChip(ep.caps, ep.default_model).title}
+                      >
+                        {ep.vision ? (
+                          <>
+                            vision <span aria-hidden className="text-tone-success">✓</span>
+                          </>
+                        ) : (
+                          "no vision"
+                        )}
+                      </span>
+                    )}
+                    {ep.tool_use === true ? (
+                      <span
+                        data-testid="endpoint-row-tools"
+                        className={ENDPOINT_CHIP}
+                        title={toolsChip(ep.caps, ep.default_model).title}
+                      >
+                        tools <span aria-hidden className="text-tone-success">✓</span>
+                      </span>
+                    ) : ep.tool_use === false ? (
+                      <span
+                        data-testid="endpoint-row-tools"
+                        className={ENDPOINT_CHIP}
+                        title={toolsChip(ep.caps, ep.default_model).title}
+                      >
+                        <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-tone-warn" />
+                        no tools
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="endpoint-row-verify"
+                        onClick={() => void verifyEndpoint(ep)}
+                        disabled={epBusy === ep.id}
+                        className={`${ENDPOINT_CHIP_BUTTON} ${ROW_ACTION}`}
+                        title={`${toolsChip(ep.caps, ep.default_model).title} Press to check it.`}
+                      >
+                        {epBusy === ep.id ? "…" : "Verify tools"}
+                      </button>
+                    )}
+                    {ep.default_model && (
+                      <EnvelopeRowControls
+                        provider={ep.seeded ? ep.id : `fleet-${ep.id}`}
+                        model={ep.default_model}
+                        actionClassName={ROW_ACTION}
+                        noteClassName={ROW_NOTE}
+                      />
+                    )}
+                    <span aria-hidden data-testid="endpoint-row-actions-break" className={ROW_ACTIONS_BREAK} />
+                    {epImpact?.id === ep.id && !suppressRowImpact && (
+                      <span className="basis-full">
+                        <DefaultImpactLine
+                          impact={epImpact.impact}
+                          testId={`endpoint-default-impact-${ep.id}`}
+                        />
+                      </span>
+                    )}
+                    <ConfirmButton
+                      variant="calm"
+                      className={`${ROW_ACTION} ml-auto shrink-0`}
+                      onConfirm={() => void (ep.seeded ? removeLegacy(ep) : removeEndpoint(ep))}
+                      label={epBusy === ep.id ? "…" : "Delete"}
+                      confirmLabel={epImpact?.id === ep.id ? "Delete the default?" : "Delete?"}
+                      title={`Remove "${ep.label}". It disappears from every model picker and the saved key is cleaned up.`}
+                    />
+                    {editingId === ep.id && (
+                      <div className={`w-full basis-full ${ROW_REPORT}`}>
+                        <ModelServerEditForm
+                          key={ep.id}
+                          nodeId={ep.id}
+                          initialLabel={ep.label}
+                          initialBaseUrl={ep.base_url}
+                          existingKeyName={ep.api_key_name}
+                          onSaved={async () => {
+                            await reloadEndpoints();
+                            onChanged();
+                          }}
+                          onCancel={() => setEditingId(null)}
+                        />
+                      </div>
+                    )}
+                    {reportNode && <div className={`w-full basis-full ${ROW_REPORT}`}>{reportNode}</div>}
+                  </div>
+                );
+              })}
+              {epError && <ErrorNote>{epError}</ErrorNote>}
+              {epNote && (
+                <p role="status" data-testid="endpoint-default-moved" className="text-[11px] text-tone-warn">
+                  {epNote}
+                </p>
+              )}
+              <p className="text-[10px] leading-relaxed text-zinc-600">
+                Each model server is listed on its own in every model picker.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(endpoints.length === 0 || serversOpen) &&
+        (!addOpen ? (
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="btn-soft w-full py-1.5 text-xs sm:w-auto"
+          >
+            <Plus size={14} />{" "}
+            {endpoints.length > 0 ? "Add another model server" : "Add a model server"}
+          </button>
+        ) : (
+          <ModelServerAddForm
+            onSaved={async () => {
+              setAddOpen(false);
+              await reloadEndpoints();
+              onChanged();
+            }}
+            onCancel={() => setAddOpen(false)}
+            onFeedback={onFeedback}
+          />
+        ))}
+    </div>
+  );
+}

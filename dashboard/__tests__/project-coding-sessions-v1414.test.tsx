@@ -13,7 +13,7 @@ vi.mock("@/components/agents/world/WorldBoard", () => ({
   WorldBoard: () => <div data-testid="world-board-stub" />,
 }));
 
-import { ProjectCodingSessions } from "@/components/projects/ProjectCodingSessions";
+import { ProjectCodingSessions } from "@/components/project/ProjectCodingSessions";
 import { ProjectWork } from "@/components/agents/mission/ProjectWork";
 import { WaitingList } from "@/components/agents/world/WaitingList";
 import { CompletedList } from "@/components/agents/world/CompletedList";

@@ -77,6 +77,7 @@ vi.mock("@/lib/api", () => {
 });
 
 import { RemoteAgentsSection, isTaskDoorUrl } from "@/components/agents/SetupCard";
+import { AnotherJarvisCard } from "@/components/agents/AnotherJarvisCard";
 import {
   CARD_TITLE,
   OFF_EXPLAINER,
@@ -129,9 +130,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("Another computer running Jarvis — the card in Your team", () => {
+describe("Another computer running Jarvis — the card (folded under OtherComputers in Phase 4B)", () => {
   it("off: says what it is, asks for a name, and has ONE primary (Turn on)", async () => {
-    section();
+    render(<AnotherJarvisCard />);
     const card = await screen.findByTestId("another-jarvis");
     expect(within(card).getByRole("heading", { name: CARD_TITLE })).toBeTruthy();
     await waitFor(() => expect(within(card).getByText(OFF_EXPLAINER)).toBeTruthy());
@@ -143,7 +144,7 @@ describe("Another computer running Jarvis — the card in Your team", () => {
   });
 
   it("Turn on posts the name, shows the token ONCE with the address and the other computer's steps", async () => {
-    section();
+    render(<AnotherJarvisCard />);
     const card = await screen.findByTestId("another-jarvis");
     const field = await within(card).findByLabelText("What do you call the other computer?");
     fireEvent.change(field, { target: { value: "laptop" } });
@@ -173,7 +174,7 @@ describe("Another computer running Jarvis — the card in Your team", () => {
 
   it("a read of an ON door never shows a token, and Rotate mints a new one", async () => {
     api.door = { ...ON, token: "must_never_render" };
-    section();
+    render(<AnotherJarvisCard />);
     const card = await screen.findByTestId("another-jarvis");
     await within(card).findByTestId("another-jarvis-on");
     expect(card.textContent).not.toContain("must_never_render");
@@ -187,7 +188,7 @@ describe("Another computer running Jarvis — the card in Your team", () => {
 
   it("Turn off is two presses and goes back to the off form", async () => {
     api.door = { ...ON };
-    section();
+    render(<AnotherJarvisCard />);
     const card = await screen.findByTestId("another-jarvis");
     const off = await within(card).findByRole("button", { name: "Turn off" });
     fireEvent.click(off);
@@ -204,7 +205,7 @@ describe("Another computer running Jarvis — the card in Your team", () => {
       last_task_at: new Date(Date.now() - 120_000).toISOString(),
       last_reply: { ok: false, detail: "the other computer could not be reached" },
     };
-    section();
+    render(<AnotherJarvisCard />);
     const card = await screen.findByTestId("another-jarvis");
     const failed = await within(card).findByTestId("another-jarvis-reply-failed");
     expect(failed.textContent).toBe(
@@ -218,12 +219,12 @@ describe("Another computer running Jarvis — the card in Your team", () => {
 
   it("an older Iron Jarvis (404) shows nothing; a failed read is one quiet line", async () => {
     api.doorError = { status: 404, message: "Not Found" };
-    const { unmount } = section();
+    const { unmount } = render(<AnotherJarvisCard />);
     await waitFor(() => expect(api.gets).toContain("/agents/task-door"));
     await waitFor(() => expect(screen.queryByTestId("another-jarvis")).toBeNull());
     unmount();
     api.doorError = { status: 500, message: "boom" };
-    section();
+    render(<AnotherJarvisCard />);
     const line = await screen.findByTestId("another-jarvis-load-failed");
     expect(line.textContent).toMatch(/This computer's task door couldn't load\./);
     expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();

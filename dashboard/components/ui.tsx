@@ -447,8 +447,8 @@ export function Empty({
   title?: ReactNode;
   /** The next step: a link, or a press that opens the page's own form. */
   action?: EmptyAction;
-  /** A quieter second door (a link), e.g. "Most people want Reflexes". */
-  secondary?: { label: string; href: string };
+  /** A quieter second door (a link or tab switch), e.g. "Most people want Rules instead →". */
+  secondary?: EmptyAction;
   /** Short illustrations of what goes here. */
   examples?: string[];
 }) {
@@ -482,11 +482,21 @@ export function Empty({
             {action.label} <ArrowRight size={13} />
           </button>
         ))}
-      {secondary && (
-        <Link href={secondary.href} className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline">
-          {secondary.label}
-        </Link>
-      )}
+      {secondary &&
+        (secondary.href !== undefined ? (
+          <Link href={secondary.href} className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline">
+            {secondary.label}
+          </Link>
+        ) : (
+          <button
+            type="button"
+            onClick={secondary.onClick}
+            disabled={secondary.disabled}
+            className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {secondary.label}
+          </button>
+        ))}
     </div>
   );
 }

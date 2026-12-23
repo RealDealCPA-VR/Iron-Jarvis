@@ -28,6 +28,7 @@ export interface FleetNode {
   parent_id?: string | null;
   /** Proxy-facing name, e.g. "brain" / "coder" / "frontier". */
   alias?: string | null;
+  api_key_name?: string | null;
   routable?: boolean | null;
   tool_use?: boolean | null;
   /** v1.329.0: the API the node CHATS in ("openai" when absent; older

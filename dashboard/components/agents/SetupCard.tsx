@@ -53,7 +53,6 @@ import { AgentPortrait } from "./AgentPortrait";
 import { GHOST_BTN, QUIET_FIELD, SECTION_LABEL, SUB_LABEL, primaryBtn } from "./teamLook";
 import { agentLabel } from "@/lib/agentWorlds";
 import type { RemoteAgentInfo } from "./identity";
-import { AnotherJarvisCard } from "./AnotherJarvisCard";
 import { TASK_DOOR_PATH } from "@/lib/anotherJarvis";
 import { OTHER_COMPUTERS_HREF, PAIRED_REMOTE_NOTE } from "@/lib/otherComputers";
 import { modelPickTitle, modelPickWords } from "@/lib/onboarding";
@@ -2563,9 +2562,19 @@ export function RemoteAgentsSection({
         {error && <ErrorNote>{error}</ErrorNote>}
       </form>
 
-      {/* v1.357.0 (G61): THIS computer can take tasks from another one —
-          the other half of the pairing the form above makes. */}
-      <AnotherJarvisCard />
+      {/* Phase 4B (v1.793.0): pairing and manual tunnel both live under
+          Settings › Connections › Your other computers. */}
+      <p className="text-[12px] text-zinc-500">
+        Want another computer&apos;s Iron Jarvis to reach this one? Set up pairing or a manual tunnel in{" "}
+        <Link
+          href={OTHER_COMPUTERS_HREF}
+          data-testid="remote-agents-other-computers-link"
+          className="text-accent-soft underline-offset-2 hover:underline"
+        >
+          Settings › Connections › Your other computers
+        </Link>
+        .
+      </p>
     </section>
   );
 }

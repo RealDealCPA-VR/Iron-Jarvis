@@ -34,6 +34,8 @@ export const RELOCATED: Readonly<Record<string, { base: string; extra: Record<st
   "/train": { base: "/settings", extra: { section: "memory-train" } },
   "/updates": { base: "/settings", extra: { section: "system-updates" } },
   "/kanban": { base: "/sessions", extra: { view: "board" } },
+  "/sentinels": { base: "/reflex", extra: { view: "watchers" } },
+  "/webhooks": { base: "/reflex", extra: { view: "webhooks" } },
 };
 
 /**

@@ -157,6 +157,7 @@ describe("Iron Jarvis not answering: one sentence on every surface", () => {
       ["components/terminal/FilesPanel.tsx", "needs the daemon running"],
       ["components/settings/DaemonTokenCard.tsx", "Daemon access token"],
       ["app/self-dev/page.tsx", "Restart daemon"],
+      ["components/improvements/SelfDevPanel.tsx", "Restart daemon"],
       ["app/help/page.tsx", "“Daemon offline” in the dashboard"],
     ] as const) {
       expect(src(file), `${file} still says ${gone}`).not.toContain(gone);

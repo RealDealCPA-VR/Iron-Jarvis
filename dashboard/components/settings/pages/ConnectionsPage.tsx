@@ -33,20 +33,10 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
-import { SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
-import { get, post, put, patch, del, ApiError } from "@/lib/api";
-import {
-  EndpointModelPicker,
-  EndpointProtocolChoice,
-  PROTOCOL_BY_HAND,
-  PROTOCOL_LABELS,
-  type EndpointProtocol,
-} from "@/components/connections/EndpointModelPicker";
-import { LocalServerChips, useFetchModelsSoon } from "@/components/connections/LocalServerChips";
+import { get, post, put, del, ApiError } from "@/lib/api";
 import { AntigravityRow } from "@/components/connections/AntigravityRow";
 import { LocalServerRows } from "@/components/connections/LocalServerRows";
-import type { LocalServerPreset } from "@/lib/localServerPresets";
+import { ModelServersPanel, type EndpointNodeDump } from "@/components/fleet/ModelServersPanel";
 import { useApi } from "@/lib/useApi";
 import { useFocusRef } from "@/lib/useFocusRef";
 import { useDaemon } from "@/lib/daemon";
@@ -62,70 +52,8 @@ import {
   OWN_ENDPOINT_LABEL,
   connectionTitle,
   isOwnEndpoint,
-  unreachableNote,
-  answeredWithErrorNote,
-  modelServersCountLine,
-  SHOW_SERVERS,
-  HIDE_SERVERS,
-  readModelServersOpen,
-  writeModelServersOpen,
 } from "@/lib/modelServers";
 import type { Connection, ConnectionTestResult, OAuthStart } from "@/lib/types";
-
-/** A user-added custom endpoint (a routable fleet node) as the card shows it. */
-interface EndpointRow {
-  id: string;
-  label: string;
-  /** True for the config-seeded slot (custom_base_url). It renders like any
-   *  other endpoint now, but deleting it clears the Settings keys it derives
-   *  from rather than removing a stored row. */
-  seeded: boolean;
-  base_url: string;
-  default_model: string;
-  api_key_name: string;
-  /** v1.424.0 (D8): what the row's MODEL (its default model) can do BY ITSELF
-   *  — a live check of it, its server's own statement, or not known (null).
-   *  Read from the daemon's per-model answer (`model_capabilities`); an older
-   *  daemon's one node-wide flag otherwise. */
-  tool_use: boolean | null;
-  vision: boolean | null;
-  /** Where each answer came from ("checked" / "stated" / "" = not known). */
-  caps: CapView;
-  /** v1.329.0: the API the endpoint chats in ("openai" when absent). */
-  protocol: EndpointProtocol;
-}
-
-/** The node fields we read out of GET /fleet's snapshot rows. */
-interface EndpointNodeDump {
-  id: string;
-  label?: string;
-  base_url?: string;
-  source?: string;
-  routable?: boolean;
-  default_model?: string;
-  api_key_name?: string;
-  tool_use?: boolean | null;
-  vision?: boolean | null;
-  protocol?: string;
-}
-
-/** A `GET /fleet` row as the endpoint list reads it (v1.424.0: the per-model
- *  capabilities ride beside the node). */
-interface EndpointFleetRow {
-  node?: EndpointNodeDump;
-  model_capabilities?: Record<string, CapView> | null;
-}
-
-/** POST /fleet/nodes/{id}/verify response (tool + vision capability probes). */
-interface VerifyResult {
-  tool_use: boolean | null;
-  vision?: boolean | null;
-  /** v1.424.0: the model the check asked. */
-  model?: string;
-  error?: string;
-  /** v1.355.0: the server ANSWERED with an error (it was reached). */
-  answered?: boolean;
-}
 import {
   Badge,
   Card,
@@ -146,7 +74,7 @@ import {
   MeasuredEndpoints,
   type MeasuredEntry,
 } from "@/components/connections/EnvelopeCard";
-import { CALM_ACTION, ENDPOINT_CHIP, ENDPOINT_CHIP_BUTTON } from "@/components/connections/endpointChip";
+import { CALM_ACTION } from "@/components/connections/endpointChip";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { ProviderMark } from "@/components/BrandGlyph";
@@ -154,8 +82,6 @@ import { DEMO_REPLIES } from "@/lib/demoWords";
 // v1.420.0 (C6.6): a Test's answer in plain words, the probe text folded.
 import { testWords, type ConnectionTestWords } from "@/lib/connectionTestWords";
 import { DETAILS_WORDS } from "@/lib/failureActions";
-// v1.424.0 (D8): one model's own tools / vision, in words.
-import { capabilityOf, saveCheckWords, toolsChip, visionChip, type CapView } from "@/lib/modelCapability";
 // v1.449.0 (readiness Wave C, items 22 + 24).
 import { OAuthAppForm } from "@/components/connections/OAuthAppForm";
 import { oauthRedirectAddress } from "@/lib/oauthApp";
@@ -670,29 +596,10 @@ function ConnectionCard({
 
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState("");
-  // Custom (OpenAI-compatible) endpoint config — lives in /settings, not the vault.
-  const [baseUrl, setBaseUrl] = useState("");
-  // The model id. v1.328.0 (B6): its list comes from the server only when
-  // the user presses "Fetch available models" (EndpointModelPicker) — the old
-  // probe ran on every keystroke of the address AND the key, sending a
-  // half-typed key to a half-typed host.
-  const [model, setModel] = useState("");
-  // v1.329.0 (H3): the API the endpoint chats in. Saved on the node
-  // (POST /fleet/nodes `protocol`) and used for every reply, so a model the
-  // server listed the Anthropic way also answers the Anthropic way. Set by
-  // the user's choice, or by the way "Fetch available models" got an answer.
-  const [protocol, setProtocol] = useState<EndpointProtocol>("openai");
-  // v1.420.0 (C6.6): did "Fetch available models" tell which way the server
-  // answers? The server-type choice shows only when it could NOT (false).
-  const [protocolTold, setProtocolTold] = useState<boolean | null>(null);
-  // The review: the user opened the server-type choice by hand.
-  const [protocolOpen, setProtocolOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsSecrets, setNeedsSecrets] = useState(false);
   const [test, setTest] = useState<ConnectionTestResult | null>(null);
-  // v1.354.0 (G47): an endpoint was SAVED but its live check could not reach
-  // it (a mistyped address, a server that is off). A warning, never green.
   const [saveWarn, setSaveWarn] = useState<string | null>(null);
   // Manual-code OAuth (Anthropic): the provider shows a code to paste back —
   // completion arrives via POST /oauth/{provider}/complete, not a redirect.
@@ -746,60 +653,11 @@ function ConnectionCard({
   const keyFirst = canOAuth && canKey && conn.method === "api_key";
   const keySecondary = canOAuth && !keyFirst;
 
-  // SAVED ENDPOINTS (custom card): every routable custom endpoint —
-  // user-added routable fleet node — each one its own provider ("fleet-<id>")
-  // in every model picker. Loaded for DISPLAY ONLY: the add form always starts
-  // EMPTY. (It used to prefill from the saved slot, so "add another endpoint"
-  // silently round-tripped and overwrote the first one — the bug this fixes.)
-  const [endpoints, setEndpoints] = useState<EndpointRow[]>([]);
-  const [epName, setEpName] = useState("");
-  const [epBusy, setEpBusy] = useState<string | null>(null);
-  const [epError, setEpError] = useState<string | null>(null);
-  // Inline rename (v1.102.1). PATCH /fleet/nodes/{id} has always accepted a
-  // label — the Fleet page got the control in v1.100.0, but this is the page
-  // where endpoints are actually managed, so it was missing where it counts.
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  // v1.764.0: the server list is FOLDED by default, so this card stands as
-  // tall as the cards beside it: one line says how many servers are listed,
-  // and Show servers opens the list in place. This browser remembers the
-  // choice (localStorage); read after mount so the server render matches.
-  const [serversOpen, setServersOpen] = useState(false);
-  useEffect(() => {
-    const focusEndpoints =
-      isCustom && typeof window !== "undefined"
-        ? new URLSearchParams(window.location.search).get("focus") === "endpoints"
-        : false;
-    setServersOpen(focusEndpoints || readModelServersOpen());
-    if (!isCustom || typeof window === "undefined") return;
-    const onOpen = (e: Event) => {
-      if ((e as CustomEvent<SettingsTarget>).detail?.focus === "endpoints") setServersOpen(true);
-    };
-    const onLoc = () => {
-      if (new URLSearchParams(window.location.search).get("focus") === "endpoints") setServersOpen(true);
-    };
-    window.addEventListener(SETTINGS_OPEN_EVENT, onOpen);
-    window.addEventListener(LOCATION_CHANGE_EVENT, onLoc);
-    return () => {
-      window.removeEventListener(SETTINGS_OPEN_EVENT, onOpen);
-      window.removeEventListener(LOCATION_CHANGE_EVENT, onLoc);
-    };
-  }, [isCustom]);
-  function toggleServers() {
-    const next = !serversOpen;
-    setServersOpen(next);
-    writeModelServersOpen(next);
-  }
-
-  // v1.449.0 (readiness Wave C, item 24): when THIS card (or one of its
-  // saved endpoints) is what answers chats by default, the confirm says so
-  // and names the replacement the daemon will choose — read once from the
-  // daemon's own rule, before any press. The removal's answer then carries
-  // the words of what really happened (`default_replaced`).
+  // v1.449.0 (readiness Wave C, item 24): when THIS card is what answers chats
+  // by default, the confirm says so and names the replacement the daemon will
+  // choose — read once from the daemon's own rule, before any press.
   const [impact, setImpact] = useState<DefaultImpact | null>(null);
-  const [epImpact, setEpImpact] = useState<{ id: string; impact: DefaultImpact } | null>(null);
   const [afterNote, setAfterNote] = useState<string | null>(null);
-  const [epNote, setEpNote] = useState<string | null>(null);
   const defaultProvider = health?.default_provider ?? "";
   useEffect(() => {
     let live = true;
@@ -814,307 +672,43 @@ function ConnectionCard({
       live = false;
     };
   }, [isDefault, conn.connected, conn.provider]);
-  const defaultEp = endpoints.find((ep) => defaultProvider === (ep.seeded ? ep.id : `fleet-${ep.id}`)) ?? null;
-  const defaultEpId = defaultEp?.id ?? "";
-  useEffect(() => {
-    let live = true;
-    if (!defaultEpId) {
-      setEpImpact(null);
-      return;
-    }
-    void fetchDefaultImpact([defaultEpId]).then((r) => {
-      if (live) setEpImpact(r ? { id: defaultEpId, impact: r } : null);
-    });
-    return () => {
-      live = false;
-    };
-  }, [defaultEpId]);
-
-  // v1.355.0 (G72): "LM Studio on this PC" / "llama.cpp" fill the add form
-  // (address, server type, and the name when none is typed) and then press
-  // the form's own "Fetch available models", so the server's loaded models
-  // are listed to pick. Nothing is saved until Save endpoint, as before.
-  const keyFormRef = useRef<HTMLFormElement>(null);
-  const fetchModelsSoon = useFetchModelsSoon(keyFormRef);
-  function pickLocalServer(preset: LocalServerPreset) {
-    setBaseUrl(preset.baseUrl);
-    setProtocol(preset.protocol);
-    setEpName((typed) => (typed.trim() ? typed : preset.name));
-    setError(null);
-    fetchModelsSoon();
-  }
-
-  async function reloadEndpoints() {
-    try {
-      // /fleet alone (v1.103.1). The seeded slot used to be read separately
-      // from /settings to render its own row; it now comes through as a node
-      // like any other, so that extra request bought nothing.
-      const f = await get<{ nodes?: EndpointFleetRow[] }>("/fleet");
-      // v1.424.0 (D8): each row's chips are its DEFAULT MODEL's own answer.
-      const capsById = new Map<string, EndpointFleetRow>();
-      for (const row of f.nodes ?? []) if (row.node?.id) capsById.set(row.node.id, row);
-      setEndpoints(
-        (f.nodes ?? [])
-          .map((row) => row.node)
-          // Include the config-seeded slot (v1.103.1). Filtering to
-          // source === "user" pushed it into a bespoke "legacy" row with the
-          // name hardcoded to "custom" and no rename — and registry.update()
-          // deliberately KEEPS source="config" after promoting a seed, so it
-          // would have stayed excluded even once renamed.
-          .filter(
-            (n): n is EndpointNodeDump =>
-              Boolean(n && n.id && (n.source === "user" || n.source === "config") && n.routable),
-          )
-          .map((n) => {
-            const caps = capabilityOf(capsById.get(n.id), n.default_model || "", n);
-            return {
-              id: n.id,
-              seeded: n.source === "config",
-              label: n.label || n.id,
-              base_url: n.base_url || "",
-              default_model: n.default_model || "",
-              api_key_name: n.api_key_name || "",
-              tool_use: caps.tool_use ?? null,
-              vision: caps.vision ?? null,
-              caps,
-              protocol: (n.protocol === "anthropic" ? "anthropic" : "openai") as EndpointProtocol,
-            };
-          }),
-      );
-    } catch {
-      /* the list is best-effort — an unreachable daemon just shows nothing */
-    }
-  }
-  useEffect(() => {
-    if (isCustom) void reloadEndpoints();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCustom]);
-
-  /** Re-run the live tool-capability probe for one endpoint row. */
-  async function verifyEndpoint(ep: EndpointRow) {
-    setEpBusy(ep.id);
-    setEpError(null);
-    // A fresh check replaces the save's "could not reach" note: its own
-    // result (or its own error, just below) is the newer word.
-    setSaveWarn(null);
-    try {
-      const v = await post<VerifyResult>(
-        `/fleet/nodes/${encodeURIComponent(ep.id)}/verify`,
-        { model: ep.default_model },
-      );
-      if (v.tool_use === null && v.error) setEpError(`verify: ${v.error}`);
-      void reloadEndpoints();
-    } catch (err) {
-      setEpError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setEpBusy(null);
-    }
-  }
-
-  /** Delete a user-added endpoint (its provider unregisters live); the vault
-   *  key created with it is cleaned up best-effort. */
-  async function saveRename(ep: EndpointRow) {
-    const label = renameDraft.trim();
-    setRenaming(null);
-    if (!label || label === ep.label) return; // nothing to do — not an error
-    setEpBusy(ep.id);
-    setEpError(null);
-    try {
-      await patch(`/fleet/nodes/${encodeURIComponent(ep.id)}`, { label });
-      void reloadEndpoints();
-    } catch (err) {
-      setEpError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setEpBusy(null);
-    }
-  }
-
-  async function removeEndpoint(ep: EndpointRow) {
-    setEpBusy(ep.id);
-    setEpError(null);
-    setEpNote(null);
-    try {
-      const res = await del<unknown>(`/fleet/nodes/${encodeURIComponent(ep.id)}`);
-      // v1.449.0 (item 24): the daemon moved the default BEFORE the server
-      // went; say where it landed, in its own words.
-      const moved = defaultReplacedWords(res);
-      if (moved) {
-        setEpNote(moved);
-        refreshDaemon();
-      }
-      if (ep.api_key_name) {
-        try {
-          await del(`/secrets/${encodeURIComponent(ep.api_key_name)}`);
-        } catch {
-          /* the key may already be gone */
-        }
-      }
-      void reloadEndpoints();
-    } catch (err) {
-      setEpError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setEpBusy(null);
-    }
-  }
-
-  /** Clear the settings-seeded slot ("custom" / "ollama"). v1.449.0: through
-   *  the same `DELETE /fleet/nodes/{id}` as any endpoint — the daemon clears
-   *  the slot's settings keys itself (fleet.registry `_SEED_KEYS`) and, when
-   *  the slot held the default model, hands the default on first. A plain
-   *  PUT of blank settings did neither. The slot's saved key still goes. */
-  async function removeLegacy(ep: EndpointRow) {
-    setEpBusy("legacy");
-    setEpError(null);
-    setEpNote(null);
-    try {
-      const res = await del<unknown>(`/fleet/nodes/${encodeURIComponent(ep.id)}`);
-      const moved = defaultReplacedWords(res);
-      if (moved) setEpNote(moved);
-      if (ep.id === "custom") {
-        // Only the custom slot has a connection record (its saved key); the
-        // ollama slot has none, and asking the daemon to disconnect a name
-        // it has no record of is an error on every Delete (review).
-        try {
-          await del(`/connections/${encodeURIComponent(ep.id)}`);
-        } catch {
-          /* no stored key — fine */
-        }
-      }
-      void reloadEndpoints();
-      onChanged();
-      refreshDaemon();
-    } catch (err) {
-      setEpError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setEpBusy(null);
-    }
-  }
 
   /* --- API key connect ----------------------------------------------------- */
   async function connectKey(e: React.FormEvent) {
     e.preventDefault();
-    // For the custom provider the ENDPOINT is the required bit; the key is
-    // optional (local servers like LM Studio / llama.cpp don't need one).
-    if (isCustom ? !baseUrl.trim() : !key.trim()) return;
+    if (!key.trim()) return;
     setBusy(true);
     setError(null);
     setTest(null);
     setSaveWarn(null);
     try {
-      if (isCustom) {
-        // The address as typed, kept for the save note (the form clears).
-        const address = baseUrl.trim();
-        // Every save creates a NEW endpoint (its own provider) — nothing is
-        // ever overwritten; delete rows in the Saved-endpoints list instead.
-        const created = await post<{ node?: { id?: string; label?: string } }>(
-          "/fleet/nodes",
-          {
-            base_url: baseUrl.trim(),
-            label: epName.trim(),
-            routable: true,
-            default_model: model.trim(),
-            protocol,
-          },
-        );
-        const nodeId = created.node?.id ?? "";
-        if (key.trim() && nodeId) {
-          // The optional key: vaulted under a per-endpoint name, then wired to
-          // the node so its adapter sends Authorization on every request.
-          const secretName = `endpoint_${nodeId}_key`;
-          await post("/secrets", {
-            name: secretName,
-            value: key.trim(),
-            kind: "api_key",
-            description: `API key for model server ${epName.trim() || baseUrl.trim()}`,
-          });
-          await patch(`/fleet/nodes/${encodeURIComponent(nodeId)}`, {
-            api_key_name: secretName,
-          });
-          // v1.455.0 (readiness Wave H item 31): this is now the ONE add form
-          // (the Model servers page links here), so it carries what that
-          // page's form learned in review: the server was added — and its
-          // kind detected — BEFORE the key existed, so a keyed gateway read
-          // keyless keeps the kind a 401 gives. Detect again now the key is
-          // on the server. Best-effort: the server is saved either way.
-          await post(`/fleet/nodes/${encodeURIComponent(nodeId)}/detect`, {}).catch(() => {});
-        }
-        const shown = epName.trim() || created.node?.label || nodeId || "it";
-        // AUTO-VERIFY tool support right away (live ping-tool probe) for the
-        // MODEL typed: without it that model reads as one that can't call
-        // tools. v1.424.0 (D8): that is never "every tool turn goes to
-        // another provider" (it was not, since v1.131.0) — picked by name it
-        // answers in text only; as the default, it gets the tools written
-        // into its instructions.
-        let verifyNote = "";
-        // v1.354.0 (G47): the check's own error when it could not reach the
-        // server. It used to be dropped, so a mistyped address still got a
-        // green "Endpoint saved" and nothing said why no reply ever came.
-        let unreachable: string | null = null;
-        // v1.355.0 integrate: the server answered, with an error.
-        let answeredError: string | null = null;
-        if (nodeId) {
-          try {
-            const v = await post<VerifyResult>(
-              `/fleet/nodes/${encodeURIComponent(nodeId)}/verify`,
-              { model: model.trim() },
-            );
-            if (v.tool_use === null && v.error) {
-              if (v.answered === true) answeredError = v.error;
-              else unreachable = v.error;
-            } else {
-              // v1.424.0 (D8): about the MODEL the check asked, and true to
-              // what happens next (lib/modelCapability).
-              verifyNote = saveCheckWords(v.tool_use, model.trim() || v.model || "");
-            }
-          } catch (verr) {
-            unreachable = verr instanceof ApiError ? verr.message : String(verr);
-          }
-        }
-        if (answeredError !== null) {
-          setSaveWarn(answeredWithErrorNote(address, answeredError));
-        } else if (unreachable !== null) {
-          setSaveWarn(unreachableNote(address, unreachable));
-        } else {
-          setTest({
-            ok: true,
-            detail: `Model server saved. Pick "${shown}" in any model picker.${verifyNote}`,
-          });
-        }
-        setEpName("");
-        setBaseUrl("");
-        setModel("");
-        setProtocol("openai");
-        setProtocolOpen(false);
-        void reloadEndpoints();
-      } else {
-        // v1.449.0 (readiness Wave C, item 25): TESTED before it is stored,
-        // like the chat's connect door (`?check=1`). A key that fails its
-        // check is NOT saved — the box keeps it for a fix, the Test's words
-        // say why, and "Nothing was saved" says what did not change. An
-        // older daemon ignores `check` and answers without `saved`.
-        const answer = await post<KeySaveAnswer>(`/connections/${conn.provider}/key?check=1`, {
-          key: key.trim(),
-        });
-        if (answer?.saved === false) {
-          if (answer.test && typeof answer.test.ok === "boolean") setTest(answer.test as ConnectionTestResult);
-          setSaveWarn(KEY_NOT_SAVED_NOTE);
-          return;
-        }
-        const result =
-          answer?.test && typeof answer.test.ok === "boolean"
-            ? (answer.test as ConnectionTestResult)
-            : await post<ConnectionTestResult>(`/connections/${conn.provider}/test`);
-        setTest(result);
-        // The checked route makes nothing the default; while replies are
-        // still the demo, a key that passed is chosen for answers with the
-        // one explicit press, as the chat door does — the first key used to
-        // be promoted on this page, and a user pasting one here expects it.
-        if (result?.ok && isDemoDefault(health)) {
-          try {
-            await post("/onboarding/use-model", { provider: conn.provider });
-          } catch {
-            /* the key is saved either way; the Connections card offers Make default */
-          }
+      // v1.449.0 (readiness Wave C, item 25): TESTED before it is stored,
+      // like the chat's connect door (`?check=1`). A key that fails its
+      // check is NOT saved — the box keeps it for a fix, the Test's words
+      // say why, and "Nothing was saved" says what did not change. An
+      // older daemon ignores `check` and answers without `saved`.
+      const answer = await post<KeySaveAnswer>(`/connections/${conn.provider}/key?check=1`, {
+        key: key.trim(),
+      });
+      if (answer?.saved === false) {
+        if (answer.test && typeof answer.test.ok === "boolean") setTest(answer.test as ConnectionTestResult);
+        setSaveWarn(KEY_NOT_SAVED_NOTE);
+        return;
+      }
+      const result =
+        answer?.test && typeof answer.test.ok === "boolean"
+          ? (answer.test as ConnectionTestResult)
+          : await post<ConnectionTestResult>(`/connections/${conn.provider}/test`);
+      setTest(result);
+      // The checked route makes nothing the default; while replies are
+      // still the demo, a key that passed is chosen for answers with the
+      // one explicit press, as the chat door does — the first key used to
+      // be promoted on this page, and a user pasting one here expects it.
+      if (result?.ok && isDemoDefault(health)) {
+        try {
+          await post("/onboarding/use-model", { provider: conn.provider });
+        } catch {
+          /* the key is saved either way; the Connections card offers Make default */
         }
       }
       setKey("");
@@ -1556,328 +1150,49 @@ function ConnectionCard({
             </div>
           )}
 
-          {/* Saved endpoints (custom card): every endpoint added, each its own
-              provider — with delete. The add form below always starts empty. */}
-          {isCustom && endpoints.length > 0 && (
-            <div className="space-y-1.5">
-              {/* v1.764.0: the fold line. Folded, this is the card's last
-                  line; open, the rows and the add press follow it. */}
-              <button
-                type="button"
-                onClick={toggleServers}
-                aria-expanded={serversOpen}
-                aria-controls={`model-servers-list-${conn.provider}`}
-                data-testid="model-servers-toggle"
-                className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-1 text-left text-[11px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200"
-              >
-                <ChevronRight
-                  size={14}
-                  aria-hidden
-                  className={`shrink-0 transition-transform ${serversOpen ? "rotate-90" : ""}`}
-                />
-                <span data-testid="model-servers-count" className="font-medium">
-                  {modelServersCountLine(endpoints.length)}
-                </span>
-                <span className="ml-auto shrink-0 text-zinc-500">{serversOpen ? HIDE_SERVERS : SHOW_SERVERS}</span>
-              </button>
-              {serversOpen && (
-              <div id={`model-servers-list-${conn.provider}`} data-testid="model-servers-list" className="space-y-1.5">
-              {endpoints.map((ep) => (
-                <div
-                  key={ep.id}
-                  data-testid="endpoint-row"
-                  className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2"
-                >
-                  {renaming === ep.id ? (
-                    <input
-                      autoFocus
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveRename(ep);
-                        if (e.key === "Escape") setRenaming(null);
-                      }}
-                      onBlur={() => void saveRename(ep)}
-                      aria-label="Server name"
-                      className="w-32 shrink-0 rounded-md border border-accent/40 bg-ink-950 px-1.5 py-0.5 text-[11px] text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRenameDraft(ep.label);
-                        setRenaming(ep.id);
-                      }}
-                      title={`${ep.label} (click to rename)`}
-                      className="group/rn flex max-w-[9rem] shrink-0 items-center gap-1 truncate rounded px-1 py-0.5 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                    >
-                      <span className="truncate">{ep.label}</span>
-                      <Pencil
-                        size={10}
-                        className="shrink-0 text-zinc-600 opacity-0 transition-opacity group-hover/rn:opacity-100 group-focus-visible/rn:opacity-100 [@media(hover:none)]:opacity-100"
-                      />
-                    </button>
-                  )}
-                  {/* basis-24 (v1.329.0): in the narrow card the address used
-                      to shrink to one letter beside the name; now it wraps
-                      to its own line when it cannot have 6rem. */}
-                  <span
-                    className="min-w-0 flex-1 basis-24 truncate font-mono text-[11px] text-zinc-500"
-                    title={ep.base_url}
-                  >
-                    {ep.base_url}
-                  </span>
-                  {/* The tags start their own line (see ROW_BREAK). */}
-                  <span aria-hidden data-testid="endpoint-row-tags-break" className={ROW_BREAK} />
-                  {/* v1.329.0: an endpoint that chats the Anthropic way says
-                      so; the OpenAI way is the long-standing default and stays
-                      unmarked. */}
-                  {ep.protocol === "anthropic" && (
-                    <span
-                      data-testid="endpoint-row-protocol"
-                      className={ENDPOINT_CHIP}
-                      title="Replies use the Anthropic Messages API."
-                    >
-                      Anthropic
-                    </span>
-                  )}
-                  {ep.default_model && (
-                    <span data-testid="endpoint-row-model" className={`${ENDPOINT_CHIP} font-mono`}>
-                      {ep.default_model}
-                    </span>
-                  )}
-                  {/* Capability chips: what the row's MODEL can do by itself
-                      (v1.424.0, D8 — a live check of it, or its server's own
-                      statement; the gateway's one flag no longer speaks for
-                      every model behind it). Words: lib/modelCapability. */}
-                  {ep.vision !== null && (
-                    <span
-                      data-testid="endpoint-row-vision"
-                      className={ENDPOINT_CHIP}
-                      title={visionChip(ep.caps, ep.default_model).title}
-                    >
-                      {ep.vision ? (
-                        <>
-                          vision <span aria-hidden className="text-tone-success">✓</span>
-                        </>
-                      ) : (
-                        "no vision"
-                      )}
-                    </span>
-                  )}
-                  {ep.tool_use === true ? (
-                    <span
-                      data-testid="endpoint-row-tools"
-                      className={ENDPOINT_CHIP}
-                      title={toolsChip(ep.caps, ep.default_model).title}
-                    >
-                      tools <span aria-hidden className="text-tone-success">✓</span>
-                    </span>
-                  ) : ep.tool_use === false ? (
-                    <span
-                      data-testid="endpoint-row-tools"
-                      className={ENDPOINT_CHIP}
-                      title={toolsChip(ep.caps, ep.default_model).title}
-                    >
-                      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-tone-warn" />
-                      no tools
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid="endpoint-row-verify"
-                      onClick={() => void verifyEndpoint(ep)}
-                      disabled={epBusy === ep.id}
-                      className={`${ENDPOINT_CHIP_BUTTON} ${ROW_ACTION}`}
-                      title={`${toolsChip(ep.caps, ep.default_model).title} Press to check it.`}
-                    >
-                      {epBusy === ep.id ? "…" : "Verify tools"}
-                    </button>
-                  )}
-                  {/* Capability envelope (v1.201.0): provenance chip once a
-                      profile exists + Measure. Addressing: config-seeded
-                      slots use the node id AS the provider — fleet/registry
-                      renders BOTH ollama_base_url (id="ollama") and
-                      custom_base_url (id="custom") as source="config" nodes,
-                      so hardcoding "custom" here would probe the WRONG
-                      server for the ollama slot and file the measurement
-                      under custom__<model>.json. User nodes are their own
-                      "fleet-<id>" provider. */}
-                  {ep.default_model && (
-                    <EnvelopeRowControls
-                      provider={ep.seeded ? ep.id : `fleet-${ep.id}`}
-                      model={ep.default_model}
-                      actionClassName={ROW_ACTION}
-                      noteClassName={ROW_NOTE}
-                    />
-                  )}
-                  {/* The actions start their own line, after every tag. */}
-                  <span aria-hidden data-testid="endpoint-row-actions-break" className={ROW_ACTIONS_BREAK} />
-                  {/* v1.449.0 (item 24): the default's row says what Delete
-                      does to it, before the press. v1.764.0: said ONCE: when
-                      the card's own actions row already carries the same
-                      sentence (connected with a key, and the default), the
-                      row keeps only its "Delete the default?" confirm. */}
-                  {epImpact?.id === ep.id && !(conn.connected && !ownEndpoint && isDefault) && (
-                    <span className="basis-full">
-                      <DefaultImpactLine impact={epImpact.impact} testId={`endpoint-default-impact-${ep.id}`} />
-                    </span>
-                  )}
-                  <ConfirmButton
-                    variant="calm"
-                    className={`${ROW_ACTION} ml-auto shrink-0`}
-                    onConfirm={() => void (ep.seeded ? removeLegacy(ep) : removeEndpoint(ep))}
-                    label={epBusy === ep.id ? "…" : "Delete"}
-                    confirmLabel={epImpact?.id === ep.id ? "Delete the default?" : "Delete?"}
-                    title={`Remove "${ep.label}". It disappears from every model picker and the saved key is cleaned up.`}
-                  />
-                  {/* The report card for THIS endpoint's provider
-                      ("fleet-<id>") — what auto-tier's quality judgment sees
-                      (v1.169.0). Full-width so it wraps under the row; the
-                      wrapper renders only when a report exists, so an
-                      empty div never adds a phantom gap row. */}
-                  {quality.some(
-                    (r) =>
-                      r.provider === `fleet-${ep.id}` && r.task_class == null,
-                  ) && (
-                    <div className={`w-full basis-full ${ROW_REPORT}`}>
-                      <ModelReportLine
-                        rows={quality}
-                        provider={`fleet-${ep.id}`}
-                      />
-                    </div>
-                  )}
-                </div>
-              ))}
-              {epError && <ErrorNote>{epError}</ErrorNote>}
-              {epNote && (
-                <p role="status" data-testid="endpoint-default-moved" className="text-[11px] text-tone-warn">
-                  {epNote}
-                </p>
-              )}
-              <p className="text-[10px] leading-relaxed text-zinc-600">
-                Each model server is listed on its own in every model picker.
-              </p>
-              </div>
-              )}
-            </div>
-          )}
-
-          {/* API key. v1.764.0: on the model-server card with servers listed,
-              the add press and its form sit INSIDE the fold, so the folded
-              card ends at its count line. With no server yet it stays out. */}
-          {canKey &&
-            (!isCustom || endpoints.length === 0 || serversOpen) &&
+          {/* Model servers (custom card): shared ModelServersPanel (Phase 4B). */}
+          {isCustom ? (
+            <ModelServersPanel
+              variant="connections"
+              provider={conn.provider}
+              defaultProvider={defaultProvider}
+              suppressRowImpact={Boolean(conn.connected && !ownEndpoint && isDefault)}
+              onChanged={onChanged}
+              refreshDaemon={refreshDaemon}
+              onFeedback={(fb) => {
+                if (fb.test !== undefined) setTest(fb.test);
+                if (fb.warn !== undefined) setSaveWarn(fb.warn);
+                if (fb.error !== undefined) setError(fb.error);
+              }}
+              renderReportLine={(ep) =>
+                quality.some((r) => r.provider === `fleet-${ep.id}` && r.task_class == null) ? (
+                  <ModelReportLine rows={quality} provider={`fleet-${ep.id}`} />
+                ) : null
+              }
+            />
+          ) : (
+            canKey &&
             (!open ? (
               <button
                 onClick={() => setOpen(true)}
                 className={keySecondary ? CALM_ACTION : "btn-soft w-full py-1.5 text-xs sm:w-auto"}
               >
-                {isCustom ? <Plus size={14} /> : <KeyRound size={14} />}{" "}
-                {keySecondary
-                  ? "Use an API key instead"
-                  : isCustom
-                    ? endpoints.length > 0
-                      ? "Add another model server"
-                      : "Add a model server"
-                    : "Connect"}
+                <KeyRound size={14} /> {keySecondary ? "Use an API key instead" : "Connect"}
               </button>
             ) : (
-              <form ref={keyFormRef} onSubmit={connectKey} className="space-y-2.5">
-                {isCustom && (
-                  <>
-                    {/* v1.355.0 (G72): one press for the two local servers
-                        people run most — fills the fields below and lists
-                        the models the server has loaded. */}
-                    <LocalServerChips onPick={pickLocalServer} />
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-zinc-400">
-                        Name <span className="font-normal text-zinc-600">(how it shows in pickers)</span>
-                      </span>
-                      <input
-                        type="text"
-                        value={epName}
-                        onChange={(e) => setEpName(e.target.value)}
-                        placeholder="e.g. vLLM box / Ollama Cloud"
-                        autoComplete="off"
-                        className="field text-xs"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-zinc-400">
-                        Server address
-                      </span>
-                      <input
-                        type="text"
-                        value={baseUrl}
-                        onChange={(e) => setBaseUrl(e.target.value)}
-                        placeholder="http://localhost:1234/v1"
-                        autoComplete="off"
-                        autoFocus
-                        className="field font-mono text-xs"
-                      />
-                    </label>
-                    {/* v1.329.0 (H3): which API the server speaks. Quiet,
-                        two options; Fetch below sets it to the way the server
-                        answered. v1.420.0 (C6.6): shown ONLY when Fetch could
-                        not tell — a person asked "Server type?" before any
-                        server was asked could not know the answer. */}
-                    {protocolTold === false && (
-                      <EndpointProtocolChoice value={protocol} onChange={setProtocol} />
-                    )}
-                    {/* The review: the choice stays REACHABLE. A server that
-                        answers both ways (a LiteLLM proxy lists the OpenAI
-                        way and serves /v1/messages too) reads "OpenAI" and
-                        the user may want Anthropic: one quiet press opens
-                        the choice. And a type picked by hand is SENT even
-                        after a new address hides the Fetch result, so it
-                        stays on screen while it is not the default. */}
-                    {protocolTold !== false &&
-                      (protocolOpen || (protocolTold === null && protocol !== "openai")) && (
-                        <EndpointProtocolChoice
-                          value={protocol}
-                          onChange={setProtocol}
-                          legend={PROTOCOL_BY_HAND}
-                        />
-                      )}
-                    {protocolTold === true && !protocolOpen && (
-                      <button
-                        type="button"
-                        data-testid="endpoint-protocol-change"
-                        onClick={() => setProtocolOpen(true)}
-                        className="text-[11px] text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline"
-                      >
-                        Talks to it as {PROTOCOL_LABELS[protocol]}. Change
-                      </button>
-                    )}
-                    {/* v1.328.0 (B6): the Model field + "Fetch available
-                        models" — the server lists its own models on request,
-                        a searchable list fills the field, typing still works. */}
-                    <EndpointModelPicker
-                      baseUrl={baseUrl}
-                      apiKey={key}
-                      value={model}
-                      onChange={setModel}
-                      protocol={protocol}
-                      onProtocol={setProtocol}
-                      onTold={setProtocolTold}
-                    />
-                  </>
-                )}
+              <form onSubmit={connectKey} className="space-y-2.5">
                 <input
                   type="password"
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
                   placeholder={meta.placeholder ?? "Paste your API key"}
-                  aria-label={isCustom ? "API key (optional)" : "API key"}
+                  aria-label="API key"
                   autoComplete="off"
-                  autoFocus={!isCustom}
+                  autoFocus
                   className="field font-mono text-xs"
                 />
                 <p className="text-[11px] leading-relaxed text-zinc-500">
-                  {isCustom
-                    ? "The key is optional. Local servers usually don't need one. If you set it, it is stored encrypted."
-                    : "Paste your API key. It is stored encrypted and never shown again."}
+                  Paste your API key. It is stored encrypted and never shown again.
                   {meta.keyUrl && (
                     <>
                       {" "}Get one at{" "}
@@ -1893,17 +1208,16 @@ function ConnectionCard({
                     </>
                   )}
                 </p>
-                {/* v1.329.0 (H3): wraps like the actions row; "Save endpoint" stays one line. */}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="submit"
-                    disabled={busy || (isCustom ? !baseUrl.trim() : !key.trim())}
+                    disabled={busy || !key.trim()}
                     className="btn-accent flex-1 whitespace-nowrap py-1.5 text-xs"
                   >
                     {busy ? (
-                      <LoaderInline label={isCustom ? "Saving…" : "Connecting…"} />
+                      <LoaderInline label="Connecting…" />
                     ) : (
-                      <><Plug size={14} /> {isCustom ? "Save model server" : "Connect"}</>
+                      <><Plug size={14} /> Connect</>
                     )}
                   </button>
                   <button
@@ -1919,7 +1233,8 @@ function ConnectionCard({
                   </button>
                 </div>
               </form>
-            ))}
+            ))
+          )}
 
           {/* v1.355.0 (G46): a key-first card offers the account login
               after the key, in the same divider words turned around. */}

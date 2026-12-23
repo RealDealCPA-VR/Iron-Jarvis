@@ -282,6 +282,7 @@ export function isModelServerSurface(file: string): boolean {
     file.startsWith("components/chat/") ||
     file === "app/chat/page.tsx" ||
     file === "app/fleet/page.tsx" ||
+    file === "components/fleet/ModelServersPanel.tsx" ||
     file === "components/settings/pages/ConnectionsPage.tsx" ||
     file === "components/connections/EnvelopeCard.tsx" ||
     file === "components/connections/EndpointModelPicker.tsx" ||

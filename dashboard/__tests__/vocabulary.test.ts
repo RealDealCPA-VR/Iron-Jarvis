@@ -122,9 +122,11 @@ describe("MCP servers are 'plug-ins' — 'Pack' is reserved for the staff bundle
       "app/reflex/page.tsx",
       "app/autonomy/page.tsx",
       "components/settings/pages/NotificationsPage.tsx",
-      // v1.316.0 (UX wave 4): the rest of the automation pages.
+      // v1.316.0 (UX wave 4): the rest of the automation pages (relocated panels in Phase 4B).
       "app/webhooks/page.tsx",
       "app/sentinels/page.tsx",
+      "components/reflex/WebhooksPanel.tsx",
+      "components/reflex/WatchersPanel.tsx",
       "app/schedules/page.tsx",
     ]) {
       const code = read(f)
@@ -201,16 +203,24 @@ describe("alerts live under 'Notifications'", () => {
       "app/reflex/page.tsx",
       "app/autonomy/page.tsx",
       "components/settings/pages/NotificationsPage.tsx",
-      // v1.316.0 (UX wave 4): the rest of the automation pages.
+      // v1.316.0 (UX wave 4): the rest of the automation pages (relocated panels in Phase 4B).
       "app/webhooks/page.tsx",
       "app/sentinels/page.tsx",
+      "components/reflex/WebhooksPanel.tsx",
+      "components/reflex/WatchersPanel.tsx",
       "app/schedules/page.tsx",
     ]) {
       // Our concept, any page: a "channel" that is not Slack's/Discord's.
       expect(code(f), f).not.toMatch(/\b(?:Email|Telegram|inbound|comm) channels?\b/i);
     }
     // v1.316.0: these three name the Notifications page by its nav word too.
-    for (const f of ["app/webhooks/page.tsx", "app/sentinels/page.tsx", "app/schedules/page.tsx"]) {
+    for (const f of [
+      "app/webhooks/page.tsx",
+      "app/sentinels/page.tsx",
+      "components/reflex/WebhooksPanel.tsx",
+      "components/reflex/WatchersPanel.tsx",
+      "app/schedules/page.tsx",
+    ]) {
       expect(code(f), f).not.toMatch(/Channels page|^\s*Channels\b/m);
     }
   });

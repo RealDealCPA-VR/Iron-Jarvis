@@ -262,16 +262,18 @@ const heading = (name: RegExp) => screen.getByRole("heading", { name });
 const findHeading = (name: RegExp) => screen.findByRole("heading", { name });
 
 describe("T3-A1 Autonomy: the on/off state leads, then what waits on you, then goals", () => {
-  it("the Autonomy status tile and Proposals come before the 'Goals from Chat' card", async () => {
+  it("the Autonomy status tile and Suggestions come before the unified 'Goals' card", async () => {
     primeAutonomy({ proposals: [PROPOSAL], pending: 1 });
     render(<AutonomyPage />);
-    const goalsCard = await findHeading(/^Goals from Chat/);
+    const goalsCard = await findHeading(/^Goals/);
     const stateTile = await screen.findByText("Enabled"); // the "Autonomy" Stat's value
     // v1.506.0 (north-star 8.4): the queue is headed "Suggestions" now.
     const proposals = heading(/^Suggestions/);
     expect(before(stateTile, goalsCard), "the on/off tile sits above the goals").toBe(true);
-    expect(before(proposals, goalsCard), "Proposals (waiting on you) sit above the goals").toBe(true);
+    expect(before(proposals, goalsCard), "Suggestions (waiting on you) sit above the goals").toBe(true);
     expect(before(stateTile, proposals), "the status tiles lead the page").toBe(true);
+    expect(screen.getByTestId("autonomy-improvements-link").getAttribute("href")).toBe("/improvements");
+    expect(screen.getByTestId("autonomy-improvements-count").textContent).toBe("1");
   });
 
   it("anti-vacuity: every control is still on the page, and Standing grants still revoke", async () => {
@@ -302,54 +304,63 @@ describe("T3-A1 Autonomy: the on/off state leads, then what waits on you, then g
   });
 });
 
-describe("T3-A2 Autonomy: one name per kind of goal, and the words say which is which", () => {
-  it("the top card is 'Goals from Chat'; no card is called 'Standing goals'", async () => {
+describe("T3-A2 Autonomy: unified Goals card (Phase 4B) combining both goal backends", () => {
+  it("renders ONE unified 'Goals' card holding both /goals and /autonomy/goals records, with no 'Standing goals'", async () => {
     primeAutonomy();
     render(<AutonomyPage />);
-    await findHeading(/^Goals from Chat/);
-    await screen.findByText(SIMPLE_GOAL.text);
-    expect(screen.queryByRole("heading", { name: /^Goals( · \d+)?$/ })).toBeNull();
+    const h = await findHeading(/^Goals · 2$/);
+    const card = cardOf(h);
+    expect(await within(card).findByTestId("goal-card-g_active")).toBeInTheDocument();
+    expect(await within(card).findByText(SIMPLE_GOAL.text)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^Goals from Chat/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Simple goals/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: /Standing goals/ })).toBeNull();
   });
 
-  it("the empty top card keeps 'Goals are born in Chat', points at Simple goals below, and has no create button", async () => {
+  it("the empty chat-goals hint keeps 'Goals are born in Chat' and has no fake create button inside the list card", async () => {
     primeAutonomy({ goals: [] });
     render(<AutonomyPage />);
     const line = await screen.findByText(/Goals are born in Chat/);
-    expect(line.textContent ?? "").toMatch(/Simple goals below/);
-    const top = cardOf(heading(/^Goals from Chat/));
+    expect(line.textContent ?? "").toMatch(/New goal below/);
+    const top = cardOf(heading(/^Goals/));
     expect(within(top).queryByRole("button", { name: /create goal|add goal|new goal/i })).toBeNull();
   });
 
-  it("the /autonomy/goals list is 'Simple goals', never claims suggest-only, and says how it differs from Chat goals", async () => {
+  it("supports filtering between All, Autonomous, and Check-in goals without apologetic two-systems prose", async () => {
     primeAutonomy();
     render(<AutonomyPage />);
-    const h = await findHeading(/^Simple goals/);
-    // TRUTH: the per-goal dial offers Act (low-risk)/Act (all), so the list
-    // title must not promise these goals only suggest.
-    expect(h.textContent ?? "").not.toMatch(/suggest-only/i);
-    const card = cardOf(h);
-    // v1.320.3: the heading renders before /autonomy/goals answers; wait for
-    // the GOAL itself (v1.320.2's release gate looked it up too early).
-    expect(await within(card).findByText(SIMPLE_GOAL.text, undefined, { timeout: 8000 })).toBeInTheDocument();
-    expect(card.textContent ?? "").toMatch(/Chat/);
+    await screen.findByTestId("goal-card-g_active");
+    await screen.findByText(SIMPLE_GOAL.text);
+    const card = cardOf(heading(/^Goals/));
+    expect(card.textContent ?? "").not.toMatch(/Goals made in Chat are different/);
+    fireEvent.click(screen.getByTestId("goals-filter-checkin"));
+    expect(screen.queryByTestId("goal-card-g_active")).toBeNull();
+    expect(screen.getByText(SIMPLE_GOAL.text)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("goals-filter-autonomous"));
+    expect(screen.getByTestId("goal-card-g_active")).toBeInTheDocument();
+    expect(screen.queryByText(SIMPLE_GOAL.text)).toBeNull();
   });
 
-  it("Simple goals, New goal and Starter goals are consecutive cards — the form sits with its list", async () => {
+  it("Goals, New goal and Starter goals are consecutive cards — the form sits directly with its unified list", async () => {
     primeAutonomy();
     render(<AutonomyPage />);
-    await findHeading(/^Simple goals/);
+    await findHeading(/^Goals/);
     const h2s = Array.from(document.querySelectorAll("h2")).map((h) => (h.textContent ?? "").trim());
     const idx = (re: RegExp) => h2s.findIndex((t) => re.test(t));
-    const at = [idx(/^Simple goals/), idx(/^New goal$/), idx(/^Starter goals$/)];
+    const at = [idx(/^Goals/), idx(/^New goal$/), idx(/^Starter goals$/)];
     expect(at.every((i) => i >= 0), `headings: ${h2s.join(" | ")}`).toBe(true);
     expect(Math.max(...at) - Math.min(...at), `headings: ${h2s.join(" | ")}`).toBe(2);
+    expect(screen.getByTestId("autonomy-grants-settings-link").getAttribute("href")).toBe(
+      "/settings?section=permissions-grants",
+    );
   });
 
-  it("the empty Simple goals line points the right way at the form", async () => {
+  it("the empty Check-in filter line points the right way at the form", async () => {
     primeAutonomy({ simple: [] });
     render(<AutonomyPage />);
-    const list = cardOf(await findHeading(/^Simple goals/));
+    await findHeading(/^Goals/);
+    fireEvent.click(screen.getByTestId("goals-filter-checkin"));
+    const list = cardOf(heading(/^Goals/));
     const form = cardOf(heading(/^New goal$/));
     const text = list.textContent ?? "";
     if (before(list, form)) expect(text).not.toMatch(/\babove\b/);

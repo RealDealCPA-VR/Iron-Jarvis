@@ -1,7 +1,7 @@
 "use client";
 
 import { RehearseFirstLine } from "@/components/RehearseFirstLine";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Zap,
@@ -45,6 +45,10 @@ import {
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
+import { ViewSwitch } from "@/components/ViewSwitch";
+import { WatchersPanel } from "@/components/reflex/WatchersPanel";
+import { WebhooksPanel } from "@/components/reflex/WebhooksPanel";
+import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
 import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/components/RehearsalReport";
 import { HeldOks } from "@/components/workflow/HeldOks";
 import { RowMenu } from "@/components/RowMenu";
@@ -389,7 +393,51 @@ function RuleSentence({ r }: { r: ReflexRule }) {
 /*  Page                                                                       */
 /* -------------------------------------------------------------------------- */
 
+type ReflexView = "rules" | "watchers" | "webhooks";
+
+const REFLEX_VIEWS = [
+  { value: "rules" as const, label: "Rules", icon: <Zap size={13} aria-hidden /> },
+  { value: "watchers" as const, label: "Watchers", icon: <Eye size={13} aria-hidden /> },
+  { value: "webhooks" as const, label: "Webhooks", icon: <WebhookIcon size={13} aria-hidden /> },
+] as const;
+
+function reflexViewFromSearch(search: string): ReflexView | null {
+  const v = new URLSearchParams(search).get("view");
+  if (v === "rules" || v === "watchers" || v === "webhooks") return v;
+  return null;
+}
+
 export default function ReflexPage() {
+  const [view, setView] = useState<ReflexView>("rules");
+  useEffect(() => {
+    const sync = () => {
+      try {
+        setView(reflexViewFromSearch(window.location.search) ?? "rules");
+      } catch {
+        /* ignore */
+      }
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    window.addEventListener(LOCATION_CHANGE_EVENT, sync);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener(LOCATION_CHANGE_EVENT, sync);
+    };
+  }, []);
+  const chooseView = useCallback((next: ReflexView) => {
+    setView(next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === "rules") url.searchParams.delete("view");
+      else url.searchParams.set("view", next);
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT));
+    } catch {
+      /* tab still switches */
+    }
+  }, []);
+
   // v1.316.0 (form-labels-not-associated): useId ties each label to its
   // field, so a screen reader names it and a click on the label focuses it.
   const fid = useId();
@@ -511,10 +559,10 @@ export default function ReflexPage() {
   // Once: a later poll never pulls the page back to it.
   const focused = useRef(false);
   useEffect(() => {
-    if (focused.current || !focusRule || !rules.some((r) => r.id === focusRule)) return;
+    if (view !== "rules" || focused.current || !focusRule || !rules.some((r) => r.id === focusRule)) return;
     focused.current = true;
     document.getElementById(`rule-${focusRule}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-  }, [focusRule, rules]);
+  }, [view, focusRule, rules]);
 
   // Per-row state
   const [acting, setActing] = useState<string | null>(null); // "toggle:id" | "test:id" | "rehearse:id" | "pause:id"
@@ -1092,24 +1140,60 @@ export default function ReflexPage() {
       <Reveal>
         <PageHeader
           title="Rules"
-          subtitle="When a file lands in a folder, a download finishes, a message arrives, a webhook fires or another task fails, run a workflow, a remote agent, or Jarvis on this PC, automatically. Your schedules are listed here too."
+          subtitle={
+            view === "watchers"
+              ? "Each watcher keeps an eye on a folder and suggests a next step in Autonomy → Suggestions when files change."
+              : view === "webhooks"
+                ? "Let other apps tell Iron Jarvis something happened (a rule decides what to do), or let Iron Jarvis tell other apps when work finishes."
+                : "When a file lands in a folder, a download finishes, a message arrives, a webhook fires or another task fails, run a workflow, a remote agent, or Jarvis on this PC, automatically. Your schedules are listed here too."
+          }
+          center={
+            <ViewSwitch
+              views={REFLEX_VIEWS}
+              value={view}
+              onChange={chooseView}
+              label="Rules, watchers or webhooks"
+              prefix="reflex-view"
+            />
+          }
           actions={
-            <button
-              type="button"
-              onClick={() => {
-                // An open Edit becomes a fresh Add (never an edit left half done).
-                if (editingId) {
-                  resetForm();
-                  setOpen(true);
-                } else setOpen((v) => !v);
-              }}
-              className="btn-accent"
-            >
-              <Plus size={14} /> Add rule
-            </button>
+            view === "rules" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  // An open Edit becomes a fresh Add (never an edit left half done).
+                  if (editingId) {
+                    resetForm();
+                    setOpen(true);
+                  } else setOpen((v) => !v);
+                }}
+                className="btn-accent"
+              >
+                <Plus size={14} /> Add rule
+              </button>
+            ) : undefined
           }
         />
       </Reveal>
+      {view === "watchers" ? (
+        <div role="tabpanel" id="reflex-view-panel-watchers" aria-labelledby="reflex-view-tab-watchers">
+          <WatchersPanel
+            embedded
+            onOpenRules={(ruleId) => {
+              chooseView("rules");
+              if (ruleId) {
+                focused.current = false;
+                setFocusRule(ruleId);
+              }
+            }}
+          />
+        </div>
+      ) : view === "webhooks" ? (
+        <div role="tabpanel" id="reflex-view-panel-webhooks" aria-labelledby="reflex-view-tab-webhooks">
+          <WebhooksPanel embedded onOpenRules={() => chooseView("rules")} />
+        </div>
+      ) : (
+        <div role="tabpanel" id="reflex-view-panel-rules" aria-labelledby="reflex-view-tab-rules" className="space-y-6">
       {offline && (
         <Reveal>
           <OfflineHint />
@@ -1228,14 +1312,15 @@ export default function ReflexPage() {
                           className="field font-mono"
                         />
                         <div className="mt-1 text-[11px] text-zinc-600">
-                          No inbound webhooks yet — type a slug, or register one on the{" "}
-                          <Link
-                            href="/webhooks"
+                          No inbound webhooks yet — type a slug, or register one in the{" "}
+                          <button
+                            type="button"
+                            onClick={() => chooseView("webhooks")}
                             className="text-accent-soft underline-offset-2 hover:underline"
                           >
                             Webhooks
-                          </Link>{" "}
-                          page.
+                          </button>{" "}
+                          tab.
                         </div>
                       </>
                     )
@@ -1744,6 +1829,8 @@ export default function ReflexPage() {
             </div>
           </Card>
         </Reveal>
+      )}
+        </div>
       )}
     </PageShell>
   );

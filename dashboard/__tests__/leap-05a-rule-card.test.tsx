@@ -87,7 +87,7 @@ import { KEEP_PAUSED, RESUME, startsRuleWords } from "@/lib/reflexRules";
 import { EVENT_WORDS } from "@/lib/eventWords";
 import { NAV_ENTRIES } from "@/lib/nav";
 import ReflexPage from "@/app/reflex/page";
-import SentinelsPage from "@/app/sentinels/page";
+import SentinelsPage from "@/components/reflex/WatchersPanel";
 import { BELL_ACTIVITY_TYPES, toActivity } from "@/components/NotificationBell";
 
 /** H-33: hold the daemon's answer to the next post until ``release``. */

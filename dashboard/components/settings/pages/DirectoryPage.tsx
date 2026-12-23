@@ -41,7 +41,8 @@ import { EditPack, type EditSaved } from "@/components/tools/EditPack";
 import { PackSwitch } from "@/components/tools/PackSwitch";
 import { packStartReason } from "@/lib/packStartWords";
 import { packPowersLine } from "@/lib/packPowers";
-import { AppSignIn, ChoiceField, type AppSigninRow, type FieldOption } from "@/components/connections/AppSignIn";
+import { AppSignIn, type AppSigninRow, type FieldOption } from "@/components/connections/AppSignIn";
+import { ConnectorFieldInputs, OAuthNeedsBlock } from "@/components/plugins/ConnectorSetupModal";
 import {
   PACK_OFF_LINE,
   PACK_OFF_WORD,
@@ -1076,65 +1077,15 @@ function ConnectorCard({
             </button>
           ) : (
             <form onSubmit={connect} className="space-y-2.5">
-              {c.connect_via === "api_key" ? (
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium text-zinc-400">API key</span>
-                  <input
-                    type="password"
-                    value={values.key ?? ""}
-                    onChange={(e) => setValues((v) => ({ ...v, key: e.target.value }))}
-                    placeholder="Paste your API key"
-                    aria-label={`${c.name} API key`}
-                    autoComplete="off"
-                    autoFocus
-                    className="field font-mono text-xs"
-                  />
-                  <span className="block text-[11px] leading-relaxed text-zinc-500">
-                    Stored encrypted — never shown again.
-                  </span>
-                </label>
-              ) : (
-                c.fields.map((f, i) => f.options?.length ? (
-                  /* v1.356.0 (G60): a field answered from a list (Microsoft
-                     365's account kind): components/connections/AppSignIn. */
-                  <ChoiceField
-                    key={f.name}
-                    name={f.name}
-                    label={f.label}
-                    help={f.help}
-                    options={f.options}
-                    optional={f.optional}
-                    value={values[f.name] ?? ""}
-                    autoFocus={i === 0}
-                    onChange={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))}
-                  />
-                ) : (
-                  <label key={f.name} className="block space-y-1">
-                    <span className="text-[11px] font-medium text-zinc-400">
-                      {f.label}
-                      {!f.optional && <span className="ml-0.5 text-rose-300">*</span>}
-                      {f.optional && <span className="ml-1 text-zinc-600">(optional)</span>}
-                    </span>
-                    <input
-                      type={f.kind === "secret" ? "password" : "text"}
-                      value={values[f.name] ?? ""}
-                      onChange={(e) =>
-                        setValues((v) => ({ ...v, [f.name]: e.target.value }))
-                      }
-                      placeholder={f.kind === "secret" ? "••••••••" : f.label}
-                      aria-label={f.label}
-                      autoComplete="off"
-                      autoFocus={i === 0}
-                      className="field font-mono text-xs"
-                    />
-                    {f.help && (
-                      <span className="block text-[11px] leading-relaxed text-zinc-500">
-                        {f.help}
-                      </span>
-                    )}
-                  </label>
-                ))
-              )}
+              <ConnectorFieldInputs
+                connectVia={c.connect_via}
+                appName={c.name}
+                fields={c.fields}
+                values={values}
+                onChange={(name, value) => setValues((v) => ({ ...v, [name]: value }))}
+                idPrefix={`connector-field-${c.id}`}
+                compact
+              />
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
@@ -1175,34 +1126,18 @@ function ConnectorCard({
 
           {/* OAuth needs a registered app (Drive/OneDrive/Dropbox) */}
           {needsApp && (
-            <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-3 py-2.5 text-[12px] leading-relaxed text-amber-100/90">
-              <div className="flex items-start gap-2.5">
-                <Info size={16} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />
-                <span>{needsApp}</span>
-              </div>
-              {/* v1.449.0 (item 22): the boxes right here, not a trip to
-                  another page. */}
-              {c.provider ? (
-                <div className="mt-2">
-                  <OAuthAppForm
-                    provider={c.provider}
-                    appName={c.name}
-                    testId={`oauth-app-after-${c.id}`}
-                    onSaved={() => {
-                      setNeedsApp(null);
-                      onChanged();
-                    }}
-                  />
-                </div>
-              ) : (
-                <Link
-                  href="/connections"
-                  className="mt-2 inline-flex items-center gap-1 font-medium text-accent-soft underline underline-offset-2 hover:text-accent"
-                >
-                  Set it up on the Connections page <ArrowRight size={12} />
-                </Link>
-              )}
-            </div>
+            <OAuthNeedsBlock
+              message={needsApp}
+              provider={c.provider}
+              appName={c.name}
+              fallbackHref="/connections"
+              fallbackLabel="Set it up on the Connections page"
+              testId={`oauth-app-after-${c.id}`}
+              onSaved={() => {
+                setNeedsApp(null);
+                onChanged();
+              }}
+            />
           )}
         </div>
       )}

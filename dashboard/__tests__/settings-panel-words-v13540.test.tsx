@@ -198,7 +198,7 @@ describe("G59: a project board that fails to load", () => {
   });
 
   it("the Projects page's own board says the same words (jsdom cannot mount that page: source pin)", () => {
-    const src = readSrc("app/projects/[id]/page.tsx");
+    const src = readSrc("components/project/ProjectWorkspaceTabs.tsx");
     const board = src.slice(src.indexOf("function ProjectBoard("), src.indexOf("function ActivityList("));
     expect(board).toContain('<LoadFailedLine thing="The board" error={error} />');
     expect(board).toContain('<LoadFailedLine thing="The board" error={error} onRetry={refreshAll} />');
@@ -246,6 +246,7 @@ const G59_FILES = [
   "app/creative/page.tsx",
   "app/projects/[id]/page.tsx",
   "components/project/ProjectSurfaces.tsx",
+  "components/project/ProjectWorkspaceTabs.tsx",
   "components/workflow/SavedWorkflows.tsx",
   "components/project/ProjectSchedules.tsx",
   "components/settings/pages/ToolsPage.tsx",

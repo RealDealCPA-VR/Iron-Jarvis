@@ -75,7 +75,7 @@ vi.mock("@/components/PageHeader", () => ({
 }));
 
 import ReflexPage from "@/app/reflex/page";
-import SentinelsPage from "@/app/sentinels/page";
+import SentinelsPage from "@/components/reflex/WatchersPanel";
 
 afterEach(() => {
   cleanup();

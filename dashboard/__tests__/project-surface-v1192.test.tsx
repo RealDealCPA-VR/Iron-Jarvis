@@ -252,9 +252,9 @@ describe("SurfaceMedia never asserts an empty project on a failed request", () =
 
 describe("the Projects page's own Board + Activity guards", () => {
   const page = readFileSync(
-    join(process.cwd(), "app", "projects", "[id]", "page.tsx"),
+    join(process.cwd(), "components", "project", "ProjectWorkspaceTabs.tsx"),
     "utf8",
-  );
+  ).replace(/\r\n/g, "\n");
   const body = (name: string) => {
     const start = page.indexOf(`function ${name}(`);
     expect(start).toBeGreaterThan(-1);

@@ -44,7 +44,7 @@ import {
 import { OTHER_COMPUTERS_HREF, PAIR_INSTEAD, PAIR_INSTEAD_LINK } from "@/lib/otherComputers";
 import { GHOST_BTN, QUIET_FIELD, SUB_LABEL, primaryBtn } from "./teamLook";
 
-export function AnotherJarvisCard() {
+export function AnotherJarvisCard({ embedded = false }: { embedded?: boolean } = {}) {
   const fieldId = useId();
   const titleId = useId();
   const [status, setStatus] = useState<TaskDoorStatus | null>(null);
@@ -137,13 +137,16 @@ export function AnotherJarvisCard() {
       </h4>
 
       {/* v1.497.0: pairing does all of this in one step; this card stays for
-          a tunnel or a setup by hand. */}
-      <p data-testid="another-jarvis-pair-instead" className="px-1 text-[12px] leading-relaxed text-zinc-400">
-        {PAIR_INSTEAD}{" "}
-        <Link href={OTHER_COMPUTERS_HREF} className="text-accent hover:underline">
-          {PAIR_INSTEAD_LINK}
-        </Link>
-      </p>
+          a tunnel or a setup by hand. Hide the self-link when already embedded
+          inside OtherComputers. */}
+      {!embedded && (
+        <p data-testid="another-jarvis-pair-instead" className="px-1 text-[12px] leading-relaxed text-zinc-400">
+          {PAIR_INSTEAD}{" "}
+          <Link href={OTHER_COMPUTERS_HREF} className="text-accent hover:underline">
+            {PAIR_INSTEAD_LINK}
+          </Link>
+        </p>
+      )}
 
       {!status && loadError && (
         <LoadFailedLine

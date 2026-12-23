@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
-import { ApiError, del, get, patch, post } from "@/lib/api";
+import { ApiError, del, get, post } from "@/lib/api";
 import { providerDisplay } from "@/lib/onboarding";
 // v1.424.0 (D8): each model's own tools / vision, in words.
 import {
@@ -53,6 +53,7 @@ import { AllConnectionsLink } from "@/components/connections/AllConnectionsLink"
 import { PageShell, Reveal } from "@/components/motion";
 import { Sparkline } from "@/components/fleet/Sparkline";
 import { ModelLibrary } from "@/components/fleet/ModelLibrary";
+import { ModelServerEditForm, ModelServersPanel } from "@/components/fleet/ModelServersPanel";
 import { ViewSwitch } from "@/components/ViewSwitch";
 import { LIBRARY_VIEW, SERVERS_VIEW, viewFromSearch, type FleetView } from "@/lib/modelLibrary";
 import {
@@ -466,8 +467,6 @@ function ChildRow({ snap, onChecked }: { snap: NodeSnapshot; onChecked?: () => v
 function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () => void }) {
   const node = snap.node;
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(node.label || "");
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [cleared, setCleared] = useState<string[] | null>(null);
   // v1.449.0 (item 24): when this endpoint is what answers chats by default,
@@ -493,25 +492,6 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
       live = false;
     };
   }, [isDefault, node.id]);
-
-  async function save() {
-    const label = draft.trim();
-    if (!label || label === node.label) {
-      setEditing(false);
-      return;
-    }
-    setBusy(true);
-    setErr(null);
-    try {
-      await patch(`/fleet/nodes/${encodeURIComponent(node.id)}`, { label });
-      setEditing(false);
-      onChanged();
-    } catch (e) {
-      setErr(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function remove() {
     setErr(null);
@@ -562,28 +542,16 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
 
   if (editing) {
     return (
-      <span className="flex items-center gap-1.5">
-        <input
-          autoFocus
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void save();
-            if (e.key === "Escape") setEditing(false);
-          }}
-          disabled={busy}
-          aria-label="Server name"
-          className="w-44 rounded-md border border-white/10 bg-ink-950 px-2 py-1 text-xs text-zinc-200 outline-none focus:border-accent/40"
-        />
-        <button
-          type="button"
-          onClick={() => void save()}
-          disabled={busy}
-          className="btn-soft min-h-7 px-2.5 py-1 text-xs"
-        >
-          {busy ? "…" : "Save"}
-        </button>
-      </span>
+      <ModelServerEditForm
+        key={node.id}
+        compact
+        nodeId={node.id}
+        initialLabel={node.label || ""}
+        initialBaseUrl={node.base_url || ""}
+        existingKeyName={node.api_key_name || ""}
+        onSaved={onChanged}
+        onCancel={() => setEditing(false)}
+      />
     );
   }
 
@@ -603,11 +571,8 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
       )}
       <button
         type="button"
-        onClick={() => {
-          setDraft(node.label || "");
-          setEditing(true);
-        }}
-        title="Rename this model server"
+        onClick={() => setEditing(true)}
+        title="Edit this model server's name, address or key"
         aria-label="Rename this model server"
         className={CALM_ICON_ACTION}
       >
@@ -1017,41 +982,6 @@ function UsageStrip({ usage }: { usage: FleetUsage | null }) {
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Add a model server: ONE form, on Settings › Connections                   */
-/* -------------------------------------------------------------------------- */
-
-/** v1.455.0 (readiness Wave H item 31): the address the one add form lives at
- *  (Connections' model-server card, `useFocusRef("endpoints")`). */
-const ADD_MODEL_SERVER_HREF = "/connections?focus=endpoints";
-
-/**
- * v1.455.0 (readiness Wave H item 31): a model server is added in ONE place.
- * This page had its own add form beside the Connections one — two forms, two
- * ways of saving a key, two sets of words — so a person did not know which
- * to use. The form now lives only on Settings › Connections (it reads the
- * server's models, takes its key and checks it answers; what it saves lists
- * here on its own), and this page links to it.
- */
-function AddModelServerLink() {
-  return (
-    <Card title="Add a model server" icon={<Plus size={15} />}>
-      <div data-testid="fleet-add-link" className="space-y-2 text-xs leading-relaxed text-zinc-400">
-        <p>
-          Model servers are added in one place: Settings › Connections, where Iron Jarvis reads the server&apos;s
-          models, takes its key if it asks for one, and checks it answers. It shows up here on its own.
-        </p>
-        <Link href={ADD_MODEL_SERVER_HREF} className="btn-soft inline-flex w-fit items-center gap-1.5 py-1.5 text-xs">
-          <Plus size={13} aria-hidden /> Add a model server
-        </Link>
-        <div>
-          <AllConnectionsLink testId="fleet-all-connections" />
-        </div>
-      </div>
-    </Card>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
 /*  Page                                                                       */
 /* -------------------------------------------------------------------------- */
 
@@ -1104,6 +1034,7 @@ export default function FleetPage() {
   // skeletons) off it would strobe. Manual refresh gets its own flag; first-load
   // states key off "loading AND no data yet" — the same split the usage page uses.
   const [refreshing, setRefreshing] = useState(false);
+  const [addServerOpen, setAddServerOpen] = useState(false);
   const firstLoad = loading && !data;
 
   const refresh = useCallback(async () => {
@@ -1261,10 +1192,10 @@ export default function FleetPage() {
             <Empty
               icon={<Server size={26} />}
               title="No machines yet"
-              action={{ label: "Add a model server", href: ADD_MODEL_SERVER_HREF }}
+              action={{ label: "Add a model server", onClick: () => setAddServerOpen(true) }}
               secondary={{ label: "Open Settings", href: "/settings" }}
             >
-              Add a model server on Connections, or set the Ollama or custom URL in Settings.
+              Add a model server below, or set the Ollama or custom URL in Settings.
               They show up here on their own.
             </Empty>
           </Card>
@@ -1278,7 +1209,14 @@ export default function FleetPage() {
       )}
 
       <Reveal>
-        <AddModelServerLink />
+        <ModelServersPanel
+          variant="fleet"
+          onChanged={reload}
+          onOpenModels={() => chooseView(LIBRARY_VIEW)}
+          addOpen={addServerOpen}
+          onAddOpenChange={setAddServerOpen}
+          footer={<AllConnectionsLink testId="fleet-all-connections" />}
+        />
       </Reveal>
         </>
       )}

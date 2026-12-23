@@ -90,6 +90,7 @@ const T4_FILES = [
   "components/settings/pages/BrowserPage.tsx",
   "components/settings/pages/UpdatesPage.tsx",
   "app/self-dev/page.tsx",
+  "components/improvements/SelfDevPanel.tsx",
 ];
 
 /* -------------------------------------------------------------------------- */

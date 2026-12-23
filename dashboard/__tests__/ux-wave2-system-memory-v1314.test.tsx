@@ -661,7 +661,7 @@ describe("Updates — a FAILED check is not 'local changes' (coordinator, v1.314
 describe("PageGrid carry-over — /updates and /self-dev", () => {
   it.each([
     ["components/settings/pages/UpdatesPage.tsx", 2],
-    ["app/self-dev/page.tsx", 2],
+    ["components/improvements/SelfDevPanel.tsx", 2],
   ])("%s lays out with <PageGrid cols={3}> and keeps its desktop spans", (rel, spans) => {
     const text = src(rel);
     expect(text).toMatch(/import\s*\{\s*PageGrid\s*\}\s*from\s*"@\/components\/PageGrid"/);
@@ -1002,16 +1002,17 @@ describe("Fleet — words and the empty state", () => {
     expect(codeRouteText(null)).toBeNull();
   });
 
-  it("no nodes: the primary way forward is Connections' endpoint form; Settings stays as a second link", () => {
+  it("no nodes: the primary way forward opens the shared inline model server form; Settings stays as a second link", () => {
     S.responses["/fleet"] = { nodes: [] };
     render(<FleetPage />);
     const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href") || "");
-    expect(hrefs.some((h) => /^\/connections(\?focus=endpoints|#conn-card-custom)$/.test(h))).toBe(true);
     expect(hrefs).toContain("/settings");
-    // v1.455.0 (Wave H item 31, moved on purpose): ONE add form, on
-    // Connections; this page links it instead of holding a second one.
+    // Phase 4B (v1.793.0): ONE shared <ModelServersPanel /> opens inline here
+    // without bouncing to /connections?focus=endpoints.
     expect(screen.queryByLabelText("Server address")).toBeNull();
-    expect(screen.getByTestId("fleet-add-link")).toBeInTheDocument();
+    expect(screen.getByTestId("model-servers-panel")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("fleet-add-toggle"));
+    expect(screen.getByTestId("model-server-add-form")).toBeInTheDocument();
   });
 
   it("the example address is not a real-looking private tailnet IP", () => {

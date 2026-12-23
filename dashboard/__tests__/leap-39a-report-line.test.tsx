@@ -201,7 +201,7 @@ describe("ReportsTo on a row", () => {
 
   it("is on the Schedules, Watchers and Autonomy rows", () => {
     expect(read("app/schedules/page.tsx")).toContain('<ReportsTo kind="schedule"');
-    expect(read("app/sentinels/page.tsx")).toContain('<ReportsTo kind="watcher"');
+    expect(read("components/reflex/WatchersPanel.tsx")).toContain('<ReportsTo kind="watcher"');
     expect(read("app/autonomy/page.tsx")).toContain('<ReportsTo kind="goal"');
   });
 

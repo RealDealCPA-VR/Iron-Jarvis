@@ -32,7 +32,7 @@ describe("proposal → suggestion (north-star 8.4)", () => {
   });
 
   it("the Watchers page points at the queue by its new heading", () => {
-    const shown = readableCopy("app/sentinels/page.tsx").map((c) => c.text);
+    const shown = readableCopy("components/reflex/WatchersPanel.tsx").map((c) => c.text);
     expect(shown.filter((t) => /\bproposals?\b/i.test(t))).toEqual([]);
     expect(shown.join(" ")).toContain("Autonomy → Suggestions");
   });

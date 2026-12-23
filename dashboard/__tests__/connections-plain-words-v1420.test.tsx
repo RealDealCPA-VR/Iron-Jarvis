@@ -204,7 +204,7 @@ describe("the retired words are gone (C6.6)", () => {
     expect(conn).toContain("Your plans and your own model servers");
     expect(conn).toContain("Look again");
     // the server-type choice is shown only when Fetch could not tell
-    expect(conn).toMatch(/\{protocolTold === false && \(\s*<EndpointProtocolChoice/);
+    expect(src("components/fleet/ModelServersPanel.tsx")).toMatch(/\{protocolTold === false && \(\s*<EndpointProtocolChoice/);
     expect(src("components/connections/EndpointModelPicker.tsx")).not.toContain(">Server type<");
     const mail = src("components/chat/EmailComposeDialog.tsx");
     expect(mail).not.toMatch(/Open Channels|SMTP server|IMAP\s+server/);
@@ -243,17 +243,20 @@ describe("the Gemini door says free tier (C6.12)", () => {
 
 /* ---------------------------------------------------- 4. fleet form key */
 
-// v1.455.0 (readiness Wave H item 31, moved on purpose): a model server is
-// added in ONE place now — Settings › Connections, whose form has always taken
-// a key (and now re-detects once it is on the server, as this page's form did).
-// The Model servers page links there instead of holding a second form.
-describe("Model servers links the one add form (Wave H item 31)", () => {
-  it("no second form, a link to Connections' model-server form", async () => {
+// Phase 4B (v1.793.0): ONE shared <ModelServersPanel /> is used by both
+// Settings › Connections and /fleet — no second hand-rolled form and no
+// /fleet -> /connections ping-pong.
+describe("Model servers uses the one shared add form (Phase 4B)", () => {
+  it("opens the shared add form inline on /fleet without bouncing away", async () => {
     render(<FleetPage />);
-    const link = await screen.findByTestId("fleet-add-link");
-    expect(link.querySelector("a")?.getAttribute("href")).toBe("/connections?focus=endpoints");
+    const panel = await screen.findByTestId("model-servers-panel");
+    expect(panel).toBeTruthy();
     expect(screen.queryByTestId("fleet-add-key")).toBeNull();
     expect(screen.queryByLabelText("Server address")).toBeNull();
+    fireEvent.click(screen.getByTestId("fleet-add-toggle"));
+    expect(screen.getByTestId("model-server-add-form")).toBeTruthy();
+    expect(screen.getByLabelText("Server address")).toBeTruthy();
+    expect(screen.getByTestId("model-server-add-key")).toBeTruthy();
   });
 });
 
