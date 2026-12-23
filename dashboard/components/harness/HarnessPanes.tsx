@@ -54,11 +54,8 @@ import {
   Globe,
   ListChecks,
   Loader2,
-  PanelRightClose,
-  PanelRightOpen,
   Plus,
   RefreshCw,
-  StretchHorizontal,
   SquareMenu,
   SquareTerminal,
   type LucideIcon,
@@ -66,7 +63,9 @@ import {
 import { PlanChecklist } from "@/components/chat/PlanChecklist";
 import { fetchTurnChangeSet, type ChangeUndoState, type FileChange } from "@/components/chat/ChangedFiles";
 import { ChangesReview } from "@/components/harness/ChangesReview";
-import { FilesPanel } from "@/components/terminal/FilesPanel";
+import { PaneCollapseButton, PaneTabBar } from "@/components/harness/PaneTabBar";
+import { undoSessionHunk, type HunkUndoPayload } from "@/lib/buildGit";
+import { FilesPanel, type MentionFileTarget } from "@/components/terminal/FilesPanel";
 import { BrowserPreview, showInBrowserPane } from "@/components/harness/BrowserPreview";
 import { BranchView, type BranchPress } from "@/components/harness/HarnessBranch";
 import { HarnessTimeline, type LiveTimelineHandle } from "@/components/harness/HarnessTimeline";
@@ -426,12 +425,16 @@ function ChangesPane({
   refreshKey,
   undoFor,
   onUndo,
+  onUndoApplied,
   onSessionChanged,
   onSessionGone,
+  onCountChange,
   initialScope,
   busy = false,
   press = null,
   onPressed,
+  focusPath = null,
+  focusKey = 0,
 }: {
   view: BuildSessionView;
   refreshKey: number;
@@ -444,10 +447,18 @@ function ChangesPane({
   initialScope?: "session";
   undoFor: (path: string) => ChangeUndoState | null;
   onUndo: (actionId: string, path: string) => Promise<void>;
+  /** Phase 3 (v1.791.0): called after per-hunk undo succeeds so the session
+   *  refreshes its UndoJournal cache and branch/changes views. */
+  onUndoApplied?: () => void;
   onSessionChanged?: () => void;
   onSessionGone?: () => void;
+  /** Phase 3 (v1.791.0): reports changed file count for the tab badge. */
+  onCountChange?: (n: number) => void;
   /** v1.420.0 (C2.10): a reply is running (This session's view re-reads). */
   busy?: boolean;
+  /** Phase 3 (v1.791.0): file path to unfold & scroll into view from "View diff". */
+  focusPath?: string | null;
+  focusKey?: number;
 }) {
   // v1.378.0 (part 2, Phase 7, the walkthrough): a session on its own branch
   // opens on the Branch view — the branch IS that session's work, and its
@@ -464,6 +475,9 @@ function ChangesPane({
   useEffect(() => {
     if (pressN) setScope("branch");
   }, [pressN]);
+  useEffect(() => {
+    if (focusKey && focusPath) setScope("session");
+  }, [focusKey, focusPath]);
   if (view.git && scope === "branch") {
     return (
       <div data-testid="pane-changes" className="space-y-2">
@@ -487,7 +501,11 @@ function ChangesPane({
       refreshKey={refreshKey}
       undoFor={undoFor}
       onUndo={onUndo}
+      onUndoApplied={onUndoApplied}
+      onCountChange={onCountChange}
       busy={busy}
+      focusPath={focusPath}
+      focusKey={focusKey}
       scopeBar={view.git ? <ChangesScope scope={scope} onScope={setScope} /> : null}
     />
   );
@@ -498,26 +516,37 @@ function SessionChanges({
   refreshKey,
   undoFor,
   onUndo,
+  onUndoApplied,
+  onCountChange,
   scopeBar,
   busy = false,
+  focusPath = null,
+  focusKey = 0,
 }: {
   view: BuildSessionView;
   refreshKey: number;
   undoFor: (path: string) => ChangeUndoState | null;
   onUndo: (actionId: string, path: string) => Promise<void>;
+  onUndoApplied?: () => void;
+  onCountChange?: (n: number) => void;
   scopeBar: ReactNode;
   busy?: boolean;
+  focusPath?: string | null;
+  focusKey?: number;
 }) {
   const [changes, setChanges] = useState<FileChange[] | null>(null);
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const since = view.messages.find((m) => typeof m.at === "string")?.at ?? null;
+  const onCountRef = useRef(onCountChange);
+  onCountRef.current = onCountChange;
 
   useEffect(() => {
     let live = true;
     if (!since) {
       setChanges([]);
+      onCountRef.current?.(0);
       return;
     }
     fetchTurnChangeSet({ since, sessionId: view.sessionId })
@@ -526,6 +555,7 @@ function SessionChanges({
         setChanges(set.changes);
         setMore(set.more);
         setError(null);
+        onCountRef.current?.(set.changes.length);
       })
       .catch((e) => {
         if (live) setError(e instanceof Error ? e.message : String(e));
@@ -537,6 +567,14 @@ function SessionChanges({
   // v1.420.0 (C2.10): read again while the reply works; the turn's end bumps
   // `refreshKey` for the read after it.
   useVisibleInterval(() => setRound((n) => n + 1), CHANGES_POLL_MS, busy && !!since);
+
+  const handleUndoHunk = useCallback(
+    async (payload: HunkUndoPayload) => {
+      await undoSessionHunk(view.id, payload);
+      onUndoApplied?.();
+    },
+    [view.id, onUndoApplied],
+  );
 
   return (
     <div data-testid="pane-changes" className="space-y-2">
@@ -567,7 +605,8 @@ function SessionChanges({
         </p>
       ) : (
         // v1.405.0: every file's diff inline in one scroll (no press per
-        // file, no dialog), Undo through the SAME handler as before.
+        // file, no dialog), Undo through the SAME handler as before + Phase 3
+        // per-hunk undo via POST /build/sessions/{id}/undo-hunk.
         <ChangesReview
           changes={changes}
           sessionId={view.id}
@@ -575,11 +614,14 @@ function SessionChanges({
           hint
           undoFor={undoFor}
           onUndo={onUndo}
+          onUndoHunk={handleUndoHunk}
           onUndone={() => setRound((n) => n + 1)}
           // v1.544.0: Comment on a block; it waits above the message box
           // (the same key the box reads) and rides the next message.
           comments={view.takesComments}
           commentView="session"
+          focusPath={focusPath}
+          focusKey={focusKey}
         />
       )}
     </div>
@@ -593,6 +635,7 @@ function HarnessPanesImpl({
   refreshKey,
   undoFor,
   onUndo,
+  onUndoApplied,
   onSessionChanged,
   onSessionGone,
   pageSteps = 0,
@@ -610,9 +653,15 @@ function HarnessPanesImpl({
   wide = false,
   onLayout,
   onMakeDefault,
+  onMention,
+  diffJump = null,
 }: {
   /** v1.420.0 (C2.11): the Session tab's "Make default" for the account. */
   onMakeDefault?: (account: BuildAccount) => Promise<string | null>;
+  /** Phase 3 (v1.791.0): FilesPanel "@ Mention" callback (adds file chip). */
+  onMention?: (file: MentionFileTarget) => void;
+  /** Phase 3 (v1.791.0): "View diff" step jump target (switches to Changes & focuses file). */
+  diffJump?: { path: string; n: number } | null;
   view: BuildSessionView;
   /** v1.420.0 (C2.10): the column is collapsed to a strip. */
   collapsed?: boolean;
@@ -655,6 +704,9 @@ function HarnessPanesImpl({
   pageSteps?: number;
   undoFor: (path: string) => ChangeUndoState | null;
   onUndo: (actionId: string, path: string) => Promise<void>;
+  /** Phase 3 (v1.791.0): called after per-hunk undo succeeds so the session
+   *  refreshes its UndoJournal cache and branch/changes views. */
+  onUndoApplied?: () => void;
   /** v1.375.0: the Branch view changed the session (merged, pushed). */
   onSessionChanged?: () => void;
   /** v1.375.0: the Branch view removed the worktree (the session is archived). */
@@ -699,6 +751,7 @@ function HarnessPanesImpl({
   // mounted again later (the user went to another tab and back) never
   // presses it twice.
   const [pendingPress, setPendingPress] = useState<BranchPress | null>(null);
+  const [changesCount, setChangesCount] = useState(0);
   const branchPressN = branchPress?.n ?? 0;
   useEffect(() => {
     if (!branchPressN || !branchPress) return;
@@ -709,110 +762,57 @@ function HarnessPanesImpl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [branchPressN, choose]);
 
-  const toggle = onLayout ? (
-    <button
-      type="button"
-      data-testid="harness-panes-toggle"
-      aria-expanded={!collapsed}
-      aria-label={collapsed ? "Show the session views" : "Hide the session views"}
-      title={collapsed ? "Show the session views" : "Hide the session views"}
-      onClick={() => onLayout({ collapsed: !collapsed, wide })}
-      className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
-    >
-      {collapsed ? <PanelRightOpen size={16} aria-hidden /> : <PanelRightClose size={16} aria-hidden />}
-    </button>
-  ) : null;
+  const diffJumpN = diffJump?.n ?? 0;
+  useEffect(() => {
+    if (!diffJumpN || !diffJump?.path) return;
+    setChangesScope("session");
+    choose("changes");
+  }, [diffJumpN, diffJump?.path, choose]);
+
+  const liveTermId = readSessionTerminal(view.id);
+  const hasLiveTerminal = Boolean(liveTermId && terminal.find(liveTermId));
 
   if (collapsed && onLayout) {
     // v1.420.0 (C2.10): a thin strip; the views are not drawn (a terminal
     // parks in the host's lot, as on any unmount).
     return (
       <div data-testid="harness-panes" data-collapsed="true" className="flex h-full min-h-0 flex-col items-center gap-2">
-        {toggle}
+        <PaneCollapseButton testId="harness-panes-toggle" collapsed={collapsed} wide={wide} onLayout={onLayout} />
       </div>
     );
   }
 
+  const tabItems = PANE_TABS.map((t) => ({
+    ...t,
+    badge: t.value === "changes" ? changesCount : 0,
+    liveDot: t.value === "terminal" && hasLiveTerminal,
+    indicator:
+      t.value === "plan" && planNew && tab !== "plan" ? (
+        // v1.384.0: from xl only — below it the plan is under the
+        // reply, where the user already is.
+        <span data-testid="harness-plan-new" className="hidden xl:inline">
+          <span aria-hidden className="absolute right-1 top-1 inline-block h-1.5 w-1.5 rounded-full bg-accent" />
+          <span className="sr-only"> (a new plan)</span>
+        </span>
+      ) : undefined,
+  }));
+
   return (
     <div data-testid="harness-panes" className="flex h-full min-h-0 flex-col gap-2">
-      <div className="flex shrink-0 items-start gap-1">
-      <div
-        role="tablist"
-        aria-label="Session views"
-        data-testid="harness-pane-tabs"
-        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-1 px-1"
-      >
-        {PANE_TABS.map((t) => {
-          const selected = tab === t.value;
-          const Icon = t.icon;
-          return (
-            <button
-              key={t.value}
-              type="button"
-              role="tab"
-              id={`${baseId}-tab-${t.value}`}
-              data-testid={`harness-pane-tab-${t.value}`}
-              aria-selected={selected}
-              aria-controls={`${baseId}-panel`}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => {
-                setChangesScope(null);
-                choose(t.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-                e.preventDefault();
-                const i = PANE_TABS.findIndex((x) => x.value === t.value);
-                const next = PANE_TABS[(i + (e.key === "ArrowRight" ? 1 : -1) + PANE_TABS.length) % PANE_TABS.length];
-                setChangesScope(null);
-                choose(next.value);
-                document.getElementById(`${baseId}-tab-${next.value}`)?.focus();
-              }}
-              className={`group relative inline-grid h-8 w-8 place-items-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
-                selected ? "bg-white/[0.08] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200"
-              }`}
-            >
-              <Icon size={16} aria-hidden strokeWidth={selected ? 2.25 : 1.75} />
-              {/* The word, SHOWN only while the pointer rests here (after
-                  300 ms, so a passing pointer shows nothing) or the tab has
-                  keyboard focus. Faded, never removed: it is the tab's name
-                  for a screen reader (with "(a new plan)" below), so no
-                  aria-label repeats it. */}
-              <span
-                data-testid={`harness-pane-tip-${t.value}`}
-                className="pointer-events-none absolute left-1/2 top-full z-30 mt-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/10 bg-ink-900 px-2 py-0.5 text-[12px] text-zinc-200 opacity-0 shadow-lg shadow-black/30 transition-opacity duration-150 group-hover:opacity-100 group-hover:delay-300 group-focus-visible:opacity-100"
-              >
-                {t.label}
-              </span>
-              {t.value === "plan" && planNew && !selected ? (
-                // v1.384.0: from xl only — below it the plan is under the
-                // reply, where the user already is.
-                <span data-testid="harness-plan-new" className="hidden xl:inline">
-                  <span aria-hidden className="absolute right-1 top-1 inline-block h-1.5 w-1.5 rounded-full bg-accent" />
-                  <span className="sr-only"> (a new plan)</span>
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
-      </div>
-      {onLayout ? (
-        // v1.420.0 (C2.10): two remembered widths, from xl (beside the
-        // conversation; below it the views take the whole width).
-        <button
-          type="button"
-          data-testid="harness-panes-width"
-          aria-pressed={wide}
-          aria-label={wide ? "Make the session views narrower" : "Make the session views wider"}
-          title={wide ? "Make the session views narrower" : "Make the session views wider"}
-          onClick={() => onLayout({ collapsed: false, wide: !wide })}
-          className="hidden h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 xl:grid"
-        >
-          <StretchHorizontal size={15} aria-hidden />
-        </button>
-      ) : null}
-      {toggle}
-      </div>
+      <PaneTabBar
+        tabs={tabItems}
+        active={tab}
+        baseId={baseId}
+        prefix="harness-pane"
+        layoutPrefix="harness-panes"
+        collapsed={collapsed}
+        wide={wide}
+        onLayout={onLayout}
+        onSelect={(next) => {
+          setChangesScope(null);
+          choose(next);
+        }}
+      />
       <div
         id={`${baseId}-panel`}
         role="tabpanel"
@@ -827,12 +827,16 @@ function HarnessPanesImpl({
             refreshKey={refreshKey}
             undoFor={undoFor}
             onUndo={onUndo}
+            onUndoApplied={onUndoApplied}
             onSessionChanged={onSessionChanged}
             onSessionGone={onSessionGone}
+            onCountChange={setChangesCount}
             initialScope={changesScope ?? undefined}
             busy={busy}
             press={pendingPress}
             onPressed={() => setPendingPress(null)}
+            focusPath={diffJump?.path ?? null}
+            focusKey={diffJump?.n ?? 0}
           />
         ) : null}
         {tab === "session" ? (
@@ -866,6 +870,7 @@ function HarnessPanesImpl({
             variant="calm"
             folder={view.folder || null}
             onOpenTerminal={() => choose("terminal")}
+            onMention={onMention}
             noFolderText={
               view.noFolder
                 ? "This session's folder is made with your first message, so it has no files yet."

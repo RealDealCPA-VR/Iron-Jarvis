@@ -172,7 +172,7 @@ describe("38: while a reply runs, the box says what Enter does", () => {
     await waitFor(() => expect(H.stream.release).not.toBeNull());
     const busy = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     expect(busy.placeholder).toBe(
-      "Steer Jarvis mid-turn: Enter sends a note to this reply; Ctrl+Enter queues a message",
+      "Steer Jarvis mid-turn: Enter queues a message; Ctrl+Enter sends a note to this reply",
     );
   });
 });

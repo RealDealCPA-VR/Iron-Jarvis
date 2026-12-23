@@ -195,4 +195,53 @@ def probed_entry_details(registry: Any, sampler: Any, provider: str, model: str)
     return out
 
 
-__all__ = ["probed_window", "probed_entry_details"]
+def probed_loaded(registry: Any, sampler: Any, provider: str, model: str) -> bool | None:
+    """Cached loaded-in-memory flag for ``(provider, model)`` from the fleet
+    sampler's latest snapshot (or proxy deployment snapshots). ``None`` when
+    unknown. Pure cached read; never makes a network request; never raises."""
+    try:
+        if registry is None or sampler is None:
+            return None
+        wanted = str(model or "").strip()
+        if not wanted:
+            return None
+        from .registry import FleetRegistry
+
+        node_id = FleetRegistry._node_id_for(provider)
+        if not node_id:
+            return None
+        node = registry.get(node_id)
+        if node is None or not getattr(node, "enabled", True) or getattr(node, "parent_id", ""):
+            return None
+        snap = _snapshot(sampler, node)
+        if snap is None:
+            return None
+        entry = _entry_for(getattr(snap, "models", None) or [], [wanted])
+        if entry is not None and isinstance(getattr(entry, "loaded", None), bool):
+            return bool(entry.loaded)
+        alias = str(getattr(entry, "id", "") or "") if entry is not None else wanted
+        children_of = getattr(registry, "children_of", None)
+        kids = list(children_of(node_id)) if callable(children_of) else []
+        deployments = [c for c in kids if str(getattr(c, "alias", "") or "").strip() == alias]
+        if not deployments:
+            return None
+        seen_false = False
+        for child in deployments:
+            csnap = _snapshot(sampler, child)
+            if csnap is None:
+                continue
+            found = _entry_for(
+                getattr(csnap, "models", None) or [],
+                _routed_names(str(getattr(child, "default_model", "") or "")),
+            )
+            val = getattr(found, "loaded", None) if found is not None else None
+            if val is True:
+                return True
+            if val is False:
+                seen_false = True
+        return False if seen_false else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+__all__ = ["probed_window", "probed_entry_details", "probed_loaded"]

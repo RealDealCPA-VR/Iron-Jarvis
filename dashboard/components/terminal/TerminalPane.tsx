@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import "@xterm/xterm/css/xterm.css";
 import {
   Check,
+  ChevronDown,
   ClipboardCopy,
   CornerDownLeft,
   ExternalLink,
@@ -1024,6 +1025,49 @@ export function TerminalPane({
 
   // --- Launch an installed AI CLI (claude / codex / …) in THIS shell --------
   const [launchOpen, setLaunchOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  const closeModelMenu = useCallback((restoreFocus = false) => {
+    setModelMenuOpen(false);
+    if (restoreFocus) {
+      queueMicrotask(() => modelTriggerRef.current?.focus());
+    }
+  }, []);
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const menuEl = modelMenuRef.current;
+    const initial =
+      menuEl?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]') ??
+      menuEl?.querySelector<HTMLButtonElement>('[role="option"]');
+    initial?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeModelMenu(true);
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const opts = Array.from(modelMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? []);
+        if (!opts.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const cur = opts.indexOf(document.activeElement as HTMLButtonElement);
+        const next =
+          e.key === "ArrowDown"
+            ? cur >= 0
+              ? (cur + 1) % opts.length
+              : 0
+            : cur > 0
+              ? cur - 1
+              : opts.length - 1;
+        opts[next]?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [modelMenuOpen, closeModelMenu]);
   const [launchHint, setLaunchHint] = useState<string | null>(null);
   // H-39: the daemon's words when it refused a coding tool here (a sealed
   // room's copy). Cleared by the next press.
@@ -1911,32 +1955,50 @@ export function TerminalPane({
             picker shrinks, then the group is clipped, so the close button and
             the view toggle's slot after it always stay in the row. */}
         <div className="flex min-w-0 shrink items-center gap-2 overflow-hidden">
-        {/* Per-pane AI model — THIS terminal's assist uses THIS model. */}
-        <select
+        {/* Per-pane AI model — THIS terminal's assist uses THIS model (Phase 3 ghost chip popover). */}
+        <button
+          ref={modelTriggerRef}
+          type="button"
+          data-testid="terminal-model-trigger"
           aria-label="AI model for this terminal"
-          value={choice}
-          onChange={(e) => setChoice(e.target.value)}
+          aria-haspopup="listbox"
+          aria-expanded={modelMenuOpen}
           onMouseDown={(e) => e.stopPropagation()}
-          className="field w-auto min-w-0 max-w-[10rem] shrink py-0.5 text-[10px]"
+          onClick={(e) => {
+            e.stopPropagation();
+            setModelMenuOpen((v) => !v);
+          }}
+          title={
+            choice
+              ? (() => {
+                  const found = models.find((m) => `${m.provider}::${m.model}` === choice);
+                  return found ? modelPickTitle(found) : choice;
+                })()
+              : "Default model"
+          }
+          className={`inline-flex h-7 max-w-[10.5rem] shrink items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+            modelMenuOpen
+              ? "bg-white/[0.08] text-zinc-100"
+              : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+          }`}
         >
-          <option value="">default model</option>
-          {models.map((m) => (
-            <option
-              key={`${m.provider}::${m.model}`}
-              value={`${m.provider}::${m.model}`}
-              title={modelPickTitle(m)}
-            >
-              {modelPickWords(m, models)}
-            </option>
-          ))}
-        </select>
+          <span className="min-w-0 truncate">
+            {choice
+              ? (() => {
+                  const found = models.find((m) => `${m.provider}::${m.model}` === choice);
+                  return found ? modelPickWords(found, models) : choice;
+                })()
+              : "Default model"}
+          </span>
+          <ChevronDown size={11} aria-hidden className="shrink-0 opacity-70" />
+        </button>
         <button
           onClick={(e) => {
             e.stopPropagation();
             setAiOpen((v) => !v);
           }}
           title="Ask AI about this terminal"
-          className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition-colors ${
+          className={`grid h-7 w-7 shrink-0 place-items-center rounded-md transition-colors ${
             aiOpen
               ? "bg-accent/15 text-accent"
               : "text-zinc-500 hover:bg-accent/15 hover:text-accent-soft"
@@ -1955,7 +2017,7 @@ export function TerminalPane({
           }}
           aria-label="Clear scrollback"
           title="Clear scrollback — wipes this terminal's on-screen history and repaints (the shell keeps running)"
-          className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-accent/15 hover:text-accent-soft"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-accent/15 hover:text-accent-soft"
         >
           <Eraser size={13} />
         </button>
@@ -1963,7 +2025,7 @@ export function TerminalPane({
           onClick={makeWorkflow}
           disabled={wfBusy}
           title="Turn this session into a repeatable workflow"
-          className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-accent/15 hover:text-accent-soft disabled:opacity-50"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-accent/15 hover:text-accent-soft disabled:opacity-50"
         >
           {wfBusy ? <Loader2 size={13} className="animate-spin" /> : <Workflow size={13} />}
         </button>
@@ -1973,7 +2035,7 @@ export function TerminalPane({
             setLaunchOpen((v) => !v);
           }}
           title="Start a coding tool in this terminal (Claude Code, Codex, …)"
-          className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition-colors ${
+          className={`grid h-7 w-7 shrink-0 place-items-center rounded-md transition-colors ${
             launchOpen
               ? "bg-accent/15 text-accent"
               : "text-zinc-500 hover:bg-accent/15 hover:text-accent-soft"
@@ -2000,11 +2062,70 @@ export function TerminalPane({
             onClose();
           }}
           title="Close terminal"
-          className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-tone-danger/15 hover:text-tone-danger"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-tone-danger/15 hover:text-tone-danger"
         >
           <X size={13} />
         </button>
       </header>
+
+      {/* Per-pane AI model popover (Phase 3 — replaces native <select>) */}
+      {modelMenuOpen && (
+        <>
+          <button
+            type="button"
+            aria-hidden
+            tabIndex={-1}
+            onClick={() => closeModelMenu(true)}
+            className="fixed inset-0 z-30 cursor-default"
+          />
+          <div
+            ref={modelMenuRef}
+            role="listbox"
+            aria-label="AI model for this terminal"
+            data-testid="terminal-model-menu"
+            className="absolute right-8 top-9 z-40 max-h-72 w-64 overflow-y-auto rounded-xl border border-white/10 bg-ink-900 p-1 shadow-xl shadow-black/40"
+          >
+            <button
+              type="button"
+              role="option"
+              aria-selected={choice === ""}
+              onClick={() => {
+                setChoice("");
+                closeModelMenu(true);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] ${
+                choice === "" ? "text-accent-soft" : "text-zinc-300"
+              }`}
+            >
+              <span className="min-w-0 flex-1 truncate">Default model</span>
+              {choice === "" ? <Check size={12} aria-hidden className="shrink-0" /> : null}
+            </button>
+            {models.map((m) => {
+              const val = `${m.provider}::${m.model}`;
+              const active = choice === val;
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  title={modelPickTitle(m)}
+                  onClick={() => {
+                    setChoice(val);
+                    closeModelMenu(true);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] ${
+                    active ? "text-accent-soft" : "text-zinc-300"
+                  }`}
+                >
+                  <span className="min-w-0 flex-1 truncate">{modelPickWords(m, models)}</span>
+                  {active ? <Check size={12} aria-hidden className="shrink-0" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {/* Launch dropdown — the AI CLIs actually installed on this machine.
           Picking one TYPES its command into the shell; the user presses Enter. */}

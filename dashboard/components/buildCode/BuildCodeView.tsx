@@ -117,6 +117,9 @@ import {
   type RewindPlan,
 } from "@/lib/buildAppBranch";
 import { CodePanes } from "@/components/buildCode/CodePanes";
+import type { SessionTerminalApi } from "@/components/harness/HarnessPanes";
+import { createSession } from "@/lib/buildSessions";
+import { buildSessionHref } from "@/lib/buildLinks";
 import { WorkingSign } from "@/components/buildCode/WorkingSign";
 import { ArchiveSummaryCard } from "@/components/buildCode/ArchiveSummary";
 import {
@@ -474,7 +477,9 @@ function SessionPane({
   initialDraft = null,
   onOpenSession,
   onPickerOpen,
+  terminal,
 }: {
+  terminal?: SessionTerminalApi;
   sessionId: string;
   tools: readonly CodingTool[];
   onChanged: (s: CodeSession) => void;
@@ -2249,8 +2254,9 @@ function SessionPane({
       stop();
       return;
     }
-    // Shift+Tab steps the mode (never into Full access: two presses there).
-    if (e.key === "Tab" && e.shiftKey && session) {
+    // Shift+Tab steps the mode (never into Full access: two presses there,
+    // never hijacking Ctrl/⌘/Alt+Shift+Tab).
+    if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && session) {
       const m = nextMode(tool, session.mode);
       if (m) {
         e.preventDefault();
@@ -2258,8 +2264,9 @@ function SessionPane({
       }
       return;
     }
-    // While it works: Enter queues the message, Shift+Enter sends a note now.
-    if (e.key === "Enter" && e.shiftKey && runningRef.current) {
+    // While it works: Enter queues the message, Ctrl/⌘+Enter sends a note now,
+    // and Shift+Enter always inserts a newline.
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && runningRef.current) {
       e.preventDefault();
       sendNote();
       return;
@@ -2447,6 +2454,33 @@ function SessionPane({
                   className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
                 >
                   {OPEN_IN_TERMINAL}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="code-continue-jarvis"
+                  disabled={running}
+                  title="Start a Chat › Code session with Jarvis in this folder"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void (async () => {
+                      try {
+                        const handoffDir = session.git?.removed
+                          ? session.checkout || session.git.checkout || ""
+                          : session.folder || "";
+                        const made = await createSession(handoffDir, {
+                          ...(session.title ? { title: session.title } : {}),
+                        });
+                        if (made) window.location.assign(buildSessionHref(made.id));
+                        else setNote("Could not open a coding session with Jarvis.");
+                      } catch (e) {
+                        setNote(errorWords(e, "Could not open a coding session with Jarvis."));
+                      }
+                    })();
+                  }}
+                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
+                >
+                  Continue with Jarvis
                 </button>
                 {/* 24-a (R3.6): the Board's Coding view, through this menu
                     (never a new header button). */}
@@ -3031,7 +3065,7 @@ function SessionPane({
                   disabled={steering}
                   onClick={sendNote}
                   aria-label={`Send a note to ${toolName}`}
-                  title={`Send a note to ${toolName} while it works (Shift+Enter) — Enter queues it for when it finishes`}
+                  title={`Send a note to ${toolName} while it works (Ctrl+Enter) — Enter queues it for when it finishes`}
                   className="grid h-8 w-8 place-items-center rounded-full bg-accent text-ink-950 transition-opacity disabled:opacity-40"
                 >
                   <ArrowUp size={15} aria-hidden="true" />
@@ -3115,6 +3149,7 @@ function SessionPane({
           comments={takesComments}
           severalTools={switchedTools}
           onArchived={archivedFromPanes}
+          terminal={terminal}
         />
       </aside>
       </div>
@@ -3131,15 +3166,24 @@ export function BuildCodeView({
   initialSession,
   linkSeq = 0,
   startFolder = null,
+  handoffFolder = null,
+  handoffSeq = 0,
   onSessionChange,
   onOpenedTerminal,
+  terminal,
 }: {
+  /** Phase 3 (v1.791.0): embedded Build terminal API for CodePanes' Terminal tab. */
+  terminal?: SessionTerminalApi;
   /** The session the address (or a link) names. */
   initialSession: string | null;
   /** Bumped when a link names a session again (the page stays mounted). */
   linkSeq?: number;
   /** Where New session's folder tree starts (Build's last folder). */
   startFolder?: string | null;
+  /** Phase 3 (v1.791.0): folder handed off from Chat › Code (?folder=...) —
+   *  when `handoffSeq` advances, opens StartComposer pre-bound to this folder. */
+  handoffFolder?: string | null;
+  handoffSeq?: number;
   /** The open session changed (the page puts it in the address). */
   onSessionChange?: (id: string | null) => void;
   /** Open in terminal landed: the page shows that terminal. */
@@ -3264,6 +3308,17 @@ export function BuildCodeView({
       setCreating(false);
     }
   }, [initialSession, linkSeq]);
+
+  // Phase 3 (v1.791.0): Chat › Code -> Build › Code folder handoff enters the
+  // start screen pre-bound to the exact handed-off folder even when sessions exist.
+  useEffect(() => {
+    if (!handoffSeq || !handoffFolder) return;
+    setOpenId(null);
+    setNewOn((cur) => ({ folder: handoffFolder, n: cur.n + 1 }));
+    setCreating(true);
+    setRowMenu(null);
+    onSessionChange?.(null);
+  }, [handoffFolder, handoffSeq, onSessionChange]);
 
   const readList = useCallback(() => {
     get<unknown>(SESSIONS)
@@ -4188,6 +4243,7 @@ export function BuildCodeView({
             onBranched={branched}
             onOpenSession={open}
             initialDraft={draftFor && draftFor.id === openId ? draftFor : null}
+            terminal={terminal}
           />
         )}
       </section>

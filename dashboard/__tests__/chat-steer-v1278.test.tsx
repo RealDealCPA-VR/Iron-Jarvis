@@ -170,10 +170,10 @@ describe("a chat turn is steered from the composer (v1.278.0)", () => {
     expect(typeof turnId).toBe("string");
     expect((turnId as string).length).toBeGreaterThan(8);
 
-    // Mid-turn the box says what Enter does now, and Enter steers.
+    // Mid-turn Ctrl+Enter steers the running reply (unified keybindings v1.791.0).
     const el = await screen.findByPlaceholderText(/Steer Jarvis mid-turn/);
     type(el as HTMLTextAreaElement, "make it shorter");
-    enter(el as HTMLTextAreaElement);
+    fireEvent.keyDown(el as HTMLTextAreaElement, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(steerPosts()).toHaveLength(1));
     expect(steerPosts()[0]).toEqual({
       path: `/chat/turns/${encodeURIComponent(turnId as string)}/steer`,
@@ -225,7 +225,7 @@ describe("a chat turn is steered from the composer (v1.278.0)", () => {
       new H.FakeApiError("no such running turn", 404);
     const el = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     type(el, "shorter");
-    enter(el);
+    fireEvent.keyDown(el, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(steerPosts()).toHaveLength(1));
     // v1.329.0 (K1): two plain sentences, no dash aside.
     // v1.449.0 (AN review): the words sit on the notice line and in its sr-only announcer; read the line.

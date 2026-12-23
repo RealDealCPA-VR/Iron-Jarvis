@@ -533,6 +533,15 @@ export const PHASE_LABEL: Readonly<Record<string, string>> = {
   running: "Working…",
   verifying: "Checking its work…",
   assembling: "Writing up the result…",
+  recalling: "Checking memory…",
+  reading_files: "Reading files…",
+  summarizing: "Summarizing earlier turns…",
+  choosing_tools: "Picking tools…",
+  loading_model: "Loading model…",
+  reading_conversation: "Reading conversation…",
+  thinking: "Thinking…",
+  writing: "Writing…",
+  checking: "Checking…",
 };
 
 export function phaseLabel(phase: string): string {

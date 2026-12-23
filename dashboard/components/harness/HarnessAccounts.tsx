@@ -372,7 +372,7 @@ export function AccountChip({
         <div
           id={listId}
           data-testid="account-menu"
-          className="absolute right-0 top-full z-30 mt-1 max-h-[min(28rem,70vh)] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/10 bg-zinc-900 p-2 shadow-lg shadow-black/40"
+          className="absolute right-0 top-full z-30 mt-1 max-h-[min(28rem,70vh)] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/10 bg-ink-900 p-2 shadow-lg shadow-black/40"
         >
           <AccountList
             view={view}

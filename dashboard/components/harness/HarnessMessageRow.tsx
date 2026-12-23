@@ -29,6 +29,7 @@ import { StepRun, WorkLine, workDuration } from "@/components/chat/WorkLine";
 import { failedSteps, finishWarn, finishWords } from "@/lib/stepWords";
 import { replyShapeFor, replyWorkSteps, settledReplyItems } from "@/lib/replyItems";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
+import { ReplyCopy } from "@/components/chat/ReplyCopy";
 import { TurnReceipt } from "@/components/chat/TurnReceipt";
 import { PreferenceSuggestion } from "@/components/chat/PreferenceSuggestion";
 import { decodeSuggestion } from "@/lib/preferences";
@@ -624,6 +625,14 @@ function HarnessMessageRowImpl({
             // rules and the earlier chats read.
             {...receiptFacts(m)}
           />
+          {m.content.trim() ? (
+            <ReplyCopy
+              inline
+              testIdPrefix="harness-reply"
+              hoverClass="group-hover/msg:opacity-100"
+              getText={() => m.content}
+            />
+          ) : null}
           {/* v1.377.0: a new session with the conversation up to
               and including this reply. v1.510.0 (S2): not from a reply
               the session could not keep (it has no such reply yet). */}

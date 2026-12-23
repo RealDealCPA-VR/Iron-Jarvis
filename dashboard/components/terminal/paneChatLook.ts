@@ -26,8 +26,8 @@ export const PANE_REPLY_PROSE =
 export const PANE_USER_BUBBLE =
   "min-w-0 max-w-[88%] whitespace-pre-wrap break-words rounded-[18px] bg-accent/[0.1] px-3.5 py-2 text-sm leading-relaxed text-zinc-100 [overflow-wrap:anywhere]";
 
-/** The one composer card: the chat page's hairline edge, no border. */
-export const PANE_COMPOSER_CARD = `relative flex-col rounded-[18px] bg-ink-800 ${COMPOSER_CARD_EDGE}`;
+/** The one composer card: the chat page's hairline edge and calm card elevation, no border. */
+export const PANE_COMPOSER_CARD = `relative flex-col rounded-[20px] bg-ink-800 shadow-card ${COMPOSER_CARD_EDGE}`;
 
 /** The box inside the card: no border, no fill of its own. */
 export const PANE_COMPOSER_BOX =

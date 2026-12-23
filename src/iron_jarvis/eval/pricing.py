@@ -484,6 +484,13 @@ class UsageTally:
         #: for the usage row's ``cost_source``. Never in :meth:`as_dict` (the
         #: receipt's shape is unchanged).
         self.cost_source = ""
+        #: Phase 3 (v1.791.0): optional local-model timing telemetry from native
+        #: Ollama ``/api/chat`` (accumulated across completions; 0 when absent
+        #: so non-Ollama receipts stay byte-identical).
+        self.eval_tokens = 0
+        self.eval_ns = 0
+        self.prompt_eval_tokens = 0
+        self.prompt_eval_ns = 0
 
     def note_tools(self, tools: Any, tokens: int = 0, origins: Any = None) -> None:
         """One model call was sent *tools* (its tool definitions, or just
@@ -512,6 +519,14 @@ class UsageTally:
         self.cost_source = merge_source(self.cost_source, step_source(provider, model, usage))
         self.input_tokens += _tok(usage, "input_tokens")
         self.output_tokens += _tok(usage, "output_tokens")
+        p_ns = _tok(usage, "prompt_eval_duration_ns") or _tok(usage, "prompt_eval_ns")
+        if p_ns > 0:
+            self.prompt_eval_ns += p_ns
+            self.prompt_eval_tokens += _tok(usage, "prompt_eval_tokens") or _tok(usage, "input_tokens")
+        e_ns = _tok(usage, "eval_duration_ns") or _tok(usage, "eval_ns")
+        if e_ns > 0:
+            self.eval_ns += e_ns
+            self.eval_tokens += _tok(usage, "eval_tokens") or _tok(usage, "output_tokens")
         if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
             self.cache_known = True
             self.cache_input_tokens += _tok(usage, "input_tokens")

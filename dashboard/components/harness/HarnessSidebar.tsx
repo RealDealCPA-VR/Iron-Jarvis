@@ -599,7 +599,7 @@ function FolderGroup({
                     e.stopPropagation();
                     setMenuFor(null);
                   }}
-                  className="absolute right-1 top-full z-30 mt-0.5 w-44 space-y-0.5 rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
+                  className="absolute right-1 top-full z-30 mt-0.5 w-44 space-y-0.5 rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40"
                 >
                   {onRenameSession ? (
                     <button

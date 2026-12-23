@@ -49,7 +49,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUp, House, Loader2, Lock } from "lucide-react";
+import { ArrowUp, GitBranch, House, Loader2, Lock } from "lucide-react";
 // 29-b (R4.33): the start box's "Sealed room" switch and the folder's card.
 import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
 import { ROOM_NAME, SEALED_START_TITLE, type RoomAsk } from "@/lib/sealedRoom";
@@ -102,15 +102,21 @@ import {
   type CodeDefaults,
 } from "@/lib/folderDefaults";
 import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
-import { SlashInvoking, SlashMenu } from "@/components/harness/HarnessComposerMenus";
+import { AtMenu, PickedChips, SlashInvoking, SlashMenu } from "@/components/harness/HarnessComposerMenus";
 import { get } from "@/lib/api";
-import { slashTokenAt } from "@/lib/slash";
+import { slashTokenAt, spliceToken, tokenAt } from "@/lib/slash";
+import { useProjectFilesState } from "@/lib/atMenuFiles";
 import {
+  atMenuRows,
   decodeCommands,
   decodeSkills,
+  expandAtPick,
   leadingSlash,
+  READ_LIMIT_WORDS,
+  READ_PER_MESSAGE,
   resolveTyped,
   slashRows,
+  type AtFile,
   type CustomCommand,
   type SkillOption,
   type SlashRow,
@@ -170,6 +176,8 @@ export interface StartRequest {
   title?: string;
   text: string;
   files: HarnessFile[];
+  /** Phase 3 (v1.791.0): "@" files picked on the start screen once a folder is selected. */
+  atFiles?: AtFile[];
 }
 
 /** The create's body for a request (what rides `POST /build/sessions` beside
@@ -682,12 +690,13 @@ export function HarnessStartComposer({
     }
     const words = (override ?? boxRef.current?.value ?? text).trim();
     const files = att.filesRef.current;
-    if (!words && !files.length) return;
+    const pickedAt = atFilesRef.current;
+    if (!words && !files.length && !pickedAt.length) return;
     // v1.437.0: the picks ride the first message unless Try on definitely
     // cannot be used here (while the folder is still being read they go: the
     // daemon decides).
     const trying = tryOn.length > 0 && !tryOnBlocked;
-    if (trying && files.length) {
+    if (trying && (files.length || pickedAt.length)) {
       setProblem(TRY_ON_WORDS_ONLY);
       return;
     }
@@ -713,6 +722,7 @@ export function HarnessStartComposer({
       ...(sealing ? { sealed: true, branch: true } : {}),
       ...(trying ? { tryOn } : {}),
       ...(title ? { title } : {}),
+      ...(pickedAt.length ? { atFiles: pickedAt } : {}),
       text: words,
       files,
     });
@@ -721,11 +731,23 @@ export function HarnessStartComposer({
     if (err) setProblem(err);
   }
 
-  // ------------------------------------------------------------ the "/" menu
-  // The caret, so the menu opens on the "/word" it sits in (anywhere in the
-  // box, as in the session); Escape waves it away until the words change.
+  // ------------------------------------------------------------ the "/" & "@" menus
+  // The caret, so the menu opens on the "/word" or "@word" it sits in; Escape
+  // waves it away until the words change.
   const [caret, setCaret] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [atDismissed, setAtDismissed] = useState(false);
+  const [atFiles, setAtFiles] = useState<AtFile[]>([]);
+  const atFilesRef = useRef<AtFile[]>([]);
+  atFilesRef.current = atFiles;
+  const prevFolderForAt = useRef<string | null>(folder);
+  useEffect(() => {
+    if (prevFolderForAt.current !== folder) {
+      prevFolderForAt.current = folder;
+      atFilesRef.current = [];
+      setAtFiles([]);
+    }
+  }, [folder]);
   const [menuActive, setMenuActive] = useState(0);
   const menuIdBase = useId();
   // Your skills: read once. The folder's skills and Claude Code's commands:
@@ -741,6 +763,7 @@ export function HarnessStartComposer({
   const yoursAsked = useRef(false);
   const listsAsked = useRef<string | null>(null);
   const slashToken = !busy && !slashDismissed ? slashTokenAt(text, caret) : null;
+  const atToken = !busy && !slashToken && !atDismissed && !!folder ? tokenAt(text, caret, "@") : null;
   const leading = !busy ? leadingSlash(text) : null;
   const wantsLists = !!slashToken || !!leading;
   const listFolder = folder ?? "";
@@ -773,18 +796,51 @@ export function HarnessStartComposer({
     ? slashRows(slashToken.query, [], lists?.skills ?? null, yourSkills, null, atStart ? (lists?.custom ?? null) : null)
     : [];
   const slashLoading = yourSkills === null || lists === null;
-  const slashListId = `${menuIdBase}-slash`;
-  const activeRow = Math.min(menuActive, Math.max(slashList.length - 1, 0));
+  const folderFiles = useProjectFilesState(!!atToken, folder || null);
+  const atList = atToken
+    ? atMenuRows(folderFiles.listing, atToken.query, atFiles.map((f) => f.path), undefined, { includeFolders: true })
+    : { rows: [] as AtFile[], more: 0 };
+  const atLoading = !!atToken && !!folder && folderFiles.listing === null && !folderFiles.failed;
+  const menuListId = slashToken ? `${menuIdBase}-slash` : atToken ? `${menuIdBase}-at` : undefined;
+  const menuRowCount = slashToken ? slashList.length : atToken ? atList.rows.length : 0;
+  const activeRow = Math.min(menuActive, Math.max(menuRowCount - 1, 0));
   // After "/name " — what Send will run, said above the box (the session's
   // own line), from the same lists the new session reads it with.
   const invoking =
-    !slashToken && leading?.hasSpace
+    !slashToken && !atToken && leading?.hasSpace
       ? resolveTyped(text, [], lists?.skills ?? null, yourSkills, lists?.custom ?? null)
       : null;
-  const menuWord = slashToken ? `/${slashToken.query}` : "";
+  const menuWord = slashToken ? `/${slashToken.query}` : atToken ? `@${atToken.query}` : "";
   useEffect(() => {
     setMenuActive(0);
   }, [menuWord]);
+
+  function pickAt(f: AtFile) {
+    const tok = tokenAt(text, caret, "@");
+    if (!tok) return;
+    setAtDismissed(false);
+    const nextText = spliceToken(text, tok);
+    setText(nextText);
+    setCaret(tok.start);
+    requestAnimationFrame(() => {
+      const el = boxRef.current;
+      if (el) {
+        el.focus();
+        el.selectionStart = el.selectionEnd = tok.start;
+      }
+    });
+    const expanded = expandAtPick(f, folderFiles.listing, []);
+    const fresh = expanded.filter((item) => !atFilesRef.current.some((x) => x.path === item.path));
+    if (!fresh.length) return;
+    const room = READ_PER_MESSAGE - (att.held() + atFilesRef.current.length);
+    if (room <= 0) {
+      setProblem(READ_LIMIT_WORDS);
+      return;
+    }
+    const toAdd = fresh.slice(0, room);
+    if (fresh.length > room) setProblem(READ_LIMIT_WORDS);
+    setAtFiles((cur) => [...cur, ...toAdd]);
+  }
 
   /** A row picked: "/name " goes to the START of the box (the words already
    *  written follow it), the one place the new session runs a typed
@@ -815,13 +871,14 @@ export function HarnessStartComposer({
    *  picks (Enter waits while a list is still read), Escape closes the menu
    *  without touching the words. True when the key was handled. */
   function onMenuKey(e: React.KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!slashToken) return false;
+    if (!slashToken && !atToken) return false;
     if (e.key === "Escape") {
       e.preventDefault();
-      setSlashDismissed(true);
+      if (slashToken) setSlashDismissed(true);
+      else setAtDismissed(true);
       return true;
     }
-    const n = slashList.length;
+    const n = menuRowCount;
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n > 0) {
       e.preventDefault();
       setMenuActive((activeRow + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
@@ -830,10 +887,11 @@ export function HarnessStartComposer({
     if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
       if (n > 0) {
         e.preventDefault();
-        pickSlash(slashList[activeRow]);
+        if (slashToken) pickSlash(slashList[activeRow]);
+        else pickAt(atList.rows[activeRow]);
         return true;
       }
-      if (e.key === "Enter" && slashLoading) {
+      if (e.key === "Enter" && (slashToken ? slashLoading : atLoading)) {
         e.preventDefault();
         return true;
       }
@@ -843,7 +901,7 @@ export function HarnessStartComposer({
 
   const folderProblem = problem && isFolderProblem(problem) ? problem : null;
   const otherProblem = problem && !folderProblem ? problem : null;
-  const ready = !busy && (!!text.trim() || att.files.length > 0);
+  const ready = !busy && (!!text.trim() || att.files.length > 0 || atFiles.length > 0);
   const noFolderTitle = workRoot
     ? `No folder: the session keeps its files in a new folder in ${workRoot}, made with your first message.`
     : "No folder: the session keeps its files in a new folder, made with your first message.";
@@ -852,10 +910,10 @@ export function HarnessStartComposer({
     <div data-testid="harness-new-composer" className={`flex h-full min-h-[240px] flex-col justify-center px-1 ${HARNESS_COLUMN}`}>
       <p className="mb-3 text-center text-[14px] font-medium text-zinc-200">What should we build?</p>
       <div data-dock-composer="" className={`flex ${PANE_COMPOSER_CARD}`}>
-        {/* The "/" menu — above the box, never over it (the session's own). */}
+        {/* The "/" & "@" menus — above the box, never over it (the session's own). */}
         {slashToken ? (
           <SlashMenu
-            listId={slashListId}
+            listId={menuListId ?? ""}
             rows={slashList}
             active={activeRow}
             loading={slashLoading}
@@ -863,9 +921,26 @@ export function HarnessStartComposer({
             onPick={pickSlash}
             onHover={setMenuActive}
           />
+        ) : atToken ? (
+          <AtMenu
+            listId={menuListId ?? ""}
+            rows={atList.rows}
+            more={atList.more}
+            active={activeRow}
+            loading={atLoading}
+            failed={folderFiles.failed}
+            onPick={pickAt}
+            onHover={setMenuActive}
+          />
         ) : invoking ? (
           <SlashInvoking target={invoking} />
         ) : null}
+        <PickedChips
+          skill={null}
+          files={atFiles}
+          onRemoveSkill={() => {}}
+          onRemoveFile={(i) => setAtFiles((cur) => cur.filter((_, k) => k !== i))}
+        />
         <AttachmentChips files={att.files} uploading={att.uploading} onRemove={att.remove} />
         {att.problem ? (
           <p role="alert" className="px-3 pt-1 text-[12px] text-tone-warn">
@@ -885,12 +960,13 @@ export function HarnessStartComposer({
           value={text}
           rows={2}
           disabled={busy}
-          aria-controls={slashToken ? slashListId : undefined}
-          aria-activedescendant={slashToken && slashList.length > 0 ? `${slashListId}-row-${activeRow}` : undefined}
+          aria-controls={menuListId}
+          aria-activedescendant={menuListId && menuRowCount > 0 ? `${menuListId}-row-${activeRow}` : undefined}
           onChange={(e) => {
             setText(e.target.value);
             setCaret(e.target.selectionStart ?? e.target.value.length);
             setSlashDismissed(false);
+            setAtDismissed(false);
           }}
           onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
           onPaste={(e) => {
@@ -1080,7 +1156,11 @@ export function HarnessStartComposer({
         {canBranch ? (
           <label
             data-testid="harness-new-branch"
-            className="flex w-full min-w-0 items-start gap-2 rounded-xl px-2.5 py-1.5 text-[12px] text-zinc-300"
+            className={`group flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-2xl border px-3 py-1.5 text-[12px] transition-colors focus-within:ring-1 focus-within:ring-accent/60 ${
+              onBranch || sealed
+                ? "border-accent/40 bg-accent/[0.1] text-zinc-100"
+                : "border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.06]"
+            } ${busy || sealed ? "opacity-75" : ""}`}
           >
             <input
               type="checkbox"
@@ -1088,7 +1168,12 @@ export function HarnessStartComposer({
               checked={onBranch || sealed}
               disabled={busy || sealed}
               onChange={(e) => setOnBranch(e.target.checked)}
-              className="mt-0.5 accent-accent"
+              className="sr-only"
+            />
+            <GitBranch
+              size={13}
+              aria-hidden
+              className={`mt-0.5 shrink-0 ${onBranch || sealed ? "text-accent-soft" : "text-zinc-500"}`}
             />
             <span className="min-w-0">
               {BRANCH_SWITCH_LABEL}

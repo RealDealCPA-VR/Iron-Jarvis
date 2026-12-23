@@ -38,6 +38,7 @@
 
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -46,7 +47,7 @@ import {
   type RefObject,
 } from "react";
 import Link from "next/link";
-import { ArrowUp, Check, ChevronDown, Code2, Loader2, UserRound } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Code2, GitBranch, Loader2, UserRound } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
 import { CliSignInPress } from "@/components/connections/CliSignInPress";
 import { subscriptionCliFor } from "@/lib/cliSignIn";
@@ -61,6 +62,10 @@ import { ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker } from "@/components/buildCode/ModelPicker";
 import { RemoteChip } from "@/components/RemoteChip";
 import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
+import { AtMenu, PickedChips } from "@/components/harness/HarnessComposerMenus";
+import { useProjectFilesState } from "@/lib/atMenuFiles";
+import { atMenuRows, expandAtPick, READ_LIMIT_WORDS, READ_PER_MESSAGE, type AtFile } from "@/lib/buildComposer";
+import { spliceToken, tokenAt } from "@/lib/slash";
 import { slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
 import { SLASH_ROWS, pickCommand, slashAt } from "@/lib/buildAppHistory";
 import { useFolderDefaults } from "@/components/folders/FolderDefaultsPanel";
@@ -589,6 +594,53 @@ export function StartComposer({
     setCaret(done.caret);
   }
 
+  const [atDismissed, setAtDismissed] = useState(false);
+  const [atActive, setAtActive] = useState(0);
+  const [atFiles, setAtFiles] = useState<AtFile[]>([]);
+  const atFilesRef = useRef<AtFile[]>([]);
+  atFilesRef.current = atFiles;
+  const atListId = useId();
+  const prevFolderAt = useRef<string | null>(folder);
+  useEffect(() => {
+    if (prevFolderAt.current !== folder) {
+      prevFolderAt.current = folder;
+      atFilesRef.current = [];
+      setAtFiles([]);
+    }
+  }, [folder]);
+  const atToken = !busy && !menuOpen && !atDismissed && !!folder ? tokenAt(text, caret, "@") : null;
+  const folderFiles = useProjectFilesState(!!atToken, folder || null);
+  const atList = atToken
+    ? atMenuRows(folderFiles.listing, atToken.query, atFiles.map((f) => f.path), undefined, { includeFolders: true })
+    : { rows: [] as AtFile[], more: 0 };
+  const atLoading = !!atToken && !!folder && folderFiles.listing === null && !folderFiles.failed;
+  const atWord = atToken ? `@${atToken.query}` : "";
+  useEffect(() => {
+    setAtActive(0);
+  }, [atWord]);
+  const activeAtRow = Math.min(atActive, Math.max(atList.rows.length - 1, 0));
+
+  function pickAt(f: AtFile) {
+    const tok = tokenAt(text, caret, "@");
+    if (!tok) return;
+    setAtDismissed(false);
+    const nextText = spliceToken(text, tok);
+    caretAfterPick.current = tok.start;
+    setText(nextText);
+    setCaret(tok.start);
+    const expanded = expandAtPick(f, folderFiles.listing, []);
+    const fresh = expanded.filter((item) => !atFilesRef.current.some((x) => x.path === item.path));
+    if (!fresh.length) return;
+    const room = READ_PER_MESSAGE - (att.held() + atFilesRef.current.length);
+    if (room <= 0) {
+      setError(READ_LIMIT_WORDS);
+      return;
+    }
+    const toAdd = fresh.slice(0, room);
+    if (fresh.length > room) setError(READ_LIMIT_WORDS);
+    setAtFiles((cur) => [...cur, ...toAdd]);
+  }
+
   const choices = accountChoices(tool);
   const showAccount = asksForAccount(tool);
   const noAccount = noUsableAccount(tool);
@@ -604,7 +656,8 @@ export function StartComposer({
       ? NO_TOOL_ON_PC
       : "No coding tool here can start a session right now: sign in first."
     : null;
-  const ready = !!tool && !unavailable && !accountMissing && (!!text.trim() || att.files.length > 0) && !busy;
+  const ready =
+    !!tool && !unavailable && !accountMissing && (!!text.trim() || att.files.length > 0 || atFiles.length > 0) && !busy;
   // v1.450.0 (Wave D, item 38): the one reason Start waits, in order.
   const startWhy = ready || busy
     ? null
@@ -613,7 +666,7 @@ export function StartComposer({
         stuckWords,
         noAccount,
         accountMissing && START_NEEDS_ACCOUNT,
-        !text.trim() && att.files.length === 0 && START_NEEDS_WORDS,
+        !text.trim() && att.files.length === 0 && atFiles.length === 0 && START_NEEDS_WORDS,
       );
 
   function chooseTool(id: string) {
@@ -636,7 +689,12 @@ export function StartComposer({
       return;
     }
     const words = (override ?? boxRef.current?.value ?? text).trim();
-    const files = att.filesRef.current.map((f) => f.path);
+    const files = Array.from(
+      new Set([
+        ...att.filesRef.current.map((f) => f.path),
+        ...atFilesRef.current.map((f) => f.path),
+      ]),
+    );
     if (!tool || unavailable || (!words && !files.length) || busy) return;
     if (accountMissing) {
       if (!noAccount) setAccountOpen(true);
@@ -702,6 +760,28 @@ export function StartComposer({
       e.preventDefault();
       setMenuShut(slashKey);
       return;
+    }
+    if (atToken) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setAtDismissed(true);
+        return;
+      }
+      const n = atList.rows.length;
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n > 0) {
+        e.preventDefault();
+        setAtActive((activeAtRow + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+        return;
+      }
+      if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && n > 0) {
+        e.preventDefault();
+        pickAt(atList.rows[activeAtRow]);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && atLoading) {
+        e.preventDefault();
+        return;
+      }
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -776,7 +856,7 @@ export function StartComposer({
         </p>
         <div
           data-testid="code-start-composer"
-          className="relative rounded-[20px] bg-ink-800 shadow-[0_0_0_0.5px_rgb(var(--white)/0.12)]"
+          className="relative rounded-[20px] bg-ink-800 shadow-card shadow-[0_0_0_0.5px_rgb(var(--white)/0.12)]"
           onDragOver={(e) => {
             if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
           }}
@@ -821,7 +901,24 @@ export function StartComposer({
             >
               {menuWords}
             </p>
+          ) : atToken ? (
+            <AtMenu
+              listId={atListId}
+              rows={atList.rows}
+              more={atList.more}
+              active={activeAtRow}
+              loading={atLoading}
+              failed={folderFiles.failed}
+              onPick={pickAt}
+              onHover={setAtActive}
+            />
           ) : null}
+          <PickedChips
+            skill={null}
+            files={atFiles}
+            onRemoveSkill={() => {}}
+            onRemoveFile={(i) => setAtFiles((cur) => cur.filter((_, k) => k !== i))}
+          />
           <AttachmentChips files={att.files} uploading={att.uploading} onRemove={att.remove} />
           {att.problem ? (
             <p data-testid="code-start-attach-problem" role="alert" className="px-3 pt-1 text-[12px] text-tone-warn">
@@ -840,6 +937,7 @@ export function StartComposer({
               setText(e.target.value);
               setCaret(e.target.selectionStart ?? e.target.value.length);
               setSlashNote(null);
+              setAtDismissed(false);
             }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onKeyDown={onKey}
@@ -1110,7 +1208,11 @@ export function StartComposer({
         ) : canBranch && branchAnswer ? (
           <label
             data-testid="code-start-branch"
-            className="flex min-w-0 items-start gap-2 px-2 text-[12px] text-zinc-300"
+            className={`group flex min-w-0 cursor-pointer items-start gap-2 rounded-2xl border px-3 py-1.5 text-[12px] transition-colors focus-within:ring-1 focus-within:ring-accent/60 ${
+              onBranch
+                ? "border-accent/40 bg-accent/[0.1] text-zinc-100"
+                : "border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.06]"
+            } ${busy ? "opacity-75" : ""}`}
           >
             <input
               type="checkbox"
@@ -1121,7 +1223,12 @@ export function StartComposer({
                 branchTouched.current = true;
                 setOnBranch(e.target.checked);
               }}
-              className="mt-0.5 shrink-0 accent-accent"
+              className="sr-only"
+            />
+            <GitBranch
+              size={13}
+              aria-hidden
+              className={`mt-0.5 shrink-0 ${onBranch ? "text-accent-soft" : "text-zinc-500"}`}
             />
             <span className="min-w-0">
               {BRANCH_SWITCH}

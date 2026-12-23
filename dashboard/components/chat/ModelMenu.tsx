@@ -771,6 +771,7 @@ export function ModelMenu({
   // empty box opens on the last three picks. Both are read when the menu
   // opens, never per keystroke of the composer (S-05).
   const [filter, setFilter] = useState("");
+  const [activeIdx, setActiveIdx] = useState(0);
   const [recent, setRecent] = useState<string[]>([]);
   // Each opening starts from an empty box, no open panel and the last picks.
   // Reset WHILE RENDERING the opening (React's "adjust state when a prop
@@ -783,10 +784,18 @@ export function ModelMenu({
     setOpenedFor(open);
     if (open) {
       setFilter("");
+      setActiveIdx(0);
       setSub(null);
       setRecent(readRecentModels());
     }
   }
+
+  // Keep the keyboard-highlighted search result scrolled into view.
+  useEffect(() => {
+    if (!open || !filter.trim()) return;
+    const el = menuRef.current?.querySelector<HTMLElement>('[data-testid="model-match"][data-active="true"]');
+    el?.scrollIntoView?.({ block: "nearest" });
+  }, [open, filter, activeIdx]);
   // v1.401.2: the chat's rows with the CLI's own-default row folded into the
   // model it runs ("Your Claude plan" was Opus 5.5 under a second name); a
   // saved pick of it is marked on that model (`plan.alias`).
@@ -1204,7 +1213,7 @@ export function ModelMenu({
 
   /** v1.376.0: a harness filter / Recent row — the model, and where it runs
    *  (the way to the company, and the account when it has one). */
-  const matchRow = (m: MenuMatch, testId: string) => {
+  const matchRow = (m: MenuMatch, testId: string, active = false) => {
     const blocked = matchBlocked(m);
     const on = chosen === m.value && (!m.account || m.account.current);
     return (
@@ -1213,12 +1222,13 @@ export function ModelMenu({
         type="button"
         data-testid={testId}
         data-account={m.account?.id}
+        data-active={active ? "true" : undefined}
         onClick={() => pick(m.value, m.account?.id)}
         disabled={!!blocked}
         title={blocked || undefined}
         className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-45 ${
-          on ? "text-accent-soft" : "text-zinc-300"
-        }`}
+          active ? "bg-white/[0.08]" : ""
+        } ${on ? "text-accent-soft" : "text-zinc-300"}`}
       >
         {nameCell(modelTitle(m.row, models), modelText(m.row, models), m.value)}
         <ModelRowChips m={m.row} />
@@ -1391,15 +1401,6 @@ export function ModelMenu({
                 tabAcrossTheEdge(e);
                 return;
               }
-              if (companies && (e.ctrlKey || e.metaKey) && (e.key ?? "").toLowerCase() === "k") {
-                // The IJ harness's Ctrl+K is the model menu (lib/harnessKeys),
-                // never the app's palette: inside the harness the harness took
-                // the key, and the menu is on the page's top layer now — so
-                // the press stops here, from the box or from any row.
-                e.preventDefault();
-                e.stopPropagation();
-                return;
-              }
               if (e.key !== "Escape") return;
               // v1.450.0 (Wave D, item 38): Escape closes the menu from ANY
               // row in the chat too (it closed only from the find box). The
@@ -1421,21 +1422,39 @@ export function ModelMenu({
             <input
               data-testid="model-filter"
               value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              onChange={(e) => {
+                setFilter(e.target.value);
+                setActiveIdx(0);
+              }}
               onKeyDown={(e) => {
                 // Enter that finishes an IME word is the IME's, not a pick.
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                const count = companies ? companyMatches.length : matches.length;
+                if (e.key === "ArrowDown" && filter.trim() && count > 0) {
+                  e.preventDefault();
+                  setActiveIdx((i) => (i + 1) % count);
+                  return;
+                }
+                if (e.key === "ArrowUp" && filter.trim() && count > 0) {
+                  e.preventDefault();
+                  setActiveIdx((i) => (i - 1 + count) % count);
+                  return;
+                }
                 if (companies && e.key === "Enter") {
-                  // v1.376.0: the harness's first row, on its account (a row
-                  // that cannot be picked is not picked by Enter either).
-                  const hit = companyMatches[0];
+                  // v1.376.0 + v1.791.0: the highlighted harness match (default 0).
+                  const idx = Math.min(activeIdx, Math.max(0, companyMatches.length - 1));
+                  const hit = companyMatches[idx];
                   if (hit) {
                     e.preventDefault();
                     if (!matchBlocked(hit)) pick(hit.value, hit.account?.id);
                   }
-                } else if (e.key === "Enter" && matches[0]) {
-                  e.preventDefault();
-                  pick(`${matches[0].provider}::${matches[0].model}`);
+                } else if (e.key === "Enter" && matches.length > 0) {
+                  const idx = Math.min(activeIdx, matches.length - 1);
+                  const hit = matches[idx];
+                  if (hit) {
+                    e.preventDefault();
+                    if (hit.available !== false) pick(`${hit.provider}::${hit.model}`);
+                  }
                 } else if (e.key === "Escape") {
                   onOpenChange(false);
                   setSub(null);
@@ -1453,25 +1472,29 @@ export function ModelMenu({
                 companyMatches.length === 0 ? (
                   <p className="px-2.5 py-1.5 text-[12px] text-zinc-500">No model matches.</p>
                 ) : (
-                  companyMatches.map((m) => matchRow(m, "model-match"))
+                  companyMatches.map((m, idx) =>
+                    matchRow(m, "model-match", idx === Math.min(activeIdx, companyMatches.length - 1)),
+                  )
                 )
               ) : filter.trim() ? (
                 matches.length === 0 ? (
                   <p className="px-2.5 py-1.5 text-[12px] text-zinc-500">No model matches.</p>
                 ) : (
-                  matches.map((m) => {
+                  matches.map((m, idx) => {
                     const v = `${m.provider}::${m.model}`;
+                    const active = idx === Math.min(activeIdx, matches.length - 1);
                     return (
                       <button
                         key={`match-${v}`}
                         type="button"
                         data-testid="model-match"
+                        data-active={active ? "true" : undefined}
                         onClick={() => pick(v)}
                         disabled={m.available === false}
                         title={m.available === false ? `${modelGroupName(m)} isn't connected` : undefined}
                         className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-45 ${
-                          chosen === v ? "text-accent-soft" : "text-zinc-300"
-                        }`}
+                          active ? "bg-white/[0.08]" : ""
+                        } ${chosen === v ? "text-accent-soft" : "text-zinc-300"}`}
                       >
                         <span className="min-w-0 truncate" title={modelTitle(m, models)}>
                           {modelText(m, models)}

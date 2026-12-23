@@ -326,7 +326,7 @@ export const HarnessGraph = memo(function HarnessGraph({
             data-place={above ? "above" : "below"}
             role="tooltip"
             id="graph-card"
-            className="pointer-events-none absolute z-20 rounded-xl border border-white/10 bg-zinc-900 p-2.5 shadow-lg shadow-black/40"
+            className="pointer-events-none absolute z-20 rounded-xl border border-white/10 bg-ink-900 p-2.5 shadow-lg shadow-black/40"
             style={
               above
                 ? { left, top: b.y - 6, width: cardW, transform: "translateY(-100%)" }
@@ -349,7 +349,7 @@ export const HarnessGraph = memo(function HarnessGraph({
             data-testid="graph-card"
             role="tooltip"
             id="graph-card"
-            className="pointer-events-none absolute z-20 rounded-xl border border-white/10 bg-zinc-900 p-2.5 shadow-lg shadow-black/40"
+            className="pointer-events-none absolute z-20 rounded-xl border border-white/10 bg-ink-900 p-2.5 shadow-lg shadow-black/40"
             style={{ left, top: p.mid.y + 8, width: cardW }}
           >
             <p className="mb-1 truncate text-[12px] font-medium text-zinc-100">
@@ -449,7 +449,7 @@ export const HarnessGraph = memo(function HarnessGraph({
                 onFocus={() => setHover({ kind: "node", key: n.key })}
                 onMouseLeave={() => setHover(null)}
                 onBlur={() => setHover(null)}
-                className={`absolute flex items-center gap-2 rounded-full border bg-zinc-900/70 px-3 text-left transition-[box-shadow,border-color,opacity] duration-500 hover:bg-zinc-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${GLOW[n.state]}`}
+                className={`absolute flex items-center gap-2 rounded-full border bg-ink-800/80 px-3 text-left transition-[box-shadow,border-color,opacity] duration-500 hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${GLOW[n.state]}`}
                 style={{ left: b.x, top: b.y, width: b.w, height: b.h }}
               >
                 <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${DOT[n.state]}`} />
@@ -479,7 +479,7 @@ export const HarnessGraph = memo(function HarnessGraph({
               onFocus={() => setHover({ kind: "node", key: n.key })}
               onMouseLeave={() => setHover(null)}
               onBlur={() => setHover(null)}
-              className={`absolute flex flex-col justify-center gap-0.5 rounded-xl border bg-zinc-900/70 px-3 text-left transition-[box-shadow,border-color,opacity] duration-500 hover:bg-zinc-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${GLOW[n.state]}`}
+              className={`absolute flex flex-col justify-center gap-0.5 rounded-xl border bg-ink-800/80 px-3 text-left transition-[box-shadow,border-color,opacity] duration-500 hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${GLOW[n.state]}`}
               style={{ left: b.x, top: b.y, width: b.w, height: b.h }}
             >
               <span className="flex min-w-0 items-center gap-2">

@@ -67,13 +67,17 @@ export interface HarnessKeyContext {
 /** What a key press does in the IJ harness, or null (not ours). */
 export function harnessKeyAction(e: HarnessKeyEvent, ctx: HarnessKeyContext): HarnessKeyAction {
   if (e.isComposing || e.keyCode === 229) return null;
-  if (!ctx.inside || e.altKey || e.shiftKey) return null;
+  if (!ctx.inside || e.altKey) return null;
   const mod = !!(e.ctrlKey || e.metaKey);
   const key = (e.key ?? "").toLowerCase();
+  if (mod && e.shiftKey) {
+    if (key === "m") return "model";
+    return null;
+  }
+  if (e.shiftKey) return null;
   if (mod) {
     if (key === "n") return "new";
     if (key === "l") return "focus";
-    if (key === "k") return "model";
     return null;
   }
   if (key === "escape" || key === "esc") {
@@ -216,14 +220,19 @@ export function useHarnessKeys(
         inOtherField: isOtherField(e.target),
       };
     };
-    // Ctrl+N / Ctrl+L / Ctrl+K: CAPTURE, so the app's palette (a window
-    // listener in the bubble phase) never sees a press the harness took.
+    // Ctrl+N / Ctrl+L / Ctrl+Shift+M: CAPTURE. Ctrl+K is NEVER claimed here so
+    // the app's Command Palette works everywhere.
     const onCapture = (e: KeyboardEvent) => {
       // Only the harness's own keys are read (v1.377.0 review): the context
       // walks the page (a few querySelector calls), and this runs on EVERY
       // key press in the window — every letter typed in the box.
       const k = (e.key ?? "").toLowerCase();
-      const ours = k === "escape" || k === "esc" || ((e.ctrlKey || e.metaKey) && (k === "n" || k === "l" || k === "k"));
+      const mod = e.ctrlKey || e.metaKey;
+      const ours =
+        k === "escape" ||
+        k === "esc" ||
+        (mod && !e.shiftKey && (k === "n" || k === "l")) ||
+        (mod && e.shiftKey && k === "m");
       if (!ours) return;
       const ctx = contextOf(e);
       if (e.key === "Escape" || e.key === "Esc") {
@@ -264,7 +273,7 @@ export function useHarnessKeys(
  *  new window and the page never sees it, so the hint names Ctrl+N only in
  *  the desktop app (whose menu claims no Ctrl+N). */
 export function harnessKeysHint(desktop: boolean): string {
-  const keys = ["Esc stops a reply", "Ctrl+L message box", "Ctrl+K model"];
+  const keys = ["Esc stops a reply", "Ctrl+L message box", "Ctrl+Shift+M model"];
   if (desktop) keys.push("Ctrl+N new session");
   return keys.join(" · ");
 }

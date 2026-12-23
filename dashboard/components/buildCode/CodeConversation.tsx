@@ -13,7 +13,6 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Re
 import {
   Bot,
   Check,
-  Copy,
   RotateCcw,
   CheckSquare,
   FileText,
@@ -43,7 +42,13 @@ import { CliSignInPress } from "@/components/connections/CliSignInPress";
 import { HARNESS_REPLY_PROSE, HARNESS_USER_BUBBLE } from "@/components/harness/harnessLook";
 import { SentAttachments } from "@/components/harness/HarnessAttachments";
 import { SentComments } from "@/components/harness/CommentChips";
-import { REPLY_ACTION_BTN } from "@/components/chat/replyActions";
+import {
+  COPIED_MS,
+  COPIED_WORDS,
+  COPY_FAILED_WORDS,
+  COPY_REPLY_LABEL,
+  ReplyCopy,
+} from "@/components/chat/ReplyCopy";
 import { ConfirmButton } from "@/components/ui";
 import { MENU_BUTTON_HOVER_FADE, useMenuClose } from "@/components/buildCode/useMenuClose";
 import { HandoffRow } from "@/components/buildCode/ToolSwitch";
@@ -124,14 +129,7 @@ const TOOL_ICON: Record<ToolKind, LucideIcon> = {
   other: Wrench,
 };
 
-/** v1.439.0: the copy icon's own name (its tooltip and accessible name). */
-export const COPY_REPLY_LABEL = "Copy reply";
-/** v1.439.0: said for a moment after the reply went to the clipboard. */
-export const COPIED_WORDS = "Copied";
-/** v1.439.0: said when nothing could take the text. */
-export const COPY_FAILED_WORDS = "Couldn't copy";
-/** v1.439.0: how long "Copied" stays. */
-export const COPIED_MS = 1500;
+export { COPIED_MS, COPIED_WORDS, COPY_FAILED_WORDS, COPY_REPLY_LABEL };
 
 /** v1.441.0 (review D4): what "Copy reply" copies — the WHOLE reply, every
  *  finished text of the turn from the user's message to the next one (a
@@ -182,56 +180,7 @@ export function replyEndKeys(items: readonly ConvItem[]): Set<string> {
   return out;
 }
 
-/** v1.439.0: a quiet copy icon under a finished reply — shown on hover and
- *  keyboard focus, always on a touch screen. It copies the reply's text as
- *  plain text through the app's own copy path (copyPlain: the desktop
- *  bridge first, then the browser's clipboard) and says "Copied". */
-function ReplyCopy({ getText }: { getText: () => string }) {
-  const [said, setSaid] = useState<"" | "copied" | "failed">("");
-  const timer = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
-  const copy = async () => {
-    let outcome: "copied" | "unavailable" = "unavailable";
-    try {
-      const { copyPlain } = await import("@/components/settings/MaintenanceTools");
-      outcome = await copyPlain(getText());
-    } catch {
-      outcome = "unavailable";
-    }
-    setSaid(outcome === "copied" ? "copied" : "failed");
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setSaid(""), COPIED_MS);
-  };
-  return (
-    <div
-      data-testid="code-reply-actions"
-      className={`-ml-1.5 mt-1 flex items-center gap-1 text-zinc-500 ${
-        said
-          ? ""
-          : "opacity-0 transition-opacity focus-within:opacity-100 group-hover/reply:opacity-100 [@media(hover:none)]:opacity-100"
-      }`}
-    >
-      <button
-        type="button"
-        data-testid="code-reply-copy"
-        title={COPY_REPLY_LABEL}
-        aria-label={COPY_REPLY_LABEL}
-        onClick={() => void copy()}
-        className={REPLY_ACTION_BTN}
-      >
-        {said === "copied" ? <Check size={13} className="text-tone-success" /> : <Copy size={13} />}
-      </button>
-      <span role="status" data-testid="code-reply-copied" className="text-[11px] text-zinc-500">
-        {said === "copied" ? COPIED_WORDS : said === "failed" ? COPY_FAILED_WORDS : ""}
-      </span>
-    </div>
-  );
-}
+/* ReplyCopy now lives in components/chat/ReplyCopy.tsx (shared with Chat › Code). */
 
 /** How many times a row drew (tests count these; never read by the app). */
 export const codeRowDraws = { items: 0, tools: 0 };

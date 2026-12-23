@@ -165,7 +165,7 @@ export function CapForm({
           onClose();
         }
       }}
-      className="space-y-2 rounded-xl border border-white/10 bg-zinc-900 p-3 text-[12px] text-zinc-300"
+      className="space-y-2 rounded-xl border border-white/10 bg-ink-800 p-3 text-[12px] text-zinc-300 shadow-card"
     >
       <p className="font-medium text-zinc-200">Limit each reply</p>
       <p className="text-zinc-500">{sessionCapWords(current)}</p>

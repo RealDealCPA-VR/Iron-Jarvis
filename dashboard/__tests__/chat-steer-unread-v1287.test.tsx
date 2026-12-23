@@ -167,7 +167,7 @@ describe("a note the turn finished before reading goes back in the box (v1.287.0
     await startTurn("explain the QBI deduction");
     const el = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     type(el, "make it shorter");
-    enter(el);
+    fireEvent.keyDown(el, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(steerPosts()).toHaveLength(1));
     await waitFor(() => expect(el.value).toBe(""));
     expect((await screen.findByTestId("steer-notes")).textContent).toContain("Steer sent: make it shorter");
@@ -204,7 +204,7 @@ describe("a note the turn finished before reading goes back in the box (v1.287.0
     await startTurn("hello");
     const el = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     type(el, "shorter");
-    enter(el);
+    fireEvent.keyDown(el, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(steerPosts()).toHaveLength(1));
     await waitFor(() => expect(el.value).toBe(""));
     type(el, "and in French");

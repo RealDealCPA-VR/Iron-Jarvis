@@ -16,8 +16,9 @@
  * is React's, so a re-render while live never snaps it shut.
  */
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Brain, ChevronDown, ChevronRight } from "lucide-react";
+import { elapsedWords, useNow } from "@/components/chat/TurnClock";
 
 export interface ThinkingDisclosureProps {
   /** The reasoning text so far (plain text). Empty renders nothing. */
@@ -26,6 +27,18 @@ export interface ThinkingDisclosureProps {
   live?: boolean;
   /** How long it thought, in seconds; null/absent when unknown. */
   seconds?: number | null;
+  /** Optional start epoch (ms) for the live elapsed timer. */
+  startedAt?: number | null;
+}
+
+/** Latest non-empty trimmed line of live reasoning for the collapsed preview. */
+export function latestThinkingLine(text: string): string {
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
 }
 
 /** The summary words — exported so the page and the tests share one wording. */
@@ -37,10 +50,22 @@ export function thinkingSummary(live: boolean, seconds: number | null | undefine
   return "Thoughts";
 }
 
-export function ThinkingDisclosure({ text, live = false, seconds }: ThinkingDisclosureProps) {
+export function ThinkingDisclosure({ text, live = false, seconds, startedAt = null }: ThinkingDisclosureProps) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const mountedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (live) {
+      if (mountedAtRef.current === null) mountedAtRef.current = startedAt ?? Date.now();
+    } else {
+      mountedAtRef.current = null;
+    }
+  }, [live, startedAt]);
+  const now = useNow(live);
   if (!text || !text.trim()) return null;
+  const origin = startedAt ?? mountedAtRef.current;
+  const liveElapsed = live && origin != null ? elapsedWords(now - origin) : null;
+  const preview = !open && live ? latestThinkingLine(text) : "";
   // Calm chat W1-5 (v1.326.0): a grey one-line row like every other piece of
   // process detail (components/chat/WorkLine) — a 14px icon, the words, a
   // chevron — and the text opens under a hairline, never inside a box. While
@@ -69,12 +94,25 @@ export function ThinkingDisclosure({ text, live = false, seconds }: ThinkingDisc
         >
           {thinkingSummary(live, seconds)}
         </span>
+        {liveElapsed ? (
+          <span data-testid="thinking-elapsed" className="shrink-0 tabular-nums text-[12px] text-zinc-500">
+            {liveElapsed}
+          </span>
+        ) : null}
         {open ? (
           <ChevronDown size={14} className="shrink-0" aria-hidden="true" />
         ) : (
           <ChevronRight size={14} className="shrink-0" aria-hidden="true" />
         )}
       </button>
+      {preview ? (
+        <p
+          data-testid="thinking-preview"
+          className="ml-[22px] mt-0.5 truncate text-[12px] leading-4 text-zinc-500/80"
+        >
+          {preview}
+        </p>
+      ) : null}
       {open && (
         <div
           id={panelId}

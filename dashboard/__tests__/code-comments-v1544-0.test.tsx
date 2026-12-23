@@ -1019,7 +1019,7 @@ describe("Build › Code", () => {
     await commentThroughDialog("Use a constant");
     await screen.findByTestId("comment-chip", {}, { timeout: 10_000 });
     type("also this");
-    fireEvent.keyDown(screen.getByTestId("code-box"), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(screen.getByTestId("code-box"), { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(posted("/build/app/sessions/a1/steer")).toHaveLength(1), { timeout: 10_000 });
     expect(posted("/build/app/sessions/a1/steer")[0].body).toEqual({ text: "also this" });
     await waitFor(() => expect((screen.getByTestId("code-box") as HTMLTextAreaElement).value).toBe(""), {
@@ -1036,7 +1036,7 @@ describe("Build › Code", () => {
     await waitFor(() => expect((screen.getByTestId("code-steer-send") as HTMLButtonElement).disabled).toBe(false), {
       timeout: 10_000,
     });
-    fireEvent.keyDown(screen.getByTestId("code-box"), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(screen.getByTestId("code-box"), { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(turnBody("a1")).toBeTruthy(), { timeout: 10_000 });
     expect(turnBody("a1")).toMatchObject({ text: "one more" });
     expect(turnBody("a1")).not.toHaveProperty("comments");
@@ -1425,17 +1425,17 @@ describe("Chat › Code", () => {
     await waitFor(() => expect(screen.getByTestId("harness-live-text")).toHaveTextContent("working"));
     await commentThroughDialog("Use a constant");
     await screen.findByTestId("comment-chip");
-    // A note (Enter): words only; the comment stays above the box.
+    // A note (Ctrl+Enter): words only; the comment stays above the box.
     fireEvent.change(chatBox(), { target: { value: "a note" } });
-    fireEvent.keyDown(chatBox(), { key: "Enter" });
+    fireEvent.keyDown(chatBox(), { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(posted("/chat/turns/tr1/steer")).toHaveLength(1));
     expect(posted("/chat/turns/tr1/steer")[0].body).toEqual({ text: "a note" });
     expect(screen.getByTestId("comment-chip")).toBeTruthy();
     expect(chat.turns).toHaveLength(0);
-    // Ctrl+Enter: the message waits, with the comment.
+    // Enter: the message waits, with the comment.
     await waitFor(() => expect(chatBox().value).toBe(""));
     fireEvent.change(chatBox(), { target: { value: "after it" } });
-    fireEvent.keyDown(chatBox(), { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(chatBox(), { key: "Enter" });
     await waitFor(() => expect(H.sent.filter((s) => s.method === "PUT" && s.path === "/chat/threads/s3/queue")).toHaveLength(1));
     const kept = H.sent.find((s) => s.method === "PUT" && s.path === "/chat/threads/s3/queue")!.body as { items: unknown[] };
     expect(kept.items).toEqual([{ text: "after it", comments: [SENT] }]);
@@ -1561,7 +1561,7 @@ describe("a line, or a range of lines", () => {
         '<span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums text-zinc-600">10</span>' +
         '<span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums text-zinc-600">10</span>' +
         '<span class="w-4 shrink-0 select-none"><span> </span></span>' +
-        '<span class="min-w-0 whitespace-pre-wrap break-all pr-3 text-zinc-300">a</span></div>',
+        '<span class="min-w-0 flex-1 whitespace-pre pr-3 text-zinc-200">a</span></div>',
     );
     expect(own.container.querySelector("button")).toBeNull();
     expect(own.container.querySelector("[data-line-press], [role='button'], [tabindex]")).toBeNull();
@@ -2127,7 +2127,7 @@ describe("review: Chat › Code", () => {
     await commentThroughDialog("Use a constant");
     await screen.findByTestId("comment-chip");
     fireEvent.change(chatBox(), { target: { value: "after it" } });
-    fireEvent.keyDown(chatBox(), { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(chatBox(), { key: "Enter" });
     await waitFor(() => expect(screen.getByTestId("harness-session").textContent).toContain(queueNotSavedWords(1)));
     expect(queueNotSavedWords(1)).toBe("This waiting message could not be saved, so it will be lost if the page reloads.");
     expect(queueNotSavedWords(2)).toContain("These waiting messages");
@@ -2140,7 +2140,7 @@ describe("review: Chat › Code", () => {
     await commentThroughDialog("Use a constant");
     await screen.findByTestId("comment-chip");
     fireEvent.change(chatBox(), { target: { value: "after it" } });
-    fireEvent.keyDown(chatBox(), { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(chatBox(), { key: "Enter" });
     await waitFor(() => expect(screen.getByTestId("harness-queued").textContent).toContain("after it · 1 comment"));
     await pause(30);
     expect(screen.getByTestId("harness-session").textContent).not.toContain("could not be saved");
@@ -2174,7 +2174,7 @@ describe("review: Chat › Code", () => {
     await commentThroughDialog("Use a constant");
     await screen.findByTestId("comment-chip");
     fireEvent.change(chatBox(), { target: { value: "/review app.py" } });
-    fireEvent.keyDown(chatBox(), { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(chatBox(), { key: "Enter" });
     await waitFor(() => expect(H.sent.filter((x) => x.method === "PUT" && x.path === "/chat/threads/s62/queue")).toHaveLength(1));
     const kept = H.sent.find((x) => x.method === "PUT" && x.path === "/chat/threads/s62/queue")!.body as { items: unknown[] };
     expect(kept.items).toEqual([{ text: "/review app.py" }]);

@@ -579,7 +579,7 @@ export function TeamControl({
         width: place?.width ?? 320,
         maxHeight: place?.maxHeight,
       }}
-      className="z-[60] flex flex-col rounded-xl border border-white/10 bg-zinc-900 p-2 shadow-xl shadow-black/40"
+      className="z-[60] flex flex-col rounded-xl border border-white/10 bg-ink-900 p-2 shadow-xl shadow-black/40"
     >
       <div className="grid min-h-0 gap-3 overflow-y-auto overscroll-contain px-1 pb-1">
         <section data-testid="harness-team-lead">

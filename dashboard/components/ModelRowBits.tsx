@@ -28,7 +28,22 @@ export const CREDITS_TITLE =
   "Iron Jarvis counts it as pay per use: if you pick it and it fails, another model that bills " +
   "per use may answer instead.";
 
-type RowFacts = Pick<ModelOption, "model" | "label" | "context_window" | "usage_credits">;
+type RowFacts = Pick<
+  ModelOption,
+  "model" | "label" | "context_window" | "usage_credits" | "loaded" | "tool_use" | "size_b" | "kind"
+>;
+
+/** Compact room label for a local model's context size (< 1M), e.g. 32768 -> "32k". */
+export function formatRoomChip(tokens: number): string {
+  if (tokens >= 1024 && tokens % 1024 === 0) return `${tokens / 1024}k`;
+  if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`;
+  return `${Math.round(tokens)}`;
+}
+
+/** Approximate page count for plain-language hover copy ("Holds about N pages at once"). */
+export function approxRoomPages(tokens: number): number {
+  return Math.max(1, Math.round(tokens / 750));
+}
 
 /** What a menu row calls the model: the picker's label when it sent one,
  *  else words (v1.359.0, lane 9B; lib/onboarding.modelRowName): the live
@@ -70,14 +85,55 @@ export function modelTitle(
  *  row under "cloud · on your plan" used to say only "uses credits", so the
  *  menu and the rule disagreed; it now says it in the menu's own words. */
 export function ModelRowChips({ m }: { m: RowFacts }) {
-  const big =
-    typeof m.context_window === "number" &&
-    Number.isFinite(m.context_window) &&
-    m.context_window >= ONE_MILLION;
+  const ctx =
+    typeof m.context_window === "number" && Number.isFinite(m.context_window) && m.context_window > 0
+      ? m.context_window
+      : null;
+  const big = ctx !== null && ctx >= ONE_MILLION;
+  const isLocal = m.kind === "local";
+  const localRoom = isLocal && ctx !== null && !big ? ctx : null;
+  const loaded = m.loaded === true;
+  const noTools = m.tool_use === false;
+  const sizeB =
+    isLocal && typeof m.size_b === "number" && Number.isFinite(m.size_b) && m.size_b > 0 ? m.size_b : null;
   const credits = m.usage_credits === true;
-  if (!big && !credits) return null;
+  if (!big && !credits && !loaded && !noTools && localRoom === null && sizeB === null) return null;
   return (
     <>
+      {loaded && (
+        <span
+          data-testid="model-loaded"
+          title="Loaded in memory"
+          aria-label="Loaded in memory"
+          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-tone-success"
+        />
+      )}
+      {sizeB !== null && (
+        <span
+          data-testid="model-size-b"
+          className="shrink-0 font-sans text-[10px] tabular-nums text-zinc-500"
+        >
+          {sizeB}B
+        </span>
+      )}
+      {localRoom !== null && (
+        <span
+          data-testid="model-context-room"
+          title={`Holds about ${approxRoomPages(localRoom)} pages at once`}
+          className="shrink-0 rounded border border-white/10 px-1 font-sans text-[10px] leading-tight tabular-nums text-zinc-400"
+        >
+          {formatRoomChip(localRoom)}
+        </span>
+      )}
+      {noTools && (
+        <span
+          data-testid="model-no-tools"
+          title="This model cannot use tools directly"
+          className="shrink-0 rounded border border-tone-warn/30 bg-tone-warn/10 px-1 font-sans text-[10px] leading-tight text-tone-warn"
+        >
+          no tools
+        </span>
+      )}
       {big && (
         <span
           data-testid="model-1m"

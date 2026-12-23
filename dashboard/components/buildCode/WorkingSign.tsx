@@ -57,7 +57,7 @@ import {
 } from "@/lib/workingSign";
 
 /** The system's "reduce motion" setting (false where it cannot be read). */
-function useReducedMotion(): boolean {
+export function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
@@ -229,6 +229,10 @@ function Ring({ sign, moving }: { sign: Sign; moving: boolean }) {
 
 const PRIMARY = "shrink-0 text-[13px] font-medium text-zinc-200";
 const SECONDARY = "min-w-0 truncate text-[12px] text-zinc-500";
+
+export function WorkingRing({ sign, moving }: { sign: Sign; moving: boolean }) {
+  return <Ring sign={sign} moving={moving} />;
+}
 
 export function WorkingSign({
   session,

@@ -51,7 +51,7 @@ export const PHONE_QUERY = "(max-width: 639.98px)";
 /** A provider's pop-out: beside its row (FitPanel places it, fixed); under
  *  its row on a phone. */
 const PANEL =
-  "absolute z-30 w-64 rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40 max-sm:static max-sm:mt-0.5 max-sm:w-full";
+  "absolute z-30 w-64 rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40 max-sm:static max-sm:mt-0.5 max-sm:w-full";
 
 /** A provider's models opened in place, under its row (the inline layout). */
 const INLINE_PANEL = "mt-0.5 rounded-lg border border-white/[0.06] bg-black/10 p-1";

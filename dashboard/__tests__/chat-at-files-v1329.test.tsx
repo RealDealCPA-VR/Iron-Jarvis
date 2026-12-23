@@ -264,7 +264,7 @@ describe('"@" offers the project\'s files and folders (v1.329.0)', () => {
     type(el, "@");
     await waitFor(() => expect(screen.getByTestId("at-menu-files")).toBeTruthy());
     expect(H.api.gets).toContain(FILES_PATH);
-    expect(FILES_PATH).toBe(`/fs/files?path=${encodeURIComponent(ROOT)}&depth=4&limit=600`);
+    expect(FILES_PATH).toBe(`/fs/files?path=${encodeURIComponent(ROOT)}&depth=6&limit=1200`);
     await waitFor(() =>
       expect(fileNames()).toEqual([
         "folder:reports",

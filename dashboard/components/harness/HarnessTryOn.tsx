@@ -251,7 +251,7 @@ export function TryOnControl({
         width: place?.width ?? 320,
         maxHeight: place?.maxHeight,
       }}
-      className="z-[60] flex flex-col rounded-xl border border-white/10 bg-zinc-900 p-2 shadow-xl shadow-black/40"
+      className="z-[60] flex flex-col rounded-xl border border-white/10 bg-ink-900 p-2 shadow-xl shadow-black/40"
     >
       {unavailable ? (
         // v1.437.0: why it cannot be used here, in the list's place.

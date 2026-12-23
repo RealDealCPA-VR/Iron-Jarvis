@@ -74,7 +74,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
-import { ChevronDown, ChevronRight, Loader2, Maximize2, Undo2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Columns2, Loader2, Maximize2, Rows2, Undo2, WrapText, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import {
   Counts,
@@ -90,6 +90,7 @@ import {
   type LinePress,
 } from "@/components/chat/DiffView";
 import type { ChangeUndoState, FileChange } from "@/components/chat/ChangedFiles";
+import type { HunkUndoPayload } from "@/lib/buildGit";
 import { OpenInEditorButton } from "@/components/harness/OpenInEditor";
 import {
   PR_COMMENTS_FROM_GITHUB,
@@ -239,6 +240,53 @@ export function firstNewLine(change: Pick<FileChange, "status" | "diff">): numbe
   return first ? (lines.get(first.text) ?? null) : null;
 }
 
+/** Phase 3 (v1.791.0): build the exact `UndoHunkBody` payload for hunk
+ *  `hunkIndex` of a file's parsed unified diff rows. */
+export function hunkUndoPayload(
+  rows: readonly DiffRow[],
+  hunkIndex: number,
+  path: string,
+): HunkUndoPayload | null {
+  let idx = -1;
+  let oldStart = 1;
+  let newStart = 1;
+  let inTarget = false;
+  const oldLines: string[] = [];
+  const newLines: string[] = [];
+  for (const r of rows) {
+    if (r.kind === "hunk") {
+      idx += 1;
+      if (idx === hunkIndex) {
+        const h = hunkStart(r.text);
+        if (!h) return null;
+        oldStart = h.oldStart;
+        newStart = h.newStart;
+        inTarget = true;
+      } else if (inTarget) {
+        break;
+      }
+      continue;
+    }
+    if (!inTarget) continue;
+    if (r.kind === "same") {
+      oldLines.push(r.text);
+      newLines.push(r.text);
+    } else if (r.kind === "removed") {
+      oldLines.push(r.text);
+    } else if (r.kind === "added") {
+      newLines.push(r.text);
+    }
+  }
+  if (!inTarget || (oldLines.length === 0 && newLines.length === 0)) return null;
+  return {
+    path,
+    old_start: oldStart,
+    new_start: newStart,
+    old_lines: oldLines,
+    new_lines: newLines,
+  };
+}
+
 /** The nearest box around `el` that scrolls up and down (the pane, the
  *  dialog), for the IntersectionObserver's root; null = the window. */
 function scrollBoxOf(el: HTMLElement): HTMLElement | null {
@@ -284,23 +332,36 @@ type OnComment = (path: string, hunk: number) => void;
  *  spans (positions among the file's rows). */
 type OnLines = (path: string, side: CommentSide, from: number, to: number) => void;
 
+/** A hunk's Undo press: the file's path and the hunk's position. */
+type OnUndoHunkClick = (payload: HunkUndoPayload) => void;
+
 /** One file's rows, capped, with "Open at line N" (and, with `comments`,
  *  "Comment") on each hunk. */
 function FileRows({
   change,
   wide,
+  mode,
+  wrap,
   index,
   comments,
+  canUndoHunk,
+  undoLocked,
   onComment,
   onLines,
+  onUndoHunk,
   pins = NO_PINS,
 }: {
   change: FileChange;
   wide: boolean;
+  mode?: "unified" | "split";
+  wrap: boolean;
   index: number;
   comments: boolean;
+  canUndoHunk: boolean;
+  undoLocked: boolean;
   onComment: OnComment;
   onLines: OnLines;
+  onUndoHunk?: OnUndoHunkClick;
   /** 26-a: this file's review comments from GitHub. */
   pins?: readonly PrComment[];
 }) {
@@ -334,7 +395,9 @@ function FileRows({
   const changeLines = useMemo(() => hunkChangeLines(rows), [rows]);
   const limit = all ? MAX_DIFF_ROWS : REVIEW_ROWS_PER_FILE;
   const shown = useMemo(() => rows.slice(0, limit), [rows, limit]);
-  const split = useMemo(() => (wide ? pairRows(shown) : []), [wide, shown]);
+  const wantsSplit = mode === "split" || (mode === undefined && wide);
+  const wantsUnified = mode === "unified" || mode === undefined;
+  const split = useMemo(() => (wantsSplit ? pairRows(shown) : []), [wantsSplit, shown]);
   // 26-a: each review comment from GitHub sits under its line when that line
   // is drawn here; the rest (outdated, or on a line not shown) are listed
   // after the rows. Never on a line of the other side.
@@ -351,11 +414,34 @@ function FileRows({
   );
   const hidden = rows.length - shown.length;
   const deleted = change.status === "deleted";
+  const allowHunkUndo =
+    canUndoHunk &&
+    !!onUndoHunk &&
+    !deleted &&
+    change.status !== "created" &&
+    !change.truncated &&
+    !change.undone &&
+    !change.binary;
   const hunkAction = (text: string, hunk: number) => {
     const line = deleted ? undefined : changeLines.get(text);
-    if (!line && !comments) return null;
+    const payload = allowHunkUndo ? hunkUndoPayload(rows, hunk, change.rel || change.path) : null;
+    if (!line && !comments && !payload) return null;
     return (
       <>
+        {payload ? (
+          <button
+            type="button"
+            data-testid={`review-hunk-undo-${index}`}
+            aria-label={line ? `Undo block at line ${line}` : "Undo this block"}
+            title="Undo just this block of changes"
+            disabled={undoLocked}
+            onClick={() => onUndoHunk?.(payload)}
+            className={`${ACTION} shrink-0 font-sans`}
+          >
+            <Undo2 size={12} aria-hidden />
+            Undo
+          </button>
+        ) : null}
         {comments ? (
           // v1.544.0: a deleted file's block can be commented on too.
           <button
@@ -405,10 +491,31 @@ function FileRows({
       </>
     );
   }
+  const filePath = change.rel || change.name || change.path;
   return (
     <div data-testid={`review-rows-${index}`} className="min-w-0 font-mono text-[12px] leading-relaxed">
-      <UnifiedRows rows={shown} always={!wide} hunkAction={hunkAction} linePress={linePress} lineNote={lineNote} />
-      {wide ? <SplitRows rows={split} hunkAction={hunkAction} linePress={linePress} lineNote={lineNote} /> : null}
+      {wantsUnified ? (
+        <UnifiedRows
+          rows={shown}
+          always={mode === "unified" || !wide}
+          wrap={wrap}
+          filePath={filePath}
+          hunkAction={hunkAction}
+          linePress={linePress}
+          lineNote={lineNote}
+        />
+      ) : null}
+      {wantsSplit ? (
+        <SplitRows
+          rows={split}
+          always={mode === "split"}
+          wrap={wrap}
+          filePath={filePath}
+          hunkAction={hunkAction}
+          linePress={linePress}
+          lineNote={lineNote}
+        />
+      ) : null}
       {placed.rest.length ? <GithubPins comments={placed.rest} rest /> : null}
       {hidden > 0 ? (
         all ? (
@@ -438,20 +545,30 @@ function FileRows({
 function LazyRows({
   change,
   wide,
+  mode,
+  wrap,
   index,
   lazy,
   comments,
+  canUndoHunk,
+  undoLocked,
   onComment,
   onLines,
+  onUndoHunk,
   pins,
 }: {
   change: FileChange;
   wide: boolean;
+  mode?: "unified" | "split";
+  wrap: boolean;
   index: number;
   lazy: boolean;
   comments: boolean;
+  canUndoHunk: boolean;
+  undoLocked: boolean;
   onComment: OnComment;
   onLines: OnLines;
+  onUndoHunk?: OnUndoHunkClick;
   pins?: readonly PrComment[];
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -461,10 +578,15 @@ function LazyRows({
       <FileRows
         change={change}
         wide={wide}
+        mode={mode}
+        wrap={wrap}
         index={index}
         comments={comments}
+        canUndoHunk={canUndoHunk}
+        undoLocked={undoLocked}
         onComment={onComment}
         onLines={onLines}
+        onUndoHunk={onUndoHunk}
         pins={pins}
       />
     );
@@ -486,6 +608,8 @@ interface FileProps {
   mark: string;
   index: number;
   wide: boolean;
+  mode?: "unified" | "split";
+  wrap: boolean;
   lazy: boolean;
   reviewed: boolean;
   folded: boolean;
@@ -500,9 +624,11 @@ interface FileProps {
   /** v1.544.0: each hunk offers "Comment" (a plain value; the press is a
    *  callback made once). */
   comments: boolean;
+  canUndoHunk: boolean;
   onComment: OnComment;
   /** v1.544.0 (3b): a line's number was pressed (made once, like the rest). */
   onLines: OnLines;
+  onUndoHunk?: OnUndoHunkClick;
   /** 26-a: this file's review comments from GitHub (one array per file,
    *  made again only when the comments or the files change). */
   pins?: readonly PrComment[];
@@ -516,6 +642,8 @@ const ReviewFile = memo(function ReviewFile({
   mark,
   index,
   wide,
+  mode,
+  wrap,
   lazy,
   reviewed,
   folded,
@@ -526,8 +654,10 @@ const ReviewFile = memo(function ReviewFile({
   undoBusy,
   undoLocked,
   comments,
+  canUndoHunk,
   onComment,
   onLines,
+  onUndoHunk,
   pins = NO_PINS,
   onFold,
   onReviewed,
@@ -625,11 +755,16 @@ const ReviewFile = memo(function ReviewFile({
           <LazyRows
             change={change}
             wide={wide}
+            mode={mode}
+            wrap={wrap}
             index={index}
             lazy={lazy}
             comments={comments}
+            canUndoHunk={canUndoHunk}
+            undoLocked={undoLocked}
             onComment={onComment}
             onLines={onLines}
+            onUndoHunk={onUndoHunk}
             pins={pins}
           />
         </div>
@@ -773,10 +908,13 @@ export function ChangesReview({
   hint = false,
   undoFor,
   onUndo,
+  onUndoHunk,
   onUndone,
   comments = false,
   commentView = "",
   github,
+  focusPath = null,
+  focusKey = 0,
 }: {
   changes: FileChange[];
   /** Whose review marks (the session's thread id). */
@@ -791,7 +929,10 @@ export function ChangesReview({
   undoFor?: (path: string) => ChangeUndoState | null | undefined;
   /** Performs the undo (the caller owns the confirm + POST). */
   onUndo?: (actionId: string, path: string) => void | Promise<void>;
-  /** Called after `onUndo` settled without an error (read the changes again). */
+  /** Phase 3 (v1.791.0): per-hunk undo (passed only by Chat › Code; absent in
+   *  Build › Code so Build › Code never draws Undo buttons). */
+  onUndoHunk?: (payload: HunkUndoPayload) => void | Promise<void>;
+  /** Called after `onUndo` / `onUndoHunk` settled without an error (read the changes again). */
   onUndone?: () => void;
   /** v1.544.0: offer "Comment" on each hunk (only when Iron Jarvis says it
    *  takes comments with a message; an older one would drop them). The
@@ -804,6 +945,11 @@ export function ChangesReview({
   /** 26-a (R2.16): the review comments Iron Jarvis read from the session's
    *  pull request (lib/prComments) — each pinned on its line, "from GitHub". */
   github?: readonly PrComment[];
+  /** Phase 3 (v1.791.0): optional file path to unfold and scroll into view
+   *  (used by the transcript step's "View diff" jump). */
+  focusPath?: string | null;
+  /** Incremented each time `focusPath` is explicitly requested again. */
+  focusKey?: number;
 }) {
   const [marks, setMarks] = useState<string[]>(() => readMarks(sessionId));
   // 26-a: each file's review comments from GitHub, made again only when the
@@ -825,6 +971,11 @@ export function ChangesReview({
   const [undoing, setUndoing] = useState<string | null>(null);
   const [undoErr, setUndoErr] = useState<string | null>(null);
   const [wide, setWide] = useState(false);
+  const [mode, setMode] = useState<"unified" | "split" | undefined>(undefined);
+  const [wrap, setWrap] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const wideBodyRef = useRef<HTMLDivElement>(null);
+  const hunkIdxRef = useRef(-1);
 
   const keyed = useMemo(() => changes.map((c) => ({ c, mark: markOf(c) })), [changes]);
   const reviewedCount = keyed.filter((k) => markSet.has(k.mark)).length;
@@ -860,8 +1011,10 @@ export function ChangesReview({
   // The caller's handlers through refs: a new function from the caller each
   // render must not redraw every file.
   const onUndoRef = useRef(onUndo);
+  const onUndoHunkRef = useRef(onUndoHunk);
   const onUndoneRef = useRef(onUndone);
   onUndoRef.current = onUndo;
+  onUndoHunkRef.current = onUndoHunk;
   onUndoneRef.current = onUndone;
   const undoingRef = useRef<string | null>(null);
   const runUndo = useCallback((actionId: string, path: string) => {
@@ -873,6 +1026,24 @@ export function ChangesReview({
     void (async () => {
       try {
         await handler(actionId, path);
+        onUndoneRef.current?.();
+      } catch (e) {
+        setUndoErr(e instanceof Error ? e.message : String(e));
+      } finally {
+        undoingRef.current = null;
+        setUndoing(null);
+      }
+    })();
+  }, []);
+  const runUndoHunk = useCallback((payload: HunkUndoPayload) => {
+    const handler = onUndoHunkRef.current;
+    if (!handler || undoingRef.current) return;
+    undoingRef.current = payload.path;
+    setUndoing(payload.path);
+    setUndoErr(null);
+    void (async () => {
+      try {
+        await handler(payload);
         onUndoneRef.current?.();
       } catch (e) {
         setUndoErr(e instanceof Error ? e.message : String(e));
@@ -933,6 +1104,77 @@ export function ChangesReview({
   // it closed the dialog that press had just opened.
   useLayoutEffect(() => setDraft(null), [sessionId, comments]);
 
+  // Phase 3 (v1.791.0): unfold & scroll to a specific file when requested
+  // (e.g. "View diff" from a transcript step).
+  useEffect(() => {
+    if (!focusPath) return;
+    const norm = (s: string) => s.replace(/\\/g, "/").toLowerCase();
+    const target = norm(focusPath);
+    const hit = keyedRef.current.find((k) => {
+      const p = norm(k.c.path);
+      const r = norm(k.c.rel || "");
+      return p === target || r === target || p.endsWith(`/${target}`) || (Boolean(r) && target.endsWith(`/${r}`));
+    });
+    if (!hit) return;
+    setFold((prev) => (prev[hit.mark] === false ? prev : { ...prev, [hit.mark]: false }));
+    const box = wide ? wideBodyRef.current : rootRef.current;
+    if (!box) return;
+    const sec = Array.from(box.querySelectorAll<HTMLElement>("section[data-path]")).find(
+      (el) => el.getAttribute("data-path") === hit.c.path,
+    );
+    sec?.scrollIntoView?.({ block: "start" });
+  }, [focusPath, focusKey, wide, changes]);
+
+  // Phase 3 (v1.791.0): `j` / `k` keyboard hunk navigation (strictly guarded
+  // outside inputs/textareas/selects/contentEditable and paused while a
+  // comment dialog is open).
+  const activeMode = mode ?? (wide ? "split" : "unified");
+  useEffect(() => {
+    if (!changes.length || draft) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (e.key !== "j" && e.key !== "k") return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable ||
+          Boolean(t.closest?.('[contenteditable="true"]')))
+      ) {
+        return;
+      }
+      const scope = wide ? wideBodyRef.current : rootRef.current;
+      if (!scope) return;
+      const selector =
+        activeMode === "split"
+          ? '[data-testid="diff-split"] [data-kind="hunk"]'
+          : '[data-testid="diff-unified"] [data-kind="hunk"]';
+      const scoped = Array.from(scope.querySelectorAll<HTMLElement>(selector));
+      const raw = scoped.length ? scoped : Array.from(scope.querySelectorAll<HTMLElement>('[data-kind="hunk"]'));
+      const visible = raw.filter((el) => (el.getClientRects?.().length ?? 0) > 0);
+      const hunks = visible.length ? visible : raw;
+      if (!hunks.length) return;
+      e.preventDefault();
+      for (const el of hunks) el.removeAttribute("data-active-hunk");
+      const next =
+        e.key === "j"
+          ? hunkIdxRef.current + 1 < hunks.length
+            ? hunkIdxRef.current + 1
+            : 0
+          : hunkIdxRef.current > 0
+            ? hunkIdxRef.current - 1
+            : hunks.length - 1;
+      hunkIdxRef.current = next;
+      const targetEl = hunks[next];
+      targetEl.setAttribute("data-active-hunk", "true");
+      targetEl.scrollIntoView?.({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [changes.length, draft, wide, activeMode]);
+
   if (!changes.length) return null;
   const lazy = changes.length >= LAZY_FROM_FILES;
   const sum = changes.some((c) => c.added != null || c.removed != null);
@@ -958,6 +1200,8 @@ export function ChangesReview({
     </p>
   );
 
+  const canUndoHunk = Boolean(onUndoHunk);
+
   const files = (inWide: boolean) => (
     <div data-testid={inWide ? "review-wide-files" : "review-files"} className="grid min-w-0 gap-1">
       {keyed.map(({ c, mark }, i) => {
@@ -969,6 +1213,8 @@ export function ChangesReview({
             mark={mark}
             index={i}
             wide={inWide}
+            mode={mode}
+            wrap={wrap}
             lazy={lazy}
             reviewed={markSet.has(mark)}
             folded={isFolded(mark)}
@@ -979,8 +1225,10 @@ export function ChangesReview({
             undoBusy={undoing === c.path}
             undoLocked={undoing !== null}
             comments={comments}
+            canUndoHunk={canUndoHunk}
             onComment={openComment}
             onLines={openLines}
+            onUndoHunk={canUndoHunk ? runUndoHunk : undefined}
             pins={pinsOf.get(c.path) ?? NO_PINS}
             onFold={toggleFold}
             onReviewed={setReviewed}
@@ -992,25 +1240,52 @@ export function ChangesReview({
     </div>
   );
 
-  const actions = (pre: string) => (
-    <div className="flex flex-wrap items-center gap-1">
-      <button
-        type="button"
-        data-testid={`${pre}-collapse-reviewed`}
-        onClick={collapseReviewed}
-        disabled={reviewedCount === 0}
-        className={ACTION}
-      >
-        Collapse reviewed
-      </button>
-      <button type="button" data-testid={`${pre}-expand-all`} onClick={expandAll} className={ACTION}>
-        Expand all
-      </button>
-    </div>
-  );
+  const actions = (pre: string) => {
+    const inWide = pre === "review-wide";
+    const effectiveMode = mode ?? (inWide ? "split" : "unified");
+    const isSplit = effectiveMode === "split";
+    return (
+      <div className="flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          data-testid={`${pre}-collapse-reviewed`}
+          onClick={collapseReviewed}
+          disabled={reviewedCount === 0}
+          className={ACTION}
+        >
+          Collapse reviewed
+        </button>
+        <button type="button" data-testid={`${pre}-expand-all`} onClick={expandAll} className={ACTION}>
+          Expand all
+        </button>
+        <button
+          type="button"
+          data-testid={`${pre}-mode-toggle`}
+          aria-pressed={isSplit}
+          onClick={() => setMode(isSplit ? "unified" : "split")}
+          title={isSplit ? "Switch to unified diff" : "Switch to split diff"}
+          className={ACTION}
+        >
+          {isSplit ? <Rows2 size={12} aria-hidden /> : <Columns2 size={12} aria-hidden />}
+          {isSplit ? "Unified" : "Split"}
+        </button>
+        <button
+          type="button"
+          data-testid={`${pre}-wrap-toggle`}
+          aria-pressed={wrap}
+          onClick={() => setWrap((w) => !w)}
+          title={wrap ? "Turn off line wrap" : "Wrap long lines"}
+          className={`${ACTION} ${wrap ? "bg-white/[0.08] text-zinc-200" : ""}`}
+        >
+          <WrapText size={12} aria-hidden />
+          Wrap
+        </button>
+      </div>
+    );
+  };
 
   return (
-    <div data-testid="changes-review" className="min-w-0 space-y-1.5">
+    <div ref={rootRef} data-testid="changes-review" className="min-w-0 space-y-1.5">
       {hint ? (
         <p data-testid="review-hint" className="text-[12px] text-zinc-500">
           {REVIEW_HINT}
@@ -1056,7 +1331,7 @@ export function ChangesReview({
               {undoErr}
             </p>
           ) : null}
-          <div data-testid="review-wide-body" className="min-h-0 flex-1 overflow-auto px-4 py-2">
+          <div ref={wideBodyRef} data-testid="review-wide-body" className="min-h-0 flex-1 overflow-auto px-4 py-2">
             {files(true)}
           </div>
         </Modal>

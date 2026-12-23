@@ -106,6 +106,31 @@ class DiscardBody(BaseModel):
     after_merge: bool = False
 
 
+class UndoHunkBody(BaseModel):
+    """Phase 3 (v1.791.0): reverse one hunk in a coding session's file."""
+
+    path: str = Field(default="", max_length=4096)
+    old_start: int = Field(default=1, ge=0, le=1_000_000)
+    new_start: int = Field(default=1, ge=0, le=1_000_000)
+    old_lines: list[str] = Field(default_factory=list, max_length=2000)
+    new_lines: list[str] = Field(default_factory=list, max_length=2000)
+
+
+class ReplyCommitBody(BaseModel):
+    """Phase 3 (v1.791.0): inline ReplyGit commit for branch or folder sessions."""
+
+    message: str = Field(default="", max_length=B.MAX_MESSAGE_CHARS + 100)
+    paths: list[str] = Field(default_factory=list, max_length=500)
+
+
+#: Largest file size (bytes) eligible for per-hunk undo.
+MAX_UNDO_HUNK_BYTES = 5 * 1024 * 1024
+HUNK_MISMATCH = "This file has changed since that diff, so this hunk was left as it is."
+HUNK_OUTSIDE = "That file is outside this coding session's folder, so nothing was changed."
+HUNK_BINARY = "That file is not plain UTF-8 text, so this hunk could not be undone."
+HUNK_NO_FOLDER = "This session has no folder of its own, so nothing was changed."
+
+
 #: v1.379.0: the git buttons' refusal for a session started with no folder.
 NO_FOLDER_GIT = "This session has no folder of its own, so it is not in a repository and has no branch."
 
@@ -478,6 +503,303 @@ def register(app: FastAPI, d: Any) -> None:
             return done
 
         return await _pressed("discard", thread_id, facts, await _held(thread_id, run))
+
+    # ------------------------------------------------------------------ #
+    # Phase 3 (v1.791.0): inline ReplyGit + per-hunk undo
+    # ------------------------------------------------------------------ #
+
+    def _reply_git_events(row: Any, thread_id: str, folder: str) -> list[dict[str, Any]]:
+        """Build synthetic hosted-compatible events from a Chat › Code thread's
+        messages + UndoJournal so ``hosted/session_git`` drafts from the first
+        user prompt and ticks ONLY files this session modified. BLOCKING."""
+        from sqlmodel import select
+
+        from ...core.db import session_scope
+        from ...core.models import UndoJournal
+        from ...tools.undo import PATCH_UNDO_KIND, patch_entries, read_envelope
+
+        events: list[dict[str, Any]] = []
+        for m in S._messages(row):
+            if not isinstance(m, dict):
+                continue
+            role = m.get("role")
+            if role == "user" and not m.get("steer") and not m.get("continuation") and not m.get("hidden"):
+                text = str(m.get("content") or "").strip()
+                if text:
+                    events.append({"type": "user", "text": text})
+            elif role == "assistant":
+                for st in m.get("steps") or []:
+                    if not isinstance(st, dict):
+                        continue
+                    tname = str(st.get("tool") or st.get("name") or "").lower()
+                    if any(k in tname for k in ("edit", "write", "create", "patch")):
+                        p = str(st.get("path") or "").strip()
+                        if p:
+                            events.append({"type": "tool", "kind": "edit", "status": "done", "path": p})
+        sid = S.session_id_for(thread_id)
+        try:
+            with session_scope(engine_of()) as db:
+                rows = db.exec(select(UndoJournal).where(UndoJournal.session_id == sid)).all()
+            for j in rows:
+                env = read_envelope({"pre_inline": j.pre_inline})
+                if j.kind == PATCH_UNDO_KIND:
+                    for entry in patch_entries(env):
+                        p = str(entry.get("path") or "").strip()
+                        if p:
+                            events.append({"type": "tool", "kind": "edit", "status": "done", "path": p})
+                else:
+                    p = str(env.get("path") or "").strip()
+                    if p:
+                        events.append({"type": "tool", "kind": "edit", "status": "done", "path": p})
+        except Exception:  # noqa: BLE001 — fallback to steps alone
+            pass
+        return events
+
+    @app.get("/build/sessions/{thread_id}/git/reply")
+    async def git_reply_status(thread_id: str) -> Any:
+        """Inline ReplyGit status for a Chat › Code session (both branch and
+        folder sessions), reusing ``hosted/session_git`` rules."""
+        from ...hosted import session_git as SG
+
+        row = await asyncio.to_thread(S.get_row, engine_of(), thread_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="no such coding session")
+        facts = B.facts_of(_setup_of(row))
+        home = d.platform.config.home
+
+        def read() -> dict[str, Any]:
+            if facts is not None:
+                st = B.status(facts)
+                files: list[dict[str, Any]] = []
+                if st.get("exists"):
+                    files = [
+                        {"rel": f["rel"], "status": f["status"], "ticked": True}
+                        for f in SG.changed_files(facts["worktree"])[: SG.MAX_LISTED]
+                    ]
+                events = _reply_git_events(row, thread_id, facts["worktree"])
+                return {
+                    **st,
+                    "kind": "branch",
+                    "files": files,
+                    "draft": SG.draft_message(events, [f["rel"] for f in files]),
+                }
+            if S.is_folderless(row):
+                return {"kind": "none", "note": SG.NO_FOLDER_YET}
+            folder = S.folder_of(row)
+            if not folder:
+                return {"kind": "none", "note": SG.NO_FOLDER_YET}
+            events = _reply_git_events(row, thread_id, folder)
+            standin = SimpleNamespace(folder=folder, git_json="")
+            res = SG.folder_status(home, thread_id, standin, events)
+            if res.get("kind") == "folder":
+                # Chat › Code PR/push routes require a branch session; keep
+                # commit direct and guide the user to branch for PRs.
+                res["can_pr"] = False
+                if not res.get("pr_note"):
+                    res["pr_note"] = SG.ON_MAIN_PR
+            return res
+
+        try:
+            return await asyncio.to_thread(_locked, thread_id, read)
+        except B.GitRefused as exc:
+            return _refused(exc)
+
+    @app.post("/build/sessions/{thread_id}/git/reply-commit")
+    async def git_reply_commit(thread_id: str, body: ReplyCommitBody) -> Any:
+        """Inline ReplyGit commit for a Chat › Code session (both branch and
+        folder sessions)."""
+        from ...hosted import session_git as SG
+
+        row = await asyncio.to_thread(S.get_row, engine_of(), thread_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="no such coding session")
+        if getattr(row, "archived_at", None) is not None:
+            return JSONResponse(status_code=409, content={"detail": "This coding session is archived."})
+        facts = B.facts_of(_setup_of(row))
+
+        def run() -> dict[str, Any]:
+            if facts is not None:
+                done = B.commit(facts, body.message)
+                _settle(thread_id, "kept", "committed")
+                return {**done, "kind": "branch"}
+            if S.is_folderless(row) or not S.folder_of(row):
+                raise B.GitRefused(SG.NO_FOLDER_YET, 409)
+            done = SG.folder_commit(S.folder_of(row), body.message, list(body.paths))
+            _settle(thread_id, "kept", "committed")
+            return {**done, "kind": "folder"}
+
+        done = await _held(thread_id, run)
+        if facts is not None:
+            return await _pressed("commit", thread_id, facts, done)
+        return done
+
+    @app.post("/build/sessions/{thread_id}/undo-hunk")
+    async def undo_hunk(thread_id: str, body: UndoHunkBody) -> Any:
+        """Reverse one unified-diff hunk in a coding session's file: strictly
+        confined to the session's working folder (no symlink or traversal
+        escape), verifies current lines match the hunk before writing
+        atomically, and records a real ``UndoJournal`` + ``ToolInvocation``
+        entry."""
+        import json as _json
+        import tempfile
+        from pathlib import Path
+
+        from ...core.db import session_scope
+        from ...core.ids import new_id
+        from ...core.models import PermissionMode, Session, ToolInvocation, UndoJournal
+        from ...core.pathcase import within
+        from ...tools.base import safe_path
+        from ...tools.registry import _stamp_workspace
+        from ...tools.undo import make_file_descriptor, sha256_bytes
+
+        row = await asyncio.to_thread(S.get_row, engine_of(), thread_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="no such coding session")
+        if getattr(row, "archived_at", None) is not None:
+            return JSONResponse(status_code=409, content={"detail": "This coding session is archived."})
+        if not body.old_lines and not body.new_lines:
+            return JSONResponse(status_code=400, content={"detail": "Nothing in this hunk to undo."})
+        rel_in = str(body.path or "").strip()
+        if (
+            not rel_in
+            or "\x00" in rel_in
+            or os.path.isabs(rel_in)
+            or rel_in.startswith(("/", "\\"))
+            or Path(rel_in).drive
+        ):
+            return JSONResponse(status_code=403, content={"detail": HUNK_OUTSIDE})
+        home = d.platform.config.home
+
+        def run() -> dict[str, Any]:
+            if S.is_folderless(row):
+                raise B.GitRefused(HUNK_NO_FOLDER, 409)
+            root_str = S.folder_of(row)
+            if not root_str or not os.path.isdir(root_str):
+                raise B.GitRefused(HUNK_NO_FOLDER, 409)
+            root = Path(root_str).resolve(strict=True)
+            try:
+                target = safe_path(root, rel_in)
+            except (PermissionError, ValueError, OSError) as exc:
+                raise B.GitRefused(HUNK_OUTSIDE, 403) from exc
+            if not within(target, root) or target == root:
+                raise B.GitRefused(HUNK_OUTSIDE, 403)
+            try:
+                rel_parts = target.relative_to(root).parts
+            except ValueError as exc:
+                raise B.GitRefused(HUNK_OUTSIDE, 403) from exc
+            if any(part.lower() == ".git" for part in rel_parts):
+                raise B.GitRefused(HUNK_OUTSIDE, 403)
+            if not target.exists() or not target.is_file():
+                raise B.GitRefused("That file could not be found in this session's folder.", 404)
+            try:
+                size = target.stat().st_size
+            except OSError as exc:
+                raise B.GitRefused("That file could not be read.", 409) from exc
+            if size > MAX_UNDO_HUNK_BYTES:
+                raise B.GitRefused("That file is too large to undo a single hunk safely.", 409)
+            try:
+                raw_bytes = target.read_bytes()
+            except OSError as exc:
+                raise B.GitRefused("That file could not be read.", 409) from exc
+            had_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+            body_bytes = raw_bytes[3:] if had_bom else raw_bytes
+            if b"\x00" in body_bytes:
+                raise B.GitRefused(HUNK_BINARY, 409)
+            try:
+                text_raw = body_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise B.GitRefused(HUNK_BINARY, 409) from exc
+            eol = "\r\n" if "\r\n" in text_raw else "\n"
+            norm = text_raw.replace("\r\n", "\n")
+            had_trailing_nl = norm.endswith("\n")
+            cur_lines = norm[:-1].split("\n") if had_trailing_nl else (norm.split("\n") if norm else [])
+
+            if body.new_lines:
+                if int(body.new_start) < 1:
+                    raise B.GitRefused(HUNK_MISMATCH, 409)
+                idx = int(body.new_start) - 1
+                end = idx + len(body.new_lines)
+                if end > len(cur_lines) or cur_lines[idx:end] != list(body.new_lines):
+                    raise B.GitRefused(HUNK_MISMATCH, 409)
+                updated = cur_lines[:idx] + list(body.old_lines) + cur_lines[end:]
+            else:
+                idx = int(body.new_start)
+                if idx < 0 or idx > len(cur_lines):
+                    raise B.GitRefused(HUNK_MISMATCH, 409)
+                updated = cur_lines[:idx] + list(body.old_lines) + cur_lines[idx:]
+
+            if not updated:
+                new_norm = ""
+            else:
+                new_norm = "\n".join(updated) + ("\n" if had_trailing_nl else "")
+            out_bytes = (b"\xef\xbb\xbf" if had_bom else b"") + new_norm.replace("\n", eol).encode("utf-8")
+
+            # Atomic replace inside target's directory.
+            tmp_path: str | None = None
+            try:
+                fd, tmp_path = tempfile.mkstemp(prefix=".ij-hunk-", dir=str(target.parent))
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(out_bytes)
+                os.replace(tmp_path, target)
+                tmp_path = None
+            except OSError as exc:
+                raise B.GitRefused("That file could not be updated right now.", 409) from exc
+            finally:
+                if tmp_path:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_path)
+
+            rel_path = str(target.relative_to(root)).replace("\\", "/")
+            action_id = new_id("tool")
+            sid = S.session_id_for(thread_id)
+            desc = _stamp_workspace(
+                make_file_descriptor(
+                    home,
+                    kind="file_restore",
+                    path=rel_path,
+                    mode="raw",
+                    prior_bytes=raw_bytes,
+                    pre_sha256=sha256_bytes(raw_bytes),
+                    post_sha256=sha256_bytes(out_bytes),
+                    exact=True,
+                ),
+                root,
+            )
+            with session_scope(engine_of()) as db:
+                if db.get(Session, sid) is None:
+                    db.add(Session(id=sid, workspace_path=str(root), task=f"Coding session {thread_id}"))
+                db.add(
+                    ToolInvocation(
+                        id=action_id,
+                        session_id=sid,
+                        agent_run_id="",
+                        tool="edit_file",
+                        args_json=_json.dumps({"path": rel_path, "undo_hunk": True}),
+                        verdict=PermissionMode.ALLOW,
+                        ok=True,
+                        output=f"Undid hunk in {rel_path}",
+                        reversibility="reversible",
+                        thread_id=thread_id,
+                    )
+                )
+                db.add(
+                    UndoJournal(
+                        action_id=action_id,
+                        session_id=sid,
+                        agent_run_id="",
+                        tool="edit_file",
+                        kind=desc["kind"],
+                        reversible=True,
+                        pre_ref=desc["pre_ref"],
+                        pre_inline=desc["pre_inline"],
+                        pre_sha256=desc["pre_sha256"],
+                        post_sha256=desc["post_sha256"],
+                    )
+                )
+                db.commit()
+            return {"ok": True, "undone": True, "path": rel_path, "action_id": action_id}
+
+        return await _held(thread_id, run)
 
 
 #: v1.399.0 (night shift N2): a night task's own commit could not run because

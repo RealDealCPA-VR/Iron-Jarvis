@@ -20,7 +20,7 @@
  * back in the composer, even when the turn ended while nobody watched it.
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { ownsKeys } from "@/lib/codeSplit";
@@ -28,6 +28,7 @@ import { CODING_BOARD_HREF, OPEN_BOARD_LABEL, OPEN_BOARD_TITLE } from "@/lib/cod
 import {
   ArrowUp,
   Check,
+  ChevronDown,
   FolderOpen,
   FolderX,
   GitBranch,
@@ -50,6 +51,8 @@ import { decodePeers } from "@/lib/otherComputers";
 import { SEALED_MARK, SEALED_MARK_TITLE } from "@/lib/sealedRoom";
 import { branchLine, fetchFolderGit, getBranchStatus, type BranchStatus } from "@/lib/buildGit";
 // v1.406.0 part 4: the next-step box under the newest settled reply.
+import { CHAT_CODE_REPLY_GIT, ReplyGit } from "@/components/buildCode/ReplyGit";
+import type { MentionFileTarget } from "@/components/terminal/FilesPanel";
 import { NextStepBox } from "@/components/chat/NextStepBox";
 import { codeNextStep, codeReplyFacts, gitFacts, type NextAction } from "@/lib/nextStep";
 import { ApiError, get, post, put } from "@/lib/api";
@@ -104,13 +107,15 @@ import type { ModelOption } from "@/lib/types";
 import { Markdown, MemoMarkdown } from "@/components/Markdown";
 import { cutsOf, keepReplyShape, liveOffsetsFor, liveReplyItems } from "@/lib/replyItems";
 import type { ToolCard } from "@/lib/useChatStream";
-import { LiveToolRows, StepRun, liveSteps } from "@/components/chat/WorkLine";
+import { LiveToolRows, StepDiffProvider, StepRun, liveSteps } from "@/components/chat/WorkLine";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
 import { TurnReceipt } from "@/components/chat/TurnReceipt";
 import { DockAsk } from "@/components/chat/DockAsk";
 import { PermissionChip } from "@/components/chat/PermissionChip";
 import { ThinkingDisclosure } from "@/components/chat/ThinkingDisclosure";
-import { TurnClock } from "@/components/chat/TurnClock";
+import { QuietNote, TurnClock, useNow } from "@/components/chat/TurnClock";
+import { WorkingRing, useReducedMotion } from "@/components/buildCode/WorkingSign";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { CALM_CONFIRM, ConfirmButton, ErrorNote, OfflineHint } from "@/components/ui";
 import type { ChangeUndoState } from "@/components/chat/ChangedFiles";
 import type { AskAnswer } from "@/components/chat/AskUserCard";
@@ -200,6 +205,7 @@ import { EMPTY_ROSTER, sessionRoster, type TeamRoster } from "@/lib/sessionTeam"
 // conversation is (and Compact), and "the user is looking at this session".
 import { LivePlan } from "@/components/harness/HarnessPlan";
 import { ContextMeter } from "@/components/harness/ContextMeter";
+import { latestReading as latestContextBreakdown } from "@/lib/contextBreakdown";
 import { CompactionCard } from "@/components/chat/CompactionCard";
 import {
   compactSession,
@@ -259,9 +265,10 @@ import { slashTokenAt, spliceToken, tokenAt } from "@/lib/slash";
 import { atMenuOpen, slashMenuOpen } from "@/lib/composerMenus";
 import { useProjectFilesState } from "@/lib/atMenuFiles";
 import {
-  atFileRows,
+  atMenuRows,
   decodeCommands,
   decodeSkills,
+  expandAtPick,
   INIT_PROMPT,
   leadingSlash,
   modelByName,
@@ -522,7 +529,7 @@ function LiveText({
   const hasThinking = Boolean(thinking && thinking.trim());
   return (
     <>
-      {hasThinking ? <ThinkingDisclosure text={thinking} live={!settling} /> : null}
+      {hasThinking ? <ThinkingDisclosure text={thinking} live={!settling} startedAt={since} /> : null}
       {items.map((it, i) =>
         it.kind === "steps" ? (
           i === lastRun ? (
@@ -552,11 +559,164 @@ function LiveText({
   );
 }
 
+/** Phase 3 (v1.791.0): leaf-subscribed quiet indicator (reads
+ *  `stream.lastEventStore` inside this leaf so `HarnessSession` never redraws
+ *  per token or per second, and avoids re-rendering on every token frame while
+ *  tokens are flowing briskly). */
+const LiveQuietNote = memo(function LiveQuietNote({
+  stream,
+  active,
+}: {
+  stream: ReturnType<typeof useChatStream>;
+  active: boolean;
+}) {
+  const now = useNow(active);
+  const [, bump] = useState(0);
+  const store = stream.lastEventStore;
+  const lastEventAt = store ? store.get() : (stream.lastEventAt ?? null);
+  const quiet = active && lastEventAt != null && now - lastEventAt >= 8000;
+  useEffect(() => {
+    if (!quiet || !store) return;
+    return store.subscribe(() => bump((n) => n + 1));
+  }, [quiet, store]);
+  if (!quiet) return null;
+  return <QuietNote since={lastEventAt} />;
+});
+
+/** Phase 3 (v1.791.0): sticky stepped-SVG WorkingSign + local-model phase +
+ *  rolling live tok/s leaf for Chat › Code. ALL token & timer subscriptions
+ *  stay strictly inside this leaf so 60 streamed tokens never redraw
+ *  `HarnessSession`. */
+const HarnessWorkingSign = memo(function HarnessWorkingSign({
+  stream,
+  busy,
+  asking,
+  floating,
+  compact,
+  isLocal,
+  helpersWorking,
+  helpersFinished,
+}: {
+  stream: ReturnType<typeof useChatStream>;
+  busy: boolean;
+  asking: boolean;
+  floating: boolean;
+  compact: boolean;
+  isLocal: boolean;
+  helpersWorking: number;
+  helpersFinished: number;
+}) {
+  const text = useLiveText(stream);
+  const thinking = useLiveThinking(stream);
+  const fin = useLiveFinish<LiveFinish>(stream);
+  const visible = useDocumentVisible();
+  const reduced = useReducedMotion();
+  const hasOutput = text.length > 0 || thinking.trim().length > 0;
+  const waitingForLocal = busy && !asking && isLocal && !hasOutput && stream.tools.length === 0 && !stream.prepStep;
+  const now = useNow(waitingForLocal);
+
+  // Rolling live tok/s over the last 3 seconds of streamed text + thinking.
+  const samplesRef = useRef<{ t: number; chars: number }[]>([]);
+  const totalChars = text.length + thinking.length;
+  let liveTps: number | null = null;
+  if (!busy || totalChars === 0) {
+    if (samplesRef.current.length) samplesRef.current = [];
+  } else {
+    const t = Date.now();
+    const list = samplesRef.current;
+    const prev = list[list.length - 1];
+    if (!prev || totalChars > prev.chars) {
+      list.push({ t, chars: totalChars });
+      while (list.length > 2 && t - list[0].t > 3_500) list.shift();
+    } else if (totalChars < prev.chars) {
+      samplesRef.current = [{ t, chars: totalChars }];
+    }
+    const first = samplesRef.current[0];
+    const last = samplesRef.current[samplesRef.current.length - 1];
+    if (first && last) {
+      const dt = (last.t - first.t) / 1000;
+      const dChars = last.chars - first.chars;
+      if (dt >= 0.4 && dChars >= 12) {
+        const rate = Math.round(dChars / 4 / dt);
+        if (rate >= 1) liveTps = rate;
+      }
+    }
+  }
+
+  if (!busy || asking) return null;
+
+  let phaseKey = "running";
+  let label = "Jarvis is working…";
+  if (fin?.running) {
+    phaseKey = "checking";
+    label = phaseLabel("checking");
+  } else if (stream.prepStep) {
+    phaseKey = stream.prepStep;
+    label = phaseLabel(stream.prepStep);
+  } else if (stream.tools.some((t) => t.status === "running")) {
+    phaseKey = "running";
+    label = phaseLabel("running");
+  } else if (text.length > 0) {
+    phaseKey = "writing";
+    label = phaseLabel("writing");
+  } else if (thinking.trim().length > 0) {
+    phaseKey = "thinking";
+    // When at the bottom, ThinkingDisclosure already displays "Thinking…"
+    // directly above, so avoid duplicating "Thinking…" on screen; when scrolled
+    // up (floating), surface the exact phase label in the floating pill.
+    label = floating ? phaseLabel("thinking") : "Jarvis is working…";
+  } else if (isLocal) {
+    const elapsed = stream.startedAt ? now - stream.startedAt : 0;
+    phaseKey = stream.tools.length > 0 || elapsed >= 3_000 ? "reading_conversation" : "loading_model";
+    label = phaseLabel(phaseKey);
+  }
+
+  const sign =
+    helpersWorking > 0
+      ? ({ kind: "helpers", working: helpersWorking, finished: helpersFinished } as const)
+      : ({ kind: "reply" } as const);
+  const moving = visible && !reduced;
+  const hideWords = compact ? "max-sm:hidden" : "";
+
+  return (
+    <div
+      data-testid="harness-sign-slot"
+      className="pointer-events-none sticky -bottom-2 z-[5] -mb-2 mt-2 flex h-8 w-full items-center"
+    >
+      <div
+        data-testid="harness-working-sign"
+        data-phase={phaseKey}
+        data-motion={moving ? "on" : "off"}
+        data-floating={floating ? "true" : "false"}
+        role="status"
+        className={`pointer-events-auto relative inline-flex h-8 max-w-full items-center gap-2.5 rounded-full pl-[3px] pr-3 transition-[background-color,box-shadow] duration-200 motion-reduce:transition-none ${
+          floating ? "bg-ink-850/95 shadow-[0_0_0_0.5px_rgb(var(--white)/0.14)]" : ""
+        }`}
+      >
+        <WorkingRing sign={sign} moving={moving} />
+        <span data-testid="harness-working-phase" className={`shrink-0 text-[13px] font-medium text-zinc-200 ${hideWords}`}>
+          {label}
+        </span>
+        {liveTps !== null ? (
+          <span
+            data-testid="harness-live-tps"
+            className={`shrink-0 tabular-nums text-[12px] text-zinc-500 ${hideWords}`}
+          >
+            {liveTps} tok/s
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+});
+
 /** v1.418.0 (fix plan C2.6): what the start composer hands a session it
  *  made: the words and the pictures, sent once as its first message. */
 export interface FirstMessage {
   text: string;
   files: HarnessFile[];
+  /** Phase 3 (v1.791.0): "@" files picked on the start screen, riding the first message. */
+  atFiles?: AtFile[];
   /** v1.437.0: the models the new-session box's "Try on…" picked — the
    *  first message is tried on them (as a waiting message keeps its picks). */
   tryOn?: TryOnPick[];
@@ -901,6 +1061,9 @@ export function HarnessSession({
   const inFlightRef = useRef(false);
   const runGenRef = useRef(0);
   const [turnsEnded, setTurnsEnded] = useState(0);
+  // Phase 3 (v1.791.0): bumped on inline git commits or per-hunk undos so
+  // panes refresh without triggering the turnsEnded queued-message auto-send.
+  const [changesRefresh, setChangesRefresh] = useState(0);
   // v1.370.0 (Phase 7): rewinds done here — the panes and the library read
   // again after one, like after a reply.
   const [rewinds, setRewinds] = useState(0);
@@ -1938,6 +2101,7 @@ export function HarnessSession({
         void send({
           text: firstMessage.text,
           attachments: firstMessage.files,
+          ...(firstMessage.atFiles?.length ? { files: firstMessage.atFiles } : {}),
           ...(firstMessage.tryOn?.length ? { tryOn: firstMessage.tryOn } : {}),
         }).finally(() => {
           firstPendingRef.current = false;
@@ -2063,7 +2227,7 @@ export function HarnessSession({
 
   /** Send the box (no argument) or a waiting message (its own words, skill
    *  and files — v1.373.0). */
-  async function send(item?: QueuedItem) {
+  async function send(item?: QueuedItem, busyAction: "steer" | "queue" = "queue") {
     const fromBox = item === undefined;
     if (!view) return;
     // v1.412.0 review: the session is being moved to a folder — a message
@@ -2163,6 +2327,10 @@ export function HarnessSession({
       return;
     }
     if (busy) {
+      if (busyAction === "queue" && fromBox) {
+        queueMessage();
+        return;
+      }
       // A note while it works is words only; the files and the skill wait
       // in the box.
       if (text) await steer(text);
@@ -3024,8 +3192,46 @@ export function HarnessSession({
   // The SESSION's folder only (GET /fs/files on it, the chat's own query).
   // v1.379.0: a session with no folder lists its own folder once made.
   const folderFiles = useProjectFilesState(atOpen, view?.folder || null);
+  // Phase 3 (v1.791.0): files changed in this session's transcript for @changes
+  // (derived from saved messages' edit/create steps; zero extra polling).
+  const sessionChangedAtFiles = useMemo<AtFile[]>(() => {
+    const folder = view?.folder || "";
+    const msgs = view?.messages;
+    if (!folder || !msgs?.length) return [];
+    const seen = new Set<string>();
+    const out: AtFile[] = [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const steps = msgs[i]?.steps;
+      if (!Array.isArray(steps)) continue;
+      for (let j = steps.length - 1; j >= 0; j -= 1) {
+        const st = steps[j];
+        if (!st || typeof st.name !== "string") continue;
+        if (
+          st.name !== "write_file" &&
+          st.name !== "edit_file" &&
+          st.name !== "multi_edit" &&
+          st.name !== "apply_patch"
+        ) {
+          continue;
+        }
+        const rawTarget = typeof st.target === "string" ? st.target.trim() : "";
+        if (!rawTarget) continue;
+        const picked = atFileFromPath(rawTarget, folder);
+        if (seen.has(picked.path)) continue;
+        seen.add(picked.path);
+        out.push(picked);
+      }
+    }
+    return out;
+  }, [view?.messages, view?.folder]);
   const atList = atToken
-    ? atFileRows(folderFiles.listing, atToken.query, atFiles.map((f) => f.path))
+    ? atMenuRows(
+        folderFiles.listing,
+        atToken.query,
+        atFiles.map((f) => f.path),
+        undefined,
+        { includeFolders: true, changedFiles: sessionChangedAtFiles },
+      )
     : { rows: [] as AtFile[], more: 0 };
   // The open list, its highlighted row, and their ids for the box's aria.
   const menuRowCount = slashToken ? slashList.length : atToken ? atList.rows.length : 0;
@@ -3100,14 +3306,19 @@ export function HarnessSession({
     if (!tok) return;
     setAtDismissed(false);
     consumeToken(tok);
-    if (atFilesRef.current.some((x) => x.path === f.path)) return;
+    const expanded = expandAtPick(f, folderFiles.listing, sessionChangedAtFiles);
+    const fresh = expanded.filter((item) => !atFilesRef.current.some((x) => x.path === item.path));
+    if (fresh.length === 0) return;
     // A file picked by name must be READ: one turn reads READ_PER_MESSAGE
     // files, uploads included, and the daemon refuses a message past it.
-    if (att.held() + atFilesRef.current.length >= READ_PER_MESSAGE) {
+    const room = READ_PER_MESSAGE - (att.held() + atFilesRef.current.length);
+    if (room <= 0) {
       setError(READ_LIMIT_WORDS);
       return;
     }
-    setAtFiles((cur) => [...cur, f]);
+    const toAdd = fresh.slice(0, room);
+    if (fresh.length > room) setError(READ_LIMIT_WORDS);
+    setAtFiles((cur) => [...cur, ...toAdd]);
   }
 
   /** The menus' keys, asked before the box's own: ↑↓ move, Enter or Tab
@@ -3201,6 +3412,9 @@ export function HarnessSession({
   // kept per session (lib/turnCache): a return is at the bottom when the user
   // left it there, else exactly where they were — before the first paint.
   const atBottomRef = useRef(scrollFor(threadId)?.atBottom ?? true);
+  // Phase 3 (v1.791.0): flipped ONLY on edge transitions (was !== at) so
+  // scrolling or streaming never redraws HarnessSession per event/token.
+  const [scrolledUp, setScrolledUp] = useState(() => !(scrollFor(threadId)?.atBottom ?? true));
   // v1.417.0 (C2.2): the live reply FOLLOWS the bottom while the reader is
   // within FOLLOW_SLACK_PX of it (the chat page's rule) — never one who
   // scrolled up to read.
@@ -3213,12 +3427,23 @@ export function HarnessSession({
     const at = atBottomOf(el);
     atBottomRef.current = at;
     followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_SLACK_PX;
+    if (was !== at) setScrolledUp(!at);
     keepScroll(threadId, { top: el.scrollTop, atBottom: at });
     // 48-b: the "Earlier messages" line was already in view while the reader
     // followed the newest line (a session a little taller than the window):
     // its observer reported then, and was rightly ignored, and scrolling up
     // does not report again. Leaving the bottom is the reach.
     if (was && !at && olderInViewRef.current) olderReachRef.current();
+  }, [threadId]);
+  const jumpToLatest = useCallback(() => {
+    const el = transcriptRef.current;
+    atBottomRef.current = true;
+    followRef.current = true;
+    setScrolledUp(false);
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      keepScroll(threadId, { top: el.scrollTop, atBottom: true });
+    }
   }, [threadId]);
   /** v1.417.0 (C2.2): the streamed reply grew — keep the newest line in view
    *  (the transcript scrolls, never the page). Stable: the live block calls
@@ -3603,9 +3828,22 @@ export function HarnessSession({
     load,
     onChanged,
     runTurn,
+    refreshUndo,
+    attHeld: () => att.held(),
   });
   liveHandlers.current = {
-    retryReply, continueReply, sendOnceReply, send, compact, onRewound, branchFrom, load, onChanged, runTurn,
+    retryReply,
+    continueReply,
+    sendOnceReply,
+    send,
+    compact,
+    onRewound,
+    branchFrom,
+    load,
+    onChanged,
+    runTurn,
+    refreshUndo,
+    attHeld: () => att.held(),
   };
   const rowHandlers = useMemo<HarnessRowHandlers>(
     () => ({
@@ -3713,6 +3951,49 @@ export function HarnessSession({
     setBranchReads((n) => n + 1);
   }, []);
   const onPanesCompact = useCallback(() => void liveHandlers.current.compact(), []);
+  // Phase 3 (v1.791.0): FilesPanel "@ Mention" adds the file chip cleanly
+  // without redrawing HarnessPanes on typing/streaming.
+  const onPanesMention = useCallback((file: MentionFileTarget) => {
+    const folder = viewRef.current?.folder ?? "";
+    const picked = atFileFromPath(file.path, folder);
+    if (atFilesRef.current.some((x) => x.path === picked.path)) {
+      boxRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const room = READ_PER_MESSAGE - (liveHandlers.current.attHeld() + atFilesRef.current.length);
+    if (room <= 0) {
+      setError(READ_LIMIT_WORDS);
+      boxRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const next = withFilesRestored(atFilesRef.current, [picked]);
+    atFilesRef.current = next;
+    setAtFiles(next);
+    boxRef.current?.focus({ preventScroll: true });
+  }, []);
+  const onPanesUndoApplied = useCallback(() => {
+    void liveHandlers.current.refreshUndo();
+    setChangesRefresh((n) => n + 1);
+    setBranchReads((n) => n + 1);
+  }, []);
+  // Phase 3 (v1.791.0): Step-to-diff jump ("View diff" on a change/make step
+  // opens Changes, uncollapsing the right column if collapsed, and scrolls to
+  // the file in ChangesReview).
+  const [diffJump, setDiffJump] = useState<{ path: string; n: number } | null>(null);
+  const onViewDiff = useCallback((path: string) => {
+    setPanesLayout((prev) => {
+      if (!prev.collapsed) return prev;
+      const next = { ...prev, collapsed: false };
+      writePanesLayout(next);
+      return next;
+    });
+    setDiffJump((cur) => ({ path, n: (cur?.n ?? 0) + 1 }));
+  }, []);
+  const onReplyGitChanged = useCallback(() => {
+    setChangesRefresh((n) => n + 1);
+    void liveHandlers.current.load();
+    setBranchReads((n) => n + 1);
+  }, []);
   // v1.378.0: a message the daemon wrote can be rewound to (the refusal's
   // press opens the "/rewind" list only when there is one).
   const canRewindHere = !view?.archived && shown.some((m) => m.role === "user" && !m.steer && !!m.turnId);
@@ -3780,6 +4061,17 @@ export function HarnessSession({
     : modelTriggerOf(choice, catalog.models, defaultProvider, defaultModel);
   const trigger = currentAccount ? { ...modelPart, account: currentAccount.name } : modelPart;
   const place = !vendor && !currentAccount ? placeWords(provider, model, catalog.models) : "";
+  const activeModelRow = useMemo(
+    () =>
+      catalog.models.find((m) => m.provider === provider && (!model || m.model === model)) ??
+      catalog.models.find((m) => m.provider === provider),
+    [catalog.models, provider, model],
+  );
+  const isLocalModel = activeModelRow
+    ? activeModelRow.kind === "local" && activeModelRow.on_this_network !== false
+    : provider === "ollama" || provider === "custom" || provider.startsWith("fleet-");
+  const helpersWorking = helpers.filter((h) => h.state === "running").length;
+  const helpersFinished = helpers.length - helpersWorking;
   // v1.371.0: a picture alone is a message; one still going up is waited for.
   // v1.373.0: so is a file picked with "@".
   const sendReady =
@@ -3816,7 +4108,7 @@ export function HarnessSession({
       view={view}
       livePlan={livePlan}
       terminal={terminal}
-      refreshKey={turnsEnded + rewinds}
+      refreshKey={turnsEnded + rewinds + changesRefresh}
       pageSteps={finishedPageSteps(stream.tools)}
       timeline={timelineLive}
       models={catalog.models}
@@ -3827,6 +4119,7 @@ export function HarnessSession({
       busy={busy}
       undoFor={undoFor}
       onUndo={onUndo}
+      onUndoApplied={onPanesUndoApplied}
       onSessionChanged={onPanesSessionChanged}
       onSessionGone={onGone}
       branchPress={branchPress}
@@ -3838,6 +4131,8 @@ export function HarnessSession({
       wide={panesLayout.wide}
       onLayout={panesInto === undefined ? onPanesLayout : undefined}
       onMakeDefault={onPanesMakeDefault}
+      onMention={onPanesMention}
+      diffJump={diffJump}
     />
   );
 
@@ -3845,6 +4140,7 @@ export function HarnessSession({
     // v1.405.0: "Open in VS Code / Cursor" — the session's folder and editor,
     // lent to every step row, finding and the review pane inside.
     <SessionEditorProvider folder={view.folder}>
+    <StepDiffProvider onViewDiff={onViewDiff}>
     <div
       ref={rootRef}
       data-testid="harness-session"
@@ -4072,7 +4368,7 @@ export function HarnessSession({
             {menuOpen ? (
               <div
                 data-testid="harness-session-menu"
-                className="absolute right-0 top-full z-30 mt-1 w-56 rounded-xl border border-white/10 bg-zinc-900 p-1 shadow-lg shadow-black/40"
+                className="absolute right-0 top-full z-30 mt-1 w-56 rounded-xl border border-white/10 bg-ink-900 p-1 shadow-lg shadow-black/40"
               >
                 <button
                   type="button"
@@ -4084,6 +4380,40 @@ export function HarnessSession({
                 >
                   Rename
                 </button>
+                {(() => {
+                  const localOnlyActive = Boolean(view.setup.localOnly || view.setup.localOnlyHolds.length > 0);
+                  const handoffDir = view.git?.removed ? view.git.checkout || "" : view.folder;
+                  if (localOnlyActive) {
+                    return (
+                      <button
+                        type="button"
+                        disabled
+                        data-testid="harness-continue-build-code"
+                        title="Local only is on — Claude Code and Codex use cloud models."
+                        className="block w-full cursor-not-allowed rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-500 opacity-70"
+                      >
+                        <span className="block">Continue with Claude Code / Codex…</span>
+                        <span className="block text-[11px] text-zinc-500">
+                          Local only is on — Claude Code and Codex use cloud models.
+                        </span>
+                      </button>
+                    );
+                  }
+                  return (
+                    <a
+                      href={
+                        handoffDir
+                          ? `/terminals?view=code&folder=${encodeURIComponent(handoffDir)}`
+                          : "/terminals?view=code"
+                      }
+                      data-testid="harness-continue-build-code"
+                      onClick={() => setMenuOpen(false)}
+                      className="block w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06]"
+                    >
+                      Continue with Claude Code / Codex…
+                    </a>
+                  );
+                })()}
                 {compaction ? (
                   // v1.374.0: the summary standing in for the older turns.
                   <button
@@ -4366,6 +4696,17 @@ export function HarnessSession({
               </NextStepBox>
             );
           })()}
+          {/* Phase 3 (v1.791.0): inline Commit / Open a pull request under
+              the newest settled reply (branch and folder sessions alike). */}
+          {!busy && !holding && !view.archived && !view.noFolder && newestReply && !newestReply.error ? (
+            <ReplyGit
+              sessionId={threadId}
+              readKey={`${newestReply.turnId ?? newestReply.at ?? shown.length}:${turnsEnded}:${rewinds}`}
+              prUrl={view.git?.prUrl ?? ""}
+              api={CHAT_CODE_REPLY_GIT}
+              onChanged={onReplyGitChanged}
+            />
+          ) : null}
           {busy || holding ? (
             <div data-testid="harness-live" className="min-w-0 space-y-2">
               {/* v1.372.0: each helper is ONE row (its own tool card is not
@@ -4396,6 +4737,8 @@ export function HarnessSession({
               />
               {/* v1.417.0 (C2.4): the finish check, one quiet line. */}
               <LiveFinishLine stream={stream} />
+              {/* Phase 3 (v1.791.0): quiet notice subscribed inside leaf. */}
+              <LiveQuietNote stream={stream} active={busy && !asking} />
               {/* v1.392.0: the reply summarized its own older rounds. */}
               <SummarizedLine summarized={liveSummarized} />
               {/* v1.422.0 (B1): the model's service failed for a moment —
@@ -4523,13 +4866,36 @@ export function HarnessSession({
               ) : null}
             </>
           ) : null}
+          {/* Phase 3 (v1.791.0): sticky stepped-SVG WorkingSign leaf (floats
+              when scrolled up, never redraws HarnessSession per token). */}
+          <HarnessWorkingSign
+            stream={stream}
+            busy={busy}
+            asking={asking}
+            floating={scrolledUp}
+            compact={scrolledUp}
+            isLocal={isLocalModel}
+            helpersWorking={helpersWorking}
+            helpersFinished={helpersFinished}
+          />
         </div>
         {summaryOpen && compaction ? (
           <CompactionCard info={compactionCardInfo(compaction)} onClose={() => setSummaryOpen(false)} />
         ) : null}
 
         {/* --------------------------------------------- the dock + composer */}
-        <div className={`shrink-0 px-1 pb-1 ${HARNESS_COLUMN}`}>
+        <div className={`relative shrink-0 px-1 pb-1 ${HARNESS_COLUMN}`}>
+          {scrolledUp ? (
+            <button
+              type="button"
+              data-testid="harness-jump-to-latest"
+              onClick={jumpToLatest}
+              title="Scroll to the latest message"
+              className="absolute bottom-full left-1/2 z-10 mb-2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.1] bg-ink-850/95 px-3 py-1 text-[12px] text-zinc-300 backdrop-blur transition-colors hover:border-white/[0.16] hover:bg-ink-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+            >
+              <ChevronDown size={13} aria-hidden="true" /> Jump to latest
+            </button>
+          ) : null}
           {view.archived ? (
             // v1.418.0 (C2.8): an archived session says so where the user
             // types, and brings itself back with one press.
@@ -4719,7 +5085,7 @@ export function HarnessSession({
               title={harnessKeysHint(isDesktopShell())}
               placeholder={
                 busy
-                  ? "Add a note while it works (Enter), or Ctrl+Enter to send after it"
+                  ? "Queue a message for when it finishes (Enter), or Ctrl+Enter to steer now"
                   : view.noFolder
                     ? "Ask for anything…  / for commands and skills, @ for files"
                     : `Build in ${view.folderName}…  / for commands and skills, @ for files`
@@ -4750,18 +5116,51 @@ export function HarnessSession({
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 // v1.373.0: an open "/" or "@" menu owns ↑↓, Enter, Tab, Escape.
                 if (onMenuKey(e)) return;
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && busy) {
+                // Phase 3 (v1.791.0): Shift+Tab cycles ordinary safe modes
+                // (never auto-jumping into Don't ask / unrestricted, never
+                // overriding Ctrl/⌘/Alt+Shift+Tab or an open "/" / "@" menu).
+                if (
+                  e.key === "Tab" &&
+                  e.shiftKey &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !e.altKey &&
+                  view &&
+                  !view.archived &&
+                  !slashToken &&
+                  !atToken
+                ) {
                   e.preventDefault();
-                  queueMessage();
+                  const safeModes = ["plan", "always_ask", "approve_for_me", "accept_edits", "auto"] as const;
+                  const cur = view.mode === "plan" ? "plan" : view.setup.approvalMode || "approve_for_me";
+                  const idx = (safeModes as readonly string[]).indexOf(cur);
+                  const next = safeModes[(idx + 1) % safeModes.length];
+                  if (next === "plan") {
+                    void patchSetup({ mode: "plan" });
+                  } else if (view.mode === "plan") {
+                    void patchSetup({ mode: "act", approval_mode: next });
+                  } else {
+                    void patchSetup({ approval_mode: next });
+                  }
+                  return;
+                }
+                // Phase 3 (v1.791.0) unified keys: while busy, Ctrl/⌘+Enter steers
+                // now, Enter queues (except leading slash commands which resolve
+                // through send()), and Shift+Enter always inserts a newline.
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && busy) {
+                  e.preventDefault();
+                  if (leading && slashLoading) return;
+                  void send(undefined, "steer");
                   return;
                 }
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   // v1.379.0: "/name words" runs by its name — while the
-                  // lists are still being read, Enter waits (it would send
-                  // the words as plain text).
-                  if (leading && slashLoading) return;
-                  void send();
+                  // lists are still being read (and idle), Enter waits (it
+                  // would send the words as plain text). While busy, send()
+                  // resolves slash commands or queues them directly.
+                  if (!busy && leading && slashLoading) return;
+                  void send(undefined, "queue");
                 }
               }}
               className={HARNESS_COMPOSER_BOX}
@@ -4858,6 +5257,18 @@ export function HarnessSession({
                   busy={compacting || elsewhereCompacting}
                   onCompact={() => void compact()}
                   onViewSummary={() => setSummaryOpen(true)}
+                  configuredWindow={
+                    typeof activeModelRow?.context_window === "number" && activeModelRow.context_window > 0
+                      ? activeModelRow.context_window
+                      : null
+                  }
+                  cachedPct={(() => {
+                    const u = newestReply?.usage;
+                    if (!u || typeof u.input_tokens !== "number" || u.input_tokens <= 0) return null;
+                    if (typeof u.cache_read_input_tokens !== "number" || u.cache_read_input_tokens <= 0) return null;
+                    return Math.min(100, Math.round((u.cache_read_input_tokens / u.input_tokens) * 100));
+                  })()}
+                  breakdown={latestContextBreakdown(shown, reading?.context ?? null, reading?.at ?? null)}
                 />
                 {levels.length > 0 ? (
                   <ReasoningChip
@@ -4954,6 +5365,7 @@ export function HarnessSession({
         createPortal(panesEl, panesInto)
       ) : null}
     </div>
+    </StepDiffProvider>
     </SessionEditorProvider>
   );
 }

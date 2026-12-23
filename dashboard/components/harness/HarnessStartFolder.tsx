@@ -23,7 +23,7 @@
  */
 
 import { useState } from "react";
-import { Loader2 } from "lucide-react";
+import { GitBranch, Loader2 } from "lucide-react";
 import { FolderChip } from "@/components/folders/FolderChip";
 import { BRANCH_SWITCH_LABEL, branchSwitchWords, fetchFolderGit, folderGitLine, type FolderGit } from "@/lib/buildGit";
 
@@ -104,13 +104,24 @@ export function HarnessStartFolder({
           data-testid="harness-start-branch"
           className="flex w-full min-w-0 flex-wrap items-center gap-2 rounded-xl bg-white/[0.03] px-2.5 py-2 text-[12px] text-zinc-300"
         >
-          <label className="flex min-w-0 flex-1 items-start gap-2">
+          <label
+            className={`group flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-full border px-3 py-1.5 transition-colors focus-within:ring-1 focus-within:ring-accent/60 ${
+              onBranch
+                ? "border-accent/40 bg-accent/[0.1] text-zinc-100"
+                : "border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.06]"
+            }`}
+          >
             <input
               type="checkbox"
               data-testid="harness-start-branch-switch"
               checked={onBranch}
               onChange={(e) => setOnBranch(e.target.checked)}
-              className="mt-0.5 accent-accent"
+              className="sr-only"
+            />
+            <GitBranch
+              size={13}
+              aria-hidden
+              className={`mt-0.5 shrink-0 ${onBranch ? "text-accent-soft" : "text-zinc-500"}`}
             />
             <span className="min-w-0">
               {BRANCH_SWITCH_LABEL}

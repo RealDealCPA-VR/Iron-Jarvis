@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.790.2 (2026-11-19).*
+holds itself to. Current as of v1.791.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,16 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Frontier desktop polish for Code and Build (v1.791.0)
+
+This release brings **Chat › Code** and **Build › Code** together with calmer streaming feedback, unified shortcuts, rich diffs and file browsing, local model status badges, and seamless handoffs across coding surfaces.
+
+**Calm streaming feedback, unified shortcuts, and clearer local models.** **Chat › Code** now shows a sticky low-CPU working ring, a floating **Jump to latest** pill when you scroll up, local phases (**Loading model…**, **Reading conversation…**, **Thinking…**, **Writing…**, **Checking…**), live generation speed (`tok/s`), and a live elapsed timer with a one-line preview on collapsed thinking blocks. Shortcuts now work the same way everywhere across Chat, **Chat › Code**, and **Build › Code**: `Enter` queues while busy (or sends when idle), `Ctrl+Enter` steers immediately, `Shift+Enter` always inserts a newline, `Shift+Tab` cycles approval modes safely, `Ctrl+Shift+M` opens the model menu, and `Ctrl+K` always opens the Command Palette. Model rows now surface local memory status (**Loaded**), missing-tool warnings, context room, and parameter size, with keyboard arrow navigation in search. The context meter is clickable before and after your first reply, opening a breakdown popover with remaining room and prompt-cache reuse.
+
+**Syntax-highlighted diffs, tree file browser, per-hunk Undo, and seamless handoffs.** Diffs across **Chat › Code** and **Build › Code** now use lazy syntax highlighting, intra-line word highlights, horizontal scrolling with an optional Wrap toggle, a Unified/Split switch, `j`/`k` hunk navigation, and reversible per-hunk **Undo** in **Chat › Code** (plus inline reply Copy and Commit/PR controls). The Files tab adds a **Recent / Tree** toggle, quick filter, syntax-highlighted previews, **@ Mention**, and **Open in editor**. `@` mentions now work on start screens as soon as you pick a folder (with `@folder` and `@changes` shortcuts), **Build › Code** gains an embedded **Terminal** tab, edit steps offer a quick **View diff** jump, light themes clean up leftover dark popovers and branch toggles, and you can hand work smoothly between **Chat**, **Chat › Code**, and **Build › Code** while strictly honoring **Local only**.
 
 ---
 

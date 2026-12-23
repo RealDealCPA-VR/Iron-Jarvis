@@ -856,7 +856,7 @@ describe("a steer note the turn never read goes back in the box", () => {
     expect(localStorage.getItem("ij.build.steers.s1")).toBeNull();
   });
 
-  it("while a turn runs, Enter steers it through the chat route and the note is shown", async () => {
+  it("while a turn runs, Ctrl+Enter steers it through the chat route and the note is shown", async () => {
     const s = controlledStream();
     fetchMock.mockImplementation(async () => s.response);
     renderSession();
@@ -865,7 +865,8 @@ describe("a steer note the turn never read goes back in the box", () => {
     await act(async () => {
       s.push("round", { round: 0 });
     });
-    await send("and add a footer");
+    fireEvent.change(box(), { target: { value: "and add a footer" } });
+    fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
     await waitFor(() =>
       expect(api.calls.some((c) => c.method === "POST" && /\/chat\/turns\/.+\/steer$/.test(c.path))).toBe(true),
     );

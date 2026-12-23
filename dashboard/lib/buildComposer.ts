@@ -22,7 +22,12 @@
  * Pure, so the rules are tested on their own.
  */
 
-import { matchProjectEntries, type ProjectListing } from "@/lib/atMenuFiles";
+import {
+  matchProjectEntries,
+  projectFolders,
+  holdsInOrder,
+  type ProjectListing,
+} from "@/lib/atMenuFiles";
 import { modelRowName } from "@/lib/onboarding";
 import type { BuildMode } from "@/lib/buildSessions";
 import { commentCountWords, commentsBody, decodeComments, type CommentBody } from "@/lib/codeComments";
@@ -439,13 +444,15 @@ export function skillFields(p: PickedSkill | null | undefined): { skill?: string
   return p.source === "folder" ? { folder_skill: p.name } : { skill: p.name };
 }
 
-/** A file picked with "@" from the session's folder. */
+/** A file (or Phase 3 folder / @changes reference) picked with "@" from the session's folder. */
 export interface AtFile {
-  /** Absolute path (what the turn sends). */
+  /** Absolute path (what the turn sends), or "@changes" for the virtual row. */
   path: string;
   /** Path inside the folder, "/"-separated (what the chip's title says). */
   rel: string;
   name: string;
+  /** Phase 3 (v1.791.0): "file" (default/omitted), "folder", or "changes". */
+  kind?: "file" | "folder" | "changes";
 }
 
 /** How many file rows the "@" menu shows (the rest: "N more, type to narrow"). */
@@ -473,6 +480,80 @@ export function atFileRows(
     rows: all.slice(0, max).map((e) => ({ path: e.path, rel: e.rel, name: e.name })),
     more: Math.max(0, all.length - max),
   };
+}
+
+/** Phase 3 (v1.791.0): folder rows from `projectFolders(listing)` matching
+ *  `query` (also matched when typing `@folder`), capped to `max`. */
+export function atFolderRows(
+  listing: ProjectListing | null,
+  query: string,
+  max = 4,
+): AtFile[] {
+  if (!listing) return [];
+  const q = query.trim().toLowerCase();
+  const folders = projectFolders(listing);
+  const folderPrefix = q === "folder" || (q.length >= 2 && "folder".startsWith(q));
+  const out: AtFile[] = [];
+  for (const f of folders) {
+    if (
+      !q ||
+      folderPrefix ||
+      f.name.toLowerCase().includes(q) ||
+      f.rel.toLowerCase().includes(q) ||
+      holdsInOrder(f.rel.toLowerCase(), q)
+    ) {
+      out.push({ path: f.path, rel: f.rel, name: f.name, kind: "folder" });
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+/** Phase 3 (v1.791.0): virtual `@changes` row attaching the session's current
+ *  changed files, shown when changed files exist and `query` matches. */
+export function atChangesRow(changedFiles: readonly AtFile[], query: string): AtFile | null {
+  if (!changedFiles.length) return null;
+  const q = query.trim().toLowerCase();
+  if (q && !"changes".includes(q) && !"diff".includes(q) && !holdsInOrder("changes", q)) return null;
+  return {
+    path: "@changes",
+    rel: `${changedFiles.length} changed file${changedFiles.length === 1 ? "" : "s"}`,
+    name: "changes",
+    kind: "changes",
+  };
+}
+
+/** Phase 3 (v1.791.0): combined "@" rows (files first so keyboard Enter on
+ *  file queries stays identical, plus optional `@folder` and `@changes`). */
+export function atMenuRows(
+  listing: ProjectListing | null,
+  query: string,
+  picked: readonly string[],
+  max: number = AT_FILE_ROWS,
+  opts: { includeFolders?: boolean; changedFiles?: readonly AtFile[] } = {},
+): { rows: AtFile[]; more: number } {
+  const base = atFileRows(listing, query, picked, max);
+  const folders = opts.includeFolders ? atFolderRows(listing, query, 4) : [];
+  const changes = opts.changedFiles ? atChangesRow(opts.changedFiles, query) : null;
+  const rows = [...base.rows, ...folders, ...(changes ? [changes] : [])];
+  return { rows, more: base.more };
+}
+
+/** Expand a picked `@folder` or `@changes` entry into concrete files to attach. */
+export function expandAtPick(
+  pick: AtFile,
+  listing: ProjectListing | null,
+  changedFiles: readonly AtFile[],
+): AtFile[] {
+  if (pick.kind === "changes") return [...changedFiles];
+  if (pick.kind === "folder") {
+    if (!listing) return [];
+    const prefix = `${pick.rel.replace(/\/+$/, "")}/`;
+    return listing.files
+      .filter((f) => f.rel.startsWith(prefix))
+      .map((f) => ({ path: f.path, rel: f.rel, name: f.name }));
+  }
+  return [pick];
 }
 
 /** An upload a waiting message keeps (lib's HarnessFile, by value). */

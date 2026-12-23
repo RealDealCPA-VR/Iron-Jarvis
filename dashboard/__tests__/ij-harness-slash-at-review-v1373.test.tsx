@@ -90,7 +90,7 @@ import { decodeRewindPoints } from "@/lib/buildRewind";
 const FOLDER = "C:\\work\\shop";
 const NOTES = "C:\\work\\shop\\docs\\notes.md";
 const CART = "C:\\work\\shop\\src\\cart.ts";
-const FILES_PATH = `/fs/files?path=${encodeURIComponent(FOLDER)}&depth=4&limit=600`;
+const FILES_PATH = `/fs/files?path=${encodeURIComponent(FOLDER)}&depth=6&limit=1200`;
 const terminal: SessionTerminalApi = {
   find: () => null,
   open: async () => null,
@@ -331,7 +331,7 @@ describe("a waiting message that never started loses nothing", () => {
     await screen.findByTestId("harness-stop");
     await pickAt("notes", "notes.md");
     type("then read the notes");
-    key("Enter", { ctrlKey: true });
+    key("Enter");
     await screen.findByTestId("harness-queued");
     // The NEXT message is typed while the reply runs.
     type("and fix the cart");
@@ -362,7 +362,7 @@ describe("a waiting message that never started loses nothing", () => {
     await screen.findByTestId("harness-stop");
     await pickAt("notes", "notes.md");
     type("read the notes");
-    key("Enter", { ctrlKey: true });
+    key("Enter");
     await screen.findByTestId("harness-queued");
     // The next message already carries a file of its own.
     await pickAt("cart", "cart.ts");

@@ -254,7 +254,7 @@ describe("queued follow-ups (v1.325.0)", () => {
     await send(el, "first question");
     const steer = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     type(steer, "second question");
-    fireEvent.keyDown(steer, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(steer, { key: "Enter" });
     expect((await screen.findByTestId("queued-message")).textContent).toContain("Sends after this reply:");
     expect(screen.getByTestId("queued-message").textContent).toContain("second question");
     expect(steer.value).toBe("");
@@ -280,7 +280,7 @@ describe("queued follow-ups (v1.325.0)", () => {
     await send(el, "first question");
     const steer = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     type(steer, "then this");
-    fireEvent.keyDown(steer, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(steer, { key: "Enter" });
     await screen.findByTestId("queued-message");
     fireEvent.click(screen.getByTitle("Stop this turn"));
     await waitFor(() =>
@@ -302,7 +302,7 @@ describe("queued follow-ups (v1.325.0)", () => {
     await send(el, "first question");
     const steer = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     type(steer, "fix me later");
-    fireEvent.keyDown(steer, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(steer, { key: "Enter" });
     await screen.findByTestId("queued-message");
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.queryByTestId("queued-message")).toBeNull();

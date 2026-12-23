@@ -50,9 +50,10 @@ export function showAllWords(lines: number): string {
 
 export const SHOW_LESS_WORDS = "Show less";
 
-/** The placeholder while a reply runs and Enter steers it. */
+/** The placeholder while a reply runs (v1.791.0 unified keys: Enter queues,
+ *  Ctrl+Enter steers now, Shift+Enter inserts a newline). */
 export const STEER_PLACEHOLDER_WIDE =
-  "Steer Jarvis mid-turn: Enter sends a note to this reply; Ctrl+Enter queues a message";
+  "Steer Jarvis mid-turn: Enter queues a message; Ctrl+Enter sends a note to this reply";
 
 /** The same on a phone (no keys to name). */
 export const STEER_PLACEHOLDER_NARROW = "Steer Jarvis mid-turn…";

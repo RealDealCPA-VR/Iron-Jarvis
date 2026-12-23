@@ -64,6 +64,7 @@ import {
   ChevronDown,
   ChevronRight,
   Blocks,
+  Code2,
   Download,
   FileText,
   ExternalLink,
@@ -225,7 +226,14 @@ import { chatRefRowParts } from "@/lib/chatRefsRows";
 import { fetchFollowups } from "@/lib/followups";
 import { useLiveThinking } from "@/lib/liveThinking";
 import { DoorsStrip, decodeDoors, type Door } from "@/components/chat/DoorsStrip";
-import { isCodingOffer, requestBefore, stageCodingStart, startCodingFromDoor } from "@/lib/codingStart";
+import {
+  CODING_OFFER_HREF,
+  isCodingOffer,
+  requestBefore,
+  stageCodingStart,
+  startCodingFromDoor,
+} from "@/lib/codingStart";
+import { announceChatViewLink } from "@/lib/chatSurface";
 import { startMissionFromDoor } from "@/lib/missionStart";
 // Idea 39 (39-b): "Start it here" and the live card it leaves in the chat.
 import { LiveRunCard } from "@/components/chat/LiveRunCard";
@@ -2513,6 +2521,7 @@ const ComposerInput = memo(function ComposerInput({
   onStop,
   onSteer,
   onQueue,
+  onCycleMode,
   onOpened,
   onPickSkill,
   onTyped,
@@ -2534,12 +2543,14 @@ const ComposerInput = memo(function ComposerInput({
    *  so, because a box that still reads "Message Iron Jarvis" while the reply
    *  will come from builder is the confusion the strip above it exists to end. */
   talkingTo?: string;
-  /** v1.278.0: Enter while a turn runs sends the box as a STEER note — the
-   *  turn reads it at its next step. Absent, Enter mid-turn does nothing. */
+  /** v1.791.0: Ctrl/⌘+Enter while a turn runs sends the box as a STEER note — the
+   *  turn reads it at its next step. */
   onSteer?: (text: string) => void;
-  /** v1.325.0: Ctrl+Enter while a turn runs holds the box (words and files)
+  /** v1.791.0: Enter while a turn runs holds the box (words and files)
    *  and sends it after the reply finishes. */
   onQueue?: (text: string) => void;
+  /** v1.791.0: Shift+Tab cycles ordinary safe approval modes (never into Don't ask). */
+  onCycleMode?: () => void;
   /** Called when a "/" token opens — the page fetches the skill catalog once
    *  (v1.250.0, S-05: it used to be an effect on a page-level `slashActive`,
    *  and the page no longer watches the text). Idempotent on its own side. */
@@ -2673,12 +2684,31 @@ const ComposerInput = memo(function ComposerInput({
       onStop();
       return;
     }
-    // Enter sends; Shift+Enter inserts a newline. v1.278.0: while a turn is
-    // running, Enter STEERS it instead — the note reaches the turn at its
-    // next step — and the send path is not entered (it refuses mid-turn).
+    // v1.791.0: Shift+Tab cycles ordinary safe approval modes (never into Don't
+    // ask, never hijacking Ctrl/⌘/Alt+Shift+Tab or an open "/" / "@" menu).
+    if (
+      e.key === "Tab" &&
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !slashActive &&
+      !atKeys?.current &&
+      onCycleMode
+    ) {
+      e.preventDefault();
+      onCycleMode();
+      return;
+    }
+    // v1.791.0 unified keys: Enter sends (or queues while busy); Ctrl/⌘+Enter
+    // steers the running reply now; Shift+Enter always inserts a newline.
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (busy && onQueue && (e.ctrlKey || e.metaKey)) {
+      if (busy && onSteer && (e.ctrlKey || e.metaKey)) {
+        onSteer(store.get().text);
+        return;
+      }
+      if (busy && onQueue) {
         onQueue(store.get().text);
         return;
       }
@@ -5789,6 +5819,19 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       live = false;
     };
   }, [modelMenuOpen]);
+  // Phase 3 (v1.791.0): Ctrl+Shift+M opens the Model picker app-wide.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (surfaceHiddenRef.current) return;
+      if (e.isComposing || e.keyCode === 229 || e.altKey) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key ?? "").toLowerCase() === "m") {
+        e.preventDefault();
+        setModelMenuOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const chatAccounts = useMemo(() => chatAccountsFor(accountsView, chatAccount), [accountsView, chatAccount]);
   /** The ONE way a menu row picks: the choice and the thread setup (the
    *  menu closes itself and remembers the pick — components/chat/ModelMenu).
@@ -13946,6 +13989,28 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   {workspaceOpen ? "Hide project panel" : "Show project panel"}
                 </span>
               </button>
+              {/* Phase 3 (v1.791.0): Chat -> Chat › Code workspace handoff. */}
+              <button
+                type="button"
+                data-testid="chat-more-continue-code"
+                onClick={() => {
+                  closeMenu();
+                  const folder = workspaceDir || atFilesRoot || null;
+                  const latest = requestBefore(messagesRef.current, messagesRef.current.length);
+                  stageCodingStart({
+                    text: latest || "",
+                    folder,
+                    localOnly: localOnlyRef.current,
+                  });
+                  if (!announceChatViewLink(CODING_OFFER_HREF)) {
+                    window.location.assign(CODING_OFFER_HREF);
+                  }
+                }}
+                className={menuRow}
+              >
+                <Code2 size={15} className="shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1">Continue in Code</span>
+              </button>
               {/* The intelligence plan, release 6: the list behind the
                   fullness gauge, reachable in ANY saved chat (the gauge
                   itself stays quiet until a chat is half full). */}
@@ -17250,6 +17315,20 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       onStop={stop}
                       onSteer={(text) => void steerTurn(text)}
                       onQueue={queueFollowup}
+                      onCycleMode={() => {
+                        const safe = ["always_ask", "approve_for_me", "accept_edits", "auto"] as const;
+                        const idx = (safe as readonly string[]).indexOf(approvalMode);
+                        const next = asApprovalMode(safe[(idx + 1) % safe.length]);
+                        setApprovalMode(next);
+                        try {
+                          localStorage.setItem(APPROVAL_MODE_KEY, next);
+                        } catch {
+                          /* best-effort */
+                        }
+                        markSetupChanged();
+                        approvalPinnedRef.current = true;
+                        void writeDeviceApproval(next);
+                      }}
                       onOpened={onSlashOpened}
                       onPickSkill={pickSkill}
                       onTyped={() => {

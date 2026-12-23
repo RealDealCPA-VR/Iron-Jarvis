@@ -327,14 +327,14 @@ describe("a message while it works waits (C4.8)", () => {
     expect(H.posts.some((p) => p.path === "/build/app/sessions/a1/queue/q1/remove")).toBe(true);
   });
 
-  it("Shift+Enter still sends a note to the running reply", async () => {
+  it("Ctrl+Enter sends a note to the running reply (Shift+Enter stays a newline)", async () => {
     working();
     H.postReply["/build/app/sessions/a1/steer"] = { ok: true, id: "n1", state: "sent" };
     render(<BuildCodeView initialSession="a1" onOpenedTerminal={() => {}} />);
     await screen.findByTestId("code-working");
     const box = screen.getByTestId("code-box");
     fireEvent.change(box, { target: { value: "also this" } });
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(H.posts.find((p) => p.path.endsWith("/steer"))?.body).toEqual({ text: "also this" }));
     expect(H.posts.some((p) => p.path.endsWith("/queue"))).toBe(false);
   });
@@ -675,7 +675,7 @@ describe("keys (C4.8)", () => {
     // A note that comes straight back.
     H.postReply["/build/app/sessions/c1/steer"] = { ok: true, id: "n2", state: "returned" };
     fireEvent.change(box, { target: { value: "also" } });
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(screen.getByTestId("code-info").textContent).toContain("did not read this note"));
     // turn_2 ends; the saved record now holds the earlier change's line.
     H.gets["/build/app/sessions/c1"] = {
@@ -713,7 +713,7 @@ describe("keys (C4.8)", () => {
     await screen.findByTestId("code-working");
     const box = screen.getByTestId("code-box");
     fireEvent.change(box, { target: { value: "also this" } });
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(H.posts.some((p) => p.path.endsWith("/steer"))).toBe(true));
     await act(async () => {});
     chooseEffort(SESSION, "low");

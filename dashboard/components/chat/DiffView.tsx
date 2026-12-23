@@ -22,11 +22,278 @@
  * no longer keeps is SAID, never drawn as an empty diff.
  */
 
-import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { X } from "lucide-react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
+import { Columns2, Rows2, WrapText, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { diffLines, textLines, type DiffLine } from "@/lib/diff";
+import {
+  codeLangId,
+  highlightCode,
+  peekHighlight,
+  readCodeScheme,
+  subscribeCodeScheme,
+  tooLargeToHighlight,
+  type CodeScheme,
+  type CodeToken,
+} from "@/lib/highlight";
 import type { FileChange } from "./ChangedFiles";
+
+const SERVER_SCHEME = (): CodeScheme => "dark";
+
+/** Infer a Shiki grammar id from a file path / name, or null if unsupported. */
+export function diffLangForPath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const base = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+  if (!base) return null;
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot + 1) : base;
+  return codeLangId(ext);
+}
+
+/** One contiguous slice of a line with an optional changed-word highlight. */
+export interface WordSpan {
+  text: string;
+  changed: boolean;
+}
+
+const WORD_PART_RE = /\w+|\s+|[^\w\s]+/g;
+const MAX_WORD_TOKENS = 180;
+const MAX_INTRA_LINE_CHARS = 2_000;
+
+/** Lightweight intra-line word-level diff between a paired removed/added line. */
+export function intraLineDiff(oldText: string, newText: string): { left: WordSpan[]; right: WordSpan[] } {
+  if (oldText === newText) {
+    return {
+      left: oldText ? [{ text: oldText, changed: false }] : [],
+      right: newText ? [{ text: newText, changed: false }] : [],
+    };
+  }
+  if (oldText.length > MAX_INTRA_LINE_CHARS || newText.length > MAX_INTRA_LINE_CHARS) {
+    return {
+      left: oldText ? [{ text: oldText, changed: true }] : [],
+      right: newText ? [{ text: newText, changed: true }] : [],
+    };
+  }
+  const a = oldText.match(WORD_PART_RE) ?? [];
+  const b = newText.match(WORD_PART_RE) ?? [];
+  if (a.length === 0 || b.length === 0 || a.length > MAX_WORD_TOKENS || b.length > MAX_WORD_TOKENS) {
+    return {
+      left: oldText ? [{ text: oldText, changed: true }] : [],
+      right: newText ? [{ text: newText, changed: true }] : [],
+    };
+  }
+  // Trim common prefix and suffix first so small edits in long lines are instant.
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length - 1;
+  let endB = b.length - 1;
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--;
+    endB--;
+  }
+  const midA = a.slice(start, endA + 1);
+  const midB = b.slice(start, endB + 1);
+  const m = midA.length;
+  const n = midB.length;
+  // LCS table over middle slices.
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const leftRaw: WordSpan[] = [];
+  const rightRaw: WordSpan[] = [];
+  if (start > 0) {
+    const pre = a.slice(0, start).join("");
+    leftRaw.push({ text: pre, changed: false });
+    rightRaw.push({ text: pre, changed: false });
+  }
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (midA[i] === midB[j]) {
+      leftRaw.push({ text: midA[i], changed: false });
+      rightRaw.push({ text: midB[j], changed: false });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      leftRaw.push({ text: midA[i], changed: true });
+      i++;
+    } else {
+      rightRaw.push({ text: midB[j], changed: true });
+      j++;
+    }
+  }
+  while (i < m) leftRaw.push({ text: midA[i++], changed: true });
+  while (j < n) rightRaw.push({ text: midB[j++], changed: true });
+  if (endA + 1 < a.length) {
+    const suf = a.slice(endA + 1).join("");
+    leftRaw.push({ text: suf, changed: false });
+    rightRaw.push({ text: suf, changed: false });
+  }
+  const merge = (spans: WordSpan[]): WordSpan[] => {
+    const out: WordSpan[] = [];
+    for (const s of spans) {
+      if (!s.text) continue;
+      const last = out[out.length - 1];
+      if (last && last.changed === s.changed) last.text += s.text;
+      else out.push({ ...s });
+    }
+    return out;
+  };
+  return { left: merge(leftRaw), right: merge(rightRaw) };
+}
+
+/** Pair consecutive removed/added runs and compute intra-line word spans. */
+function buildWordDiffMap(rows: readonly DiffRow[]): Map<DiffRow, WordSpan[]> {
+  const out = new Map<DiffRow, WordSpan[]>();
+  let i = 0;
+  while (i < rows.length) {
+    if (rows[i].kind !== "removed") {
+      i++;
+      continue;
+    }
+    const removed: DiffRow[] = [];
+    const added: DiffRow[] = [];
+    while (i < rows.length && rows[i].kind === "removed") removed.push(rows[i++]);
+    while (i < rows.length && rows[i].kind === "added") added.push(rows[i++]);
+    const pairs = Math.min(removed.length, added.length);
+    for (let k = 0; k < pairs; k++) {
+      const d = intraLineDiff(removed[k].text, added[k].text);
+      out.set(removed[k], d.left);
+      out.set(added[k], d.right);
+    }
+  }
+  return out;
+}
+
+/** Lazily highlight all non-hunk rows of a diff using lib/highlight.ts (never static shiki). */
+function useDiffTokens(rows: readonly DiffRow[], filePath?: string | null): Map<DiffRow, CodeToken[]> | null {
+  const langId = diffLangForPath(filePath);
+  const scheme = useSyncExternalStore(subscribeCodeScheme, readCodeScheme, SERVER_SCHEME);
+  const codeRows = useMemo(() => rows.filter((r) => r.kind !== "hunk"), [rows]);
+  const joined = useMemo(() => (langId ? codeRows.map((r) => r.text).join("\n") : ""), [langId, codeRows]);
+  const wanted = Boolean(langId && joined && !tooLargeToHighlight(joined));
+  const peeked = wanted ? peekHighlight(joined, langId, scheme) : null;
+  const [loaded, setLoaded] = useState<{ key: string; lines: CodeToken[][] } | null>(null);
+  const key = `${scheme}\u0000${langId ?? ""}\u0000${joined}`;
+
+  useEffect(() => {
+    if (!wanted || peeked || loaded?.key === key) return;
+    let alive = true;
+    void highlightCode(joined, langId, scheme).then(
+      (res) => {
+        if (alive && res) setLoaded({ key, lines: res.lines });
+      },
+      () => {
+        /* plain text stays when highlight fails */
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [wanted, peeked, loaded?.key, key, joined, langId, scheme]);
+
+  const lines = peeked?.lines ?? (loaded?.key === key ? loaded.lines : null);
+  return useMemo(() => {
+    if (!lines || lines.length !== codeRows.length) return null;
+    const map = new Map<DiffRow, CodeToken[]>();
+    for (let i = 0; i < codeRows.length; i++) {
+      map.set(codeRows[i], lines[i]);
+    }
+    return map;
+  }, [lines, codeRows]);
+}
+
+/** Render one diff line with optional lazy Shiki tokens and optional intra-line changed highlight spans. */
+function renderDiffText(
+  row: DiffRow,
+  tokens: CodeToken[] | undefined,
+  words: WordSpan[] | undefined,
+): ReactNode {
+  const markCls =
+    row.kind === "added"
+      ? "rounded-[2px] bg-tone-success/25"
+      : row.kind === "removed"
+        ? "rounded-[2px] bg-tone-danger/25"
+        : "";
+  if (!tokens && !words) return row.text;
+  if (!tokens && words) {
+    return words.map((w, i) =>
+      w.changed && markCls ? (
+        <mark key={i} data-word-diff={row.kind} className={`${markCls} text-inherit`}>
+          {w.text}
+        </mark>
+      ) : (
+        <Fragment key={i}>{w.text}</Fragment>
+      ),
+    );
+  }
+  if (tokens && !words) {
+    return tokens.map((t, i) =>
+      !t.color && !t.italic ? (
+        <Fragment key={i}>{t.content}</Fragment>
+      ) : (
+        <span key={i} style={{ color: t.color, fontStyle: t.italic ? "italic" : undefined }}>
+          {t.content}
+        </span>
+      ),
+    );
+  }
+  // Intersect Shiki tokens with word-diff spans so changed words keep both syntax color and emphasis.
+  const out: ReactNode[] = [];
+  let tIdx = 0;
+  let tOff = 0;
+  let wIdx = 0;
+  let wOff = 0;
+  let k = 0;
+  while (tIdx < tokens!.length && wIdx < words!.length) {
+    const tok = tokens![tIdx];
+    const word = words![wIdx];
+    const tRem = tok.content.length - tOff;
+    const wRem = word.text.length - wOff;
+    const take = Math.min(tRem, wRem);
+    if (take > 0) {
+      const slice = tok.content.slice(tOff, tOff + take);
+      const style = tok.color || tok.italic ? { color: tok.color, fontStyle: tok.italic ? "italic" : undefined } : undefined;
+      if (word.changed && markCls) {
+        out.push(
+          <mark key={k++} data-word-diff={row.kind} style={style} className={`${markCls} text-inherit`}>
+            {slice}
+          </mark>,
+        );
+      } else if (style) {
+        out.push(
+          <span key={k++} style={style}>
+            {slice}
+          </span>,
+        );
+      } else {
+        out.push(<Fragment key={k++}>{slice}</Fragment>);
+      }
+    }
+    tOff += take;
+    wOff += take;
+    if (tOff >= tok.content.length) {
+      tIdx++;
+      tOff = 0;
+    }
+    if (wOff >= word.text.length) {
+      wIdx++;
+      wOff = 0;
+    }
+  }
+  return out;
+}
 
 /** One drawn row: a diff line with its numbers, or a hunk separator. */
 export interface DiffRow {
@@ -311,12 +578,18 @@ function HunkRow({ text, action, index }: { text: string; action?: HunkAction; i
 export function UnifiedRows({
   rows,
   always = false,
+  wrap = false,
+  filePath,
   hunkAction,
   linePress,
   lineNote,
 }: {
   rows: DiffRow[];
   always?: boolean;
+  /** Wrap long lines instead of scrolling horizontally (default: horizontal scroll). */
+  wrap?: boolean;
+  /** Optional file path/name for lazy Shiki syntax colouring. */
+  filePath?: string | null;
   hunkAction?: HunkAction;
   /** v1.544.0: a press on a line's number; absent = plain numbers. */
   linePress?: LinePress;
@@ -327,15 +600,22 @@ export function UnifiedRows({
   // The ONE Tab stop among the line numbers: the one focused last, else the
   // first line (only with `linePress`; nothing is drawn for it otherwise).
   const [focused, setFocused] = useState<DiffRow | null>(null);
+  const tokensMap = useDiffTokens(rows, filePath);
+  const wordMap = useMemo(() => buildWordDiffMap(rows), [rows]);
   const stop: LineStop = {
     row: !linePress ? null : focused && rows.includes(focused) ? focused : (rows.find((r) => r.kind !== "hunk") ?? null),
     set: setFocused,
   };
   let hunks = -1;
+  const lineCls = wrap
+    ? "min-w-0 flex-1 whitespace-pre-wrap break-words pr-3 text-zinc-200"
+    : "min-w-0 flex-1 whitespace-pre pr-3 text-zinc-200";
   return (
     <div
       data-testid="diff-unified"
-      className={always ? "" : "md:hidden"}
+      data-wrap={wrap ? "true" : "false"}
+      data-highlighted={tokensMap ? "true" : "false"}
+      className={`${always ? "" : "md:hidden"} ${wrap ? "" : "overflow-x-auto"}`}
       onKeyDown={linePress ? lineKeys : undefined}
     >
       {rows.map((r, i) =>
@@ -349,8 +629,8 @@ export function UnifiedRows({
               <span className="w-4 shrink-0 select-none">
                 <Marker kind={r.kind} />
               </span>
-              <span className="min-w-0 whitespace-pre-wrap break-all pr-3 text-zinc-300">
-                {r.text}
+              <span className={lineCls}>
+                {renderDiffText(r, tokensMap?.get(r), wordMap.get(r))}
               </span>
             </div>
             {lineNote ? lineNote(r) : null}
@@ -364,24 +644,33 @@ export function UnifiedRows({
 function SplitCell({
   row,
   side,
+  wrap,
+  tokens,
+  words,
   linePress,
   stop,
 }: {
   row?: DiffRow;
   side: "left" | "right";
+  wrap: boolean;
+  tokens?: CodeToken[];
+  words?: WordSpan[];
   linePress?: LinePress;
   stop: LineStop;
 }) {
   if (!row) return <div className="min-w-0 bg-white/[0.02]" data-side={side} />;
   const n = side === "left" ? row.oldNo : row.newNo;
+  const textCls = wrap
+    ? "min-w-0 flex-1 whitespace-pre-wrap break-words pr-3 text-zinc-200"
+    : "min-w-0 flex-1 overflow-x-auto whitespace-pre pr-3 text-zinc-200";
   return (
     <div data-side={side} data-kind={row.kind} className={`flex min-w-0 ${lineTone(row.kind)}`}>
       <Num n={n} press={numPress(linePress, row, side === "left" ? "old" : "new", stop)} />
       <span className="w-4 shrink-0 select-none">
         <Marker kind={row.kind} />
       </span>
-      <span className="min-w-0 whitespace-pre-wrap break-all pr-3 text-zinc-300">
-        {row.text}
+      <span className={textCls}>
+        {renderDiffText(row, tokens, words)}
       </span>
     </div>
   );
@@ -391,11 +680,20 @@ function SplitCell({
  *  as in `UnifiedRows`; v1.544.0: `linePress` too). */
 export function SplitRows({
   rows,
+  always = false,
+  wrap = false,
+  filePath,
   hunkAction,
   linePress,
   lineNote,
 }: {
   rows: SplitRow[];
+  /** Show even on narrow screens (when the user explicitly toggled Split mode). */
+  always?: boolean;
+  /** Wrap long lines instead of scrolling horizontally. */
+  wrap?: boolean;
+  /** Optional file path/name for lazy Shiki syntax colouring. */
+  filePath?: string | null;
   hunkAction?: HunkAction;
   linePress?: LinePress;
   /** 26-a: as in `UnifiedRows` — drawn under the pair, across both sides. */
@@ -404,6 +702,26 @@ export function SplitRows({
   // One Tab stop here too (see `UnifiedRows`). A row's own number is its new
   // one when it has one (the right cell), else its old one (the left cell).
   const [focused, setFocused] = useState<DiffRow | null>(null);
+  const allDiffRows = useMemo(() => {
+    const out: DiffRow[] = [];
+    for (const r of rows) {
+      if (r.left) out.push(r.left);
+      if (r.right && r.right !== r.left) out.push(r.right);
+    }
+    return out;
+  }, [rows]);
+  const tokensMap = useDiffTokens(allDiffRows, filePath);
+  const wordMap = useMemo(() => {
+    const map = new Map<DiffRow, WordSpan[]>();
+    for (const r of rows) {
+      if (r.left && r.right && r.left.kind === "removed" && r.right.kind === "added") {
+        const d = intraLineDiff(r.left.text, r.right.text);
+        map.set(r.left, d.left);
+        map.set(r.right, d.right);
+      }
+    }
+    return map;
+  }, [rows]);
   const lines = linePress ? rows.flatMap((r) => (r.hunk !== undefined ? [] : [r.left, r.right])) : [];
   const stop: LineStop = {
     row: !linePress
@@ -415,15 +733,37 @@ export function SplitRows({
   };
   let hunks = -1;
   return (
-    <div data-testid="diff-split" className="hidden md:block" onKeyDown={linePress ? lineKeys : undefined}>
+    <div
+      data-testid="diff-split"
+      data-wrap={wrap ? "true" : "false"}
+      data-highlighted={tokensMap ? "true" : "false"}
+      className={always ? "block" : "hidden md:block"}
+      onKeyDown={linePress ? lineKeys : undefined}
+    >
       {rows.map((r, i) =>
         r.hunk !== undefined ? (
           <HunkRow key={i} text={r.hunk} action={hunkAction} index={(hunks += 1)} />
         ) : (
           <Fragment key={i}>
             <div data-testid="diff-split-row" className="grid grid-cols-2 divide-x divide-white/[0.06]">
-              <SplitCell row={r.left} side="left" linePress={linePress} stop={stop} />
-              <SplitCell row={r.right} side="right" linePress={linePress} stop={stop} />
+              <SplitCell
+                row={r.left}
+                side="left"
+                wrap={wrap}
+                tokens={r.left ? tokensMap?.get(r.left) : undefined}
+                words={r.left ? wordMap.get(r.left) : undefined}
+                linePress={linePress}
+                stop={stop}
+              />
+              <SplitCell
+                row={r.right}
+                side="right"
+                wrap={wrap}
+                tokens={r.right ? tokensMap?.get(r.right) : undefined}
+                words={r.right ? wordMap.get(r.right) : undefined}
+                linePress={linePress}
+                stop={stop}
+              />
             </div>
             {lineNote && r.left ? lineNote(r.left) : null}
             {lineNote && r.right && r.right !== r.left ? lineNote(r.right) : null}
@@ -439,10 +779,16 @@ export function DiffBody({
   change,
   before,
   after,
+  mode,
+  wrap = false,
 }: {
   change: FileChange;
   before?: string;
   after?: string;
+  /** Optional explicit layout override; omitted keeps the responsive default. */
+  mode?: "unified" | "split";
+  /** Wrap long lines instead of horizontal scroll. */
+  wrap?: boolean;
 }) {
   const rows = useMemo(
     () =>
@@ -454,6 +800,7 @@ export function DiffBody({
   const shown = useMemo(() => rows.slice(0, MAX_DIFF_ROWS), [rows]);
   const hidden = rows.length - shown.length;
   const split = useMemo(() => pairRows(shown), [shown]);
+  const filePath = change.rel || change.name || change.path;
 
   if (change.binary) {
     return (
@@ -471,8 +818,12 @@ export function DiffBody({
   }
   return (
     <div className="font-mono text-[12px] leading-relaxed">
-      <UnifiedRows rows={shown} />
-      <SplitRows rows={split} />
+      {mode !== "split" ? (
+        <UnifiedRows rows={shown} always={mode === "unified"} wrap={wrap} filePath={filePath} />
+      ) : null}
+      {mode !== "unified" ? (
+        <SplitRows rows={split} always={mode === "split"} wrap={wrap} filePath={filePath} />
+      ) : null}
       {(hidden > 0 || change.truncated) && (
         <p
           data-testid="diff-more"
@@ -487,6 +838,9 @@ export function DiffBody({
   );
 }
 
+const TOOL_BTN =
+  "inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60";
+
 export function DiffView({
   change,
   onClose,
@@ -500,6 +854,8 @@ export function DiffView({
   after?: string;
 }) {
   const name = change.name || change.rel || change.path;
+  const [mode, setMode] = useState<"unified" | "split" | undefined>(undefined);
+  const [wrap, setWrap] = useState(false);
   return (
     <Modal
       label={`Changes to ${name}`}
@@ -507,7 +863,7 @@ export function DiffView({
       className="w-full max-w-6xl"
       testId="diff-view"
     >
-      <div className="flex items-center gap-3 border-b border-white/[0.06] px-4 py-3">
+      <div className="flex flex-wrap items-center gap-3 border-b border-white/[0.06] px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="truncate text-[14px] text-zinc-100" title={change.path}>
             {name}
@@ -526,17 +882,41 @@ export function DiffView({
             {change.undone && <span>undone</span>}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="shrink-0 rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
-        >
-          <X size={16} />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="diff-mode-toggle"
+            aria-pressed={mode === "unified"}
+            onClick={() => setMode((m) => (m === "unified" ? "split" : "unified"))}
+            title={mode === "unified" ? "Switch to split view" : "Switch to unified view"}
+            className={TOOL_BTN}
+          >
+            {mode === "unified" ? <Columns2 size={13} aria-hidden /> : <Rows2 size={13} aria-hidden />}
+            {mode === "unified" ? "Split" : "Unified"}
+          </button>
+          <button
+            type="button"
+            data-testid="diff-wrap-toggle"
+            aria-pressed={wrap}
+            onClick={() => setWrap((w) => !w)}
+            title={wrap ? "Turn off line wrap" : "Wrap long lines"}
+            className={`${TOOL_BTN} ${wrap ? "bg-white/[0.08] text-zinc-100" : ""}`}
+          >
+            <WrapText size={13} aria-hidden />
+            Wrap
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="shrink-0 rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+          >
+            <X size={16} />
+          </button>
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto py-1">
-        <DiffBody change={change} before={before} after={after} />
+        <DiffBody change={change} before={before} after={after} mode={mode} wrap={wrap} />
       </div>
     </Modal>
   );

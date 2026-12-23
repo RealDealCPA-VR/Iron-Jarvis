@@ -164,7 +164,7 @@ describe("a note the FAILED turn never read goes back in the box (v1.499.3)", ()
     await startTurn("explain the deduction");
     const el = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
     type(el, "make it shorter");
-    enter(el);
+    fireEvent.keyDown(el, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(steerPosts()).toHaveLength(1));
     await waitFor(() => expect(el.value).toBe(""));
 

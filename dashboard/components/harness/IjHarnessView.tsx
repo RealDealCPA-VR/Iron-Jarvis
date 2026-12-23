@@ -530,11 +530,16 @@ export function IjHarnessView({
     if (!made) return "The session could not be started.";
     keepView(made.id, made);
     startedRef.current.set(made.id, req);
-    // v1.437.0: the box's "Try on…" picks ride the first message.
+    // v1.437.0: the box's "Try on…" picks ride the first message; Phase 3 "@" files too.
     setFirst({
       id: made.id,
       view: made,
-      message: { text: req.text, files: req.files, ...(req.tryOn?.length ? { tryOn: req.tryOn } : {}) },
+      message: {
+        text: req.text,
+        files: req.files,
+        ...(req.atFiles?.length ? { atFiles: req.atFiles } : {}),
+        ...(req.tryOn?.length ? { tryOn: req.tryOn } : {}),
+      },
     });
     setMiddle("session");
     open(made.id);

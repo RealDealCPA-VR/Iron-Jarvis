@@ -92,7 +92,7 @@ import { matchProjectEntries } from "@/lib/atMenuFiles";
 const FOLDER = "C:\\work\\shop";
 const NOTES = "C:\\work\\shop\\docs\\notes.md";
 const CART = "C:\\work\\shop\\src\\cart.ts";
-const FILES_PATH = `/fs/files?path=${encodeURIComponent(FOLDER)}&depth=4&limit=600`;
+const FILES_PATH = `/fs/files?path=${encodeURIComponent(FOLDER)}&depth=6&limit=1200`;
 const terminal: SessionTerminalApi = {
   find: () => null,
   open: async () => null,
@@ -550,7 +550,7 @@ describe("a waiting message keeps its own skill and files", () => {
     key("Enter");
     await screen.findByTestId("harness-at-chip");
     type("then summarise");
-    key("Enter", { ctrlKey: true });
+    key("Enter");
     const waiting = await screen.findByTestId("harness-queued");
     expect(waiting).toHaveTextContent("Waiting to send: then summarise · 1 file · skill bulleteer");
     // The box is empty again: the next message starts with no chips.

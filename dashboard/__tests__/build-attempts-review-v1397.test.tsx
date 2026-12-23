@@ -265,7 +265,7 @@ describe("a message queued while a reply works keeps its Try on picks", () => {
     fireEvent.click(screen.getByTestId("harness-try-on-done"));
     const box = screen.getByTestId("harness-input") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "fix add in calc.py" } });
-    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => {
       const put = api.calls.find((c) => c.method === "PUT" && c.path === "/chat/threads/s1/queue");
       expect(put).toBeDefined();

@@ -731,6 +731,12 @@ export interface ModelOption {
    *  when `source` is "peer"; the row's `label` reads "qwen3-coder · on
    *  desk". Absent for every other row. */
   peer?: string;
+  /** Phase 3 (v1.791.0): cached loaded-in-memory flag for local/endpoint models. */
+  loaded?: boolean | null;
+  /** Per-model tool-use capability (true/false/null = unknown) for local/endpoint models. */
+  tool_use?: boolean | null;
+  /** Per-model vision capability (true/false/null = unknown) for local/endpoint models. */
+  vision?: boolean | null;
 }
 
 /* ---- Turn usage (v1.300.0) ----------------------------------------------- */
@@ -744,6 +750,10 @@ export interface TurnUsage {
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
   cost_usd?: number;
+  /** Phase 3 (v1.791.0): local-model prompt prefill speed (tok/s), when reported. */
+  prefill_tok_s?: number;
+  /** Phase 3 (v1.791.0): local-model output decode speed (tok/s), when reported. */
+  decode_tok_s?: number;
   /** True only when the Claude SUBSCRIPTION served the turn: `cost_usd` is
    *  then a list-price equivalent, not money. Metered turns omit it; mock
    *  and local turns carry `cost_usd: 0`. */
@@ -763,6 +773,8 @@ const TURN_USAGE_KEYS = [
   "cache_read_input_tokens",
   "cache_creation_input_tokens",
   "cost_usd",
+  "prefill_tok_s",
+  "decode_tok_s",
 ] as const;
 
 /** Decode a wire `usage` object: ONLY the listed keys, ONLY finite

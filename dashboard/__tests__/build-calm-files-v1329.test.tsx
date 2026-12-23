@@ -158,7 +158,7 @@ function patternHits(src: string): string[] {
 
 const FOLDER = "C:\\Sample\\Harbor";
 const GONE = "C:\\Sample\\Gone";
-const filesUrl = (f: string) => `/fs/files?path=${encodeURIComponent(f)}&depth=4&limit=600`;
+const filesUrl = (f: string) => `/fs/files?path=${encodeURIComponent(f)}&depth=6&limit=1200`;
 const OPENED = "2026-10-09T12:00:00";
 
 function seedPage() {

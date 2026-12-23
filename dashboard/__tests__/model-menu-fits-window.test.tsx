@@ -436,7 +436,7 @@ describe("ModelMenu — the menu is on the top layer, capped to the room, its ro
     expect(sub.style.bottom).toBe(`${857 - 428}px`);
   });
 
-  it("the IJ harness: Ctrl+K in the menu's box stays in the menu (the app's palette never sees it)", () => {
+  it("the IJ harness: Ctrl+K in the menu's box reaches the app's command palette (unified keys v1.791.0)", () => {
     L.chip = { top: 600, bottom: 630, left: 940, right: 1060 };
     const seen: string[] = [];
     const onKey = (e: KeyboardEvent) => seen.push(e.key);
@@ -445,7 +445,7 @@ describe("ModelMenu — the menu is on the top layer, capped to the room, its ro
       render(<Menu models={TALL} harness />);
       const menu = openMenu();
       fireEvent.keyDown(within(menu).getByTestId("model-filter"), { key: "k", ctrlKey: true });
-      expect(seen).toEqual([]);
+      expect(seen).toEqual(["k"]);
       expect(screen.getByTestId("model-menu")).toBeTruthy();
     } finally {
       window.removeEventListener("keydown", onKey);
@@ -614,7 +614,7 @@ describe("ModelMenu review — it stays with its chip, keeps its keys, and its p
     expect(screen.getByTestId("model-sub").style.right).toBe(`${1406 - (1060 - MENU_WIDTH_PX + 5)}px`);
   });
 
-  it("the IJ harness: Ctrl+K from a ROW of the menu stays in the menu too, not only from its box", () => {
+  it("the IJ harness: Ctrl+K from a ROW of the menu reaches the app's command palette too (unified keys v1.791.0)", () => {
     L.chip = { top: 600, bottom: 630, left: 940, right: 1060 };
     const seen: string[] = [];
     const onKey = (e: KeyboardEvent) => seen.push(e.key);
@@ -625,7 +625,7 @@ describe("ModelMenu review — it stays with its chip, keeps its keys, and its p
       const row = within(menu).getByText("default model");
       row.focus();
       fireEvent.keyDown(row, { key: "k", ctrlKey: true });
-      expect(seen).toEqual([]);
+      expect(seen).toEqual(["k"]);
       expect(screen.getByTestId("model-menu")).toBeTruthy();
       // The CHAT's menu leaves Ctrl+K to the app's palette, as it always did.
       cleanup();
@@ -633,7 +633,7 @@ describe("ModelMenu review — it stays with its chip, keeps its keys, and its p
       const chatRow = within(openMenu()).getByText("default model");
       chatRow.focus();
       fireEvent.keyDown(chatRow, { key: "k", ctrlKey: true });
-      expect(seen).toEqual(["k"]);
+      expect(seen).toEqual(["k", "k"]);
     } finally {
       window.removeEventListener("keydown", onKey);
     }

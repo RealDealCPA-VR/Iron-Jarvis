@@ -408,7 +408,7 @@ describe("a waiting council message never loses what rides it (23-a review)", ()
     act(() => restoreComments("s1", [COMMENT]));
     await pickToolAndModel();
     fireEvent.change(box(), { target: { value: "fix add in calc.py" } });
-    fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(box(), { key: "Enter" });
     await screen.findByText(COUNCIL_WORDS_ONLY);
     expect(screen.queryByTestId("harness-queued")).toBeNull();
     expect(box().value).toBe("fix add in calc.py");

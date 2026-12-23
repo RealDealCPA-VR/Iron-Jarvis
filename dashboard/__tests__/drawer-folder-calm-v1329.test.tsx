@@ -155,7 +155,7 @@ const WORKSPACE_KEY = "ij_chat_workspace";
 const PROJECT = { id: "p1", name: "Q3 Bookkeeping" };
 const FOLDER = "C:\\Work\\Harbor";
 const ROOT_LIST = `/fs/list?path=${encodeURIComponent("C:\\")}&dirs_only=true`;
-const FILES = `/fs/files?path=${encodeURIComponent(FOLDER)}&depth=4&limit=600`;
+const FILES = `/fs/files?path=${encodeURIComponent(FOLDER)}&depth=6&limit=1200`;
 const NOW_S = Date.now() / 1000;
 
 /* The guard's own patterns (chat-cards-whole-pixels-v1329's, word for word). */

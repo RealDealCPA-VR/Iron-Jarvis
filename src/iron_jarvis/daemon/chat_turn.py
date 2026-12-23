@@ -14499,14 +14499,24 @@ def _usage_frame(tally: UsageTally, usage_in: int, usage_out: int) -> dict[str, 
     the values the done frame carried before), plus — only when KNOWN —
     ``cache_read_input_tokens`` / ``cache_creation_input_tokens`` (some
     completion reported cache counts), ``cost_usd`` (a native figure or a
-    known price row) and ``list_price_equivalent: true`` (a subscription
-    served it: the dollars are a list-price equivalent, not a charge). The
+    known price row), ``list_price_equivalent: true`` (a subscription served
+    it: the dollars are a list-price equivalent, not a charge), and (v1.791.0)
+    optional ``prefill_tok_s`` / ``decode_tok_s`` when local Ollama timing was
+    recorded (omitted when 0 so non-Ollama frames stay byte-identical). The
     receipt can then say "cached 97% · ~$0.03 list". MIRROR NOTE (lock-step):
     both lanes call this — edit both or neither.
     """
     out = tally.as_dict()
     out["input_tokens"] = int(usage_in)
     out["output_tokens"] = int(usage_out)
+    p_tok = int(getattr(tally, "prompt_eval_tokens", 0) or 0)
+    p_ns = int(getattr(tally, "prompt_eval_ns", 0) or 0)
+    if p_tok > 0 and p_ns > 0:
+        out["prefill_tok_s"] = round(p_tok / (p_ns / 1e9), 2)
+    e_tok = int(getattr(tally, "eval_tokens", 0) or 0)
+    e_ns = int(getattr(tally, "eval_ns", 0) or 0)
+    if e_tok > 0 and e_ns > 0:
+        out["decode_tok_s"] = round(e_tok / (e_ns / 1e9), 2)
     return out
 
 

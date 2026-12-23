@@ -33,9 +33,11 @@ import { get } from "@/lib/api";
 export const AT_FILES_ROWS_MAX = 6;
 /** With nothing typed after "@", at most this many of those rows are folders. */
 export const AT_FILES_IDLE_FOLDERS = 2;
-/** The Files tab's own query (FilesPanel), so one daemon memo serves both. */
-const FILES_DEPTH = 4;
-const FILES_LIMIT = 600;
+/** The Files tab's own query (FilesPanel), so one daemon memo serves both.
+ *  Phase 3 (v1.791.0): raised from depth=4/limit=600 to depth=6/limit=1200
+ *  (the backend already supports up to 8 / 2000). */
+export const FILES_DEPTH = 6;
+export const FILES_LIMIT = 1200;
 
 /** One file the daemon listed. */
 export interface ProjectFile {

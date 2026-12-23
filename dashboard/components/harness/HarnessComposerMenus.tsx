@@ -18,7 +18,9 @@ import {
   AtSign,
   BarChart3,
   Cpu,
+  FileDiff,
   FileText,
+  Folder,
   History,
   Layers,
   ListChecks,
@@ -35,7 +37,7 @@ import { sourceWords, type AtFile, type CommandId, type PickedSkill, type SlashR
 import { RewindControl } from "@/components/harness/RewindControl";
 
 const PANEL =
-  "absolute left-0 right-0 z-20 max-h-[min(28rem,60vh)] overflow-y-auto rounded-xl border border-white/10 bg-zinc-900 shadow-lg shadow-black/40";
+  "absolute left-0 right-0 z-20 max-h-[min(28rem,60vh)] overflow-y-auto rounded-xl border border-white/10 bg-ink-900 shadow-lg shadow-black/40";
 /** Above the card (the usual side), or below it when not even a row fits
  *  above (lib/chatRefsMenuFit `preferAbove`) — never over the box. */
 const SIDE = { above: "bottom-full mb-2", below: "top-full mt-2" } as const;
@@ -316,15 +318,19 @@ export function AtMenu({
         <Hint>Files in this folder. The file is read with your message</Hint>
         {rows.map((f, i) => {
           const on = i === active;
-          const where = whereOf(f.rel);
+          const kind = f.kind ?? "file";
+          const where = kind === "file" ? whereOf(f.rel) : f.rel;
+          const testId =
+            kind === "folder" ? "harness-at-folder" : kind === "changes" ? "harness-at-changes" : "harness-at-file";
           return (
             <button
-              key={f.path}
+              key={`${kind}:${f.path}`}
               id={`${listId}-row-${i}`}
               type="button"
               role="option"
               aria-selected={on}
-              data-testid="harness-at-file"
+              data-testid={testId}
+              data-kind={kind}
               data-path={f.path}
               title={f.rel}
               ref={(el) => {
@@ -335,8 +341,16 @@ export function AtMenu({
               onClick={() => onPick(f)}
               className={`${ROW} ${on ? "bg-accent/[0.12] text-accent-soft" : "text-zinc-300"}`}
             >
-              <FileText size={12} aria-hidden className="shrink-0 text-accent-soft/70" />
-              <span className="min-w-0 truncate text-[12px]">{f.name}</span>
+              {kind === "folder" ? (
+                <Folder size={12} aria-hidden className="shrink-0 text-accent-soft/70" />
+              ) : kind === "changes" ? (
+                <FileDiff size={12} aria-hidden className="shrink-0 text-accent-soft/70" />
+              ) : (
+                <FileText size={12} aria-hidden className="shrink-0 text-accent-soft/70" />
+              )}
+              <span className="min-w-0 truncate text-[12px]">
+                {kind === "folder" ? `${f.name}/` : kind === "changes" ? "@changes" : f.name}
+              </span>
               {where ? (
                 <span className="ml-auto min-w-0 shrink truncate pl-2 text-[11px] text-zinc-500">{where}</span>
               ) : null}

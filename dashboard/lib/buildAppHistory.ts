@@ -177,10 +177,11 @@ export function queuedBackWords(toolName: string, n: number): string {
     : `${toolName} stopped before your ${n} waiting messages went — they are back in your message box.`;
 }
 
-/** The box's placeholder while the tool works (C4.8: Enter queues, Shift+Enter
- *  sends a note to the running reply). */
+/** The box's placeholder while the tool works (v1.791.0 unified keys: Enter
+ *  queues, Ctrl+Enter sends a note to the running reply, Shift+Enter inserts a
+ *  newline). */
 export function workingPlaceholder(toolName: string): string {
-  return `${toolName} is working — Enter queues your message for when it finishes; Shift+Enter sends it a note now.`;
+  return `${toolName} is working — Enter queues your message for when it finishes; Ctrl+Enter sends it a note now.`;
 }
 
 /** A queued row's one line. */

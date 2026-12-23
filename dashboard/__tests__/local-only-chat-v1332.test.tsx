@@ -698,7 +698,7 @@ describe("a cloud model in a local-only chat asks first", () => {
     await waitFor(() => expect(H.run.settle).not.toBeNull());
     const b = await box();
     fireEvent.change(b, { target: { value: "second" } });
-    fireEvent.keyDown(b, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(b, { key: "Enter" });
     expect((await screen.findByTestId("queued-message")).textContent).toContain("second");
     act(() => {
       H.run.settle?.({ reply: "Noted.", tools_used: [] });

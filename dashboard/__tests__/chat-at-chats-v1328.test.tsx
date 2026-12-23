@@ -438,7 +438,7 @@ async function queueWithChats(el: HTMLTextAreaElement, titles: string[]) {
   fireEvent.click(screen.getByRole("button", { name: "Regenerate reply" }));
   const steer = (await screen.findByPlaceholderText(/Steer Jarvis mid-turn/)) as HTMLTextAreaElement;
   type(steer, "compare them");
-  fireEvent.keyDown(steer, { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(steer, { key: "Enter" });
   await waitFor(() => expect(screen.getByTestId("queued-message").textContent).toContain("compare them"));
   // The chips went with the queued message.
   expect(chipTitles()).toEqual([]);

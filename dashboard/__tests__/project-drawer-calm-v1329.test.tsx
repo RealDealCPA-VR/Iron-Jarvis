@@ -167,7 +167,7 @@ beforeEach(() => {
     "/chat/approvals/pending": { approvals: [] },
     "/fs/drives": { drives: [{ path: "C:\\", label: "C:" }] },
     "/fs/list?path=C%3A%5C&dirs_only=true": { entries: [] },
-    [`/fs/files?path=${encodeURIComponent(FOLDER)}&depth=4&limit=600`]: {
+    [`/fs/files?path=${encodeURIComponent(FOLDER)}&depth=6&limit=1200`]: {
       root: FOLDER,
       files: [],
       count: 0,

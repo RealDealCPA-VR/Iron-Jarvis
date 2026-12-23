@@ -29,15 +29,19 @@ import {
   Monitor,
   Network,
   Paperclip,
+  Plus,
   RefreshCw,
   ShieldQuestion,
   SquareMenu,
+  SquareTerminal,
   type LucideIcon,
 } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { ChangesReview } from "@/components/harness/ChangesReview";
 import { BranchView } from "@/components/harness/HarnessBranch";
+import { PaneTabBar } from "@/components/harness/PaneTabBar";
+import type { SessionTerminalApi } from "@/components/harness/HarnessPanes";
 import { BUILD_CODE_GIT, type SessionGit } from "@/lib/buildGit";
 import { buildCodeCommentsKey } from "@/lib/codeComments";
 import { ConfirmButton } from "@/components/ui";
@@ -86,14 +90,128 @@ import {
   type UsageWindow,
 } from "@/lib/codePanes";
 
-export type CodePaneTab = "changes" | "usage" | "files" | "session";
+export type CodePaneTab = "changes" | "usage" | "files" | "session" | "terminal";
 
 export const CODE_PANE_TABS: readonly { value: CodePaneTab; label: string; icon: LucideIcon }[] = [
   { value: "changes", label: "Changes", icon: FileDiff },
   { value: "usage", label: "Usage", icon: Gauge },
   { value: "files", label: "Files", icon: FolderOpen },
   { value: "session", label: "Session", icon: SquareMenu },
+  { value: "terminal", label: "Terminal", icon: SquareTerminal },
 ];
+
+const CODE_TERM_KEY = "ij.code.term.";
+
+function readCodeTerminal(sessionId: string): string | null {
+  try {
+    return window.localStorage.getItem(CODE_TERM_KEY + sessionId) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCodeTerminal(sessionId: string, termId: string): void {
+  try {
+    window.localStorage.setItem(CODE_TERM_KEY + sessionId, termId);
+  } catch {
+    /* lasts this visit */
+  }
+}
+
+function CodeSessionTerminal({
+  session,
+  api,
+  visible,
+}: {
+  session: CodeSession;
+  api?: SessionTerminalApi;
+  visible: boolean;
+}) {
+  const [termId, setTermId] = useState<string | null>(() => readCodeTerminal(session.id));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
+  const info = termId && api ? api.find(termId) : null;
+
+  async function open() {
+    if (!api || !session.folder) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const made = await api.open(session.folder);
+      if (made) {
+        writeCodeTerminal(session.id, made.id);
+        setTermId(made.id);
+      }
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!api) {
+    return (
+      <div data-testid="code-pane-terminal-empty" className="space-y-2">
+        <p className="text-[13px] text-zinc-400">
+          Open this session in Build to run a terminal beside it.
+        </p>
+      </div>
+    );
+  }
+  if (!info) {
+    return (
+      <div data-testid="code-pane-terminal-empty" className="space-y-2">
+        <p className="text-[13px] text-zinc-400">
+          {session.noFolder && !session.folder
+            ? "This session's folder is made with your first message; a terminal can open there after that."
+            : `A terminal in ${session.noFolder ? "this session's own folder" : baseName(session.folder)}, beside the session. It is a normal Build terminal: it shows in Build too.`}
+        </p>
+        <button
+          type="button"
+          data-testid="code-pane-terminal-open"
+          onClick={() => void open()}
+          disabled={busy || !session.folder}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-50"
+        >
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+          Open a terminal here
+        </button>
+        {error ? (
+          <p role="alert" className="text-[12px] text-tone-danger">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <div data-testid="code-pane-terminal" className="flex h-full min-h-[320px] flex-col gap-2">
+      {closing ? (
+        <div data-testid="code-pane-terminal-close" className="flex flex-wrap items-center gap-2 px-1 text-[13px] text-zinc-300">
+          <span className="min-w-0 flex-1 break-all">Close this terminal? It ends the live shell in {info.cwd}.</span>
+          <ConfirmButton
+            onConfirm={() => {
+              setClosing(false);
+              api.close(info.id);
+            }}
+            label="Close terminal"
+            confirmLabel="Confirm close"
+            title="End this shell session"
+          />
+          <button
+            type="button"
+            onClick={() => setClosing(false)}
+            className="rounded-md px-2 py-1 text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            Cancel
+          </button>
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1">{api.render(info, { parked: !visible, onClose: () => setClosing(true) })}</div>
+    </div>
+  );
+}
 
 const TAB_KEY = "ij.code.pane";
 /** How often a pane reads again while the session works. */
@@ -185,6 +303,7 @@ export const CodePanes = memo(function CodePanes({
   comments = false,
   severalTools = false,
   onArchived,
+  terminal,
 }: {
   /** 22-b: the Branch view's Discard archived the session. */
   onArchived?: () => void;
@@ -204,11 +323,19 @@ export const CodePanes = memo(function CodePanes({
    *  `switched_tools`). The page says so: the events handed here are not the
    *  conversation (at most its last attachment's). */
   severalTools?: boolean;
+  /** Phase 3 (v1.791.0): embedded Build terminal host API (from terminals/page). */
+  terminal?: SessionTerminalApi;
 }) {
   codePanesDraws.count += 1;
   const [tab, setTab] = useState<CodePaneTab>("changes");
+  const [terminalOpened, setTerminalOpened] = useState(false);
+  const [changesCount, setChangesCount] = useState(0);
   const baseId = useId();
-  useEffect(() => setTab(readTab()), []);
+  useEffect(() => {
+    const initial = readTab();
+    setTab(initial);
+    if (initial === "terminal") setTerminalOpened(true);
+  }, []);
   // A reply that ended may have changed files: read again on its end.
   const [refresh, setRefresh] = useState(0);
   const wasRunning = useRef(running);
@@ -218,6 +345,7 @@ export const CodePanes = memo(function CodePanes({
   }, [running]);
   const choose = useCallback((t: CodePaneTab) => {
     setTab(t);
+    if (t === "terminal") setTerminalOpened(true);
     try {
       window.localStorage.setItem(TAB_KEY, t);
     } catch {
@@ -229,56 +357,24 @@ export const CodePanes = memo(function CodePanes({
   // own edit steps changed are counted across ALL of them, so the count is
   // never said as the current tool's alone.
   const editedBy = severalTools ? SEVERAL_TOOLS : toolName;
+  const liveTermId = readCodeTerminal(session.id);
+  const hasLiveTerminal = Boolean(liveTermId && terminal?.find(liveTermId));
+  const tabItems = CODE_PANE_TABS.map((t) => ({
+    ...t,
+    badge: t.value === "changes" ? changesCount : 0,
+    liveDot: t.value === "terminal" && hasLiveTerminal,
+  }));
 
   return (
     <div data-testid="code-panes" className="flex h-full min-h-0 flex-col gap-2">
-      <div
-        role="tablist"
-        aria-label="Session views"
-        data-testid="code-pane-tabs"
-        className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 px-1"
-      >
-        {CODE_PANE_TABS.map((t) => {
-          const selected = tab === t.value;
-          const Icon = t.icon;
-          return (
-            <button
-              key={t.value}
-              type="button"
-              role="tab"
-              id={`${baseId}-tab-${t.value}`}
-              data-testid={`code-pane-tab-${t.value}`}
-              aria-selected={selected}
-              aria-controls={`${baseId}-panel`}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => choose(t.value)}
-              onKeyDown={(e) => {
-                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-                e.preventDefault();
-                const i = CODE_PANE_TABS.findIndex((x) => x.value === t.value);
-                const n = CODE_PANE_TABS.length;
-                const next = CODE_PANE_TABS[(i + (e.key === "ArrowRight" ? 1 : -1) + n) % n];
-                choose(next.value);
-                document.getElementById(`${baseId}-tab-${next.value}`)?.focus();
-              }}
-              className={`group relative inline-grid h-8 w-8 place-items-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
-                selected ? "bg-white/[0.08] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200"
-              }`}
-            >
-              <Icon size={16} aria-hidden strokeWidth={selected ? 2.25 : 1.75} />
-              {/* The word: shown only while the pointer rests here (after
-                  300 ms) or the tab has keyboard focus; never removed — it is
-                  the tab's name for a screen reader. */}
-              <span
-                data-testid={`code-pane-tip-${t.value}`}
-                className="pointer-events-none absolute left-1/2 top-full z-30 mt-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/10 bg-ink-900 px-2 py-0.5 text-[12px] text-zinc-200 opacity-0 shadow-lg shadow-black/30 transition-opacity duration-150 group-hover:opacity-100 group-hover:delay-300 group-focus-visible:opacity-100"
-              >
-                {t.label}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      <PaneTabBar
+        tabs={tabItems}
+        active={tab}
+        baseId={baseId}
+        prefix="code-pane"
+        layoutPrefix="code-panes"
+        onSelect={choose}
+      />
       <div
         id={`${baseId}-panel`}
         role="tabpanel"
@@ -294,6 +390,7 @@ export const CodePanes = memo(function CodePanes({
             comments={comments}
             git={session.git ?? null}
             onArchived={onArchived}
+            onCountChange={setChangesCount}
           />
         ) : null}
         {tab === "usage" ? (
@@ -303,6 +400,7 @@ export const CodePanes = memo(function CodePanes({
           <FilesPanel
             variant="calm"
             folder={session.folder || null}
+            onOpenTerminal={terminal ? () => choose("terminal") : undefined}
             noFolderText={
               session.noFolder
                 ? "This session's folder is made with your first message, so it has no files yet."
@@ -322,6 +420,18 @@ export const CodePanes = memo(function CodePanes({
             onOpenChanges={() => choose("changes")}
             onSend={onSend}
           />
+        ) : null}
+        {/* Phase 3 (v1.791.0): embedded Terminal stays mounted once opened and
+            parks via visibility: hidden when inactive (matching HarnessPanes). */}
+        {terminalOpened ? (
+          <div
+            data-testid="code-pane-terminal-layer"
+            className={tab === "terminal" ? "h-full" : "pointer-events-none absolute inset-0"}
+            style={{ visibility: tab === "terminal" ? "visible" : "hidden" }}
+            aria-hidden={tab === "terminal" ? undefined : true}
+          >
+            <CodeSessionTerminal session={session} api={terminal} visible={tab === "terminal"} />
+          </div>
         ) : null}
       </div>
     </div>
@@ -347,6 +457,7 @@ function ChangesPane({
   comments,
   git = null,
   onArchived,
+  onCountChange,
 }: {
   sessionId: string;
   toolName: string;
@@ -357,6 +468,7 @@ function ChangesPane({
    *  on Build › Code's routes). */
   git?: SessionGit | null;
   onArchived?: () => void;
+  onCountChange?: (n: number) => void;
 }) {
   // v1.420.0 (C4.12): "This message" beside "Whole session" (the whole
   // session stays the default — what the pane always listed).
@@ -370,6 +482,11 @@ function ChangesPane({
   const { data, error, again } = usePaneRead<CodeChanges>(
     sessionId, "changes", decodeCodeChanges, refresh, running, changesQuery(scope),
   );
+  const onCountRef = useRef(onCountChange);
+  onCountRef.current = onCountChange;
+  useEffect(() => {
+    if (data) onCountRef.current?.(data.changes.length);
+  }, [data]);
   const [revertNote, setRevertNote] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => setRevertNote(null), [scope, sessionId]);
   async function revert(c: CodeChange) {

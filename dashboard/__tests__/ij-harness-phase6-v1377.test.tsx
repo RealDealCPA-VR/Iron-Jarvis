@@ -402,14 +402,15 @@ describe("Search sessions in the left pane", () => {
 describe("the keys: inside the IJ harness only", () => {
   it("the rule: no modifier mix, no IME, Esc only while a reply runs and nothing else uses it", () => {
     const at = { inside: true, busy: true, popupOpen: false, asking: false };
-    expect(harnessKeyAction({ key: "k", ctrlKey: true }, at)).toBe("model");
-    expect(harnessKeyAction({ key: "K", metaKey: true }, at)).toBe("model");
+    expect(harnessKeyAction({ key: "m", ctrlKey: true, shiftKey: true }, at)).toBe("model");
+    expect(harnessKeyAction({ key: "M", metaKey: true, shiftKey: true }, at)).toBe("model");
+    expect(harnessKeyAction({ key: "k", ctrlKey: true }, at)).toBeNull();
     expect(harnessKeyAction({ key: "l", ctrlKey: true }, at)).toBe("focus");
     expect(harnessKeyAction({ key: "n", ctrlKey: true }, at)).toBe("new");
     expect(harnessKeyAction({ key: "Escape" }, at)).toBe("stop");
-    expect(harnessKeyAction({ key: "k", ctrlKey: true }, { ...at, inside: false })).toBeNull();
-    expect(harnessKeyAction({ key: "k", ctrlKey: true, shiftKey: true }, at)).toBeNull();
-    expect(harnessKeyAction({ key: "k", ctrlKey: true, isComposing: true }, at)).toBeNull();
+    expect(harnessKeyAction({ key: "m", ctrlKey: true, shiftKey: true }, { ...at, inside: false })).toBeNull();
+    expect(harnessKeyAction({ key: "m", ctrlKey: true }, at)).toBeNull();
+    expect(harnessKeyAction({ key: "m", ctrlKey: true, shiftKey: true, isComposing: true }, at)).toBeNull();
     expect(harnessKeyAction({ key: "Escape" }, { ...at, busy: false })).toBeNull();
     expect(harnessKeyAction({ key: "Escape" }, { ...at, popupOpen: true })).toBeNull();
     expect(harnessKeyAction({ key: "Escape" }, { ...at, asking: true })).toBeNull();
@@ -417,21 +418,25 @@ describe("the keys: inside the IJ harness only", () => {
     expect(harnessKeyAction({ key: "Escape", defaultPrevented: true }, at)).toBeNull();
   });
 
-  it("Ctrl+K inside opens the model menu and the app's palette never sees it; outside the palette gets it", async () => {
+  it("Ctrl+Shift+M inside opens the model menu; Ctrl+K always reaches the app's palette", async () => {
     const palette = vi.fn();
     window.addEventListener("keydown", palette); // the palette's own listener (bubble, window)
     try {
       renderSession();
       await screen.findByTestId("harness-empty");
       box().focus();
-      fireEvent.keyDown(box(), { key: "k", ctrlKey: true });
+      fireEvent.keyDown(box(), { key: "M", ctrlKey: true, shiftKey: true });
       expect(await screen.findByTestId("model-filter")).toBeInTheDocument();
       expect(palette).not.toHaveBeenCalled();
+      // Ctrl+K inside the harness reaches the palette everywhere (unified keys v1.791.0).
+      box().focus();
+      fireEvent.keyDown(box(), { key: "k", ctrlKey: true });
+      expect(palette).toHaveBeenCalledTimes(1);
       // Outside the harness (the app's own controls): the palette's.
       const outside = screen.getByTestId("outside-button");
       outside.focus();
       fireEvent.keyDown(outside, { key: "k", ctrlKey: true });
-      expect(palette).toHaveBeenCalledTimes(1);
+      expect(palette).toHaveBeenCalledTimes(2);
     } finally {
       window.removeEventListener("keydown", palette);
     }
@@ -473,7 +478,7 @@ describe("the keys: inside the IJ harness only", () => {
   it("Esc does NOT stop while a dialog or a menu is open, in another field, or from outside", async () => {
     const stream = await runningTurn();
     // An open menu in the harness: the model menu.
-    fireEvent.keyDown(box(), { key: "k", ctrlKey: true });
+    fireEvent.keyDown(box(), { key: "M", ctrlKey: true, shiftKey: true });
     await screen.findByTestId("model-filter");
     fireEvent.keyDown(screen.getByTestId("model-filter"), { key: "Escape" });
     // Renaming the session: the title box's Escape is its own.

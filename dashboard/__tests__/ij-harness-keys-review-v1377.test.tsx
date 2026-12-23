@@ -198,15 +198,18 @@ describe("Esc stops a reply even when a disclosure in the harness is open", () =
   });
 });
 
-describe("Ctrl+K: the model menu inside the harness, the REAL palette everywhere else", () => {
-  it("inside the harness the model menu opens and the palette does not", async () => {
+describe("Ctrl+Shift+M opens the model menu inside the harness; Ctrl+K opens the REAL palette everywhere", () => {
+  it("inside the harness Ctrl+Shift+M opens the model menu and Ctrl+K opens the palette", async () => {
     renderShell();
     await screen.findByTestId("harness-empty");
     box().focus();
-    fireEvent.keyDown(box(), { key: "k", ctrlKey: true });
+    fireEvent.keyDown(box(), { key: "M", ctrlKey: true, shiftKey: true });
     expect(await screen.findByTestId("model-filter")).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 30));
     expect(paletteOpen()).toBe(false);
+    // Ctrl+K now reaches the command palette everywhere (unified keys v1.791.0).
+    fireEvent.keyDown(box(), { key: "k", ctrlKey: true });
+    await waitFor(() => expect(paletteOpen()).toBe(true));
   });
 
   it("from the title bar's search field the palette opens, and the model menu does not", async () => {

@@ -76,7 +76,7 @@
  * `offset` line. On the chat page the rows are exactly as before.
  */
 
-import { memo, useId, useMemo, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useId, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   AppWindow,
@@ -135,6 +135,21 @@ import type { ArgEntry } from "@/lib/approvalPreview";
 // v1.405.0: "Open in VS Code / Cursor" beside a coding step (a coding
 // session's EditorContext only; nothing on the chat page).
 import { StepOpenInEditor, useStepEditorPath } from "@/components/harness/OpenInEditor";
+
+/** Phase 3 (v1.791.0): optional step-to-diff jump context provided by coding
+ *  sessions (`HarnessSession`). Outside a coding session it is `null`, so
+ *  plain chat rows stay untouched. */
+export const StepDiffContext = createContext<((path: string) => void) | null>(null);
+
+export function StepDiffProvider({
+  onViewDiff,
+  children,
+}: {
+  onViewDiff: ((path: string) => void) | null;
+  children: ReactNode;
+}) {
+  return <StepDiffContext.Provider value={onViewDiff}>{children}</StepDiffContext.Provider>;
+}
 
 /* ------------------------------------------------------------- vocabulary */
 
@@ -764,10 +779,15 @@ function ToolRow({ card }: { card: ToolCard }) {
       }
     />
   );
+  const onViewDiff = useContext(StepDiffContext);
+  const diffPath =
+    !running && !failed && (kind === "change" || kind === "make") && onViewDiff
+      ? (editorTarget?.path ?? (named?.full || subject?.text || null))
+      : null;
   const fix = failed && kind === "app" ? <FixInTools name={card.name} /> : null;
   // v1.405.0: in a coding session, a finished step that worked on a file
   // offers "Open in VS Code / Cursor" beside its row (nothing elsewhere).
-  const shownRow = withEditorPress(row, running || failed ? null : editorTarget);
+  const shownRow = withEditorPress(row, running || failed ? null : editorTarget, diffPath ? onViewDiff : null, diffPath);
   if (!stepDetail && !fix) return shownRow;
   return (
     <>
@@ -782,13 +802,33 @@ function ToolRow({ card }: { card: ToolCard }) {
  * v1.405.0: a step row with "Open in <editor>" at its end — only inside a
  * coding session (lib/codeEditor's EditorContext) for a step that worked on a
  * file. Anywhere else the row is returned exactly as it was.
+ * Phase 3 (v1.791.0): on edit/create steps inside a coding session, also
+ * offers a quiet hover "View diff" jump (works even when no external editor
+ * is installed).
  */
-function withEditorPress(row: ReactNode, target: { path: string; line: number | null } | null): ReactNode {
-  if (!target) return row;
+function withEditorPress(
+  row: ReactNode,
+  target: { path: string; line: number | null } | null,
+  onViewDiff: ((path: string) => void) | null = null,
+  diffPath: string | null = null,
+): ReactNode {
+  const jumpTarget = diffPath ?? target?.path ?? null;
+  if (!target && !(onViewDiff && jumpTarget)) return row;
   return (
     <div data-testid="work-row-with-open" className="group/step flex min-w-0 items-center gap-2">
       <div className="min-w-0 flex-1">{row}</div>
-      <StepOpenInEditor path={target.path} line={target.line} />
+      {onViewDiff && jumpTarget ? (
+        <button
+          type="button"
+          data-testid="step-view-diff"
+          onClick={() => onViewDiff(jumpTarget)}
+          title="Jump to this file in Changes"
+          className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 opacity-0 transition-opacity hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 group-hover/step:opacity-100 [@media(hover:none)]:opacity-100"
+        >
+          View diff
+        </button>
+      ) : null}
+      {target ? <StepOpenInEditor path={target.path} line={target.line} /> : null}
     </div>
   );
 }
@@ -979,9 +1019,14 @@ function StepRow({ step }: { step: ReceiptStep }) {
       }
     />
   );
+  const onViewDiff = useContext(StepDiffContext);
+  const diffPath =
+    !failed && (p.kind === "change" || p.kind === "make") && onViewDiff
+      ? (editorTarget?.path ?? (p.subject && p.subject.trim() ? p.subject.trim() : null))
+      : null;
   const fix = failed && p.kind === "app" ? <FixInTools name={step.name} /> : null;
   // v1.405.0: "Open in VS Code / Cursor" in a coding session (see ToolRow).
-  const shownRow = withEditorPress(row, failed ? null : editorTarget);
+  const shownRow = withEditorPress(row, failed ? null : editorTarget, diffPath ? onViewDiff : null, diffPath);
   if (!stepDetail && !fix) return shownRow;
   return (
     <>

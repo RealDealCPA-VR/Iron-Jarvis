@@ -39,6 +39,7 @@ import {
   branchFilesLine,
   canCommit,
   commitAppGit,
+  decodeAppGit,
   draftFor,
   getAppGit,
   ghNoteWords,
@@ -52,7 +53,45 @@ import {
   unpushedLine,
   type AppGit,
 } from "@/lib/buildAppGit";
-import { BUILD_CODE_GIT, gitRefusal, pushBranch, type GitRefusal } from "@/lib/buildGit";
+import {
+  BUILD_CODE_GIT,
+  CHAT_CODE_GIT,
+  commitSessionReplyGit,
+  createPr,
+  getSessionReplyGitRaw,
+  gitRefusal,
+  pushBranch,
+  type GitRefusal,
+} from "@/lib/buildGit";
+
+/** Phase 3 (v1.791.0): injectable backend adapter so ReplyGit serves both
+ *  Build › Code (default) and Chat › Code (`CHAT_CODE_REPLY_GIT`). */
+export interface ReplyGitAdapter {
+  getGit: (id: string) => Promise<AppGit | null>;
+  draftFor?: (id: string, paths: string[]) => Promise<string>;
+  commit: (
+    id: string,
+    message: string,
+    paths: string[] | null,
+  ) => Promise<{ sha: string; subject: string; note: string; files: number }>;
+  openPr: (id: string, title: string, body: string) => Promise<{ url: string; number: number | null }>;
+  push: (id: string) => Promise<{ remote: string; branch: string }>;
+}
+
+const DEFAULT_ADAPTER: ReplyGitAdapter = {
+  getGit: getAppGit,
+  draftFor,
+  commit: commitAppGit,
+  openPr: openAppPr,
+  push: (id) => pushBranch(id, BUILD_CODE_GIT),
+};
+
+export const CHAT_CODE_REPLY_GIT: ReplyGitAdapter = {
+  getGit: async (id) => decodeAppGit(await getSessionReplyGitRaw(id)),
+  commit: commitSessionReplyGit,
+  openPr: (id, title, body) => createPr(id, title, body, CHAT_CODE_GIT),
+  push: (id) => pushBranch(id, CHAT_CODE_GIT),
+};
 
 const FIELD =
   "w-full min-w-0 rounded-lg border hairline bg-transparent px-2 py-1.5 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-accent/50";
@@ -73,6 +112,7 @@ export const ReplyGit = memo(function ReplyGit({
   sessionId,
   readKey,
   prUrl = "",
+  api = DEFAULT_ADAPTER,
   onChanged,
 }: {
   sessionId: string;
@@ -81,6 +121,8 @@ export const ReplyGit = memo(function ReplyGit({
   /** The pull request a BRANCH session's view names ("" = none). A folder
    *  session's is the folder's own read (`prLinkFor`): this is not used. */
   prUrl?: string;
+  /** Optional API adapter (defaults to Build › Code; Chat › Code passes CHAT_CODE_REPLY_GIT). */
+  api?: ReplyGitAdapter;
   /** Something changed on the row (a commit, a pull request). */
   onChanged?: () => void;
 }) {
@@ -100,7 +142,7 @@ export const ReplyGit = memo(function ReplyGit({
   const read = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const g = await getAppGit(sessionId);
+      const g = await api.getGit(sessionId);
       if (n !== seq.current) return;
       setGit(g);
       if (g) {
@@ -112,7 +154,7 @@ export const ReplyGit = memo(function ReplyGit({
       // A folder that cannot be read draws nothing (the Changes tab says why).
       if (n === seq.current) setGit(null);
     }
-  }, [sessionId]);
+  }, [sessionId, api]);
 
   useEffect(() => {
     edited.current = false;
@@ -133,12 +175,12 @@ export const ReplyGit = memo(function ReplyGit({
     if (next.has(rel)) next.delete(rel);
     else next.add(rel);
     setTicked(next);
-    if (edited.current) return;
+    if (edited.current || !api.draftFor) return;
     // The message lists the ticked files: written again for them (the
     // record's draft, no model), unless the user has edited it.
     const n = ++draftSeq.current;
     try {
-      const m = await draftFor(sessionId, Array.from(next));
+      const m = await api.draftFor(sessionId, Array.from(next));
       if (n === draftSeq.current && !edited.current) setMessage(m);
     } catch {
       /* the message stays as it is */
@@ -151,7 +193,7 @@ export const ReplyGit = memo(function ReplyGit({
     setRefusal(null);
     setNote("");
     try {
-      const done = await commitAppGit(sessionId, message, git.kind === "folder" ? Array.from(ticked) : null);
+      const done = await api.commit(sessionId, message, git.kind === "folder" ? Array.from(ticked) : null);
       edited.current = false;
       setNote(`Committed ${done.sha}: ${done.subject}${done.note ? ` ${done.note}` : ""}`);
       onChanged?.();
@@ -169,7 +211,7 @@ export const ReplyGit = memo(function ReplyGit({
     setRefusal(null);
     setNote("");
     try {
-      const made = await openAppPr(sessionId, title, git.prDraft.body);
+      const made = await api.openPr(sessionId, title, git.prDraft.body);
       setOpenedUrl(made.url);
       setNote(made.number ? `Pull request #${made.number} is open.` : "The pull request is open.");
       onChanged?.();
@@ -188,7 +230,7 @@ export const ReplyGit = memo(function ReplyGit({
     setRefusal(null);
     setNote("");
     try {
-      const done = await pushBranch(sessionId, BUILD_CODE_GIT);
+      const done = await api.push(sessionId);
       setNote(pushedWords(done.branch || git.branch, done.remote || git.remote, n));
       onChanged?.();
       await read();

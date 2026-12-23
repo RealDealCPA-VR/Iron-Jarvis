@@ -556,6 +556,10 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
         return _where[key]
 
     _fleet = getattr(d, "fleet", None)
+    _sampler = getattr(d, "fleet_sampler", None) or getattr(getattr(d, "platform", None), "fleet_sampler", None)
+    _pin_windows = getattr(cfg, "model_context_windows", None)
+    if not isinstance(_pin_windows, dict):
+        _pin_windows = {}
 
     def _model_capability(prov: str, model: str) -> dict[str, Any]:
         fn = getattr(_fleet, "model_capability", None)
@@ -566,8 +570,67 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
         except Exception:  # noqa: BLE001 — not known, never breaks the picker
             return {}
 
+    def _pos_int(v: Any) -> "int | None":
+        if isinstance(v, bool):
+            return None
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return None
+        return n if n > 0 else None
+
+    def _cached_context_window(prov: str, model: str, existing: Any) -> "int | None":
+        got = _pos_int(existing)
+        if got is not None:
+            return got
+        for key in (f"{prov}::{model}", model, prov):
+            if key and key in _pin_windows:
+                pin = _pos_int(_pin_windows.get(key))
+                if pin is not None:
+                    return pin
+        mfn = getattr(providers, "measured_context_window", None)
+        if callable(mfn):
+            try:
+                meas = _pos_int(mfn(prov, model))
+                if meas is not None:
+                    return meas
+            except Exception:  # noqa: BLE001
+                pass
+        if _fleet is not None and (prov.startswith("fleet-") or prov in ("ollama", "custom")):
+            caps_fn = getattr(_fleet, "model_caps", None)
+            if callable(caps_fn):
+                try:
+                    stated = _pos_int((caps_fn(prov, model) or {}).get("context_window"))
+                    if stated is not None:
+                        return stated
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                from ...fleet.windows import probed_entry_details, probed_window
+
+                details = probed_entry_details(_fleet, _sampler, prov, model)
+                if details.get("loaded_ctx"):
+                    return details["loaded_ctx"]
+                win = probed_window(_fleet, _sampler, prov, model)
+                if win:
+                    return win
+            except Exception:  # noqa: BLE001
+                pass
+        return None
+
+    def _cached_loaded(prov: str, model: str) -> bool:
+        if _fleet is None or _sampler is None:
+            return False
+        try:
+            from ...fleet.windows import probed_loaded
+
+            return bool(probed_loaded(_fleet, _sampler, prov, model))
+        except Exception:  # noqa: BLE001
+            return False
+
     for m in models:
         prov = str(m.get("provider") or "")
+        model_id = str(m.get("model") or "")
         m["kind"] = (
             "local"
             if is_local_provider(prov)
@@ -575,8 +638,8 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
             if prov in _SUBS.PROVIDER_SET  # v1.426.0 (E5): THE table
             else "api"
         )
-        m["on_this_network"] = _on_this_network(prov, str(m.get("model") or ""))
-        m["size_b"] = model_size_b(str(m.get("model") or ""))
+        m["on_this_network"] = _on_this_network(prov, model_id)
+        m["size_b"] = model_size_b(model_id)
         # v1.230.0 (U5): a keyless API provider served through the logged-in
         # CLI is flat-rate — the picker says "included", not "metered". Same
         # answer /health and /connections give (manager.inherited_from).
@@ -586,25 +649,28 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
             m["inherited_from"] = None
         # v1.263.0: the reasoning levels this model offers (empty = none), so
         # the chat composer shows the control only where it does something.
-        m["reasoning"] = list(reasoning_levels(prov, str(m.get("model") or "")))
-        # v1.424.0 (D8): an endpoint row says what THIS model can do — a
-        # live check of it, its server's own statement, or the node's record
-        # for its default model; ``None`` = not known (the router then treats
-        # it as not able, the honest side). Before, every model behind one
-        # gateway carried the gateway's one flag. Endpoint rows only (a
-        # cloud API or a subscription declares its own); before the
-        # ``reasoning_default`` key, which stays LAST.
-        if prov.startswith("fleet-"):
-            view = _model_capability(prov, str(m.get("model") or ""))
+        m["reasoning"] = list(reasoning_levels(prov, model_id))
+        # v1.424.0 (D8) + v1.791.0 (Phase 3): local/endpoint rows carry
+        # per-model capability (`tool_use`/`vision`), non-blocking cached
+        # `loaded` state from the fleet sampler, and `context_window` —
+        # strictly BEFORE `reasoning_default`, which stays LAST on every row.
+        if prov.startswith("fleet-") or prov in ("ollama", "custom"):
+            view = _model_capability(prov, model_id)
             m["tool_use"] = view.get("tool_use")
             m["vision"] = view.get("vision")
+            m["loaded"] = _cached_loaded(prov, model_id)
+            m["context_window"] = _cached_context_window(prov, model_id, m.get("context_window"))
+        else:
+            ctx_win = _cached_context_window(prov, model_id, m.get("context_window"))
+            if ctx_win is not None:
+                m["context_window"] = ctx_win
         # v1.330.0: the level that model runs at when NOTHING is sent ("" =
         # unknown, never a guess), so the chip can say it with no pick. A
         # keyless API provider served through a CLI runs on that CLI's own
         # settings, so it is unknown there. Added LAST on the row.
         m["reasoning_default"] = reasoning_default(
             prov,
-            str(m.get("model") or ""),
+            model_id,
             served_by=m.get("inherited_from") or None,
         )
     return models

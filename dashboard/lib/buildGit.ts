@@ -412,3 +412,55 @@ export async function discardBranch(
 /** How often an open pull request's checks are read while the Branch view is
  *  on screen (slow — never a tight loop). */
 export const PR_POLL_MS = 60_000;
+
+/** Phase 3 (v1.791.0): payload for reversing one hunk inside a Chat › Code
+ *  session's folder (`POST /build/sessions/{thread_id}/undo-hunk`). */
+export interface HunkUndoPayload {
+  path: string;
+  old_start: number;
+  new_start: number;
+  old_lines: string[];
+  new_lines: string[];
+}
+
+export async function undoSessionHunk(
+  id: string,
+  payload: HunkUndoPayload,
+): Promise<{ undone: boolean; path: string; actionId: string }> {
+  const r =
+    rec(
+      await post<unknown>(`/build/sessions/${encodeURIComponent(id)}/undo-hunk`, payload),
+    ) ?? {};
+  return {
+    undone: r.undone === true || r.ok === true,
+    path: str(r.path, 1000),
+    actionId: str(r.action_id, 200),
+  };
+}
+
+/** Phase 3 (v1.791.0): inline ReplyGit read for Chat › Code sessions (branch
+ *  and folder alike). Literal route string kept for static route checks. */
+export async function getSessionReplyGitRaw(id: string): Promise<unknown> {
+  return get<unknown>(`/build/sessions/${encodeURIComponent(id)}/git/reply`);
+}
+
+/** Phase 3 (v1.791.0): inline ReplyGit commit for Chat › Code sessions. */
+export async function commitSessionReplyGit(
+  id: string,
+  message: string,
+  paths: string[] | null,
+): Promise<{ sha: string; subject: string; note: string; files: number }> {
+  const r =
+    rec(
+      await post<unknown>(
+        `/build/sessions/${encodeURIComponent(id)}/git/reply-commit`,
+        paths ? { message, paths } : { message },
+      ),
+    ) ?? {};
+  return {
+    sha: str(r.sha, 40),
+    subject: str(r.subject, 300),
+    note: str(r.note, 400),
+    files: num(r.files),
+  };
+}

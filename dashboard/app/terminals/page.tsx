@@ -128,6 +128,8 @@ const PaneChat = dynamic(
 
 // v1.409.0: the Code view (browser only; loaded when it is first shown, so
 // the terminals never pay for it).
+import type { SessionTerminalApi } from "@/components/harness/HarnessPanes";
+
 const BuildCodeView = dynamic(
   () => import("@/components/buildCode/BuildCodeView").then((m) => m.BuildCodeView),
   {
@@ -259,6 +261,7 @@ export default function TerminalsPage() {
     2500,
   );
   const [codeLink, setCodeLink] = useState<{ id: string | null; seq: number }>({ id: null, seq: 0 });
+  const [handoff, setHandoff] = useState<{ folder: string; seq: number } | null>(null);
   const [offerNote, setOfferNote] = useState<string | null>(null);
   const chooseView = useCallback((next: BuildView) => {
     setBuildView(next);
@@ -268,9 +271,12 @@ export default function TerminalsPage() {
   useEffect(() => {
     let fromAddress: BuildView | null = null;
     let linked: string | null = null;
+    let folderParam: string | null = null;
     try {
       fromAddress = buildViewFromSearch(window.location.search);
       linked = codeSessionFromSearch(window.location.search);
+      const qf = new URLSearchParams(window.location.search).get("folder");
+      if (qf && qf.trim()) folderParam = qf.trim();
     } catch {
       /* no address: the remembered choice */
     }
@@ -278,6 +284,16 @@ export default function TerminalsPage() {
     setBuildView(next);
     keepBuildView(next);
     if (linked) setCodeLink({ id: linked, seq: 1 });
+    if (folderParam) {
+      setHandoff((cur) => ({ folder: folderParam!, seq: (cur?.seq ?? 0) + 1 }));
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("folder");
+        window.history.replaceState(window.history.state, "", url.toString());
+      } catch {
+        /* ignore history unavailability */
+      }
+    }
     // A remembered Code view puts itself in the address (a reload keeps it).
     if (next === "code" && fromAddress !== "code") writeBuildViewToAddress("code");
   }, []);
@@ -1042,7 +1058,11 @@ export default function TerminalsPage() {
   }, [loadKey, readAiClis]);
 
   const addTerminal = useCallback(
-    async (cwd?: string | null, recipe?: string | null): Promise<TerminalInfo | null> => {
+    async (
+      cwd?: string | null,
+      recipe?: string | null,
+      throwOnError = false,
+    ): Promise<TerminalInfo | null> => {
       setBusy(true);
       setError(null);
       try {
@@ -1069,14 +1089,19 @@ export default function TerminalsPage() {
         setOffline(false);
         return info;
       } catch (e) {
-        if (e instanceof ApiError && e.status === 0) setOffline(true);
-        // v1.450.0 (Wave D, item 40): a 4xx keeps Iron Jarvis's own sentence
-        // (a refused folder names it); a 5xx reads "Couldn't open a terminal.
-        // Try again." — never engine text.
-        else {
+        let msg = "Couldn't open a terminal. Try again.";
+        if (e instanceof ApiError && e.status === 0) {
+          setOffline(true);
+          msg = "Iron Jarvis isn't reachable right now.";
+        } else {
+          // v1.450.0 (Wave D, item 40): a 4xx keeps Iron Jarvis's own sentence
+          // (a refused folder names it); a 5xx reads "Couldn't open a terminal.
+          // Try again." — never engine text.
           const f = failureOf(e);
-          setError(serverSentence(f) ? f.message ?? "" : couldnt("open a terminal", f));
+          msg = serverSentence(f) ? f.message ?? "" : couldnt("open a terminal", f);
+          setError(msg);
         }
+        if (throwOnError) throw new Error(msg);
         return null;
       } finally {
         setBusy(false);
@@ -1261,6 +1286,24 @@ export default function TerminalsPage() {
     );
   };
 
+  const renderPaneRef = useRef(renderTerminalPane);
+  renderPaneRef.current = renderTerminalPane;
+  const codeTerminalApi: SessionTerminalApi = useMemo(
+    () => ({
+      find: (id) => terminals.find((t) => t.id === id && t.alive !== false) ?? null,
+      open: (cwd) => addTerminal(cwd, undefined, true),
+      render: (info, { parked, onClose }) =>
+        renderPaneRef.current(info, {
+          focused: !parked,
+          parked,
+          reserveViewToggle: false,
+          onClose,
+        }),
+      close: (id) => closeTerminal(id),
+    }),
+    [terminals, addTerminal, closeTerminal],
+  );
+
   if (movedTo) {
     // An old session link on its way to Chat › Code: say so for the one
     // frame it takes, never the terminals it did not ask for.
@@ -1351,9 +1394,12 @@ export default function TerminalsPage() {
             <BuildCodeView
               initialSession={codeLink.id}
               linkSeq={codeLink.seq}
-              startFolder={newFolder}
+              startFolder={handoff?.folder ?? newFolder}
+              handoffFolder={handoff?.folder ?? null}
+              handoffSeq={handoff?.seq ?? 0}
               onSessionChange={noteCodeSession}
               onOpenedTerminal={showOpenedTerminal}
+              terminal={codeTerminalApi}
             />
           </div>
         </Reveal>

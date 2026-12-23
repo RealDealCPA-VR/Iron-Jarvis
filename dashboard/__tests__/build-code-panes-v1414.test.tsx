@@ -191,11 +191,11 @@ function panes(running = false, events: CodeEvent[] = EVENTS) {
   return render(<CodePanes session={SESSION} tools={TOOLS} events={events} running={running} />);
 }
 
-describe("the four icon tabs", () => {
-  it("are Changes, Usage, Files, Session — icons whose only words are their tips", () => {
+describe("the five icon tabs", () => {
+  it("are Changes, Usage, Files, Session, Terminal — icons whose only words are their tips", () => {
     panes();
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Changes", "Usage", "Files", "Session"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["Changes", "Usage", "Files", "Session", "Terminal"]);
     for (const t of CODE_PANE_TABS) {
       const tab = screen.getByRole("tab", { name: t.label });
       expect(tab.className).toContain("h-8 w-8");
@@ -214,9 +214,9 @@ describe("the four icon tabs", () => {
     const changes = screen.getByRole("tab", { name: "Changes" });
     expect(changes.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(changes, { key: "ArrowLeft" });
-    expect(screen.getByRole("tab", { name: "Session" }).getAttribute("aria-selected")).toBe("true");
-    expect(window.localStorage.getItem("ij.code.pane")).toBe("session");
-    await screen.findByTestId("code-pane-session");
+    expect(screen.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected")).toBe("true");
+    expect(window.localStorage.getItem("ij.code.pane")).toBe("terminal");
+    await screen.findByTestId("code-pane-terminal-empty");
   });
 });
 
@@ -424,7 +424,13 @@ describe("in the real Build › Code view", () => {
     const aside = within(row).getByTestId("code-panes-aside");
     expect(within(row).getByTestId("code-session")).toBeTruthy();
     expect(within(row).getByTestId("code-box")).toBeTruthy();
-    expect(within(aside).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Changes", "Usage", "Files", "Session"]);
+    expect(within(aside).getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Changes",
+      "Usage",
+      "Files",
+      "Session",
+      "Terminal",
+    ]);
     // Side by side from xl, stacked below; the conversation keeps its height.
     expect(row.className).toContain("xl:flex-row");
     expect(aside.className).toContain("xl:w-[320px]");
