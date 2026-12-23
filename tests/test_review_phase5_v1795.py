@@ -69,6 +69,7 @@ from iron_jarvis.providers.router import (
     ThinkSplitter,
     split_think_text,
     think_kw_for,
+    think_kw_for_router,
 )
 from tests.test_build_sessions_v1367 import asgi
 
@@ -379,6 +380,10 @@ class TestUtilityCallersThinkFalse:
         assert think_kw_for(accepts_kwargs, False) == {"think": False}
         assert think_kw_for(ModelRouter.complete, False) == {"think": False}
         assert think_kw_for(ModelRouter.stream, False) == {"think": False}
+        assert think_kw_for_router(SimpleNamespace(stream=accepts_think), False) == {"think": False}
+        assert think_kw_for_router(SimpleNamespace(stream=None, complete=accepts_think), False) == {"think": False}
+        assert think_kw_for_router(SimpleNamespace(stream=legacy, complete=accepts_think), False) == {}
+        assert think_kw_for_router(SimpleNamespace(stream=accepts_think), None) == {}
 
     @pytest.mark.asyncio
     async def test_router_forwards_think_to_openai_adapter_complete_and_stream(self):
@@ -550,16 +555,16 @@ class TestUtilityCallersThinkFalse:
         from iron_jarvis.daemon.routes import followups as followups_route
 
         repo_root = Path(__file__).resolve().parents[1]
-        for fname in (
-            "src/iron_jarvis/harness/compact.py",
-            "src/iron_jarvis/daemon/routes/build_git.py",
-            "src/iron_jarvis/daemon/routes/followups.py",
-            "src/iron_jarvis/harness/followups.py",
-            "src/iron_jarvis/daemon/chat_turn.py",
-            "src/iron_jarvis/daemon/routes/chat.py",
+        for fname, marker in (
+            ("src/iron_jarvis/harness/compact.py", "think_kw_for("),
+            ("src/iron_jarvis/daemon/routes/build_git.py", "think_kw_for("),
+            ("src/iron_jarvis/daemon/routes/followups.py", "think_kw_for("),
+            ("src/iron_jarvis/harness/followups.py", "think_kw_for("),
+            ("src/iron_jarvis/daemon/chat_turn.py", "think_kw_for("),
+            ("src/iron_jarvis/daemon/routes/chat.py", "think_kw_for_router("),
         ):
             src = (repo_root / fname).read_text(encoding="utf-8").replace("\r\n", "\n")
-            assert "think_kw_for(" in src, f"missing think_kw_for in {fname}"
+            assert marker in src, f"missing {marker} in {fname}"
 
         seen_think: list[Any] = []
 

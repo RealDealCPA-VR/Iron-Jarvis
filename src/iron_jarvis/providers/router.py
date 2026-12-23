@@ -1045,6 +1045,16 @@ def think_kw_for(fn: Any, think: bool | str | None) -> dict[str, Any]:
     return {}
 
 
+def think_kw_for_router(router: Any, think: bool | str | None) -> dict[str, Any]:
+    """Resolve the streaming-or-completion method on ``router`` and return
+    :func:`think_kw_for` for it. Keeps callers free of raw ``getattr`` probes
+    on the router object."""
+    if think is None or router is None:
+        return {}
+    target = getattr(router, "stream", None) or getattr(router, "complete", None)
+    return think_kw_for(target, think)
+
+
 def _with_split_thinking(response: Any) -> Any:
     """``response`` with a leading ``<think>`` block moved out of ``text`` and
     into ``thinking`` (appended to any the adapter already set). Anything that

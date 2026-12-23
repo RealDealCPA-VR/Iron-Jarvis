@@ -9618,12 +9618,8 @@ async def chat_stream(
                 _f_route = ("", "")
                 _call_t0 = time.perf_counter()  # v1.390.0 (Timeline)
                 try:
-                    from ...providers.router import think_kw_for
+                    from ...providers.router import think_kw_for_router
 
-                    _nudge_target = (
-                        getattr(d.platform.router, "stream", None)
-                        or getattr(d.platform.router, "complete", None)
-                    )
                     async with contextlib.aclosing(_frames_until_stop(_bounded_frames(
                         d.platform.router,
                         # Read at CALL time — never copied into a constant.
@@ -9651,7 +9647,7 @@ async def chat_stream(
                         # EMPTY LIST, never None — a nudge must not run tools.
                         tools=[],
                         task_class="chat",
-                        **think_kw_for(_nudge_target, False),
+                        **think_kw_for_router(d.platform.router, False),
                     ), handle)) as _ff:
                         async for frame in _ff:
                             if await _stop():
@@ -9722,12 +9718,8 @@ async def chat_stream(
                 _rewrite_chunks: list[str] = []
                 _call_t0 = time.perf_counter()  # v1.390.0 (Timeline)
                 try:
-                    from ...providers.router import think_kw_for
+                    from ...providers.router import think_kw_for_router
 
-                    _rewrite_target = (
-                        getattr(d.platform.router, "stream", None)
-                        or getattr(d.platform.router, "complete", None)
-                    )
                     async with contextlib.aclosing(_frames_until_stop(_bounded_frames(
                         d.platform.router,
                         # v1.516.0 (second review L9): bounded as a WHOLE,
@@ -9743,7 +9735,7 @@ async def chat_stream(
                         # tools (see chat_turn._enforce_language).
                         tools=[],
                         task_class="chat",
-                        **think_kw_for(_rewrite_target, False),
+                        **think_kw_for_router(d.platform.router, False),
                     ), handle)) as _rf:
                         async for frame in _rf:
                             if await _stop():
