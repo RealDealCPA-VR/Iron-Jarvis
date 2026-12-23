@@ -209,7 +209,7 @@ def test_schema_public_exposes_unset_ok_and_ocr_settings(tmp_path: Path):
 
     assert by_key["night_review"]["unset_ok"] is True
     assert by_key["start_with_windows"]["unset_ok"] is True
-    assert by_key["strict_model_pin"]["unset_ok"] is False
+    assert "unset_ok" not in by_key["strict_model_pin"]
 
     for k in ("ocr_enabled", "ocr_local", "ocr_max_pages"):
         assert k in by_key, k

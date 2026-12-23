@@ -47,9 +47,19 @@ function FolderSettingControl({
   placeholder: string;
   onChange: (v: unknown) => void;
 }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const prevValue = useRef(value);
+  useEffect(() => {
+    if (value !== prevValue.current) {
+      prevValue.current = value;
+      setDraft(null);
+    }
+  }, [value]);
+  const shown = draft ?? value;
   const picker = useFolderPicker({
-    folder: value || null,
+    folder: shown || null,
     onPick: (path) => {
+      setDraft(path);
       onChange(path);
     },
     testId: `${id}-picker`,
@@ -60,9 +70,12 @@ function FolderSettingControl({
         id={`${id}-control`}
         aria-labelledby={`${id}-label`}
         type="text"
-        value={value}
+        value={shown}
         placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          onChange(e.target.value);
+        }}
         className="field min-w-0 flex-1 py-1.5 text-[13px]"
       />
       <button

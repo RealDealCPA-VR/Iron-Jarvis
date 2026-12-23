@@ -130,7 +130,6 @@ are routes the check counts as called that have no caller.
 | POST | `/fleet/probe` | KEEP (unsure) | What answers at an address before it is saved. Its only screen was the Model servers page's own add form, retired in v1.455.0 (readiness Wave H item 31: ONE add form, on Settings › Connections, which reads a server's models through `/connections/endpoints/models` instead). Saves nothing; kept for scripts and a later preview on the one form. |
 | GET | `/build/library` | KEEP (unsure) | A folder's whole harness library; the session views read `GET /build/sessions/{id}/library`. |
 | POST | `/build/sessions/{thread_id}/reflect` | KEEP (unsure) | Asks for the library reflection now; the screens wait for the idle stretch. |
-| GET | `/vault` | KEEP (unsure) | Which providers the browser-session vault holds a login for; nothing reads it. Checked in review: only test mocks name it (`overview-wave2-v1310` pins that the Status view no longer reads it); it is neither a round-table leftover nor a copy of another route, so it stays the owner's call. |
 | POST | `/agents/remote/{name}/run` | KEEP (unsure) | Runs a remote agent once with a task (headless); chat and agents reach remotes through `delegate_remote` and rooms. |
 | GET | `/artifacts/{name}` | KEEP (unsure) | One agent artifact's metadata and text; the Artifacts page lists code artifacts, and the creative library serves files through `/creative/file/{name}`. |
 | GET | `/fs/home` | KEEP (unsure) | The home folder's path; the directory tree starts from `/fs/drives` instead. |

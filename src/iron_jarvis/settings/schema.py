@@ -133,7 +133,7 @@ class SettingDef:
             "placeholder": self.placeholder,
             "secret": False,
             "pattern": self.pattern,
-            "unset_ok": self.unset_ok,
+            **({"unset_ok": True} if self.unset_ok else {}),
             # Wave D review: the value a fresh install holds, so the Settings
             # page can say a folded expert row was CHANGED from it (absent =
             # not known: a device or profile row, a pattern row).
