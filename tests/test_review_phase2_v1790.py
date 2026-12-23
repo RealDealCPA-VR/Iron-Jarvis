@@ -471,18 +471,20 @@ class TestF2PrefixCacheCompactorAndAutoJudge:
         assert "2026-06-01" not in out_sys1
         assert "Tail A" not in out_sys1
         assert map_v1 in out_sys1
+        # `team_section` is static for the session and MUST remain in `system`!
+        assert "Team: 1 worker ready" in out_sys1
         assert TURN_CONTEXT_HEADER in out_m1[-1].content
         assert "2026-06-01" in out_m1[-1].content
 
-        # Turn 2: date, team_section, project_map, and query_tail all changed!
+        # Turn 2: date, project_map, and query_tail all changed (team_section static)!
         h2 = SimpleNamespace(
             today="2026-06-02",
             project_map=SimpleNamespace(text=map_v2),
             picked_skill=None,
-            team_section="Team: 2 workers busy",
+            team_section="Team: 1 worker ready",
             plan=SimpleNamespace(gate=frozenset()),
         )
-        sys2 = f"{base_rules}\n\n{today_block('2026-06-02')}\n\n{map_v2}\n\nTeam: 2 workers busy\n\nTail B"
+        sys2 = f"{base_rules}\n\n{today_block('2026-06-02')}\n\n{map_v2}\n\nTeam: 1 worker ready\n\nTail B"
         m2 = [
             LLMMessage(role="user", content="Fix the bug"),
             LLMMessage(role="assistant", content="Done."),
@@ -1292,6 +1294,7 @@ class TestF5LoopGuardsSearchOutlineMapVerifyAndTrust:
         from iron_jarvis.tools.base import Reversibility
         from iron_jarvis.tools.builtins import OWN_SOURCE_KEY
 
+        (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
         py_file = tmp_path / "service.py"
         py_file.write_text(
             "class Billing:\n"
@@ -1379,38 +1382,44 @@ class TestF5LoopGuardsSearchOutlineMapVerifyAndTrust:
         assert full.complete is True
         assert full.text.index("zzz_dirty.py") < full.text.index("aaa_docs/") < full.text.index("src/")
 
-    def test_verify_ts_syntax_and_optional_python_ruff(self, tmp_path: Path, monkeypatch):
+    def test_verify_ts_syntax_and_in_process_python_ast_no_ruff_subprocess(self, tmp_path: Path, monkeypatch):
         from iron_jarvis.core.procs import Result
         from iron_jarvis.harness import verify as V
 
-        py_bad = tmp_path / "undef.py"
-        py_bad.write_text("def f():\n    return missing_var\n", encoding="utf-8")
+        # Python per-edit check MUST be 100% in-process (never spawns ruff)!
+        proc_calls: list[list[str]] = []
 
-        monkeypatch.setattr(V.shutil, "which", lambda name: "/usr/bin/ruff" if name == "ruff" else None)
-        monkeypatch.setattr(
-            "iron_jarvis.core.procs.run",
-            lambda argv, **kw: Result(
-                returncode=1,
-                stdout=b"undef.py:2:12: F821 Undefined name `missing_var`\n",
-                stderr=b"",
-                timed_out=False,
-            ),
-        )
-        msg_bad = V.check_file(py_bad)
-        assert msg_bad is not None and "F821" in msg_bad
+        def _forbid_procs(argv, **kw):
+            proc_calls.append(list(argv))
+            raise AssertionError(f"verify.py must not spawn subprocess for .py: {argv}")
 
-        # Clean ruff -> exact PARSES string!
-        monkeypatch.setattr(
-            "iron_jarvis.core.procs.run",
-            lambda argv, **kw: Result(returncode=0, stdout=b"", stderr=b"", timed_out=False),
-        )
-        assert V.check_file(py_bad) == V.PARSES
+        monkeypatch.setattr("iron_jarvis.core.procs.run", _forbid_procs)
 
-        # Absent ruff -> exact PARSES string!
-        monkeypatch.setattr(V.shutil, "which", lambda name: None)
-        assert V.check_file(py_bad) == V.PARSES
+        py_ok = tmp_path / "ok.py"
+        py_ok.write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+        assert V.check_file(py_ok) == V.PARSES
+        assert proc_calls == []
+
+        # Catches SyntaxError in-process.
+        py_syn = tmp_path / "syn.py"
+        py_syn.write_text("def broken(:\n    pass\n", encoding="utf-8")
+        syn_msg = V.check_file(py_syn)
+        assert syn_msg is not None and "SyntaxError" in syn_msg
+
+        # Catches zero-false-positive AST bugs in-process (tuple assert, literal `is`).
+        py_ast = tmp_path / "ast_bug.py"
+        py_ast.write_text("def f(x):\n    assert (x, 'oops')\n", encoding="utf-8")
+        ast_msg = V.check_file(py_ast)
+        assert ast_msg is not None and "non-empty tuple" in ast_msg and "line 2" in ast_msg
+
+        py_is = tmp_path / "lit_is.py"
+        py_is.write_text("def f(x):\n    return x is 'abc'\n", encoding="utf-8")
+        is_msg = V.check_file(py_is)
+        assert is_msg is not None and "'is' with a literal" in is_msg and "line 2" in is_msg
+        assert proc_calls == []
 
         # TypeScript file: returns None cleanly when no checker is installed.
+        monkeypatch.setattr(V.shutil, "which", lambda name: None)
         ts_file = tmp_path / "broken.ts"
         ts_file.write_text("export function broken( { return 1 }\n", encoding="utf-8")
         assert V.check_file(ts_file) is None
@@ -1439,27 +1448,49 @@ class TestF5LoopGuardsSearchOutlineMapVerifyAndTrust:
     def test_own_source_path_coding_workspace_and_non_git_build_session(self, tmp_path: Path):
         from iron_jarvis.tools.builtins import OWN_SOURCE_KEY, ReadFileTool, own_source_path
 
-        src = tmp_path / "app.py"
+        # 1. Bare non-git client/notes folder (NO code manifest) MUST return False even in build: session!
+        bare = tmp_path / "client_notes"
+        bare.mkdir()
+        notes = bare / "notes.txt"
+        notes.write_text("client note\n", encoding="utf-8")
+        bare_py = bare / "script.py"
+        bare_py.write_text("print('hi')\n", encoding="utf-8")
+        assert own_source_path(bare, notes, coding_workspace=True) is False
+        assert own_source_path(bare, bare_py, coding_workspace=True) is False
+        assert own_source_path(bare, bare, coding_workspace=True) is False
+
+        # 2. Non-git code project WITH manifest (`pyproject.toml`): `.py` IS own_source in build:,
+        #    while plain `.txt` / `.md` notes STILL return False!
+        proj = tmp_path / "py_proj"
+        proj.mkdir()
+        (proj / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+        src = proj / "app.py"
         src.write_text("print('hi')\n", encoding="utf-8")
+        proj_notes = proj / "notes.txt"
+        proj_notes.write_text("client memo\n", encoding="utf-8")
 
         # Default behavior (plain chat): requires .git -> False.
-        assert own_source_path(tmp_path, src) is False
-        # Coding session (`coding_workspace=True`): True for normal code file inside workspace!
-        assert own_source_path(tmp_path, src, coding_workspace=True) is True
+        assert own_source_path(proj, src) is False
+        # Coding session (`coding_workspace=True`) + code manifest + .py -> True!
+        assert own_source_path(proj, src, coding_workspace=True) is True
+        # Plain .txt inside non-git code project -> STILL False (fenced/tainted)!
+        assert own_source_path(proj, proj_notes, coding_workspace=True) is False
         # Outside workspace: ALWAYS False.
-        assert own_source_path(tmp_path, tmp_path.parent / "other.py", coding_workspace=True) is False
+        assert own_source_path(proj, tmp_path / "other.py", coding_workspace=True) is False
         # .git path inside workspace: ALWAYS False.
-        assert own_source_path(tmp_path, tmp_path / ".git" / "HEAD", coding_workspace=True) is False
+        assert own_source_path(proj, proj / ".git" / "HEAD", coding_workspace=True) is False
 
-        # ReadFileTool sets OWN_SOURCE_KEY in build: session (non-git) but NOT in plain chat!
+        # ReadFileTool sets OWN_SOURCE_KEY in build: session (non-git code project) but NOT in plain chat
+        # and NOT for notes.txt!
         reader = ReadFileTool()
-        r_chat = asyncio.run(reader.execute({"path": "app.py"}, _tool_ctx(tmp_path, "chat")))
-        assert r_chat.ok is True
-        assert not r_chat.data.get(OWN_SOURCE_KEY)
+        r_chat = asyncio.run(reader.execute({"path": "app.py"}, _tool_ctx(proj, "chat")))
+        assert r_chat.ok is True and not r_chat.data.get(OWN_SOURCE_KEY)
 
-        r_build = asyncio.run(reader.execute({"path": "app.py"}, _tool_ctx(tmp_path, "build:s1")))
-        assert r_build.ok is True
-        assert r_build.data.get(OWN_SOURCE_KEY) is True
+        r_build = asyncio.run(reader.execute({"path": "app.py"}, _tool_ctx(proj, "build:s1")))
+        assert r_build.ok is True and r_build.data.get(OWN_SOURCE_KEY) is True
+
+        r_notes = asyncio.run(reader.execute({"path": "notes.txt"}, _tool_ctx(proj, "build:s1")))
+        assert r_notes.ok is True and not r_notes.data.get(OWN_SOURCE_KEY)
 
 
 # ---------------------------------------------------------------------------
@@ -1603,6 +1634,10 @@ class TestPhase2ReviewerMustFixes:
         # Both _context_window and _local_effective_window MUST be bounded to 32_768 (never 131_072)!
         assert CT._context_window(fake_d, "ollama", "qwen3:32b") == DEFAULT_OLLAMA_NUM_CTX
         assert CT._local_effective_window(fake_d, "ollama", "qwen3:32b") == DEFAULT_OLLAMA_NUM_CTX
+
+        # Explicit pin or measured envelope at 131_072 MUST NOT be clamped down to 32_768!
+        assert ad.requested_num_ctx(facts={"window": 131_072, "window_source": "pin"}) == 131_072
+        assert ad.requested_num_ctx(facts={"window": 131_072, "window_source": "measured"}) == 131_072
 
     def test_mf3_mf4_ollama_error_credential_scrub_and_gpt_oss_think_mapping(self):
         from iron_jarvis.providers.adapters.base import LLMMessage, ProviderError
@@ -1882,24 +1917,19 @@ class TestPhase2ReviewerMustFixes:
         assert "  L2 async def run" in syms
         assert "L5 def tail_fn" in syms
 
-    def test_mf12_verify_ruff_isolated_concise_and_node_ts_false_positives(self, tmp_path: Path, monkeypatch):
+    def test_mf12_verify_in_process_python_and_node_ts_false_positives(self, tmp_path: Path, monkeypatch):
         from iron_jarvis.core.procs import Result
         from iron_jarvis.harness import verify as V
 
+        # Python check is strictly in-process (never spawns ruff subprocess).
         py_ok = tmp_path / "ok.py"
         py_ok.write_text("x = 1\n", encoding="utf-8")
-        ruff_argvs: list[list[str]] = []
-
         monkeypatch.setattr(V.shutil, "which", lambda name: "/usr/bin/ruff" if name == "ruff" else None)
-
-        def fake_ruff(argv, **kw):
-            ruff_argvs.append(list(argv))
-            return Result(returncode=0, stdout=b"", stderr=b"", timed_out=False)
-
-        monkeypatch.setattr("iron_jarvis.core.procs.run", fake_ruff)
+        monkeypatch.setattr(
+            "iron_jarvis.core.procs.run",
+            lambda argv, **kw: (_ for _ in ()).throw(AssertionError(f"unexpected subprocess: {argv}")),
+        )
         assert V.check_file(py_ok) == V.PARSES
-        assert "--isolated" in ruff_argvs[0]
-        assert "--output-format=concise" in ruff_argvs[0]
 
         # Node TS fallback: unsupported syntax / ESM import error returns None (unverifiable, not broken),
         # and real syntax errors skip `(node:...)` warning lines to find the real line number!
@@ -1934,8 +1964,11 @@ class TestPhase2ReviewerMustFixes:
         from iron_jarvis.tools.base import ToolResult
         from iron_jarvis.tools.builtins import OWN_SOURCE_KEY, GrepTool, ReadFileTool
 
+        # Code project manifest enables coding_workspace=True for recognized code files only.
+        (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
         (tmp_path / "code.py").write_text("needle = 1\n", encoding="utf-8")
         (tmp_path / "client.rtf").write_text("{\\rtf1 needle text}\n", encoding="utf-8")
+        (tmp_path / "notes.txt").write_text("needle note\n", encoding="utf-8")
 
         # 1. Bare "build:" session_id MUST NOT qualify as coding workspace!
         reader = ReadFileTool()
@@ -1946,19 +1979,23 @@ class TestPhase2ReviewerMustFixes:
         o_bare = asyncio.run(outliner.execute({"path": "code.py"}, _tool_ctx(tmp_path, "build:")))
         assert o_bare.ok is True and not o_bare.data.get(OWN_SOURCE_KEY)
 
-        # 2. GrepTool on `.rtf` file OR directory matching `.rtf` in non-git build: session MUST NOT mark own_source!
+        # 2. GrepTool on `.rtf`, `.txt`, or directory matching them in non-git build: session MUST NOT mark own_source!
         grepper = GrepTool()
         g_file = asyncio.run(grepper.execute({"pattern": "needle", "path": "client.rtf"}, _tool_ctx(tmp_path, "build:s1")))
         assert g_file.ok is True and not g_file.data.get(OWN_SOURCE_KEY)
 
+        g_txt = asyncio.run(grepper.execute({"pattern": "needle", "path": "notes.txt"}, _tool_ctx(tmp_path, "build:s1")))
+        assert g_txt.ok is True and not g_txt.data.get(OWN_SOURCE_KEY)
+
         g_dir = asyncio.run(grepper.execute({"pattern": "needle", "path": "."}, _tool_ctx(tmp_path, "build:s1")))
         assert g_dir.ok is True and not g_dir.data.get(OWN_SOURCE_KEY)
 
-        # Grepping code.py alone in build:s1 DOES mark own_source!
+        # Grepping code.py alone in build:s1 (with manifest) DOES mark own_source!
         g_code = asyncio.run(grepper.execute({"pattern": "needle", "path": "code.py"}, _tool_ctx(tmp_path, "build:s1")))
         assert g_code.ok is True and g_code.data.get(OWN_SOURCE_KEY) is True
 
-        # 3. SandboxedShellTool with _isolate=True NEVER marks own_source=True!
+        # 3. SandboxedShellTool with _isolate=True NEVER marks own_source=True;
+        #    bare non-git folder without manifest NEVER marks own_source=True!
         shell_tool = SandboxedShellTool()
 
         async def _fake_run(args, ctx):
@@ -1969,6 +2006,11 @@ class TestPhase2ReviewerMustFixes:
         assert not s_iso.data.get(OWN_SOURCE_KEY)
         s_norm = asyncio.run(shell_tool.execute({"command": "echo hi"}, _tool_ctx(tmp_path, "build:s1")))
         assert s_norm.data.get(OWN_SOURCE_KEY) is True
+
+        bare_dir = tmp_path / "bare_client"
+        bare_dir.mkdir()
+        s_bare = asyncio.run(shell_tool.execute({"command": "echo hi"}, _tool_ctx(bare_dir, "build:s1")))
+        assert not s_bare.data.get(OWN_SOURCE_KEY)
 
     def test_nits_line_buf_cap_prefix_workspace_hash_and_project_map_git_sig(self, tmp_path: Path):
         from iron_jarvis.harness import project_map as PM
@@ -2016,7 +2058,26 @@ class TestPhase2ReviewerMustFixes:
         sig2 = PM._top_signature(tmp_path)
         assert sig1 is not None and sig2 is not None and sig1 != sig2
 
-        # NIT #4: tool-lines-v13580.json uses LF line endings (no CRLF).
+        # NIT #4: tool-lines-v13580.json parses as valid UTF-8 JSON containing file_outline
+        # (tolerant of Windows CI core.autocrlf=true checkout).
         fixture = Path(__file__).resolve().parents[1] / "dashboard" / "__tests__" / "fixtures" / "tool-lines-v13580.json"
-        assert b"\r\n" not in fixture.read_bytes()
+        parsed_fixture = json.loads(fixture.read_text(encoding="utf-8"))
+        assert "file_outline" in json.dumps(parsed_fixture)
+
+    def test_ci_regressions_thinking_loop_floor_and_read_dedup_local_gate(self, tmp_path: Path):
+        from iron_jarvis.daemon.chat_turn import TurnLoopGuard
+        from iron_jarvis.providers.adapters.base import StreamRepetitionDetector
+
+        # Thinking-channel loop detector allows <16k chars of synthetic/early reasoning
+        # (e.g. 3k-token test fixture), then aborts runaway reasoning past 16k chars!
+        think_det = StreamRepetitionDetector(
+            min_total_chars=StreamRepetitionDetector.THINKING_LOOP_MIN_CHARS
+        )
+        assert think_det.feed("Planning the module. " * 514) is False
+        assert think_det.feed("Planning the module. " * 400) is True
+
+        # TurnLoopGuard with enable_read_dedup=False (non-local / mock) never intercepts reads.
+        guard = TurnLoopGuard(workspace=tmp_path, enable_read_dedup=False)
+        asyncio.run(guard.observe("read_file", {"path": "a.py"}, ok=True, round_index=0))
+        assert guard.dedup_read("read_file", {"path": "a.py"}, round_index=1) is None
 

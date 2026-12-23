@@ -408,6 +408,10 @@ class StreamRepetitionDetector:
     MIN_REPEATS = 8
     MIN_LINE_CHARS = 12
     MAX_LINE_BUF = 4_096
+    #: Minimum accumulated thinking chars before aborting a reasoning-channel
+    #: repetition loop (~4k tokens: catches runaway VRAM hangs without false-
+    #: tripping normal/synthetic thinking preambles before a tool call).
+    THINKING_LOOP_MIN_CHARS = 16_384
     _CHECK_STRIDE = 40
 
     def __init__(
@@ -416,10 +420,13 @@ class StreamRepetitionDetector:
         min_repeats: int = MIN_REPEATS,
         min_chunk: int = MIN_CHUNK,
         max_chunk: int = MAX_CHUNK,
+        min_total_chars: int = 0,
     ) -> None:
         self._min_repeats = max(2, int(min_repeats))
         self._min_chunk = max(8, int(min_chunk))
         self._max_chunk = max(self._min_chunk, int(max_chunk))
+        self._min_total_chars = max(0, int(min_total_chars))
+        self._total_chars = 0
         self._tail = ""
         self._max_tail = self._max_chunk * self._min_repeats + self._CHECK_STRIDE
         self._since_check = 0
@@ -434,6 +441,7 @@ class StreamRepetitionDetector:
             return True
         if not text:
             return False
+        self._total_chars += len(text)
         # 1. Exact consecutive repeated-line check.
         self._line_buf += text
         if "\n" in self._line_buf:
@@ -448,7 +456,7 @@ class StreamRepetitionDetector:
                     continue
                 if norm == self._last_line:
                     self._line_streak += 1
-                    if self._line_streak >= self._min_repeats:
+                    if self._line_streak >= self._min_repeats and self._total_chars >= self._min_total_chars:
                         self.triggered = True
                         return True
                 else:
@@ -462,7 +470,11 @@ class StreamRepetitionDetector:
             self._tail = self._tail[-self._max_tail :]
         self._since_check += len(text)
         min_need = self._min_chunk * self._min_repeats
-        if len(self._tail) >= min_need and self._since_check >= self._CHECK_STRIDE:
+        if (
+            self._total_chars >= self._min_total_chars
+            and len(self._tail) >= min_need
+            and self._since_check >= self._CHECK_STRIDE
+        ):
             self._since_check = 0
             if self._has_repeated_chunk():
                 self.triggered = True

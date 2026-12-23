@@ -14,13 +14,13 @@ untouched so every existing prompt golden and prefix-cache test stays green.
 
 What stays byte-identical in ``system`` across turns of a local coding session:
   * core persona, environment, coding rules, dialect prompt, skill listing,
-    branch line, tool specs, and the session's **initial** project map.
+    branch line, ``team_section`` (static for the session), tool specs, and the
+    session's **initial** project map.
 
 What moves into a trailing context note on the newest user message:
   * ``today`` date line;
   * ``preview.prompt_line`` (active Browser pane URL);
   * ``picked_skill`` section;
-  * ``team_section``;
   * query-dependent tail (``_prompt.tail``);
   * refreshed ``project_map`` delta (when the workspace changed since turn 1,
     ``system`` keeps the initial map verbatim and only the delta rides at the
@@ -181,18 +181,9 @@ def _collect_dynamic_fragments(
     except Exception:  # noqa: BLE001
         pass
 
-    # 5. Per-turn model-team section (`harness.team_section`).
-    team_sec = str(getattr(harness, "team_section", "") or "")
-    if team_sec:
-        needle = "\n\n" + team_sec
-        out_sys, removed = _remove_once(out_sys, needle)
-        if not removed:
-            out_sys, removed = _remove_once(out_sys, team_sec)
-        if removed and team_sec.strip():
-            notes.append(team_sec.strip())
-
-    # 6. Project map: keep turn-1 initial map byte-identical in `system`, and
+    # 5. Project map: keep turn-1 initial map byte-identical in `system`, and
     # move only subsequent refreshes as a delta note on the user turn.
+    # (`team_section` stays static in `system` for the session.)
     _pm = getattr(harness, "project_map", None)
     cur_map = _pm if isinstance(_pm, str) else str(getattr(_pm, "text", "") or "")
     if cur_map:

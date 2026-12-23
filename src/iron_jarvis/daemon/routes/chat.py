@@ -6187,7 +6187,10 @@ async def chat_stream(
         if (_harness is not None and _is_local_prov(_active_prov))
         else None
     )
-    _loop_guard = _chat_turn.TurnLoopGuard(workspace=getattr(ctx, "workspace", None))
+    _loop_guard = _chat_turn.TurnLoopGuard(
+        workspace=getattr(ctx, "workspace", None),
+        enable_read_dedup=_is_local_prov(_active_prov),
+    )
     # CONVERSATION GRANTS (v1.312.0) — "Allow for this conversation", sent by
     # the page on every turn (`body.granted_tools`). Honoured ONLY for a tool
     # this turn armed or ask-armed by another path, through the ONE helper

@@ -3007,6 +3007,10 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
                                                         "paired computer's model (gone or not) is never on it",
         ("harness/night_forecast.py", "still_local"): "a yes or no before a planned start (may_pick_by_itself "
                                                       "first); no: it starts as it is set, never words",
+        # v1.790.0 (F2): silent internal AutoJudge sidecar selection — never shown
+        # to the user; fails closed to a normal approval card when gone or untrusted.
+        ("core/auto_approve.py", "AutoJudge._resolve_local_sidecar"): "silent internal sidecar selection; "
+                                                                      "fails closed to card, never words",
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.

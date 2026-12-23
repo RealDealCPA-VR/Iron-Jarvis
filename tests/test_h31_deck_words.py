@@ -1177,7 +1177,7 @@ def test_only_these_tools_declare_a_mark(platform):
     tool, every bridge among them, has both marks taken off by the registry."""
     assert _declaring(platform, "marks_own_words") == [
         "docx_edit", "excel_edit", "pdf_form_fill", "pptx_edit", "stack_apply"]
-    assert _declaring(platform, "marks_own_source") == ["grep", "kept_result_read", "read_file", "shell"]
+    assert _declaring(platform, "marks_own_source") == ["file_outline", "grep", "kept_result_read", "read_file", "shell"]
 
 
 def _handbook_bullet(lead: str) -> str:

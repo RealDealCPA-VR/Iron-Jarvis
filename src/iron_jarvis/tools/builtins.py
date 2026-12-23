@@ -731,21 +731,78 @@ def is_own_source(result: Any) -> bool:
     return isinstance(data, dict) and data.get(OWN_SOURCE_KEY) is True
 
 
+#: Root manifest files that identify a non-git folder as a real code project
+#: (as opposed to a bare client/notes folder).
+_CODE_PROJECT_MANIFESTS: frozenset[str] = frozenset({
+    "pyproject.toml",
+    "package.json",
+    "cargo.toml",
+    "go.mod",
+    "tsconfig.json",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "makefile",
+    "cmakelists.txt",
+    "composer.json",
+    "gemfile",
+})
+_CODE_PROJECT_SUFFIXES: frozenset[str] = frozenset({".sln", ".csproj"})
+
+#: Recognized source/config extensions eligible for ``own_source_path`` inside a
+#: non-git coding workspace (plain client notes like ``.txt``/``.md``/``.csv``/
+#: ``.doc*``/``.pdf``/``.rtf`` are NEVER marked ``own_source`` without ``.git``).
+_CODING_OWN_SOURCE_SUFFIXES: frozenset[str] = frozenset({
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".rs", ".go", ".java", ".c", ".cpp", ".h", ".hpp", ".cs",
+    ".rb", ".php", ".sh", ".css", ".scss", ".html", ".sql",
+    ".toml", ".json", ".yaml", ".yml", ".xml",
+})
+
+
+def _has_code_project_manifest(root: Path) -> bool:
+    """True when ``root`` contains an explicit code-project manifest file."""
+    try:
+        for entry in root.iterdir():
+            name_low = entry.name.lower()
+            if name_low in _CODE_PROJECT_MANIFESTS:
+                return True
+            if entry.suffix.lower() in _CODE_PROJECT_SUFFIXES:
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def own_source_path(workspace: Path, target: Path, *, coding_workspace: bool = False) -> bool:
     """Is ``target`` inside ``workspace`` (not under its ``.git``), with the
-    workspace either a Git repository (a ``.git`` folder or worktree file at
-    its root) or an explicit coding session workspace (``coding_workspace=True``,
-    passed ONLY when ``ctx.session_id.startswith("build:")`` for plain-text
-    code/search/shell reads — never for extracted office/PDF docs)?
+    workspace either:
+      * a Git repository (a ``.git`` folder or worktree file at its root), OR
+      * an explicit non-git code project in a coding session
+        (``coding_workspace=True``, passed ONLY for canonical ``build:<id>``
+        sessions) whose root holds a recognized code-project manifest
+        (:data:`_CODE_PROJECT_MANIFESTS` / ``.sln`` / ``.csproj``) AND, for file
+        targets, whose suffix is a recognized source/config extension
+        (:data:`_CODING_OWN_SOURCE_SUFFIXES`) — never bare non-git client/notes
+        folders or plain ``.txt``/``.md``/office documents.
     BLOCKING (stats): call it off the event loop. Never raises."""
     try:
         root = Path(workspace).resolve()
-        if not coding_workspace and not (root / ".git").exists():
-            return False
         resolved = Path(target).resolve()
         if resolved != root and not resolved.is_relative_to(root):
             return False
-        return ".git" not in resolved.relative_to(root).parts
+        if ".git" in resolved.relative_to(root).parts:
+            return False
+        if (root / ".git").exists():
+            return True
+        if not coding_workspace:
+            return False
+        if not _has_code_project_manifest(root):
+            return False
+        if resolved != root and not resolved.is_dir():
+            if resolved.suffix.lower() not in _CODING_OWN_SOURCE_SUFFIXES:
+                return False
+        return True
     except (OSError, ValueError):
         return False
 
@@ -1964,13 +2021,11 @@ def _plain_grep(
     return hits, truncated, unreadable, oversize
 
 
-def _grep_output_has_doc_file(output: str) -> bool:
-    """True when any matched file path in grep output has a suffix in
-    :data:`_DOC_EXTENSIONS` (e.g. ``.rtf``, ``.pdf``, ``.docx``). Used by
-    ``GrepTool.execute`` so grepping a coding workspace never marks document
-    matches as ``own_source=True``."""
+def _grep_output_paths(output: str) -> list[str]:
+    """Extract matched file paths from grep output lines."""
+    paths: list[str] = []
     if not output:
-        return False
+        return paths
     for line in output.splitlines():
         s = line.strip()
         if not s or s == "--" or s.startswith("[") or s == "No matches found.":
@@ -1981,10 +2036,26 @@ def _grep_output_has_doc_file(output: str) -> bool:
             m = re.match(r"^(.+?)-\d+-", s)
             if m:
                 rel = m.group(1)
-        suf = Path(rel.strip()).suffix.lower()
-        if suf in _DOC_EXTENSIONS:
-            return True
-    return False
+        paths.append(rel.strip())
+    return paths
+
+
+def _grep_output_has_doc_file(output: str) -> bool:
+    """True when any matched file path in grep output has a suffix in
+    :data:`_DOC_EXTENSIONS` (e.g. ``.rtf``, ``.pdf``, ``.docx``). Used by
+    ``GrepTool.execute`` so grepping a coding workspace never marks document
+    matches as ``own_source=True``."""
+    return any(Path(rel).suffix.lower() in _DOC_EXTENSIONS for rel in _grep_output_paths(output))
+
+
+def _grep_output_has_non_code_file(output: str) -> bool:
+    """True when any matched file path in grep output lacks a recognized
+    source/config suffix (:data:`_CODING_OWN_SOURCE_SUFFIXES`). Used for
+    non-git coding workspaces so matching ``.txt``/``.md``/notes stays fenced."""
+    return any(
+        Path(rel).suffix.lower() not in _CODING_OWN_SOURCE_SUFFIXES
+        for rel in _grep_output_paths(output)
+    )
 
 
 class GrepTool(Tool):
@@ -2075,6 +2146,9 @@ class GrepTool(Tool):
         from ..harness.command_env import is_build_call
 
         coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+        if base.is_dir() and coding_ws and not await asyncio.to_thread((Path(ctx.workspace) / ".git").exists):
+            if _grep_output_has_non_code_file(result.output or ""):
+                return result
         if await asyncio.to_thread(
             own_source_path, ctx.workspace, base, coding_workspace=coding_ws
         ):

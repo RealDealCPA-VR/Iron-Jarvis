@@ -264,12 +264,13 @@ class OllamaAdapter(OpenAIAdapter):
         self._native_endpoint = _native_chat_url(base_url) if base_url else ""
 
     # -- context window planning --------------------------------------------
-    def requested_num_ctx(self) -> int:
+    def requested_num_ctx(self, *, facts: dict[str, Any] | None = None) -> int:
         """The ``options.num_ctx`` this adapter will ask Ollama for.
 
         Priority:
           1. Explicit ``num_ctx`` passed to the adapter constructor;
-          2. User-pinned window (``facts["window_source"] == "pin"``);
+          2. User-pinned or measured window (``window_source`` in ``"pin"``,
+             ``"measured"``);
           3. Active loaded ``/api/ps`` ``context_length`` when larger than
              Ollama's 4,096 silent default (preserves loaded KV cache without
              forcing a VRAM reload);
@@ -281,13 +282,16 @@ class OllamaAdapter(OpenAIAdapter):
         """
         if self._explicit_num_ctx is not None:
             return max(OLLAMA_MIN_NUM_CTX, self._explicit_num_ctx)
-        facts: dict[str, Any] = {}
+        resolved_facts: dict[str, Any] = {}
         learned_ctx: int | None = None
-        if self._reply_budget is not None:
+        if isinstance(facts, dict):
+            resolved_facts = dict(facts)
+        elif self._reply_budget is not None:
             try:
-                facts = self._reply_budget.facts(self.model) or {}
+                resolved_facts = self._reply_budget.facts(self.model) or {}
             except Exception:  # noqa: BLE001
-                facts = {}
+                resolved_facts = {}
+        if self._reply_budget is not None:
             try:
                 from ..reply_budget import learned
 
@@ -295,12 +299,12 @@ class OllamaAdapter(OpenAIAdapter):
             except Exception:  # noqa: BLE001
                 learned_ctx = None
 
-        source = str(facts.get("window_source") or "").strip().lower()
-        win = _positive_int(facts.get("window"))
-        loaded_ctx = _positive_int(facts.get("loaded_ctx"))
-        show_max = _positive_int(facts.get("max_model_len"))
+        source = str(resolved_facts.get("window_source") or "").strip().lower()
+        win = _positive_int(resolved_facts.get("window"))
+        loaded_ctx = _positive_int(resolved_facts.get("loaded_ctx"))
+        show_max = _positive_int(resolved_facts.get("max_model_len"))
 
-        if source == "pin" and win is not None:
+        if source in ("pin", "measured") and win is not None:
             chosen = win
         elif loaded_ctx is not None and loaded_ctx > OLLAMA_SILENT_DEFAULT_CTX:
             chosen = loaded_ctx
@@ -671,7 +675,9 @@ class OllamaAdapter(OpenAIAdapter):
         raw_tool_calls: list[dict[str, Any]] = []
         final_meta: dict[str, Any] = {}
         text_loop = StreamRepetitionDetector()
-        think_loop = StreamRepetitionDetector()
+        think_loop = StreamRepetitionDetector(
+            min_total_chars=StreamRepetitionDetector.THINKING_LOOP_MIN_CHARS
+        )
         repetition_aborted = False
 
         async for line in resp.aiter_lines():

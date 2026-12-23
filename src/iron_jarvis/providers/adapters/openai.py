@@ -1273,7 +1273,9 @@ class OpenAIAdapter(LLMAdapter):
         saw_sse = False
         raw_tail: list[str] = []  # non-SSE body lines (the fallback below)
         text_loop = StreamRepetitionDetector()
-        think_loop = StreamRepetitionDetector()
+        think_loop = StreamRepetitionDetector(
+            min_total_chars=StreamRepetitionDetector.THINKING_LOOP_MIN_CHARS
+        )
         repetition_aborted = False
         async for line in resp.aiter_lines():
             s = line.strip()

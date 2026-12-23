@@ -23,10 +23,12 @@ the write — a check that cannot run says nothing or says it was skipped.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
 import tomllib
+import warnings
 from pathlib import Path
 
 #: A bigger file is not checked (a generated bundle, a data dump).
@@ -39,9 +41,8 @@ MAX_CHECK_BYTES = 2_000_000
 MAX_PY_CHECK_BYTES = 256 * 1024
 #: ``node --check`` is given this long.
 NODE_TIMEOUT_S = 10.0
-#: Fast TypeScript / Ruff checks are strictly capped at 2.0s.
+#: Fast TypeScript syntax checks are strictly capped at 2.0s.
 TS_TIMEOUT_S = 2.0
-RUFF_TIMEOUT_S = 2.0
 #: The message part of a failing line is cut to this.
 _MSG_MAX = 160
 
@@ -65,14 +66,52 @@ def _cut(text: str) -> str:
     return flat if len(flat) <= _MSG_MAX else flat[: _MSG_MAX - 1] + "…"
 
 
+def _check_python_ast(source: str, name: str) -> str | None:
+    """Fast, pure in-process Python AST sanity pass after ``compile()`` passes.
+
+    NEVER spawns any subprocess (project-level ``ruff`` runs once at turn
+    finish via ``harness/checkers.py``). Flags only zero-false-positive bugs
+    that are always mistakes in Python:
+      * ``assert (a, b)`` — non-empty tuple assertion test (always truthy);
+      * ``if (a, b):`` — non-empty tuple condition (always truthy);
+      * ``x is "s"`` / ``x is 123`` — identity check on a non-singleton literal.
+    Returns ``None`` when clean so callers emit exact :data:`PARSES`.
+    """
+    try:
+        tree = ast.parse(source, filename=name, mode="exec")
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assert) and isinstance(node.test, ast.Tuple) and len(node.test.elts) > 0:
+            where = f" at line {node.lineno}" if getattr(node, "lineno", None) else ""
+            return f"Check: assert test is a non-empty tuple{where} (always true)"
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Tuple) and len(node.test.elts) > 0:
+            where = f" at line {node.lineno}" if getattr(node, "lineno", None) else ""
+            return f"Check: if condition is a non-empty tuple{where} (always true)"
+        if isinstance(node, ast.Compare):
+            for op, comp in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(comp, ast.Constant):
+                    val = comp.value
+                    if val is not None and not isinstance(val, bool) and val is not Ellipsis:
+                        where = f" at line {node.lineno}" if getattr(node, "lineno", None) else ""
+                        op_word = "is" if isinstance(op, ast.Is) else "is not"
+                        return f"Check: '{op_word}' with a literal{where} (use '==' or '!=' instead)"
+    return None
+
+
 def _check_python(source: str, name: str) -> str:
     try:
-        compile(source, name, "exec", dont_inherit=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            compile(source, name, "exec", dont_inherit=True)
     except SyntaxError as exc:
         where = f" at line {exc.lineno}" if exc.lineno else ""
         return f"Check: {type(exc).__name__}{where}: {_cut(exc.msg)}"
     except ValueError as exc:  # a NUL byte in the source
         return f"Check: the file does not parse: {_cut(str(exc))}"
+    ast_err = _check_python_ast(source, name)
+    if ast_err:
+        return ast_err
     return PARSES
 
 
@@ -121,36 +160,6 @@ def _check_js(path: Path) -> str | None:
         kind, _, rest = msg.partition(":")
         return f"Check: {kind.strip()}{lineno}: {_cut(rest.strip() or msg)}"
     return f"Check: node --check failed{lineno}"
-
-
-def _check_python_ruff(path: Path) -> str | None:
-    """Optional fast Ruff check (``E9,F63,F7,F82`` — syntax & undefined-name
-    errors only) after Python ``compile()`` passes. Returns an error line ONLY
-    when ruff reports an issue; returns ``None`` if ruff is absent, clean,
-    timed out, or errored (so callers emit exact :data:`PARSES`)."""
-    ruff = shutil.which("ruff")
-    if not ruff:
-        return None
-    from ..core import procs
-
-    try:
-        res = procs.run(
-            [
-                ruff, "check", "--isolated", "--output-format=concise",
-                "--select", "E9,F63,F7,F82", "--no-fix", "--no-cache", "--quiet",
-                str(path),
-            ],
-            timeout=RUFF_TIMEOUT_S,
-        )
-    except OSError:
-        return None
-    if res.timed_out or res.returncode != 1:
-        return None
-    out = procs.text(res.stdout, encoding="utf-8") or procs.text(res.stderr, encoding="utf-8")
-    first = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
-    if not first:
-        return None
-    return f"Check: {_cut(first)}"
 
 
 def _check_ts(path: Path) -> str | None:
@@ -256,12 +265,7 @@ def check_file(path: str | Path) -> str | None:
         return None
     try:
         if suffix in PYTHON_SUFFIXES:
-            py_res = _check_python(source, p.name)
-            if py_res == PARSES:
-                ruff_err = _check_python_ruff(p)
-                if ruff_err:
-                    return ruff_err
-            return py_res
+            return _check_python(source, p.name)
         if suffix in JSON_SUFFIXES:
             return _check_json(source)
         if suffix in TOML_SUFFIXES:

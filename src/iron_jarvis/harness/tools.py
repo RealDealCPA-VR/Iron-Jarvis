@@ -1541,7 +1541,6 @@ class FileOutlineTool(Tool):
     risk_class = RiskClass.READ
     returns_untrusted_content = True
     marks_own_source = True
-    workspace_paths = ("path",)
     input_schema = {
         "type": "object",
         "properties": {

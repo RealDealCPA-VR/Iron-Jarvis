@@ -850,7 +850,9 @@ def _fit_turn_transcript(
     without mutating ``system``.
     """
     try:
-        window = _local_effective_window(d, provider, model)
+        window = _context_window(d, provider, model)
+        if not window:
+            window = _local_effective_window(d, provider, model)
         if not window or head <= 0:
             return msgs, system
         ratio = _history_ratio(d, provider, model)
@@ -10635,6 +10637,13 @@ async def _build_harness(
     _preview_active = bool(_preview_mod.current_preview())
     _vision_capable = _model_has_vision(d.platform, prov, mod)
     _has_team = (_session_team is not None) or (_team_mod.current() is not None)
+    if not _has_team:
+        try:
+            from ..agents.model_team import team_members as _model_team_members
+
+            _has_team = bool(await asyncio.to_thread(_model_team_members, d.platform))
+        except Exception:  # noqa: BLE001
+            _has_team = False
     turn = _mode.build(
         registry=d.platform.registry,
         permissions=d.platform.permissions,
@@ -11027,8 +11036,9 @@ class TurnLoopGuard:
        clear oscillation warning note to the tool result.
     """
 
-    def __init__(self, *, workspace: "Path | None" = None) -> None:
+    def __init__(self, *, workspace: "Path | None" = None, enable_read_dedup: bool = True) -> None:
         self._workspace = Path(workspace) if workspace else None
+        self._enable_read_dedup = bool(enable_read_dedup)
         # (name, args_key) -> (round_index, stat_stamp_or_None)
         self._read_seen: dict[tuple[str, str], tuple[int, tuple[int, int] | None]] = {}
         self._target_streaks: dict[tuple[str, str], int] = {}
@@ -11061,7 +11071,7 @@ class TurnLoopGuard:
     def dedup_read(self, name: str, args: Any, *, round_index: int) -> str | None:
         """Return a 1-line pointer when this exact read-only call already
         succeeded in an earlier round and workspace files are unchanged."""
-        if name not in _DEDUP_READ_TOOLS:
+        if not self._enable_read_dedup or name not in _DEDUP_READ_TOOLS:
             return None
         key = _repeat_key(name, args)
         rec = self._read_seen.get(key)
@@ -13340,7 +13350,14 @@ def _raw_context_window_source(d, provider: str, model: str) -> "tuple[int | Non
     return n, src
 
 
-def _adapter_requested_num_ctx(d, provider: str, model: str) -> "int | None":
+def _adapter_requested_num_ctx(
+    d,
+    provider: str,
+    model: str,
+    *,
+    raw_window: "int | None" = None,
+    raw_source: str = "",
+) -> "int | None":
     """Return ``adapter.requested_num_ctx()`` when the resolved adapter exposes
     one (e.g. :class:`OllamaAdapter`), else ``None``. Re-entrancy guarded."""
     if getattr(_CTX_REQ_GUARD, "active", False):
@@ -13360,7 +13377,43 @@ def _adapter_requested_num_ctx(d, provider: str, model: str) -> "int | None":
         fn = getattr(adapter, "requested_num_ctx", None)
         if not callable(fn):
             return None
-        val = fn()
+        from ..providers.adapters.ollama import OllamaAdapter
+
+        _rb = getattr(adapter, "_reply_budget", None)
+        _rb_facts: dict[str, Any] = {}
+        if _rb is not None and callable(getattr(_rb, "facts", None)):
+            try:
+                _got = _rb.facts(mod)
+                if isinstance(_got, dict):
+                    _rb_facts = _got
+            except Exception:  # noqa: BLE001
+                _rb_facts = {}
+        if (
+            isinstance(adapter, OllamaAdapter)
+            and not _rb_facts
+            and getattr(adapter, "_explicit_num_ctx", None) is None
+        ):
+            facts: dict[str, Any] = {}
+            if raw_window is not None:
+                facts["window"] = raw_window
+            if raw_source:
+                facts["window_source"] = raw_source
+            fleet = getattr(getattr(d, "platform", None), "fleet", None)
+            sampler = getattr(getattr(d, "platform", None), "fleet_sampler", None)
+            if fleet is not None and mod:
+                try:
+                    from ..fleet.windows import probed_entry_details
+
+                    details = probed_entry_details(fleet, sampler, prov, mod)
+                    if details.get("loaded_ctx"):
+                        facts["loaded_ctx"] = details["loaded_ctx"]
+                    if details.get("max_model_len"):
+                        facts["max_model_len"] = details["max_model_len"]
+                except Exception:  # noqa: BLE001
+                    pass
+            val = fn(facts=facts)
+        else:
+            val = fn()
         if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             return val
         return None
@@ -13378,12 +13431,15 @@ def _context_window_source(d, provider: str, model: str) -> "tuple[int | None, s
 
     v1.790.0 (F1): when the active adapter exposes ``requested_num_ctx()``
     (e.g. ``OllamaAdapter`` capping a cold model's ``/api/show`` 131k max down
-    to the ``options.num_ctx = 32_768`` actually sent to Ollama), bound any
-    known window by ``req_ctx`` so planners never exceed the real request room
-    (while keeping unprobed ``None`` as ``None`` for existing contracts)."""
+    to the ``options.num_ctx = 32_768`` actually sent to Ollama), bound an
+    unpinned/unmeasured window by ``req_ctx`` so planners never exceed the real
+    request room (while honoring explicit pins, measured envelopes, loaded
+    ``/api/ps`` rooms, and keeping unprobed ``None`` as ``None``)."""
     n, src = _raw_context_window_source(d, provider, model)
-    if n is not None:
-        req_ctx = _adapter_requested_num_ctx(d, provider, model)
+    if n is not None and src not in ("pin", "measured"):
+        req_ctx = _adapter_requested_num_ctx(
+            d, provider, model, raw_window=n, raw_source=src,
+        )
         if req_ctx is not None:
             if src == "learned":
                 return min(n, req_ctx), src
@@ -13405,13 +13461,9 @@ def _local_effective_window(d, provider: str, model: str) -> "int | None":
     verbatim (so ``None`` stays ``None``). For local providers
     (:func:`is_local_provider`), resolves a concrete window so
     ``_fit_turn_transcript`` and ``ReplySummary`` never silently become no-ops,
-    and bounds Ollama models to ``adapter.requested_num_ctx()`` (honoring pin,
-    loaded > 4k, rescuing 4k/cold, and never exceeding ``options.num_ctx`` even
+    honors user pins and measured envelopes, and bounds cold Ollama models to
+    ``adapter.requested_num_ctx()`` (never exceeding ``options.num_ctx`` even
     when cold ``/api/show`` advertises 131k). Never raises."""
-    try:
-        win, src = _raw_context_window_source(d, provider, model)
-    except Exception:  # noqa: BLE001
-        win, src = None, "default"
     try:
         from ..providers.local import is_local_provider
 
@@ -13419,10 +13471,18 @@ def _local_effective_window(d, provider: str, model: str) -> "int | None":
             getattr(getattr(getattr(d, "platform", None), "config", None), "default_provider", "") or ""
         )
         if not is_local_provider(eff_prov):
-            return win
+            return _context_window(d, provider, model)
     except Exception:  # noqa: BLE001
+        return _context_window(d, provider, model)
+    try:
+        win, src = _raw_context_window_source(d, provider, model)
+    except Exception:  # noqa: BLE001
+        win, src = None, "default"
+    if win and src in ("pin", "measured"):
         return win
-    req_ctx = _adapter_requested_num_ctx(d, provider, model)
+    req_ctx = _adapter_requested_num_ctx(
+        d, provider, model, raw_window=win, raw_source=src,
+    )
     if req_ctx is not None:
         if src == "learned" and win:
             return min(win, req_ctx)
@@ -17459,7 +17519,10 @@ async def run_chat_turn(
         if (_harness is not None and _is_local_prov(_active_prov))
         else None
     )
-    _loop_guard = TurnLoopGuard(workspace=getattr(ctx, "workspace", None))
+    _loop_guard = TurnLoopGuard(
+        workspace=getattr(ctx, "workspace", None),
+        enable_read_dedup=_is_local_prov(_active_prov),
+    )
     # ACCEPT EDITS / AUTO (v1.406.0 part 2, core/auto_approve): this lane
     # cannot show a card, so under either posture it runs only what the RULES
     # pass and refuses the rest in words — never the model judge (it must not

@@ -2033,7 +2033,7 @@ def build(
         window=window,
         preview_active=preview_active,
         vision_capable=vision_capable,
-        has_team=has_team,
+        has_team=bool(has_team or lead),
     )
     plan = plan_tools(
         registry, permissions, dialect, family=family, stream=stream,
@@ -2046,12 +2046,12 @@ def build(
     if lead and not plan_mode and plan.gate & HELPER_TARGETS:
         full_plan = plan
         # v1.707.5: the workers' set — the same plan in Jarvis's own names
-        # (``generic`` hides nothing), so only the dialect's hiding differs.
+        # (``generic`` hides nothing; workers run on their own models rather
+        # than the lead's local profile), so only the dialect's hiding differs.
         worker_gate = plan_tools(
             registry, permissions, _dialects.DIALECTS["generic"], family=family, stream=stream,
             low_trust=low_trust, local_only=local_only, tool_ceiling=tool_ceiling,
             extra=extra, plugins=plugins, plan_mode=plan_mode, ask_user=ask_user, asked=asked,
-            **_local_kw,
         ).gate
         plan = plan_tools(
             registry, permissions, dialect, family=family, stream=stream,
