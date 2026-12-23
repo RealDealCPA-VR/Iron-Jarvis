@@ -6658,10 +6658,12 @@ async def chat_stream(
         _cap_met: "dict[str, Any] | None" = None
         # v1.392.0 / v1.790.0 (F2): a coding session's reply summarizes its own
         # older rounds past ~90% of the model's window (harness/reply_summary).
-        # Disabled when CheckpointCompactor is active on local coding turns so
-        # local turns never run a duplicate LLM summary call or mutate system.
+        # When CheckpointCompactor is active on local coding turns, normal turns
+        # (< 2 compactions) skip ReplySummary completely to preserve KV-cache
+        # stability; only marathon turns (>= 2 compactions) hand off to
+        # ReplySummary (and once active, bypass _compactor so indices never collide).
         _reply_summary = None
-        if _coding_session and _harness is not None and _compactor is None:
+        if _coding_session and _harness is not None:
             from ...harness.reply_summary import ReplySummary as _ReplySummary
             from ...harness.rewind import _naive_utc
 
@@ -6751,7 +6753,12 @@ async def chat_stream(
                 # reply's record keep everything). Its call is billed on the
                 # receipt and drawn on the Timeline. None: as before.
                 _eff_msgs, _eff_system = msgs, system
-                if _reply_summary is not None:
+                _allow_reply_summary = _reply_summary is not None and (
+                    _compactor is None
+                    or _compactor.compactions >= 2
+                    or bool(_reply_summary.summary)
+                )
+                if _allow_reply_summary:
                     _sum_calls: list[tuple[Any, float]] = []
                     # v1.392.0 review: RACED against Stop like every other
                     # slow stage of a named turn (`_prep_step` — its rule
@@ -6794,13 +6801,18 @@ async def chat_stream(
                 final_resp = None
                 # v1.499.3: the tool definitions sent beside it are priced
                 # too. MIRROR NOTE (lock-step): chat_turn's round call.
-                _comp_before = _compactor.compactions if _compactor is not None else 0
+                _active_compactor = (
+                    _compactor
+                    if (_compactor is not None and not (_reply_summary is not None and _reply_summary.summary))
+                    else None
+                )
+                _comp_before = _active_compactor.compactions if _active_compactor is not None else 0
                 _send, _send_system = _fit_turn_transcript(
                     d, _eff_msgs, _eff_system, provider_choice, model_choice, head=_head,
                     tools=tool_specs,
-                    **({"compactor": _compactor} if _compactor is not None else {}),
+                    **({"compactor": _active_compactor} if _active_compactor is not None else {}),
                 )
-                if _compactor is not None and _compactor.compactions > _comp_before:
+                if _active_compactor is not None and _active_compactor.compactions > _comp_before:
                     _loop_guard.on_compaction()
                 _call_t0 = time.perf_counter()  # v1.390.0: this call's start (Timeline)
 
@@ -9686,9 +9698,14 @@ async def chat_stream(
                 _reply_summary.apply(msgs, system, _head) if _reply_summary is not None
                 else (msgs, system)
             )
+            _fin_compactor = (
+                _compactor
+                if (_compactor is not None and not (_reply_summary is not None and _reply_summary.summary))
+                else None
+            )
             _send, _send_system = _fit_turn_transcript(
                 d, _fin_msgs, _fin_system, provider_choice, model_choice, head=_head,
-                **({"compactor": _compactor} if _compactor is not None else {}),
+                **({"compactor": _fin_compactor} if _fin_compactor is not None else {}),
             )
             # v1.387.0: never the no-tools nudge after a turn that ENDED on a
             # cut-off reply (lock-step: chat_turn).

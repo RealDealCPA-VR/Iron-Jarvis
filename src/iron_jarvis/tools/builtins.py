@@ -774,7 +774,7 @@ def _has_code_project_manifest(root: Path) -> bool:
     return False
 
 
-def own_source_path(workspace: Path, target: Path, *, coding_workspace: bool = False) -> bool:
+def own_source_path(workspace: Path, target: Path, coding_workspace: bool = False) -> bool:
     """Is ``target`` inside ``workspace`` (not under its ``.git``), with the
     workspace either:
       * a Git repository (a ``.git`` folder or worktree file at its root), OR
@@ -912,9 +912,8 @@ class ReadFileTool(Tool):
         from ..harness.command_env import is_build_call
 
         coding_ws = is_build_call(getattr(ctx, "session_id", ""))
-        if await asyncio.to_thread(
-            own_source_path, ctx.workspace, target, coding_workspace=coding_ws
-        ):
+        _own_args = (ctx.workspace, target, True) if coding_ws else (ctx.workspace, target)
+        if await asyncio.to_thread(own_source_path, *_own_args):
             return _as_own_source(result)
         return result
 
@@ -2149,9 +2148,8 @@ class GrepTool(Tool):
         if base.is_dir() and coding_ws and not await asyncio.to_thread((Path(ctx.workspace) / ".git").exists):
             if _grep_output_has_non_code_file(result.output or ""):
                 return result
-        if await asyncio.to_thread(
-            own_source_path, ctx.workspace, base, coding_workspace=coding_ws
-        ):
+        _own_args = (ctx.workspace, base, True) if coding_ws else (ctx.workspace, base)
+        if await asyncio.to_thread(own_source_path, *_own_args):
             return _as_own_source(result)
         return result
 

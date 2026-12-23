@@ -367,9 +367,8 @@ class SandboxedShellTool(Tool):
         from ..harness.command_env import is_build_call
 
         coding_ws = is_build_call(getattr(ctx, "session_id", ""))
-        if await asyncio.to_thread(
-            own_source_path, ctx.workspace, ctx.workspace, coding_workspace=coding_ws
-        ):
+        _own_args = (ctx.workspace, ctx.workspace, True) if coding_ws else (ctx.workspace, ctx.workspace)
+        if await asyncio.to_thread(own_source_path, *_own_args):
             return _as_own_source(result)
         return result
 

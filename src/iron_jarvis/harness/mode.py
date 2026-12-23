@@ -328,6 +328,8 @@ def plan_tools(
     candidates: list[str] = []
     if _use_local_profile(provider, window):
         base: list[str] = list(LOCAL_PLAN_MODE_TOOLS if plan_mode else LOCAL_CODING_TOOLS)
+        if not local_only:
+            base.append("web_fetch")
         if vision_capable:
             base.append("view_image")
         if preview_active:
@@ -1604,13 +1606,18 @@ class HarnessTurn:
         if t.args.get("paths") is not None:
             return None
         cap = self.tool_message_chars
-        from ..tools.builtins import _WINDOW_KEYS
+        from pathlib import Path as _Path
+
+        from ..tools.builtins import _CODING_OWN_SOURCE_SUFFIXES, _WINDOW_KEYS
 
         has_window_key = any(t.args.get(k) is not None for k in _WINDOW_KEYS)
+        raw_path = str(t.args.get("path") or "").strip()
+        is_code_target = _Path(raw_path).suffix.lower() in _CODING_OWN_SOURCE_SUFFIXES if raw_path else False
         local_bare = (
             self.is_local
             and self.plan.dialect.id in ("generic", "qwen")
             and not has_window_key
+            and is_code_target
         )
         if not has_window_key and not local_bare:
             return None

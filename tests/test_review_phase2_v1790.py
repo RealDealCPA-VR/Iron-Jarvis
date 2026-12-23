@@ -786,12 +786,21 @@ class TestF3SlimToolsPromptedGuidedAndThink:
         assert "file_outline" in local_gate
         assert "read_file" in local_gate
         assert "edit_file" in local_gate
+        assert "web_fetch" in local_gate  # included when local_only=False
         assert "multi_edit" not in local_gate
         assert "apply_patch" not in local_gate
         assert "notebook_edit" not in local_gate
         assert "view_image" not in local_gate
         assert "page_open" not in local_gate
         assert "delegate" not in local_gate
+
+        # Under local_only=True, web_fetch is excluded from local coding profile.
+        local_only_plan = plan_tools(
+            reg, perms, dialect,
+            family="generic", stream=True, ask_user=True,
+            provider="ollama", window=16_384, local_only=True,
+        )
+        assert "web_fetch" not in set(local_only_plan.gate)
 
         # Enable vision + preview + team on local -> gated tools appear.
         local_rich = plan_tools(
@@ -1035,10 +1044,16 @@ class TestF4DialectAndEditingFriction:
         t_local.tool_message_chars = 6_000
         t_local.is_local = True
 
-        # Bare read_file on local -> numbered=True + windowed max_chars!
+        # Bare read_file on local for code files -> numbered=True + windowed max_chars!
         out = t_local.translate_calls([ToolCall(id="1", name="read_file", arguments={"path": "big.py"})])
         assert out[0].arguments["numbered"] is True
         assert out[0].arguments["max_chars"] == 6_000 - READ_NOTE_ROOM
+
+        # Prose/doc files (.md/.txt) stay un-windowed on bare read_file so large
+        # documents spill cleanly through kept_results with dynamic kept_result_read.
+        out_doc = t_local.translate_calls([ToolCall(id="1b", name="read_file", arguments={"path": "long.md"})])
+        assert "numbered" not in out_doc[0].arguments
+        assert "max_chars" not in out_doc[0].arguments
 
         # Multi-file `paths` read is NOT broken by single-file numbered/max_chars defaults.
         out_multi = t_local.translate_calls([ToolCall(id="2", name="read_file", arguments={"paths": ["a.py", "b.py"]})])
@@ -1694,10 +1709,13 @@ class TestPhase2ReviewerMustFixes:
         assert secret_tok not in str(exc2.value)
         assert "[key hidden]" in str(exc2.value)
 
-    def test_mf5_reply_summary_disabled_when_compactor_active_in_stream_lane(self):
+    def test_mf5_reply_summary_marathon_handoff_preserves_compactor_kv_cache(self):
         root = Path(__file__).resolve().parents[1]
         rc = (root / "src" / "iron_jarvis" / "daemon" / "routes" / "chat.py").read_text(encoding="utf-8").replace("\r\n", "\n")
-        assert "if _coding_session and _harness is not None and _compactor is None:" in rc
+        # Normal local coding turns (< 2 compactions) skip ReplySummary completely;
+        # marathon turns (>= 2 compactions) hand off cleanly and bypass _compactor once active.
+        assert "_compactor.compactions >= 2" in rc
+        assert "not (_reply_summary is not None and _reply_summary.summary)" in rc
 
     def test_mf6_compactor_ignores_read_errors_counts_fixed_tokens_and_handles_second_compaction(self):
         from iron_jarvis.harness.compactor import CheckpointCompactor, build_checkpoint_text
@@ -2080,4 +2098,35 @@ class TestPhase2ReviewerMustFixes:
         guard = TurnLoopGuard(workspace=tmp_path, enable_read_dedup=False)
         asyncio.run(guard.observe("read_file", {"path": "a.py"}, ok=True, round_index=0))
         assert guard.dedup_read("read_file", {"path": "a.py"}, round_index=1) is None
+
+    def test_ci_regression_own_source_path_positional_monkeypatch_compatible(self, tmp_path: Path, monkeypatch):
+        from iron_jarvis.harness.tools import FileOutlineTool
+        from iron_jarvis.sandbox.shell_tool import SandboxedShellTool
+        from iron_jarvis.tools import builtins as B
+        from iron_jarvis.tools.base import ToolResult
+
+        (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+        (tmp_path / "app.py").write_text("def hello():\n    return 42\n", encoding="utf-8")
+
+        # Monkeypatch own_source_path with positional-only `lambda *_a: False` (no **kw!).
+        monkeypatch.setattr(B, "own_source_path", lambda *_a: False)
+
+        for sid in ("chat", "build:s1"):
+            r = asyncio.run(B.ReadFileTool().execute({"path": "app.py"}, _tool_ctx(tmp_path, sid)))
+            assert r.ok is True and "def hello" in r.output and not r.data.get(B.OWN_SOURCE_KEY)
+
+            g = asyncio.run(B.GrepTool().execute({"pattern": "hello", "path": "app.py"}, _tool_ctx(tmp_path, sid)))
+            assert g.ok is True and not g.data.get(B.OWN_SOURCE_KEY)
+
+            o = asyncio.run(FileOutlineTool().execute({"path": "app.py"}, _tool_ctx(tmp_path, sid)))
+            assert o.ok is True and not o.data.get(B.OWN_SOURCE_KEY)
+
+            sh = SandboxedShellTool()
+
+            async def _fake_run(args, ctx):
+                return ToolResult(ok=True, output="ok", data={})
+
+            sh._run = _fake_run  # type: ignore[method-assign]
+            s = asyncio.run(sh.execute({"command": "echo hi"}, _tool_ctx(tmp_path, sid)))
+            assert s.ok is True and not s.data.get(B.OWN_SOURCE_KEY)
 
