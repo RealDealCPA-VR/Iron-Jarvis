@@ -802,50 +802,88 @@ def _disclosed_reason(reason: str, serving_provider: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# THINKING (v1.323.0) — a local model's `<think>…</think>` block is REASONING,
-# not answer. Many local reasoning models (DeepSeek-R1 distills, Qwen3, QwQ…)
-# served through an OpenAI-compatible endpoint write it inline at the very
-# start of the reply. Split HERE, once, so both chat lanes, every agent run and
-# every one-shot caller see the answer alone and the reasoning as display-only
-# `thinking` frames / `LLMResponse.thinking`. Only a LEADING block counts (after
-# optional whitespace): a `<think>` later in a reply is the model talking ABOUT
-# the tag and stays text. An unterminated block (the model ran out of tokens
-# while still thinking) is ALL thinking — the answer is then honestly empty.
+# THINKING (v1.323.0 / v1.790.0) — a local model's leading reasoning block is
+# REASONING, not answer. Supports `<think>…</think>`, `<thought>…</thought>`,
+# `<reasoning>…</reasoning>`, and OpenAI Harmony channels
+# (`<|channel|>analysis<|message|>…<|end|>[<|start|>assistant]<|channel|>final<|message|>`).
+# Split HERE, once, so both chat lanes, every agent run and every one-shot
+# caller see the answer alone and the reasoning as display-only `thinking`
+# frames / `LLMResponse.thinking`. Only a LEADING block counts (after optional
+# whitespace): a tag later in a reply is the model talking ABOUT the tag and
+# stays text. An unterminated block (the model ran out of tokens while still
+# thinking) is ALL thinking — the answer is then honestly empty.
 # ---------------------------------------------------------------------------
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
+_HARMONY_END = "<|end|>"
+_HARMONY_FINAL = "<|channel|>final<|message|>"
+_HARMONY_FINAL_PREFIXES: tuple[str, ...] = (
+    "<|start|>assistant<|channel|>final<|message|>",
+    _HARMONY_FINAL,
+)
+#: ``(open_tag, close_tag, is_harmony)`` — leading reasoning block formats.
+_THINK_PAIRS: tuple[tuple[str, str, bool], ...] = (
+    ("<think>", "</think>", False),
+    ("<thought>", "</thought>", False),
+    ("<reasoning>", "</reasoning>", False),
+    ("<|channel|>analysis<|message|>", _HARMONY_END, True),
+    ("<|start|>assistant<|channel|>analysis<|message|>", _HARMONY_END, True),
+)
 
 
 def split_think_text(text: str) -> tuple[str, str] | None:
-    """``(thinking, answer)`` when ``text`` opens with a ``<think>`` block, else
-    ``None`` (leave the text alone). The non-streamed twin of
+    """``(thinking, answer)`` when ``text`` opens with a reasoning block
+    (``<think>``, ``<thought>``, ``<reasoning>``, or OpenAI Harmony analysis
+    channel), else ``None`` (leave the text alone). The non-streamed twin of
     :class:`ThinkSplitter` — the two agree on every input."""
     if not isinstance(text, str):
         return None
     body = text.lstrip()
-    if not body.startswith(_THINK_OPEN):
+    matched: tuple[str, str, bool] | None = None
+    for open_tag, close_tag, is_harmony in _THINK_PAIRS:
+        if body.startswith(open_tag):
+            matched = (open_tag, close_tag, is_harmony)
+            break
+    if matched is None:
         return None
-    body = body[len(_THINK_OPEN):]
-    end = body.find(_THINK_CLOSE)
-    if end < 0:
+    open_tag, close_tag, is_harmony = matched
+    body = body[len(open_tag):]
+    if not is_harmony:
+        end = body.find(close_tag)
+        if end < 0:
+            return body, ""
+        return body[:end], body[end + len(close_tag):].lstrip()
+    # Harmony: closed by `<|end|>` or directly by `<|channel|>final<|message|>`.
+    end_idx = body.find(_HARMONY_END)
+    final_idx = body.find(_HARMONY_FINAL)
+    if end_idx < 0 and final_idx < 0:
         return body, ""
-    return body[:end], body[end + len(_THINK_CLOSE):].lstrip()
+    if final_idx >= 0 and (end_idx < 0 or final_idx < end_idx):
+        return body[:final_idx], body[final_idx + len(_HARMONY_FINAL):].lstrip()
+    thought = body[:end_idx]
+    rest = body[end_idx + len(_HARMONY_END):].lstrip()
+    for hdr in _HARMONY_FINAL_PREFIXES:
+        if rest.startswith(hdr):
+            rest = rest[len(hdr):].lstrip()
+            break
+    return thought, rest
 
 
 class ThinkSplitter:
     """Streaming twin of :func:`split_think_text`: fed text deltas in order,
     returns ``[(kind, piece), ...]`` with ``kind`` ``"thinking"`` or ``"text"``.
 
-    Tags split across deltas are handled by holding back only what could
-    still be the start of a tag: before the first visible character, a prefix
-    of ``<think>``; inside the block, a suffix that could open ``</think>``.
-    Whitespace between ``</think>`` and the answer is dropped, as the
-    non-streamed split drops it. :meth:`flush` releases what is held at the
-    end of the stream."""
+    Supports ``<think>``, ``<thought>``, ``<reasoning>``, and OpenAI Harmony
+    analysis/final channel tags split arbitrarily across deltas. Holds back
+    only what could still be a tag prefix; whitespace between a closing tag
+    and the answer is dropped, matching :func:`split_think_text` byte for byte.
+    :meth:`flush` releases what is held at the end of the stream."""
 
     def __init__(self) -> None:
-        self._state = "start"  # start | think | answer
+        self._state = "start"  # start | think | post_harmony | answer
         self._buf = ""
+        self._close_tags: tuple[str, ...] = (_THINK_CLOSE,)
+        self._is_harmony = False
         self._trim = False  # drop leading whitespace of the answer
 
     def feed(self, text: str) -> list[tuple[str, str]]:
@@ -858,35 +896,77 @@ class ThinkSplitter:
         self._buf += text
         if self._state == "start":
             body = self._buf.lstrip()
-            if not body or _THINK_OPEN.startswith(body):
-                return out  # still undecided: nothing visible, or a tag prefix
-            if not body.startswith(_THINK_OPEN):
+            if not body:
+                return out
+            matched = next(
+                ((o, c, h) for o, c, h in _THINK_PAIRS if body.startswith(o)),
+                None,
+            )
+            if matched is None:
+                if any(o.startswith(body) for o, _c, _h in _THINK_PAIRS):
+                    return out  # still a valid prefix of an opening tag
                 self._state = "answer"
                 held, self._buf = self._buf, ""
                 self._emit_answer(held, out)
                 return out
+            open_tag, close_tag, is_harmony = matched
             self._state = "think"
-            self._buf = body[len(_THINK_OPEN):]
-        # state == "think"
-        end = self._buf.find(_THINK_CLOSE)
-        if end >= 0:
-            if end:
-                out.append(("thinking", self._buf[:end]))
-            rest = self._buf[end + len(_THINK_CLOSE):]
+            self._is_harmony = is_harmony
+            self._close_tags = (close_tag, _HARMONY_FINAL) if is_harmony else (close_tag,)
+            self._buf = body[len(open_tag):]
+        if self._state == "think":
+            earliest_idx = -1
+            earliest_tag = ""
+            for tag in self._close_tags:
+                idx = self._buf.find(tag)
+                if idx >= 0 and (earliest_idx < 0 or idx < earliest_idx):
+                    earliest_idx = idx
+                    earliest_tag = tag
+            if earliest_idx >= 0:
+                if earliest_idx:
+                    out.append(("thinking", self._buf[:earliest_idx]))
+                rest = self._buf[earliest_idx + len(earliest_tag):]
+                self._buf = ""
+                if self._is_harmony and earliest_tag == _HARMONY_END:
+                    self._state = "post_harmony"
+                    self._buf = rest
+                else:
+                    self._state = "answer"
+                    self._trim = True
+                    self._emit_answer(rest, out)
+                    return out
+            else:
+                keep = 0
+                for tag in self._close_tags:
+                    for n in range(min(len(tag) - 1, len(self._buf)), 0, -1):
+                        if tag.startswith(self._buf[-n:]):
+                            if n > keep:
+                                keep = n
+                            break
+                ready = self._buf[: len(self._buf) - keep]
+                self._buf = self._buf[len(self._buf) - keep:]
+                if ready:
+                    out.append(("thinking", ready))
+                return out
+        if self._state == "post_harmony":
+            body = self._buf.lstrip()
+            if not body:
+                return out
+            hdr = next((h for h in _HARMONY_FINAL_PREFIXES if body.startswith(h)), None)
+            if hdr is not None:
+                rest = body[len(hdr):]
+                self._buf = ""
+                self._state = "answer"
+                self._trim = True
+                self._emit_answer(rest, out)
+                return out
+            if any(h.startswith(body) for h in _HARMONY_FINAL_PREFIXES):
+                return out  # still a prefix of a Harmony final-channel header
             self._buf = ""
             self._state = "answer"
             self._trim = True
-            self._emit_answer(rest, out)
+            self._emit_answer(body, out)
             return out
-        keep = 0
-        for n in range(min(len(_THINK_CLOSE) - 1, len(self._buf)), 0, -1):
-            if _THINK_CLOSE.startswith(self._buf[-n:]):
-                keep = n
-                break
-        ready = self._buf[: len(self._buf) - keep]
-        self._buf = self._buf[len(self._buf) - keep:]
-        if ready:
-            out.append(("thinking", ready))
         return out
 
     def _emit_answer(self, text: str, out: list[tuple[str, str]]) -> None:
@@ -904,6 +984,10 @@ class ThinkSplitter:
             return []
         if self._state == "think":
             return [("thinking", held)]
+        if self._state == "post_harmony":
+            self._state = "answer"
+            body = held.lstrip()
+            return [("text", body)] if body else []
         if self._state == "start":
             # Never became a block: what was held is the answer (whitespace,
             # or a lone "<thi" the model really wrote).
@@ -2673,8 +2757,34 @@ class ModelRouter:
         return self.manager.get("mock"), "auto", True, None
 
     # -- execution helpers -------------------------------------------------
+    @staticmethod
+    def _think_kw(adapter: Any, think: bool | str | None) -> dict[str, Any]:
+        """Forward ``think`` only when explicitly set AND supported by the
+        adapter (e.g. :class:`OllamaAdapter`), keeping every other adapter and
+        test double byte-identical."""
+        if think is None:
+            return {}
+        try:
+            import inspect
+
+            sig = inspect.signature(adapter.complete)
+            if "think" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return {"think": think}
+        except Exception:  # noqa: BLE001
+            pass
+        return {}
+
     async def _timed_complete(
-        self, adapter: LLMAdapter, *, system, messages, tools, reasoning: str = ""
+        self,
+        adapter: LLMAdapter,
+        *,
+        system,
+        messages,
+        tools,
+        reasoning: str = "",
+        think: bool | str | None = None,
     ) -> LLMResponse:
         """Run a completion and, on SUCCESS, feed the observed latency into the
         per-(provider,model) EWMA so Auto can prefer the faster of two equally-
@@ -2687,6 +2797,7 @@ class ModelRouter:
         resp = await adapter.complete(
             system=_system, messages=_messages, tools=tools,
             **({"reasoning": reasoning} if reasoning else {}),
+            **self._think_kw(adapter, think),
         )
         try:
             _routing.LATENCY.record(adapter.provider, adapter.model, self._clock() - t0)
@@ -2708,6 +2819,7 @@ class ModelRouter:
     async def _attempt_with_retry(
         self, adapter: LLMAdapter, *, system, messages, tools, deadline: float,
         reasoning: str = "",
+        think: bool | str | None = None,
     ) -> LLMResponse:
         """First attempt + up to 2 SAME-ADAPTER retries on a transient blip.
 
@@ -2720,7 +2832,7 @@ class ModelRouter:
             try:
                 return await self._timed_complete(
                     adapter, system=system, messages=messages, tools=tools,
-                    reasoning=reasoning,
+                    reasoning=reasoning, think=think,
                 )
             except Exception as exc:  # noqa: BLE001 — classified below
                 if not is_transient_error(exc) or attempt >= 2:
@@ -2767,6 +2879,7 @@ class ModelRouter:
         task_class: str | None = None,
         reasoning: str = "",
         pin: bool = False,
+        think: bool | str | None = None,
     ) -> RouteResult:
         # AUTO ROUTING: only when the resolved provider is the "auto" pseudo-
         # provider (the user selected Auto). Any other path is byte-for-byte the
@@ -2938,7 +3051,7 @@ class ModelRouter:
         try:
             response = await self._attempt_with_retry(
                 adapter, system=system, messages=messages, tools=tools, deadline=deadline,
-                reasoning=applied,
+                reasoning=applied, think=think,
             )
             self.health.record_success(adapter.provider)
             # It answered: the next call within the trust window skips the
@@ -3214,6 +3327,7 @@ class ModelRouter:
         deadline: float,
         retry: bool,
         reasoning: str = "",
+        think: bool | str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream a SINGLE candidate adapter, yielding its raw frames.
 
@@ -3228,6 +3342,17 @@ class ModelRouter:
         :meth:`_timed_complete`) it is a single straight pass-through."""
         # v1.263.0: the level rides only when set (byte-identical otherwise).
         _kw: dict[str, Any] = {"reasoning": reasoning} if reasoning else {}
+        if think is not None:
+            try:
+                import inspect
+
+                sig = inspect.signature(adapter.stream)
+                if "think" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    _kw["think"] = think
+            except Exception:  # noqa: BLE001
+                pass
         # v1.323.0: every attempt's frames go through the `<think>` splitter
         # (a fresh one per attempt), and only an ANSWER frame commits the
         # attempt — a `thinking` frame is display-only (`_is_answer_frame`).
@@ -3334,6 +3459,7 @@ class ModelRouter:
         task_class: str | None = None,
         reasoning: str = "",
         pin: bool = False,
+        think: bool | str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Token-streaming twin of :meth:`complete` (FX-01).
 
@@ -3505,7 +3631,7 @@ class ModelRouter:
         try:
             async for frame in self._stream_one(
                 adapter, system=system, messages=messages, tools=tools,
-                deadline=deadline, retry=True, reasoning=applied,
+                deadline=deadline, retry=True, reasoning=applied, think=think,
             ):
                 # v1.323.0: a `thinking` frame is display-only and commits
                 # nothing — only an answer frame closes the failover window.

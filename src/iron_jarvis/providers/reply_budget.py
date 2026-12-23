@@ -562,8 +562,8 @@ CUT_OFF_NOTES_MAX = 2
 #: that keeps being cut still reaches an end.
 CUT_OFF_TOTAL_MAX = 8
 #: The tools a note offers for writing the rest of a file, in the order named
-#: (the real names and the Claude dialect's; only the ARMED ones are named).
-_PART_TOOLS = ("edit_file", "apply_patch", "multi_edit", "Edit", "MultiEdit")
+#: (the real names, Qwen's ``edit``, and the Claude dialect's; only the ARMED ones are named).
+_PART_TOOLS = ("edit_file", "edit", "apply_patch", "multi_edit", "Edit", "MultiEdit")
 #: A turn that can write a file at all (only then does the note say how to
 #: write a large one in parts).
 _WRITE_TOOLS = ("write_file", "Write", *_PART_TOOLS)

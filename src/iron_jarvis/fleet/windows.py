@@ -158,4 +158,41 @@ def probed_window(registry: Any, sampler: Any, provider: str, model: str) -> int
         return None
 
 
-__all__ = ["probed_window"]
+def probed_entry_details(registry: Any, sampler: Any, provider: str, model: str) -> dict[str, int | None]:
+    """Cached probe details for ``(provider, model)``: ``loaded_ctx`` (active
+    ``context_length`` when loaded, e.g. Ollama ``/api/ps``) and
+    ``max_model_len`` (probed model max, e.g. Ollama ``/api/show`` or vLLM).
+    Pure cached read; never a request; never raises."""
+    out: dict[str, int | None] = {"loaded_ctx": None, "max_model_len": None}
+    try:
+        if registry is None or sampler is None:
+            return out
+        wanted = str(model or "").strip()
+        if not wanted:
+            return out
+        from .registry import FleetRegistry
+
+        node_id = FleetRegistry._node_id_for(provider)
+        if not node_id:
+            return out
+        node = registry.get(node_id)
+        if node is None or not getattr(node, "enabled", True) or getattr(node, "parent_id", ""):
+            return out
+        snap = _snapshot(sampler, node)
+        if snap is None:
+            return out
+        entry = _entry_for(getattr(snap, "models", None) or [], [wanted])
+        if entry is None:
+            return out
+        ctx = getattr(entry, "context_length", None)
+        if getattr(entry, "loaded", False) and isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+            out["loaded_ctx"] = ctx
+        mml = getattr(entry, "max_model_len", None)
+        if isinstance(mml, int) and not isinstance(mml, bool) and mml > 0:
+            out["max_model_len"] = mml
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+__all__ = ["probed_window", "probed_entry_details"]

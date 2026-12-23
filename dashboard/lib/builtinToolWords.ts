@@ -148,6 +148,7 @@ export const BUILTIN_CARD_WORDS: Readonly<Record<string, string>> = {
   "excel_trace": "trace how a number is built",
   "exit_plan_mode": "start working on this plan",
   "extract_pdf": "read a file",
+  "file_outline": "check a file's outline",
   "file_search": "search your drives",
   "files_move": "move several files at once",
   "find_capability": "look up what Iron Jarvis can do",

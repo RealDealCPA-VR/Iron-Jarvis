@@ -70,6 +70,7 @@ def default_permissions() -> dict[str, str]:
         "apply_patch": "allow",
         "notebook_edit": "allow",
         "glob": "allow",
+        "file_outline": "allow",
         "plan_update": "allow",
         "mcp_list_resources": "allow",
         "mcp_read_resource": "allow",

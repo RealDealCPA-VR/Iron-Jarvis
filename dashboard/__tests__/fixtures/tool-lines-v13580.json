@@ -492,6 +492,10 @@
       "ok": "presented its plan for approval",
       "failed": "tried a plan for approval and it failed"
     },
+    "file_outline": {
+      "ok": "checked a file's outline",
+      "failed": "tried a file outline and it failed"
+    },
     "files_move": {
       "ok": "moved several files at once",
       "failed": "tried a move of several files and it failed"

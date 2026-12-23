@@ -362,7 +362,14 @@ class SandboxedShellTool(Tool):
             return result
         if not result.ok and not (result.output or "").strip():
             return _as_own_source(result)  # our own refusal words only
-        if await asyncio.to_thread(own_source_path, ctx.workspace, ctx.workspace):
+        if bool(args.get("_isolate")):
+            return result
+        from ..harness.command_env import is_build_call
+
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+        if await asyncio.to_thread(
+            own_source_path, ctx.workspace, ctx.workspace, coding_workspace=coding_ws
+        ):
             return _as_own_source(result)
         return result
 

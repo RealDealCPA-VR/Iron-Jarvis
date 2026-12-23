@@ -81,6 +81,7 @@ PASS_RULES: dict[str, str] = {
     "edit_in_folder": "it edits a file inside this folder",
     "bookkeeping": "it updates the step list, a skill or its own notes",
     "test_command": "it runs the project's tests",
+    "check_command": "it runs a read-only syntax, type, or lint check",
     "own_programs": "it reads or stops a program this session started",
     "helpers": "it hands work to a helper",
     # The owner, 2026-12-04: in a coding session, everyday git and GitHub work
@@ -696,6 +697,362 @@ def is_test_command(command: str, *, posix: "bool | None" = None) -> bool:
         return _plain_test_words(text)
     except Exception:  # noqa: BLE001 — cannot tell ⇒ not a known test
         return False
+
+
+#: Options that make a linter/checker mutate files, load arbitrary configs/
+#: plugins, write build artifacts/reports, or execute external tools.
+_UNSAFE_CHECK_OPTS = frozenset({
+    "--fix", "--unsafe-fixes", "--fix-only", "--watch", "-w", "--add-noqa",
+    "--fix-dry-run", "--fix-type", "--output-file", "-o", "--install-types",
+    "--non-interactive", "--format", "-f", "--write", "--init",
+    "-c", "--config", "--config-file", "--rulesdir", "--plugin", "--parser",
+    "--resolve-plugins-relative-to", "--cache-location", "--shadow-file",
+    "--junit-xml", "-p", "--project", "--outdir", "--tsbuildinfofile",
+    "--generatetrace", "-b", "--build", "--target-dir", "--manifest-path",
+    "-z", "-overlay", "-modfile", "-mod", "-compiler", "-ldflags",
+    "-gcflags", "-asmflags", "-gccgoflags", "-pkgdir", "-work",
+    "-vettool", "--vettool", "--python-executable",
+})
+#: Normalized Go flag names (Go's ``flag`` package treats ``--flag`` identically
+#: to ``-flag``) that execute programs, mutate files, or override build config.
+_UNSAFE_GO_FLAGS = frozenset({
+    "vettool", "toolexec", "exec", "o", "c", "overlay", "modfile", "mod",
+    "compiler", "ldflags", "gcflags", "asmflags", "gccgoflags", "pkgdir", "work",
+})
+#: Setup / config files whose edits invalidate deterministic check-command passes.
+_CHECK_SETUP_FILES: tuple[str, ...] = (
+    "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "tsconfig.json",
+    "eslint.config", ".eslintrc", "cargo.toml", ".cargo/", "go.mod", "build.rs",
+)
+#: Python startup/shadow files that could be imported by ``python -m py_compile``
+#: when ``-I`` (isolated mode) is not passed.
+_PY_SHADOW_FILES: tuple[str, ...] = (
+    "py_compile.py", "sitecustomize.py", "usercustomize.py",
+)
+
+
+def _extract_check_programs(words: list[str]) -> tuple[list[str], str, list[str], list[str]] | None:
+    """Return ``(all_progs, target_prog, rest, rest_low)`` for a check command,
+    or ``None`` if the prefix structure is unsafe/unknown."""
+    if not words:
+        return None
+    lowered = [w.lower() for w in words]
+    progs: list[str] = []
+    idx = 0
+    prog = _program(words[0])
+    if not prog:
+        return None
+    progs.append(prog)
+    # Peel optional `uv run` prefix (strictly with no extra uv flags in between).
+    if prog == "uv":
+        if len(words) < 3 or lowered[1] != "run":
+            return None
+        idx = 2
+        prog = _program(words[idx])
+        if not prog:
+            return None
+        progs.append(prog)
+    # Also record inner `tsc` for `pnpm exec tsc ...` so planted-binary checks
+    # verify BOTH `pnpm` and `tsc`.
+    rest = words[idx + 1 :]
+    rest_low = lowered[idx + 1 :]
+    if prog == "pnpm" and len(rest_low) >= 2 and rest_low[0] == "exec":
+        inner = _program(rest[1])
+        if inner:
+            progs.append(inner)
+    return progs, prog, rest, rest_low
+
+
+def _has_unsafe_check_opt(words_low: list[str], *, allow_mypy_dev_null_cache: bool = False) -> bool:
+    """True when any argument in ``words_low`` carries an unsafe check option."""
+    skip_next = False
+    for i, w in enumerate(words_low):
+        if skip_next:
+            skip_next = False
+            if w == "/dev/null":
+                continue
+            return True
+        opt = w.split("=", 1)[0]
+        if opt in _UNSAFE_TEST_OPTS or opt.startswith(_UNSAFE_TEST_OPT_PREFIXES):
+            return True
+        if opt == "--cache-dir":
+            if allow_mypy_dev_null_cache:
+                if w == "--cache-dir=/dev/null":
+                    continue
+                if w == "--cache-dir" and i + 1 < len(words_low) and words_low[i + 1] == "/dev/null":
+                    skip_next = True
+                    continue
+            return True
+        if opt in _UNSAFE_CHECK_OPTS or opt.endswith("-report"):
+            return True
+        if not opt.startswith("--") and len(opt) >= 2 and opt[:2] in ("-z", "-o", "-c", "-p", "-b", "-f", "-w"):
+            return True
+    return False
+
+
+def _tsc_noemit_safe(tsc_low: list[str]) -> bool:
+    """True when ``--noEmit`` is unambiguously enabled (never ``false``)."""
+    saw_noemit = False
+    for i, tok in enumerate(tsc_low):
+        if tok == "--noemit":
+            if i + 1 < len(tsc_low) and tsc_low[i + 1] == "false":
+                return False
+            saw_noemit = True
+        elif tok.startswith("--noemit="):
+            val = tok.split("=", 1)[1]
+            if val != "true":
+                return False
+            saw_noemit = True
+    return saw_noemit
+
+
+def _check_words_safe(words: list[str]) -> bool:
+    """Validate one shell reading of a read-only syntax/type/lint check command.
+
+    Covers:
+      * ``pnpm [run] typecheck``
+      * ``tsc --noEmit ...`` / ``pnpm exec tsc --noEmit ...``
+      * ``[uv run] ruff check ...`` (strictly read-only: no ``--fix`` / config)
+      * ``cargo check ...`` (never ``cargo build`` / ``cargo run``)
+      * ``go vet ...`` and multi-package ``go build ./...`` (never single-pkg binary emit)
+      * ``[uv run] python|python3|py [-I] -m py_compile <files...>``
+      * read-only ``ProjectCheckers`` invocations (``mypy``, ``eslint``)
+
+    Strictly leaves ``npm run build``, ``npm run lint``, ``make docs``, and
+    ``cargo build`` undecided so existing AutoJudge pins stay intact."""
+    if not words:
+        return False
+    first = words[0]
+    if _ASSIGN_WORD.match(first) or first.lower() in ("set", "export", "setx", "env") or first.lower().startswith("$env:"):
+        return False
+    extracted = _extract_check_programs(words)
+    if extracted is None:
+        return False
+    _progs, prog, rest, rest_low = extracted
+
+    # Apply unsafe-option sweep across ALL branches (allowing exact
+    # `--cache-dir /dev/null` / `--cache-dir=/dev/null` strictly for `mypy`).
+    if _has_unsafe_check_opt(rest_low, allow_mypy_dev_null_cache=(prog == "mypy")):
+        return False
+
+    # Allow `--cache-dir /dev/null` only for mypy's own ProjectCheckers invocation.
+    def _all_inside(args: list[str], *, allow_dev_null_cache: bool = False) -> bool:
+        skip_next = False
+        for a in args:
+            if skip_next:
+                skip_next = False
+                if a == "/dev/null":
+                    continue
+            if allow_dev_null_cache and a == "--cache-dir":
+                skip_next = True
+                continue
+            if allow_dev_null_cache and a == "--cache-dir=/dev/null":
+                continue
+            if _leaves_folder(a):
+                return False
+        return True
+
+    # 1. `pnpm typecheck` / `pnpm run typecheck` / `pnpm exec tsc --noEmit ...`
+    if prog == "pnpm":
+        if not rest_low:
+            return False
+        if rest_low == ["typecheck"] or rest_low == ["run", "typecheck"]:
+            return True
+        if len(rest_low) >= 3 and rest_low[0] == "exec" and _program(rest[1]) == "tsc":
+            tsc_args = rest[2:]
+            tsc_low = rest_low[2:]
+            return _tsc_noemit_safe(tsc_low) and _all_inside(tsc_args)
+        return False
+
+    # 2. `tsc --noEmit ...`
+    if prog == "tsc":
+        return _tsc_noemit_safe(rest_low) and _all_inside(rest)
+
+    # 3. `ruff check ...` (strictly read-only)
+    if prog == "ruff":
+        if not rest_low or rest_low[0] != "check":
+            return False
+        return _all_inside(rest[1:])
+
+    # 4. `cargo check ...` (NEVER `cargo build` or `cargo run`)
+    if prog == "cargo":
+        if not rest_low or rest_low[0] != "check":
+            return False
+        return _all_inside(rest[1:])
+
+    # 5. `go vet ...` or multi-package `go build ./...` (never emits a binary into cwd)
+    if prog == "go":
+        if not rest_low:
+            return False
+        # Go's `flag` package treats `--flag` identically to `-flag`; block both.
+        for tok in rest_low[1:]:
+            if tok.startswith("-"):
+                flag_name = tok.lstrip("-").split("=", 1)[0]
+                if flag_name in _UNSAFE_GO_FLAGS:
+                    return False
+        sub = rest_low[0]
+        if sub == "vet":
+            return _all_inside(rest[1:])
+        if sub == "build":
+            targets = [a for a in rest[1:] if not a.startswith("-")]
+            if not targets:
+                return False
+            # Only multi-package `./...` / `./sub/...` targets avoid writing a binary into cwd.
+            if not all(t == "./..." or (t.startswith("./") and t.endswith("/...")) for t in targets):
+                return False
+            return _all_inside(rest[1:])
+        return False
+
+    # 6. `python [-I] -m py_compile <files...>` (reject `-` stdin hang & flags after py_compile)
+    if prog in ("python", "python3", "py"):
+        p_idx = 0
+        if rest_low and rest_low[0] == "-i":
+            p_idx = 1
+        if len(rest_low) >= p_idx + 3 and rest_low[p_idx] == "-m" and rest_low[p_idx + 1] == "py_compile":
+            files = rest[p_idx + 2 :]
+            if not files or any(f == "-" or f.startswith("-") for f in files):
+                return False
+            return _all_inside(files)
+        return False
+
+    # 7. Read-only `mypy` (e.g. ProjectCheckers invocation)
+    if prog == "mypy":
+        return _all_inside(rest, allow_dev_null_cache=True)
+
+    # 8. Read-only `eslint` (never `--fix`, `--config`, `--plugin`, `--rulesdir`, etc.)
+    if prog == "eslint":
+        return _all_inside(rest)
+
+    return False
+
+
+def _py_compile_isolated(words: list[str]) -> bool:
+    """True when a ``python -m py_compile`` reading explicitly passed ``-I``."""
+    extracted = _extract_check_programs(words)
+    if extracted is None:
+        return False
+    _progs, prog, _rest, rest_low = extracted
+    return prog in ("python", "python3", "py") and bool(rest_low) and rest_low[0] == "-i"
+
+
+def is_check_command(
+    command: str,
+    *,
+    workspace: "Path | None" = None,
+    folders: "Iterable[Path]" = (),
+    changed: "Iterable[str]" = (),
+) -> bool:
+    """True for a single, read-only syntax / type / lint check command with no
+    shell metacharacters, redirection, unsafe flags, outside-folder paths,
+    unsafe Python shadow files, build.rs execution risk, or planted local
+    binaries in ``workspace`` / ``folders``. Never raises."""
+    try:
+        text = str(command or "").strip()
+        if not text or len(text) > MAX_READ_ONLY_CHARS or "\n" in text:
+            return False
+        if ">" in _REDIRECT_DUP.sub("", text):
+            return False
+        if any(ch in _UNSAFE_TEST_CHARS or ch in "<>;&|(){}\n" for ch in text):
+            return False
+        if _BACKSLASH_ESCAPE.search(text):
+            return False
+        if command_destructive(text) or command_sends(text):
+            return False
+        readings = _readings(text)
+        if readings is None:
+            return False
+        progs: set[str] = set()
+        target_prog = ""
+        for words in readings:
+            if not _check_words_safe(words):
+                return False
+            extracted = _extract_check_programs(words)
+            if extracted is None:
+                return False
+            p_list, t_prog, _rest, _rest_low = extracted
+            progs.update(p_list)
+            target_prog = t_prog
+
+        check_dirs: list[Path] = []
+        if workspace is not None:
+            check_dirs.append(Path(workspace))
+        for f in folders or ():
+            if f is not None:
+                pf = Path(f)
+                if pf not in check_dirs:
+                    check_dirs.append(pf)
+
+        # Check planted binaries in BOTH workspace and cwd for BOTH outer & inner programs.
+        for folder in check_dirs:
+            for prog in progs:
+                for ext in _planted_exts():
+                    try:
+                        if (folder / f"{prog}{ext}").exists():
+                            return False
+                    except OSError:
+                        return False
+
+        # `python -m py_compile` without `-I`: fail closed if shadow startup files exist or changed.
+        if target_prog in ("python", "python3", "py") and not all(_py_compile_isolated(w) for w in readings):
+            for folder in check_dirs:
+                for shadow in _PY_SHADOW_FILES:
+                    try:
+                        if (folder / shadow).exists():
+                            return False
+                    except OSError:
+                        return False
+            for item in changed or ():
+                low = str(item or "").replace("\\", "/").lower()
+                if any(low == s or low.endswith("/" + s) for s in _PY_SHADOW_FILES):
+                    return False
+
+        # `cargo check` compiles & executes `build.rs` (at root OR inside a
+        # Cargo workspace member): fail closed when any `build.rs` exists and
+        # any `.rs` file was changed this turn.
+        if target_prog == "cargo":
+            has_build_rs = False
+            for folder in check_dirs:
+                try:
+                    if (
+                        (folder / "build.rs").exists()
+                        or any(folder.glob("*/build.rs"))
+                        or any(folder.glob("*/*/build.rs"))
+                    ):
+                        has_build_rs = True
+                        break
+                except OSError:
+                    return False
+            if has_build_rs and any(str(item or "").lower().endswith(".rs") for item in (changed or ())):
+                return False
+
+        return True
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
+def check_command_call(
+    name: str,
+    args: Any,
+    workspace: "Path | None",
+    *,
+    changed: "Iterable[str]" = (),
+) -> bool:
+    """Validate a command tool call for :func:`is_check_command`, enforcing
+    ``workspace is not None``, lexical + resolved ``cwd`` confinement inside
+    ``workspace``, and planted-binary checks in both folders."""
+    if name not in COMMAND_TOOLS or not isinstance(args, dict):
+        return False
+    if workspace is None:
+        return False
+    folders: list[Path] = [Path(workspace)]
+    cwd = args.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        if _leaves_folder(cwd.strip()) or not _inside(cwd, workspace):
+            return False
+        folders.append(Path(workspace) / cwd.strip())
+    elif cwd not in (None, ""):
+        return False
+    return is_check_command(command_of(args), workspace=workspace, folders=folders, changed=changed)
 
 
 # --------------------------------------------------------------------------- #
@@ -1461,6 +1818,13 @@ def _classify(name, args, *, mode, tool, workspace, forced, low_trust, quarantin
             if setup_touched(cmd, changed):
                 return Verdict(JUDGE, JUDGE_RULE)
             return Verdict(PASS, "test_command")
+        if check_command_call(name, args, workspace, changed=changed):
+            if setup_touched(cmd, changed) or any(
+                any(w in str(item or "").replace("\\", "/").lower() for w in _CHECK_SETUP_FILES)
+                for item in (changed or ())
+            ):
+                return Verdict(JUDGE, JUDGE_RULE)
+            return Verdict(PASS, "check_command")
         return Verdict(JUDGE, JUDGE_RULE)
     if _acts_for_you(name, tool):
         return Verdict(ASK, "acts_for_you")
@@ -1626,6 +1990,11 @@ class AutoJudge:
     #: WHY a call was kept, per (tool, args_hash): the rule name its card
     #: carries (:data:`JUDGE_KEPT_RULES`). Only for an answer that was "ask".
     kept: dict = field(default_factory=dict)
+    #: Optional separate sidecar/utility provider + model for judging local
+    #: turns without evicting the active coding server's KV cache (v1.790.0).
+    sidecar_provider: str = ""
+    sidecar_model: str = ""
+    config: Any = None
 
     async def judge(self, tool: str, redacted_args: Any, args_hash: str) -> str:
         key = (str(tool), str(args_hash))
@@ -1643,25 +2012,95 @@ class AutoJudge:
         rule = self.kept.get((str(tool), str(args_hash)), JUDGE_ASKED_RULE)
         return rule if rule in JUDGE_KEPT_RULES else JUDGE_ASKED_RULE
 
+    def _resolve_local_sidecar(self) -> "tuple[str, str] | None":
+        """Pick an allowed separate sidecar/utility provider for a local turn,
+        or ``None`` when no distinct, policy-compliant sidecar is configured."""
+        sp = str(self.sidecar_provider or "").strip()
+        sm = str(self.sidecar_model or "").strip()
+        if not sp and self.config is not None:
+            for p_attr, m_attr in (
+                ("auto_judge_provider", "auto_judge_model"),
+                ("judge_provider", "judge_model"),
+                ("utility_provider", "utility_model"),
+            ):
+                cand = str(getattr(self.config, p_attr, "") or "").strip()
+                if cand:
+                    sp = cand
+                    sm = str(getattr(self.config, m_attr, "") or "").strip()
+                    break
+        if not sp or _is_mock(sp):
+            return None
+        # Must be a DISTINCT provider so we never evict the single-slot local
+        # coding server's KV cache with JUDGE_SYSTEM.
+        if sp.lower() == str(self.provider or "").strip().lower():
+            return None
+        mgr = getattr(self.router, "manager", None)
+        if mgr is not None:
+            try:
+                if not mgr.available(sp):
+                    return None
+            except Exception:  # noqa: BLE001
+                return None
+        # Strictly enforce Local only / stays_on_this_network!
+        try:
+            from ..providers import egress as _egress
+
+            if _egress.current_scope().on:
+                if not _egress.stays_on_this_network(sp, mgr, self.config, sm):
+                    return None
+        except Exception:  # noqa: BLE001 — fail closed on scope check failure
+            return None
+        return sp, sm
+
     async def _judge(self, tool: str, redacted_args: Any) -> "tuple[str, str]":
         if self.router is None or not str(self.provider or "").strip() or _is_mock(self.provider):
             return "ask", JUDGE_SILENT_RULE
         if self.calls >= self.max_calls:
             return "ask", JUDGE_LIMIT_RULE
+
+        target_provider = self.provider
+        target_model = self.model or None
+        extra_kw: dict[str, Any] = {}
+
+        from ..providers.local import is_local_provider
+
+        if is_local_provider(self.provider):
+            sidecar = self._resolve_local_sidecar()
+            if sidecar is None:
+                # Single-slot local server holding the active coding KV cache:
+                # do NOT send JUDGE_SYSTEM and evict the prefix; fail closed
+                # to a card and let deterministic PASS_RULES / session grants
+                # handle routine commands.
+                return "ask", JUDGE_SILENT_RULE
+            target_provider, sm = sidecar
+            target_model = sm or None
+            if is_local_provider(target_provider):
+                try:
+                    import inspect
+
+                    sig = inspect.signature(self.router.complete)
+                    if "think" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    ):
+                        extra_kw["think"] = False
+                except Exception:  # noqa: BLE001
+                    pass
+
         self.calls += 1
         from ..providers.adapters.base import LLMMessage
 
         try:
             async with asyncio.timeout(self.timeout_s):
                 route = await self.router.complete(
-                    provider=self.provider, model=self.model or None,
+                    provider=target_provider, model=target_model,
                     system=JUDGE_SYSTEM,
                     messages=[LLMMessage(role="user", content=judge_prompt(
                         self.request, tool, redacted_args,
                         first=self.first_request, reply=self.last_reply,
                         folder=self.folder,
                     ))],
-                    tools=[], session_id=None, pin=True,
+                    tools=[], session_id=None, pin=True, **extra_kw,
                 )
         except Exception as exc:  # noqa: BLE001 — fail closed (a Stop's cancel still propagates)
             log.warning("auto approve: the judge did not answer for %s (%s)", tool, type(exc).__name__)

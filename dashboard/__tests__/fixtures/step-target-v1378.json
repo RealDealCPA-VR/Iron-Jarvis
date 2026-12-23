@@ -8,6 +8,7 @@
     "excel_profile",
     "excel_read",
     "extract_pdf",
+    "file_outline",
     "glob",
     "grep",
     "image_convert",
@@ -87,6 +88,13 @@
       "name": "read_file",
       "args": null,
       "target": null
+    },
+    {
+      "name": "file_outline",
+      "args": {
+        "path": "src/app.py"
+      },
+      "target": "app.py"
     },
     {
       "name": "read_document",

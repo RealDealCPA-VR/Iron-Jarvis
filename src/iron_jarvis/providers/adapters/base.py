@@ -388,6 +388,109 @@ def unterminated_arguments(raw: Any) -> bool:
     return in_str or (opened and depth > 0)
 
 
+class StreamRepetitionDetector:
+    """Incremental detector for pathological streaming repetition loops.
+
+    Local models occasionally get trapped emitting an identical line or
+    40–200 character chunk forever, pinning VRAM until timeout. Feeding each
+    streamed text delta returns ``True`` once an identical non-trivial line
+    or 40–200 char chunk repeats ``min_repeats`` (default 8) consecutive
+    times, allowing the stream consumer to abort cleanly with the partial
+    response collected so far.
+
+    Bounded memory (keeps only the trailing window) and O(1) amortized work
+    per delta — only runs the N-gram suffix check every ``_CHECK_STRIDE``
+    new characters. Never raises.
+    """
+
+    MIN_CHUNK = 40
+    MAX_CHUNK = 200
+    MIN_REPEATS = 8
+    MIN_LINE_CHARS = 12
+    MAX_LINE_BUF = 4_096
+    _CHECK_STRIDE = 40
+
+    def __init__(
+        self,
+        *,
+        min_repeats: int = MIN_REPEATS,
+        min_chunk: int = MIN_CHUNK,
+        max_chunk: int = MAX_CHUNK,
+    ) -> None:
+        self._min_repeats = max(2, int(min_repeats))
+        self._min_chunk = max(8, int(min_chunk))
+        self._max_chunk = max(self._min_chunk, int(max_chunk))
+        self._tail = ""
+        self._max_tail = self._max_chunk * self._min_repeats + self._CHECK_STRIDE
+        self._since_check = 0
+        self._line_buf = ""
+        self._last_line = ""
+        self._line_streak = 0
+        self.triggered = False
+
+    def feed(self, text: str) -> bool:
+        """Feed one streamed delta; returns ``True`` when a loop is detected."""
+        if self.triggered:
+            return True
+        if not text:
+            return False
+        # 1. Exact consecutive repeated-line check.
+        self._line_buf += text
+        if "\n" in self._line_buf:
+            lines = self._line_buf.split("\n")
+            self._line_buf = lines[-1]
+            for raw in lines[:-1]:
+                norm = raw.strip()
+                if len(norm) < self.MIN_LINE_CHARS:
+                    if norm:
+                        self._last_line = ""
+                        self._line_streak = 0
+                    continue
+                if norm == self._last_line:
+                    self._line_streak += 1
+                    if self._line_streak >= self._min_repeats:
+                        self.triggered = True
+                        return True
+                else:
+                    self._last_line = norm
+                    self._line_streak = 1
+        elif len(self._line_buf) > self.MAX_LINE_BUF:
+            self._line_buf = self._line_buf[-self.MAX_LINE_BUF :]
+        # 2. Trailing repeated 40–200 char N-gram check.
+        self._tail += text
+        if len(self._tail) > self._max_tail:
+            self._tail = self._tail[-self._max_tail :]
+        self._since_check += len(text)
+        min_need = self._min_chunk * self._min_repeats
+        if len(self._tail) >= min_need and self._since_check >= self._CHECK_STRIDE:
+            self._since_check = 0
+            if self._has_repeated_chunk():
+                self.triggered = True
+                return True
+        return False
+
+    def _has_repeated_chunk(self) -> bool:
+        buf = self._tail
+        n = len(buf)
+        r = self._min_repeats
+        max_p = min(self._max_chunk, n // r)
+        for p in range(self._min_chunk, max_p + 1):
+            unit = buf[n - p :]
+            if len(unit.strip()) < self.MIN_LINE_CHARS:
+                continue
+            # Fast reject: compare the preceding block before scanning all r.
+            if buf[n - 2 * p : n - p] != unit:
+                continue
+            matched = True
+            for k in range(3, r + 1):
+                if buf[n - k * p : n - (k - 1) * p] != unit:
+                    matched = False
+                    break
+            if matched:
+                return True
+        return False
+
+
 class LLMAdapter(ABC):
     provider: str = ""
     model: str = ""

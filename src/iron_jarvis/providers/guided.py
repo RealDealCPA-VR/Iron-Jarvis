@@ -60,7 +60,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from .adapters.base import LLMAdapter, LLMMessage, LLMResponse, ToolCall
+from .adapters.base import LLMMessage, LLMResponse, ToolCall
 
 # The spec-shape reader is deliberately SHARED with the fenced wrapper (it
 # tolerates both the registry's Anthropic-style {name, description,
@@ -124,6 +124,7 @@ class GuidedParse:
     message: str = ""
     text: str = ""
     error: str | None = None
+    thinking: str = ""
 
 
 def _tool_names(tools: list[dict[str, Any]]) -> list[str]:
@@ -280,11 +281,22 @@ def parse_guided_tool_call(text: str, known: "set[str] | None" = None) -> Guided
     just burns tokens).
     """
     text = text or ""
-    payload = _load_object(text)
+    thinking = ""
+    body = text
+    try:
+        from .router import split_think_text
+
+        split = split_think_text(text)
+        if split is not None:
+            thinking, body = split
+    except Exception:  # noqa: BLE001 — never fail parse on splitter import
+        pass
+    payload = _load_object(body)
     if payload is None:
         return GuidedParse(
             text=text,
             error=f"your reply was not a valid tool-call JSON object; {_HINT}",
+            thinking=thinking,
         )
 
     tool = payload.get("tool")
@@ -295,6 +307,7 @@ def parse_guided_tool_call(text: str, known: "set[str] | None" = None) -> Guided
                 'your JSON object must carry a string "tool" naming one listed '
                 f'tool or "done"; {_HINT}'
             ),
+            thinking=thinking,
         )
 
     if tool == DONE:
@@ -302,7 +315,7 @@ def parse_guided_tool_call(text: str, known: "set[str] | None" = None) -> Guided
         message = args.get("message", "") if isinstance(args, dict) else ""
         if not isinstance(message, str):
             message = str(message)
-        return GuidedParse(done=True, message=message, text=text)
+        return GuidedParse(done=True, message=message, text=text, thinking=thinking)
 
     if known and tool not in known:
         ci = [k for k in known if k.lower() == tool.lower()]
@@ -315,6 +328,7 @@ def parse_guided_tool_call(text: str, known: "set[str] | None" = None) -> Guided
                     f'unknown tool "{tool}" — available tools: '
                     f'{", ".join(sorted(known))}; {_HINT}'
                 ),
+                thinking=thinking,
             )
 
     args = payload.get("args")
@@ -325,9 +339,14 @@ def parse_guided_tool_call(text: str, known: "set[str] | None" = None) -> Guided
                 'your JSON object must carry an "args" object (use {} for no '
                 f"arguments); {_HINT}"
             ),
+            thinking=thinking,
         )
 
-    return GuidedParse(call=ToolCall(id=_call_id(text), name=tool, arguments=args), text=text)
+    return GuidedParse(
+        call=ToolCall(id=_call_id(body), name=tool, arguments=args),
+        text=text,
+        thinking=thinking,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -524,23 +543,27 @@ class GuidedToolsAdapter(PromptedToolsAdapter):
                 except (TypeError, ValueError):
                     pass
             parsed = parse_guided_tool_call(resp.text, known=known)
+            prior_think = getattr(resp, "thinking", "") or ""
+            merged_think = (
+                f"{prior_think}\n\n{parsed.thinking}"
+                if prior_think and parsed.thinking
+                else (prior_think or parsed.thinking)
+            )
             # Release 9: a reply that needed the repair round was not usable
             # the first time (router._note_form records it per model).
             if parsed.done:
-                # The done pseudo-tool IS the plain answer of this protocol —
-                # only its message is user-visible, never the JSON envelope.
                 return LLMResponse(
                     text=parsed.message, finish_reason="stop", usage=usage,
+                    thinking=merged_think,
                     form_repaired=round_no > 0,
                 )
             if parsed.call is not None:
-                # Indistinguishable from the native path downstream: struct
-                # call, tool_use finish, and NO scaffold text.
                 return LLMResponse(
                     text="",
                     tool_calls=[parsed.call],
                     finish_reason="tool_use",
                     usage=usage,
+                    thinking=merged_think,
                     form_repaired=round_no > 0,
                 )
             if round_no >= GUIDED_REPAIRS:

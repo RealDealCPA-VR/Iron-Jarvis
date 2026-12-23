@@ -26,6 +26,7 @@ const INPUTS: Array<Omit<Case, "target">> = [
   { name: "read_file", args: { paths: ["a/b.txt", "c\\d.txt", "e.txt"] } },
   { name: "read_file", args: { path: "C:\\keys\\sk-ant-abcdefghijklmnopqrstuvwxyz.txt" } },
   { name: "read_file", args: null },
+  { name: "file_outline", args: { path: "src/app.py" } },
   { name: "read_document", args: { path: "D:/clients/k-1 2025.pdf" } },
   { name: "extract_pdf", args: { source: "return.pdf" } },
   { name: "view_image", args: { path: "shot.png" } },

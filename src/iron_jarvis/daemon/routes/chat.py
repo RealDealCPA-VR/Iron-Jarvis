@@ -6166,6 +6166,28 @@ async def chat_stream(
         ctx_messages=_ctx_messages,
         outside=_prompt.outside,  # v1.630.0: such a block is never held (lock-step)
     )
+    # v1.790.0 (F2): KV-cache prefix stability + high-water-mark checkpoint
+    # compactor for local coding turns. Plain chat, cloud, and mock are
+    # untouched. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
+    from ...harness.compactor import CheckpointCompactor as _CheckpointCompactor
+    from ...harness.prefix_cache import stabilize_local_coding_prompt as _stabilize_local
+    from ...providers.local import is_local_provider as _is_local_prov
+
+    _active_prov = provider_choice or d.platform.config.default_provider
+    system, msgs, _local_prefix_active = _stabilize_local(
+        system=system,
+        messages=msgs,
+        harness=_harness,
+        provider=_active_prov,
+        session_key=str(getattr(body, "thread_id", "") or _tool_session or ""),
+        query_tail=_prompt.tail,
+    )
+    _compactor = (
+        _CheckpointCompactor()
+        if (_harness is not None and _is_local_prov(_active_prov))
+        else None
+    )
+    _loop_guard = _chat_turn.TurnLoopGuard(workspace=getattr(ctx, "workspace", None))
     # CONVERSATION GRANTS (v1.312.0) — "Allow for this conversation", sent by
     # the page on every turn (`body.granted_tools`). Honoured ONLY for a tool
     # this turn armed or ask-armed by another path, through the ONE helper
@@ -6631,11 +6653,12 @@ async def chat_stream(
         # coding session's reply met ({kind, limit}), None while it has not
         # (or the session has none — the default).
         _cap_met: "dict[str, Any] | None" = None
-        # v1.392.0: a coding session's reply summarizes its own older rounds
-        # past ~90% of the model's window (the agent runtime's machinery —
-        # harness/reply_summary). None on every other turn.
+        # v1.392.0 / v1.790.0 (F2): a coding session's reply summarizes its own
+        # older rounds past ~90% of the model's window (harness/reply_summary).
+        # Disabled when CheckpointCompactor is active on local coding turns so
+        # local turns never run a duplicate LLM summary call or mutate system.
         _reply_summary = None
-        if _coding_session and _harness is not None:
+        if _coding_session and _harness is not None and _compactor is None:
             from ...harness.reply_summary import ReplySummary as _ReplySummary
             from ...harness.rewind import _naive_utc
 
@@ -6768,10 +6791,14 @@ async def chat_stream(
                 final_resp = None
                 # v1.499.3: the tool definitions sent beside it are priced
                 # too. MIRROR NOTE (lock-step): chat_turn's round call.
+                _comp_before = _compactor.compactions if _compactor is not None else 0
                 _send, _send_system = _fit_turn_transcript(
                     d, _eff_msgs, _eff_system, provider_choice, model_choice, head=_head,
                     tools=tool_specs,
+                    **({"compactor": _compactor} if _compactor is not None else {}),
                 )
+                if _compactor is not None and _compactor.compactions > _comp_before:
+                    _loop_guard.on_compaction()
                 _call_t0 = time.perf_counter()  # v1.390.0: this call's start (Timeline)
 
                 def _round_call():
@@ -6951,6 +6978,24 @@ async def chat_stream(
                         route_provider, route_model, _u, (time.perf_counter() - _call_t0) * 1000,
                     ))
                 calls = final_resp.tool_calls or []
+                # v1.790.0 (F3): for local models only, extract valid leaked tool
+                # calls from text, clear leaked markup via reset, and route them
+                # through the exact same translate -> gate -> invoke -> ledger
+                # path as native calls. MIRROR NOTE (lock-step): chat_turn.py.
+                _serving_prov = str(route_provider or provider_choice or "")
+                _leaked_calls, _leaked_cleaned = _chat_turn.extract_local_leaked_calls(
+                    _harness, reply_text or final_resp.text or "", calls,
+                    serving_provider=_serving_prov,
+                )
+                if _leaked_calls:
+                    calls = _leaked_calls
+                    reply_text = _leaked_cleaned
+                    _assistant_text = _leaked_cleaned
+                    yield _ev("reset", {"reason": "leaked_tool_call"})
+                    if reply_text:
+                        yield _ev("token", {"text": reply_text})
+                else:
+                    _assistant_text = final_resp.text
                 # IJ HARNESS (v1.366.0) — TRANSLATION AT THE BOUNDARY, the
                 # lock-step copy of chat_turn's: from here on `calls` are the
                 # REAL tools (cards, the gate, the ledger, undo and trust all
@@ -7351,7 +7396,7 @@ async def chat_stream(
                     # (The finish check's own round put the model's reply in
                     # above, as words: the model called nothing.)
                     msgs.append(LLMMessage(role="assistant",
-                                           content=final_resp.text,
+                                           content=_assistant_text,
                                            # v1.366.0: what the MODEL called (its
                                            # dialect's names) — lock-step.
                                            tool_calls=_model_calls,
@@ -7846,6 +7891,9 @@ async def chat_stream(
                                     # it the judge cannot tell a copy made
                                     # inside the folder from one elsewhere.
                                     folder=str(_auto_ws or ""),
+                                    # v1.790.0 (F2): KV-cache protection &
+                                    # sidecar lookup for local providers.
+                                    config=d.platform.config,
                                 )
                             _judge = _auto_state["judge"]
                             _judge.bill = _judge_routes.append
@@ -8795,6 +8843,15 @@ async def chat_stream(
                     _deny_label = (_p.get("card_deny_label", "") if _p["card_deny"] else "") or (
                         _low_kw.get("deny_label", "") if _low_kw else ""
                     )
+                    # v1.790.0 (F5): deduplicate identical succeeding read-only
+                    # calls across later rounds while workspace is unchanged.
+                    # MIRROR NOTE (lock-step): chat_turn.py.
+                    if not _deny_reason and tc.name in _turn_tools:
+                        _dedup_ptr = _loop_guard.dedup_read(tc.name, tc.arguments, round_index=_round)
+                        if _dedup_ptr is not None:
+                            from ...tools.builtins import OWN_SOURCE_KEY as _OWN_SRC_KEY
+
+                            return _ToolResult(ok=True, output=_dedup_ptr, data={_OWN_SRC_KEY: True}), ""
                     try:
                         # deny_reason rides ONLY when a human actually
                         # refused — the common path stays byte-identical
@@ -9316,6 +9373,15 @@ async def chat_stream(
                             _call_key = _plans[_i]["key"]
                             _failed_calls[_call_key] = _failed_calls.get(_call_key, 0) + 1  # v1.274.0
                             _tool_content = with_second_failure_note(content, _failed_calls[_call_key])
+                        # v1.790.0 (F5): read-dedup recording, target_streak_note,
+                        # and A->B->A file oscillation guard. MIRROR NOTE (lock-step):
+                        # chat_turn.py.
+                        _lg_note = await _loop_guard.observe(
+                            tc.name, tc.arguments, ok=ran, round_index=_round,
+                            result=result, is_finish_owned=bool(_finish is not None and _finish.owns(tc)),
+                        )
+                        if _lg_note:
+                            _tool_content = str(_tool_content) + _lg_note
                         if _harness is not None:
                             # IJ HARNESS (v1.366.0) — lock-step with chat_turn:
                             # a folder's plugin checks after a successful edit
@@ -9336,7 +9402,7 @@ async def chat_stream(
                                 )
                                 content = str(content) + _check
                                 _tool_content = str(_tool_content) + _check
-                            _tool_content = _harness.model_text(tc, _tool_content)
+                            _tool_content = _harness.model_text(tc, _tool_content, ok=ran)
                         # v1.344.0 (P1): what this call was and answered, for
                         # the escalation's `prior_tool_results` — the frame's
                         # redacted args, the bare content (masked by the
@@ -9618,7 +9684,8 @@ async def chat_stream(
                 else (msgs, system)
             )
             _send, _send_system = _fit_turn_transcript(
-                d, _fin_msgs, _fin_system, provider_choice, model_choice, head=_head
+                d, _fin_msgs, _fin_system, provider_choice, model_choice, head=_head,
+                **({"compactor": _compactor} if _compactor is not None else {}),
             )
             # v1.387.0: never the no-tools nudge after a turn that ENDED on a
             # cut-off reply (lock-step: chat_turn).

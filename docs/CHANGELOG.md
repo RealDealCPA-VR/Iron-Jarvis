@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.790.0
+
+**Faster, sharper local coding sessions.** This release upgrades the runtime behind **Chat › Code** when you work with local models (Ollama, llama.cpp, LM Studio, and local servers) so replies start faster, stay grounded on long tasks, and recover cleanly from small-model quirks.
+
 ## v1.789.0
 
 **Safer plug-ins, honest practice apps, encrypted alerts, and sharper local coding tools.** This release fixes ten reliability, privacy, and local-model defects across Plug-ins, Settings, and **Chat › Code**.
@@ -77,7 +81,3 @@
 ## v1.763.3
 
 **The sealed rooms' last loose ends, and a client's folder known by any name in your own chats.** **Every sealed room has limits now.** A room made by Docker or Podman already held everything in it to 4 GB of memory, two processors and 512 programs.
-
-## v1.763.2
-
-**Each client's coding work stays apart in chat, adding Notion always asks, and a night task waits when its account cannot be read.** **Coding work in a client's chat keeps that client's work apart.** More chat tools now pass the same client wall as **Your day**: what a coding tool says about its protection, the **Tonight** list (and the folders it names for issues and offers), the **Board**'s coding cards, what the night's merge would put on your branches (its preview, its card, what a yes merges, and undoing a merge: with none named, that client's newest), your Build terminals (their list, what they printed, waiting on one and typing into one), and putting back changes picked by their record (as well as by "the last change").

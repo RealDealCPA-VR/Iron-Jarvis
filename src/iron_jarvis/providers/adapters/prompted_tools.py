@@ -26,8 +26,9 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from typing import Any
+from typing import Any, Iterable
 
+from ...core.jsonish import loads_object, unwrap_arguments
 from .base import LLMAdapter, LLMMessage, LLMResponse, ToolCall
 
 #: Above this many tools the rendered section switches from full JSON Schema
@@ -63,6 +64,27 @@ MAX_REPAIRS = 2
 #: agent action) — instead :func:`_find_fence` json-decodes forward from the
 #: opening, which is immune to embedded backticks.
 _FENCE_OPEN_RE = re.compile(r"```[ \t]*tool_call\b[ \t]*\r?\n?", re.IGNORECASE)
+_JSON_FENCE_OPEN_RE = re.compile(r"```[ \t]*json\b[ \t]*\r?\n?", re.IGNORECASE)
+_XML_TOOL_CALL_RE = re.compile(
+    r"<\s*tool_call\s*>(.*?)<\s*/\s*tool_call\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_XML_FUNCTION_RE = re.compile(
+    r"<\s*function\s*=\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?\s*>(.*?)<\s*/\s*function\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_XML_INVOKE_RE = re.compile(
+    r"<\s*invoke\s+name\s*=\s*[\"']([A-Za-z0-9_.\-]+)[\"'][^>]*>(.*?)<\s*/\s*invoke\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_XML_PARAM_EQ_RE = re.compile(
+    r"<\s*parameter\s*=\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?\s*>(.*?)<\s*/\s*parameter\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_XML_PARAM_NAME_RE = re.compile(
+    r"<\s*parameter\s+name\s*=\s*[\"']([A-Za-z0-9_.\-]+)[\"'][^>]*>(.*?)<\s*/\s*parameter\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
 
 #: Zero-width/BOM characters some local-model tokenizers leak around output;
 #: stripped before the bare-JSON check (``str.strip()`` does NOT remove them).
@@ -270,18 +292,15 @@ def _find_fence(
     Returns ``None`` when no opening fence exists, else
     ``(start, span_end, parsed, payload, json_error)``:
 
-    * ``parsed=True`` — the payload json-decoded; ``span_end`` covers through
-      the closing fence (or the JSON's own end when the model forgot the
-      closing ``` — the value is complete, so we accept it);
+    * ``parsed=True`` — the payload decoded (strict ``raw_decode`` first, then
+      :func:`iron_jarvis.core.jsonish.loads_object` for trailing commas/minor
+      recovery); ``span_end`` covers through the closing fence (or the JSON's
+      own end when the model forgot the closing ``` — the value is complete, so
+      we accept it);
     * ``parsed=False, span_end=None`` — opened but the payload never decodes
       AND no closing ``` exists (a truncated reply: tool INTENT, not answer);
     * ``parsed=False, span_end=int`` — a closed block whose payload is not
       valid JSON; ``json_error`` carries the decoder's message.
-
-    Decoding uses ``raw_decode`` FORWARD from the opening — a single O(n) pass
-    that is immune to ``` fences embedded inside the JSON string values (the
-    non-greedy-regex approach truncated a write_file whose content contained a
-    markdown code block, failing a fully contract-compliant reply).
     """
     m = _FENCE_OPEN_RE.search(raw, pos)
     if m is None:
@@ -295,10 +314,309 @@ def _find_fence(
         close = raw.find("```", idx)
         if close == -1:
             return m.start(), None, False, None, str(exc)
+        inner = raw[idx:close].strip()
+        recovered = loads_object(inner)
+        if isinstance(recovered, dict):
+            return m.start(), close + 3, True, recovered, ""
         return m.start(), close + 3, False, None, str(exc)
     close = raw.find("```", jend)
     span_end = close + 3 if close != -1 else jend
     return m.start(), span_end, True, payload, ""
+
+
+def _canonical_name(name: str, allowed: set[str]) -> str | None:
+    """Canonicalize ``name`` against ``allowed`` (exact, else unambiguous case-fold)."""
+    if not name:
+        return None
+    if not allowed:
+        return name
+    if name in allowed:
+        return name
+    ci = [k for k in allowed if k.lower() == name.lower()]
+    return ci[0] if len(ci) == 1 else None
+
+
+def _coerce_arg_value(raw: str) -> Any:
+    """Decode an XML ``<parameter>`` body: JSON literal if structured/bool/num, else string."""
+    s = raw.strip()
+    if not s:
+        return ""
+    if s in ("true", "false", "null") or (s[0] in "[{\"" and s[-1] in "]}\""):
+        try:
+            return json.loads(s)
+        except ValueError:
+            pass
+    if re.fullmatch(r"-?\d+", s):
+        try:
+            return int(s)
+        except ValueError:
+            pass
+    return raw.strip("\r\n")
+
+
+def _parse_xml_params(body: str) -> dict[str, Any]:
+    """Parse ``<parameter=k>v</parameter>``, ``<parameter name="k">v</parameter>``,
+    or a JSON object inside an XML function/invoke body."""
+    params: dict[str, Any] = {}
+    for rx in (_XML_PARAM_EQ_RE, _XML_PARAM_NAME_RE):
+        for pm in rx.finditer(body):
+            key = pm.group(1).strip()
+            if key:
+                params[key] = _coerce_arg_value(pm.group(2))
+    if params:
+        return params
+    stripped = body.strip()
+    if stripped.startswith("{"):
+        obj = loads_object(stripped)
+        if isinstance(obj, dict):
+            unwrapped = unwrap_arguments(obj)
+            if isinstance(unwrapped, dict):
+                return unwrapped
+    return {}
+
+
+_ALLOWED_JSON_CALL_KEYS = frozenset({
+    "name", "tool", "tool_name", "function",
+    "arguments", "args", "parameters", "input",
+})
+_ARGS_KEYS = ("arguments", "args", "parameters", "input")
+_ANY_FENCE_RE = re.compile(r"```[^\n]*\n.*?(?:```|\Z)", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.DOTALL)
+
+
+def _mask_code_for_xml(raw: str) -> str:
+    """Return a copy of ``raw`` with the EXACT same length where all fenced
+    code blocks (```` ```...``` ````) and inline backtick spans are replaced
+    with spaces, so XML tool-call extraction never executes documentation or
+    test snippets quoted inside markdown code regions."""
+    chars = list(raw)
+    for m in _ANY_FENCE_RE.finditer(raw):
+        chars[m.start() : m.end()] = [" "] * (m.end() - m.start())
+    masked_fences = "".join(chars)
+    for m in _INLINE_CODE_RE.finditer(masked_fences):
+        chars[m.start() : m.end()] = [" "] * (m.end() - m.start())
+    return "".join(chars)
+
+
+def _payload_to_call(
+    payload: Any,
+    allowed: set[str],
+    *,
+    strict_keys: bool = False,
+    require_args_key: bool = False,
+    call_keys_only: bool = False,
+) -> ToolCall | None:
+    """Turn a decoded JSON dict into a :class:`ToolCall`, or ``None``."""
+    if not isinstance(payload, dict):
+        return None
+    if call_keys_only and not set(payload.keys()).issubset(_ALLOWED_JSON_CALL_KEYS):
+        return None
+    # Support OpenAI-style nested {"function": {"name": ..., "arguments": ...}}
+    if isinstance(payload.get("function"), dict) and "name" not in payload:
+        payload = payload["function"]
+        if call_keys_only and not set(payload.keys()).issubset(_ALLOWED_JSON_CALL_KEYS):
+            return None
+    if strict_keys and set(payload.keys()) != {"name", "arguments"}:
+        return None
+    raw_name = payload.get("name") or payload.get("tool") or payload.get("tool_name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return None
+    name = _canonical_name(raw_name.strip(), allowed)
+    if not name:
+        return None
+    has_args_key = False
+    raw_args: Any = {}
+    for k in _ARGS_KEYS:
+        if k in payload:
+            raw_args = payload.get(k)
+            has_args_key = True
+            break
+    if require_args_key and not has_args_key:
+        return None
+    if raw_args is None:
+        raw_args = {}
+    if isinstance(raw_args, str):
+        decoded = loads_object(raw_args)
+        if isinstance(decoded, dict):
+            raw_args = decoded
+        else:
+            return None
+    if not isinstance(raw_args, dict):
+        return None
+    args = unwrap_arguments(raw_args)
+    if not isinstance(args, dict):
+        return None
+    return ToolCall(id=f"ptc_{uuid.uuid4().hex[:12]}", name=name, arguments=args)
+
+
+def _strip_spans(raw: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return raw.strip()
+    ordered = sorted(spans)
+    merged: list[tuple[int, int]] = []
+    for s, e in ordered:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    parts: list[str] = []
+    cur = 0
+    for s, e in merged:
+        if s > cur:
+            parts.append(raw[cur:s])
+        cur = e
+    if cur < len(raw):
+        parts.append(raw[cur:])
+    return "".join(parts).strip()
+
+
+def extract_tool_calls(
+    text: str,
+    *,
+    allowed_names: "Iterable[str] | None" = None,
+    require_markup: bool = True,
+) -> tuple[list[ToolCall], str]:
+    """Extract one or more structured :class:`ToolCall` objects from model text.
+
+    Supports:
+      * `` ```tool_call ... ``` `` fences (single or multiple);
+      * `` ```json ... ``` `` fences whose payload names an allowed tool;
+      * ``<tool_call>...</tool_call>`` (JSON or nested ``<function=...>``);
+      * ``<function=name>...</function>`` (JSON or ``<parameter=...>`` tags);
+      * ``<invoke name="name">...</invoke>`` (JSON or ``<parameter name=...>``).
+
+    When ``allowed_names`` is given, ONLY calls matching an allowed tool name
+    (exact or unambiguous case-fold) are returned. Uses
+    :func:`iron_jarvis.core.jsonish.loads_object` for resilient JSON decoding.
+    Returns ``(calls, cleaned_text)``; never raises.
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return [], raw
+    allowed = {str(n) for n in (allowed_names or ()) if n}
+    found: list[tuple[int, int, ToolCall]] = []
+    used_spans: list[tuple[int, int]] = []
+
+    def _overlaps(s: int, e: int) -> bool:
+        return any(not (e <= us or s >= ue) for us, ue in used_spans)
+
+    # 1. ```tool_call fences (all occurrences, forward raw_decode)
+    pos = 0
+    while pos < len(raw):
+        fence = _find_fence(raw, pos)
+        if fence is None:
+            break
+        start, span_end, parsed, payload, _jerr = fence
+        if span_end is None:
+            break
+        pos = max(span_end, start + 1)
+        if parsed and not _overlaps(start, span_end):
+            tc = _payload_to_call(payload, allowed)
+            if tc is not None:
+                found.append((start, span_end, tc))
+                used_spans.append((start, span_end))
+
+    # Mask all fenced code blocks and inline backticks before XML extraction
+    # (steps 2-4) so quoted docs/test snippets inside code blocks never execute.
+    xml_raw = _mask_code_for_xml(raw)
+
+    # 2. <tool_call>...</tool_call> blocks (JSON or nested <function=...>)
+    for m in _XML_TOOL_CALL_RE.finditer(xml_raw):
+        s, e = m.span()
+        if _overlaps(s, e):
+            continue
+        inner = (m.group(1) or "").strip()
+        if not inner:
+            continue
+        sub_fn = list(_XML_FUNCTION_RE.finditer(inner))
+        if sub_fn:
+            matched_any = False
+            for fm in sub_fn:
+                cname = _canonical_name(fm.group(1).strip(), allowed)
+                if cname:
+                    args = _parse_xml_params(fm.group(2) or "")
+                    found.append((s, e, ToolCall(id=f"ptc_{uuid.uuid4().hex[:12]}", name=cname, arguments=args)))
+                    matched_any = True
+            if matched_any:
+                used_spans.append((s, e))
+                continue
+        obj = loads_object(inner)
+        tc = _payload_to_call(obj, allowed)
+        if tc is not None:
+            found.append((s, e, tc))
+            used_spans.append((s, e))
+
+    # 3. Standalone <function=name>...</function>
+    for m in _XML_FUNCTION_RE.finditer(xml_raw):
+        s, e = m.span()
+        if _overlaps(s, e):
+            continue
+        cname = _canonical_name(m.group(1).strip(), allowed)
+        if not cname:
+            continue
+        args = _parse_xml_params(m.group(2) or "")
+        found.append((s, e, ToolCall(id=f"ptc_{uuid.uuid4().hex[:12]}", name=cname, arguments=args)))
+        used_spans.append((s, e))
+
+    # 4. Standalone <invoke name="name">...</invoke>
+    for m in _XML_INVOKE_RE.finditer(xml_raw):
+        s, e = m.span()
+        if _overlaps(s, e):
+            continue
+        cname = _canonical_name(m.group(1).strip(), allowed)
+        if not cname:
+            continue
+        args = _parse_xml_params(m.group(2) or "")
+        found.append((s, e, ToolCall(id=f"ptc_{uuid.uuid4().hex[:12]}", name=cname, arguments=args)))
+        used_spans.append((s, e))
+
+    # 5. ```json fences containing an explicit tool-call payload naming an
+    # allowed tool (requires explicit arguments/args/parameters/input key and
+    # rejects schema/doc objects carrying keys like description/properties/type).
+    if allowed:
+        pos = 0
+        while pos < len(raw):
+            jm = _JSON_FENCE_OPEN_RE.search(raw, pos)
+            if jm is None:
+                break
+            idx = jm.end()
+            while idx < len(raw) and (raw[idx].isspace() or raw[idx] in _ZERO_WIDTH):
+                idx += 1
+            try:
+                payload, jend = _JSON_DECODER.raw_decode(raw, idx)
+                close = raw.find("```", jend)
+                span_end = close + 3 if close != -1 else jend
+            except ValueError:
+                close = raw.find("```", idx)
+                if close == -1:
+                    break
+                payload = loads_object(raw[idx:close].strip())
+                span_end = close + 3
+            pos = max(span_end, jm.start() + 1)
+            if _overlaps(jm.start(), span_end):
+                continue
+            tc = _payload_to_call(
+                payload, allowed, require_args_key=True, call_keys_only=True
+            )
+            if tc is not None:
+                found.append((jm.start(), span_end, tc))
+                used_spans.append((jm.start(), span_end))
+
+    # 6. Optional bare-JSON fallback (when require_markup is False)
+    if not found and not require_markup:
+        stripped = raw.strip().strip(_ZERO_WIDTH).strip()
+        if stripped.startswith("{"):
+            obj = loads_object(stripped)
+            tc = _payload_to_call(obj, allowed, strict_keys=True)
+            if tc is not None:
+                return [tc], ""
+
+    if not found:
+        return [], raw
+    found.sort(key=lambda item: item[0])
+    calls = [tc for _s, _e, tc in found]
+    cleaned = _strip_spans(raw, used_spans)
+    return calls, cleaned
 
 
 def _strip_fences(raw: str, first: tuple[int, int]) -> str:
@@ -316,12 +634,14 @@ def _strip_fences(raw: str, first: tuple[int, int]) -> str:
 
 def _parse_reply(
     text: str, known: set[str]
-) -> tuple[ToolCall | None, str, str | None]:
-    """Parse an inner reply against the contract.
+) -> tuple[list[ToolCall], str, str | None]:
+    """Parse an inner reply against the prompted-tools contract.
 
-    Returns ``(call, cleaned_text, error)`` — exactly one of ``call``/``error``
-    is set unless the reply is a plain answer (both ``None``: no tool intent).
-    ``error`` is the precise validation message fed back on a repair round.
+    Returns ``(calls, cleaned_text, error)`` — ``calls`` is non-empty on a
+    valid parse (supporting multiple calls per reply across `` ```tool_call ``,
+    `` ```json ``, ``<tool_call>``, ``<function=...>``, ``<invoke ...>``),
+    ``error`` carries the precise validation message for a repair round, and
+    both empty/None marks a plain answer.
     """
     raw = text or ""
     fence = _find_fence(raw)
@@ -332,12 +652,18 @@ def _parse_reply(
         if not parsed:
             if span_end is None:
                 # Opened-but-never-completed fence is tool INTENT, not an answer.
-                return None, raw, "the tool_call block is missing its closing ``` fence"
-            return None, raw, f"the tool_call block is not valid JSON ({jerr})"
+                return [], raw, "the tool_call block is missing its closing ``` fence"
+            return [], raw, f"the tool_call block is not valid JSON ({jerr})"
         span = (start, span_end)
         if not isinstance(payload, dict):
-            return None, raw, "the tool_call payload must be a JSON object"
+            return [], raw, "the tool_call payload must be a JSON object"
     else:
+        # Check XML / ```json structured tool calls before bare-JSON fallback.
+        xml_calls, xml_cleaned = extract_tool_calls(
+            raw, allowed_names=known if known else None, require_markup=True
+        )
+        if xml_calls:
+            return xml_calls, xml_cleaned, None
         # Bare-JSON fallback: models drop the fence but keep the shape. Only a
         # top-level object with EXACTLY the contract keys counts — anything
         # else is a plain answer that merely happens to be JSON. Zero-width/BOM
@@ -347,14 +673,14 @@ def _parse_reply(
             try:
                 obj = json.loads(stripped)
             except (TypeError, ValueError):
-                obj = None
+                obj = loads_object(stripped)
             if isinstance(obj, dict) and set(obj.keys()) == {"name", "arguments"}:
                 payload = obj
         if not isinstance(payload, dict):
-            return None, raw, None  # plain answer
+            return [], raw, None  # plain answer
     name = payload.get("name")
     if not isinstance(name, str) or not name:
-        return None, raw, '"name" must be a string naming one of the available tools'
+        return [], raw, '"name" must be a string naming one of the available tools'
     if known and name not in known:
         # Tolerate a wrong-CASE name when it is unambiguous — a repair round
         # for `Read_File` vs `read_file` just burns tokens.
@@ -363,7 +689,7 @@ def _parse_reply(
             name = ci[0]
         else:
             return (
-                None,
+                [],
                 raw,
                 f'unknown tool "{name}" — available tools: {", ".join(sorted(known))}',
             )
@@ -373,21 +699,32 @@ def _parse_reply(
     if isinstance(args, str):
         # Double-encoded arguments ("arguments": "{\"path\": ...}") — a common
         # small-model slip; accept it when the string decodes to an object.
-        try:
-            decoded = json.loads(args)
-        except (TypeError, ValueError):
-            decoded = None
+        decoded = loads_object(args)
         if isinstance(decoded, dict):
             args = decoded
     if not isinstance(args, dict):
         return (
-            None,
+            [],
             raw,
             f'"arguments" must be a JSON object, got {type(args).__name__}',
         )
+    args = unwrap_arguments(args)
+    if not isinstance(args, dict):
+        return (
+            [],
+            raw,
+            f'"arguments" must be a JSON object, got {type(args).__name__}',
+        )
+    # If the reply emitted multiple valid tool_call blocks, extract all of them!
+    if span is not None:
+        multi_calls, multi_cleaned = extract_tool_calls(
+            raw, allowed_names=known if known else None, require_markup=True
+        )
+        if len(multi_calls) > 1:
+            return multi_calls, multi_cleaned, None
     cleaned = _strip_fences(raw, span) if span is not None else ""
     call = ToolCall(id=f"ptc_{uuid.uuid4().hex[:12]}", name=name, arguments=args)
-    return call, cleaned, None
+    return [call], cleaned, None
 
 
 class PromptedToolsAdapter(LLMAdapter):
@@ -464,15 +801,16 @@ class PromptedToolsAdapter(LLMAdapter):
                     usage[k] += int((resp.usage or {}).get(k, 0))
                 except (TypeError, ValueError):
                     pass
-            call, cleaned, error = _parse_reply(resp.text, known)
+            calls, cleaned, error = _parse_reply(resp.text, known)
             # Release 9: a reply that needed a repair round was not usable the
             # first time (router._note_form records it per model).
-            if call is not None:
+            if calls:
                 return LLMResponse(
                     text=cleaned,
-                    tool_calls=[call],
+                    tool_calls=calls,
                     finish_reason="tool_use",
                     usage=usage,
+                    thinking=getattr(resp, "thinking", "") or "",
                     form_repaired=round_no > 0,
                 )
             if error is None:

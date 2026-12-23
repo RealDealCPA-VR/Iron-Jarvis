@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import shutil
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -442,12 +444,261 @@ def _stuck_on(records: list[dict[str, Any]]) -> str:
     return str(at[-1]) if at else ""
 
 
+def _rg_binary() -> str | None:
+    """Resolve the ``rg`` (ripgrep) binary on PATH, or ``None`` if absent."""
+    return shutil.which("rg")
+
+
+def _count_oversize_bounded(
+    base: Path,
+    root: Path,
+    *,
+    max_bytes: int,
+    suffixes: "tuple[str, ...] | None",
+    glob_filter: "str | None",
+    max_files: int,
+    budget_s: float,
+) -> int:
+    """Fast, strictly time-bounded count of workspace files exceeding
+    ``max_bytes`` so the ``rg`` fast path preserves the honesty contract for
+    ``oversize`` counts without slowing down huge repositories."""
+    from ..tools.builtins import _SKIP_DIRS
+
+    started = time.monotonic()
+    oversize = 0
+    seen = 0
+    root_resolved = root.resolve()
+    stack: list[Path] = [base]
+    while stack:
+        if time.monotonic() - started >= budget_s or seen >= max_files:
+            break
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for ent in entries:
+            if seen >= max_files:
+                break
+            try:
+                if ent.is_symlink() or (hasattr(ent, "is_junction") and ent.is_junction()):
+                    continue
+                if ent.is_dir(follow_symlinks=False):
+                    if ent.name in _SKIP_DIRS or ent.name.startswith("."):
+                        continue
+                    stack.append(Path(ent.path))
+                    continue
+                if not ent.is_file(follow_symlinks=False):
+                    continue
+                seen += 1
+                st = ent.stat(follow_symlinks=False)
+                if st.st_size <= max_bytes:
+                    continue
+                rel = _rel(Path(ent.path).resolve(), root_resolved)
+                if not rel:
+                    continue
+                if suffixes is not None and not rel.lower().endswith(suffixes):
+                    continue
+                if glob_filter and not matches_filter(rel, glob_filter):
+                    continue
+                oversize += 1
+            except OSError:
+                continue
+    return oversize
+
+
+def _rg_unreadable_count(stderr_bytes: bytes) -> int:
+    """Count unreadable/permission-error file warnings emitted by ``rg``."""
+    if not stderr_bytes:
+        return 0
+    count = 0
+    for ln in stderr_bytes.decode("utf-8", errors="replace").splitlines():
+        low = ln.strip().lower()
+        if not low:
+            continue
+        if (
+            "permission denied" in low
+            or "access is denied" in low
+            or "os error" in low
+            or "i/o error" in low
+        ):
+            count += 1
+    return count
+
+
+def _rg_grep(
+    base: Path,
+    root: Path,
+    opts: GrepOptions,
+    limits: "dict[str, float]",
+) -> "tuple[list[Any], str, int, int] | None":
+    """Fast ripgrep (``rg --json``) path via :func:`iron_jarvis.core.procs.run`.
+
+    Returns ``(found, walk_truncated, unreadable, oversize)`` in the exact tuple
+    shape :func:`grep` expects, or ``None`` to fall back cleanly to the Python
+    engine whenever ``opts.multiline`` is True, ``rg`` is absent, fails to
+    spawn, or rejects a PCRE-only pattern (exit 2). Never passes ``-L``/
+    ``--follow`` (symlinks are never followed), searches dotfiles while keeping
+    hidden directories excluded, decodes non-UTF-8 ``bytes`` payloads, and
+    preserves ``unreadable`` / ``oversize`` honesty counts. BLOCKING."""
+    if opts.multiline:
+        return None
+    rg = _rg_binary()
+    if not rg:
+        return None
+    import base64
+    from ..core import procs
+    from ..tools.builtins import _SKIP_DIRS
+
+    suffixes = _type_suffixes(opts.file_type)
+    deadline_s = float(limits["deadline_s"])
+    max_bytes = int(limits["max_file_bytes"])
+    max_files = int(limits.get("max_files") or GREP_MAX_FILES)
+
+    if base.is_file():
+        try:
+            if base.stat().st_size > max_bytes:
+                return [], "", 0, 1
+        except OSError:
+            return None
+
+    cmd: list[str] = [
+        rg,
+        "--json",
+        "--no-ignore",
+        "--hidden",
+        "--glob",
+        "!.*/**",
+        "--max-filesize",
+        str(max_bytes),
+    ]
+    # Only apply _SKIP_DIRS globs when searching a directory so an explicitly
+    # requested file inside `dist/` or `build/` is never excluded.
+    if base.is_dir():
+        for skip in sorted(_SKIP_DIRS):
+            cmd.extend(["--glob", f"!{skip}/**", "--glob", f"!{skip}"])
+    if opts.case_insensitive:
+        cmd.append("-i")
+    if opts.output_mode == "content":
+        if opts.before:
+            cmd.extend(["-B", str(opts.before)])
+        if opts.after:
+            cmd.extend(["-A", str(opts.after)])
+    cmd.extend(["-e", opts.pattern, "--", str(base)])
+
+    try:
+        res = procs.run(cmd, timeout=deadline_s)
+    except OSError:
+        return None
+
+    # Exit 0 = matches found; exit 1 = no matches; exit >= 2 = rg error (e.g.
+    # PCRE backreference/lookaround unsupported by Rust regex) -> clean fallback.
+    if not res.timed_out and res.returncode not in (0, 1):
+        return None
+
+    # Parse rg --json events into per-file buckets.
+    by_file: dict[str, dict[str, Any]] = {}
+    root_resolved = root.resolve()
+    for raw_line in (res.stdout or b"").split(b"\n"):
+        if not raw_line.strip():
+            continue
+        try:
+            ev = json.loads(raw_line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        ev_type = ev.get("type")
+        if ev_type not in ("match", "context"):
+            continue
+        data = ev.get("data") or {}
+        path_obj = data.get("path") or {}
+        raw_path = path_obj.get("text")
+        if not isinstance(raw_path, str) or not raw_path:
+            continue
+        fp = Path(raw_path)
+        if not fp.is_absolute():
+            fp = (base.parent if base.is_file() else base) / fp
+        try:
+            if fp.is_symlink():
+                continue
+            resolved = fp.resolve()
+            rel = _rel(resolved, root_resolved)
+        except OSError:
+            continue
+        if not rel:
+            continue
+        if suffixes is not None and not rel.lower().endswith(suffixes):
+            continue
+        if opts.glob and not matches_filter(rel, opts.glob):
+            continue
+        lno = data.get("line_number")
+        if not isinstance(lno, int) or lno <= 0:
+            continue
+        lines_obj = data.get("lines") or {}
+        raw_text = lines_obj.get("text")
+        if isinstance(raw_text, str):
+            line_text = raw_text.rstrip("\r\n")
+        elif isinstance(lines_obj.get("bytes"), str):
+            try:
+                line_text = base64.b64decode(lines_obj["bytes"]).decode("utf-8", errors="replace").rstrip("\r\n")
+            except Exception:  # noqa: BLE001
+                line_text = ""
+        else:
+            line_text = ""
+        bucket = by_file.get(rel)
+        if bucket is None:
+            try:
+                mtime = resolved.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            bucket = {"mtime": mtime, "hits": [], "hit_set": set(), "shown": {}}
+            by_file[rel] = bucket
+        is_hit = ev_type == "match"
+        if is_hit:
+            if lno not in bucket["hit_set"]:
+                bucket["hit_set"].add(lno)
+                bucket["hits"].append(lno)
+            bucket["shown"][lno] = (True, _cut_line(line_text))
+        elif opts.output_mode == "content":
+            bucket["shown"].setdefault(lno, (False, _cut_line(line_text)))
+
+    found: list[Any] = []
+    for rel in sorted(by_file):
+        b = by_file[rel]
+        hit_lines = sorted(b["hits"])
+        if not hit_lines:
+            continue
+        shown_list = [
+            (no, is_hit, body)
+            for no, (is_hit, body) in sorted(b["shown"].items())
+        ] if opts.output_mode == "content" else []
+        found.append((rel, b["mtime"], hit_lines, len(hit_lines), shown_list))
+
+    walk_truncated = f"stopped after {_secs(deadline_s)}s" if res.timed_out else ""
+    unreadable = _rg_unreadable_count(res.stderr or b"")
+    oversize = (
+        _count_oversize_bounded(
+            base,
+            root,
+            max_bytes=max_bytes,
+            suffixes=suffixes,
+            glob_filter=opts.glob,
+            max_files=max_files,
+            budget_s=min(0.15, deadline_s * 0.15),
+        )
+        if base.is_dir() and not res.timed_out
+        else 0
+    )
+    return found, walk_truncated, unreadable, oversize
+
+
 def grep(base: Path, root: Path, opts: GrepOptions, *, deadline_s: "float | None" = None) -> SearchReport:
     """Search ``base`` (a file or folder under ``root``) and return the
     report. BLOCKING, and bounded in time INSIDE a file too (v1.516.0, S4):
-    a pattern that can backtrack is matched by the search program, killed at
-    the limit; what it found before then is kept and the report says where
-    and why it stopped."""
+    when ``rg`` is on PATH, non-plain patterns use the linear-time ``rg`` fast
+    path (falling back cleanly to ``search-worker`` on absence or PCRE error)."""
     _compile(opts)  # a bad pattern is said here, before any program starts
     _type_suffixes(opts.file_type)
     if opts.glob:
@@ -469,20 +720,24 @@ def grep(base: Path, root: Path, opts: GrepOptions, *, deadline_s: "float | None
             )
             here = True
         except LineTooLong:
-            found.clear()  # a line too long to match here: the search program does it all
+            found.clear()  # a line too long to match here: external engine does it all
     if not here:
-        request = {"kind": "grep", "base": str(base), "root": str(root), "opts": asdict(opts),
-                   "limits": limits}
-        records, _timed_out = _in_program(request, limits["deadline_s"])
-        found = [tuple(r["found"]) for r in records if "found" in r]
-        end = next((r["end"] for r in records if "end" in r), None)
-        if end is not None:
-            report.walk_truncated, report.unreadable, report.oversize = str(end[0]), int(end[1]), int(end[2])
+        rg_out = _rg_grep(base, root, opts, limits)
+        if rg_out is not None:
+            found, report.walk_truncated, report.unreadable, report.oversize = rg_out
         else:
-            report.walk_truncated = stuck_words(_stuck_on(records), limits["deadline_s"])
-            skips = [r["skipped"] for r in records if "skipped" in r]
-            if skips:
-                report.unreadable, report.oversize = int(skips[-1][0]), int(skips[-1][1])
+            request = {"kind": "grep", "base": str(base), "root": str(root), "opts": asdict(opts),
+                       "limits": limits}
+            records, _timed_out = _in_program(request, limits["deadline_s"])
+            found = [tuple(r["found"]) for r in records if "found" in r]
+            end = next((r["end"] for r in records if "end" in r), None)
+            if end is not None:
+                report.walk_truncated, report.unreadable, report.oversize = str(end[0]), int(end[1]), int(end[2])
+            else:
+                report.walk_truncated = stuck_words(_stuck_on(records), limits["deadline_s"])
+                skips = [r["skipped"] for r in records if "skipped" in r]
+                if skips:
+                    report.unreadable, report.oversize = int(skips[-1][0]), int(skips[-1][1])
 
     report.files_matched = len(found)
     report.matches = sum(f[3] for f in found)

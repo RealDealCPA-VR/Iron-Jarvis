@@ -398,12 +398,29 @@ class EditRequest:
 
 @dataclass(frozen=True)
 class Applied:
-    """An edit that was made: the new text, how many replacements, and what
-    the tool says about HOW it matched ("" for a plain exact edit)."""
+    """An edit that was made: the new text, how many replacements, what the
+    tool says about HOW it matched ("" for a plain exact edit), and a compact
+    3–5 line numbered ``snippet`` around the change (appended in coding
+    sessions so the model can confirm indentation without re-reading)."""
 
     text: str
     count: int = 1
     note: str = ""
+    snippet: str = ""
+
+
+def _edit_snippet(new_text: str, first_line: int, last_line: int) -> str:
+    """Compact 3–5 line numbered snippet around an applied edit."""
+    if not new_text:
+        return ""
+    lines = new_text.split("\n")
+    total = len(lines)
+    if total == 0:
+        return ""
+    f = max(1, min(first_line, total))
+    # Cap span to at most 3 core lines + 1 before + 1 after = max 5 lines.
+    l = max(f, min(last_line, f + 2, total))
+    return numbered_window(new_text, f, l, before=1, after=1)
 
 
 def _span_words(first: int, last: int) -> str:
@@ -560,7 +577,9 @@ def _apply_loose(text: str, old_n: str, new_n: str) -> "Applied | None":
     note = (f"`old` matched {_span_words(first, last)} once the spacing at the start and end of "
             "each line was ignored, so the change was made there at the file's own indentation. "
             "Read the lines again before the next edit of them.")
-    return Applied("\n".join(lines[:first - 1] + put + lines[last:]), 1, note)
+    new_text = "\n".join(lines[:first - 1] + put + lines[last:])
+    snip = _edit_snippet(new_text, first, first + max(1, len(put)) - 1)
+    return Applied(new_text, 1, note, snippet=snip)
 
 
 def apply_request(text: str, req: EditRequest, *, where: str = "the file") -> Applied:
@@ -572,10 +591,21 @@ def apply_request(text: str, req: EditRequest, *, where: str = "the file") -> Ap
             raise EditError("give `old`, or `start` and `end` — not both")
         new_text, first, last = apply_span_edit(
             text, req.start, req.end, req.new, near_line=req.near_line, where=where)
-        return Applied(new_text, 1, f"{_span_words(first, last)} replaced")
+        new_n = normalize_newlines(req.new)
+        if new_n.endswith("\n"):
+            new_n = new_n[:-1]
+        span_len = max(1, len(new_n.split("\n"))) if new_n != "" else 1
+        snip = _edit_snippet(new_text, first, first + span_len - 1)
+        return Applied(new_text, 1, f"{_span_words(first, last)} replaced", snippet=snip)
     try:
+        old_n = normalize_newlines(req.old)
+        new_n = normalize_newlines(req.new)
+        at = text.find(old_n) if old_n else -1
+        first_line = text.count("\n", 0, at) + 1 if at >= 0 else 1
         new_text, count = apply_exact_edit(text, req.old, req.new, replace_all=req.replace_all, where=where)
-        return Applied(new_text, count)
+        new_lines_n = max(1, len(new_n.split("\n"))) if new_n else 1
+        snip = _edit_snippet(new_text, first_line, first_line + new_lines_n - 1)
+        return Applied(new_text, count, snippet=snip)
     except EditError:
         old_n, new_n = normalize_newlines(req.old), normalize_newlines(req.new)
         if not old_n or old_n == new_n or req.replace_all or text.count(old_n):

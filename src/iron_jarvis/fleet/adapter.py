@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from ..providers.adapters.ollama import OllamaAdapter
 from ..providers.adapters.openai import OpenAIAdapter
 from ..providers.manager import _normalize_ollama_url
 from .models import FleetNode
@@ -152,6 +153,7 @@ class FleetAdapter(OpenAIAdapter):
         credential: Callable[[], str | None] | None = None,
         caps: CapsReader | None = None,
         reply_facts: Any = None,
+        id_slot: int | None = None,
     ) -> None:
         from ..providers.reply_budget import ReplyBudget
 
@@ -167,6 +169,18 @@ class FleetAdapter(OpenAIAdapter):
         )
         self.node = node
         self._caps = caps
+        self._id_slot = id_slot
+
+    def _extra_body_defaults(self) -> dict[str, Any]:
+        """Strictly gated llama.cpp KV-cache reuse knobs (``cache_prompt``,
+        optional ``id_slot``). Empty for every other node kind so hosted OpenAI,
+        vLLM, LiteLLM, LM Studio, and generic endpoints stay untouched."""
+        if getattr(self.node, "kind", "") != "llamacpp":
+            return {}
+        out: dict[str, Any] = {"cache_prompt": True}
+        if isinstance(self._id_slot, int) and not isinstance(self._id_slot, bool) and self._id_slot >= 0:
+            out["id_slot"] = self._id_slot
+        return out
 
     def capabilities(self) -> dict[str, Any]:
         """Capabilities asserted by the node record — never assumed — or
@@ -176,30 +190,65 @@ class FleetAdapter(OpenAIAdapter):
         return caps
 
 
+class OllamaFleetAdapter(OllamaAdapter, FleetAdapter):
+    """Fleet node running Ollama: native ``/api/chat`` + honest fleet capabilities."""
+
+    def __init__(
+        self,
+        *,
+        node: FleetNode,
+        model: str | None = None,
+        credential: Callable[[], str | None] | None = None,
+        caps: CapsReader | None = None,
+        reply_facts: Any = None,
+        num_ctx: int | None = None,
+    ) -> None:
+        from ..providers.reply_budget import ReplyBudget
+
+        base_url = _normalize_ollama_url(node.base_url)
+        OllamaAdapter.__init__(
+            self,
+            model=model or node.default_model or "default",
+            base_url=base_url,
+            credential=credential,
+            provider_name=f"fleet-{node.id}",
+            reply_budget=ReplyBudget(f"fleet-{node.id}", base_url or "", facts=reply_facts),
+            num_ctx=num_ctx,
+        )
+        self.node = node
+        self._caps = caps
+        self._id_slot = None
+
+
 def adapter_for(
     node: FleetNode,
     model: str | None = None,
     credential: Callable[[], str | None] | None = None,
     caps: CapsReader | None = None,
     reply_facts: Any = None,
+    id_slot: int | None = None,
 ) -> Any:
-    """The adapter that speaks *node*'s protocol (v1.329.0).
+    """The adapter that speaks *node*'s protocol (v1.329.0 / v1.790.0).
 
     ``anthropic`` → :class:`~iron_jarvis.fleet.anthropic_compat.AnthropicFleetAdapter`
-    (``POST /v1/messages``, ``x-api-key``); anything else → :class:`FleetAdapter`
-    (the OpenAI chat-completions shape every node spoke before the field
-    existed). Both report the node's recorded capabilities and both are named
-    ``fleet-<id>``, so a failing node refuses under its own name like any
-    other local provider; nothing here ever substitutes another provider.
-    ``caps`` (the gateway-key fix) is the proxy's own per-model statement.
-    ``reply_facts`` (v1.387.0) is the platform's reply-budget reader
-    (``ProviderManager.reply_facts_of``); both protocols are budgeted."""
+    (``POST /v1/messages``, ``x-api-key``); ``kind == "ollama"`` →
+    :class:`OllamaFleetAdapter` (native ``/api/chat`` with OpenAI-compat fallback);
+    anything else → :class:`FleetAdapter` (with llama.cpp ``cache_prompt`` gated
+    strictly to ``kind == "llamacpp"``). All report the node's recorded
+    capabilities and are named ``fleet-<id>``, so a failing node refuses under
+    its own name like any other local provider; nothing here ever substitutes
+    another provider."""
     if getattr(node, "protocol", "openai") == "anthropic":
         from .anthropic_compat import AnthropicFleetAdapter
 
         return AnthropicFleetAdapter(
             node=node, model=model, credential=credential, caps=caps, reply_facts=reply_facts,
         )
+    if getattr(node, "kind", "") == "ollama":
+        return OllamaFleetAdapter(
+            node=node, model=model, credential=credential, caps=caps, reply_facts=reply_facts,
+        )
     return FleetAdapter(
         node=node, model=model, credential=credential, caps=caps, reply_facts=reply_facts,
+        id_slot=id_slot,
     )

@@ -56,6 +56,7 @@ export type WorkKind =
 /** Built-in tools by EXACT name. Anything else is a plain "tool". */
 const KIND_OF: Record<string, WorkKind> = {
   read_file: "read",
+  file_outline: "read",
   read_document: "read",
   extract_pdf: "read",
   view_image: "read",

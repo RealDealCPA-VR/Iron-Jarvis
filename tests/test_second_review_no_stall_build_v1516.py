@@ -106,6 +106,9 @@ def runaway_tree(ws, monkeypatch):
     # The program's start is allowed on top of the limit (a cold start on a
     # busy machine); the test waits for the kill, never sleeps.
     monkeypatch.setattr(S, "SEARCH_START_S", 5.0, raising=False)
+    # Force the Python search-worker fallback even on CI runners with ripgrep
+    # installed, so S4 deterministically exercises backtracking timeout kills.
+    monkeypatch.setattr(S, "_rg_binary", lambda: None)
     _touch(ws / "a_first.txt", "aaa\n")
     _touch(ws / "big.txt", RUNAWAY_LINE)
     return ws

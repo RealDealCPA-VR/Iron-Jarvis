@@ -805,6 +805,7 @@ def _used_fields(tally) -> "dict[str, Any]":
 
 def _fit_turn_transcript(
     d, msgs, system: str, provider: str, model: str, *, head: int, tools=None,
+    compactor=None,
 ):
     """Fit the tool loop's GROWING transcript to the window, every completion.
 
@@ -840,19 +841,36 @@ def _fit_turn_transcript(
     (``OVERFLOW_NOTE``). Before, round 0 was sent as-is and the tools were
     never counted: a local model with a known window was sent more than it
     holds and refused it.
+
+    v1.790.0 (F1/F2): for local providers, resolves a concrete local window
+    via :func:`_local_effective_window` (never silently no-oping on ``None``),
+    and when ``compactor`` (:class:`~iron_jarvis.harness.compactor.CheckpointCompactor`)
+    is supplied on local coding turns, preserves the earlier prefix byte-identical
+    up to 78% before compacting once down to ~45% into a conversation checkpoint
+    without mutating ``system``.
     """
     try:
-        window = _context_window(d, provider, model)
+        window = _local_effective_window(d, provider, model)
         if not window or head <= 0:
             return msgs, system
-        fixed = _tool_spec_tokens(tools, _history_ratio(d, provider, model))
-        sent, sent_system = _fit_rounds(
-            d, msgs, system, provider, model, head=head, window=window, fixed=fixed,
-        )
+        ratio = _history_ratio(d, provider, model)
+        fixed = _tool_spec_tokens(tools, ratio)
         reserve = _answer_reserve(d, provider, model, window)
         from ..context.budget import output_reserve
 
-        budget = window - (output_reserve(window) if reserve is None else reserve) - fixed
+        total_budget = window - (output_reserve(window) if reserve is None else reserve)
+        budget = total_budget - fixed
+        if compactor is not None:
+            compacted, _did = compactor.fit(
+                msgs, system, head=head, budget_tokens=total_budget,
+                fixed_tokens=fixed, ratio=ratio,
+            )
+            if _tokens_of(compacted, system, d, provider, model) <= budget:
+                return compacted, system
+            msgs = compacted
+        sent, sent_system = _fit_rounds(
+            d, msgs, system, provider, model, head=head, window=window, fixed=fixed,
+        )
         if _tokens_of(sent, sent_system, d, provider, model) <= budget:
             return sent, sent_system
         q = min(head, len(msgs)) - 1
@@ -6330,7 +6348,7 @@ NO_TEXT_LEAD = "The model finished without writing an answer."
 _READS_ONLY_TOOLS: frozenset[str] = frozenset({
     "web_search", "web_fetch", "web_extract", "web_look", "read_document", "read_file", "list_files",
     "list_folder", "file_search", "memory_search", "memory_read", "ltm_search", "recall", "recall_lessons",
-    "guide_search", "guide_read", "app_search", "app_status", "app_health", "grep", "glob", "code_search",
+    "guide_search", "guide_read", "app_search", "app_status", "app_health", "grep", "glob", "file_outline", "code_search",
     "image_info", "view_image", "extract_pdf", "excel_read", "excel_query", "excel_profile", "excel_trace",
     "excel_formula_check", "excel_live_look", "word_live_look", "slides_live_look", "compare_documents", "pdf_form_fields",
     "redact_scan",
@@ -8680,7 +8698,7 @@ def _sanitize_draft(args: dict | None) -> dict | None:
     limits and the steps inside it, each list sanitized the same way (at
     most 12 steps, names deduped within the list, at most 3 blocks deep).
     Whether a block can run is the save check's to say, in its words."""
-    from ..core.jsonish import loads_lenient, loads_object
+    from ..core.jsonish import loads_object
 
     # v1.225.0 — LENIENT INTAKE. Local models hand the arguments over as a
     # JSON STRING, hand `steps` over as a string, or list the steps as bare
@@ -10609,6 +10627,14 @@ async def _build_harness(
                 _team_mod.gone_record, d.platform, _team_mod.current(),
                 lead_provider=prov, lead_model=mod,
             )
+    # v1.790.0 (F3): resolve window, preview, vision, and team BEFORE building
+    # the harness so local coding turns arm the slim LOCAL_CODING_TOOLS profile.
+    _window = _local_effective_window(d, prov, mod)
+    from ..harness import preview as _preview_mod
+
+    _preview_active = bool(_preview_mod.current_preview())
+    _vision_capable = _model_has_vision(d.platform, prov, mod)
+    _has_team = (_session_team is not None) or (_team_mod.current() is not None)
     turn = _mode.build(
         registry=d.platform.registry,
         permissions=d.platform.permissions,
@@ -10637,6 +10663,10 @@ async def _build_harness(
         # Chat › Code) gets the settings tools too, each on its own tier.
         # MIRROR NOTE (lock-step): both lanes build the harness here.
         asked=harness_asked_tools(body, plan_mode=bool(plan_mode)),
+        window=_window,
+        preview_active=_preview_active,
+        vision_capable=_vision_capable,
+        has_team=_has_team,
     )
     if _session_team is not None and turn.full_plan is not None:
         # The team's own brief stands where the model team's list stood (one
@@ -10696,7 +10726,6 @@ async def _build_harness(
         turn.team_first = ()
     # IJ harness part 3, Phase 3 — MIRROR NOTE (lock-step): both lanes build
     # their harness turn here, so both get all three.
-    _window = _context_window(d, prov, mod)
     # (a) One tool result may hold more than the chat's fixed 12,000
     # characters in a harness turn, and a cut is SAID (`tool_message_text`).
     turn.tool_message_chars = harness_tool_message_chars(_window)
@@ -10895,15 +10924,255 @@ TOOL_MESSAGE_CHARS = 12_000
 HARNESS_TOOL_MESSAGE_MAX = 32_000
 
 
+def _model_has_vision(platform, provider: str, model: str) -> bool:
+    """Cached capability check: does ``(provider, model)`` declare vision?
+    Pure cached lookup, never a network call, never raises."""
+    try:
+        providers = getattr(platform, "providers", None)
+        if providers is None or not provider:
+            return False
+        adapter = providers.get(provider, model or None)
+        caps = adapter.capabilities() if adapter is not None else {}
+        return bool(isinstance(caps, dict) and caps.get("vision"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def extract_local_leaked_calls(
+    harness,
+    reply_text: str,
+    calls: list,
+    *,
+    serving_provider: str,
+) -> "tuple[list, str]":
+    """v1.790.0 (F3): for local models only, recover valid structured tool-call
+    markup leaked into text (```` ```tool_call ````, ```` ```json ````,
+    ``<tool_call>``, ``<function=...>``, ``<invoke ...>``) naming tools offered
+    by this turn so both lanes execute them through the exact same
+    ``translate_calls`` -> permission / approval -> ``_run_tool_round`` ->
+    ledger path as native calls. Cloud/mock providers and unparseable leaks
+    return ``([], reply_text)`` and fall through to ``_harness.wants_nudge``.
+    MIRROR NOTE (lock-step): called in both ``run_chat_turn`` and
+    ``routes/chat.stream_chat_turn``."""
+    if harness is None or calls or not reply_text:
+        return [], reply_text
+    from ..providers.local import is_local_provider
+
+    if not is_local_provider(serving_provider):
+        return [], reply_text
+    offered = set(harness.plan.offered_names) | set(harness.plan.gate)
+    if not offered:
+        return [], reply_text
+    from ..providers.adapters.prompted_tools import extract_tool_calls
+
+    found, cleaned = extract_tool_calls(
+        reply_text, allowed_names=offered, require_markup=True
+    )
+    return found, cleaned
+
+
+#: Read-only file/search tools eligible for cross-round unchanged dedup (F5).
+_DEDUP_READ_TOOLS: frozenset[str] = frozenset({
+    "read_file", "grep", "glob", "list_files", "file_outline",
+})
+#: Strict allowlist of pure-read / non-filesystem-mutating tools: ANY tool NOT
+#: in this set (writes, edits, shell, delegate, spawn_agent, apply_patch,
+#: write_document, docx_edit, mcp__*, etc.) immediately invalidates the
+#: read-dedup cache (fail-safe allowlist rather than a leaky denylist).
+_PURE_READ_TOOLS: frozenset[str] = frozenset({
+    "read_file", "list_files", "list_folder", "grep", "glob",
+    "file_search", "file_outline", "view_image", "image_info",
+    "read_document", "extract_pdf", "pdf_form_fields",
+    "excel_read", "excel_profile", "git_read",
+    "mcp_list_resources", "mcp_read_resource", "app_tools_find",
+    "list_agents", "plan_update",
+})
+_FILE_EDIT_HASH_TOOLS: frozenset[str] = frozenset({
+    "write_file", "edit_file", "multi_edit", "apply_patch", "notebook_edit",
+})
+
+
+def _loop_target_of(tool: str, args: Any) -> str:
+    """Short target identity for ``target_streak_note`` (path, command head, or pattern)."""
+    if not isinstance(args, dict):
+        return ""
+    for k in ("path", "file_path", "notebook_path", "target"):
+        v = args.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:160]
+    cmd = args.get("command") or args.get("cmd")
+    if isinstance(cmd, str) and cmd.strip():
+        return cmd.strip().split()[0][:80]
+    for k in ("pattern", "query", "url"):
+        v = args.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:80]
+    return ""
+
+
+class TurnLoopGuard:
+    """Per-turn loop, oscillation, and read-dedup guard shared by both chat
+    lanes (v1.790.0, F5):
+
+    1. **Read-loop dedup**: identical *succeeding* read-only file/search calls
+       (``read_file``, ``grep``, ``glob``, ``list_files``, ``file_outline``)
+       repeated in a later round while workspace files are unmodified return a
+       1-line pointer instead of re-reading and refilling context; invalidated
+       on any write/edit/shell tool or checkpoint compaction.
+    2. **Target failure streak**: ports ``agents/runtime.target_streak_note``
+       into both chat lanes (3+ consecutive failures on the same ``(tool, target)``
+       even with different arguments).
+    3. **A→B→A file oscillation guard**: tracks per-file SHA256 history after
+       edits; when a file reverts to a hash from >= 2 edits ago, appends a
+       clear oscillation warning note to the tool result.
+    """
+
+    def __init__(self, *, workspace: "Path | None" = None) -> None:
+        self._workspace = Path(workspace) if workspace else None
+        # (name, args_key) -> (round_index, stat_stamp_or_None)
+        self._read_seen: dict[tuple[str, str], tuple[int, tuple[int, int] | None]] = {}
+        self._target_streaks: dict[tuple[str, str], int] = {}
+        self._file_sha_history: dict[str, list[str]] = {}
+
+    def on_compaction(self) -> None:
+        """Invalidate read-dedup cache after compaction (earlier output may be gone)."""
+        self._read_seen.clear()
+
+    def _path_stat_stamp(self, name: str, args: Any) -> "tuple[int, int] | None":
+        """Best-effort ``(st_mtime_ns, st_size)`` for single-file reads inside workspace."""
+        if self._workspace is None or name not in ("read_file", "file_outline"):
+            return None
+        if not isinstance(args, dict) or args.get("paths") is not None:
+            return None
+        raw = args.get("path") or args.get("file_path")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            root = self._workspace.resolve()
+            p = Path(raw.strip())
+            target = (p if p.is_absolute() else root / p).resolve()
+            if not target.is_relative_to(root):
+                return None
+            st = target.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except (OSError, ValueError):
+            return None
+
+    def dedup_read(self, name: str, args: Any, *, round_index: int) -> str | None:
+        """Return a 1-line pointer when this exact read-only call already
+        succeeded in an earlier round and workspace files are unchanged."""
+        if name not in _DEDUP_READ_TOOLS:
+            return None
+        key = _repeat_key(name, args)
+        rec = self._read_seen.get(key)
+        if rec is None:
+            return None
+        prev, prev_stamp = rec
+        if prev >= round_index:
+            return None
+        if prev_stamp is not None:
+            cur_stamp = self._path_stat_stamp(name, args)
+            if cur_stamp != prev_stamp:
+                self._read_seen.pop(key, None)
+                return None
+        return (
+            f"[already read in round {prev + 1} above; file unchanged — "
+            "refer to the earlier output]"
+        )
+
+    def _record_sha_sync(self, rels: list[str]) -> list[str]:
+        import hashlib
+
+        warnings_out: list[str] = []
+        if self._workspace is None:
+            return warnings_out
+        for rel in rels:
+            try:
+                p = (self._workspace / rel).resolve()
+                if not p.is_file():
+                    continue
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            key = os.path.normcase(str(p))
+            hist = self._file_sha_history.setdefault(key, [])
+            if len(hist) >= 2 and digest in hist[:-1]:
+                idx = len(hist) - 1 - hist[::-1].index(digest)
+                edits_ago = len(hist) - idx
+                warnings_out.append(
+                    f"\n\n[oscillation warning — {rel} just returned to the exact same "
+                    f"contents from {edits_ago} edits ago (A→B→A loop). Stop toggling "
+                    "between the same versions; re-read the error and try a different approach.]"
+                )
+            if not hist or hist[-1] != digest:
+                hist.append(digest)
+                if len(hist) > 20:
+                    del hist[:-20]
+        return warnings_out
+
+    async def observe(
+        self,
+        name: str,
+        args: Any,
+        *,
+        ok: bool,
+        round_index: int,
+        result: Any = None,
+        is_finish_owned: bool = False,
+    ) -> str:
+        """Update loop/read/oscillation state after one call settles and return
+        any warning note to append to the model-facing tool message."""
+        notes: list[str] = []
+        if name not in _PURE_READ_TOOLS:
+            self._read_seen.clear()
+        elif ok and name in _DEDUP_READ_TOOLS:
+            key = _repeat_key(name, args)
+            stamp = self._path_stat_stamp(name, args)
+            self._read_seen.setdefault(key, (round_index, stamp))
+
+        # 2. Target failure streak (ported from agents/runtime.target_streak_note).
+        if not is_finish_owned:
+            target = _loop_target_of(name, args)
+            if target:
+                tkey = (name, target)
+                if ok:
+                    self._target_streaks.pop(tkey, None)
+                else:
+                    streak = self._target_streaks.get(tkey, 0) + 1
+                    self._target_streaks[tkey] = streak
+                    from ..agents.runtime import target_streak_note
+
+                    tnote = target_streak_note(name, target, streak)
+                    if tnote:
+                        notes.append(tnote)
+
+        # 3. A→B→A file SHA256 oscillation check after successful edits.
+        if ok and name in _FILE_EDIT_HASH_TOOLS and self._workspace is not None:
+            rels = list(reported_document_paths(name, getattr(result, "data", None)))
+            if not rels and isinstance(args, dict):
+                p = args.get("path") or args.get("notebook_path")
+                if isinstance(p, str) and p.strip():
+                    rels = [p.strip()]
+            if rels:
+                notes.extend(await asyncio.to_thread(self._record_sha_sync, rels))
+        return "".join(notes)
+
+
 def harness_tool_message_chars(window_tokens: "int | None") -> int:
     """The most characters one tool result may hold in a harness turn whose
-    model has ``window_tokens`` (None = unknown: the planner's default)."""
+    model has ``window_tokens`` (None = unknown: the planner's default).
+
+    Small local windows (``<= 16,384``) scale down cleanly instead of clamping
+    to the 12,000-char floor, while ``>= 32k`` and ``None`` preserve the
+    existing 32,000-char ceiling."""
     from ..context.budget import DEFAULT_WINDOW
 
     try:
         window = int(window_tokens or DEFAULT_WINDOW)
     except (TypeError, ValueError):
         window = DEFAULT_WINDOW
+    if window <= 16_384:
+        return max(2_500, int(window * 4 * 0.18))
     return max(TOOL_MESSAGE_CHARS, min(HARNESS_TOOL_MESSAGE_MAX, int(window * 4 * 0.25)))
 
 
@@ -13056,17 +13325,111 @@ def _context_window(d, provider: str, model: str) -> "int | None":
     return _context_window_source(d, provider, model)[0]
 
 
-def _context_window_source(d, provider: str, model: str) -> "tuple[int | None, str]":
-    """``(window, source)`` — the ladder below, then ONE more rung (v1.335.0):
-    a window the provider ITSELF reported when it refused a request as too
-    long (``"learned"``, see :func:`_overflow_refit`) wins whenever it is
-    smaller than what the ladder believes, or the ladder knows nothing. The
-    provider's own refusal is better evidence than any pin or probe."""
+_CTX_REQ_GUARD = _threading.local()
+
+
+def _raw_context_window_source(d, provider: str, model: str) -> "tuple[int | None, str]":
+    """The raw ladder + learned refusal window without consulting
+    ``adapter.requested_num_ctx()``. Used by ``platform._reply_facts`` so
+    ``OllamaAdapter.requested_num_ctx()`` can inspect raw pin / loaded / show
+    facts without recursion."""
     n, src = _ladder_window_source(d, provider, model)
     learned = learned_window(d, provider, model)
     if learned and (not n or learned < n):
         return learned, "learned"
     return n, src
+
+
+def _adapter_requested_num_ctx(d, provider: str, model: str) -> "int | None":
+    """Return ``adapter.requested_num_ctx()`` when the resolved adapter exposes
+    one (e.g. :class:`OllamaAdapter`), else ``None``. Re-entrancy guarded."""
+    if getattr(_CTX_REQ_GUARD, "active", False):
+        return None
+    _CTX_REQ_GUARD.active = True
+    try:
+        prov = (provider or "").strip() or str(
+            getattr(getattr(getattr(d, "platform", None), "config", None), "default_provider", "") or ""
+        )
+        mod = (model or "").strip() or str(
+            getattr(getattr(getattr(d, "platform", None), "config", None), "default_model", "") or ""
+        )
+        providers = getattr(getattr(d, "platform", None), "providers", None)
+        if providers is None or not prov:
+            return None
+        adapter = providers.get(prov, mod)
+        fn = getattr(adapter, "requested_num_ctx", None)
+        if not callable(fn):
+            return None
+        val = fn()
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        _CTX_REQ_GUARD.active = False
+
+
+def _context_window_source(d, provider: str, model: str) -> "tuple[int | None, str]":
+    """``(window, source)`` — the ladder below, then ONE more rung (v1.335.0):
+    a window the provider ITSELF reported when it refused a request as too
+    long (``"learned"``, see :func:`_overflow_refit`) wins whenever it is
+    smaller than what the ladder believes, or the ladder knows nothing.
+
+    v1.790.0 (F1): when the active adapter exposes ``requested_num_ctx()``
+    (e.g. ``OllamaAdapter`` capping a cold model's ``/api/show`` 131k max down
+    to the ``options.num_ctx = 32_768`` actually sent to Ollama), bound any
+    known window by ``req_ctx`` so planners never exceed the real request room
+    (while keeping unprobed ``None`` as ``None`` for existing contracts)."""
+    n, src = _raw_context_window_source(d, provider, model)
+    if n is not None:
+        req_ctx = _adapter_requested_num_ctx(d, provider, model)
+        if req_ctx is not None:
+            if src == "learned":
+                return min(n, req_ctx), src
+            if req_ctx < n:
+                return req_ctx, src
+    return n, src
+
+
+#: Safe concrete context floor for local providers whose window is neither
+#: pinned, probed, nor declared by an Ollama adapter (prevents ``window=None``
+#: from silently turning in-turn transcript fitting and ReplySummary into no-ops).
+LOCAL_FALLBACK_WINDOW = 16_384
+
+
+def _local_effective_window(d, provider: str, model: str) -> "int | None":
+    """Resolved context window for budgeting / compaction.
+
+    Cloud providers and ``mock`` keep ``_context_window(d, provider, model)``
+    verbatim (so ``None`` stays ``None``). For local providers
+    (:func:`is_local_provider`), resolves a concrete window so
+    ``_fit_turn_transcript`` and ``ReplySummary`` never silently become no-ops,
+    and bounds Ollama models to ``adapter.requested_num_ctx()`` (honoring pin,
+    loaded > 4k, rescuing 4k/cold, and never exceeding ``options.num_ctx`` even
+    when cold ``/api/show`` advertises 131k). Never raises."""
+    try:
+        win, src = _raw_context_window_source(d, provider, model)
+    except Exception:  # noqa: BLE001
+        win, src = None, "default"
+    try:
+        from ..providers.local import is_local_provider
+
+        eff_prov = (provider or "").strip() or str(
+            getattr(getattr(getattr(d, "platform", None), "config", None), "default_provider", "") or ""
+        )
+        if not is_local_provider(eff_prov):
+            return win
+    except Exception:  # noqa: BLE001
+        return win
+    req_ctx = _adapter_requested_num_ctx(d, provider, model)
+    if req_ctx is not None:
+        if src == "learned" and win:
+            return min(win, req_ctx)
+        return req_ctx
+    if win:
+        return win
+    return LOCAL_FALLBACK_WINDOW
 
 
 def _live_room_over_load_pin(d, provider: str, model: str, key: str, n: int) -> "int | None":
@@ -17075,6 +17438,28 @@ async def run_chat_turn(
         ctx_messages=_ctx_messages,
         outside=_prompt.outside,  # v1.630.0: such a block is never held (lock-step)
     )
+    # v1.790.0 (F2): KV-cache prefix stability + high-water-mark checkpoint
+    # compactor for local coding turns. Plain chat, cloud, and mock are
+    # untouched. MIRROR NOTE (lock-step): routes/chat.py.
+    from ..harness.compactor import CheckpointCompactor as _CheckpointCompactor
+    from ..harness.prefix_cache import stabilize_local_coding_prompt as _stabilize_local
+    from ..providers.local import is_local_provider as _is_local_prov
+
+    _active_prov = provider_choice or d.platform.config.default_provider
+    system, msgs, _local_prefix_active = _stabilize_local(
+        system=system,
+        messages=msgs,
+        harness=_harness,
+        provider=_active_prov,
+        session_key=str(getattr(body, "thread_id", "") or _tool_session or ""),
+        query_tail=_prompt.tail,
+    )
+    _compactor = (
+        _CheckpointCompactor()
+        if (_harness is not None and _is_local_prov(_active_prov))
+        else None
+    )
+    _loop_guard = TurnLoopGuard(workspace=getattr(ctx, "workspace", None))
     # ACCEPT EDITS / AUTO (v1.406.0 part 2, core/auto_approve): this lane
     # cannot show a card, so under either posture it runs only what the RULES
     # pass and refuses the rest in words — never the model judge (it must not
@@ -17274,8 +17659,10 @@ async def run_chat_turn(
             await settle_usage_writes(_usage_pending, turn_id=_usage_turn)  # CS8
             raise
 
+    _last_cleaned_text: "str | None" = None
     try:
         for _round in turn_rounds(lambda: _rounds):
+            _last_cleaned_text = None
             if _cut_pending:
                 # v1.387.0: the cut-off note owed by the last round, AFTER its
                 # complete calls' results (lock-step: the stream lane).
@@ -17296,10 +17683,14 @@ async def run_chat_turn(
             )
             # v1.499.3: the tool definitions sent beside it are priced too.
             # MIRROR NOTE (lock-step): the stream lane's round call.
+            _comp_before = _compactor.compactions if _compactor is not None else 0
             _send, _send_system = _fit_turn_transcript(
                 d, msgs, system, provider_choice, model_choice, head=_head,
                 tools=tool_specs,
+                **({"compactor": _compactor} if _compactor is not None else {}),
             )
+            if _compactor is not None and _compactor.compactions > _comp_before:
+                _loop_guard.on_compaction()
             # v1.335.0: a "too long for this model" refusal is shrunk and
             # tried ONCE more (lock-step: the stream lane's _router_frames).
             # v1.422.0 (Wave 2, B1): a HARNESS turn's round waits out a
@@ -17373,6 +17764,20 @@ async def run_chat_turn(
                 # point-by-point answer (lock-step: the stream lane).
                 _finish.heard(route.response.text or "")
             calls = route.response.tool_calls or []
+            # v1.790.0 (F3): for local models only, extract valid leaked tool
+            # calls from text and route them through the exact same translate ->
+            # gate -> invoke -> ledger path as native calls. MIRROR NOTE
+            # (lock-step): routes/chat.py.
+            _serving_prov = str(getattr(route, "provider", "") or provider_choice or "")
+            _leaked_calls, _leaked_cleaned = extract_local_leaked_calls(
+                _harness, route.response.text or "", calls, serving_provider=_serving_prov,
+            )
+            if _leaked_calls:
+                calls = _leaked_calls
+                _assistant_text = _leaked_cleaned
+                _last_cleaned_text = _leaked_cleaned
+            else:
+                _assistant_text = route.response.text
             # IJ HARNESS (v1.366.0) — TRANSLATION AT THE BOUNDARY: the model's
             # calls (in its dialect) become the REAL tools before anything
             # reads them, so the gate, approvals, ledger, undo and trust below
@@ -17715,7 +18120,7 @@ async def run_chat_turn(
                 # (The finish check's own round put the model's reply in
                 # above, as words: the model called nothing.)
                 msgs.append(LLMMessage(role="assistant",
-                                       content=route.response.text,
+                                       content=_assistant_text,
                                        # v1.366.0: what the MODEL called (its dialect's
                                        # names) — `calls` itself on every other turn.
                                        tool_calls=_model_calls,
@@ -17977,6 +18382,15 @@ async def run_chat_turn(
                         # Second review L7: "Ask before every action" would
                         # card this call, and this lane cannot show one.
                         _deny_kw = _strict_refuse[i]
+                    # v1.790.0 (F5): deduplicate identical succeeding read-only
+                    # calls across later rounds while workspace is unchanged.
+                    # MIRROR NOTE (lock-step): routes/chat.py.
+                    if not _deny_kw and tc.name in _gate_now:
+                        _dedup_ptr = _loop_guard.dedup_read(tc.name, tc.arguments, round_index=_round)
+                        if _dedup_ptr is not None:
+                            from ..tools.builtins import OWN_SOURCE_KEY as _OWN_SRC_KEY
+
+                            return _ToolResult(ok=True, output=_dedup_ptr, data={_OWN_SRC_KEY: True}), ""
                     if _helper_base is not None and tc.name in _HELPER_TOOLS and not _deny_kw:
                         # HELPER AGENTS (v1.372.0): the helper inherits the
                         # turn (``harness/helpers``). This lane draws no row
@@ -18211,6 +18625,15 @@ async def run_chat_turn(
                         # message names the count — only the message, never a
                         # frame. MIRROR NOTE (lock-step): routes/chat.py.
                         content = with_second_failure_note(content, _failed_calls[_call_key])
+                    # v1.790.0 (F5): read-dedup recording, target_streak_note,
+                    # and A->B->A file oscillation guard. MIRROR NOTE (lock-step):
+                    # routes/chat.py.
+                    _lg_note = await _loop_guard.observe(
+                        tc.name, tc.arguments, ok=ran, round_index=_round,
+                        result=result, is_finish_owned=bool(_finish is not None and _finish.owns(tc)),
+                    )
+                    if _lg_note:
+                        content = str(content) + _lg_note
                     # BRAIN (v1.406.0): a save's fact — saved OR kept unsaved —
                     # outside the `if ran:` gate. MIRROR NOTE (lock-step).
                     brain_fold(_brain, tc.name, result)
@@ -18331,7 +18754,7 @@ async def run_chat_turn(
                                 ),
                                 **harness_check_gate(_trust_state),
                             )
-                        content = _harness.model_text(tc, content)
+                        content = _harness.model_text(tc, content, ok=ran)
                     if _finish is not None:
                         # THE FINISH CHECK (part 3, Phase 2) — lock-step with
                         # the stream lane: its own test run is read into the
@@ -18538,7 +18961,9 @@ async def run_chat_turn(
     # the assembled reply: our own honesty notes are written in English by
     # construction and must never trigger (or be eaten by) a rewrite.
     # MIRROR NOTE (lock-step): stream copy in routes/chat.py.
-    model_text = route.response.text or ""
+    model_text = (
+        _last_cleaned_text if _last_cleaned_text is not None else (route.response.text or "")
+    )
     if _cut_end:
         # v1.387.0 review: a turn that ENDED on a cut round keeps that round's
         # words only — never a half call's markup (`cut_off_text`).
@@ -18557,7 +18982,8 @@ async def run_chat_turn(
     # The post-loop completions re-send the whole transcript too — fitted the
     # same way (v1.287.0). Lock-step: stream lane.
     _send, _send_system = _fit_turn_transcript(
-        d, msgs, system, provider_choice, model_choice, head=_head
+        d, msgs, system, provider_choice, model_choice, head=_head,
+        **({"compactor": _compactor} if _compactor is not None else {}),
     )
     # v1.378.0: the nudge's safety refusal, when it had one (see below).
     _f_refusal = None

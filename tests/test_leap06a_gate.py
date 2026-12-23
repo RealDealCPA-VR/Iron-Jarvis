@@ -347,6 +347,7 @@ LETS_RUN: dict[str, str] = {
     "excel_trace": _DOCS,
     "exit_plan_mode": "a coding session's plan card (refused outside one); it writes nothing",
     "extract_pdf": _DOCS,
+    "file_outline": _FILES,
     "file_search": _FILES,
     "find_capability": _LOOKUP,
     "git_read": "asks git about a folder with read-only commands only; refuses any that writes",

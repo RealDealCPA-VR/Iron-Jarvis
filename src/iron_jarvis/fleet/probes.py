@@ -20,6 +20,7 @@ so and offer the one command that would change it.
 from __future__ import annotations
 
 import ipaddress
+import re
 import threading
 import time
 from typing import Any, Callable, get_args
@@ -108,6 +109,123 @@ def _get(url: str, headers: dict[str, str] | None = None) -> Any:
 
 
 Getter = Callable[..., Any]
+Poster = Callable[..., Any]
+
+#: Bounded ``/api/show`` cache: ``(root, model) -> (expires_monotonic, ctx_or_None)``.
+_OLLAMA_SHOW_TTL_S = 600.0
+_OLLAMA_SHOW_MAX_PER_PASS = 8
+_OLLAMA_SHOW_LOCK = threading.Lock()
+_OLLAMA_SHOW_CACHE: dict[tuple[str, str], tuple[float, int | None]] = {}
+_NUM_CTX_PARAM_RE = re.compile(r"^\s*num_ctx\s+(\d+)\s*$", re.MULTILINE | re.IGNORECASE)
+
+
+def _post(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
+    """Default bounded POST transport for optional ``/api/show`` probes."""
+    import httpx
+
+    deadline = time.monotonic() + GET_TOTAL_S
+    with httpx.stream("POST", url, json=json_body, headers=headers or {}, timeout=GET_STEP_S) as resp:
+        body = bytearray()
+        for chunk in resp.iter_raw():
+            body.extend(chunk)
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout(
+                    f"the answer took longer than {GET_TOTAL_S:g} seconds",
+                    request=getattr(resp, "request", None),
+                )
+        return httpx.Response(
+            resp.status_code,
+            headers=resp.headers,
+            content=bytes(body),
+            request=getattr(resp, "request", None),
+        )
+
+
+def _within_post(post: Poster, deadline: float) -> Poster:
+    def within(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(PROBE_OUT_OF_TIME)
+        return post(url, json_body, headers=headers)
+
+    return within
+
+
+def _keyed_post(post: Poster, headers: dict[str, str] | None) -> Poster:
+    if not headers:
+        return post
+    base = dict(headers)
+
+    def keyed(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
+        merged = dict(base)
+        if headers:
+            merged.update(headers)
+        return post(url, json_body, headers=merged)
+
+    return keyed
+
+
+def _extract_ollama_show_ctx(body: Any) -> int | None:
+    """Read a model's max context length from an Ollama ``/api/show`` payload."""
+    if not isinstance(body, dict):
+        return None
+    # Explicit Modelfile `PARAMETER num_ctx <N>` overrides base architecture max.
+    params = body.get("parameters")
+    if isinstance(params, str) and params:
+        m = _NUM_CTX_PARAM_RE.search(params)
+        if m:
+            n = _int(m.group(1))
+            if n is not None and n > 0:
+                return n
+    info = body.get("model_info")
+    if isinstance(info, dict):
+        direct = _int(info.get("context_length"))
+        if direct is not None and direct > 0:
+            return direct
+        for key, val in info.items():
+            if isinstance(key, str) and key.endswith(".context_length"):
+                n = _int(val)
+                if n is not None and n > 0:
+                    return n
+    details = body.get("details")
+    if isinstance(details, dict):
+        n = _int(details.get("context_length"))
+        if n is not None and n > 0:
+            return n
+    return None
+
+
+def _ollama_show_ctx(
+    root: str, model: str, post: Poster | None, *, use_cache: bool = True
+) -> int | None:
+    """Best-effort ``POST /api/show`` to learn a cold model's max context
+    length. Degrades cleanly to ``None`` on 404, timeout, or any error."""
+    if post is None or not root or not model:
+        return None
+    cache_key = (root, model)
+    now = time.monotonic()
+    if use_cache:
+        with _OLLAMA_SHOW_LOCK:
+            hit = _OLLAMA_SHOW_CACHE.get(cache_key)
+            if hit is not None and now < hit[0]:
+                return hit[1]
+    ctx: int | None = None
+    settled = False
+    try:
+        resp = post(f"{root}/api/show", {"name": model}, headers=None)
+        code = int(getattr(resp, "status_code", 0) or 0)
+        if 200 <= code < 300:
+            ctx = _extract_ollama_show_ctx(_payload(resp))
+            settled = True
+        elif code in (400, 404, 405):
+            settled = True
+    except Exception:  # noqa: BLE001 — optional best-effort probe
+        return None
+    if use_cache and settled:
+        with _OLLAMA_SHOW_LOCK:
+            if len(_OLLAMA_SHOW_CACHE) >= 256:
+                _OLLAMA_SHOW_CACHE.clear()
+            _OLLAMA_SHOW_CACHE[cache_key] = (now + _OLLAMA_SHOW_TTL_S, ctx)
+    return ctx
 
 
 def _within(get: Getter, deadline: float) -> Getter:
@@ -562,10 +680,18 @@ def _elapsed_ms(started: float) -> float:
 # --------------------------------------------------------------------------- #
 # per-kind probes
 # --------------------------------------------------------------------------- #
-def _probe_ollama(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
+def _probe_ollama(
+    node: FleetNode,
+    root: str,
+    get: Getter,
+    post: Poster | None = None,
+    *,
+    cache_show: bool = False,
+) -> NodeSnapshot:
     """``/api/ps`` (what is resident in VRAM right now) unioned with
-    ``/api/tags`` (what is installed). No Prometheus anywhere — that is stated,
-    not hidden behind zeros."""
+    ``/api/tags`` (what is installed). For cold models, optionally probes
+    ``/api/show`` (bounded) to record their max context length. No Prometheus
+    anywhere — that is stated, not hidden behind zeros."""
     ps = _payload(_fetch(get, f"{root}/api/ps"))
     models: dict[str, ModelEntry] = {}
     for m in ps.get("models") or []:
@@ -589,17 +715,23 @@ def _probe_ollama(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
         tags = _payload(_fetch(get, f"{root}/api/tags"))
     except ProbeUnreachable:
         tags = {}
+    shown_this_pass = 0
     for m in tags.get("models") or []:
         name = str((m.get("name") or m.get("model") or "")).strip()
         if not name or name in models:
             continue
         details = m.get("details") or {}
+        max_ctx: int | None = None
+        if post is not None and shown_this_pass < _OLLAMA_SHOW_MAX_PER_PASS:
+            max_ctx = _ollama_show_ctx(root, name, post, use_cache=cache_show)
+            shown_this_pass += 1
         models[name] = ModelEntry(
             id=name,
             loaded=False,
             size_bytes=_int(m.get("size")),
             parameter_size=str(details.get("parameter_size") or ""),
             quantization=str(details.get("quantization_level") or ""),
+            max_model_len=max_ctx,
         )
     return NodeSnapshot(
         node=node,
@@ -928,17 +1060,36 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
 
 
 def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
-    """``/v1/models`` is all a generic OpenAI-compatible server owes us."""
+    """``/v1/models`` is all a generic OpenAI-compatible server owes us. When
+    models report neither ``max_model_len`` nor ``context_length`` (e.g.
+    single-model ``llama-server``), best-effort probe ``/props`` for ``n_ctx``."""
     listing = _payload(_fetch(get, f"{root}/v1/models"))
     models = [
         ModelEntry(
             id=str(m.get("id")),
             max_model_len=_int(m.get("max_model_len")),
+            context_length=_int(m.get("context_length")),
             hf_id=str(m.get("root") or ""),
         )
         for m in (listing.get("data") or [])
         if isinstance(m, dict) and m.get("id")
     ]
+    if models and all(m.max_model_len is None and m.context_length is None for m in models):
+        n_ctx = _llamacpp_props_ctx(root, get)
+        if n_ctx is not None:
+            models = [
+                ModelEntry(
+                    id=m.id,
+                    loaded=m.loaded,
+                    size_bytes=m.size_bytes,
+                    context_length=n_ctx,
+                    parameter_size=m.parameter_size,
+                    quantization=m.quantization,
+                    max_model_len=m.max_model_len,
+                    hf_id=m.hf_id,
+                )
+                for m in models
+            ]
     return NodeSnapshot(
         node=node,
         status="online",
@@ -1009,6 +1160,7 @@ def probe_node(
     node: FleetNode,
     *,
     get: Getter = _get,
+    post: Poster | None = None,
     headers: dict[str, str] | None = None,
     metrics_memo: MetricsMemo | None = None,
 ) -> tuple[NodeSnapshot, list[FleetNode]]:
@@ -1030,7 +1182,14 @@ def probe_node(
     Second review F15: the pass asks no new question after
     :data:`PROBE_TOTAL_S`; a question it could not ask reads "timed out".
     """
-    get = _keyed(_within(get, time.monotonic() + PROBE_TOTAL_S), headers)
+    deadline = time.monotonic() + PROBE_TOTAL_S
+    real_transport = get is _get
+    get = _keyed(_within(get, deadline), headers)
+    post_fn: Poster | None = None
+    if post is not None:
+        post_fn = _keyed_post(_within_post(post, deadline), headers)
+    elif real_transport:
+        post_fn = _keyed_post(_within_post(_post, deadline), headers)
     started = time.perf_counter()
     root = normalize_root(node.base_url)
     if not root or (node.parent_id and not _child_on_this_network(root)):
@@ -1074,7 +1233,7 @@ def probe_node(
             # LiteLLM proxy) keeps its own richer probe below.
             snap = _probe_anthropic(node, root, get)
         elif node.kind == "ollama":
-            snap = _probe_ollama(node, root, get)
+            snap = _probe_ollama(node, root, get, post=post_fn, cache_show=real_transport)
         elif node.kind == "vllm":
             snap = _probe_vllm(node, root, get)
         elif node.kind == "litellm":

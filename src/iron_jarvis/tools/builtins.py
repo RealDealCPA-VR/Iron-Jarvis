@@ -731,13 +731,16 @@ def is_own_source(result: Any) -> bool:
     return isinstance(data, dict) and data.get(OWN_SOURCE_KEY) is True
 
 
-def own_source_path(workspace: Path, target: Path) -> bool:
+def own_source_path(workspace: Path, target: Path, *, coding_workspace: bool = False) -> bool:
     """Is ``target`` inside ``workspace`` (not under its ``.git``), with the
-    workspace a Git repository (a ``.git`` folder or worktree file at its
-    root)? BLOCKING (stats): call it off the event loop. Never raises."""
+    workspace either a Git repository (a ``.git`` folder or worktree file at
+    its root) or an explicit coding session workspace (``coding_workspace=True``,
+    passed ONLY when ``ctx.session_id.startswith("build:")`` for plain-text
+    code/search/shell reads — never for extracted office/PDF docs)?
+    BLOCKING (stats): call it off the event loop. Never raises."""
     try:
         root = Path(workspace).resolve()
-        if not (root / ".git").exists():
+        if not coding_workspace and not (root / ".git").exists():
             return False
         resolved = Path(target).resolve()
         if resolved != root and not resolved.is_relative_to(root):
@@ -849,7 +852,12 @@ class ReadFileTool(Tool):
                 return result
         if target.suffix.lower() in _DOC_EXTENSIONS:
             return result
-        if await asyncio.to_thread(own_source_path, ctx.workspace, target):
+        from ..harness.command_env import is_build_call
+
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+        if await asyncio.to_thread(
+            own_source_path, ctx.workspace, target, coding_workspace=coding_ws
+        ):
             return _as_own_source(result)
         return result
 
@@ -1347,6 +1355,10 @@ class EditFileTool(Tool):
             # v1.632.0: how it matched (a span's lines, a spacing-only match).
             data["matched"] = "span" if req.is_span else "spacing"
             output = edit_output(output, done.note)
+        from ..harness.command_env import is_build_call
+
+        if getattr(done, "snippet", "") and is_build_call(getattr(ctx, "session_id", "")):
+            output = f"{output}\n{done.snippet}"
         check = await _code_check(path)
         if check:
             data["check"] = check
@@ -1952,6 +1964,29 @@ def _plain_grep(
     return hits, truncated, unreadable, oversize
 
 
+def _grep_output_has_doc_file(output: str) -> bool:
+    """True when any matched file path in grep output has a suffix in
+    :data:`_DOC_EXTENSIONS` (e.g. ``.rtf``, ``.pdf``, ``.docx``). Used by
+    ``GrepTool.execute`` so grepping a coding workspace never marks document
+    matches as ``own_source=True``."""
+    if not output:
+        return False
+    for line in output.splitlines():
+        s = line.strip()
+        if not s or s == "--" or s.startswith("[") or s == "No matches found.":
+            continue
+        # Formats: "path:12:text", "path-12-text", "path:text", "path:3", or bare "path".
+        rel = s.split(":", 1)[0]
+        if "-" in rel:
+            m = re.match(r"^(.+?)-\d+-", s)
+            if m:
+                rel = m.group(1)
+        suf = Path(rel.strip()).suffix.lower()
+        if suf in _DOC_EXTENSIONS:
+            return True
+    return False
+
+
 class GrepTool(Tool):
     name = "grep"
     description = (
@@ -2032,7 +2067,17 @@ class GrepTool(Tool):
             base = safe_path(ctx.workspace, args.get("path", "."))
         except (OSError, ValueError):
             return result
-        if await asyncio.to_thread(own_source_path, ctx.workspace, base):
+        # Never mark document files (.pdf, .docx, .rtf, etc.) as own source.
+        if base.is_file() and base.suffix.lower() in _DOC_EXTENSIONS:
+            return result
+        if base.is_dir() and _grep_output_has_doc_file(result.output or ""):
+            return result
+        from ..harness.command_env import is_build_call
+
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+        if await asyncio.to_thread(
+            own_source_path, ctx.workspace, base, coding_workspace=coding_ws
+        ):
             return _as_own_source(result)
         return result
 

@@ -144,9 +144,9 @@ class ReplySummary:
                     round_index: int, on_call: "Callable[[Any, float], None] | None") -> "dict[str, Any] | None":
         if self.futile or round_index < self._wait_until or _is_mock(provider):
             return None
-        from ..daemon.chat_turn import _context_window
+        from ..daemon.chat_turn import _local_effective_window
 
-        window = _context_window(d, provider, model)
+        window = _local_effective_window(d, provider, model)
         if not window or len(msgs) <= head:
             return None
         q = self._question(msgs, head)
@@ -210,10 +210,25 @@ class ReplySummary:
 
             called.append(True)
             t0 = time.perf_counter()
+            from ..providers.local import is_local_provider
+
+            extra_kw: dict[str, Any] = {}
+            if is_local_provider(provider):
+                try:
+                    import inspect
+
+                    sig = inspect.signature(platform.router.complete)
+                    if "think" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    ):
+                        extra_kw["think"] = False
+                except Exception:  # noqa: BLE001
+                    pass
             route = await asyncio.wait_for(platform.router.complete(
                 provider=provider or None, model=model or None,
                 system=system_text, messages=[LLMMessage(role="user", content=user)], tools=[],
-                session_id=None, pin=True,
+                session_id=None, pin=True, **extra_kw,
             ), timeout=SUMMARY_TIMEOUT_S)
             if _is_mock(getattr(route, "provider", ""), getattr(route, "reason", "")):
                 return "", "mock", ""

@@ -70,6 +70,7 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   brain_change: { did: "Changed a note in your memory base", noun: "memory base change" },
   // filesearch/tools.py: across the configured roots, broader than grep.
   file_search: { did: "Searched your drives", noun: "drive search", nouns: "drive searches" },
+  file_outline: { did: "Checked a file's outline", noun: "file outline" },
   // computeruse/tools.py: an isolated browser context.
   browse: { did: "Opened a web page", noun: "web page visit" },
   web_extract: { did: "Read part of a web page", noun: "web page read" },

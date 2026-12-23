@@ -2133,7 +2133,8 @@ def build_platform(
     def _reply_facts(provider: str, model: str) -> dict:
         from types import SimpleNamespace as _NS
 
-        from .daemon.chat_turn import _context_window, _history_ratio
+        from .daemon.chat_turn import _history_ratio, _raw_context_window_source
+        from .fleet.windows import probed_entry_details
 
         d = _NS(platform=platform)
         caps = fleet_registry.model_caps(provider, model) or {}
@@ -2148,8 +2149,13 @@ def build_platform(
         cloud = not _egress.stays_on_this_network(
             provider, platform.providers, platform.config, model,
         )
+        win, win_src = _raw_context_window_source(d, provider, model)
+        details = probed_entry_details(fleet_registry, platform.fleet_sampler, provider, model)
         return {
-            "window": _context_window(d, provider, model),
+            "window": win,
+            "window_source": win_src,
+            "loaded_ctx": details["loaded_ctx"],
+            "max_model_len": details["max_model_len"],
             "max_output": caps.get("max_output"),
             "ratio": _history_ratio(d, provider, model),
             "cloud": cloud,

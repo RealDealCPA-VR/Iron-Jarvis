@@ -39,6 +39,9 @@ MAX_CHECK_BYTES = 2_000_000
 MAX_PY_CHECK_BYTES = 256 * 1024
 #: ``node --check`` is given this long.
 NODE_TIMEOUT_S = 10.0
+#: Fast TypeScript / Ruff checks are strictly capped at 2.0s.
+TS_TIMEOUT_S = 2.0
+RUFF_TIMEOUT_S = 2.0
 #: The message part of a failing line is cut to this.
 _MSG_MAX = 160
 
@@ -46,7 +49,8 @@ PYTHON_SUFFIXES = frozenset({".py", ".pyw"})
 JSON_SUFFIXES = frozenset({".json", ".ipynb"})
 TOML_SUFFIXES = frozenset({".toml"})
 JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
-CODE_SUFFIXES = PYTHON_SUFFIXES | JSON_SUFFIXES | TOML_SUFFIXES | JS_SUFFIXES
+TS_SUFFIXES = frozenset({".ts", ".tsx", ".mts", ".cts"})
+CODE_SUFFIXES = PYTHON_SUFFIXES | JSON_SUFFIXES | TOML_SUFFIXES | JS_SUFFIXES | TS_SUFFIXES
 
 PARSES = "Check: the file parses."
 
@@ -119,9 +123,112 @@ def _check_js(path: Path) -> str | None:
     return f"Check: node --check failed{lineno}"
 
 
+def _check_python_ruff(path: Path) -> str | None:
+    """Optional fast Ruff check (``E9,F63,F7,F82`` — syntax & undefined-name
+    errors only) after Python ``compile()`` passes. Returns an error line ONLY
+    when ruff reports an issue; returns ``None`` if ruff is absent, clean,
+    timed out, or errored (so callers emit exact :data:`PARSES`)."""
+    ruff = shutil.which("ruff")
+    if not ruff:
+        return None
+    from ..core import procs
+
+    try:
+        res = procs.run(
+            [
+                ruff, "check", "--isolated", "--output-format=concise",
+                "--select", "E9,F63,F7,F82", "--no-fix", "--no-cache", "--quiet",
+                str(path),
+            ],
+            timeout=RUFF_TIMEOUT_S,
+        )
+    except OSError:
+        return None
+    if res.timed_out or res.returncode != 1:
+        return None
+    out = procs.text(res.stdout, encoding="utf-8") or procs.text(res.stderr, encoding="utf-8")
+    first = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+    if not first:
+        return None
+    return f"Check: {_cut(first)}"
+
+
+def _check_ts(path: Path) -> str | None:
+    """Fast TypeScript syntax check (2.0s cap via ``core.procs.run``).
+
+    Tries ``esbuild`` first (supports ``.ts``/``.tsx``/``.mts``/``.cts`` in
+    milliseconds), else ``node --experimental-strip-types --check`` for
+    non-JSX ``.ts``/``.mts``/``.cts``. Returns ``None`` cleanly when no checker
+    is available, unsupported, or timed out."""
+    from ..core import procs
+
+    suffix = path.suffix.lower()
+    esbuild = shutil.which("esbuild")
+    if esbuild:
+        loader = "tsx" if suffix == ".tsx" else "ts"
+        try:
+            res = procs.run(
+                [esbuild, str(path), f"--loader={loader}", "--log-level=error"],
+                timeout=TS_TIMEOUT_S,
+            )
+        except OSError:
+            return None
+        if res.timed_out:
+            return None
+        if res.returncode == 0:
+            return PARSES
+        err = procs.text(res.stderr, encoding="utf-8") or procs.text(res.stdout, encoding="utf-8")
+        first = next((ln.strip() for ln in err.splitlines() if ln.strip()), "")
+        return f"Check: TypeScript syntax error: {_cut(first)}" if first else "Check: TypeScript syntax error"
+
+    if suffix != ".tsx":
+        node = shutil.which("node")
+        if node:
+            try:
+                res = procs.run(
+                    [node, "--experimental-strip-types", "--check", str(path)],
+                    timeout=TS_TIMEOUT_S,
+                )
+            except OSError:
+                return None
+            if res.timed_out:
+                return None
+            if res.returncode == 0:
+                return PARSES
+            err = procs.text(res.stderr, encoding="utf-8")
+            low = err.lower()
+            if (
+                "bad option" in low
+                or "unknown option" in low
+                or "invalid option" in low
+                or "unsupported_typescript_syntax" in low
+                or "strip-only" in low
+                or "cannot use import statement outside a module" in low
+            ):
+                return None
+            # Skip Node experimental warning banners before finding location & error line.
+            lines = [
+                ln for ln in err.splitlines()
+                if ln.strip()
+                and not ln.lstrip().startswith("(node:")
+                and not ln.lstrip().startswith("(Use `node ")
+            ]
+            lineno = ""
+            if lines:
+                m = _NODE_LINE.search(lines[0])
+                if m:
+                    lineno = f" at line {m.group(1)}"
+            msg = next((ln.strip() for ln in lines if re.match(r"^\w*Error\b", ln.strip())), "")
+            if msg:
+                kind, _, rest = msg.partition(":")
+                return f"Check: {kind.strip()}{lineno}: {_cut(rest.strip() or msg)}"
+            return f"Check: TypeScript check failed{lineno}"
+    return None
+
+
 def check_file(path: str | Path) -> str | None:
     """The one check line for ``path``, or ``None`` when its type has no check
-    (or node is missing for a ``.js`` file). BLOCKING; never raises."""
+    (or node/esbuild is missing for a ``.js``/``.ts`` file). BLOCKING; never raises."""
     p = Path(str(path))
     suffix = p.suffix.lower()
     if suffix not in CODE_SUFFIXES:
@@ -134,6 +241,8 @@ def check_file(path: str | Path) -> str | None:
             return f"Check: skipped — the file is over {MAX_CHECK_BYTES // 1_000_000} MB"
         if suffix in JS_SUFFIXES:
             return _check_js(p)
+        if suffix in TS_SUFFIXES:
+            return _check_ts(p)
         raw = p.read_bytes()
         if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
             source = raw.decode("utf-16")
@@ -147,7 +256,12 @@ def check_file(path: str | Path) -> str | None:
         return None
     try:
         if suffix in PYTHON_SUFFIXES:
-            return _check_python(source, p.name)
+            py_res = _check_python(source, p.name)
+            if py_res == PARSES:
+                ruff_err = _check_python_ruff(p)
+                if ruff_err:
+                    return ruff_err
+            return py_res
         if suffix in JSON_SUFFIXES:
             return _check_json(source)
         if suffix in TOML_SUFFIXES:

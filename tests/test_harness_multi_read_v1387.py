@@ -310,7 +310,9 @@ async def test_plain_chat_says_when_it_cuts_a_long_result(tmp_path, monkeypatch)
 
 
 def test_the_harness_cap_follows_the_window_within_its_bounds():
-    assert CT.harness_tool_message_chars(8_000) == CT.TOOL_MESSAGE_CHARS
+    # v1.790.0 (F1): small windows (<= 16,384) scale down cleanly instead of
+    # clamping to 12,000 chars (which would eat ~38% of an 8k context in one read).
+    assert CT.harness_tool_message_chars(8_000) == 5_760
     assert CT.harness_tool_message_chars(32_000) == 32_000
     assert CT.harness_tool_message_chars(1_000_000) == CT.HARNESS_TOOL_MESSAGE_MAX
     assert CT.tool_message_text("x" * 20, None) == "x" * 20

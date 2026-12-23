@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 #: Built-in tools by EXACT name (lib/workTarget KIND_OF).
 KIND_OF: dict[str, str] = {
     "read_file": "read",
+    "file_outline": "read",
     "read_document": "read",
     "extract_pdf": "read",
     "view_image": "read",

@@ -727,6 +727,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # not word by kind (multi_edit / notebook_edit are "change", glob is
     # "search", process_start is "command" — _STEP_KIND below).
     "apply_patch": ("applied a patch", "patch"),
+    "file_outline": ("checked a file's outline", "file outline"),
     "plan_update": ("updated its plan", "plan update"),
     "process_read": ("read a running program's output", "program output read"),
     "process_write": ("typed into a running program", "program input"),
@@ -907,7 +908,7 @@ _BROWSER_TOOLS = frozenset({
 #: lib/workTarget.ts KIND_OF: the built-ins the work line words by kind.
 _STEP_KIND: dict[str, str] = {
     **dict.fromkeys(
-        ("read_file", "read_document", "extract_pdf", "view_image", "excel_read",
+        ("read_file", "file_outline", "read_document", "extract_pdf", "view_image", "excel_read",
          "excel_profile", "image_info", "pdf_form_fields"), "read"),
     **dict.fromkeys(
         ("write_file", "write_document", "convert_document", "image_convert",

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.789.1 (2026-11-19).*
+holds itself to. Current as of v1.790.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,16 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Faster, sharper local coding sessions (v1.790.0)
+
+This release upgrades the runtime behind **Chat › Code** when you work with local models (Ollama, llama.cpp, LM Studio, and local servers) so replies start faster, stay grounded on long tasks, and recover cleanly from small-model quirks.
+
+**Native Ollama control, real context windows, and KV-cache reuse.** Ollama now speaks its native `/api/chat` wire protocol with explicit context sizing (`num_ctx`), warm memory retention (`keep_alive`) across diff and approval pauses, explicit thinking control, and real prefill vs. generation speed telemetry. Single-model `llama-server` instances now probe `/props` for their real context room and reuse prompt caches (`cache_prompt`). Local coding turns keep the system prompt, tool definitions, and initial folder map byte-identical across turns and compact only at high-water checkpoints instead of rewriting older tool output on every round — cutting repeated prompt processing sharply. Background auto-approval checks never evict a single-slot local coding model's prompt cache, while deterministic check rules safely cover common read-only type and lint commands.
+
+**Leaner local tools, cleaner recovery, and faster workspace navigation.** Local models in **Chat › Code** now start with a focused 10-tool core coding roster (including a new `file_outline` symbol outline tool and windowed numbered reads), parse multi-call and leaked `<tool_call>` replies through the same approval and ledger gates, strip `<think>`/`<thought>`/`<reasoning>`/Harmony blocks cleanly, append short numbered snippets after coding edits, and guard against unchanged re-read loops, A→B→A edit oscillation, and runaway streaming repetition. Regex searches use ripgrep (`rg`) when available, edits run fast TypeScript and Ruff syntax checks, and explicit non-git coding folders keep your project files readable without false outside-text warnings.
 
 ---
 

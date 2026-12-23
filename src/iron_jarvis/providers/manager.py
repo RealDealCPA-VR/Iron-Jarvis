@@ -21,6 +21,7 @@ from .adapters.anthropic import AnthropicAdapter
 from .adapters.base import LLMAdapter
 from .adapters.google import GoogleAdapter
 from .adapters.mock import MockLLMAdapter
+from .adapters.ollama import OllamaAdapter
 from .adapters.openai import OpenAIAdapter
 from .local import is_local_provider
 from . import subscription_clis as _SUBS
@@ -419,12 +420,13 @@ class ProviderManager:
                 provider_name="openrouter",
             ),
         )
-        # Local "ollama" provider — an OpenAI-compatible server reached over a
-        # configured base_url, needing no API key. Always registered so get()
-        # works once configured; availability is gated on ollama_base_url.
+        # Local "ollama" provider — speaks Ollama's native /api/chat (num_ctx,
+        # keep_alive, think control, exact prefill/decode tok/s telemetry) with
+        # clean 404/405 fallback to OpenAI /v1/chat/completions. Subclasses
+        # OpenAIAdapter so existing isinstance checks and _endpoint stay intact.
         self.register(
             "ollama",
-            lambda model=None: OpenAIAdapter(
+            lambda model=None: OllamaAdapter(
                 model=model or self._ollama_model,
                 base_url=self._ollama_base_url,
                 api_key=None,

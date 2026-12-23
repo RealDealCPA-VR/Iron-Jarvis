@@ -59,6 +59,7 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 import warnings
@@ -352,19 +353,83 @@ def _names_line(names: list[str]) -> str:
     return ", ".join(shown) + more
 
 
+#: Priority top-level source directories preferred when trimming or allocating
+#: symbol-name budgets under tight context limits (v1.790.0, F5).
+_PRIORITY_ROOT_DIRS = frozenset({"src", "lib", "app"})
+_GIT_STATUS_TIMEOUT_S = 0.8
+
+
+def _git_changed_relpaths(base: Path) -> frozenset[str]:
+    """Relative POSIX paths reported modified or untracked by ``git status``.
+
+    Fast, bounded (0.8s via ``core.procs.run``), skipped immediately when
+    ``.git`` or ``git`` is absent. Never raises."""
+    try:
+        if not (base / ".git").exists():
+            return frozenset()
+        git = shutil.which("git")
+        if not git:
+            return frozenset()
+        from ..core import procs
+
+        res = procs.run(
+            [git, "-C", str(base), "status", "--porcelain", "-uall"],
+            timeout=_GIT_STATUS_TIMEOUT_S,
+        )
+        if res.timed_out or res.returncode != 0:
+            return frozenset()
+        out: set[str] = set()
+        for raw_line in procs.text(res.stdout, encoding="utf-8").splitlines():
+            if len(raw_line) < 4:
+                continue
+            path_part = raw_line[3:].strip()
+            if " -> " in path_part:
+                path_part = path_part.split(" -> ", 1)[1].strip()
+            path_part = path_part.strip('"').replace("\\", "/").lstrip("./")
+            if path_part:
+                out.add(path_part)
+        return frozenset(out)
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
+def _priority_rank(parts: tuple[str, ...], priority_paths: frozenset[str]) -> tuple[int, tuple[str, ...]]:
+    """Lower rank wins when trimming entries or allocating symbol-name budget:
+    0 = git-modified/untracked file (or folder containing one),
+    1 = under ``src/`` / ``lib/`` / ``app/``,
+    2 = everything else (alphabetical tie-break)."""
+    rel = "/".join(parts)
+    if priority_paths:
+        if rel in priority_paths:
+            return (0, tuple(p.lower() for p in parts))
+        prefix = rel + "/"
+        if any(p.startswith(prefix) for p in priority_paths):
+            return (0, tuple(p.lower() for p in parts))
+    if parts and parts[0].lower() in _PRIORITY_ROOT_DIRS:
+        return (1, tuple(p.lower() for p in parts))
+    return (2, tuple(p.lower() for p in parts))
+
+
 def _render_lines(
-    root: _Node, names: dict[tuple[str, ...], list[str]], *, depth: int, name_budget: int,
-) -> tuple[list[str], list[bool], list[bool], bool]:
-    """``(lines, is a file, carries names, deeper levels collapsed)`` — one
-    flag per line. Files get their names in render order until
-    ``name_budget`` files have them."""
+    root: _Node,
+    names: dict[tuple[str, ...], list[str]],
+    *,
+    depth: int,
+    name_budget: int,
+    named_allow: "set[tuple[str, ...]] | None" = None,
+) -> tuple[list[str], list[bool], list[bool], bool, list[tuple[str, ...]]]:
+    """``(lines, is a file, carries names, deeper levels collapsed, line_parts)``
+    — one entry per line. When ``named_allow`` is provided, only files in that
+    set carry symbol names (used to prioritize dirty & ``src/``/``lib/``/``app/``
+    files under tight budgets while preserving alphabetical tree order)."""
     lines: list[str] = []
     is_file: list[bool] = []
     has_names: list[bool] = []
+    line_parts: list[tuple[str, ...]] = []
     named = 0
     collapsed = False
 
-    def walk(node: _Node, level: int) -> None:
+    def walk(node: _Node, level: int, prefix: tuple[str, ...]) -> None:
         nonlocal named, collapsed
         pad = "  " * level
         for count, (fname, parts) in enumerate(node.files):
@@ -373,9 +438,11 @@ def _render_lines(
                 lines.append(f"{pad}… and {more:,} more file{'' if more == 1 else 's'}")
                 is_file.append(False)
                 has_names.append(False)
+                line_parts.append(prefix)
                 break
             got = names.get(parts) or []
-            if got and named < name_budget:
+            allow_this = (parts in named_allow) if named_allow is not None else (named < name_budget)
+            if got and allow_this:
                 named += 1
                 lines.append(f"{pad}{fname} — {_names_line(got)}")
                 has_names.append(True)
@@ -383,22 +450,26 @@ def _render_lines(
                 lines.append(f"{pad}{fname}")
                 has_names.append(False)
             is_file.append(True)
+            line_parts.append(parts)
         for dname in sorted(node.dirs, key=lambda n: (n.lower(), n)):
             child = node.dirs[dname]
+            dparts = prefix + (dname,)
             if level + 1 >= depth:
                 if child.total or child.dirs:
                     collapsed = True
                 lines.append(f"{pad}{dname}/ ({child.total} file{'' if child.total == 1 else 's'})")
                 is_file.append(False)
                 has_names.append(False)
+                line_parts.append(dparts)
                 continue
             lines.append(f"{pad}{dname}/")
             is_file.append(False)
             has_names.append(False)
-            walk(child, level + 1)
+            line_parts.append(dparts)
+            walk(child, level + 1, dparts)
 
-    walk(root, 0)
-    return lines, is_file, has_names, collapsed
+    walk(root, 0, ())
+    return lines, is_file, has_names, collapsed, line_parts
 
 
 def _header(folder_name: str, files: int, depth: int, any_names: bool) -> str:
@@ -438,14 +509,16 @@ def _compose(head: str, lines: list[str], foot: str) -> str:
 def render(
     folder_name: str, entries: list[_Entry], names: dict[tuple[str, ...], list[str]],
     *, files: int, walk_note: str, limit: int, depth: int = MAP_DEPTH, names_unread: int = 0,
+    priority_paths: frozenset[str] = frozenset(),
 ) -> MapResult:
     """The richest map that fits ``limit`` characters, and what it left out.
     Pure. The steps, each tried only when the one before does not fit:
 
-    1. the tree to ``depth`` levels with every shown source file's names;
+    1. the tree to ``depth`` levels with every shown source file's names
+       (alphabetical order preserved verbatim when ``complete`` fits);
     2. the deepest tree that fits (``depth`` down to 1 levels), with names
-       for as many of its files as fit (in tree order);
-    3. the folder's own entries, as many as fit;
+       prioritized to git-modified/untracked files and ``src/``/``lib/``/``app/``;
+    3. the folder's own entries, prioritizing git-modified and ``src/``/``lib/``/``app/``;
     4. one sentence saying the folder is too big for the share.
 
     Whatever a step leaves out is named on the map's last line — and in
@@ -462,22 +535,43 @@ def render(
             walk_note=walk_note, left_out=["the whole map (the window is too small)"],
         )
     root = _tree(entries)
-    #: source files with names that a tree to ``d`` levels shows (a file below
-    #: the shown levels is inside a "(N files)" count, not a left-out name)
-    namable: dict[int, int] = {}
+    #: source files with names that a tree to ``d`` levels shows (ordered by
+    #: priority so tight name budgets keep dirty & src/lib/app symbols first)
+    namable_ordered: dict[int, list[tuple[str, ...]]] = {}
+
+    def namable_files_at(d: int) -> list[tuple[str, ...]]:
+        if d not in namable_ordered:
+            _lines, _is_file, has_names, _c, line_parts = _render_lines(
+                root, names, depth=d, name_budget=len(entries) + 1
+            )
+            eligible = [p for p, hn in zip(line_parts, has_names) if hn]
+            eligible.sort(key=lambda p: _priority_rank(p, priority_paths))
+            namable_ordered[d] = eligible
+        return namable_ordered[d]
 
     def namable_at(d: int) -> int:
-        if d not in namable:
-            lines, is_file, has_names, _c = _render_lines(root, names, depth=d, name_budget=len(entries) + 1)
-            namable[d] = sum(has_names)
-        return namable[d]
+        return len(namable_files_at(d))
 
     def attempt(d: int, budget: int, keep: "int | None" = None) -> tuple[str, int, int, list[str]]:
-        lines, is_file, has_names, collapsed = _render_lines(root, names, depth=d, name_budget=budget)
+        all_namable = namable_files_at(d)
+        named_allow = (
+            set(all_namable[:budget]) if budget < len(all_namable) else None
+        )
+        lines, is_file, has_names, collapsed, line_parts = _render_lines(
+            root, names, depth=d, name_budget=budget, named_allow=named_allow
+        )
         dropped = 0
         if keep is not None and keep < len(lines):
             dropped = len(lines) - keep
-            lines, is_file, has_names = lines[:keep], is_file[:keep], has_names[:keep]
+            # Pick the top `keep` entries by priority, then preserve alphabetical order.
+            ranked = sorted(
+                range(len(lines)),
+                key=lambda i: (_priority_rank(line_parts[i], priority_paths), i),
+            )
+            chosen = sorted(ranked[:keep])
+            lines = [lines[i] for i in chosen]
+            is_file = [is_file[i] for i in chosen]
+            has_names = [has_names[i] for i in chosen]
         named = sum(has_names)
         parts: list[str] = []
         if names_unread:
@@ -550,10 +644,42 @@ _MAP_CACHE: "OrderedDict[tuple[str, int, int, str, int], MapResult]" = OrderedDi
 _NAMES: "OrderedDict[str, tuple[int, int, list[str]]]" = OrderedDict()
 
 
-def _signature(entries: list[_Entry], note: str) -> str:
+def _git_state_sig(base: Path) -> bytes:
+    """Fast stat fingerprint of ``.git/index`` and ``.git/HEAD`` (following a
+    worktree ``.git`` pointer file when present) so ``git add`` / ``git commit``
+    invalidates the project map cache and refreshes dirty-file priority."""
+    try:
+        dot_git = base / ".git"
+        if dot_git.is_file():
+            raw = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            if raw.lower().startswith("gitdir:"):
+                gd = Path(raw.split(":", 1)[1].strip())
+                git_dir = gd if gd.is_absolute() else (base / gd)
+            else:
+                return b""
+        elif dot_git.is_dir():
+            git_dir = dot_git
+        else:
+            return b""
+        parts: list[str] = []
+        for fname in ("index", "HEAD"):
+            p = git_dir / fname
+            try:
+                st = p.stat()
+                parts.append(f"{fname}:{int(st.st_mtime_ns)}:{int(st.st_size)}")
+            except OSError:
+                parts.append(f"{fname}:missing")
+        return ("git\0" + "\0".join(parts) + "\n").encode("utf-8", "replace")
+    except OSError:
+        return b""
+
+
+def _signature(entries: list[_Entry], note: str, base: "Path | None" = None) -> str:
     h = hashlib.sha1()
     for e in entries:
         h.update(("\0".join(e.parts) + f"\0{int(e.is_dir)}\0{e.mtime_ns}\0{e.size}\n").encode("utf-8", "replace"))
+    if base is not None:
+        h.update(_git_state_sig(base))
     h.update(note.encode("utf-8"))
     return h.hexdigest()
 
@@ -619,6 +745,7 @@ def _top_signature(base: Path) -> "str | None":
         for sub in top:
             if listing(sub, (sub.name,)) is None:
                 h.update(f"{sub.name}\0unreadable\n".encode("utf-8", "replace"))
+        h.update(_git_state_sig(base))
     except _TooBig:
         return None
     return h.hexdigest()
@@ -730,7 +857,7 @@ def build(folder: Any, *, limit: int, depth: int = MAP_DEPTH) -> "MapResult | No
                 _MAP_CACHE.move_to_end(ckey)
                 return _copy(fast)
     entries, files, note = _walk(base)
-    sig = _signature(entries, note)
+    sig = _signature(entries, note, base)
     with _LOCK:
         hit = _MAPS.get(key)
         if hit is not None and hit[0] == sig:
@@ -744,8 +871,10 @@ def build(folder: Any, *, limit: int, depth: int = MAP_DEPTH) -> "MapResult | No
     # tree's own lines alone (no header, no footer) — a NECESSARY condition
     # for a level to fit, so this never reads less than render can show.
     names, unread = _names_for(base, entries, _names_depth(entries, limit, depth))
+    priority_paths = _git_changed_relpaths(base)
     result = render(base.name or str(base), entries, names, files=files, walk_note=note,
-                    limit=limit, depth=depth, names_unread=unread)
+                    limit=limit, depth=depth, names_unread=unread,
+                    priority_paths=priority_paths)
     with _LOCK:
         BUILDS["maps"] += 1
         if unread:

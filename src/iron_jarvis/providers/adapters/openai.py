@@ -31,6 +31,7 @@ from .base import (
     LLMResponse,
     ProviderError,
     ProviderRefusal,
+    StreamRepetitionDetector,
     ToolCall,
     complete_arguments,
     provider_error_from_response,
@@ -317,6 +318,13 @@ class OpenAIAdapter(LLMAdapter):
         """Only memoize server capability quirks for real managed HTTP clients
         so injected unit-test doubles stay isolated across test cases."""
         return self._owns_http and "_client" not in self.__dict__
+
+    def _extra_body_defaults(self) -> dict[str, Any]:
+        """Optional server-specific body defaults (e.g. llama.cpp ``cache_prompt``).
+
+        Empty for OpenAIAdapter and all hosted / generic OpenAI-compatible
+        endpoints so their wire payloads stay byte-identical."""
+        return {}
 
     # -- the reply budget (v1.387.0) ------------------------------------------
     def reply_cap(self, stream: bool = True) -> int | None:
@@ -944,6 +952,9 @@ class OpenAIAdapter(LLMAdapter):
             body["response_format"] = response_format
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
+        defaults = self._extra_body_defaults()
+        if defaults:
+            body.update(defaults)
         if extra_body:
             body.update(extra_body)
         # THE REASONING LEVEL (v1.263.0): the chat-completions spelling. Only
@@ -1151,6 +1162,9 @@ class OpenAIAdapter(LLMAdapter):
             body["response_format"] = response_format
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
+        defaults = self._extra_body_defaults()
+        if defaults:
+            body.update(defaults)
         if extra_body:
             body.update(extra_body)
         # THE REASONING LEVEL (v1.263.0) — same contract as complete().
@@ -1255,8 +1269,12 @@ class OpenAIAdapter(LLMAdapter):
         tool_accum: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
         usage: dict[str, Any] = {}
+        timings: dict[str, Any] | None = None
         saw_sse = False
         raw_tail: list[str] = []  # non-SSE body lines (the fallback below)
+        text_loop = StreamRepetitionDetector()
+        think_loop = StreamRepetitionDetector()
+        repetition_aborted = False
         async for line in resp.aiter_lines():
             s = line.strip()
             if not s.startswith("data:"):
@@ -1276,6 +1294,9 @@ class OpenAIAdapter(LLMAdapter):
             u = chunk.get("usage")
             if u:
                 usage = u  # the include_usage chunk (choices == [])
+            t = chunk.get("timings")
+            if isinstance(t, dict):
+                timings = t
             choices = chunk.get("choices") or []
             if not choices:
                 # v1.387.0 review: a server (a LiteLLM proxy whose upstream
@@ -1295,10 +1316,18 @@ class OpenAIAdapter(LLMAdapter):
             # display-only, never part of the answer.
             reasoning_piece = _reasoning_of(delta)
             if reasoning_piece:
+                if think_loop.feed(reasoning_piece):
+                    repetition_aborted = True
+                    finish_reason = "stop"
+                    break
                 thinking_parts.append(reasoning_piece)
                 yield {"type": "thinking", "text": reasoning_piece}
             content = delta.get("content")
             if content:
+                if text_loop.feed(content):
+                    repetition_aborted = True
+                    finish_reason = "stop"
+                    break
                 text_parts.append(content)
                 yield {"type": "text", "text": content}
             if isinstance(delta.get("refusal"), str) and delta["refusal"]:
@@ -1366,11 +1395,16 @@ class OpenAIAdapter(LLMAdapter):
                     status_code=502,
                 )
             finish_reason = "tool_calls" if tool_accum else "stop"
-        data = {
+        data: dict[str, Any] = {
             "choices": [{"message": message, "finish_reason": finish_reason}],
             "usage": usage,
         }
-        yield {"type": "final", "response": self._note_reuse(self._parse(data), data)}
+        if timings is not None:
+            data["timings"] = timings
+        final = self._note_reuse(self._parse(data), data)
+        if repetition_aborted:
+            final.extra["repetition_aborted"] = True
+        yield {"type": "final", "response": final}
 
     async def _stream_chatgpt(
         self,

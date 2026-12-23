@@ -25,10 +25,12 @@ or auto-armed in chat: the IJ harness session arms them by name.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import json
 import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1360,6 +1362,273 @@ class McpReadResourceTool(Tool):
         )
 
 
+# =========================================================================== #
+# file_outline (v1.790.0, F5)
+# =========================================================================== #
+
+MAX_OUTLINE_BYTES = 2_000_000
+DEFAULT_OUTLINE_MAX_SYMBOLS = 200
+HARD_OUTLINE_MAX_SYMBOLS = 500
+
+_OUTLINE_PY_SUFFIXES = frozenset({".py", ".pyi", ".pyw"})
+_OUTLINE_JS_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
+_OUTLINE_RS_SUFFIXES = frozenset({".rs"})
+_OUTLINE_GO_SUFFIXES = frozenset({".go"})
+_OUTLINE_BRACE_SUFFIXES = frozenset({".java", ".cs", ".kt", ".kts", ".swift", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".php"})
+_OUTLINE_RB_SUFFIXES = frozenset({".rb"})
+
+_OUTLINE_JS_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:export[ \t]+(?:default[ \t]+)?)?(?:declare[ \t]+)?(?:abstract[ \t]+)?"
+    r"(?:(?:public|private|protected|static|readonly|override)[ \t]+)*"
+    r"(?:(?P<async>async)[ \t]+)?"
+    r"(?:(?P<kind>function\*?|class|interface|type|enum)[ \t]+(?P<name>[A-Za-z_$][\w$]{0,80})"
+    r"|(?:const|let|var)[ \t]+(?P<cname>[A-Za-z_$][\w$]{0,80})[ \t]*(?::[^=\n]{0,80})?=[ \t]*(?:async[ \t]+)?(?:function\b|\([^)\n]{0,160}\)[ \t]*(?::[^=\n]{0,80})?=>|[A-Za-z_$][\w$]*[ \t]*=>)"
+    r"|(?P<mname>[A-Za-z_$][\w$]{0,80})[ \t]*\([^)\n]{0,160}\)[ \t]*(?::[^{=\n]{0,80})?\{)",
+)
+_JS_CONTROL_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch", "else", "try", "do", "return", "throw", "new"})
+_OUTLINE_RS_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:pub(?:\([^)]*\))?[ \t]+)?(?:unsafe[ \t]+)?(?:async[ \t]+)?(?:const[ \t]+)?"
+    r"(?P<kind>fn|struct|enum|trait|impl|mod|type)[ \t]+(?P<name>[A-Za-z_][\w:<>, ]{0,80})"
+)
+_OUTLINE_GO_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:(?P<kind>func)[ \t]+(?:\([^)]*\)[ \t]+)?(?P<name>[A-Za-z_][\w]{0,80})"
+    r"|(?P<tkind>type)[ \t]+(?P<tname>[A-Za-z_][\w]{0,80})[ \t]+(?:struct|interface)\b)"
+)
+_OUTLINE_BRACE_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:(?:public|private|protected|internal|static|final|abstract|virtual|override|async|sealed|partial|inline|extern|const|constexpr)[ \t]+)*"
+    r"(?:(?P<kind>class|struct|interface|enum|record|namespace|protocol|extension)[ \t]+(?P<name>[A-Za-z_][\w]{0,80})"
+    r"|(?:[A-Za-z_][\w<>,\[\]\s*&?:]{0,60}[ \t]+)(?P<fname>[A-Za-z_~][\w]{0,80})[ \t]*\([^;{\n]{0,160}\)[ \t]*(?:const[ \t]*)?(?:throws[ \t]+[\w,\s]+)?\{)"
+)
+_OUTLINE_RB_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<kind>class|module|def)[ \t]+(?P<name>[A-Za-z_][\w.:!?=]{0,80})")
+_OUTLINE_PY_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<kind>async[ \t]+def|def|class)[ \t]+(?P<name>[A-Za-z_]\w{0,80})"
+)
+
+
+def _python_outline(source: str, max_symbols: int) -> list[str] | None:
+    """AST-based line-numbered symbol outline for Python (never executes code).
+    Returns ``None`` on ``SyntaxError`` (caller falls back to Python regex), and
+    ``[]`` for valid Python with zero top-level classes/functions."""
+    try:
+        tree = ast.parse(source, filename="<ij-file-outline>")
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return None
+    out: list[str] = []
+
+    def _sig(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+        args = [a.arg for a in node.args.posonlyargs] + [a.arg for a in node.args.args]
+        if node.args.vararg:
+            args.append("*" + node.args.vararg.arg)
+        args.extend(a.arg for a in node.args.kwonlyargs)
+        if node.args.kwarg:
+            args.append("**" + node.args.kwarg.arg)
+        shown = ", ".join(args[:8]) + (", ..." if len(args) > 8 else "")
+        prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+        return f"{prefix} {node.name}({shown})"
+
+    def _visit(body: list[ast.stmt], depth: int) -> None:
+        pad = "  " * depth
+        for node in body:
+            if len(out) >= max_symbols:
+                return
+            if isinstance(node, ast.ClassDef):
+                end = getattr(node, "end_lineno", node.lineno) or node.lineno
+                out.append(f"{pad}L{node.lineno}-L{end} class {node.name}")
+                if depth < 2:
+                    _visit(node.body, depth + 1)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                end = getattr(node, "end_lineno", node.lineno) or node.lineno
+                out.append(f"{pad}L{node.lineno}-L{end} {_sig(node)}")
+
+    _visit(tree.body, 0)
+    return out
+
+
+def _regex_outline(source: str, suffix: str, max_symbols: int) -> list[str]:
+    """Bounded regex line-numbered symbol outline for non-Python source files."""
+    out: list[str] = []
+    lines = source.split("\n")
+    for lineno, line in enumerate(lines, 1):
+        if len(out) >= max_symbols:
+            break
+        if len(line) > 400:
+            continue
+        if suffix in _OUTLINE_JS_SUFFIXES:
+            m = _OUTLINE_JS_RE.match(line)
+            if not m:
+                continue
+            indent = "  " if m.group("indent") else ""
+            if m.group("kind") and m.group("name"):
+                kind = m.group("kind")
+                prefix = "async " if m.group("async") and kind.startswith("function") else ""
+                out.append(f"{indent}L{lineno} {prefix}{kind} {m.group('name')}")
+            elif m.group("cname"):
+                out.append(f"{indent}L{lineno} function {m.group('cname')}")
+            elif m.group("mname"):
+                mn = m.group("mname")
+                if mn not in _JS_CONTROL_KEYWORDS and m.group("indent"):
+                    out.append(f"{indent}L{lineno} {mn}()")
+        elif suffix in _OUTLINE_RS_SUFFIXES:
+            m = _OUTLINE_RS_RE.match(line)
+            if m:
+                indent = "  " if m.group("indent") else ""
+                name = m.group("name").strip().rstrip("{").strip()
+                out.append(f"{indent}L{lineno} {m.group('kind')} {name}")
+        elif suffix in _OUTLINE_GO_SUFFIXES:
+            m = _OUTLINE_GO_RE.match(line)
+            if m:
+                indent = "  " if m.group("indent") else ""
+                kind = m.group("kind") or m.group("tkind")
+                name = m.group("name") or m.group("tname")
+                out.append(f"{indent}L{lineno} {kind} {name}")
+        elif suffix in _OUTLINE_RB_SUFFIXES:
+            m = _OUTLINE_RB_RE.match(line)
+            if m:
+                indent = "  " if m.group("indent") else ""
+                out.append(f"{indent}L{lineno} {m.group('kind')} {m.group('name')}")
+        else:
+            m = _OUTLINE_BRACE_RE.match(line)
+            if not m:
+                continue
+            indent = "  " if m.group("indent") else ""
+            if m.group("kind") and m.group("name"):
+                out.append(f"{indent}L{lineno} {m.group('kind')} {m.group('name')}")
+            elif m.group("fname") and m.group("fname") not in _JS_CONTROL_KEYWORDS:
+                out.append(f"{indent}L{lineno} {m.group('fname')}()")
+    return out
+
+
+def _python_regex_outline(source: str, max_symbols: int) -> list[str]:
+    """Dedicated Python regex outline used ONLY when AST parsing hits SyntaxError."""
+    out: list[str] = []
+    for lineno, line in enumerate(source.split("\n"), 1):
+        if len(out) >= max_symbols:
+            break
+        if len(line) > 400:
+            continue
+        m = _OUTLINE_PY_RE.match(line)
+        if not m:
+            continue
+        indent = "  " if m.group("indent") else ""
+        kind = " ".join(m.group("kind").split())
+        out.append(f"{indent}L{lineno} {kind} {m.group('name')}")
+    return out
+
+
+def outline_source(source: str, suffix: str, *, max_symbols: int = DEFAULT_OUTLINE_MAX_SYMBOLS) -> list[str]:
+    """Return a bounded, line-numbered list of symbols in ``source`` without
+    executing any project code. Pure."""
+    cap = max(1, min(int(max_symbols or DEFAULT_OUTLINE_MAX_SYMBOLS), HARD_OUTLINE_MAX_SYMBOLS))
+    suf = str(suffix or "").lower()
+    text = str(source or "").replace("\r\n", "\n")
+    if suf in _OUTLINE_PY_SUFFIXES:
+        syms = _python_outline(text, cap)
+        if syms is not None:
+            return syms
+        return _python_regex_outline(text, cap)
+    return _regex_outline(text, suf, cap)
+
+
+class FileOutlineTool(Tool):
+    name = "file_outline"
+    description = (
+        "List the classes, functions, methods, interfaces, types, and structs in "
+        "a workspace source file with their 1-based line numbers, without reading "
+        "the whole file. Useful before calling read_file with offset and limit. "
+        "Never runs project code."
+    )
+    reversibility = Reversibility.READONLY
+    risk_class = RiskClass.READ
+    returns_untrusted_content = True
+    marks_own_source = True
+    workspace_paths = ("path",)
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Source file path relative to the workspace."},
+            "max_symbols": {
+                "type": "integer",
+                "description": "Maximum number of symbols to show (default 200, max 500).",
+            },
+        },
+        "required": ["path"],
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..tools.builtins import _as_own_source, _DOC_EXTENSIONS, own_source_path
+
+        where = str(args.get("path") or "").strip()
+        if not where:
+            return _as_own_source(ToolResult(ok=False, error="`path` is required"))
+        try:
+            target = safe_path(ctx.workspace, where)
+        except Exception as exc:  # noqa: BLE001
+            return _as_own_source(ToolResult(ok=False, error=str(exc)))
+        max_sym = DEFAULT_OUTLINE_MAX_SYMBOLS
+        if args.get("max_symbols") is not None:
+            try:
+                max_sym = min(
+                    HARD_OUTLINE_MAX_SYMBOLS,
+                    _int_arg(args.get("max_symbols"), "max_symbols", minimum=1),
+                )
+            except ValueError as exc:
+                return _as_own_source(ToolResult(ok=False, error=str(exc)))
+
+        def _read_and_outline() -> tuple[str | None, list[str], int, bool]:
+            reason = missing_file_reason(target, where, ctx.workspace)
+            if reason is not None:
+                return reason, [], 0, False
+            try:
+                size = target.stat().st_size
+            except OSError as exc:
+                return f"could not stat {where}: {exc}", [], 0, False
+            if size > MAX_OUTLINE_BYTES:
+                return f"{where} is over {MAX_OUTLINE_BYTES:,} bytes — too large to outline", [], 0, False
+            try:
+                raw = target.read_bytes()
+            except OSError as exc:
+                return f"could not read {where}: {exc}", [], 0, False
+            if b"\x00" in raw and raw[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+                return f"{where} is a binary file, not source text", [], 0, False
+            try:
+                text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = raw.decode("utf-8", errors="replace")
+            total_lines = text.replace("\r\n", "\n").count("\n") + (1 if text else 0)
+            # Ask for max_sym + 1 to detect truncation cleanly.
+            syms = outline_source(text, target.suffix, max_symbols=max_sym + 1)
+            truncated = len(syms) > max_sym
+            return None, syms[:max_sym], total_lines, truncated
+
+        err, syms, total_lines, truncated = await asyncio.to_thread(_read_and_outline)
+        if err is not None:
+            return _as_own_source(ToolResult(ok=False, error=err))
+        if not syms:
+            out = f"{where} ({total_lines} lines): no top-level symbols detected."
+        else:
+            body = "\n".join(syms)
+            tail = (
+                f"\n[showing first {len(syms)} symbols; pass max_symbols to see more]"
+                if truncated
+                else ""
+            )
+            out = f"{where} ({total_lines} lines, {len(syms)} symbol{'s' if len(syms) != 1 else ''}):\n{body}{tail}"
+        result = ToolResult(
+            ok=True,
+            output=out,
+            data={"path": where, "lines": total_lines, "symbols": len(syms), "truncated": truncated},
+        )
+        if target.suffix.lower() not in _DOC_EXTENSIONS:
+            from .command_env import is_build_call
+
+            coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+            if await asyncio.to_thread(
+                own_source_path, ctx.workspace, target, coding_workspace=coding_ws
+            ):
+                return _as_own_source(result)
+        return result
+
+
 def harness_tools() -> list[Tool]:
     """Every Phase 1 tool this module defines (the process tools live in
     :mod:`iron_jarvis.harness.process`)."""
@@ -1367,6 +1636,7 @@ def harness_tools() -> list[Tool]:
         MultiEditTool(),
         ApplyPatchTool(),
         GlobTool(),
+        FileOutlineTool(),
         PlanUpdateTool(),
         NotebookEditTool(),
         McpListResourcesTool(),

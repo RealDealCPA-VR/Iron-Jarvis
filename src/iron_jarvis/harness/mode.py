@@ -74,6 +74,31 @@ CODING_TOOLS: tuple[str, ...] = (
     "delegate", "spawn_agent", "list_agents",
     "skill_search", "skill_load",
 )
+#: Slim local-model coding profile (v1.790.0, F3): 10 core tools (including
+#: ``ask_user`` on stream turns and lightweight ``file_outline``) that fit small
+#: context windows without overwhelming local tool selection. ``view_image`` joins
+#: only when the model is vision-capable; ``page_*`` join only when the Browser
+#: preview pane is active; ``delegate``/``spawn_agent`` join only in team mode or
+#: when window >= 32,768. ``multi_edit``, ``apply_patch``, and ``notebook_edit``
+#: are omitted to save schema tokens and avoid redundant edit primitives.
+LOCAL_CODING_TOOLS: tuple[str, ...] = (
+    "read_file", "write_file", "edit_file",
+    "glob", "grep", "list_files", "file_outline",
+    "shell", "plan_update",
+)
+LOCAL_PLAN_MODE_TOOLS: tuple[str, ...] = (
+    "read_file", "glob", "grep", "list_files", "file_outline", "plan_update",
+)
+_LOCAL_PREVIEW_ACT_TOOLS: tuple[str, ...] = (
+    "page_screenshot", "page_open", "page_click", "page_type", "page_read",
+)
+_LOCAL_PREVIEW_PLAN_TOOLS: tuple[str, ...] = (
+    "page_screenshot", "page_open", "page_read",
+)
+_LOCAL_TEAM_TOOLS: tuple[str, ...] = ("delegate", "spawn_agent", "list_agents")
+#: Maximum text-tool-call nudges for a local model when leaked calls cannot be
+#: parsed cleanly (cloud models stay at 1).
+_MAX_LOCAL_NUDGES = 3
 _MCP_RESOURCE_TOOLS = frozenset({"mcp_list_resources", "mcp_read_resource"})
 #: v1.372.0: the HELPER DOORS. Starting a helper changes nothing by itself:
 #: the helper works with THIS turn's tools, folder, model, account, Local only,
@@ -235,6 +260,23 @@ def _has_app_tools(registry: Any) -> bool:
         return False
 
 
+def _use_local_profile(provider: str, window: "int | None") -> bool:
+    """True when this coding turn should arm :data:`LOCAL_CODING_TOOLS` instead
+    of the full 30-tool :data:`CODING_TOOLS` set.
+
+    Applies to local providers (``ollama``, ``custom``, ``fleet-*``, etc.) or
+    untagged small-window callers (``window <= 32,768``); NEVER to ``mock`` or
+    cloud / subscription-CLI providers."""
+    prov = str(provider or "").strip().lower()
+    if prov:
+        if prov == "mock":
+            return False
+        from ..providers.local import is_local_provider
+
+        return is_local_provider(prov)
+    return isinstance(window, int) and not isinstance(window, bool) and 0 < window <= 32_768
+
+
 def plan_tools(
     registry: Any,
     permissions: Any,
@@ -251,6 +293,11 @@ def plan_tools(
     ask_user: bool = False,
     lead: bool = False,
     asked: Iterable[str] = (),
+    provider: str = "",
+    window: "int | None" = None,
+    preview_active: bool = False,
+    vision_capable: bool = False,
+    has_team: bool = False,
 ) -> ToolPlan:
     """The harness turn's tools. Every filter the lanes apply later (the
     ceiling, low trust, Local only) is applied here too, so what the system
@@ -279,7 +326,16 @@ def plan_tools(
 
     have_apps = _has_app_tools(registry)
     candidates: list[str] = []
-    base: list[str] = list(PLAN_MODE_TOOLS if plan_mode else CODING_TOOLS)
+    if _use_local_profile(provider, window):
+        base: list[str] = list(LOCAL_PLAN_MODE_TOOLS if plan_mode else LOCAL_CODING_TOOLS)
+        if vision_capable:
+            base.append("view_image")
+        if preview_active:
+            base.extend(_LOCAL_PREVIEW_PLAN_TOOLS if plan_mode else _LOCAL_PREVIEW_ACT_TOOLS)
+        if not plan_mode and (has_team or lead or (isinstance(window, int) and window >= 32_768)):
+            base.extend(_LOCAL_TEAM_TOOLS)
+    else:
+        base = list(PLAN_MODE_TOOLS if plan_mode else CODING_TOOLS)
     if plan_mode and stream:
         base.append(EXIT_PLAN_TOOL)
     if ask_user and stream:
@@ -1386,6 +1442,10 @@ class HarnessTurn:
         #: helpers' prompts are exactly as before). Never in the LEAD's
         #: prompt and never part of the fingerprint.
         self.helper_standard: Any = None
+        #: v1.790.0: True when serving on a local model provider (enables slim
+        #: read-window defaults and up to ``_MAX_LOCAL_NUDGES`` nudges).
+        self.is_local: bool = False
+        self.nudge_count: int = 0
 
     # -- the team lead ------------------------------------------------------ #
 
@@ -1532,27 +1592,40 @@ class HarnessTurn:
         return out
 
     def _read_window_capped(self, t: "_dialects.Translated") -> "dict[str, Any] | None":
-        """v1.425.0 (C5): a copy of a windowed ``read_file`` call's arguments
-        with ``max_chars`` = this turn's limit for one tool result less
-        :data:`READ_NOTE_ROOM`; None for any other call (unchanged) — a plain
-        whole-file read, a read of several files (``paths``: its own
-        bound, ``READ_MANY_MAX_CHARS``), a turn with no limit set, or a
-        model that sent its own ``max_chars`` (it keeps it, never more than
-        the limit)."""
+        """v1.425.0 (C5) / v1.790.0 (F4): cap windowed ``read_file`` calls to
+        this turn's tool-result limit less :data:`READ_NOTE_ROOM`.
+
+        For local coding turns in the ``generic`` and ``qwen`` dialects, a bare
+        single-file ``read_file`` (never ``paths`` multi-reads) also defaults to
+        ``numbered=True`` and applies the windowed ``max_chars`` cap so small
+        local models never trigger unbounded unnumbered reads."""
         if t.real != "read_file" or not isinstance(t.args, dict):
             return None
-        cap = self.tool_message_chars
-        if not isinstance(cap, int) or cap <= 0 or t.args.get("paths") is not None:
+        if t.args.get("paths") is not None:
             return None
+        cap = self.tool_message_chars
         from ..tools.builtins import _WINDOW_KEYS
 
-        if not any(t.args.get(k) is not None for k in _WINDOW_KEYS):
+        has_window_key = any(t.args.get(k) is not None for k in _WINDOW_KEYS)
+        local_bare = (
+            self.is_local
+            and self.plan.dialect.id in ("generic", "qwen")
+            and not has_window_key
+        )
+        if not has_window_key and not local_bare:
+            return None
+        if not isinstance(cap, int) or cap <= 0:
+            if local_bare:
+                return {**t.args, "numbered": True}
             return None
         room = max(1, cap - READ_NOTE_ROOM)
         own = t.args.get("max_chars")
-        if isinstance(own, int) and not isinstance(own, bool) and 0 < own <= room:
+        if not local_bare and isinstance(own, int) and not isinstance(own, bool) and 0 < own <= room:
             return None
-        return {**t.args, "max_chars": room}
+        out = {**t.args, "max_chars": room}
+        if local_bare and "numbered" not in t.args:
+            out["numbered"] = True
+        return out
 
     def _folder_skill(self, t: "_dialects.Translated") -> "str | None":
         """The SKILL.md path of the folder skill a ``skill_load`` call names,
@@ -1656,10 +1729,89 @@ class HarnessTurn:
                 pass
         return out
 
-    def model_text(self, call: Any, content: str) -> str:
+    def _rewrite_edit_refusal_names(self, text: str) -> str:
+        """Rewrite Jarvis's internal edit/read names (``read_file``,
+        ``edit_file``, ``write_file``, `` `old` ``, `` `new` ``) in an edit
+        refusal to the active dialect's shown names (e.g. Claude ``Read`` /
+        ``Edit`` / ``old_string``, Qwen ``read_file`` / ``edit`` /
+        ``old_string``). Leaves generic dialect unchanged, and NEVER mutates
+        quoted source-code blocks (``<<<...>>>``, fenced blocks) or numbered
+        snippet lines (``  3| ...``, ``  3\\t...``)."""
+        read_shown = _shown_name(self.plan, "read_file") or "read_file"
+        edit_shown = _shown_name(self.plan, "edit_file") or "edit_file"
+        write_shown = _shown_name(self.plan, "write_file") or "write_file"
+        old_arg, new_arg = "old", "new"
+        for dt in self.plan.dialect_tools:
+            if dt.targets and "edit_file" in dt.targets:
+                props = (dt.input_schema or {}).get("properties") or {}
+                if "old_string" in props:
+                    old_arg = "old_string"
+                if "new_string" in props:
+                    new_arg = "new_string"
+                break
+        if (
+            read_shown == "read_file"
+            and edit_shown == "edit_file"
+            and write_shown == "write_file"
+            and old_arg == "old"
+            and new_arg == "new"
+        ):
+            return text
+
+        def _rewrite_prose(seg: str) -> str:
+            out = seg
+            if old_arg != "old":
+                out = out.replace("`old`", f"`{old_arg}`")
+            if new_arg != "new":
+                out = out.replace("`new`", f"`{new_arg}`")
+            if read_shown != "read_file":
+                out = re.sub(r"\bread_file\b", read_shown, out)
+            if edit_shown != "edit_file":
+                out = re.sub(r"\bedit_file\b", edit_shown, out)
+            if write_shown != "write_file":
+                out = re.sub(r"\bwrite_file\b", write_shown, out)
+            return out
+
+        # Protect quoted code regions (<<<...>>>, ```...```) and numbered snippet lines
+        # (`  3| code` / `  3\tcode`) so real source code inside refusals is never mutated.
+        lines = text.splitlines(keepends=True)
+        out_lines: list[str] = []
+        in_chevron = False
+        in_fence = False
+        _numbered_re = re.compile(r"^[ \t]*\d+(?:\|[ \t]?|\t)")
+        for ln in lines:
+            stripped = ln.strip()
+            if in_chevron:
+                out_lines.append(ln)
+                if stripped == ">>>":
+                    in_chevron = False
+                continue
+            if in_fence:
+                out_lines.append(ln)
+                if stripped.startswith("```"):
+                    in_fence = False
+                continue
+            if stripped == "<<<":
+                in_chevron = True
+                out_lines.append(ln)
+                continue
+            if stripped.startswith("```"):
+                in_fence = True
+                out_lines.append(ln)
+                continue
+            if _numbered_re.match(ln):
+                out_lines.append(ln)
+                continue
+            out_lines.append(_rewrite_prose(ln))
+        return "".join(out_lines)
+
+    def model_text(self, call: Any, content: str, *, ok: "bool | None" = None) -> str:
         """The result as the model reads it. A required-argument refusal for a
         translated call is reworded in the dialect's own names (the registry's
-        words name the REAL tool's arguments, which the model never saw).
+        words name the REAL tool's arguments, which the model never saw), and
+        edit refusals rewrite ``read_file`` / ``edit_file`` / `` `old` `` to
+        the active dialect's shown names (NEVER mutating successful edit results
+        or source-code snippets).
 
         Part 3, Phase 3: a call of a tool this reply does NOT have (the
         registry's "unknown tool" / "not armed" refusal — e.g. Claude calling
@@ -1672,13 +1824,24 @@ class HarnessTurn:
             if names:
                 return f"{text}\n(The tools you can call in this reply: {', '.join(names)}.)"
             return text
-        if tool is None or not text.startswith("missing required"):
-            return text
-        required = list((tool.input_schema or {}).get("required") or [])
-        return (
-            f"{text}\n(You called {tool.name}; it needs "
-            + ", ".join(required) + ".)"
-        )
+        if tool is not None and text.startswith("missing required"):
+            required = list((tool.input_schema or {}).get("required") or [])
+            return (
+                f"{text}\n(You called {tool.name}; it needs "
+                + ", ".join(required) + ".)"
+            )
+        real_name = str(getattr(call, "name", "") or "")
+        is_refusal = (ok is False) or (ok is None and not text.startswith("edited "))
+        if (
+            is_refusal
+            and (
+                real_name in ("edit_file", "multi_edit")
+                or (tool is not None and "edit_file" in (tool.targets or ()))
+            )
+            and any(tok in text for tok in ("`old`", "`new`", "read_file", "edit_file", "write_file"))
+        ):
+            return self._rewrite_edit_refusal_names(text)
+        return text
 
     def narrow(self, overrides: dict[str, str], registry: Any, permissions: Any) -> None:
         """A folder's rules written into the lane's permission overrides —
@@ -1704,16 +1867,26 @@ class HarnessTurn:
     # -- text tool calls ---------------------------------------------------- #
 
     def wants_nudge(self, reply: str, has_calls: bool, round_index: int, rounds: int) -> bool:
-        """True ONCE per turn: the reply called no tool, wrote one as text, and
-        a round is left to call it for real. Never on a turn that offered no
-        tool (a text-only model): "call the tool itself" would name a tool it
-        does not have, and the extra round could only repeat the answer."""
-        if self.nudged or has_calls or round_index >= rounds - 1 or not self.plan.offered_names:
+        """True when the reply called no tool, wrote one as text, and a round is
+        left to call it for real (up to once for cloud models; up to
+        :data:`_MAX_LOCAL_NUDGES` for local models). Never on a turn that
+        offered no tool (a text-only model): "call the tool itself" would name
+        a tool it does not have, and the extra round could only repeat the
+        answer."""
+        max_nudges = _MAX_LOCAL_NUDGES if self.is_local else 1
+        if (
+            self.nudge_count >= max_nudges
+            or (not self.is_local and self.nudged)
+            or has_calls
+            or round_index >= rounds - 1
+            or not self.plan.offered_names
+        ):
             return False
         names = set(self.plan.offered_names) | self.plan.gate
         kind = text_tool_call(reply, names)
         if not kind:
             return False
+        self.nudge_count += 1
         self.nudged = True
         self.text_call_kind = kind
         return True
@@ -1832,6 +2005,10 @@ def build(
     asked: Iterable[str] = (),
     own_shell_syntax: str = "",
     start_note: str = "",
+    window: "int | None" = None,
+    preview_active: bool = False,
+    vision_capable: bool = False,
+    has_team: bool = False,
 ) -> HarnessTurn:
     """Plan the tools, compose the tree and render it. Pure apart from the
     registry / permission reads (no I/O): the project layer is read by the
@@ -1847,12 +2024,22 @@ def build(
     whole coding set — ONLY when the whole set can start a helper (a lead
     with no way to hand work out is never locked: the turn then runs as a
     solo turn would, ``full_plan`` None)."""
+    from ..providers.local import is_local_provider
+
     family, dialect = _dialects.resolve(requested, provider, model)
     plugins = layer.plugins if layer.used else _components.Plugins()
+    _local_kw = dict(
+        provider=provider,
+        window=window,
+        preview_active=preview_active,
+        vision_capable=vision_capable,
+        has_team=has_team,
+    )
     plan = plan_tools(
         registry, permissions, dialect, family=family, stream=stream,
         low_trust=low_trust, local_only=local_only, tool_ceiling=tool_ceiling,
         extra=extra, plugins=plugins, plan_mode=plan_mode, ask_user=ask_user, asked=asked,
+        **_local_kw,
     )
     full_plan: "ToolPlan | None" = None
     worker_gate: "set[str] | None" = None
@@ -1864,12 +2051,13 @@ def build(
             registry, permissions, _dialects.DIALECTS["generic"], family=family, stream=stream,
             low_trust=low_trust, local_only=local_only, tool_ceiling=tool_ceiling,
             extra=extra, plugins=plugins, plan_mode=plan_mode, ask_user=ask_user, asked=asked,
+            **_local_kw,
         ).gate
         plan = plan_tools(
             registry, permissions, dialect, family=family, stream=stream,
             low_trust=low_trust, local_only=local_only, tool_ceiling=tool_ceiling,
             extra=extra, plugins=plugins, plan_mode=plan_mode, ask_user=ask_user, lead=True,
-            asked=asked,
+            asked=asked, **_local_kw,
         )
     section = dialect_section(plan, ask_words=ask_sentence(
         plan, approval_mode=approval_mode, local_only=local_only, registry=registry,
@@ -1898,6 +2086,7 @@ def build(
     turn = HarnessTurn(
         requested=requested, plan=plan, layer=layer, tree=tree, rendered=rendered, today=today,
     )
+    turn.is_local = is_local_provider(provider)
     turn.plan_mode = bool(plan_mode)
     # v1.403.0: the whole coding set behind a team lead's plan (None: solo).
     turn.full_plan = full_plan
