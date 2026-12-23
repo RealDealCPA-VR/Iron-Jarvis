@@ -89,7 +89,10 @@ describe("plain words on the primary paths", () => {
   });
 
   it("Connections page", () => {
-    const s = read("components/settings/pages/ConnectionsPage.tsx");
+    const s = [
+      read("components/settings/pages/ConnectionsPage.tsx"),
+      read("components/fleet/ModelServersPanel.tsx"),
+    ].join("\n");
     for (const old of [
       "All providers connected",
       "See subscription &amp; local providers",

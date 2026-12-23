@@ -1220,7 +1220,9 @@ describe("a Project's Activity shows the open items of its folder (next leaps 04
 
   it("is mounted on the Project page's Activity tab, read once, never polled", () => {
     const page = src("app/projects/[id]/page.tsx");
-    expect(page).toMatch(/tab === "activity" && \([\s\S]{0,400}<ProjectOpenItems projectId=\{id\} \/>[\s\S]{0,80}<ActivityList projectId=\{id\} \/>/);
+    expect(page).toContain("<ProjectWorkspaceTabs");
+    const tabs = src("components/project/ProjectWorkspaceTabs.tsx");
+    expect(tabs).toMatch(/tab === "activity" && \([\s\S]{0,400}<ProjectOpenItems\b[^>]*projectId=\{projectId\} \/>[\s\S]{0,120}<ActivityList\b[^>]*projectId=\{projectId\} \/>/);
     const comp = src("components/work/WhereThingsStand.tsx");
     expect(comp).not.toMatch(/usePolledApi|setInterval/);
   });

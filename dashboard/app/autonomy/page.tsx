@@ -1312,21 +1312,22 @@ function GoalsSection({
               ["checkin", "Check-in"],
             ] as const
           ).map(([key, label]) => (
-            <button
+            <Button
               key={key}
-              type="button"
+              variant={filter === key ? "soft" : "secondary"}
+              size="sm"
               role="tab"
               aria-selected={filter === key}
               data-testid={`goals-filter-${key}`}
               onClick={() => setFilter(key)}
-              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+              className={`!min-h-0 !rounded-md !border-0 !px-2 !py-0.5 text-xs ${
                 filter === key
-                  ? "bg-white/[0.1] text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
+                  ? ""
+                  : "!bg-transparent text-zinc-400 hover:text-zinc-200"
               }`}
             >
               {label}
-            </button>
+            </Button>
           ))}
         </div>
       }

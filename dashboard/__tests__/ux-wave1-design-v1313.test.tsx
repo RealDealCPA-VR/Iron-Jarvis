@@ -775,7 +775,7 @@ describe("F. surfaces follow the theme (black is not remapped)", () => {
   });
 
   it("self-dev's callout uses the shared notice-warn classes and no black chip", () => {
-    const src = read("app", "self-dev", "page.tsx");
+    const src = read("components", "improvements", "SelfDevPanel.tsx");
     expect(blackSlabs(src)).toEqual([]);
     expect(src).toMatch(/\bnotice-warn\b/);
     // The `self_dev_enabled` chip: the theme-safe pair, or the new code chip.
@@ -786,7 +786,7 @@ describe("F. surfaces follow the theme (black is not remapped)", () => {
   });
 
   it("updates and webhooks: commands and URLs sit on a theme code chip, not bg-black", () => {
-    for (const p of [["components", "settings", "pages", "UpdatesPage.tsx"], ["app", "webhooks", "page.tsx"]]) {
+    for (const p of [["components", "settings", "pages", "UpdatesPage.tsx"], ["components", "reflex", "WebhooksPanel.tsx"]]) {
       const src = read(...p);
       expect(blackSlabs(src), p.join("/")).toEqual([]);
       expect(src, p.join("/")).toMatch(/code-inline|<Code\b/);
@@ -794,7 +794,7 @@ describe("F. surfaces follow the theme (black is not remapped)", () => {
     // Anti-vacuity: the copyable commands themselves are unchanged.
     const upd = read("components", "settings", "pages", "UpdatesPage.tsx");
     for (const cmd of ["git pull --ff-only", "uv sync", "pnpm build"]) expect(upd).toContain(cmd);
-    expect(read("app", "webhooks", "page.tsx")).toContain("/webhooks/{slug.trim()}");
+    expect(read("components", "reflex", "WebhooksPanel.tsx")).toContain("/webhooks/{slug.trim()}");
   });
 
   it("ratchet: `<code … bg-black/…>` chips across the dashboard only go down (22 before this wave)", () => {
