@@ -575,7 +575,7 @@ def skill_outcomes(engine: Any, names: list[str], since: datetime, until: dateti
     from sqlalchemy import func
 
     from ..core.models import Session, SessionStatus
-    from ..improvement.models import OutcomeRecord as O
+    from .outcome_models import OutcomeRecord as O
     from ..skills.learning_models import SkillUseRecord as U
 
     began = func.coalesce(Session.created_at, U.created_at)

@@ -1,0 +1,146 @@
+"""Telegram detect-chat, channel test, notify, and email compose routes (split flat from :mod:`daemon.routes.comm`)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+
+from ...core.failures import plain_failure
+from ..schemas import NotifyBody
+
+
+def register(app: FastAPI, d) -> None:
+    """Attach Telegram detect-chat, channel test, notify, and email compose routes to *app*."""
+
+    @app.post("/comm/telegram/detect-chat")
+    def telegram_detect_chat(body: dict) -> dict[str, Any]:
+        from ...comm import httpx_get
+
+        token = str((body or {}).get("token") or "").strip()
+        if not token:
+            raise HTTPException(status_code=400, detail="bot token required")
+        try:
+            resp = httpx_get(
+                f"https://api.telegram.org/bot{token}/getUpdates",
+                {"timeout": 0, "limit": 20},
+            )
+        except Exception as exc:  # noqa: BLE001 — offline is an answer, not a 500
+            raise HTTPException(
+                status_code=502,
+                detail=plain_failure("Telegram could not be reached. Check the connection and try again.", exc),
+            )
+        data = resp if isinstance(resp, dict) else {}
+        if hasattr(resp, "json"):
+            try:
+                data = resp.json()
+            except Exception:  # noqa: BLE001
+                data = {}
+        if not data.get("ok"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Telegram rejected that token — check it against @BotFather "
+                    f"({(data.get('description') or 'no detail')})"
+                ),
+            )
+        chats: dict[int, str] = {}
+        for upd in data.get("result") or []:
+            msg = upd.get("message") or upd.get("edited_message") or {}
+            chat = msg.get("chat") or {}
+            cid = chat.get("id")
+            if cid is None:
+                continue
+            label = (
+                chat.get("title")
+                or " ".join(
+                    x for x in (chat.get("first_name"), chat.get("last_name")) if x
+                )
+                or chat.get("username")
+                or str(cid)
+            )
+            chats[int(cid)] = str(label)
+        return {
+            "chats": [{"id": cid, "label": label} for cid, label in chats.items()],
+        }
+
+    @app.post("/comm/channels/{name}/test")
+    def test_comm_channel(name: str) -> dict[str, Any]:
+        if d.platform.notifier.get(name) is None:
+            raise HTTPException(status_code=404, detail=f"no channel named '{name}'")
+        results = d.platform.notifier.notify(
+            "✅ Iron Jarvis test — this channel is wired up and working.", [name]
+        )
+        r = results.get(name) or {"ok": False, "detail": "channel produced no result"}
+        comm = dict(d.platform.config.comm or {})
+        channels = dict(comm.get("channels") or {})
+        if name in channels:
+            from ...core.ids import utcnow as _now
+
+            row = dict(channels[name])
+            row["last_test_ok"] = bool(r.get("ok"))
+            row["last_test_at"] = _now().isoformat()
+            channels[name] = row
+            comm["channels"] = channels
+            d.platform.config.comm = comm
+            d._persist_config(["comm"])
+        return {"name": name, **r}
+
+    @app.post("/comm/notify")
+    def comm_notify(body: NotifyBody) -> dict[str, Any]:
+        return d.platform.notifier.notify(body.message, body.channels)
+
+    @app.post("/comm/email/compose")
+    async def compose_email(body: dict[str, Any]) -> dict[str, Any]:
+        import asyncio
+
+        from ...comm import compose as _compose
+
+        found = _compose.find_email_channel(d.platform.notifier)
+        if found is None:
+            raise HTTPException(status_code=409, detail=_compose.NO_EMAIL_CHANNEL)
+        name, channel = found
+        cfg = getattr(channel, "config", None) or {}
+        from_addr = str(cfg.get("from_addr") or cfg.get("username") or "").strip()
+        if not from_addr:
+            raise HTTPException(
+                status_code=409,
+                detail="This email account has no From address yet — set one "
+                "in Channels, then try again.",
+            )
+        try:
+            plan = await asyncio.to_thread(_compose.prepare, body)
+        except _compose.ComposeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _compose.run_compose, channel, plan, from_addr=from_addr
+                ),
+                timeout=_compose.COMPOSE_DEADLINE_S,
+            )
+        except asyncio.TimeoutError:
+            result = {
+                "ok": False,
+                "timed_out": True,
+                "detail": f"the mail server did not answer within "
+                f"{int(_compose.COMPOSE_DEADLINE_S)} s — check your Drafts or "
+                "Sent folder before trying again",
+            }
+        await d.platform.event_bus.publish(
+            _compose.EMAIL_COMPOSED, _compose.ledger_payload(name, plan, result)
+        )
+        if not result.get("ok"):
+            raise HTTPException(
+                status_code=502,
+                detail=str(result.get("detail") or "the mail server refused"),
+            )
+        return {
+            "ok": True,
+            "mode": plan.mode,
+            "channel": name,
+            "detail": result.get("detail"),
+            "folder": result.get("folder"),
+            "refused": result.get("refused") or [],
+            "attachments": [p.name for p in plan.attachments],
+        }

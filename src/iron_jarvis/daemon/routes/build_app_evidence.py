@@ -24,10 +24,11 @@ import asyncio
 from typing import Any
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
 
 from ...harness import evidence as E
 from ...harness import evidence_tools as ET
+from . import _coding_shared as CS
 from .build_evidence import (
     NO_REPLY,
     NO_SCREEN,
@@ -119,37 +120,38 @@ def register(app: FastAPI, d: Any) -> None:
             return not_offered(await _events(live), body.turn_id)
 
         lock = _LOCKS.setdefault(sid, asyncio.Lock())
-        async with lock:
-            try:
-                # The record as it is NOW (a press that waited on the lock
-                # finds the after the first one kept).
-                current = ET.records_of(await _events(live)).get(body.turn_id)
-                if ET._emergency(d.platform):  # noqa: SLF001 — read again right before the browser starts
-                    # (pressed while this press waited its turn or read the page).
-                    return JSONResponse(status_code=409, content={"detail": ET.SHOW_ME_EMERGENCY})
-                rec = await E.take_after_now(home, sid, body.turn_id, address, current, still=still)
-            except E.Refused as exc:
-                return JSONResponse(status_code=409, content={"detail": str(exc)})
-            except E.PictureProblem as exc:
-                return JSONResponse(status_code=409, content={"detail": f"No picture: {E._plain(str(exc))}"})  # noqa: SLF001
-            except Exception:  # noqa: BLE001 — said, never a made-up picture
-                E.log.warning("Show me failed for Build › Code session %s", sid, exc_info=True)
-                return JSONResponse(status_code=409, content={
-                    "detail": "No picture: it could not be taken. Try again in a moment.",
-                })
+
+        async def _get_current() -> Any:
+            return ET.records_of(await _events(live)).get(body.turn_id)
+
+        async def _pre_capture() -> JSONResponse | None:
+            if ET._emergency(d.platform):  # noqa: SLF001 — read again right before the browser starts
+                return JSONResponse(status_code=409, content={"detail": ET.SHOW_ME_EMERGENCY})
+            return None
+
+        async def _post_capture() -> JSONResponse | None:
             if service.live.get(sid) is not live or ET.gone(sid):
-                # Deleted while the picture was being kept (after ``still``):
-                # what was kept follows its pictures to the trash.
                 await asyncio.to_thread(E.trash_session_evidence, home, sid)
                 return JSONResponse(status_code=409, content={"detail": DELETED})
-            if not ET.write_record(service, sid, body.turn_id, rec):
-                return JSONResponse(status_code=409, content={
-                    "detail": "The picture was taken but could not be kept on the reply. Try again.",
-                })
-        offer = E.offer_due(d.platform.config)
-        if offer:
-            await asyncio.to_thread(E.mark_offered, home)
-        return {"evidence": rec, "offer": offer}
+            return None
+
+        async def _save(rec: dict[str, Any]) -> bool:
+            return bool(ET.write_record(service, sid, body.turn_id, rec))
+
+        return await CS.run_show_me(
+            home,
+            d.platform.config,
+            sid,
+            body.turn_id,
+            address,
+            lock,
+            get_current=_get_current,
+            still=still,
+            save_record=_save,
+            pre_capture_check=_pre_capture,
+            post_capture_check=_post_capture,
+            log_label="Build › Code session",
+        )
 
     @app.get("/build/app/sessions/{sid}/evidence/{turn_id}/{item}")
     async def app_evidence_picture(sid: str, turn_id: str, item: str) -> Any:
@@ -159,11 +161,6 @@ def register(app: FastAPI, d: Any) -> None:
             return JSONResponse(status_code=404, content={"detail": "No such Code-view session."})
         if item not in E.ITEM_IDS:
             return JSONResponse(status_code=404, content={"detail": NOT_KEPT})
-        path = await asyncio.to_thread(E.picture_file, d.platform.config.home, sid, turn_id, item)
-        if path is None:
-            return JSONResponse(status_code=404, content={"detail": NOT_KEPT})
-        try:
-            data = await asyncio.to_thread(path.read_bytes)
-        except OSError:
-            return JSONResponse(status_code=404, content={"detail": NOT_KEPT})
-        return Response(content=data, media_type="image/png")
+        return await CS.serve_evidence_picture(
+            d.platform.config.home, sid, turn_id, item, allow_jpeg=False, not_kept_detail=NOT_KEPT
+        )

@@ -64,7 +64,6 @@ the tools run them through ``asyncio.to_thread``.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import json
 import logging
 import re
@@ -78,11 +77,17 @@ from . import records as R
 
 log = logging.getLogger("ironjarvis.settings")
 
+from .record_helpers import (
+    NEEDS_THE_APP,
+    PendingDesc,
+    deps_of as _d,
+    is_network_folder as _network_folder,
+    quote_text as _q,
+)
+
 PROJECT_TOOLS: tuple[str, ...] = ("project_create", "project_update", "project_archive", "project_focus")
 AGENT_TOOLS: tuple[str, ...] = ("agent_create", "agent_update", "agent_pause", "agent_delete")
 
-#: A tool needs the running app (the route bodies take its deps object).
-NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
 #: The kinds of agent a made agent can work like (the route refuses
 #: "supervisor" — it would discard the agent's own instructions).
 WORKS_LIKE: tuple[str, ...] = ("builder", "reviewer", "researcher", "planner", "memory", "automation", "guide", "maintainer")
@@ -92,46 +97,10 @@ WORKS_LIKE_WORDS = (
     "researcher reads and searches the web; planner plans and hands out work"
 )
 
-#: The Undo descriptor THIS call captured (review: every tool here records
-#: what its change LEFT — ``after`` — beside what it found — ``prior`` — so the
-#: Undo puts back only the fields this change touched, and refuses when the
-#: user changed one of them again since). Set by ``capture_undo``, consumed by
-#: :func:`_note` after a successful write; a direct ``execute`` (no capture)
-#: finds ``None`` and journals nothing.
-_DESC: contextvars.ContextVar["dict[str, Any] | None"] = contextvars.ContextVar(
-    "ij_project_agent_desc", default=None
-)
-
-
-def _stash(desc: "dict[str, Any] | None") -> "dict[str, Any] | None":
-    _DESC.set(desc)
-    return desc
-
-
-def _note(**fields: Any) -> None:
-    """Add ``fields`` to the descriptor this call captured (the registry
-    journals it only after a SUCCESSFUL execute). No-op with no capture."""
-    desc = _DESC.get()
-    _DESC.set(None)
-    if not desc:
-        return
-    try:
-        meta = json.loads(desc.get("pre_inline") or "{}")
-    except (TypeError, ValueError):
-        return
-    if not isinstance(meta, dict):
-        return
-    meta.update(fields)
-    desc["pre_inline"] = json.dumps(meta, default=str)
-
-
-def _network_folder(text: Any) -> bool:
-    """A folder spelled as a network share or a device path (``\\\\host\\x``,
-    ``//host/x``, ``\\\\?\\…``) — judged on the TEXT, before anything touches
-    the disk: looking at a share is a connection to that computer, which
-    sends this PC's sign-in to it (the v1.379.0 lesson)."""
-    t = str(text or "").strip().replace("/", "\\")
-    return t.startswith("\\\\")
+_PENDING = PendingDesc("ij_project_agent_desc", clear_on_note=True)
+_DESC = _PENDING.var
+_stash = _PENDING.stash
+_note = _PENDING.note
 
 
 #: The refusal for a network folder (review, Wave 3 group G).
@@ -153,10 +122,6 @@ def _sentence(text: Any) -> str:
         return "That could not be done."
     s = s[0].upper() + s[1:]
     return s if s[-1] in ".!?" else s + "."
-
-
-def _q(text: Any) -> str:
-    return "“" + " ".join(str(text or "").split())[:80] + "”"
 
 
 def _route_words(exc: Any, *, what: str = "") -> str:
@@ -190,10 +155,6 @@ def _route_words(exc: Any, *, what: str = "") -> str:
     ):
         detail = detail.replace(field, words)
     return _sentence(detail)
-
-
-def _d(platform: Any) -> Any:
-    return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
 
 
 # --------------------------------------------------------------------------- #

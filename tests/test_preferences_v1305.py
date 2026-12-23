@@ -265,12 +265,12 @@ def test_every_lessons_reader_in_src_is_known():
     # of results already counted) only to judge their client wall through
     # preferences.told_lessons; it never lists lessons (pinned below).
     assert raw == {
-        "learning/engine.py", "learning/preferences.py", "improvement/engine.py", "profile/share.py",
+        "learning/engine.py", "learning/preferences.py", "improve/engine.py", "profile/share.py",
         "inbox/tools.py",
     }, raw
     walls = (SRC / "inbox/tools.py").read_text(encoding="utf-8")
     assert ".where(LessonRecord.id.in_(refs))" in walls
-    imp = (SRC / "improvement/engine.py").read_text(encoding="utf-8")
+    imp = (SRC / "improve/engine.py").read_text(encoding="utf-8")
     assert "select(LessonRecord).where(confirmed_clause())" in imp
     shared = (SRC / "profile/share.py").read_text(encoding="utf-8")
     assert ".where(confirmed_clause())" in shared

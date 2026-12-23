@@ -32,8 +32,9 @@ import { BUILD_BLURB, CODING_SESSION, CODING_VIEW_NAME } from "@/lib/buildWords"
 import { HELP_GUIDE_EVENT, announceHelpLink, headingSlug, readGuideLink, sectionMatches, textOf } from "@/lib/helpLinks";
 import { FEATURE_ROWS } from "@/lib/featureRows";
 import { HELP_PLACES, HELP_PROJECTS, HELP_SETTINGS } from "@/lib/helpPlaces";
+import { CODE_VIEW_HREF } from "@/lib/chatSurface";
 import { RELOCATED, relocatedHref } from "@/lib/relocated";
-import { surfaceFor } from "@/lib/surfaces";
+import { SURFACES, surfaceFor } from "@/lib/surfaces";
 import { Card, ErrorNote, LoaderInline, SkeletonRows } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -65,6 +66,34 @@ function surfaceCard(href: string, opts?: { desc?: string }): Subsystem | null {
   };
 }
 
+const HERO_HREFS = new Set(["/chat", "/projects", "/terminals", "/creative"]);
+
+// Meta routes, composer feature rows (already shown in "Ways of working you
+// might miss"), and sub-views folded into another page are excluded so Help's
+// subsystem grid stays focused while still deriving directly from SURFACES.
+const HELP_EXCLUDED_HREFS = new Set<string>([
+  "/",
+  "/everything",
+  "/help",
+  "/settings",
+  CODE_VIEW_HREF,
+  "/templates",
+  "/autonomy",
+  "/sentinels",
+  "/webhooks",
+  "/artifacts",
+  "/train",
+  "/kanban",
+  "/activity",
+  "/usage",
+  "/updates",
+  "/marketplace",
+  "/secrets",
+  "/tools",
+  ...HERO_HREFS,
+  ...FEATURE_ROWS.map((f) => f.href),
+]);
+
 // Derived from the single surface manifest (lib/surfaces.ts + lib/relocated.ts)
 // so Help stays in lock-step with canonical routes, labels and blurbs. The four
 // hero surfaces lead (pinned by help-v1198.test.tsx).
@@ -82,24 +111,7 @@ const SUBSYSTEMS: Subsystem[] = [
     surfaceCard("/creative", {
       desc: "Generate images, video, music and speech; browse it all in a library.",
     }),
-    surfaceCard("/plugins"),
-    surfaceCard("/improvements"),
-    surfaceCard("/you"),
-    surfaceCard("/sessions"),
-    surfaceCard("/agents"),
-    surfaceCard("/workflows"),
-    surfaceCard("/schedules"),
-    surfaceCard("/reflex"),
-    surfaceCard("/memory"),
-    surfaceCard("/documents"),
-    surfaceCard("/filesearch"),
-    surfaceCard("/clients"),
-    surfaceCard("/skills"),
-    surfaceCard("/fleet"),
-    surfaceCard("/connections"),
-    surfaceCard("/channels"),
-    surfaceCard("/computeruse"),
-    surfaceCard("/self-dev"),
+    ...SURFACES.filter((s) => !HELP_EXCLUDED_HREFS.has(s.href)).map((s) => surfaceCard(s.href)),
   ].filter((x): x is Subsystem => x !== null),
   {
     // v1.353.0 (G66): self-care was never mentioned anywhere a new user looks.

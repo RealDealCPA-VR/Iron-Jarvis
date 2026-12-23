@@ -372,6 +372,7 @@ _LATE_MODEL_MODULES = (
     "..context.older_messages",  # ChatOlderMessage — messages past a live window (v1.499.3, 48-b)
     "..documents.source_store",  # SourceMark — where each figure a chat read sits (v1.549.0)
     "..improve.models",       # NightReviewRecord — what one night's review did (17-a)
+    "..improve.outcome_models",  # OutcomeRecord + LessonStatRecord + AgentStatRecord (moved from improvement/)
     "..fleet.pull_models",    # ModelDownload — a model downloaded from the library (next leaps 43-a)
     "..tools.rehearsal_store",  # RehearsalRecord — a rehearsal of a rule or a schedule (leap 06-a)
     "..capability_search.miss_models",  # CapabilityMiss + MissGroup — what you asked for that Iron Jarvis can't do yet (20-a)

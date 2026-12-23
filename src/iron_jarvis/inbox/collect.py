@@ -1650,7 +1650,7 @@ def report_item(row: Any) -> dict[str, Any]:
     the user to submit; Not now hides it until it keeps happening."""
     from ..improve import problem_cards as C
     from ..improve import problem_report as PR
-    from ..improvement.engine import _tool_name
+    from ..improve.engine import _tool_name
 
     report = C.report_of(row)
     name = _tool_name(report.tool)
@@ -1677,7 +1677,7 @@ def fixed_words(news: dict[str, Any], *, now: datetime | None = None) -> str:
     """Phase 3: "The problem you sent on 29 November (“read document”) is
     fixed in v1.620.0." Read from the record only."""
     from ..improve.metrics import day_words
-    from ..improvement.engine import _tool_name
+    from ..improve.engine import _tool_name
 
     day = day_words(news.get("sent_at"), now)
     on = f" on {day}" if day else ""

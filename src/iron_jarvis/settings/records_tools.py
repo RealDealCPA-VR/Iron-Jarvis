@@ -50,9 +50,7 @@ run them through ``asyncio.to_thread``.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import copy
-import json
 import logging
 import re
 import threading
@@ -310,12 +308,11 @@ _PLACEHOLDER_RX = re.compile(
 )
 
 
-def _fold(text: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+from .record_helpers import PendingDesc, fold_key as _fold, quote_text
 
 
 def _q(text: Any) -> str:
-    return f"“{' '.join(str(text or '').split())[:60]}”"
+    return quote_text(text, 60)
 
 
 def _placeholder_like(value: Any) -> bool:
@@ -323,29 +320,10 @@ def _placeholder_like(value: Any) -> bool:
     return not v.strip() or bool(_PLACEHOLDER_RX.match(v)) or "${" in v
 
 
-# --- the descriptor this call captured (records_connections' way) -----------
-_DESC: contextvars.ContextVar["dict[str, Any] | None"] = contextvars.ContextVar("ij_tools_desc", default=None)
-
-
-def _stash(desc: "dict[str, Any] | None") -> "dict[str, Any] | None":
-    _DESC.set(desc)
-    return desc
-
-
-def _note(**fields: Any) -> None:
-    """Add ``fields`` to the descriptor this call captured (the registry
-    journals it only after a SUCCESSFUL execute). No-op with no capture."""
-    desc = _DESC.get()
-    if not desc:
-        return
-    try:
-        meta = json.loads(desc.get("pre_inline") or "{}")
-    except (TypeError, ValueError):
-        return
-    if not isinstance(meta, dict):
-        return
-    meta.update(fields)
-    desc["pre_inline"] = json.dumps(meta, default=str)
+_PENDING_DESC = PendingDesc("ij_tools_desc", clear_on_note=False)
+_DESC = _PENDING_DESC.var
+_stash = _PENDING_DESC.stash
+_note = _PENDING_DESC.note
 
 
 # --- secret-named arguments (the Wave 1 rule) --------------------------------

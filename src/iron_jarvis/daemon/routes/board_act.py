@@ -328,7 +328,7 @@ def merge_view(d: Any, card: str) -> dict[str, Any]:
     from ...core.turns import TURNS
     from ...harness import board as BD
     from ...harness import landing as L
-    from ...harness import sessions as S
+    from . import _coding_shared as CS
     from . import night_land as NL
     from .board import running_turns
 
@@ -338,27 +338,14 @@ def merge_view(d: Any, card: str) -> dict[str, Any]:
     if kind not in ("code", "tool"):
         raise _Refusal(MERGE_SESSIONS_ONLY)
     engine = d.platform.engine
-    if kind == "code":
-        from ...harness import branches as B
-
-        row = S.get_row(engine, cid)
-        if row is None:
+    resolved, err = CS.resolve_session_card(engine, kind, cid)
+    if resolved is None:
+        if err == "missing":
             raise _Refusal(NO_SUCH_WORK, 404)
-        facts = B.facts_of(S._setup(row))  # noqa: SLF001
-        key, folder = cid, S.checkout_of(row)
-    else:
-        from ...hosted import session_git as SG
-        from ...hosted import store as HSTORE
-
-        row = HSTORE.get(engine, cid)
-        if row is None:
-            raise _Refusal(NO_SUCH_WORK, 404)
-        facts = SG.facts_of(row)
-        key, folder = NL.HOSTED_PREFIX + cid, SG.checkout_of(row)
-    if getattr(row, "archived_at", None) is not None:
-        raise _Refusal(ARCHIVED_WORK)
-    if not facts:
+        if err == "archived":
+            raise _Refusal(ARCHIVED_WORK)
         raise _Refusal(MERGE_NO_BRANCH)
+    row, facts, key, folder = resolved.row, resolved.facts, resolved.key, resolved.folder
     # The card's own lane NOW, by the board's one rule (never the screen's).
     view = BD.cards(engine, getattr(d.platform, "hosted", None), folder=folder, states=TURNS.thread_states(),
                     turns=running_turns(d))
@@ -435,7 +422,7 @@ async def merge(d: Any, card: str, preview_id: str) -> Any:
     """``POST /board/coding/merge``: exactly the merge card's preview (its
     id), else refused in words with nothing changed."""
     from ...harness import landing as L
-    from . import night_land as NL
+    from . import _coding_shared as CS
 
     if not str(preview_id or "").strip():
         return JSONResponse(status_code=400, content={"detail": LOOK_FIRST})
@@ -444,28 +431,15 @@ async def merge(d: Any, card: str, preview_id: str) -> Any:
     except _Refusal as r:
         return JSONResponse(status_code=r.status, content={"detail": r.words})
     target = fresh["landing"]
-    if not target.get("id") or target["id"] != preview_id:
-        base = str(target.get("base") or "") or "your branch"
-        return JSONResponse(status_code=409, content={"detail": L.CHANGED_SINCE.format(base=base),
-                                                      "preview": fresh})
-    if target.get("blocked"):
-        return JSONResponse(status_code=409, content={"detail": target["blocked"], "preview": fresh})
     kind, cid = parse_card(card)
-    release = None
-    if kind == "tool":
-        release, why = await _hold_tool(d, cid)
-        if release is None:
-            return JSONResponse(status_code=409, content={"detail": why})
-    try:
-        resp = await NL.start_landing(d, L.BOARD_NIGHT, target, preview_id, on_end=release,
-                                      own_holds={cid: CLAIM_MERGE} if release is not None else None)
-    except BaseException:
-        if release is not None:
-            release()
-        raise
-    if release is not None and getattr(resp, "status_code", 0) != 202:
-        release()
-    return resp
+    return await CS.start_verified_landing(
+        d,
+        L.BOARD_NIGHT,
+        target,
+        preview_id,
+        fresh,
+        [cid] if kind == "tool" else [],
+    )
 
 
 def register(app: FastAPI, d: Any) -> None:

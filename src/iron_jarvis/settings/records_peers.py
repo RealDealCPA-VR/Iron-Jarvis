@@ -91,13 +91,10 @@ PRESS_TO_UNDO = (
     f"{PLACE}. Nothing was changed."
 )
 
+from .record_helpers import deps_of as _d
+
 #: How much of a message the arming reads.
 SCAN_CHARS = 2000
-
-
-def _d(platform: Any) -> Any:
-    w = getattr(platform, "config_writer", None)
-    return getattr(w, "d", None)
 
 
 def _store(platform: Any) -> Any:

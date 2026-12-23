@@ -131,8 +131,8 @@ from .learning import LearningEngine, learning_tools
 from .learning import models as _learn_models  # noqa: F401
 
 # ImprovementEngine: measured outcomes feed back into lesson weights + proposals.
-from .improvement import ImprovementEngine
-from .improvement import models as _improve_models  # noqa: F401
+from .improve.engine import ImprovementEngine
+from .improve import outcome_models as _improve_models  # noqa: F401
 
 # Motivation Layer ("the pulse"): standing goals + off-by-default deliberation.
 from .motivation import IntentEngine, goal_tools

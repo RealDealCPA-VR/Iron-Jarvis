@@ -52,8 +52,6 @@ Snapshots and restores are BLOCKING (SQLite); the tools run them through
 from __future__ import annotations
 
 import asyncio
-import contextvars
-import json
 import logging
 import re
 from typing import Any
@@ -79,35 +77,12 @@ KINDS: tuple[str, ...] = ("preference", "persona")
 #: How many kept preferences ``preference_list`` shows.
 LIST_LIMIT = 40
 
-#: The Undo descriptor THIS call captured (the records_projects pattern:
-#: each tool records what its change LEFT — ``after`` — beside what it found
-#: — ``prior``). Set by ``capture_undo``, consumed by :func:`_note` after a
-#: successful write; a direct ``execute`` (no capture) finds ``None``.
-_DESC: contextvars.ContextVar["dict[str, Any] | None"] = contextvars.ContextVar(
-    "ij_self_record_desc", default=None
-)
+from .record_helpers import PendingDesc
 
-
-def _stash(desc: "dict[str, Any] | None") -> "dict[str, Any] | None":
-    _DESC.set(desc)
-    return desc
-
-
-def _note(**fields: Any) -> None:
-    """Add ``fields`` to the descriptor this call captured (the registry
-    journals it only after a SUCCESSFUL execute). No-op with no capture."""
-    desc = _DESC.get()
-    _DESC.set(None)
-    if not desc:
-        return
-    try:
-        meta = json.loads(desc.get("pre_inline") or "{}")
-    except (TypeError, ValueError):
-        return
-    if not isinstance(meta, dict):
-        return
-    meta.update(fields)
-    desc["pre_inline"] = json.dumps(meta, default=str)
+_PENDING = PendingDesc("ij_self_record_desc", clear_on_note=True)
+_DESC = _PENDING.var
+_stash = _PENDING.stash
+_note = _PENDING.note
 
 
 # --------------------------------------------------------------------------- #

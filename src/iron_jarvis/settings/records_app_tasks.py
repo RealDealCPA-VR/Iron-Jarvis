@@ -22,7 +22,6 @@ task from another app must not be able to change what other apps may do).
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from typing import Any
 
@@ -71,12 +70,9 @@ PRESS_TO_UNDO = (
     "Turning it back on takes your own press: press Undo under the change, or turn it on under Other "
     "tools. Nothing was changed."
 )
+from .record_helpers import deps_of as _d
+
 SCAN_CHARS = 2000
-
-
-def _d(platform: Any) -> Any:
-    w = getattr(platform, "config_writer", None)
-    return getattr(w, "d", None)
 
 
 def _apps(platform: Any) -> Any:
@@ -219,12 +215,9 @@ class AppTasksOffTool(R._RecordTool):
         return _find(self._target(args))
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
-        got = await super().capture_undo(args, ctx)
-        if got is None:
-            return None
-        desc = json.loads(got["pre_inline"])
-        desc.pop("pressed", None)  # only perform_undo says a person pressed
-        return {**got, "pre_inline": json.dumps(desc, default=str)}
+        from .record_helpers import strip_pressed_flag
+
+        return strip_pressed_flag(await super().capture_undo(args, ctx))
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..mcpserver.apps import APPS, LABELS

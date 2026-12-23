@@ -34,22 +34,17 @@ from ..fleet import library as L
 from ..peers import library_door as LD
 from ..tools.base import Reversibility, RiskClass, SpendCheck, Tool, ToolContext, ToolResult
 
+from .record_helpers import NEEDS_THE_APP, deps_of as _d
+
 READER = "model_library"
 WRITER = "model_download"
 #: The Models tab on Model servers.
 HREF = "/fleet?view=models"
 PLACE = "Model servers › Models"
-NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
 
 #: How many shipped models the reader tells the model about.
 MAX_ROWS = 20
 SCAN_CHARS = 2000
-
-
-def _d(platform: Any) -> Any:
-    from . import records as R
-
-    return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
 
 
 #: 43-c (second review): no server named, and none on this PC or its network.

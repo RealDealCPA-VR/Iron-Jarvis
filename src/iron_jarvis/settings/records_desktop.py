@@ -16,7 +16,6 @@ outside text must not change what Jarvis may read.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from typing import Any
 
@@ -120,12 +119,9 @@ class DesktopProgramOffTool(R._RecordTool):
         return rows[0]["program_path"] if len(rows) == 1 else ""
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
-        got = await super().capture_undo(args, ctx)
-        if got is None:
-            return None
-        desc = json.loads(got["pre_inline"])
-        desc.pop("pressed", None)  # only perform_undo says a person pressed
-        return {**got, "pre_inline": json.dumps(desc, default=str)}
+        from .record_helpers import strip_pressed_flag
+
+        return strip_pressed_flag(await super().capture_undo(args, ctx))
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         store = _store(self.platform)

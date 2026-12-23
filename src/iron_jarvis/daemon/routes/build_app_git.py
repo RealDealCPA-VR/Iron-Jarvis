@@ -47,6 +47,7 @@ from ...hosted import session_git as SG
 from ...hosted import service as S
 from ...hosted import store
 from ...phone import presses as P
+from . import _coding_shared as CS
 from .build_app import _refused
 
 log = logging.getLogger(__name__)
@@ -78,10 +79,7 @@ class DiscardBody(BaseModel):
 
 
 def _git_refused(exc: B.GitRefused) -> JSONResponse:
-    content: dict[str, Any] = {"detail": str(exc)}
-    if exc.details:
-        content["details"] = exc.details
-    return JSONResponse(status_code=exc.status, content=content)
+    return CS.git_refused_response(exc)
 
 
 def _no(words: str, status: int = 409) -> JSONResponse:
@@ -165,34 +163,22 @@ def register(app: FastAPI, d: Any) -> None:
             if live.claim == SG.CLAIM:
                 live.claim = ""
 
-    def _settle(service: S.HostedService, sid: str, verdict: str, how: str) -> None:
-        """Next leaps 28-a: the user's press settles every undecided reply of
-        the session in the folder's coding record. BLOCKING (the press's own
-        worker thread); never fails the press."""
-        from ...harness import scoreboard as SB
+    def _adapter(service: S.HostedService, sid: str) -> CS.HostedSessionAdapter:
+        return CS.HostedSessionAdapter(session_id=sid, engine=service.engine)
 
-        SB.settle_session(service.engine, sid, verdict, how)
+    def _settle(service: S.HostedService, sid: str, verdict: str, how: str) -> None:
+        _adapter(service, sid).settle(verdict, how)
 
     async def _pressed(action: str, sid: str, done: Any) -> Any:
-        """Next leaps 11-b: a press made on a paired phone that went through
-        gets its activity row (``phone.pressed``); ``done`` is answered as it
-        is. A refusal and a press made on the PC add none. The row names the
-        session's branch: the answer's own (Push), else the session's record
-        (Merge, Commit and Discard answer without it; review round 2)."""
-        if isinstance(done, dict) and P.pressed_on():
-            branch = str(done.get("branch") or "")
-            if not branch:
-                def read() -> str:
-                    try:
-                        return str(SG.record_of(store.get(svc().engine, sid)).get("branch") or "")
-                    except Exception:  # noqa: BLE001 — the row stands without it
-                        return ""
-
-                branch = await asyncio.to_thread(read)
-            await P.note(d.platform, action, thread_id=sid, branch=branch,
-                         where="build_code",
-                         url=str(done.get("url") or "") if action == "pull_request" else "")
-        return done
+        return await CS.note_phone_press(
+            d.platform,
+            action,
+            sid,
+            done,
+            where="build_code",
+            resolve_branch=lambda: _adapter(svc(), sid).branch_for_press(done),
+            require_pressed_on=True,
+        )
 
     def _still_free(service: S.HostedService, row: Any) -> None:
         """Inside the locks, right before git writes: a reply may have started
@@ -213,16 +199,9 @@ def register(app: FastAPI, d: Any) -> None:
                 return await asyncio.to_thread(
                     locked, sid, folder, lambda: SG.folder_status(service.home, sid, row, events))
 
-            def branch() -> dict[str, Any]:
-                st = B.status(facts)
-                files: list[dict[str, Any]] = []
-                if st.get("exists"):
-                    files = [{"rel": f["rel"], "status": f["status"], "ticked": True}
-                             for f in SG.changed_files(facts["worktree"])[:SG.MAX_LISTED]]
-                return {**st, "kind": "branch", "files": files,
-                        "draft": SG.draft_message(events, [f["rel"] for f in files])}
-
-            return await asyncio.to_thread(locked, sid, folder, branch)
+            return await asyncio.to_thread(
+                locked, sid, folder, lambda: CS.branch_status_payload(facts, events)
+            )
 
         return await _read(sid, run)
 
@@ -279,9 +258,9 @@ def register(app: FastAPI, d: Any) -> None:
             def go() -> dict[str, Any]:
                 _still_free(service, row)
                 if facts is not None:
-                    done = B.commit(facts, body.message)
-                    _settle(service, sid, "kept", "committed")
-                    return {**done, "kind": "branch"}
+                    return CS.run_branch_commit(
+                        _adapter(service, sid), facts, body.message, extra={"kind": "branch"}
+                    )
                 done = {**SG.folder_commit(folder, body.message, list(body.paths)), "kind": "folder"}
                 _settle(service, sid, "kept", "committed")
                 return done
@@ -300,13 +279,7 @@ def register(app: FastAPI, d: Any) -> None:
 
             def go() -> dict[str, Any]:
                 if facts is not None:
-                    done = B.push(facts)
-                    # 11-b: the record names the paired phone it was pressed
-                    # on (``phone/presses``; emptied when pressed on the PC).
-                    store.merge_git(service.engine, sid, {"remote": done["remote"],
-                                                          "pushed_at": utcnow().isoformat(),
-                                                          **P.facts_for("push")})
-                    return done
+                    return CS.run_branch_push(_adapter(service, sid), facts)
                 done = SG.folder_push(folder)
                 if SG.direct_pr(row):
                     # 22-c: a push of the folder's pull request starts its
@@ -328,13 +301,7 @@ def register(app: FastAPI, d: Any) -> None:
 
             def go() -> dict[str, Any]:
                 if facts is not None:
-                    done = B.create_pr(facts, body.title, body.body)
-                    store.merge_git(service.engine, sid, {
-                        "pr_url": done["url"], "pr_number": str(done["number"]),
-                        "pushed_at": utcnow().isoformat() if done.get("pushed") else None,
-                        **P.facts_for("pull_request")})
-                    _settle(service, sid, "kept", "pull_request")
-                    return done
+                    return CS.run_branch_pr(_adapter(service, sid), facts, body.title, body.body)
                 done = SG.folder_pr(folder, body.title, body.body)
                 store.merge_git(service.engine, sid, {
                     SG.DIRECT: "1", "branch": done["branch"], "pr_url": done["url"],
@@ -362,12 +329,7 @@ def register(app: FastAPI, d: Any) -> None:
                 _still_free(service, row)
                 if BR._same_folder_running(service, main):  # noqa: SLF001
                     raise CK.RestoreRefused(BR.OTHER_SESSION)
-                done = B.merge(facts)
-                store.merge_git(service.engine, sid, {
-                    "merged_at": utcnow().isoformat(), "merged_into": done["into"], "merge_commit": done["commit"],
-                    **P.facts_for("merge")})
-                _settle(service, sid, "kept", "merged")
-                return {**done, "offer_remove": True}
+                return CS.run_branch_merge(_adapter(service, sid), facts)
 
             return await asyncio.to_thread(locked, sid, row.folder or "", go)
 
@@ -407,15 +369,7 @@ def register(app: FastAPI, d: Any) -> None:
             done = await asyncio.to_thread(locked, sid, row.folder or "", go)
             branch = facts.get("branch", "")
             done["branch"] = branch
-            done["note"] = (
-                f"Its copy of the folder is in Iron Jarvis's trash and the branch {branch} is kept."
-                if done.get("moved") else f"Its copy of the folder was already gone; the branch {branch} is kept."
-            )
-            if done.get("leftover"):
-                done["note"] += (
-                    f" Some of its files were in use and stayed at {done['leftover']}; the full copy is in the "
-                    "trash, so that folder can be deleted once nothing uses it."
-                )
+            done["note"] = CS.format_discard_note(done, branch, subject="Its copy of the folder")
             live.claim = ""
             try:
                 await service.archive(sid)

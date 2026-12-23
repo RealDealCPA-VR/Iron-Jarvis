@@ -61,8 +61,6 @@ Snapshots and restores are BLOCKING; the tools run them off the loop.
 from __future__ import annotations
 
 import asyncio
-import contextvars
-import json
 import logging
 import re
 from functools import lru_cache
@@ -87,12 +85,12 @@ CONNECTIONS_TOOL_TIERS: dict[str, str] = {
 #: The record kinds this module adds to ``records._SNAP`` / ``records.restore``.
 MODEL_SERVER = "model_server"
 MODEL_DEFAULT = "model_default"
+from .record_helpers import NEEDS_THE_APP, PendingDesc, deps_of as _d, fold_key as _fold, quote_text
+
 MODEL_SERVER_REMOVED = "model_server_removed"
 ACCOUNT = "account"
 MEMORY_BASE = "memory_base"
 KINDS = (MODEL_SERVER, MODEL_DEFAULT, MODEL_SERVER_REMOVED, ACCOUNT, MEMORY_BASE)
-
-NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
 #: The one refusal of a credential passed as a tool argument (the Wave 1 rule:
 #: a key typed into the chat sits in the model's context, the transcript and
 #: the stream).
@@ -120,43 +118,15 @@ ACCOUNT_SIGNED_IN = (
 #: The argument names a key could be passed under (refused, never read).
 _KEY_ARGS = ("key", "api_key", "apikey", "token", "password", "secret", "bearer", "auth")
 
-# --- the descriptor this call captured (records_projects' way) -------------
-_DESC: contextvars.ContextVar["dict[str, Any] | None"] = contextvars.ContextVar(
-    "ij_connections_desc", default=None
-)
-
-
-def _stash(desc: "dict[str, Any] | None") -> "dict[str, Any] | None":
-    _DESC.set(desc)
-    return desc
-
-
-def _note(**fields: Any) -> None:
-    """Add ``fields`` to the descriptor this call captured (the registry
-    journals it only after a SUCCESSFUL execute). No-op with no capture."""
-    desc = _DESC.get()
-    if not desc:
-        return
-    try:
-        meta = json.loads(desc.get("pre_inline") or "{}")
-    except (TypeError, ValueError):
-        return
-    if not isinstance(meta, dict):
-        return
-    meta.update(fields)
-    desc["pre_inline"] = json.dumps(meta, default=str)
-
-
-def _d(platform: Any) -> Any:
-    return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
-
-
-def _fold(text: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+# --- the descriptor this call captured (shared PendingDesc helper) ----------
+_PENDING = PendingDesc("ij_connections_desc", clear_on_note=False)
+_DESC = _PENDING.var
+_stash = _PENDING.stash
+_note = _PENDING.note
 
 
 def _q(text: Any) -> str:
-    return f"“{' '.join(str(text or '').split())[:60]}”"
+    return quote_text(text, 60)
 
 
 #: The arguments these tools declare (never a credential — ``needs_key`` is

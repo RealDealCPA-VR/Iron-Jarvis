@@ -54,7 +54,7 @@ from ..core.db import session_scope
 from ..core.ids import new_id, utcnow
 from ..core.logging import get_logger
 from ..core.models import Session, ToolInvocation
-from ..improvement.models import OutcomeRecord
+from ..improve.outcome_models import OutcomeRecord
 from .framework import _tokens
 from .loader import SKILL_FILE, _parse_frontmatter, save_skill, slugify
 from .learning_models import (

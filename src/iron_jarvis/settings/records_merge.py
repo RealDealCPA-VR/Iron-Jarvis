@@ -55,12 +55,13 @@ from ..tools.base import Reversibility, SpendCheck, Tool, ToolContext, ToolResul
 
 log = logging.getLogger("ironjarvis.settings")
 
+from .record_helpers import NEEDS_THE_APP, deps_of as _d
+
 PREVIEW = "night_land_preview"
 MERGE = "night_land"
 UNDO = "night_land_undo"
 NAMES: tuple[str, ...] = (PREVIEW, MERGE, UNDO)
 
-NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
 #: The place the person merges a night's work from, in the app.
 PLACE = "Coding sessions › Last night"
 #: Where a merge of coding sessions' own branches only (no night) is shown,
@@ -122,12 +123,6 @@ _CARDS_MAX = 64
 _MERGE_CARDS: dict[str, list[str]] = {}
 _UNDO_CARDS: dict[str, tuple[str, str]] = {}
 _LOCK = threading.Lock()
-
-
-def _d(platform: Any) -> Any:
-    from . import records as R
-
-    return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
 
 
 def _ask_of(args: Any) -> "tuple[list[str], str]":

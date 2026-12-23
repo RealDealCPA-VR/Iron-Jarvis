@@ -124,7 +124,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import json
 import logging
 import os
@@ -228,8 +227,8 @@ TIERS: dict[str, str] = {
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
                           "pr_comments_quiet", "night_room", "night_issues", "night_answer", "session_sealed")
 
-#: A tool needs the running app (the route bodies take its deps object).
-NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
+from .record_helpers import NEEDS_THE_APP, PendingDesc, deps_of as _d, quote_text
+
 NETWORK_FOLDER = (
     "That folder is a network location on another computer; give a folder on this PC, starting "
     "with its drive (for example D:\\code\\shop)."
@@ -245,26 +244,9 @@ ACCOUNT_NOT_KEPT = (
     "(the model menu in the start box)."
 )
 
-#: The Undo descriptor THIS call captured (set by ``capture_undo``, read by
-#: :func:`_note` after a successful write; a direct ``execute`` finds None).
-_DESC: contextvars.ContextVar["dict[str, Any] | None"] = contextvars.ContextVar("ij_build_record_desc", default=None)
-
-
-def _note(**fields: Any) -> None:
-    """Add ``fields`` to the descriptor this call captured (the registry
-    journals it only after a SUCCESSFUL execute). No-op with no capture."""
-    desc = _DESC.get()
-    _DESC.set(None)
-    if not desc:
-        return
-    try:
-        meta = json.loads(desc.get("pre_inline") or "{}")
-    except (TypeError, ValueError):
-        return
-    if not isinstance(meta, dict):
-        return
-    meta.update(fields)
-    desc["pre_inline"] = json.dumps(meta, default=str)
+_PENDING = PendingDesc("ij_build_record_desc", clear_on_note=True)
+_DESC = _PENDING.var
+_note = _PENDING.note
 
 
 def _capture(record: str, name: str, prior: Any) -> dict[str, Any]:
@@ -276,13 +258,12 @@ def _capture(record: str, name: str, prior: Any) -> dict[str, Any]:
         "kind": R.RECORD_RESTORE,
         "pre_inline": json.dumps({"record": record, "name": name, "prior": prior, "change_id": change_id}, default=str),
     }
-    _DESC.set(desc)
+    _PENDING.stash(desc)
     return desc
 
 
 def _q(text: Any, cap: int = 80) -> str:
-    words = " ".join(str(text or "").split())
-    return "“" + (words if len(words) <= cap else words[: cap - 1] + "…") + "”"
+    return quote_text(text, cap, ellipsis=True)
 
 
 #: Next leaps 21-b: a night task queued by Fix it tonight (``improve/self_fix.NIGHT_SOURCE``).
@@ -298,10 +279,6 @@ def _tq(task: Any, cap: int = 80) -> str:
     if str(get("source") or "") == _FIX_SOURCE and text.strip():
         text = text.strip().splitlines()[0]
     return _q(text, cap)
-
-
-def _d(platform: Any) -> Any:
-    return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
 
 
 # --------------------------------------------------------------------------- #

@@ -1,0 +1,322 @@
+"""Secrets, web-service integrations, and webhook routes (split flat from :mod:`daemon.routes.comm`)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from sqlmodel import select
+
+from ...core.db import session_scope
+from ...core.failures import plain_failure
+from ..schemas import (
+    IntegrationConfigBody,
+    IntegrationCreate,
+    IntegrationEnableBody,
+    SecretSet,
+    WebhookCreate,
+)
+
+
+def _comm_mod() -> Any:
+    """Resolve the ``daemon.routes.comm`` facade at call time so monkeypatches propagate."""
+    from . import comm as _comm
+
+    return _comm
+
+#: v1.455.0 review: a web service's Username / Header box holding its key.
+PLAIN_BOX_HOLDS_KEY = (
+    "That looks like the key itself, and the username or header name is saved in plain text. "
+    "Paste the key only in the Key box, and give the username or the header's name (for example "
+    "X-API-Key) in the other one."
+)
+
+
+def _plain_box_holds_a_key(value: str, key: str) -> bool:
+    """True when a box saved in plain text holds the key (or a piece of it at
+    least 6 characters long) or anything shaped like a credential."""
+    v = str(value or "").strip()
+    k = str(key or "").strip()
+    if not v:
+        return False
+    if k and len(k) >= 6 and (k in v or (len(v) >= 6 and v in k)):
+        return True
+    try:
+        from ...settings.records_tools import _looks_like_a_secret
+
+        return bool(_looks_like_a_secret(v))
+    except Exception:  # noqa: BLE001 — unsure: refuse rather than store a key in the clear
+        return True
+
+
+#: v1.459.0: how a saved web service signs in — kept by a Configure save that
+#: does not name them, so editing the address never drops the key's way of
+#: travelling (or the key's vault row, or the "on this network" allowance).
+#: A key named with ``null`` in the box is removed.
+KEPT_INTEGRATION_KEYS = ("auth_secret", "auth_kind", "auth_header", "auth_user", "allow_internal")
+
+
+def merged_integration_config(stored: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
+    """The config a Configure save stores: what was sent, plus the sign-in
+    keys (``KEPT_INTEGRATION_KEYS``) it did not name; a key sent as ``null``
+    is removed. Never raises."""
+    out = {k: stored[k] for k in KEPT_INTEGRATION_KEYS if isinstance(stored, dict) and k in stored}
+    for k, v in (sent or {}).items():
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = v
+    return out
+
+
+def shown_integration_config(config: dict[str, Any]) -> dict[str, Any]:
+    """A saved config as the page may show it: plain values only, each string
+    masked (``detections.redact.mask``). Never raises."""
+    from ...detections.redact import mask
+
+    out: dict[str, Any] = {}
+    for k, v in (config or {}).items():
+        if isinstance(v, str):
+            out[str(k)] = mask(v)
+        elif isinstance(v, (bool, int, float)) or v is None:
+            out[str(k)] = v
+    return out
+
+
+def register_secrets_and_integrations(app: FastAPI, d) -> None:
+    """Register ``/secrets*`` and ``/integrations*`` routes in original ``routes/comm.py`` order."""
+
+    @app.get("/secrets")
+    def list_secrets() -> dict[str, Any]:
+        return {"secrets": d.platform.secrets.list()}
+
+    @app.post("/secrets")
+    def set_secret(body: SecretSet) -> dict[str, Any]:
+        from ...settings import page_records as _pr
+        from .settings import credential_store
+
+        rec, replaced = credential_store(d).store_raw(
+            body.name, body.value, kind=body.kind, description=body.description, actor="secrets_page"
+        )
+        out: dict[str, Any] = {"name": rec.name, "kind": rec.kind}
+        if replaced:
+            out["action_id"] = _pr.journal_secret_change(d.platform, rec.name, "replaced")
+            out["undo"] = "The value it replaced can't be undone."
+        return out
+
+    @app.delete("/secrets/{name}")
+    def delete_secret(name: str) -> dict[str, Any]:
+        from ...settings import page_records as _pr
+        from .settings import credential_store
+
+        deleted = credential_store(d).remove_raw(name, actor="secrets_page")
+        out: dict[str, Any] = {"deleted": deleted}
+        if deleted:
+            out["action_id"] = _pr.journal_secret_change(d.platform, name, "removed")
+            out["undo"] = "A removed key can't be undone: save it again to bring it back."
+        return out
+
+    @app.get("/integrations")
+    def list_integrations() -> dict[str, Any]:
+        rows = d.platform.integrations.list_status()
+        for row in rows:
+            row["config"] = _comm_mod().shown_integration_config(
+                d.platform.integrations.stored_config(row["id"])
+            )
+        return {"integrations": rows}
+
+    @app.post("/integrations")
+    def add_integration(body: IntegrationCreate) -> dict[str, Any]:
+        from ...integrations.builtin import auth_problem
+        from ...integrations.hookups import (
+            ADDRESS_REQUIRED,
+            NAME_IN_USE,
+            NAME_REQUIRED,
+            add_hookup,
+            hookup_id,
+        )
+
+        iid = hookup_id(body.name)
+        if not iid:
+            raise HTTPException(status_code=400, detail=NAME_REQUIRED)
+        if not (body.base_url or "").strip():
+            raise HTTPException(status_code=400, detail=ADDRESS_REQUIRED)
+        problem = auth_problem(body.auth_kind, body.auth_header, body.auth_user)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+        kind = str(body.auth_kind or "bearer").strip().lower()
+        plain = (body.auth_user if kind == "basic" else body.auth_header if kind == "header" else "") or ""
+        if plain.strip() and _comm_mod()._plain_box_holds_a_key(plain, body.auth_token or ""):
+            raise HTTPException(status_code=400, detail=PLAIN_BOX_HOLDS_KEY)
+        if d.platform.integrations.get_spec(iid) is not None:
+            raise HTTPException(status_code=400, detail=NAME_IN_USE.format(name=body.name.strip() or iid))
+        sname = ""
+        if (body.auth_token or "").strip():
+            sname = f"integration_{iid}_token"
+            d.platform.secrets.set(sname, body.auth_token.strip(), kind="token")
+        try:
+            add_hookup(
+                d.platform,
+                name=body.name,
+                base_url=body.base_url,
+                description=body.description or "",
+                auth_secret=sname,
+                persist=d._persist_config,
+                auth_kind=body.auth_kind,
+                auth_header=body.auth_header,
+                auth_user=body.auth_user,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=plain_failure("That connection could not be added.", exc))
+        return {"id": iid, "added": True}
+
+    @app.post("/integrations/{iid}/enable")
+    def enable_integration(iid: str, body: IntegrationEnableBody) -> dict[str, Any]:
+        if d.platform.integrations.get_spec(iid) is None:
+            raise HTTPException(status_code=404, detail="unknown integration")
+        d.platform.integrations.enable(iid, body.enabled)
+        return {"id": iid, "enabled": body.enabled}
+
+    @app.post("/integrations/{iid}/configure")
+    def configure_integration(iid: str, body: IntegrationConfigBody) -> dict[str, Any]:
+        if d.platform.integrations.get_spec(iid) is None:
+            raise HTTPException(status_code=404, detail="unknown integration")
+        merged = _comm_mod().merged_integration_config(
+            d.platform.integrations.stored_config(iid), body.config
+        )
+        from ...integrations.builtin import auth_problem
+
+        problem = auth_problem(
+            str(merged.get("auth_kind") or "bearer"),
+            str(merged.get("auth_header") or ""),
+            str(merged.get("auth_user") or ""),
+        )
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+        d.platform.integrations.configure(iid, merged)
+        return {"id": iid, "configured": True}
+
+    @app.post("/integrations/{iid}/test")
+    def test_integration(iid: str) -> dict[str, Any]:
+        if d.platform.integrations.get_spec(iid) is None:
+            raise HTTPException(status_code=404, detail="unknown integration")
+        return d.platform.integrations.test(iid, d.platform.secrets.get)
+
+
+def register_webhooks(app: FastAPI, d) -> None:
+    """Register ``/webhooks*`` routes in original ``routes/comm.py`` order."""
+
+    @app.get("/webhooks")
+    def list_webhooks() -> dict[str, Any]:
+        from ...webhooks.models import WebhookRecord
+
+        with session_scope(d.platform.engine) as db:
+            rows = list(db.exec(select(WebhookRecord)))
+        return {"webhooks": [r.model_dump() for r in rows]}
+
+    @app.post("/webhooks")
+    def create_webhook(body: WebhookCreate) -> dict[str, Any]:
+        secret = d.platform.secrets.get(body.secret_name) if body.secret_name else None
+        if body.direction == "outbound":
+            if not body.target_url:
+                raise HTTPException(status_code=400, detail="outbound needs target_url")
+            try:
+                d.platform.outbound_webhooks.register(
+                    body.slug,
+                    body.target_url,
+                    body.event_types,
+                    secret=secret,
+                    secret_name=body.secret_name or None,
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400, detail=plain_failure("That webhook could not be saved.", exc)
+                ) from exc
+        else:
+            async def _handler(payload: dict, _slug: str = body.slug) -> dict[str, Any]:
+                await d.platform.event_bus.publish(
+                    "webhook.received", {"slug": _slug, "body": payload}
+                )
+                fired: list[Any] = []
+                try:
+                    router = getattr(app.state, "reflex_router", None)
+                    if router is not None:
+                        from ...triggers.starts import hub_for as _hub_for
+
+                        fired = await _hub_for(router).signal(
+                            "webhook", fields={"slug": _slug, "body": payload}
+                        )
+                except Exception:  # noqa: BLE001 — a reflex failure never breaks the ack
+                    from ...core.logging import get_logger
+
+                    get_logger("webhooks").exception(
+                        "reflex on_webhook failed for %r", _slug
+                    )
+                from ...reflex.router import summarize_fires
+
+                return {"ok": True, "slug": _slug, **summarize_fires(fired)}
+
+            d.platform.inbound_webhooks.register(
+                body.slug, _handler, secret=secret, secret_name=body.secret_name or None
+            )
+        return {"slug": body.slug, "direction": body.direction}
+
+    @app.delete("/webhooks/{slug}")
+    def delete_webhook(slug: str) -> dict[str, Any]:
+        from ...settings import page_records as _pr
+        from ...webhooks.models import WebhookRecord
+
+        with session_scope(d.platform.engine) as db:
+            row = db.exec(select(WebhookRecord).where(WebhookRecord.slug == slug)).first()
+            direction = row.direction if row is not None else None
+        if direction is None:
+            raise HTTPException(status_code=404, detail=f"no webhook named '{slug}'")
+        prior = _pr.snapshot(d.platform, "webhook", slug)
+        if direction == "outbound":
+            d.platform.outbound_webhooks.unregister(slug)
+        else:
+            d.platform.inbound_webhooks.unregister(slug)
+        action_id = ""
+        if prior is not None:
+            action_id = _pr.journal_removal(
+                d.platform,
+                tool="webhook_delete",
+                record="webhook",
+                name=slug,
+                prior=prior,
+                summary=f"Removed the webhook '{slug}'.",
+            )
+        return {"ok": True, "slug": slug, "direction": direction, "action_id": action_id}
+
+    @app.post("/webhooks/{slug}")
+    async def inbound_webhook(slug: str, request: Request) -> Any:
+        raw = await request.body()
+        sig = request.headers.get("X-IronJarvis-Signature") or request.headers.get(
+            "X-Signature"
+        )
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            body = {}
+        result = await d.platform.inbound_webhooks.dispatch(
+            slug, body, raw=raw, signature=sig
+        )
+        rejected = result.get("rejected") if isinstance(result, dict) else None
+        if rejected:
+            try:
+                await d.platform.event_bus.publish(
+                    "webhook.rejected", {"slug": slug, "reason": str(rejected)}
+                )
+            except Exception:  # noqa: BLE001 — the bus must never mask the refusal
+                pass
+            status = 404 if rejected == "unknown_slug" else 401
+            return JSONResponse(status_code=status, content=result)
+        return result
+
+
+def register(app: FastAPI, d) -> None:
+    """Register all secrets, integrations, and webhooks routes."""
+    register_secrets_and_integrations(app, d)
+    register_webhooks(app, d)

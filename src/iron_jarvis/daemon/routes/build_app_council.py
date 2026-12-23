@@ -50,6 +50,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from . import _coding_shared as CS
 from ...core.failures import plain_failure
 from ...harness import attempts as A
 from ...harness import council_hosts as H
@@ -211,14 +212,12 @@ def register(app: FastAPI, d: Any) -> None:
             return _no(str(exc), exc.status)
         events = await H.read_events(service, sid)
         task = (body.task or "").strip() or H.last_question(events)
-        try:
-            prep = await _C.prepare(d, host.id, task, list(body.seats or []))
-        except _C.CouncilRefused as exc:
-            return _no(str(exc), exc.status)
-        # The tools are handed a summary of THIS session (its own log).
-        prep.history = any(e.get("type") == "user" for e in events)
-        _C.keep_plan(prep)
-        return prep.card()
+
+        def _set_history(prep: Any) -> None:
+            # The tools are handed a summary of THIS session (its own log).
+            prep.history = any(e.get("type") == "user" for e in events)
+
+        return await CS.prepare_and_keep_plan(d, host.id, task, list(body.seats or []), mutate_prep=_set_history)
 
     @app.post("/build/app/sessions/{sid}/council/start")
     async def code_council_start(sid: str, body: StartBody) -> Any:
@@ -264,13 +263,9 @@ def register(app: FastAPI, d: Any) -> None:
                 return _no(str(exc), exc.status)
             except _C.CouncilRefused as exc:
                 return _no(str(exc), exc.status)
-            try:
-                now = await _C.prepare(d, host.id, shown.task, shown.seats_in)
-            except _C.CouncilRefused as exc:
-                return _no(str(exc), exc.status)
-            what = _C.changed(shown, now)
-            if what:
-                return _no(_C.PLAN_CHANGED.format(what=what))
+            now, refused = await CS.verify_and_take_plan(d, host.id, shown, shown.task)
+            if refused is not None:
+                return refused
             events = await H.read_events(service, sid)
             now.history = shown.history
             now.handoff = ""
@@ -335,12 +330,6 @@ def register(app: FastAPI, d: Any) -> None:
         said = host_busy(thread, turn_id=turn_id, keep=keep, undo=undo)
         return _no(said) if said else None
 
-    def _git_answer(exc: Exception) -> JSONResponse:
-        status = getattr(exc, "status", None)
-        if isinstance(status, int):
-            return _no(plain_failure("That could not be done right now. Try again in a moment.", exc), status)
-        raise exc
-
     @app.post("/build/app/sessions/{sid}/council/keep")
     async def code_council_keep(sid: str, body: KeepBody) -> Any:
         """KEEP one attempt into THIS session's folder (or branch), the
@@ -379,10 +368,8 @@ def register(app: FastAPI, d: Any) -> None:
                 _locked, host.id,
                 lambda: _locked(f"app:{sid}", lambda: CK.folder_locked(folder, keep) if folder else keep()),
             )
-        except A.AttemptsRefused as exc:
-            return _no(str(exc), exc.status)
-        except Exception as exc:  # noqa: BLE001 — GitRefused from a lock wait
-            return _git_answer(exc)
+        except Exception as exc:  # noqa: BLE001 — AttemptsRefused or GitRefused from lock wait
+            return CS.attempt_error_response(exc)
         finally:
             _GIT_ACTING.discard(host.id)
             _STARTING.discard(host.id)
@@ -422,10 +409,8 @@ def register(app: FastAPI, d: Any) -> None:
                 _locked, host.id,
                 lambda: _locked(f"app:{sid}", lambda: CK.folder_locked(folder, undo) if folder else undo()),
             )
-        except A.AttemptsRefused as exc:
-            return _no(str(exc), exc.status)
-        except Exception as exc:  # noqa: BLE001 — GitRefused from a lock wait
-            return _git_answer(exc)
+        except Exception as exc:  # noqa: BLE001 — AttemptsRefused or GitRefused from lock wait
+            return CS.attempt_error_response(exc)
         finally:
             _GIT_ACTING.discard(host.id)
             _STARTING.discard(host.id)
@@ -458,10 +443,8 @@ def register(app: FastAPI, d: Any) -> None:
                 _locked, host.id,
                 lambda: A.discard(platform, host.id, body.turn_id, before_trash=archive, hosted_held=True),
             )
-        except A.AttemptsRefused as exc:
-            return _no(str(exc), exc.status)
-        except Exception as exc:  # noqa: BLE001 — GitRefused from the lock wait
-            return _git_answer(exc)
+        except Exception as exc:  # noqa: BLE001 — AttemptsRefused or GitRefused from lock wait
+            return CS.attempt_error_response(exc)
         finally:
             _GIT_ACTING.discard(host.id)
             _STARTING.discard(host.id)

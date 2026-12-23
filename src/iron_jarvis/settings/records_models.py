@@ -24,19 +24,14 @@ from typing import Any
 
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 
+from .record_helpers import NEEDS_THE_APP, deps_of as _d
+
 READER = "model_report"
 WRITER = "model_measure"
 HREF = "/fleet"
 PLACE = "Model servers"
-NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
 SCAN_CHARS = 2000
 MAX_MODELS = 12
-
-
-def _d(platform: Any) -> Any:
-    from . import records as R
-
-    return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
 
 
 def _own_models(d: Any) -> list[tuple[str, str]]:

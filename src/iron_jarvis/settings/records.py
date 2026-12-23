@@ -2448,6 +2448,48 @@ def _hist() -> Any:
     return records_history
 
 
+from .record_registry import (
+    RECORD_FAMILIES,
+    build_delegated_snaps,
+    delegated_record_tools,
+    restore_delegated,
+)
+
+_FAM_KINDS = {fam.id: fam.kinds for fam in RECORD_FAMILIES}
+_APPS_KINDS = _FAM_KINDS["apps"]
+_BUILD_KINDS = _FAM_KINDS["build"]
+_CONN_KINDS = _FAM_KINDS["connections"]
+_TOOLS_KINDS = _FAM_KINDS["tools"]
+
+
+def _rc() -> Any:
+    """``settings.records_clients`` (v1.499.0) — imported when used: it builds on this module."""
+    from . import records_clients
+
+    return records_clients
+
+
+def _self() -> Any:
+    """``settings.records_self`` (v1.438.0) — imported when used: it builds on this module."""
+    from . import records_self
+
+    return records_self
+
+
+def _rp() -> Any:
+    """v1.435.0 (Wave 3 group G): projects and the user's own agents live in ``settings.records_projects``."""
+    from . import records_projects
+
+    return records_projects
+
+
+def _rb() -> Any:
+    """v1.438.0 (Wave 4 group A): night tasks and coding settings live in ``settings.records_build``."""
+    from . import records_build
+
+    return records_build
+
+
 _SNAP = {
     "schedule": snap_schedule,
     "workflow": snap_workflow,
@@ -2459,160 +2501,8 @@ _SNAP = {
     "goal": snap_goal,
     "reflex": snap_reflex,
     "grant": snap_grant,
-    "project": lambda p, n: _rp().snap_project(p, n),
-    "agent": lambda p, n: _rp().snap_agent(p, n),
-    # v1.435.0 (Wave 3 group I): goals from chat and Local only for a chat.
-    "goal_contract": lambda p, n: _hist().snap_goal_contract(p, n),
-    "chat_local_only": lambda p, n: _hist().snap_chat_local_only(p, n),
-    # v1.438.0 (Wave 4 group C): a kept preference or lesson, and a persona.
-    "preference": lambda p, n: _self().snap_preference(p, n),
-    "persona": lambda p, n: _self().snap_persona(p, n),
-    # v1.499.0 (leap 3 Phase 3): one of the owner's clients.
-    "client": lambda p, n: _rc().snap_client(p, n),
+    **build_delegated_snaps(),
 }
-
-
-def _rc() -> Any:
-    """``settings.records_clients`` (v1.499.0) — imported when used: it
-    builds on this module."""
-    from . import records_clients
-
-    return records_clients
-
-
-def _self() -> Any:
-    """``settings.records_self`` (v1.438.0) — imported when used: it builds
-    on this module."""
-    from . import records_self
-
-    return records_self
-
-
-def _rp() -> Any:
-    """v1.435.0 (Wave 3 group G): projects and the user's own agents live in
-    ``settings.records_projects`` (imported late — it builds on this module)."""
-    from . import records_projects
-
-    return records_projects
-def _apps_snap(kind: str) -> Any:
-    def _snap(platform: Any, name: str) -> dict[str, Any] | None:
-        from .records_apps import SNAP
-
-        return SNAP[kind](platform, name)
-
-    return _snap
-
-
-#: v1.435.0 (Wave 3 group H): a removed app, a removed destination, a
-#: destination's alerts (settings/records_apps).
-_APPS_KINDS = ("app_removed", "destination_removed", "destination_alerts", "app_switched")
-_SNAP.update({k: _apps_snap(k) for k in _APPS_KINDS})
-
-
-def _rb() -> Any:
-    """v1.438.0 (Wave 4 group A): night tasks and a folder's coding settings
-    live in ``settings.records_build`` (imported late — it builds on this
-    module)."""
-    from . import records_build
-
-    return records_build
-
-
-#: v1.438.0 (Wave 4 group A): a night task, tonight's order, a folder's
-#: coding defaults and its coding team (settings/records_build).
-_BUILD_KINDS = ("night_task", "night_order", "build_defaults", "build_team", "build_checks", "pr_comments_quiet",
-                "night_room", "night_issues", "night_answer", "session_sealed")
-_SNAP.update({k: (lambda kind: lambda p, n: _rb().SNAP[kind](p, n))(k) for k in _BUILD_KINDS})
-def _conn_snap(kind: str) -> Any:
-    def _snap(platform: Any, name: str) -> Any:
-        from .records_connections import SNAP
-
-        return SNAP[kind](platform, name)
-
-    return _snap
-
-
-#: v1.438.0 (Wave 4 group B): a model server, the default model, a removed
-#: server, an Iron-Proxy account, a memory base (settings/records_connections).
-_CONN_KINDS = ("model_server", "model_default", "model_server_removed", "account", "memory_base")
-_SNAP.update({k: _conn_snap(k) for k in _CONN_KINDS})
-
-
-def _tools_snap(kind: str) -> Any:
-    def _snap(platform: Any, name: str) -> Any:
-        from .records_tools import SNAP
-
-        return SNAP[kind](platform, name)
-
-    return _snap
-
-
-#: v1.448.0 (Wave A item 4): a tool server and a web service
-#: (settings/records_tools) — both creates (nothing to snapshot before).
-_TOOLS_KINDS = ("tool_server", "web_service")
-_SNAP.update({k: _tools_snap(k) for k in _TOOLS_KINDS})
-
-
-def _page_snap_custom_tool(platform: Any, name: str) -> Any:
-    from .page_records import snap_custom_tool
-
-    return snap_custom_tool(platform, name)
-
-
-#: v1.504.0 (north-star plan 4.8): a custom tool removed on its page
-#: (settings/page_records).
-_SNAP["custom_tool"] = _page_snap_custom_tool
-
-
-def _peers_snap(platform: Any, name: str) -> Any:
-    from .records_peers import snap
-
-    return snap(platform, name)
-
-
-#: Next leaps 41-a: what a paired computer may do here (settings/records_peers).
-_SNAP["peer_allows"] = _peers_snap
-
-
-def _app_tasks_snap(platform: Any, name: str) -> Any:
-    from .records_app_tasks import snap
-
-    return snap(platform, name)
-
-
-#: Next leaps 44-a: whether another app may hand Jarvis tasks
-#: (settings/records_app_tasks).
-_SNAP["app_tasks"] = _app_tasks_snap
-
-
-def _desktop_program_snap(platform: Any, name: str) -> Any:
-    from .records_desktop import snap
-
-    return snap(platform, name)
-
-
-def _phone_snap(platform: Any, name: str) -> Any:
-    from .records_phone import snap
-
-    return snap(platform, name)
-
-
-#: Next leaps 35-a: what Jarvis may read in a program (settings/records_desktop).
-_SNAP["desktop_program"] = _desktop_program_snap
-
-#: Next leaps 11-a: which paired phones may open Iron Jarvis
-#: (settings/records_phone).
-_SNAP["phone"] = _phone_snap
-
-
-def _memory_fix_snap(platform: Any, name: str) -> Any:
-    from .records_memory import snap
-
-    return snap(platform, name)
-
-
-#: Next leaps 15-b: That's wrong (settings/records_memory, memory/fix).
-_SNAP["memory_fix"] = _memory_fix_snap
 
 
 # ---------------------------------------------------------------------------
@@ -3015,72 +2905,9 @@ def restore(platform: Any, desc: dict[str, Any]) -> str:
         return restore_reflex(platform, name, prior)
     if record == "grant":
         return restore_grant(platform, name, prior)
-    if record in ("project", "agent"):
-        return getattr(_rp(), f"restore_{record}")(platform, name, prior, desc)
-    if record in _APPS_KINDS:
-        from .records_apps import restore_kind
-
-        return restore_kind(platform, record, name, prior, str(desc.get("now") or ""))
-    if record == "goal_contract":
-        return _hist().restore_goal_contract(platform, name, prior)
-    if record == "chat_local_only":
-        return _hist().restore_chat_local_only(platform, name, prior)
-    if record in ("preference", "persona"):
-        return _self().restore_kind(platform, record, name, prior, desc)
-    if record == "client":
-        return _rc().restore_kind(platform, record, name, prior, desc)
-    if record in _BUILD_KINDS:
-        return _rb().restore_kind(platform, record, name, prior, desc)
-    if record in _CONN_KINDS:
-        from .records_connections import restore_kind as _conn_restore
-
-        return _conn_restore(platform, record, name, prior, desc)
-    if record in _TOOLS_KINDS:
-        from .records_tools import restore_kind as _tools_restore
-
-        return _tools_restore(platform, record, name, prior, desc)
-    if record == "custom_tool":
-        from .page_records import restore_custom_tool
-
-        return restore_custom_tool(platform, name, prior)
-    if record == "peer_allows":
-        from .records_peers import restore_kind as _peers_restore
-
-        return _peers_restore(platform, name, prior, desc)
-    if record == "app_tasks":
-        # Next leaps 44-a: back ON only on a person's Undo press (D-44.2).
-        from .records_app_tasks import restore_kind as _app_tasks_restore
-
-        return _app_tasks_restore(platform, name, prior, desc)
-    if record == "desktop_program":
-        # Next leaps 35-a: back on only on a person's Undo press.
-        from .records_desktop import restore_kind as _desktop_restore
-
-        return _desktop_restore(platform, name, prior, desc)
-    if record == "phone":
-        # Next leaps 11-a: a switched-off phone back in only on a person's
-        # Undo press on this PC (settings/records_phone).
-        from .records_phone import restore_kind as _phone_restore
-
-        return _phone_restore(platform, name, prior, desc)
-    if record == "asked_example":
-        # Intent-first release 6 (review 1): a way of asking forgotten in
-        # Improvements or from chat, back only on a person's Undo press.
-        from ..capability_search import learned as _learned
-
-        try:
-            back = _learned.restore(platform.engine, prior)
-        except ValueError as exc:
-            raise RecordError(str(exc)) from None
-        if not back:
-            return "undo: those ways of asking are already kept again"
-        return f"undo: {back} way{'s' if back != 1 else ''} of asking kept again"
-    if record == "memory_fix":
-        # Next leaps 15-b: a That's wrong from the box, chat or the Memory
-        # page's Use again (memory/fix: its steps, undone in reverse).
-        from ..memory.fix import restore as _fix_restore
-
-        return _fix_restore(platform, name, prior, desc)
+    restored = restore_delegated(platform, record, name, prior, desc, error_cls=RecordError)
+    if restored is not None:
+        return restored
     raise RecordError(f"unknown record kind {record!r}")
 
 
@@ -5807,135 +5634,8 @@ def record_tools(platform: Any) -> list[Tool]:
         ReflexDeleteTool(platform),
         GrantRevokeTool(platform),
         ConfigUndoTool(platform),
-        *_rp().project_agent_tools(platform),
-        *_apps_record_tools(platform),
-        # v1.435.0 (Wave 3 group I): chat_local_only, changes_list, change_undo.
-        *_hist().history_tools(platform),
-        # v1.438.0 (Wave 4 group C): preferences, lessons and personas.
-        *_self().self_tools(platform),
-        # v1.438.0 (Wave 4 group A): the night shift, a folder's coding settings.
-        *_rb().build_record_tools(platform),
-        # v1.438.0 (Wave 4 group B): model servers, accounts, memory bases.
-        *_conn_record_tools(platform),
-        # v1.448.0 (Wave A item 4): a tool server and a web service.
-        *_tools_record_tools(platform),
-        # v1.499.0 (leap 3 Phase 3): the owner's clients.
-        *_rc().client_tools(platform),
-        # v1.506.0 (north-star plan 6.3): a backup of Iron Jarvis made now.
-        *_upkeep_tools(platform),
-        # Next leaps 41-a: what a paired computer may do here (show; off).
-        *_peer_tools(platform),
-        # Next leaps 44-a: which other apps may hand Jarvis tasks (show; off).
-        *_app_task_tools(platform),
-        # Next leaps 35-a: a program Jarvis may read, switched off from chat.
-        *_desktop_record_tools(platform),
-        *_phone_tools(platform),
-        # 10-c: a file sent to the phone (comm/phone_send; its card on the PC).
-        *_phone_send_tools(platform),
-        # Next leaps 43-a: the model library (what fits; download one).
-        *_library_tools(platform),
-        # The intelligence plan, release 9: what your own model is good at;
-        # measure it.
-        *_model_tools(platform),
-        # Next leaps 46-a: what everything cost (reads, through the wall).
-        *_usage_tools(platform),
-        # Next leaps 28-a: the folder's coding record (reads, through the wall).
-        *_scoreboard_tools(platform),
-        # Plug-in plan P1a: what the user plugged in (reads the page's read).
-        *_plugin_tools(platform),
-        # Next leaps 15-b: what memory gave the last reply, and That's wrong.
-        *_memory_tools(platform),
+        *delegated_record_tools(platform),
     ]
-
-
-def _model_tools(platform: Any) -> list[Tool]:
-    from .records_models import model_tools
-
-    return model_tools(platform)
-
-
-def _library_tools(platform: Any) -> list[Tool]:
-    from .records_library import library_tools
-
-    return library_tools(platform)
-
-
-def _usage_tools(platform: Any) -> list[Tool]:
-    from .records_usage import usage_tools
-
-    return usage_tools(platform)
-
-
-def _memory_tools(platform: Any) -> list[Tool]:
-    from .records_memory import memory_tools
-
-    return memory_tools(platform)
-
-
-def _plugin_tools(platform: Any) -> list[Tool]:
-    from .records_plugins import plugin_tools
-
-    return plugin_tools(platform)
-
-
-def _scoreboard_tools(platform: Any) -> list[Tool]:
-    from .records_scoreboard import scoreboard_tools
-
-    return scoreboard_tools(platform)
-
-
-def _peer_tools(platform: Any) -> list[Tool]:
-    from .records_peers import peer_tools
-
-    return peer_tools(platform)
-
-
-def _phone_tools(platform: Any) -> list[Tool]:
-    from .records_phone import phone_tools
-
-    return phone_tools(platform)
-
-
-def _phone_send_tools(platform: Any) -> list[Tool]:
-    from ..comm.phone_send import phone_send_tools
-
-    return phone_send_tools(platform)
-
-
-def _app_task_tools(platform: Any) -> list[Tool]:
-    from .records_app_tasks import app_task_tools
-
-    return app_task_tools(platform)
-
-
-def _desktop_record_tools(platform: Any) -> list[Tool]:
-    from .records_desktop import desktop_record_tools
-
-    return desktop_record_tools(platform)
-
-
-def _upkeep_tools(platform: Any) -> list[Tool]:
-    from .records_upkeep import upkeep_tools
-
-    return upkeep_tools(platform)
-
-
-def _conn_record_tools(platform: Any) -> list[Tool]:
-    from .records_connections import connections_record_tools
-
-    return connections_record_tools(platform)
-
-
-def _tools_record_tools(platform: Any) -> list[Tool]:
-    from .records_tools import tools_record_tools
-
-    return tools_record_tools(platform)
-
-
-def _apps_record_tools(platform: Any) -> list[Tool]:
-    from .records_apps import apps_record_tools
-
-    return apps_record_tools(platform)
 
 
 # ----------------------------------------------- undo for the create tools

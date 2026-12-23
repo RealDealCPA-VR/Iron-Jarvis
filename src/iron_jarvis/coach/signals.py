@@ -30,7 +30,7 @@ from ..core.ids import utcnow
 from ..core.models import AgentRun, EventRecord, PermissionMode, Session, ToolInvocation
 from ..detections.redact import mask
 from ..goals.goal_list import shown_task_of as _shown_task_of
-from ..improvement.models import OutcomeRecord
+from ..improve.outcome_models import OutcomeRecord
 from ..learning.models import FeedbackRecord
 
 log = logging.getLogger("iron_jarvis.coach")

@@ -23,14 +23,11 @@ from typing import Any
 
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 
+from .record_helpers import deps_of as _d
+
 NAME = "backup_now"
 #: How many backups are kept (``maintenance.run_auto_backup``'s default).
 KEPT = 7
-
-
-def _d(platform: Any) -> Any:
-    w = getattr(platform, "config_writer", None)
-    return getattr(w, "d", None)
 
 
 def make_backup(platform: Any) -> tuple[Path, dict[str, Any]]:

@@ -563,17 +563,12 @@ def register(app: FastAPI, d: Any) -> None:
         one check, and "About three times the usage of one reply"; or ONE
         refusal in words (a tool not installed or not signed in, a cloud
         tool under Local only, a pay-per-use seat past its limit, …)."""
-        from ...harness import council as _C
+        from . import _coding_shared as CS
 
         hosted = await _hosted_refusal(d, thread_id)
         if hosted is not None:
             return hosted
-        try:
-            prep = await _C.prepare(d, thread_id, body.task, list(body.seats or []))
-        except _C.CouncilRefused as exc:
-            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
-        _C.keep_plan(prep)
-        return prep.card()
+        return await CS.prepare_and_keep_plan(d, thread_id, body.task, list(body.seats or []))
 
     @app.post("/build/sessions/{thread_id}/council/start")
     async def council_start(thread_id: str, body: CouncilStartBody) -> Any:
@@ -602,14 +597,15 @@ def register(app: FastAPI, d: Any) -> None:
         hosted = await _hosted_refusal(d, thread_id)
         if hosted is not None:
             return hosted
+        from . import _coding_shared as CS
+
         try:
             shown = _C.take_plan(body.plan_id, thread_id)
-            now = await _C.prepare(d, thread_id, shown.task, shown.seats_in)
         except _C.CouncilRefused as exc:
             return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
-        what = _C.changed(shown, now)
-        if what:
-            return JSONResponse(status_code=409, content={"detail": _C.PLAN_CHANGED.format(what=what)})
+        now, refused = await CS.verify_and_take_plan(d, thread_id, shown, shown.task)
+        if refused is not None:
+            return refused
         start_body = SimpleNamespace(device_id=body.device_id or "")
         try:
             lg = await maybe_start(d, thread_id, shown.task, turn_id, start_body, council=now)
@@ -650,16 +646,10 @@ def register(app: FastAPI, d: Any) -> None:
                                # Next leaps 23-d: plain copies land under the folder's lock.
                                folder_lock=_folder_lock),
             )
-        except A.AttemptsRefused as exc:
-            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
-        except Exception as exc:  # noqa: BLE001 — GitRefused from the lock wait
-            status = getattr(exc, "status", None)
-            if isinstance(status, int):
-                content: dict[str, Any] = {"detail": plain_failure("That could not be done right now. Try again in a moment.", exc)}
-                if getattr(exc, "details", ""):
-                    content["details"] = exc.details  # type: ignore[attr-defined]
-                return JSONResponse(status_code=status, content=content)
-            raise
+        except Exception as exc:  # noqa: BLE001 — AttemptsRefused or GitRefused from lock wait
+            from . import _coding_shared as CS
+
+            return CS.attempt_error_response(exc, include_details=True)
         finally:
             _GIT_ACTING.discard(thread_id)
             _STARTING.discard(thread_id)
@@ -691,18 +681,10 @@ def register(app: FastAPI, d: Any) -> None:
                 _locked, thread_id,
                 lambda: A.undo_keep(platform, thread_id, body.turn_id, folder_lock=_folder_lock),
             )
-        except A.AttemptsRefused as exc:
-            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
-        except Exception as exc:  # noqa: BLE001 — GitRefused from a lock wait
-            status = getattr(exc, "status", None)
-            if isinstance(status, int):
-                # H-21 review 2: the session's lock held past the wait ends in
-                # the git lock's own words ("branch", "git action"), untrue in
-                # a plain folder: said as another change of the session.
-                if str(exc) == GIT_BUSY:
-                    return JSONResponse(status_code=409, content={"detail": A.UNDO_BUSY})
-                return JSONResponse(status_code=status, content={"detail": plain_failure("That could not be done right now. Try again in a moment.", exc)})
-            raise
+        except Exception as exc:  # noqa: BLE001 — AttemptsRefused or GitRefused from lock wait
+            from . import _coding_shared as CS
+
+            return CS.attempt_error_response(exc, git_busy_match=GIT_BUSY, git_busy_override=A.UNDO_BUSY)
         finally:
             _GIT_ACTING.discard(thread_id)
             _STARTING.discard(thread_id)
@@ -729,13 +711,10 @@ def register(app: FastAPI, d: Any) -> None:
             return await asyncio.to_thread(
                 _locked, thread_id, lambda: A.discard(platform, thread_id, body.turn_id, before_trash=archive),
             )
-        except A.AttemptsRefused as exc:
-            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
-        except Exception as exc:  # noqa: BLE001 — GitRefused from the lock wait
-            status = getattr(exc, "status", None)
-            if isinstance(status, int):
-                return JSONResponse(status_code=status, content={"detail": plain_failure("That could not be done right now. Try again in a moment.", exc)})
-            raise
+        except Exception as exc:  # noqa: BLE001 — AttemptsRefused or GitRefused from lock wait
+            from . import _coding_shared as CS
+
+            return CS.attempt_error_response(exc)
         finally:
             _GIT_ACTING.discard(thread_id)
             _STARTING.discard(thread_id)

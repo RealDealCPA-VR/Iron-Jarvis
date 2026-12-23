@@ -66,14 +66,11 @@ SECURE_MOVED = (
 #: ``phone/links.NO_LINK``, one sentence per destination: which end with
 #: the link, and why each other one does not) is ``phone/links.link_lines``,
 #: the same lines the Your phone card shows.
+from .record_helpers import deps_of as _d
+
 LINKS_ON = _LINKS.LINKS_ON
 NO_LINK = _LINKS.NO_LINK
 SCAN_CHARS = 2000
-
-
-def _d(platform: Any) -> Any:
-    w = getattr(platform, "config_writer", None)
-    return getattr(w, "d", None)
 
 
 def _store(platform: Any) -> Any:

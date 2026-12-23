@@ -814,29 +814,12 @@ def restore_kind(platform: Any, kind: str, name: str, prior: Any, desc: Mapping[
 # the Undo descriptor of THIS call (the records_self pattern)
 # --------------------------------------------------------------------------- #
 
-_DESC: contextvars.ContextVar["dict[str, Any] | None"] = contextvars.ContextVar("ij_client_record_desc", default=None)
+from .record_helpers import PendingDesc
 
-
-def _stash(desc: "dict[str, Any] | None") -> "dict[str, Any] | None":
-    _DESC.set(desc)
-    return desc
-
-
-def _note(**fields: Any) -> None:
-    """Add ``fields`` to the descriptor this call captured (journaled only
-    after a SUCCESSFUL execute). No-op with no capture."""
-    desc = _DESC.get()
-    _DESC.set(None)
-    if not desc:
-        return
-    try:
-        meta = json.loads(desc.get("pre_inline") or "{}")
-    except (TypeError, ValueError):
-        return
-    if not isinstance(meta, dict):
-        return
-    meta.update(fields)
-    desc["pre_inline"] = json.dumps(meta, default=str)
+_PENDING = PendingDesc("ij_client_record_desc", clear_on_note=True)
+_DESC = _PENDING.var
+_stash = _PENDING.stash
+_note = _PENDING.note
 
 
 # --------------------------------------------------------------------------- #

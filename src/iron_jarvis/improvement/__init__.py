@@ -1,13 +1,8 @@
-"""ImprovementEngine — measured outcomes feed back into lessons + proposals.
+"""Compatibility shim: ``ImprovementEngine`` and its models now live in ``iron_jarvis.improve``.
 
-Closes the loop the Evaluation Engine left open: session scores were produced but
-consumed by nothing. This package records per-session OUTCOMES, weights lessons by
-whether they actually helped, surfaces per-agent quality trends, runs on-demand
-model reflection over low scorers, and turns recurring tool failures into
-suggest-only proposals.
-
-Importing this package registers its SQLModel tables on the shared metadata, so
-``init_db`` creates them. Build one :class:`ImprovementEngine` on the platform.
+Importing :mod:`iron_jarvis.improvement.engine` or :mod:`iron_jarvis.improvement.models`
+aliases straight to the real modules via ``sys.modules`` so existing imports and
+``monkeypatch.setattr`` targets keep pointing at the exact same module objects.
 """
 
 from __future__ import annotations

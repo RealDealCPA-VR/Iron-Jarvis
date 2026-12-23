@@ -3654,7 +3654,7 @@ class Orchestrator:
                 # review and merge a deleted session's branch (wrong behavior).
                 ("..core.models.PendingReviewRecord", "session_id"),
                 # Improvement/learning rows (harmless bloat, but keep it tidy).
-                ("..improvement.models.OutcomeRecord", "session_id"),
+                ("..improve.outcome_models.OutcomeRecord", "session_id"),
                 ("..learning.models.FeedbackRecord", "session_id"),
             ):
                 try:

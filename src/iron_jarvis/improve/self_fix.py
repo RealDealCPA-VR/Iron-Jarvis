@@ -490,7 +490,7 @@ def _save(engine: Any, row: SelfFixRecord, since: datetime) -> str:
 
 
 def _name(tool: str) -> str:
-    from ..improvement.engine import _tool_name
+    from .engine import _tool_name
 
     return _tool_name(tool)
 

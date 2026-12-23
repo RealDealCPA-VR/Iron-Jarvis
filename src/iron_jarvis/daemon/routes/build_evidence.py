@@ -25,11 +25,12 @@ import asyncio
 from typing import Any
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ...harness import evidence as E
 from ...harness import sessions as S
+from . import _coding_shared as CS
 
 NO_SESSION = "no such coding session"
 NO_REPLY = "That reply is not in this session any more."
@@ -133,41 +134,37 @@ def register(app: FastAPI, d: Any) -> None:
             return await asyncio.to_thread(not_offered, now, body.turn_id)
 
         lock = _LOCKS.setdefault(thread_id, asyncio.Lock())
-        async with lock:
-            # A Local only session's page is opened behind the refusing proxy
-            # (nothing it names leaves this PC or your network).
-            with _egress.local_only_scope(setup.get("local_only") is True):
-                try:
-                    # The line as it is NOW (a press that waited on the lock
-                    # finds the after the first one kept).
-                    now = await asyncio.to_thread(S.get_row, engine(), thread_id)
-                    current = await asyncio.to_thread(_reply_line, now, body.turn_id) if now is not None else None
-                    rec = await E.take_after_now(
-                        home, thread_id, body.turn_id, address,
-                        (current or line).get("evidence"), still=still,
-                    )
-                except E.Refused as exc:
-                    return JSONResponse(status_code=409, content={"detail": str(exc)})
-                except E.PictureProblem as exc:
-                    return JSONResponse(status_code=409, content={"detail": f"No picture: {E._plain(str(exc))}"})
-                except Exception:  # noqa: BLE001 — said, never a made-up picture
-                    E.log.warning("Show me failed for build session %s", thread_id, exc_info=True)
-                    return JSONResponse(status_code=409, content={
-                        "detail": "No picture: it could not be taken. Try again in a moment.",
-                    })
-            # Kept on the line only while it still has no after picture.
-            saved = await asyncio.to_thread(
-                S.amend_reply, engine(), thread_id, body.turn_id, {"evidence": rec},
-                expect=lambda stored: not E.has_after(stored.get("evidence")),
+
+        async def _get_current() -> Any:
+            now = await asyncio.to_thread(S.get_row, engine(), thread_id)
+            current = await asyncio.to_thread(_reply_line, now, body.turn_id) if now is not None else None
+            return (current or line).get("evidence")
+
+        async def _save(rec: dict[str, Any]) -> bool:
+            return bool(
+                await asyncio.to_thread(
+                    S.amend_reply,
+                    engine(),
+                    thread_id,
+                    body.turn_id,
+                    {"evidence": rec},
+                    expect=lambda stored: not E.has_after(stored.get("evidence")),
+                )
             )
-        if not saved:
-            return JSONResponse(status_code=409, content={
-                "detail": "The picture was taken but could not be kept on the reply. Try again.",
-            })
-        offer = E.offer_due(d.platform.config)
-        if offer:
-            await asyncio.to_thread(E.mark_offered, home)
-        return {"evidence": rec, "offer": offer}
+
+        return await CS.run_show_me(
+            home,
+            d.platform.config,
+            thread_id,
+            body.turn_id,
+            address,
+            lock,
+            get_current=_get_current,
+            still=still,
+            save_record=_save,
+            scope_ctx=lambda: _egress.local_only_scope(setup.get("local_only") is True),
+            log_label="build session",
+        )
 
     @app.get("/build/sessions/{thread_id}/evidence/{turn_id}/{item}")
     async def evidence_picture(thread_id: str, turn_id: str, item: str) -> Any:
@@ -175,12 +172,6 @@ def register(app: FastAPI, d: Any) -> None:
         row = await asyncio.to_thread(S.get_row, engine(), thread_id)
         if row is None:
             return JSONResponse(status_code=404, content={"detail": NO_SESSION})
-        path = await asyncio.to_thread(E.picture_file, d.platform.config.home, thread_id, turn_id, item)
-        if path is None:
-            return JSONResponse(status_code=404, content={"detail": NOT_KEPT})
-        try:
-            data = await asyncio.to_thread(path.read_bytes)
-        except OSError:
-            return JSONResponse(status_code=404, content={"detail": NOT_KEPT})
-        # A step's picture (27-b) is the browser's own JPEG.
-        return Response(content=data, media_type="image/jpeg" if path.suffix == ".jpg" else "image/png")
+        return await CS.serve_evidence_picture(
+            d.platform.config.home, thread_id, turn_id, item, allow_jpeg=True, not_kept_detail=NOT_KEPT
+        )

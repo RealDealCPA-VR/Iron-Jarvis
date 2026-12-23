@@ -79,6 +79,11 @@ from ...core.trust import (
 # The module itself, for the knobs read at CALL time (tests shrink
 # ``_FINAL_ANSWER_TIMEOUT_S``; a copied constant would not follow).
 from .. import chat_turn as _chat_turn
+from ..chat_engine import (
+    post_checks as _post_checks,
+    prep as _prep_engine,
+    tool_bookkeeping as _tool_bookkeeping,
+)
 from .. import durable_turns as _durable
 from ...settings.tools import ALWAYS_CARD_TOOLS
 from ...harness.helpers import STOPPED_RESULT as _HELPER_STOPPED
@@ -6160,37 +6165,17 @@ async def chat_stream(
     # definitions are known, so the history is planned once more with the
     # tools counted, and what changes with this message is placed beside it.
     # MIRROR NOTE (lock-step): chat_turn.run_chat_turn calls it at the same seam.
-    system, msgs, plan = await _stable.place(
-        d, body, system=_prompt.system, tail=_prompt.tail, plan=plan, msgs=msgs, images=images,
-        tool_specs=tool_specs, provider=provider_choice, model=model_choice,
-        ctx_messages=_ctx_messages,
-        outside=_prompt.outside,  # v1.630.0: such a block is never held (lock-step)
+    _prep = await _prep_engine.finalize_context_placement(
+        d, body, prompt=_prompt, stable=_stable, plan=plan, msgs=msgs, images=images,
+        tool_specs=tool_specs, provider_choice=provider_choice, model_choice=model_choice,
+        ctx_messages=_ctx_messages, harness=_harness, tool_session=_tool_session,
+        ctx=ctx, loop_guard_cls=_chat_turn.TurnLoopGuard,
     )
-    # v1.790.0 (F2): KV-cache prefix stability + high-water-mark checkpoint
-    # compactor for local coding turns. Plain chat, cloud, and mock are
-    # untouched. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-    from ...harness.compactor import CheckpointCompactor as _CheckpointCompactor
-    from ...harness.prefix_cache import stabilize_local_coding_prompt as _stabilize_local
-    from ...providers.local import is_local_provider as _is_local_prov
-
-    _active_prov = provider_choice or d.platform.config.default_provider
-    system, msgs, _local_prefix_active = _stabilize_local(
-        system=system,
-        messages=msgs,
-        harness=_harness,
-        provider=_active_prov,
-        session_key=str(getattr(body, "thread_id", "") or _tool_session or ""),
-        query_tail=_prompt.tail,
-    )
-    _compactor = (
-        _CheckpointCompactor()
-        if (_harness is not None and _is_local_prov(_active_prov))
-        else None
-    )
-    _loop_guard = _chat_turn.TurnLoopGuard(
-        workspace=getattr(ctx, "workspace", None),
-        enable_read_dedup=_is_local_prov(_active_prov),
-    )
+    system, msgs, plan = _prep.system, _prep.msgs, _prep.plan
+    _active_prov = _prep.active_provider
+    _local_prefix_active = _prep.local_prefix_active
+    _compactor = _prep.compactor
+    _loop_guard = _prep.loop_guard
     # CONVERSATION GRANTS (v1.312.0) — "Allow for this conversation", sent by
     # the page on every turn (`body.granted_tools`). Honoured ONLY for a tool
     # this turn armed or ask-armed by another path, through the ONE helper
@@ -6234,15 +6219,16 @@ async def chat_stream(
 
     _JARVIS_NO_PRE = _JarvisPrecheck()
 
-    _conv_grants = {
-        g for g in _conversation_grants(
-            d.platform.registry,
-            getattr(body, "granted_tools", None),
-            {*armed, *ask_armed},
-        )
-        if overrides.get(g) != "deny"
-    }
-    armed_grant |= _conv_grants
+    _trust_arm = _prep_engine.build_trust_and_arming_state(
+        d, body,
+        eligible_tools={*armed, *ask_armed},
+        overrides=overrides,
+        armed_grant=armed_grant,
+        conversation_grants_fn=_conversation_grants,
+        normalize_approval_mode_fn=normalize_approval_mode,
+        raw_approval_mode=approval_mode,
+    )
+    _conv_grants = _trust_arm.card_grants
     card_grants |= _conv_grants
     # (provider_choice/model_choice were resolved above the attachments.)
 
@@ -6608,17 +6594,24 @@ async def chat_stream(
                 return
             persisted = True
             _persist_chat_usage(
-                d, provider=route_provider, model=route_model,
-                state=state, completions=completions,
-                usage_in=usage_in, usage_out=usage_out,
-                started_at=turn_started, cost_usd=_tally.cost_usd,
-                thread_id=getattr(body, "thread_id", ""),
-                tool_session=_tool_session,  # v1.367.0 (lock-step)
-                turn_id=_usage_turn, pending=_usage_pending,  # CS8 (lock-step)
+                d,
+                **_tool_bookkeeping.terminal_usage_kwargs(
+                    provider=route_provider,
+                    model=route_model,
+                    state=state,
+                    completions=completions,
+                    usage_in=usage_in,
+                    usage_out=usage_out,
+                    started_at=turn_started,
+                    body=body,
+                    tool_session=_tool_session,
+                    usage_turn=_usage_turn,
+                    usage_pending=_usage_pending,
+                    tally=_tally,
+                    trust_state=_trust_state,
+                ),
                 ledger=_tally.ledger,  # v1.529.0 (lock-step)
                 tally=_tally,  # v1.572.0 (lock-step)
-                cost_source=_tally.cost_source,  # next leaps 46-a (lock-step)
-                reply_trust=_chat_turn.reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
             )
 
         # THE ROUND BUDGET (v1.247.0) — ONE helper, both lanes. An office
@@ -9226,47 +9219,19 @@ async def chat_stream(
                             continue
                         _label = ""  # (read by the finish check below)
                         if ran:
-                            if tc.name == "skill_load":
-                                _loaded_skill = str(
-                                    (getattr(result, "data", None) or {}).get("name")
-                                    or (tc.arguments or {}).get("name")
-                                    or ""
-                                ).strip()
-                                if _loaded_skill:
-                                    await asyncio.to_thread(
-                                        _chat_turn.record_chat_skill_use, d.platform, _loaded_skill,
-                                        body, turn_id=_skill_turn_id,
-                                    )
-                            # v1.401.0 review: never the finish check's TEAM
-                            # REVIEW's report — it is not in `tools_used`, so
-                            # an empty reply's "Here is what <tools> returned"
-                            # would show the reviewer's words under the
-                            # reply's own tools. MIRROR NOTE (lock-step):
-                            # chat_turn.run_chat_turn.
+                            await _tool_bookkeeping.record_loaded_skill(
+                                d.platform, tc, result, body, skill_turn_id=_skill_turn_id,
+                            )
                             if not (_finish is not None and _finish.owns_review(tc)):
                                 last_tool_output = str(result.output or "")
                         elif result is not None:
-                            # v1.344.0 (M3): "not armed" and "low trust" are
-                            # footnoted beside "permission denied";
-                            # `denied_tools` keeps its old contract. MIRROR
-                            # NOTE (lock-step): chat_turn.py's tool loop.
-                            _label = refusal_label(result.error or "")
-                            if _label == "permission denied":
-                                denied_tools.append(tc.name)
-                            if _label in ("permission denied", _chat_turn.CARD_TIMEOUT_LABEL) and _deliv is not None:
-                                # v1.481.0 (lock-step); v1.503.0: a card nobody
-                                # answered stops the nudges too (no one is there).
-                                _deliv.declined = True
-                            if _label:
-                                refused_tools.append((tc.name, _label))
-                            else:
-                                # FIX DOOR (v1.353.0, G41): a call that failed
-                                # because something is not set up leaves a
-                                # button to the fix in the same `doors`
-                                # field; never for a refusal the registry
-                                # made. MIRROR NOTE (lock-step): chat_turn.py's
-                                # tool loop carries the same append.
-                                door_entries.append(failure_door_for(tc.name, tc.arguments, result))
+                            _label = _tool_bookkeeping.classify_tool_refusal(
+                                tc.name, tc.arguments, result,
+                                denied_tools=denied_tools,
+                                refused_tools=refused_tools,
+                                door_entries=door_entries,
+                                deliverables=_deliv,
+                            )
                         if ran or _plans[_i]["carded"]:
                             # v1.359.0 (G41): app_connect answered for its app,
                             # or put its card up (whatever the answer). MIRROR
@@ -9292,33 +9257,13 @@ async def chat_stream(
                             # (lock-step): chat_turn.py's tool loop carries
                             # the same append — edit both or neither.
                             door_entries.append(door_for(tc.name, result))
-                            # REMEMBERED (v1.282.0): the sentence a preference
-                            # call kept, for the receipt — same gate as
-                            # tools_used. MIRROR NOTE (lock-step): chat_turn.py
-                            # carries the same append.
-                            _kept = remembered_from_result(tc.name, result)
-                            if _kept:
-                                remembered.append(_kept)
-                            # SETTINGS CARDS (redesign S3/S4). MIRROR NOTE
-                            # (lock-step): chat_turn.py carries the same.
-                            config_cards.extend(config_cards_from_result(tc.name, result))
-                            # MEDIA MADE INLINE (v1.346.0): appended to the
-                            # settled reply before `done`. MIRROR NOTE
-                            # (lock-step): chat_turn.py carries the same.
-                            for _mk in media_from_result(tc.name, result):
-                                if _mk not in media_made:
-                                    media_made.append(_mk)
-                            # WORKFLOW RUN RECEIPT (v1.170.0, contract 2): a
-                            # SUCCESSFUL workflow_run's {run_id, workflow}
-                            # rides the done frame as `workflow_run` so the
-                            # client renders the live run under this reply.
-                            # Only a run the tool actually started counts —
-                            # a failed/denied call leaves the key absent —
-                            # and only with a real run id, because a chip
-                            # pointing at no run would poll a 404 forever.
-                            # The last successful call wins. MIRROR NOTE
-                            # (lock-step): chat_turn.py's tool loop carries
-                            # this same capture — edit both or neither.
+                            _tool_bookkeeping.record_tool_artifacts(
+                                tc.name, result, tool_ws,
+                                made_docs=made_docs,
+                                remembered=remembered,
+                                config_cards=config_cards,
+                                media_made=media_made,
+                            )
                             if tc.name == "workflow_run":
                                 _wr = getattr(result, "data", None) or {}
                                 _wr_id = str(_wr.get("run_id") or "").strip()
@@ -9329,49 +9274,6 @@ async def chat_stream(
                                             _wr.get("workflow") or ""
                                         ).strip(),
                                     }
-                            # Track created/edited documents for the preview
-                            # (mirrors chat_complete). v1.329.0: edit_file's
-                            # file too (`_reports_document`), so an edit-only
-                            # turn shows "N files changed". v1.364.0 review:
-                            # the IJ harness editors too, and EVERY file an
-                            # apply_patch created or changed
-                            # (`reported_document_paths`). MIRROR NOTE
-                            # (lock-step): chat_turn.py's tool loop.
-                            for _rel in reported_document_paths(
-                                tc.name, getattr(result, "data", None)
-                            ):
-                                try:
-                                    _abs = str((tool_ws / _rel).resolve())
-                                    if _abs not in made_docs:
-                                        made_docs.append(_abs)
-                                except Exception:  # noqa: BLE001
-                                    pass
-                            # EVERY file a turn creates is disclosed, not just
-                            # the document tools' (v1.165.0): merge the
-                            # ABSOLUTE ToolResult.created_paths (repl's
-                            # workspace diff, batch jobs) so a repl-written
-                            # file reaches `documents` here too. Call order
-                            # kept, deduped against the doc-tool entries.
-                            # ABSOLUTE paths only — the contract says absolute
-                            # (tools/base.py); a relative name from a lying
-                            # tool is an unverifiable claim and resolving it
-                            # against a guessed base could disclose the WRONG
-                            # file. MIRROR NOTE (lock-step): chat_turn.py's
-                            # tool loop carries this same merge — edit both
-                            # or neither.
-                            for _cp in getattr(result, "created_paths", None) or []:
-                                _cp = str(_cp)
-                                try:
-                                    if not Path(_cp).is_absolute():
-                                        continue
-                                except (OSError, ValueError):
-                                    continue
-                                if _cp not in made_docs:
-                                    made_docs.append(_cp)
-                            # v1.503.0 (north-star 3.9): a file tool that
-                            # named no file leaves the record incomplete —
-                            # the file-claim note then keeps its old answer.
-                            # MIRROR NOTE (lock-step): chat_turn.py.
                             if _chat_turn.write_record_gap(tc.name, result):
                                 _write_gap = True
                         # SECOND FAILURE (v1.344.0, M2): the model-facing
@@ -9922,42 +9824,23 @@ async def chat_stream(
         _footnote_place = (
             _chat_turn.SIDEBAR_FOOTNOTES if arm_family is not None else _surface_for(body)
         )
-        # v1.378.0 review: the reply IS a declined nudge's sentence (lock-step
-        # with chat_turn).
-        _declined_reply = False
-        if workflow_draft is not None:
-            # Mirrors chat_complete: a draft exit is a success — no
-            # placeholder, no creation-honesty note.
-            reply = reply.strip()
-            # v1.344.0 (M3): one line per refused (tool, reason) — lock-step
-            # with chat_turn.
-            reply += refusal_footnotes(refused_tools, surface=_footnote_place)  # 12A: lock-step
-        else:
-            if _cut_end:
-                # v1.387.0: the honest end of a turn whose replies kept being
-                # cut off at the output limit (lock-step: chat_turn).
-                reply = f"{reply.rstrip()}\n\n{_cut_end}" if reply.strip() else _cut_end
-            if not reply.strip():
-                # v1.246.0 — lock-step with chat_turn (v1.378.0: a declined
-                # nudge says so). v1.503.0 (north-star 3.8): and the calls
-                # that did not succeed (lock-step).
-                reply = _no_text_reply(
-                    tools_used, last_tool_output, _f_refusal, surface=_surface_for(body),
-                    failed=[_k[0] for _k in _failed_calls],
-                )
-                _declined_reply = _f_refusal is not None
-            reply += refusal_footnotes(refused_tools, surface=_footnote_place)  # 12A: lock-step
-            if stopped_note:
-                reply += f"\n\n_Note: {stopped_note}._"
-            if lang_note:
-                reply += f"\n\n_Note: {lang_note}._"
-            _ctx_note = plan.note()
-            if _ctx_note:
-                reply += f"\n\n_Note: {_ctx_note}._"
+        reply, _declined_reply = _post_checks.evaluate_post_turn_notes(
+            reply=reply,
+            workflow_draft=workflow_draft,
+            cut_end=_cut_end,
+            tools_used=tools_used,
+            last_tool_output=last_tool_output,
+            f_refusal=_f_refusal,
+            failed_calls=_failed_calls,
+            refused_tools=refused_tools,
+            stopped_note=stopped_note,
+            lang_note=lang_note,
+            plan_note=plan.note() if workflow_draft is None else "",
+            footnote_place=_footnote_place,
+            surface=_surface_for(body),
+        )
+        if workflow_draft is None:
             if _chat_turn.is_demo_route(route_provider, route_reason):
-                # v1.351.0 (G10): the OFFLINE DEMO answered — one note that
-                # names the real fix, in place of the two file notes. MIRROR
-                # NOTE (lock-step): chat_turn.run_chat_turn.
                 reply += _chat_turn.demo_note(tools_used, reply, surface=_surface_for(body))
             else:
                 # v1.351.0 fix round: the custom tools that ran, from the live
@@ -10076,298 +9959,110 @@ async def chat_stream(
         )
         door_entries = with_connect_door(door_entries, _grounding.apps_offer, connect_offered)
 
-        # S4: gather independent post-reply awaits concurrently (preserving the
-        # strict claim-once ordering among the under-reply notices, owed-steers
-        # timing, exact error handling, and exact SSE frame ordering). MIRROR
-        # NOTE (lock-step): chat_turn.run_chat_turn runs the same gather.
-        from ...learning import preferences as _prefs
-        from ...harness.evidence import at_end as _evidence_at_end
-        from ...checks.turn import checked_for_turn as _checked_for_turn
-
-        _turn_folder = _chat_turn.turn_work_folder(body, resolved_proj)
-        _post_ended_well = bool((reply_text or "").strip()) and not _truncated and not _cut_end
-
-        async def _post_notices() -> tuple[Any, Any, Any, Any, Any]:
-            async def _sugg_coro() -> Any:
-                return (
-                    await _prefs.suggest_for_turn(platform, body, session_id=session_id)
-                    if suggest_preferences
-                    else None
-                )
-
-            _rev_coro = _chat_turn.review_line_for(
-                platform, body, dashboard=suggest_preferences, sidebar=arm_family is not None,
-            )
-            _sugg, _rev = await asyncio.gather(_sugg_coro(), _rev_coro)
-            _cq = await _chat_turn.client_question_for(
-                platform, body, folder=_turn_folder,
-                suggest_preferences=suggest_preferences, suggestion=_sugg,
-            )
-            _rep = await _chat_turn.repeat_line_for(
-                platform, body, folder=_turn_folder,
-                dashboard=suggest_preferences, sidebar=arm_family is not None,
-                low_trust=_chat_turn.finish_low_trust(_trust_state),
-                ended_well=_post_ended_well,
-                taken=(_sugg, _cq, _rev),
-            )
-            _wn = await _chat_turn.work_notice_for(
-                platform, body, folder=_turn_folder,
-                dashboard=suggest_preferences, sidebar=arm_family is not None,
-                taken=(_sugg, _cq, _rev, _rep),
-            )
-            return _sugg, _cq, _rev, _rep, _wn
-
         # R2.15 (27-a, Review B): capture the after picture BEFORE post-reply
         # notices and BEFORE owed steers are read, so a Stop while it is taken
         # hands unread steers back on the error frame instead of losing them.
-        _evidence_rec = await _evidence_at_end(made_docs)
+        from ...harness.evidence import at_end as _evidence_at_end
 
-        _second: dict = {}
-        _post_results = await asyncio.gather(
-            _post_notices(),
-            _chat_turn.with_client_door(
-                door_entries, d.platform, dashboard=suggest_preferences,
-            ),
-            _chat_turn.keep_lookup_miss(
-                d, body, ctx, tools_used=tools_used, trust_state=_trust_state,
-                escalate=escalate, reply=reply,
-            ),
-            _chat_turn.learn_from_reply(
-                d, body, ctx, understood=_understood, tools_used=tools_used,
-                failed=[_k[0] for _k in _failed_calls], refused=refused_tools,
-                trust_state=_trust_state, escalate=escalate,
-                provider=route_provider, model=route_model, project=resolved_proj,
-            ),
-            _checked_for_turn(
-                platform, turn_id=_usage_turn, thread_id=str(getattr(body, "thread_id", "") or ""),
-                made_docs=made_docs, reply=_fig_head, until=_until, deliverables=_deliv,
-                coding=_harness is not None, escalate=bool(escalate),
-                request=_chat_turn._last_user_text(getattr(body, "messages", None) or []),
-                second=None if str(getattr(body, "pane_id", "") or "").strip() else _second,
-                answered_by=(route_provider, route_model),
-            ),
-            return_exceptions=True,
+        _evidence_rec = await _evidence_at_end(made_docs)
+        _post_ended_well = bool((reply_text or "").strip()) and not _truncated and not _cut_end
+        _notices = await _post_checks.run_post_notices(
+            d, body, ctx,
+            platform=platform,
+            session_id=session_id,
+            resolved_proj=resolved_proj,
+            suggest_preferences=suggest_preferences,
+            sidebar=arm_family is not None,
+            trust_state=_trust_state,
+            ended_well=_post_ended_well,
+            door_entries=door_entries,
+            tools_used=tools_used,
+            failed_calls=_failed_calls,
+            refused_tools=refused_tools,
+            understood=_understood,
+            escalate=escalate,
+            reply=reply,
+            fig_head=_fig_head,
+            made_docs=made_docs,
+            usage_turn=_usage_turn,
+            until=_until,
+            deliverables=_deliv,
+            harness=_harness,
+            route_provider=route_provider,
+            route_model=route_model,
+            gather_evidence=False,
+            precomputed_evidence=_evidence_rec,
         )
-        for _pr in _post_results:
-            if isinstance(_pr, asyncio.CancelledError):
-                raise _pr
-        if isinstance(_post_results[0], BaseException):
-            log.debug("post-reply notices failed", exc_info=_post_results[0])
-            suggestion = client_question = review_line = repeat_line = work_notice = None
-        else:
-            suggestion, client_question, review_line, repeat_line, work_notice = _post_results[0]
-        if isinstance(_post_results[1], BaseException):
-            log.debug("the client door failed", exc_info=_post_results[1])
-        else:
-            door_entries = _post_results[1]
-        if isinstance(_post_results[2], BaseException):
-            log.debug("keep_lookup_miss failed", exc_info=_post_results[2])
-        if isinstance(_post_results[3], BaseException):
-            log.debug("learn_from_reply failed", exc_info=_post_results[3])
-        _checked = None if isinstance(_post_results[4], BaseException) else _post_results[4]
-        # PAGE DOOR (v1.436.0, Wave 5 B3): the lock-step copy of chat_turn's —
-        # one door to the place a page-only step is done, last, only with room.
-        # v1.455.0: with the platform, so a door this PC no longer needs (a
-        # vendor already connected, a program already installed) is left out.
         door_entries = _chat_turn.with_page_door(
-            door_entries, body, harness=harness, escalate=escalate, sidebar=arm_family is not None,
+            _notices.door_entries, body, harness=harness, escalate=escalate, sidebar=arm_family is not None,
             platform=d.platform, ctx=ctx,
         )
-        done_frame: dict[str, Any] = {
-            "reply": reply,
-            "provider": route_provider,
-            "model": route_model,
-            # ROUTE DISCLOSURE (v1.165.0) — the identical object POST
-            # /chat returns: server-side truth of WHO answered and WHY,
-            # because the client-side "answered by X" chip is silent on
-            # the default route. Top-level provider/model stay untouched
-            # for existing clients. MIRROR NOTE (lock-step): the
-            # non-stream response dict in chat_turn.py carries the same
-            # object — edit both or neither.
-            "route": {
-                "requested": route_requested,
-                "provider": route_provider,
-                "model": route_model,
-                "reason": route_reason,
-                # v1.228.0 (additive): which provider failed and why, on
-                # a failover — same keys the non-stream lane emits.
-                "from": route_from,
-                "why": route_why,
-                # v1.263.0 (additive): the reasoning level actually applied.
-                "reasoning": route_reasoning,
-                # v1.330.0 (additive, LAST): the answering endpoint's own
-                # name and whether this turn ran with NO tools because the
-                # picked model has not shown it can use them. MIRROR NOTE
-                # (lock-step): chat_turn.run_chat_turn's route carries both.
-                "label": _chat_turn.route_label(d.platform, route_provider),
-                "text_only": bool(text_only_pick),
-                # v1.332.0 (additive, LAST): ran under the local-only toggle /
-                # answered off this network with the user's one-message OK.
-                # MIRROR NOTE (lock-step): chat_turn.run_chat_turn's route.
-                **_egress.route_flags(
-                    route_provider, getattr(d.platform, "providers", None), str(route_model or "")
-                ),
-                # v1.366.0 (additive, LAST, harness turns only): the family,
-                # the dialect and the FINGERPRINT of the rendered component
-                # tree. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-                **({"harness": _harness.route_info()} if _harness is not None else {}),
-                # v1.387.0 (additive, LAST, only when a reply was cut off at
-                # the output limit this turn). MIRROR NOTE (lock-step):
-                # chat_turn.run_chat_turn's route.
-                **_chat_turn.cut_off_receipt(_cut_times, bool(_cut_end)),
-                # v1.406.0 part 2 (additive, LAST, only when Accept edits /
-                # Auto let a call through). MIRROR NOTE (lock-step):
-                # chat_turn.run_chat_turn's route.
-                **_auto.route_receipt(_auto_state["record"]),
-            },
-            "tools_used": tools_used,
-            # RESOURCES (v1.324.0): [{pack, uri, ok, note}] — ALWAYS present
-            # (possibly []). MIRROR NOTE (lock-step): chat_turn.py's response
-            # carries the identical key — edit both or neither.
-            "resources": resources_receipt,
-            # EARLIER CHATS (v1.326.0): the saved chats this message pointed
-            # to with "@" — [{id, title, chars, ok, note}], ALWAYS present
-            # (possibly []). MIRROR NOTE (lock-step): chat_turn.py's response
-            # carries the identical key.
-            "thread_refs": thread_refs_receipt,
-            # FOLDER RULES (v1.326.0): the project folder's instruction files
-            # this turn injected (AGENTS.md / CLAUDE.md / *.local.md, read
-            # order) — ALWAYS present (possibly []). The sections themselves
-            # joined the prompt through `_grounding.stable()` (v1.420.0)
-            # above, the shared seam, before the planner. MIRROR NOTE
-            # (lock-step): chat_turn.py's response carries the identical key.
-            "folder_rules": list(_grounding.folder_rules_used),
-            # TRUNCATED (v1.323.0): true iff the FINAL answering model call
-            # stopped for running out of output tokens (a tool round never
-            # counts) — ALWAYS present. MIRROR NOTE (lock-step): chat_turn.py's
-            # response carries the identical key — edit both or neither.
-            "truncated": bool(_truncated),
-            # REFUSED (v1.378.0 review) — present only for a declined nudge's
-            # reply. MIRROR NOTE (lock-step): chat_turn.py's response.
-            **({"refused": True} if _declined_reply else {}),
-            # REMEMBERED (v1.282.0) — MIRROR NOTE (lock-step): chat_turn.py's
-            # response carries the identical key — edit both or neither.
-            "remembered": remembered,
-            # SETTINGS CARDS (redesign S3/S4) — MIRROR NOTE (lock-step):
-            # chat_turn.py's response carries the identical key.
-            "config_cards": config_cards,
-            # SUGGESTION (v1.305.0): {id, text, count, quotes, since} or
-            # null — ALWAYS present. MIRROR NOTE (lock-step): chat_turn.py's
-            # response carries the identical key — edit both or neither.
-            "suggestion": suggestion,
-            # CLIENT QUESTION (v1.499.0): {id, name, folders, work} or null —
-            # ALWAYS present. MIRROR NOTE (lock-step): chat_turn.py's
-            # response carries the identical key — edit both or neither.
-            "client_question": client_question,
-            # THE MORNING LINE (17-b): {night, made, href} or null — ALWAYS
-            # present. MIRROR NOTE (lock-step): chat_turn.py's response
-            # carries the identical key from the same helper.
-            "review_line": review_line,
-            # NOTICED AT THE MOMENT (19-c): {id, times} or null — ALWAYS
-            # present. MIRROR NOTE (lock-step): chat_turn.py's response
-            # carries the identical key from the same helper.
-            "repeat_line": repeat_line,
-            # THE SUGGESTION LINE (03-b): {id, title, facts, kind, how} or
-            # null — ALWAYS present. MIRROR NOTE (lock-step): chat_turn.py's
-            # response carries the identical key from the same helper.
-            "work_notice": work_notice,
-            # FROM MEMORY (next leaps 15-a): what this turn was given from
-            # memory — ALWAYS present ([] when nothing). MIRROR NOTE
-            # (lock-step): chat_turn.py's response carries the identical key
-            # from the same helper — edit both or neither.
-            "used": _chat_turn.memory_used_receipt(_grounding, reply, body),
-            # ... and how many more it was given than `used` names (0 when
-            # none, ALWAYS present). MIRROR NOTE (lock-step): chat_turn.py.
-            "used_more": _chat_turn.memory_used_more(_grounding),
-            # DOORS (v1.199.0): server-derived links into the surfaces
-            # this turn's SUCCESSFUL creating tools changed — deduped by
-            # href, capped at 4, ALWAYS present (possibly empty). Files
-            # are deliberately not doors (the ArtifactsRail owns files).
-            # MIRROR NOTE (lock-step): the non-stream response dict in
-            # chat_turn.py carries the identical key — edit both or
-            # neither.
-            "doors": collect_doors(door_entries),
-            # ENVELOPE ADAPTATION (v1.202.0): {"model", "changes":
-            # ["tool_cap:<n>", ...]} when the capability envelope bent
-            # this turn, else null — ALWAYS PRESENT (null, never absent),
-            # like doors' [], pinning lane parity on absent-vs-null.
-            # MIRROR NOTE (lock-step): the non-stream response dict in
-            # chat_turn.py carries the identical key — edit both or
-            # neither.
-            "adapted": envelope_adapted,
-            # TRUST (v1.298.0): trust / trust_reason / trust_note — ALWAYS
-            # PRESENT. MIRROR NOTE (lock-step): chat_turn's response dict
-            # carries the identical keys — edit both or neither.
-            **_trust_receipt(_trust_state),
-            "denied_tools": denied_tools,
-            # APPROVALS GIVEN (v1.355.0, G64): [{tool, decision, count?}],
-            # ALWAYS present (possibly []). MIRROR NOTE (lock-step):
-            # chat_turn.py's response carries the identical key.
-            "approved": approved_calls,
-            "auto_armed": auto_armed,
-            "documents": made_docs,
-            "escalate": escalate,
-            "escalate_reason": escalate_reason,
-            # v1.139.0 pinned contract change: the validated roster target
-            # (None = the caller's default builder), same as POST /chat.
-            "escalate_agent": escalate_agent,
-            "workflow_draft": workflow_draft,
-            # USAGE (v1.300.0): tokens always; cache counts, cost_usd and
-            # list_price_equivalent only when known. MIRROR NOTE (lock-step):
-            # POST /chat builds the identical object with `_usage_frame`.
-            "usage": _usage_frame(_tally, usage_in, usage_out),
-            # v1.146.0 + v1.153.0 — same shape POST /chat returns, so the
-            # composer's headroom meter and the compaction offer behave
-            # identically on both lanes.
-            # v1.418.0 (C3.4): `late` — the grounding hops left out at the
-            # soft deadline — only when there were any. MIRROR NOTE
-            # (lock-step): chat_turn.py's response merges the same receipt.
-            "context": {**plan.as_dict(), **context_report, **_grounding.late_receipt()},
-            # REFIT (v1.355.0, G55): {"dropped": n} | null, ALWAYS present —
-            # older messages left out to retry a too-long refusal. MIRROR
-            # NOTE (lock-step): chat_turn.py's response carries it too.
-            "refit": _chat_turn.refit_receipt(_refit_note),
-            # BRAIN (v1.406.0): the Brain Profile receipt | null — ALWAYS
-            # present, LAST. MIRROR NOTE (lock-step): chat_turn.py's response.
-            "brain": getattr(_brain, "receipt", None),
-        }
-        # CONTRACT 2 (v1.170.0): present ONLY when this turn's tool loop
-        # actually started a workflow run — absent otherwise (including
-        # failed calls), so clients key off the key itself, never a null.
-        # MIRROR NOTE (lock-step): the non-stream response dict in
-        # chat_turn.py carries the same conditional key — edit both or
-        # neither.
-        if workflow_run_info is not None:
-            done_frame["workflow_run"] = workflow_run_info
-        # STEP LIMIT (v1.384.0): {"limit": n} when a caller-budgeted turn (a
-        # Build reply, the benchmark) was cut at its last round — present
-        # ONLY then (a Build reply line keeps it; the screen offers "Keep
-        # going"). MIRROR NOTE (lock-step): chat_turn.py's response carries
-        # the same conditional key — edit both or neither.
+        _checked = _notices.checked
+        _second = _notices.second
         _step_limit = _chat_turn.step_limit_receipt(
             round_budget, _cut_office and _cap_met is None, _rounds,
         )
-        if _step_limit is not None:
-            done_frame["step_limit"] = _step_limit
-        # v1.392.0 (decision 8): the session's cap the reply met — which cap
-        # and its limit — ONLY then (a coding session's turn; the stream lane
-        # only: the POST lane has no coding session). The reply line keeps it
-        # (`capMet`) and the page offers Keep going.
+        _stream_only: dict[str, Any] = {}
         _cap_receipt = _reply_cap_mod.receipt(_cap_met)
         if _cap_receipt is not None:
-            done_frame["cap"] = _cap_receipt
-        # Fourth review CS4 (decision D4 A): Plan was switched on while this
-        # coding reply ran, so it changed nothing from then on — ONLY then
-        # (an attempt's row reads it: never "Finished"). The stream lane
-        # only: the POST lane runs no coding session (no level watch).
+            _stream_only["cap"] = _cap_receipt
         if _plan_now:
-            done_frame["plan_now"] = True
-        # ESCALATION CARRIES THE TURN (v1.344.0, P1): present on EVERY
-        # escalation (possibly []), absent otherwise — the page hands it to
-        # POST /sessions. MIRROR NOTE (lock-step): chat_turn.py's response
-        # carries the same conditional key — edit both or neither.
-        if escalate:
-            done_frame["prior_tool_results"] = cap_prior_tool_results(_prior_results, platform)
+            _stream_only["plan_now"] = True
+        done_frame: dict[str, Any] = _post_checks.build_reply_payload(
+            d, body,
+            reply=reply,
+            route_provider=route_provider,
+            route_model=route_model,
+            route_requested=route_requested,
+            route_reason=route_reason,
+            route_reasoning=route_reasoning,
+            route_from=route_from,
+            route_why=route_why,
+            text_only_pick=text_only_pick,
+            harness=None,
+            cut_times=_cut_times,
+            cut_end=_cut_end,
+            auto_record=_auto_state["record"],
+            resources_receipt=resources_receipt,
+            thread_refs_receipt=thread_refs_receipt,
+            grounding=_grounding,
+            tools_used=tools_used,
+            truncated=_truncated,
+            declined_reply=_declined_reply,
+            remembered=remembered,
+            config_cards=config_cards,
+            notices=_notices,
+            doors=[],
+            adapted=None,
+            trust_state=_trust_state,
+            made_docs=made_docs,
+            auto_armed=auto_armed,
+            approved=approved_calls,
+            denied_tools=denied_tools,
+            escalate=escalate,
+            escalate_reason=escalate_reason,
+            escalate_agent=escalate_agent,
+            workflow_draft=workflow_draft,
+            tally=_tally,
+            usage_in=usage_in,
+            usage_out=usage_out,
+            plan=plan,
+            context_report=context_report,
+            refit_note=_refit_note,
+            brain=_brain,
+            workflow_run_info=workflow_run_info,
+            step_limit=_step_limit,
+            prior_results=_prior_results,
+            platform=platform,
+            stream_only_fields=_stream_only,
+        )
+        done_frame["route"].update({**({"harness": _harness.route_info()} if _harness is not None else {})})
+        done_frame.update({
+            "doors": collect_doors(door_entries),
+            "adapted": envelope_adapted,
+        })
+        if workflow_run_info is not None:
+            done_frame["workflow_run"] = workflow_run_info
         # R2.15 (27-a) & Release 5: `_evidence_rec` and `_checked` were computed
         # concurrently in the post-reply gather above (before owed steers are
         # read below, so a Stop during them hands steers back on the error

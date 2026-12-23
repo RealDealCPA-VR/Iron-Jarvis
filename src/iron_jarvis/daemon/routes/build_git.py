@@ -141,11 +141,11 @@ def no_branch_words(row: Any) -> str:
     return NO_FOLDER_GIT if S.is_folderless(row) else B.NO_BRANCH
 
 
+from . import _coding_shared as CS
+
+
 def _refused(exc: B.GitRefused) -> JSONResponse:
-    content: dict[str, Any] = {"detail": str(exc)}
-    if exc.details:
-        content["details"] = exc.details
-    return JSONResponse(status_code=exc.status, content=content)
+    return CS.git_refused_response(exc)
 
 
 #: ONE git action at a time per session (the e2e's finding, v1.375.0): the
@@ -192,24 +192,19 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=409, detail=no_branch_words(row))
         return row, facts
 
+    def _adapter(thread_id: str, facts: dict[str, str] | None = None) -> CS.CodeSessionAdapter:
+        return CS.CodeSessionAdapter(
+            session_id=thread_id,
+            engine_of=engine_of,
+            setup_of=_setup_of,
+            facts=facts,
+        )
+
     def _record(thread_id: str, facts: dict[str, str], **changes: Any) -> None:
-        """Write what happened onto the session's facts (the /build routes'
-        own writer). BLOCKING. Review (v1.375.0): onto the facts AS STORED
-        NOW, not the copy this request read before it waited its turn — a
-        Merge recorded over a Create PR that landed meanwhile dropped its
-        ``pr_url`` (and a Discard a merge's ``merged_at``)."""
-        row = S.get_row(engine_of(), thread_id)
-        fresh = (B.facts_of(_setup_of(row)) if row is not None else None) or facts
-        merged = {**fresh, **{k: v for k, v in changes.items() if v is not None}}
-        S.update(engine_of(), thread_id, setup={B.SETUP_KEY: merged})
+        _adapter(thread_id, facts).record_git(facts, **changes)
 
     def _settle(thread_id: str, verdict: str, how: str) -> None:
-        """Next leaps 28-a: the user's press settles every undecided reply of
-        the session in the folder's coding record. BLOCKING (the press's own
-        worker thread); never fails the press."""
-        from ...harness import scoreboard as SB
-
-        SB.settle_session(engine_of(), thread_id, verdict, how)
+        _adapter(thread_id).settle(verdict, how)
 
     def _busy(thread_id: str) -> "JSONResponse | None":
         if thread_id in _GIT_ACTING:
@@ -221,15 +216,9 @@ def register(app: FastAPI, d: Any) -> None:
         return None
 
     async def _pressed(action: str, thread_id: str, facts: dict[str, str], done: Any) -> Any:
-        """Next leaps 11-b: a press made on a paired phone that went through
-        gets its activity row (``phone.pressed``); ``done`` is answered as it
-        is. A refusal (a JSONResponse) and a press made on the PC add none."""
-        if isinstance(done, dict):
-            from ...phone.presses import note
-
-            await note(d.platform, action, thread_id=thread_id, branch=facts.get("branch", ""),
-                       url=str(done.get("url") or "") if action == "pull_request" else "")
-        return done
+        return await CS.note_phone_press(
+            d.platform, action, thread_id, done, branch=facts.get("branch", "")
+        )
 
     async def _held(thread_id: str, fn: Any) -> Any:
         """Run ``fn`` (blocking) off the loop while the session is HELD — no
@@ -388,9 +377,7 @@ def register(app: FastAPI, d: Any) -> None:
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
 
         def run() -> dict[str, Any]:
-            done = B.commit(facts, body.message)
-            _settle(thread_id, "kept", "committed")
-            return {**done, "status": B.status(facts)}
+            return CS.run_branch_commit(_adapter(thread_id, facts), facts, body.message, include_status=True)
 
         return await _pressed("commit", thread_id, facts, await _held(thread_id, run))
 
@@ -406,12 +393,7 @@ def register(app: FastAPI, d: Any) -> None:
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
 
         def run() -> dict[str, Any]:
-            done = B.push(facts)
-            # 11-b: the session's record names the paired phone it was
-            # pressed on (``phone/presses``; emptied when pressed on the PC).
-            _record(thread_id, facts, remote=done["remote"], pushed_at=utcnow().isoformat(),
-                    **P.facts_for("push"))
-            return {**done, "status": B.status(facts)}
+            return CS.run_branch_push(_adapter(thread_id, facts), facts, include_status=True)
 
         return await _pressed("push", thread_id, facts, await _held(thread_id, run))
 
@@ -426,12 +408,7 @@ def register(app: FastAPI, d: Any) -> None:
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
 
         def run() -> dict[str, Any]:
-            done = B.create_pr(facts, body.title, body.body)
-            _record(thread_id, facts, pr_url=done["url"], pr_number=str(done["number"]),
-                    pushed_at=utcnow().isoformat() if done.get("pushed") else None,
-                    **P.facts_for("pull_request"))
-            _settle(thread_id, "kept", "pull_request")
-            return done
+            return CS.run_branch_pr(_adapter(thread_id, facts), facts, body.title, body.body)
 
         return await _pressed("pull_request", thread_id, facts, await _held(thread_id, run))
 
@@ -460,11 +437,7 @@ def register(app: FastAPI, d: Any) -> None:
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
 
         def run() -> dict[str, Any]:
-            done = B.merge(facts)
-            _record(thread_id, facts, merged_at=utcnow().isoformat(), merged_into=done["into"],
-                    merge_commit=done["commit"], **P.facts_for("merge"))
-            _settle(thread_id, "kept", "merged")
-            return {**done, "offer_remove": True}
+            return CS.run_branch_merge(_adapter(thread_id, facts), facts)
 
         return await _pressed("merge", thread_id, facts, await _held(thread_id, run))
 
@@ -491,15 +464,7 @@ def register(app: FastAPI, d: Any) -> None:
             branch = facts.get("branch", "")
             done["branch"] = branch
             done["archived"] = True
-            done["note"] = (
-                f"The worktree is in Iron Jarvis's trash and the branch {branch} is kept."
-                if done["moved"] else f"The worktree was already gone; the branch {branch} is kept."
-            )
-            if done.get("leftover"):
-                done["note"] += (
-                    f" Some of its files were in use and stayed at {done['leftover']}; the full copy "
-                    "is in the trash, so that folder can be deleted once nothing uses it."
-                )
+            done["note"] = CS.format_discard_note(done, branch, subject="The worktree")
             return done
 
         return await _pressed("discard", thread_id, facts, await _held(thread_id, run))
@@ -569,20 +534,8 @@ def register(app: FastAPI, d: Any) -> None:
 
         def read() -> dict[str, Any]:
             if facts is not None:
-                st = B.status(facts)
-                files: list[dict[str, Any]] = []
-                if st.get("exists"):
-                    files = [
-                        {"rel": f["rel"], "status": f["status"], "ticked": True}
-                        for f in SG.changed_files(facts["worktree"])[: SG.MAX_LISTED]
-                    ]
                 events = _reply_git_events(row, thread_id, facts["worktree"])
-                return {
-                    **st,
-                    "kind": "branch",
-                    "files": files,
-                    "draft": SG.draft_message(events, [f["rel"] for f in files]),
-                }
+                return CS.branch_status_payload(facts, events)
             if S.is_folderless(row):
                 return {"kind": "none", "note": SG.NO_FOLDER_YET}
             folder = S.folder_of(row)

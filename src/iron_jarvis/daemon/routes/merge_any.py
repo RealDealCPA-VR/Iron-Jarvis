@@ -106,14 +106,9 @@ def entries_for(d: Any, cards: list[str], *, leave_fixes: bool) -> "tuple[list[d
     facts come from Iron Jarvis's OWN records. ``leave_fixes``: a session of
     a fix to Iron Jarvis itself is listed and left out (D-21.2: the owner
     merges it after reading it, in its own Branch view). BLOCKING."""
-    from ...harness import branches as B
-    from ...harness import sessions as S
     from ...harness.board import session_holds_local_only
-    from ...harness.council_hosts import is_hidden
-    from ...hosted import session_git as SG
-    from ...hosted import store as HSTORE
+    from . import _coding_shared as CS
     from . import board_act as BA
-    from . import night_land as NL
 
     engine = d.platform.engine
     fixes: set[str] = set()
@@ -134,32 +129,20 @@ def entries_for(d: Any, cards: list[str], *, leave_fixes: bool) -> "tuple[list[d
         if kind not in ("code", "tool"):
             refused.append({"card": card, "why": NOT_A_SESSION.format(card=card)})
             continue
-        if kind == "code":
-            row = S.get_row(engine, cid)
-            if row is None:
-                refused.append({"card": card, "why": NO_SESSION})
-                continue
-            if is_hidden(row):
-                refused.append({"card": card, "why": COUNCIL_HOST})
-                continue
-            facts = B.facts_of(S._setup(row))  # noqa: SLF001 — the session's stored setup
-            key = cid
-        else:
-            row = HSTORE.get(engine, cid)
-            if row is None:
-                refused.append({"card": card, "why": NO_SESSION})
-                continue
-            if str(getattr(row, "council_of", "") or ""):
-                refused.append({"card": card, "why": ATTEMPT_MERGE})
-                continue
-            facts = SG.facts_of(row)
-            key = NL.HOSTED_PREFIX + cid
-        if getattr(row, "archived_at", None) is not None:
-            refused.append({"card": card, "why": BA.ARCHIVED_WORK})
+        resolved, err = CS.resolve_session_card(
+            engine, kind, cid, reject_hidden=True, reject_council_attempt=True
+        )
+        if resolved is None:
+            why_map = {
+                "missing": NO_SESSION,
+                "hidden": COUNCIL_HOST,
+                "council_attempt": ATTEMPT_MERGE,
+                "archived": BA.ARCHIVED_WORK,
+                "no_branch": BA.MERGE_NO_BRANCH,
+            }
+            refused.append({"card": card, "why": why_map.get(err, BA.MERGE_NO_BRANCH)})
             continue
-        if not facts:
-            refused.append({"card": card, "why": BA.MERGE_NO_BRANCH})
-            continue
+        row, facts, key = resolved.row, resolved.facts, resolved.key
         # H-1 (review 11 of 25-c): a Chat › Code session holds Local only work
         # by THE one judgement (``board.session_holds_local_only``: its setup
         # Local only or unreadable, or a night task that ran in it holds it),
@@ -295,7 +278,7 @@ async def start(d: Any, cards: list[str], night_raw: Any, preview_id: str, *,
     Build › Code sessions of it are held first; that hold is given back when
     the merge ends or when it does not start. Answers 202 with the record,
     or a refusal in words with nothing changed."""
-    from . import board_act as BA
+    from . import _coding_shared as CS
     from . import night_land as NL
 
     pid = str(preview_id or "").strip()
@@ -306,43 +289,15 @@ async def start(d: Any, cards: list[str], night_raw: Any, preview_id: str, *,
     except _Refusal as r:
         return JSONResponse(status_code=r.status, content={"detail": r.words})
     target = next((x for x in fresh["landings"] if x.get("id") == pid), None)
-    if target is None:
-        base = next((x.get("base") for x in fresh["landings"] if x.get("base")), "") or "your branch"
-        return JSONResponse(status_code=409, content={"detail": L.CHANGED_SINCE.format(base=base),
-                                                      "preview": fresh})
-    if target.get("blocked"):
-        return JSONResponse(status_code=409, content={"detail": target["blocked"], "preview": fresh})
-    held: list[Any] = []
-    own: dict[str, str] = {}
-    for step in target.get("steps") or []:
-        tid = str(step.get("thread_id") or "")
-        if not step.get("ready") or not tid.startswith(NL.HOSTED_PREFIX):
-            continue
-        sid = tid[len(NL.HOSTED_PREFIX):]
-        release, why = await BA._hold_tool(d, sid)  # noqa: SLF001 — the board's own hold of a Build › Code session
-        if release is None:
-            for r in held:
-                r()
-            return JSONResponse(status_code=409, content={"detail": why})
-        held.append(release)
-        own[sid] = BA.CLAIM_MERGE
-
-    def release_all() -> None:
-        for r in held:
-            try:
-                r()
-            except Exception:  # noqa: BLE001 — every hold is given back
-                log.warning("a merge's hold could not be given back", exc_info=True)
-
-    try:
-        resp = await NL.start_landing(d, fresh["key"], target, pid, on_end=release_all if held else None,
-                                      own_holds=own or None)
-    except BaseException:
-        release_all()
-        raise
-    if held and getattr(resp, "status_code", 0) != 202:
-        release_all()
-    return resp
+    fallback_base = next((x.get("base") for x in fresh["landings"] if x.get("base")), "") or ""
+    tool_sids = [
+        str(step.get("thread_id") or "")[len(NL.HOSTED_PREFIX) :]
+        for step in ((target or {}).get("steps") or [])
+        if step.get("ready") and str(step.get("thread_id") or "").startswith(NL.HOSTED_PREFIX)
+    ]
+    return await CS.start_verified_landing(
+        d, fresh["key"], target, pid, fresh, tool_sids, fallback_base=fallback_base
+    )
 
 
 class MergeAnyBody(BaseModel):
