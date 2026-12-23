@@ -119,6 +119,13 @@ NON_STREAM_CAP = REPLY_FLOOR
 #: time (a test patches it small).
 LOCAL_STREAM_READ_S = 600
 
+#: Read timeout for non-streaming ``complete()`` calls on MoE-offloaded local
+#: engines (e.g. Strata), where cold/offloaded expert swaps and prefill can
+#: legitimately exceed httpx's 60 s default. Applied ONLY when an adapter
+#: opts in via ``complete_timeout_s`` — standard local endpoints and hosted
+#: providers keep 60.0 s.
+LOCAL_OFFLOAD_COMPLETE_READ_S = 180.0
+
 
 def local_stream_timeout(base_s: float = 60.0) -> Any:
     """The ``httpx.Timeout`` a streamed request to a budgeted (local) endpoint

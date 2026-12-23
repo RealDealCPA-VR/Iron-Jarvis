@@ -2075,17 +2075,9 @@ class AutoJudge:
             target_provider, sm = sidecar
             target_model = sm or None
             if is_local_provider(target_provider):
-                try:
-                    import inspect
+                from ..providers.router import think_kw_for
 
-                    sig = inspect.signature(self.router.complete)
-                    if "think" in sig.parameters or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD
-                        for p in sig.parameters.values()
-                    ):
-                        extra_kw["think"] = False
-                except Exception:  # noqa: BLE001
-                    pass
+                extra_kw.update(think_kw_for(self.router.complete, False))
 
         self.calls += 1
         from ..providers.adapters.base import LLMMessage

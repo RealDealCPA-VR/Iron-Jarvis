@@ -698,11 +698,36 @@ class FleetSampler:
             # Rates are derived against the previous point BEFORE appending, and
             # only when this sample actually carried metrics. No metrics = no
             # rates (Ollama has no /metrics at all — that is None, not zero).
+            # Engines that report instantaneous rates on /health (e.g.
+            # TensorFold) keep those rates for any field counter-differencing
+            # left as None — never overriding a counter reset.
             metrics = getattr(snapshot, "metrics", None)
             if metrics is not None:
+                probe_rates = getattr(snapshot, "rates", None)
                 prev = st.history[-1] if st.history else None
                 point: MetricPoint = (now, metrics)
-                snapshot.rates = derive(prev, point)
+                derived = derive(prev, point)
+                if not derived.counter_reset and probe_rates is not None:
+                    derived = NodeRates(
+                        window_seconds=derived.window_seconds,
+                        generation_tps=(
+                            derived.generation_tps
+                            if derived.generation_tps is not None
+                            else getattr(probe_rates, "generation_tps", None)
+                        ),
+                        prompt_tps=(
+                            derived.prompt_tps
+                            if derived.prompt_tps is not None
+                            else getattr(probe_rates, "prompt_tps", None)
+                        ),
+                        prefix_cache_hit_rate=(
+                            derived.prefix_cache_hit_rate
+                            if derived.prefix_cache_hit_rate is not None
+                            else getattr(probe_rates, "prefix_cache_hit_rate", None)
+                        ),
+                        counter_reset=False,
+                    )
+                snapshot.rates = derived
                 st.history.append(point)
                 self._trim(st.history, now)
 

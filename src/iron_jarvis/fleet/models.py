@@ -32,14 +32,29 @@ from pydantic import BaseModel
 #: Next leaps 43-c: ``"lmstudio"`` (LM Studio 0.4 and newer, told apart by its
 #: own ``/api/v1/models``) and ``"llamacpp"`` (llama.cpp's router mode, told
 #: apart by ``/models`` entries that carry a status).
-NodeKind = Literal["ollama", "vllm", "litellm", "lmstudio", "llamacpp", "openai-compat", "unknown"]
+#: v1.795.0: ``"omlx"``, ``"tensorfold"``, and ``"strata"`` (first-class local
+#: OpenAI-compatible engines told apart via ``/metrics`` and ``/v1/models``
+#: ``owned_by`` with zero extra detection round-trips).
+NodeKind = Literal[
+    "ollama",
+    "vllm",
+    "litellm",
+    "lmstudio",
+    "llamacpp",
+    "omlx",
+    "tensorfold",
+    "strata",
+    "openai-compat",
+    "unknown",
+]
 
-#: Next leaps 43-c (third review): the rules ``detect_kind`` reads a kind by.
-#: 1 = LM Studio and llama.cpp's router told apart. A saved server last asked
-#: under older rules (``FleetNode.kind_rules`` below this) is asked once more
-#: when the daemon starts (``probes.recheck_kinds``). Raise it when a later
-#: release teaches ``detect_kind`` a new kind.
-KIND_RULES = 1
+#: Next leaps 43-c (third review) / v1.795.0: the rules ``detect_kind`` reads a
+#: kind by. 1 = LM Studio and llama.cpp's router told apart; 2 = oMLX,
+#: TensorFold, and Strata told apart. A saved server last asked under older
+#: rules (``FleetNode.kind_rules`` below this) is asked once more when the
+#: daemon starts (``probes.recheck_kinds``). Raise it when a later release
+#: teaches ``detect_kind`` a new kind.
+KIND_RULES = 2
 
 #: Reachability, as four distinct facts. ``"not-probeable"`` is the load-bearing
 #: one: the node is KNOWN (a proxy told us about it) but unreachable from this

@@ -20,6 +20,7 @@ so and offer the one command that would change it.
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 import threading
 import time
@@ -27,7 +28,7 @@ from typing import Any, Callable, get_args
 from urllib.parse import urlsplit
 
 from . import prometheus
-from .models import KIND_RULES, FleetNode, ModelEntry, NodeKind, NodeMetrics, NodeSnapshot
+from .models import KIND_RULES, FleetNode, ModelEntry, NodeKind, NodeMetrics, NodeRates, NodeSnapshot
 
 #: Ollama serves no Prometheus endpoint at all — this is the honest reason we
 #: show instead of an empty metrics panel (loaded models + VRAM stand in).
@@ -335,6 +336,26 @@ def _int(value: Any) -> int | None:
         return None
 
 
+def _pos_int(value: Any) -> int | None:
+    """Positive int, rejecting booleans and non-positive values."""
+    if isinstance(value, bool):
+        return None
+    n = _int(value)
+    return n if n is not None and n > 0 else None
+
+
+def _nonneg_float(value: Any) -> float | None:
+    """Non-negative finite float, rejecting booleans, None, NaN, +/-Inf, and
+    negative sentinels such as ``-1``."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if (math.isfinite(f) and f >= 0.0) else None
+
+
 def _slug(text: str) -> str:
     out = "".join(ch if ch.isalnum() else "-" for ch in (text or "").strip().lower())
     while "--" in out:
@@ -427,12 +448,16 @@ def detect_kind(
         except ProbeUnreachable:
             pass
 
-    # 3. vLLM — the engine metrics namespace is unmistakable.
+    # 3. vLLM / TensorFold — Prometheus engine metric namespaces are unmistakable.
     resp = _try("/metrics")
     if refused:
         return "unknown", NEEDS_KEY_REASON
-    if resp is not None and "vllm:" in str(getattr(resp, "text", "") or ""):
-        return "vllm", ""
+    if resp is not None:
+        metrics_text = str(getattr(resp, "text", "") or "")
+        if "vllm:" in metrics_text:
+            return "vllm", ""
+        if "tensorfold_" in metrics_text:
+            return "tensorfold", ""
 
     # 4. LM Studio 0.4 and newer (next leaps 43-c): its own REST API lists
     #    what is installed and what is loaded under ``models``.
@@ -460,17 +485,31 @@ def detect_kind(
         if isinstance(data, list) and any(_router_entry(e) for e in data[:200]):
             return "llamacpp", ""
 
-    # 6. Anything else speaking the OpenAI API (an older LM Studio, llama.cpp
-    #    serving one model, TGI…).
+    # 6. Anything else speaking the OpenAI API — inspect ``owned_by`` to tell
+    #    oMLX, TensorFold, and Strata apart with zero extra round-trips, else
+    #    fall back honestly to ``openai-compat`` (older LM Studio, single-model
+    #    llama.cpp, TGI…).
     resp = _try("/v1/models")
     if refused:
         return "unknown", NEEDS_KEY_REASON
     if resp is not None:
         try:
-            if isinstance(_payload(resp).get("data"), list):
-                return "openai-compat", ""
+            data = _payload(resp).get("data")
         except ProbeUnreachable:
-            pass
+            data = None
+        if isinstance(data, list):
+            owners = {
+                str(e.get("owned_by") or "").strip().lower()
+                for e in data[:200]
+                if isinstance(e, dict)
+            }
+            if "omlx" in owners:
+                return "omlx", ""
+            if "tensorfold" in owners:
+                return "tensorfold", ""
+            if "strata" in owners:
+                return "strata", ""
+            return "openai-compat", ""
 
     return "unknown", last or last_status
 
@@ -485,7 +524,7 @@ def detect_kind(
 #: The kinds a saved server may have had for want of this version's detection.
 RECHECK_FROM: frozenset[str] = frozenset({"openai-compat", "unknown"})
 #: The only kinds the background check writes (anything else stays as it was).
-RECHECK_TO: frozenset[str] = frozenset({"lmstudio", "llamacpp"})
+RECHECK_TO: frozenset[str] = frozenset({"lmstudio", "llamacpp", "omlx", "tensorfold", "strata"})
 #: No more servers than this are asked in one start.
 RECHECK_MAX = 16
 #: Every kind ``detect_kind`` may say (anything else is not an answer).
@@ -1020,22 +1059,360 @@ def _probe_lmstudio(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
 
 
 def _llamacpp_props_ctx(root: str, get: Getter) -> int | None:
-    """Best-effort read of llama.cpp ``GET /props`` to discover the loaded
-    server context size (``default_generation_settings.n_ctx`` or ``n_ctx``).
-    Never raises; returns ``None`` if the endpoint is absent or unparseable."""
+    """Best-effort read of ``GET /props`` (llama.cpp / Strata) to discover the
+    loaded server context size (``default_generation_settings.n_ctx``,
+    ``n_ctx``, or ``context_length``). Never raises; returns ``None`` if absent
+    or unparseable."""
     try:
         body = _payload(_fetch(get, f"{root}/props"))
         if not isinstance(body, dict):
             return None
         dgs = body.get("default_generation_settings")
         if isinstance(dgs, dict):
-            ctx = _int(dgs.get("n_ctx"))
-            if ctx is not None and ctx > 0:
+            ctx = _pos_int(dgs.get("n_ctx"))
+            if ctx is not None:
                 return ctx
-        ctx = _int(body.get("n_ctx"))
-        return ctx if ctx is not None and ctx > 0 else None
+        for key in ("n_ctx", "context_length"):
+            ctx = _pos_int(body.get(key))
+            if ctx is not None:
+                return ctx
+        return None
     except Exception:  # noqa: BLE001 — optional probe
         return None
+
+
+def _omlx_status_rows(resp: Any) -> list[dict[str, Any]]:
+    """Extract model status dicts from oMLX ``/v1/models/status`` or
+    ``/admin/api/models`` (list or dict with ``models``/``data``/``items``)."""
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        return []
+    if isinstance(body, list):
+        return [r for r in body if isinstance(r, dict)]
+    if isinstance(body, dict):
+        for key in ("models", "data", "items"):
+            val = body.get(key)
+            if isinstance(val, list):
+                return [r for r in val if isinstance(r, dict)]
+    return []
+
+
+def _probe_omlx(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
+    """oMLX: ``GET /v1/models`` plus best-effort ``GET /v1/models/status``
+    (falling back to ``GET /admin/api/models``) inheriting the node's saved
+    Bearer key to merge per-model ``loaded``, ``size_bytes``,
+    ``context_length``, and ``max_model_len`` (including
+    ``settings.max_context_window``). Any 401/403/404/transport error on the
+    optional status/admin routes is silently ignored."""
+    listing = _payload(_fetch(get, f"{root}/v1/models"))
+    by_id: dict[str, ModelEntry] = {}
+    for m in listing.get("data") or []:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        by_id[mid] = ModelEntry(
+            id=mid,
+            max_model_len=_pos_int(m.get("max_model_len")),
+            context_length=_pos_int(m.get("context_length")),
+            hf_id=str(m.get("root") or ""),
+        )
+    status_rows: list[dict[str, Any]] = []
+    for path in ("/v1/models/status", "/admin/api/models"):
+        try:
+            resp = _fetch(get, f"{root}{path}")
+            rows = _omlx_status_rows(resp)
+            if rows:
+                status_rows = rows
+                break
+        except Exception:  # noqa: BLE001 — optional endpoint (401/403/404/network)
+            continue
+    for row in status_rows:
+        mid = str(row.get("id") or row.get("model") or row.get("name") or "").strip()
+        if not mid:
+            continue
+        raw_loaded = row.get("loaded")
+        raw_state = row.get("state")
+        state_str = raw_state.strip().lower() if isinstance(raw_state, str) else ""
+        if isinstance(raw_loaded, bool):
+            row_loaded: bool | None = raw_loaded
+        elif state_str:
+            row_loaded = state_str == "loaded"
+        else:
+            row_loaded = None
+        size_raw = row.get("size_bytes") if row.get("size_bytes") is not None else row.get("size")
+        row_size = _pos_int(size_raw)
+        settings = row.get("settings") if isinstance(row.get("settings"), dict) else {}
+        row_ctx = _pos_int(row.get("context_length"))
+        row_max = (
+            _pos_int(row.get("max_model_len"))
+            or _pos_int(row.get("max_context_window"))
+            or _pos_int(settings.get("max_context_window"))
+            or _pos_int(settings.get("context_length"))
+        )
+        row_root = str(row.get("root") or "")
+
+        def _merge_entry(existing: ModelEntry) -> ModelEntry:
+            return ModelEntry(
+                id=existing.id,
+                loaded=row_loaded if row_loaded is not None else existing.loaded,
+                size_bytes=row_size if row_size is not None else existing.size_bytes,
+                vram_bytes=existing.vram_bytes,
+                context_length=row_ctx if row_ctx is not None else existing.context_length,
+                parameter_size=existing.parameter_size,
+                quantization=existing.quantization,
+                expires_at=existing.expires_at,
+                max_model_len=existing.max_model_len if existing.max_model_len is not None else row_max,
+                hf_id=existing.hf_id or row_root,
+            )
+
+        if mid in by_id:
+            by_id[mid] = _merge_entry(by_id[mid])
+        else:
+            # oMLX exposes profile aliases such as ``<model>:<profile>`` in
+            # ``/v1/models`` while status/admin rows report the base ``<model>``.
+            profile_matches = [k for k in by_id if k.partition(":")[0] == mid]
+            if profile_matches:
+                for k in profile_matches:
+                    by_id[k] = _merge_entry(by_id[k])
+            else:
+                by_id[mid] = ModelEntry(
+                    id=mid,
+                    loaded=row_loaded,
+                    size_bytes=row_size,
+                    context_length=row_ctx,
+                    max_model_len=row_max,
+                    hf_id=row_root,
+                )
+    return _native_snapshot(node, list(by_id.values()))
+
+
+def _probe_tensorfold(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
+    """TensorFold: ``GET /v1/models`` (served models marked ``loaded=True``)
+    plus best-effort ``GET /health`` rich JSON telemetry and ``/metrics`` (or
+    ``/v1/metrics``) ``tensorfold_*`` Prometheus counters. Unreadable fields
+    stay ``None``, never fabricated as ``0``."""
+    listing = _payload(_fetch(get, f"{root}/v1/models"))
+    models = [
+        ModelEntry(
+            id=str(m.get("id")).strip(),
+            loaded=True,
+            max_model_len=_pos_int(m.get("max_model_len")),
+            context_length=_pos_int(m.get("context_length")),
+            hf_id=str(m.get("root") or ""),
+        )
+        for m in (listing.get("data") or [])
+        if isinstance(m, dict) and str(m.get("id") or "").strip()
+    ]
+    req_running: float | None = None
+    req_waiting: float | None = None
+    kv_usage: float | None = None
+    gen_total: float | None = None
+    prompt_total: float | None = None
+    cache_queries: float | None = None
+    cache_hits: float | None = None
+    health_gen_tps: float | None = None
+    health_prompt_tps: float | None = None
+
+    try:
+        health = _payload(_fetch(get, f"{root}/health"))
+    except Exception:  # noqa: BLE001 — optional telemetry
+        health = {}
+    if isinstance(health, dict):
+        live = health.get("live") if isinstance(health.get("live"), dict) else {}
+        r_run = _nonneg_float(live.get("connections"))
+        if r_run is None:
+            r_run = _nonneg_float(live.get("running"))
+        r_wait = _nonneg_float(live.get("waiting"))
+        if r_wait is None:
+            r_wait = _nonneg_float(live.get("queue_depth"))
+        if r_run is not None:
+            req_running = r_run
+        if r_wait is not None:
+            req_waiting = r_wait
+        health_gen_tps = _nonneg_float(health.get("decode_tokens_per_second"))
+        health_prompt_tps = _nonneg_float(health.get("prefill_tokens_per_second"))
+
+    prom_supported = False
+    prom_body = ""
+    for mpath in ("/metrics", "/v1/metrics"):
+        try:
+            mresp = _fetch(get, f"{root}{mpath}")
+            txt = str(getattr(mresp, "text", "") or "")
+            if "tensorfold_" in txt:
+                prom_body = txt
+                prom_supported = True
+                break
+        except Exception:  # noqa: BLE001 — optional Prometheus endpoint
+            continue
+
+    if prom_supported:
+        idx = prometheus.index(prometheus.parse_text(prom_body))
+
+        def _first_sum(*names: str) -> float | None:
+            for nm in names:
+                val = prometheus.sum_by(idx, nm)
+                if val is not None:
+                    return val
+            return None
+
+        def _first_max(*names: str) -> float | None:
+            for nm in names:
+                val = prometheus.max_by(idx, nm)
+                if val is not None:
+                    return val
+            return None
+
+        p_run = _first_sum(
+            "tensorfold_requests_running",
+            "tensorfold_active_requests",
+            "tensorfold_live_connections",
+            "tensorfold_num_requests_running",
+        )
+        p_wait = _first_sum(
+            "tensorfold_requests_waiting",
+            "tensorfold_queued_requests",
+            "tensorfold_num_requests_waiting",
+        )
+        p_kv = _first_max(
+            "tensorfold_kv_cache_usage",
+            "tensorfold_kv_cache_usage_ratio",
+            "tensorfold_kv_cache_usage_perc",
+        )
+        p_gen = _first_sum(
+            "tensorfold_generation_tokens_total",
+            "tensorfold_output_tokens_total",
+            "tensorfold_decode_tokens_total",
+        )
+        p_prompt = _first_sum(
+            "tensorfold_prompt_tokens_total",
+            "tensorfold_input_tokens_total",
+            "tensorfold_prefill_tokens_total",
+        )
+        p_q = _first_sum("tensorfold_prefix_cache_queries_total")
+        p_h = _first_sum("tensorfold_prefix_cache_hits_total")
+        if p_run is not None:
+            req_running = p_run
+        if p_wait is not None:
+            req_waiting = p_wait
+        if p_kv is not None:
+            kv_usage = p_kv
+        if p_gen is not None:
+            gen_total = p_gen
+        if p_prompt is not None:
+            prompt_total = p_prompt
+        if p_q is not None:
+            cache_queries = p_q
+        if p_h is not None:
+            cache_hits = p_h
+
+    has_metric_values = any(
+        v is not None
+        for v in (req_running, req_waiting, kv_usage, gen_total, prompt_total, cache_queries, cache_hits)
+    )
+    metrics: NodeMetrics | None = (
+        NodeMetrics(
+            requests_running=req_running,
+            requests_waiting=req_waiting,
+            kv_cache_usage=kv_usage,
+            generation_tokens_total=gen_total,
+            prompt_tokens_total=prompt_total,
+            prefix_cache_queries_total=cache_queries,
+            prefix_cache_hits_total=cache_hits,
+        )
+        if (has_metric_values or prom_supported)
+        else None
+    )
+    rates: NodeRates | None = (
+        NodeRates(
+            generation_tps=health_gen_tps,
+            prompt_tps=health_prompt_tps,
+        )
+        if (health_gen_tps is not None or health_prompt_tps is not None)
+        else None
+    )
+    metrics_supported = metrics is not None or rates is not None
+    return NodeSnapshot(
+        node=node,
+        status="online",
+        evidence="direct",
+        metrics_supported=metrics_supported,
+        metrics_reason=(
+            ""
+            if metrics_supported
+            else "This server lists its models, but exposes no live telemetry or Prometheus /metrics endpoint"
+        ),
+        metrics=metrics,
+        rates=rates,
+        models=models,
+    )
+
+
+def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
+    """Strata: ``GET /v1/models`` plus best-effort ``GET /health`` (marking the
+    active loaded model ``loaded=True``) and ``GET /props`` context fallback
+    when any model lacks both ``max_model_len`` and ``context_length``."""
+    listing = _payload(_fetch(get, f"{root}/v1/models"))
+    models = [
+        ModelEntry(
+            id=str(m.get("id")).strip(),
+            max_model_len=_pos_int(m.get("max_model_len")),
+            context_length=_pos_int(m.get("context_length")),
+            hf_id=str(m.get("root") or ""),
+        )
+        for m in (listing.get("data") or [])
+        if isinstance(m, dict) and str(m.get("id") or "").strip()
+    ]
+    health_loaded: bool | None = None
+    health_model = ""
+    try:
+        health = _payload(_fetch(get, f"{root}/health"))
+        if isinstance(health, dict):
+            if isinstance(health.get("loaded"), bool):
+                health_loaded = health["loaded"]
+            health_model = str(health.get("model") or "").strip()
+    except Exception:  # noqa: BLE001 — optional health check
+        pass
+
+    if health_loaded is not None and models:
+        updated: list[ModelEntry] = []
+        for m in models:
+            if health_loaded:
+                if health_model:
+                    is_active = m.id == health_model or (bool(m.hf_id) and m.hf_id == health_model)
+                    loaded_val: bool | None = is_active
+                elif len(models) == 1:
+                    loaded_val = True
+                else:
+                    # Multi-model listing with no active model named: honest None.
+                    loaded_val = m.loaded
+            else:
+                if not health_model or m.id == health_model or (bool(m.hf_id) and m.hf_id == health_model):
+                    loaded_val = False
+                else:
+                    loaded_val = m.loaded
+            updated.append(m.model_copy(update={"loaded": loaded_val}))
+        models = updated
+
+    if (
+        health_loaded is not False
+        and models
+        and any(
+            m.loaded is not False and m.max_model_len is None and m.context_length is None
+            for m in models
+        )
+    ):
+        n_ctx = _llamacpp_props_ctx(root, get)
+        if n_ctx is not None:
+            models = [
+                m.model_copy(update={"context_length": n_ctx})
+                if (m.loaded is not False and m.max_model_len is None and m.context_length is None)
+                else m
+                for m in models
+            ]
+    return _native_snapshot(node, models)
 
 
 def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
@@ -1242,6 +1619,12 @@ def probe_node(
             snap = _probe_lmstudio(node, root, get)
         elif node.kind == "llamacpp":
             snap = _probe_llamacpp(node, root, get)
+        elif node.kind == "omlx":
+            snap = _probe_omlx(node, root, get)
+        elif node.kind == "tensorfold":
+            snap = _probe_tensorfold(node, root, get)
+        elif node.kind == "strata":
+            snap = _probe_strata(node, root, get)
         elif node.kind == "openai-compat":
             snap = _probe_openai_compat(node, root, get)
         else:

@@ -1383,6 +1383,8 @@ async def _enforce_language(
         return (text, "", 0, 0, 0)
     retry_msgs = _rewrite_messages(messages, text, code)
     try:
+        from ..providers.router import think_kw_for
+
         # v1.516.0 (second review L9): bounded, read at CALL time. A rewrite
         # that runs out of time is a failed rewrite: the original is kept.
         async with asyncio.timeout(_LANGUAGE_REWRITE_TIMEOUT_S):
@@ -1399,6 +1401,7 @@ async def _enforce_language(
                 # drives the REAL router.)
                 tools=[],
                 task_class="chat",
+                **think_kw_for(platform.router.complete, False),
             )
     except Exception:  # noqa: BLE001 — a failed rewrite must not fail the turn
         log.warning("language rewrite failed (original reply kept)", exc_info=True)
@@ -1586,6 +1589,8 @@ async def _final_answer_after_tools(
     """
     nudge = _final_answer_messages(messages, instruction)
     try:
+        from ..providers.router import think_kw_for
+
         async with asyncio.timeout(_FINAL_ANSWER_TIMEOUT_S):
             route = await platform.router.complete(
                 provider=provider or None,
@@ -1595,6 +1600,7 @@ async def _final_answer_after_tools(
                 # EMPTY LIST, never None — same reason as the language rewrite.
                 tools=[],
                 task_class="chat",
+                **think_kw_for(platform.router.complete, False),
             )
     except Exception as exc:  # noqa: BLE001 — the fallback below is still honest
         log.warning("final-answer completion failed", exc_info=True)

@@ -214,17 +214,9 @@ class ReplySummary:
 
             extra_kw: dict[str, Any] = {}
             if is_local_provider(provider):
-                try:
-                    import inspect
+                from ..providers.router import think_kw_for
 
-                    sig = inspect.signature(platform.router.complete)
-                    if "think" in sig.parameters or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD
-                        for p in sig.parameters.values()
-                    ):
-                        extra_kw["think"] = False
-                except Exception:  # noqa: BLE001
-                    pass
+                extra_kw.update(think_kw_for(platform.router.complete, False))
             route = await asyncio.wait_for(platform.router.complete(
                 provider=provider or None, model=model or None,
                 system=system_text, messages=[LLMMessage(role="user", content=user)], tools=[],

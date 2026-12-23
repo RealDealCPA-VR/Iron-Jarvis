@@ -109,6 +109,12 @@ ABILITIES: dict[str, dict[str, Any]] = {
                  "download": False, "load": "router", "unload": "router", "remove": False},
     "vllm": {"installed": "served", "loaded": "served", "free_disk": False, "free_memory": False,
              "download": False, "load": False, "unload": False, "remove": False},
+    "omlx": {"installed": True, "loaded": True, "free_disk": False, "free_memory": False,
+             "download": False, "load": False, "unload": False, "remove": False},
+    "tensorfold": {"installed": "served", "loaded": "served", "free_disk": False, "free_memory": False,
+                   "download": False, "load": False, "unload": False, "remove": False},
+    "strata": {"installed": "listed", "loaded": True, "free_disk": False, "free_memory": False,
+               "download": False, "load": False, "unload": False, "remove": False},
     "litellm": {"installed": "listed", "loaded": False, "free_disk": False, "free_memory": False,
                 "download": False, "load": False, "unload": False, "remove": False},
     "openai-compat": {"installed": "listed", "loaded": False, "free_disk": False, "free_memory": False,
@@ -138,6 +144,9 @@ NO_DOWNLOAD_WORDS: dict[str, str] = {
         "(Discover), and they show here."
     ),
     "llamacpp": "llama.cpp gets its models itself when it starts with one, so Iron Jarvis cannot download into it.",
+    "omlx": "Iron Jarvis does not download into oMLX: download its models in oMLX, and they show here.",
+    "tensorfold": "TensorFold serves the models it was started with, so Iron Jarvis cannot download another for it.",
+    "strata": "Strata serves the models it was started with, so Iron Jarvis cannot download another for it.",
     "unknown": "Iron Jarvis has not told yet what kind of server this is, so it offers no download here.",
 }
 #: Said beside a server at a plain address on another computer (no model
@@ -1397,6 +1406,15 @@ NO_ACTION_WORDS: dict[str, str] = {
     "vllm": (
         "vLLM serves the one model it was started with: which model, and how much it holds, are set when vLLM "
         "starts, so Iron Jarvis cannot load, unload or remove its models."
+    ),
+    "omlx": (
+        "oMLX loads and unloads its own models, so Iron Jarvis cannot load, unload or remove them here."
+    ),
+    "tensorfold": (
+        "TensorFold serves the models it was started with, so Iron Jarvis cannot load, unload or remove its models."
+    ),
+    "strata": (
+        "Strata serves the models it was started with, so Iron Jarvis cannot load, unload or remove its models."
     ),
     "litellm": (
         "A LiteLLM gateway passes requests on to other servers, so there is nothing to load or remove in it. "

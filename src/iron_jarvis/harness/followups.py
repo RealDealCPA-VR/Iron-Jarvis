@@ -98,12 +98,15 @@ async def suggest(platform: Any, thread_id: str, *, running: bool = False) -> di
     hold_token = set_hold(provider, model)
     bound = asyncio.timeout(F.FOLLOWUP_TIMEOUT_S)
     try:
+        from ..providers.router import think_kw_for
+
         async with bound:
             with _egress.local_only_scope(local_only):
                 route = await router.complete(
                     provider=provider, model=model or None, system=F.SYSTEM_PROMPT,
                     messages=[LLMMessage(role="user", content=F.build_prompt(window))],
                     tools=[], task_class="chat", pin=True,
+                    **think_kw_for(router.complete, False),
                 )
     except asyncio.CancelledError:
         raise

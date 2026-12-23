@@ -155,9 +155,14 @@ class FleetAdapter(OpenAIAdapter):
         reply_facts: Any = None,
         id_slot: int | None = None,
     ) -> None:
-        from ..providers.reply_budget import ReplyBudget
+        from ..providers.reply_budget import LOCAL_OFFLOAD_COMPLETE_READ_S, ReplyBudget
 
         base_url = _normalize_ollama_url(node.base_url)
+        complete_timeout_s = (
+            LOCAL_OFFLOAD_COMPLETE_READ_S
+            if getattr(node, "kind", "") == "strata"
+            else None
+        )
         super().__init__(
             model=model or node.default_model or "default",
             base_url=base_url,
@@ -166,6 +171,7 @@ class FleetAdapter(OpenAIAdapter):
             # v1.387.0: a node the user owns gets the LOCAL reply budget
             # (providers/reply_budget.py), never the hosted 4,096.
             reply_budget=ReplyBudget(f"fleet-{node.id}", base_url or "", facts=reply_facts),
+            complete_timeout_s=complete_timeout_s,
         )
         self.node = node
         self._caps = caps

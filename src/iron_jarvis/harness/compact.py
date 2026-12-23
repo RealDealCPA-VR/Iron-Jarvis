@@ -554,12 +554,15 @@ async def compact(platform: Any, thread_id: str, *, focus: str = "") -> dict[str
     got: dict[str, Any] = {}
 
     async def _complete(system: str, user: str) -> tuple[str, str, str]:
+        from ..providers.router import think_kw_for
+
         try:
             route = await router.complete(
                 provider=provider, model=model or None,
                 system=system + length_line(replaced_words) + focus_line(focus),
                 messages=[LLMMessage(role="user", content=user)], tools=[],
                 session_id=None, pin=True,
+                **think_kw_for(router.complete, False),
             )
         except BaseException as exc:
             got["error"] = exc

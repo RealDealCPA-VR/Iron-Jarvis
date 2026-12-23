@@ -22,6 +22,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import math
 from collections.abc import AsyncIterator
 from typing import Any, Callable
 
@@ -72,18 +73,114 @@ _COMPLETION_TOKENS_FIELD = "max_completion_tokens"
 #: v1.263.0: the chat-completions spelling of the reasoning level (OpenAI's
 #: o-series / gpt-5, and the OpenAI-compatible servers that adopted it).
 _REASONING_FIELD = "reasoning_effort"
+#: v1.795.0: local OpenAI-compatible engines (vLLM, oMLX, TensorFold, Strata,
+#: llama.cpp, LM Studio) disable per-request chain-of-thought on utility calls
+#: via ``chat_template_kwargs: {"enable_thinking": false}``.
+_CHAT_TEMPLATE_KWARGS_FIELD = "chat_template_kwargs"
 
 
 def _rejects_reasoning(detail: str) -> bool:
     """True when a 400 body is the server refusing the reasoning parameter."""
     low = (detail or "").lower()
     return _REASONING_FIELD in low or ("reasoning" in low and "unsupported" in low)
+
+
+def _rejects_chat_template_kwargs(detail: str) -> bool:
+    """True when a 400 body is the server refusing ``chat_template_kwargs``
+    or ``enable_thinking`` (e.g. an older server or strict Pydantic schema)."""
+    low = (detail or "").lower()
+    if _CHAT_TEMPLATE_KWARGS_FIELD in low or "enable_thinking" in low:
+        return True
+    if "chat_template" in low and any(
+        w in low
+        for w in (
+            "unknown",
+            "unsupported",
+            "extra",
+            "forbidden",
+            "not permitted",
+            "unexpected",
+            "unrecognized",
+            "invalid",
+        )
+    ):
+        return True
+    return False
+
+
+def _strip_enable_thinking(body: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of ``body`` with our injected ``enable_thinking`` removed.
+
+    Preserves any other caller-supplied keys inside ``chat_template_kwargs``;
+    drops the ``chat_template_kwargs`` key entirely when nothing else remains.
+    """
+    out = dict(body)
+    ctk = out.get(_CHAT_TEMPLATE_KWARGS_FIELD)
+    if isinstance(ctk, dict):
+        rest = {k: v for k, v in ctk.items() if k != "enable_thinking"}
+        if rest:
+            out[_CHAT_TEMPLATE_KWARGS_FIELD] = rest
+        else:
+            out.pop(_CHAT_TEMPLATE_KWARGS_FIELD, None)
+    return out
+
+
+_TIMING_KEYS = (
+    "prompt_per_second",
+    "predicted_per_second",
+    "cache_n",
+    "prompt_n",
+    "predicted_n",
+    "prompt_ms",
+    "predicted_ms",
+)
+_STATS_KEYS = (
+    "tokens_per_second",
+    "time_to_first_token",
+    "generation_time",
+    "prompt_tokens_per_second",
+    "decode_tokens_per_second",
+)
+
+
+def _finite_number(val: Any) -> int | float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    return val
+
+
+def _extract_engine_timings(data: Any) -> dict[str, Any] | None:
+    """Capture optional local-engine throughput/cache timings from llama.cpp
+    (top-level ``timings``) or LM Studio / OpenAI-compat (top-level ``stats``)
+    into ``response.extra["timings"]``, without modifying ``usage`` or
+    fabricating zeros."""
+    if not isinstance(data, dict):
+        return None
+    out: dict[str, Any] = {}
+    timings = data.get("timings")
+    if isinstance(timings, dict):
+        for k in _TIMING_KEYS:
+            v = _finite_number(timings.get(k))
+            if v is not None:
+                out[k] = v
+    stats = data.get("stats")
+    if isinstance(stats, dict):
+        for k in _STATS_KEYS:
+            v = _finite_number(stats.get(k))
+            if v is not None:
+                out.setdefault(k, v)
+    return out or None
+
+
 _COMPLETION_TOKENS_MODELS: set[tuple[str, str]] = set()
 #: Process-level memos for non-hosted OpenAI-compatible servers that reject
-#: ``stream_options`` or ``reasoning_effort`` with 400, avoiding a wasted
-#: 400 round-trip on every subsequent turn.
+#: ``stream_options``, ``reasoning_effort``, or ``chat_template_kwargs`` with
+#: 400, avoiding a wasted 400 round-trip on every subsequent turn.
 _NO_STREAM_OPTIONS_ENDPOINTS: set[str] = set()
 _NO_REASONING_MODELS: set[tuple[str, str]] = set()
+_NO_CHAT_TEMPLATE_KWARGS_MODELS: set[tuple[str, str]] = set()
 
 
 def _wants_completion_tokens(detail: str) -> bool:
@@ -277,6 +374,7 @@ class OpenAIAdapter(LLMAdapter):
         base_url: str | None = None,
         provider_name: str | None = None,
         reply_budget: Any = None,
+        complete_timeout_s: float | None = None,
     ) -> None:
         self.model = model
         self._api_key = api_key
@@ -290,6 +388,17 @@ class OpenAIAdapter(LLMAdapter):
         #: ``fleet-*`` node. ``None`` (every hosted provider: OpenAI, xAI,
         #: OpenRouter) keeps the fixed ``max_tokens`` byte for byte.
         self._reply_budget = reply_budget
+        #: v1.795.0: optional per-request read timeout override for
+        #: non-streaming ``complete()`` on MoE-offloaded local engines (e.g.
+        #: Strata). ``None`` leaves every existing adapter at httpx's 60.0 s.
+        self._complete_timeout_s: float | None = (
+            float(complete_timeout_s)
+            if isinstance(complete_timeout_s, (int, float))
+            and not isinstance(complete_timeout_s, bool)
+            and math.isfinite(float(complete_timeout_s))
+            and float(complete_timeout_s) > 0
+            else None
+        )
         #: Chat-completions endpoint — defaults to OpenAI's hosted API, but can be
         #: pointed at any OpenAI-compatible server (e.g. a local Ollama instance).
         self._endpoint = base_url or _ENDPOINT
@@ -370,6 +479,47 @@ class OpenAIAdapter(LLMAdapter):
         if smaller is None:
             return None
         return {**body, field: smaller}
+
+    def _apply_think_kw(self, body: dict[str, Any], think: bool | str | None) -> bool:
+        """Inject ``chat_template_kwargs: {"enable_thinking": <bool>}`` on
+        local budgeted endpoints when ``think`` is explicitly a bool.
+
+        Adds NOTHING for hosted/non-local endpoints (``_ENDPOINT`` or
+        ``self._reply_budget is None``), when ``think is None`` (or not a
+        bool), when memoized unsupported, or when the caller already set
+        ``enable_thinking``. Returns True iff this call injected
+        ``enable_thinking``.
+        """
+        if not isinstance(think, bool):
+            return False
+        if self._endpoint == _ENDPOINT or self._reply_budget is None:
+            return False
+        try:
+            if bool((self._reply_budget.facts(self.model) or {}).get("cloud")):
+                return False
+        except Exception:  # noqa: BLE001 — unknown facts never block injection
+            pass
+        if (self._endpoint, self.model) in _NO_CHAT_TEMPLATE_KWARGS_MODELS:
+            return False
+        if _CHAT_TEMPLATE_KWARGS_FIELD not in body:
+            body[_CHAT_TEMPLATE_KWARGS_FIELD] = {"enable_thinking": think}
+            return True
+        existing = body.get(_CHAT_TEMPLATE_KWARGS_FIELD)
+        if isinstance(existing, dict) and "enable_thinking" not in existing:
+            body[_CHAT_TEMPLATE_KWARGS_FIELD] = {**existing, "enable_thinking": think}
+            return True
+        return False
+
+    def _complete_kw(self) -> dict[str, Any]:
+        """Extra keywords for non-streaming ``client.post(...)`` when the
+        adapter opts into a wider read timeout (e.g. Strata MoE offloading).
+        Empty ``{}`` by default so hosted/standard adapters stay at 60.0 s and
+        mocked HTTP clients without a ``timeout`` parameter stay untouched."""
+        if self._complete_timeout_s is None:
+            return {}
+        import httpx  # lazy: keep import cost off the offline path
+
+        return {"timeout": httpx.Timeout(60.0, read=float(self._complete_timeout_s))}
 
     def _stream_kw(self) -> dict[str, Any]:
         """Extra keywords for ``client.stream(...)``: a budgeted (local)
@@ -550,6 +700,10 @@ class OpenAIAdapter(LLMAdapter):
             "input_tokens": int(usage.get("prompt_tokens", 0) or 0),
             "output_tokens": int(usage.get("completion_tokens", 0) or 0),
         }
+        extra: dict[str, Any] = {}
+        engine_timings = _extract_engine_timings(data)
+        if engine_timings:
+            extra["timings"] = engine_timings
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
@@ -558,6 +712,7 @@ class OpenAIAdapter(LLMAdapter):
             thinking=_reasoning_of(message),
             cut_calls=cut_calls,
             form_repaired=repaired,
+            extra=extra,
         )
 
     # -- ChatGPT (Codex) backend shaping -------------------------------------
@@ -883,11 +1038,12 @@ class OpenAIAdapter(LLMAdapter):
         tool_choice: str | dict | None = None,
         extra_body: dict | None = None,
         reasoning: str = "",
+        think: bool | str | None = None,
     ) -> LLMResponse:
         with self._own_work():
             return await self._complete_once(
                 system=system, messages=messages, tools=tools, response_format=response_format,
-                tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning,
+                tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning, think=think,
             )
 
     async def _complete_once(
@@ -900,6 +1056,7 @@ class OpenAIAdapter(LLMAdapter):
         tool_choice: str | dict | None = None,
         extra_body: dict | None = None,
         reasoning: str = "",
+        think: bool | str | None = None,
     ) -> LLMResponse:
         # Resolve the credential off the loop — for an OAuth provider this may
         # trigger a blocking token refresh that must not stall the event loop.
@@ -962,10 +1119,13 @@ class OpenAIAdapter(LLMAdapter):
         # ONE retry without it (below) — the answer beats the knob.
         if reasoning:
             body[_REASONING_FIELD] = reasoning
+        injected_ctk = self._apply_think_kw(body, think)
+        complete_kw = self._complete_kw()
         resp = await self._client().post(
             self._endpoint,
             headers=headers,
             json=body,
+            **complete_kw,
         )
         # Fail LOUDLY on an HTTP error instead of parsing it into a blank success:
         # a wrong key / bad model / rate-limit / expired token must raise so the
@@ -985,6 +1145,7 @@ class OpenAIAdapter(LLMAdapter):
                 self._endpoint,
                 headers=headers,
                 json=body,
+                **complete_kw,
             )
             status = getattr(resp, "status_code", 200)
         if (
@@ -1001,6 +1162,25 @@ class OpenAIAdapter(LLMAdapter):
                 self._endpoint,
                 headers=headers,
                 json=body,
+                **complete_kw,
+            )
+            status = getattr(resp, "status_code", 200)
+        if (
+            status == 400
+            and injected_ctk
+            and _rejects_chat_template_kwargs(_error_detail(resp))
+        ):
+            # v1.795.0: server rejected `chat_template_kwargs` / `enable_thinking`
+            # — memoize and retry cleanly without our injected field.
+            if self._should_memo_compat():
+                _NO_CHAT_TEMPLATE_KWARGS_MODELS.add((self._endpoint, self.model))
+            body = _strip_enable_thinking(body)
+            injected_ctk = False
+            resp = await self._client().post(
+                self._endpoint,
+                headers=headers,
+                json=body,
+                **complete_kw,
             )
             status = getattr(resp, "status_code", 200)
         if status == 400:
@@ -1017,6 +1197,7 @@ class OpenAIAdapter(LLMAdapter):
                     self._endpoint,
                     headers=headers,
                     json=body,
+                    **complete_kw,
                 )
                 status = getattr(resp, "status_code", 200)
         if status >= 400:
@@ -1080,13 +1261,14 @@ class OpenAIAdapter(LLMAdapter):
         tool_choice: str | dict | None = None,
         extra_body: dict | None = None,
         reasoning: str = "",
+        think: bool | str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """:meth:`_stream_once`, held as this computer's own work while it
         runs (next leaps 42-a, D-42.1: :meth:`_own_work`)."""
         with self._own_work():
             async with contextlib.aclosing(self._stream_once(
                 system=system, messages=messages, tools=tools, response_format=response_format,
-                tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning,
+                tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning, think=think,
             )) as frames:
                 async for frame in frames:
                     yield frame
@@ -1101,6 +1283,7 @@ class OpenAIAdapter(LLMAdapter):
         tool_choice: str | dict | None = None,
         extra_body: dict | None = None,
         reasoning: str = "",
+        think: bool | str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Real token streaming for every backend this adapter serves.
 
@@ -1170,6 +1353,7 @@ class OpenAIAdapter(LLMAdapter):
         # THE REASONING LEVEL (v1.263.0) — same contract as complete().
         if reasoning and (self._endpoint, self.model) not in _NO_REASONING_MODELS:
             body[_REASONING_FIELD] = reasoning
+        injected_ctk = self._apply_think_kw(body, think)
         if self._endpoint in _NO_STREAM_OPTIONS_ENDPOINTS:
             body.pop("stream_options", None)
         # Some local OpenAI-compat servers reject `stream_options` outright
@@ -1192,6 +1376,7 @@ class OpenAIAdapter(LLMAdapter):
         # server has told us which name it speaks).
         i = 0
         budget_retried = False  # v1.387.0: the budget retry happens ONCE
+        ctk_retried = False  # v1.795.0: chat_template_kwargs strip happens ONCE
         while i < len(attempts):
             attempt_body = attempts[i]
             async with self._client().stream(
@@ -1213,6 +1398,19 @@ class OpenAIAdapter(LLMAdapter):
                         self._remember_completion_tokens()
                         attempts[i + 1 :] = [
                             _swap_token_limit(b)
+                            for b in (attempt_body, *attempts[i + 1 :])
+                        ]
+                    elif (
+                        status == 400
+                        and injected_ctk
+                        and not ctk_retried
+                        and _rejects_chat_template_kwargs(_error_detail(resp))
+                    ):
+                        if self._should_memo_compat():
+                            _NO_CHAT_TEMPLATE_KWARGS_MODELS.add((self._endpoint, self.model))
+                        ctk_retried = True
+                        attempts[i + 1 :] = [
+                            _strip_enable_thinking(b)
                             for b in (attempt_body, *attempts[i + 1 :])
                         ]
                     elif status == 400 and not budget_retried:
@@ -1270,6 +1468,7 @@ class OpenAIAdapter(LLMAdapter):
         finish_reason: str | None = None
         usage: dict[str, Any] = {}
         timings: dict[str, Any] | None = None
+        stats: dict[str, Any] | None = None
         saw_sse = False
         raw_tail: list[str] = []  # non-SSE body lines (the fallback below)
         text_loop = StreamRepetitionDetector()
@@ -1299,6 +1498,9 @@ class OpenAIAdapter(LLMAdapter):
             t = chunk.get("timings")
             if isinstance(t, dict):
                 timings = t
+            st = chunk.get("stats")
+            if isinstance(st, dict):
+                stats = st
             choices = chunk.get("choices") or []
             if not choices:
                 # v1.387.0 review: a server (a LiteLLM proxy whose upstream
@@ -1403,6 +1605,8 @@ class OpenAIAdapter(LLMAdapter):
         }
         if timings is not None:
             data["timings"] = timings
+        if stats is not None:
+            data["stats"] = stats
         final = self._note_reuse(self._parse(data), data)
         if repetition_aborted:
             final.extra["repetition_aborted"] = True

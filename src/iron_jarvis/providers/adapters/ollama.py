@@ -473,6 +473,7 @@ class OllamaAdapter(OpenAIAdapter):
                     tool_choice=tool_choice,
                     extra_body=extra_body,
                     reasoning=reasoning,
+                    think=think,
                 )
             return await self._complete_native(
                 system=system,
@@ -528,6 +529,7 @@ class OllamaAdapter(OpenAIAdapter):
                 tool_choice=tool_choice,
                 extra_body=extra_body,
                 reasoning=reasoning,
+                think=think,
             )
         if status == 400 and "think" in body and _rejects_think(_error_detail(resp)):
             if self._should_memo_compat():
@@ -574,6 +576,7 @@ class OllamaAdapter(OpenAIAdapter):
                         tool_choice=tool_choice,
                         extra_body=extra_body,
                         reasoning=reasoning,
+                        think=think,
                     )
                 ) as frames:
                     async for frame in frames:
@@ -664,6 +667,7 @@ class OllamaAdapter(OpenAIAdapter):
                 tool_choice=tool_choice,
                 extra_body=extra_body,
                 reasoning=reasoning,
+                think=think,
             ):
                 yield frame
 

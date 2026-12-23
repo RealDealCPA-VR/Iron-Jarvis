@@ -822,10 +822,16 @@ _HARMONY_FINAL_PREFIXES: tuple[str, ...] = (
     _HARMONY_FINAL,
 )
 #: ``(open_tag, close_tag, is_harmony)`` — leading reasoning block formats.
+#: Longer prefixes (e.g. ``<|channel>thought\n``) precede shorter prefixes
+#: (``<|channel>thought``) so both ``split_think_text`` and ``ThinkSplitter``
+#: consume the trailing newline cleanly without leaking it into thought text.
 _THINK_PAIRS: tuple[tuple[str, str, bool], ...] = (
     ("<think>", "</think>", False),
     ("<thought>", "</thought>", False),
     ("<reasoning>", "</reasoning>", False),
+    ("<|thought|>", "<|/thought|>", False),
+    ("<|channel>thought\n", "<channel|>", False),
+    ("<|channel>thought", "<channel|>", False),
     ("<|channel|>analysis<|message|>", _HARMONY_END, True),
     ("<|start|>assistant<|channel|>analysis<|message|>", _HARMONY_END, True),
 )
@@ -898,13 +904,21 @@ class ThinkSplitter:
             body = self._buf.lstrip()
             if not body:
                 return out
+            # Wait if ``body`` could still become a LONGER opening tag in
+            # ``_THINK_PAIRS`` (e.g. ``<|channel>thought`` waiting to see if
+            # the next char is ``\n`` for ``<|channel>thought\n``), so
+            # character-by-character streaming matches ``split_think_text``
+            # byte for byte.
+            if any(
+                len(o) > len(body) and o.startswith(body)
+                for o, _c, _h in _THINK_PAIRS
+            ):
+                return out
             matched = next(
                 ((o, c, h) for o, c, h in _THINK_PAIRS if body.startswith(o)),
                 None,
             )
             if matched is None:
-                if any(o.startswith(body) for o, _c, _h in _THINK_PAIRS):
-                    return out  # still a valid prefix of an opening tag
                 self._state = "answer"
                 held, self._buf = self._buf, ""
                 self._emit_answer(held, out)
@@ -989,11 +1003,46 @@ class ThinkSplitter:
             body = held.lstrip()
             return [("text", body)] if body else []
         if self._state == "start":
+            # A prefix held while waiting for a longer opening tag may itself
+            # already be a complete opening tag at EOF (e.g. bare
+            # ``<|channel>thought``); match ``split_think_text`` byte for byte.
+            body = held.lstrip()
+            matched = next(
+                ((o, c, h) for o, c, h in _THINK_PAIRS if body.startswith(o)),
+                None,
+            )
+            if matched is not None:
+                self._state = "think"
+                rest = body[len(matched[0]):]
+                return [("thinking", rest)] if rest else []
             # Never became a block: what was held is the answer (whitespace,
             # or a lone "<thi" the model really wrote).
             self._state = "answer"
             return [("text", held)]
         return []
+
+
+def think_kw_for(fn: Any, think: bool | str | None) -> dict[str, Any]:
+    """Return ``{"think": think}`` only when ``think`` is explicitly set AND
+    ``fn`` accepts a ``think`` keyword (or ``**kwargs``).
+
+    Keeps fake test routers and adapters that predate ``think`` free of
+    ``TypeError`` while letting background/utility callers disable thinking on
+    local OpenAI-compatible and Ollama servers cleanly.
+    """
+    if think is None or fn is None:
+        return {}
+    try:
+        import inspect
+
+        sig = inspect.signature(fn)
+        if "think" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return {"think": think}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
 
 
 def _with_split_thinking(response: Any) -> Any:
@@ -2760,21 +2809,9 @@ class ModelRouter:
     @staticmethod
     def _think_kw(adapter: Any, think: bool | str | None) -> dict[str, Any]:
         """Forward ``think`` only when explicitly set AND supported by the
-        adapter (e.g. :class:`OllamaAdapter`), keeping every other adapter and
-        test double byte-identical."""
-        if think is None:
-            return {}
-        try:
-            import inspect
-
-            sig = inspect.signature(adapter.complete)
-            if "think" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                return {"think": think}
-        except Exception:  # noqa: BLE001
-            pass
-        return {}
+        adapter (e.g. :class:`OllamaAdapter`, :class:`OpenAIAdapter`), keeping
+        every other adapter and test double byte-identical."""
+        return think_kw_for(getattr(adapter, "complete", None), think)
 
     async def _timed_complete(
         self,
@@ -3186,7 +3223,8 @@ class ModelRouter:
                 ):
                     try:
                         response = await self._timed_complete(
-                            alt, system=system, messages=messages, tools=tools
+                            alt, system=system, messages=messages, tools=tools,
+                            think=think,
                         )
                         self.health.record_success(alt.provider)
                         await self.event_bus.publish(
@@ -3253,7 +3291,8 @@ class ModelRouter:
                         continue
                     try:
                         response = await self._timed_complete(
-                            alt, system=system, messages=messages, tools=tools
+                            alt, system=system, messages=messages, tools=tools,
+                            think=think,
                         )
                         self.health.record_success(alt.provider)
                         await self.event_bus.publish(
@@ -3342,17 +3381,7 @@ class ModelRouter:
         :meth:`_timed_complete`) it is a single straight pass-through."""
         # v1.263.0: the level rides only when set (byte-identical otherwise).
         _kw: dict[str, Any] = {"reasoning": reasoning} if reasoning else {}
-        if think is not None:
-            try:
-                import inspect
-
-                sig = inspect.signature(adapter.stream)
-                if "think" in sig.parameters or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                ):
-                    _kw["think"] = think
-            except Exception:  # noqa: BLE001
-                pass
+        _kw.update(think_kw_for(getattr(adapter, "stream", None), think))
         # v1.323.0: every attempt's frames go through the `<think>` splitter
         # (a fresh one per attempt), and only an ANSWER frame commits the
         # attempt — a `thinking` frame is display-only (`_is_answer_frame`).
@@ -3762,7 +3791,7 @@ class ModelRouter:
                 try:
                     async for frame in self._stream_one(
                         alt, system=system, messages=messages, tools=tools,
-                        deadline=deadline, retry=False,
+                        deadline=deadline, retry=False, think=think,
                     ):
                         if not moved:
                             moved = True
@@ -3830,7 +3859,7 @@ class ModelRouter:
                 try:
                     async for frame in self._stream_one(
                         alt, system=system, messages=messages, tools=tools,
-                        deadline=deadline, retry=False,
+                        deadline=deadline, retry=False, think=think,
                     ):
                         if not moved:
                             moved = True

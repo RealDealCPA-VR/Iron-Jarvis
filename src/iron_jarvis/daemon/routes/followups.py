@@ -334,6 +334,8 @@ def register(app: FastAPI, d) -> None:
 
         bound = asyncio.timeout(FOLLOWUP_TIMEOUT_S)
         try:
+            from ...providers.router import think_kw_for
+
             async with bound:
                 with _egress.local_only_scope(local_only):
                     route = await router.complete(
@@ -349,6 +351,7 @@ def register(app: FastAPI, d) -> None:
                         # then, so a router double that predates the knob
                         # sees the call it always saw).
                         **({"pin": True} if local_only else {}),
+                        **think_kw_for(router.complete, False),
                     )
         except asyncio.CancelledError:
             raise

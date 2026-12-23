@@ -15,7 +15,19 @@ import type { Tone } from "@/components/ui";
 export type FleetStatus = "online" | "offline" | "not-probeable" | "unknown";
 
 /** Server flavour. Kept open-ended — the daemon may learn new kinds. */
-export type FleetKind = "ollama" | "vllm" | "litellm" | "openai" | string;
+export type FleetKind =
+  | "ollama"
+  | "vllm"
+  | "litellm"
+  | "lmstudio"
+  | "llamacpp"
+  | "omlx"
+  | "tensorfold"
+  | "strata"
+  | "openai"
+  | "openai-compat"
+  | "unknown"
+  | string;
 
 export interface FleetNode {
   id: string;
@@ -439,6 +451,10 @@ const KIND_LABELS: Record<string, string> = {
   // Next leaps 43-c: told apart by their own lists of models.
   lmstudio: "LM Studio",
   llamacpp: "llama.cpp",
+  // v1.795.0: first-class OpenAI-compatible local engines.
+  omlx: "oMLX",
+  tensorfold: "TensorFold",
+  strata: "Strata",
   // v1.329.0: the words the endpoint form's Server type uses.
   openai: "OpenAI-compatible",
   "openai-compat": "OpenAI-compatible",
@@ -505,6 +521,9 @@ const KIND_TONES: Record<string, Tone> = {
   litellm: "amber",
   lmstudio: "violet",
   llamacpp: "cyan",
+  omlx: "violet",
+  tensorfold: "cyan",
+  strata: "cyan",
   openai: "slate",
   "openai-compat": "slate",
 };
