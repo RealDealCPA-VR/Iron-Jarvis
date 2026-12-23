@@ -4884,14 +4884,15 @@ export function HarnessSession({
         ) : null}
 
         {/* --------------------------------------------- the dock + composer */}
-        <div className={`relative shrink-0 px-1 pb-1 ${HARNESS_COLUMN}`}>
+        <div className={`shrink-0 px-1 pb-1 ${HARNESS_COLUMN}`}>
+          <div className="relative">
           {scrolledUp ? (
             <button
               type="button"
               data-testid="harness-jump-to-latest"
               onClick={jumpToLatest}
               title="Scroll to the latest message"
-              className="absolute bottom-full left-1/2 z-10 mb-2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.1] bg-ink-850/95 px-3 py-1 text-[12px] text-zinc-300 backdrop-blur transition-colors hover:border-white/[0.16] hover:bg-ink-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+              className="absolute bottom-full left-1/2 z-10 mb-2 flex max-w-full -translate-x-1/2 items-center gap-1.5 truncate whitespace-nowrap rounded-full border border-white/[0.1] bg-ink-850/95 px-3 py-1 text-[12px] text-zinc-300 backdrop-blur transition-colors motion-reduce:transition-none hover:border-white/[0.16] hover:bg-ink-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
             >
               <ChevronDown size={13} aria-hidden="true" /> Jump to latest
             </button>
@@ -5334,6 +5335,7 @@ export function HarnessSession({
               onMove={moveToFolder}
             />
           ) : null}
+          </div>
         </div>
       </section>
 

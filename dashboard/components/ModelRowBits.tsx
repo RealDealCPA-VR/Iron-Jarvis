@@ -84,6 +84,15 @@ export function modelTitle(
  *  that bill per use, and it never stands in for a pick that does not. The
  *  row under "cloud · on your plan" used to say only "uses credits", so the
  *  menu and the rule disagreed; it now says it in the menu's own words. */
+/** True when `name` already carries `${sizeB}B` (e.g. "qwen3:8b", "Qwen 3 32B",
+ *  "mistral-7b-instruct"), so we don't print a redundant `8B` badge beside it. */
+function nameMentionsSize(name: string, sizeB: number): boolean {
+  if (!name) return false;
+  const tag = Number.isInteger(sizeB) ? String(sizeB) : String(sizeB).replace(/\.0+$/, "");
+  const esc = tag.replace(/\./g, "\\.");
+  return new RegExp(`(^|[^0-9])${esc}b($|[^a-z0-9])`, "i").test(name);
+}
+
 export function ModelRowChips({ m }: { m: RowFacts }) {
   const ctx =
     typeof m.context_window === "number" && Number.isFinite(m.context_window) && m.context_window > 0
@@ -94,8 +103,14 @@ export function ModelRowChips({ m }: { m: RowFacts }) {
   const localRoom = isLocal && ctx !== null && !big ? ctx : null;
   const loaded = m.loaded === true;
   const noTools = m.tool_use === false;
-  const sizeB =
+  const rawSizeB =
     isLocal && typeof m.size_b === "number" && Number.isFinite(m.size_b) && m.size_b > 0 ? m.size_b : null;
+  const sizeB =
+    rawSizeB !== null &&
+    !nameMentionsSize(String(m.label || ""), rawSizeB) &&
+    !nameMentionsSize(String(m.model || ""), rawSizeB)
+      ? rawSizeB
+      : null;
   const credits = m.usage_credits === true;
   if (!big && !credits && !loaded && !noTools && localRoom === null && sizeB === null) return null;
   return (

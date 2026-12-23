@@ -771,7 +771,7 @@ export function ModelMenu({
   // empty box opens on the last three picks. Both are read when the menu
   // opens, never per keystroke of the composer (S-05).
   const [filter, setFilter] = useState("");
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
   // Each opening starts from an empty box, no open panel and the last picks.
   // Reset WHILE RENDERING the opening (React's "adjust state when a prop
@@ -784,7 +784,7 @@ export function ModelMenu({
     setOpenedFor(open);
     if (open) {
       setFilter("");
-      setActiveIdx(0);
+      setActiveIdx(null);
       setSub(null);
       setRecent(readRecentModels());
     }
@@ -792,7 +792,7 @@ export function ModelMenu({
 
   // Keep the keyboard-highlighted search result scrolled into view.
   useEffect(() => {
-    if (!open || !filter.trim()) return;
+    if (!open || !filter.trim() || activeIdx === null) return;
     const el = menuRef.current?.querySelector<HTMLElement>('[data-testid="model-match"][data-active="true"]');
     el?.scrollIntoView?.({ block: "nearest" });
   }, [open, filter, activeIdx]);
@@ -1424,7 +1424,7 @@ export function ModelMenu({
               value={filter}
               onChange={(e) => {
                 setFilter(e.target.value);
-                setActiveIdx(0);
+                setActiveIdx(null);
               }}
               onKeyDown={(e) => {
                 // Enter that finishes an IME word is the IME's, not a pick.
@@ -1432,24 +1432,24 @@ export function ModelMenu({
                 const count = companies ? companyMatches.length : matches.length;
                 if (e.key === "ArrowDown" && filter.trim() && count > 0) {
                   e.preventDefault();
-                  setActiveIdx((i) => (i + 1) % count);
+                  setActiveIdx((i) => ((i ?? 0) + 1) % count);
                   return;
                 }
                 if (e.key === "ArrowUp" && filter.trim() && count > 0) {
                   e.preventDefault();
-                  setActiveIdx((i) => (i - 1 + count) % count);
+                  setActiveIdx((i) => ((i ?? 0) - 1 + count) % count);
                   return;
                 }
                 if (companies && e.key === "Enter") {
                   // v1.376.0 + v1.791.0: the highlighted harness match (default 0).
-                  const idx = Math.min(activeIdx, Math.max(0, companyMatches.length - 1));
+                  const idx = Math.min(activeIdx ?? 0, Math.max(0, companyMatches.length - 1));
                   const hit = companyMatches[idx];
                   if (hit) {
                     e.preventDefault();
                     if (!matchBlocked(hit)) pick(hit.value, hit.account?.id);
                   }
                 } else if (e.key === "Enter" && matches.length > 0) {
-                  const idx = Math.min(activeIdx, matches.length - 1);
+                  const idx = Math.min(activeIdx ?? 0, matches.length - 1);
                   const hit = matches[idx];
                   if (hit) {
                     e.preventDefault();
@@ -1473,7 +1473,11 @@ export function ModelMenu({
                   <p className="px-2.5 py-1.5 text-[12px] text-zinc-500">No model matches.</p>
                 ) : (
                   companyMatches.map((m, idx) =>
-                    matchRow(m, "model-match", idx === Math.min(activeIdx, companyMatches.length - 1)),
+                    matchRow(
+                      m,
+                      "model-match",
+                      activeIdx !== null && idx === Math.min(activeIdx, companyMatches.length - 1),
+                    ),
                   )
                 )
               ) : filter.trim() ? (
@@ -1482,7 +1486,7 @@ export function ModelMenu({
                 ) : (
                   matches.map((m, idx) => {
                     const v = `${m.provider}::${m.model}`;
-                    const active = idx === Math.min(activeIdx, matches.length - 1);
+                    const active = activeIdx !== null && idx === Math.min(activeIdx, matches.length - 1);
                     return (
                       <button
                         key={`match-${v}`}
@@ -1492,8 +1496,8 @@ export function ModelMenu({
                         onClick={() => pick(v)}
                         disabled={m.available === false}
                         title={m.available === false ? `${modelGroupName(m)} isn't connected` : undefined}
-                        className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-45 ${
-                          active ? "bg-white/[0.08]" : ""
+                        className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-45${
+                          active ? " bg-white/[0.08]" : ""
                         } ${chosen === v ? "text-accent-soft" : "text-zinc-300"}`}
                       >
                         <span className="min-w-0 truncate" title={modelTitle(m, models)}>

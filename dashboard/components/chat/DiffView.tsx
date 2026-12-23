@@ -608,8 +608,8 @@ export function UnifiedRows({
   };
   let hunks = -1;
   const lineCls = wrap
-    ? "min-w-0 flex-1 whitespace-pre-wrap break-words pr-3 text-zinc-200"
-    : "min-w-0 flex-1 whitespace-pre pr-3 text-zinc-200";
+    ? "min-w-0 flex-1 whitespace-pre-wrap break-words pr-3 text-zinc-300"
+    : "min-w-0 flex-1 whitespace-pre pr-3 text-zinc-300";
   return (
     <div
       data-testid="diff-unified"
@@ -661,8 +661,8 @@ function SplitCell({
   if (!row) return <div className="min-w-0 bg-white/[0.02]" data-side={side} />;
   const n = side === "left" ? row.oldNo : row.newNo;
   const textCls = wrap
-    ? "min-w-0 flex-1 whitespace-pre-wrap break-words pr-3 text-zinc-200"
-    : "min-w-0 flex-1 overflow-x-auto whitespace-pre pr-3 text-zinc-200";
+    ? "min-w-0 flex-1 whitespace-pre-wrap break-words pr-3 text-zinc-300"
+    : "min-w-0 flex-1 overflow-x-auto whitespace-pre pr-3 text-zinc-300";
   return (
     <div data-side={side} data-kind={row.kind} className={`flex min-w-0 ${lineTone(row.kind)}`}>
       <Num n={n} press={numPress(linePress, row, side === "left" ? "old" : "new", stop)} />

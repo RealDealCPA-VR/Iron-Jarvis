@@ -533,6 +533,12 @@ export const PHASE_LABEL: Readonly<Record<string, string>> = {
   running: "Working…",
   verifying: "Checking its work…",
   assembling: "Writing up the result…",
+};
+
+/** v1.791.0 (Phase 3): extra turn-prep & local-model activity labels consulted
+ *  by `phaseLabel()`, kept separate from the 4 agent-run phases pinned in
+ *  `PHASE_LABEL`. */
+export const EXTRA_PHASE_LABEL: Readonly<Record<string, string>> = {
   recalling: "Checking memory…",
   reading_files: "Reading files…",
   summarizing: "Summarizing earlier turns…",
@@ -545,7 +551,7 @@ export const PHASE_LABEL: Readonly<Record<string, string>> = {
 };
 
 export function phaseLabel(phase: string): string {
-  return PHASE_LABEL[phase] ?? phase;
+  return PHASE_LABEL[phase] ?? EXTRA_PHASE_LABEL[phase] ?? phase;
 }
 
 /**

@@ -652,18 +652,25 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
         m["reasoning"] = list(reasoning_levels(prov, model_id))
         # v1.424.0 (D8) + v1.791.0 (Phase 3): local/endpoint rows carry
         # per-model capability (`tool_use`/`vision`), non-blocking cached
-        # `loaded` state from the fleet sampler, and `context_window` —
-        # strictly BEFORE `reasoning_default`, which stays LAST on every row.
-        if prov.startswith("fleet-") or prov in ("ollama", "custom"):
+        # `loaded` state from the fleet sampler (omitted when unloaded/unknown),
+        # and `context_window` (omitted when unknown) — strictly BEFORE
+        # `reasoning_default`, which stays LAST on every row.
+        if prov.startswith("fleet-"):
             view = _model_capability(prov, model_id)
             m["tool_use"] = view.get("tool_use")
             m["vision"] = view.get("vision")
-            m["loaded"] = _cached_loaded(prov, model_id)
-            m["context_window"] = _cached_context_window(prov, model_id, m.get("context_window"))
-        else:
-            ctx_win = _cached_context_window(prov, model_id, m.get("context_window"))
-            if ctx_win is not None:
-                m["context_window"] = ctx_win
+        elif prov in ("ollama", "custom"):
+            view = _model_capability(prov, model_id)
+            if view.get("tool_use") is not None:
+                m["tool_use"] = view.get("tool_use")
+            if view.get("vision") is not None:
+                m["vision"] = view.get("vision")
+        if prov.startswith("fleet-") or prov in ("ollama", "custom"):
+            if _cached_loaded(prov, model_id):
+                m["loaded"] = True
+        ctx_win = _cached_context_window(prov, model_id, m.get("context_window"))
+        if ctx_win is not None:
+            m["context_window"] = ctx_win
         # v1.330.0: the level that model runs at when NOTHING is sent ("" =
         # unknown, never a guess), so the chip can say it with no pick. A
         # keyless API provider served through a CLI runs on that CLI's own

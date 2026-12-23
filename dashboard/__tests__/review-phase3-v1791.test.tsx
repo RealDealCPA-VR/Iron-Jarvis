@@ -106,7 +106,7 @@ vi.mock("@/components/settings/MaintenanceTools", () => ({
   },
 }));
 
-import { PHASE_LABEL, phaseLabel } from "@/lib/stepWords";
+import { EXTRA_PHASE_LABEL, PHASE_LABEL, phaseLabel } from "@/lib/stepWords";
 import { turnUsageFrom } from "@/lib/types";
 import { ThinkingDisclosure } from "@/components/chat/ThinkingDisclosure";
 import { harnessKeyAction, harnessKeysHint } from "@/lib/harnessKeys";
@@ -157,7 +157,8 @@ afterEach(() => {
  * Track 1 — Live Activity, Local-Model Phases, Ollama Telemetry & Thinking
  * ========================================================================= */
 describe("Track 1 — live activity, local-model phases, telemetry & ThinkingDisclosure", () => {
-  it("PHASE_LABEL defines every PrepStep and local-model phase cleanly", () => {
+  it("PHASE_LABEL keeps the 4 agent-run phases while phaseLabel covers every PrepStep and local-model phase cleanly", () => {
+    expect(Object.keys(PHASE_LABEL).sort()).toEqual(["assembling", "planning", "running", "verifying"]);
     for (const key of [
       "recalling",
       "reading_files",
@@ -169,8 +170,8 @@ describe("Track 1 — live activity, local-model phases, telemetry & ThinkingDis
       "writing",
       "checking",
     ]) {
-      expect(PHASE_LABEL[key]).toBeTruthy();
-      expect(phaseLabel(key)).toBe(PHASE_LABEL[key]);
+      expect(EXTRA_PHASE_LABEL[key]).toBeTruthy();
+      expect(phaseLabel(key)).toBe(EXTRA_PHASE_LABEL[key]);
     }
     expect(phaseLabel("loading_model")).toBe("Loading model…");
     expect(phaseLabel("reading_conversation")).toBe("Reading conversation…");
@@ -236,11 +237,11 @@ describe("Track 2 — unified composer keybindings", () => {
  * Track 3 — Model Picker & Local Capability Visibility
  * ========================================================================= */
 describe("Track 3 — ModelRowChips local badges & ModelMenu keyboard navigation", () => {
-  it("renders Loaded dot, no tools badge, <1M room, and size_b for local rows only", () => {
+  it("renders Loaded dot, no tools badge, <1M room, and size_b only when not already in model name", () => {
     const { rerender } = render(
       <ModelRowChips
         m={{
-          model: "qwen3:32b",
+          model: "my-local-coder",
           kind: "local",
           loaded: true,
           tool_use: false,
@@ -253,6 +254,10 @@ describe("Track 3 — ModelRowChips local badges & ModelMenu keyboard navigation
     expect(screen.getByTestId("model-no-tools").textContent).toBe("no tools");
     expect(screen.getByTestId("model-context-room").textContent).toBe("32k");
     expect(screen.getByTestId("model-size-b").textContent).toBe("32B");
+
+    // Local model whose name already carries its size suppresses redundant size_b chip.
+    rerender(<ModelRowChips m={{ model: "qwen3:8b", kind: "local", size_b: 8 }} />);
+    expect(screen.queryByTestId("model-size-b")).toBeNull();
 
     // Non-local <1M model stays quiet (preserving chat-words-v13560 contract).
     rerender(<ModelRowChips m={{ model: "haiku", context_window: 200_000 }} />);

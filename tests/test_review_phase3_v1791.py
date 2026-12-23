@@ -149,6 +149,7 @@ async def test_get_models_attaches_local_capabilities_before_reasoning_default(a
         "iron_jarvis.providers.cli_detect.detect_cli_providers",
         lambda configured=None: [
             SimpleNamespace(provider="ollama", model="qwen3:32b", name="Qwen 3 32B", available=True),
+            SimpleNamespace(provider="ollama", model="llama3:8b", name="Llama 3 8B", available=True),
         ],
     )
 
@@ -157,6 +158,7 @@ async def test_get_models_attaches_local_capabilities_before_reasoning_default(a
     models = body.get("models") or []
     assert models, "expected non-empty /models catalog"
     found_local = False
+    found_unprobed = False
     for row in models:
         assert list(row)[-1] == "reasoning_default", f"reasoning_default must be LAST on {row}"
         if row.get("provider") == "openai":
@@ -170,7 +172,13 @@ async def test_get_models_attaches_local_capabilities_before_reasoning_default(a
             assert keys.index("loaded") < keys.index("reasoning_default")
             assert keys.index("context_window") < keys.index("reasoning_default")
             assert keys.index("tool_use") < keys.index("reasoning_default")
+        if row.get("provider") == "ollama" and row.get("model") == "llama3:8b":
+            found_unprobed = True
+            assert "loaded" not in row
+            assert "context_window" not in row
+            assert "tool_use" not in row
     assert found_local, "expected injected local ollama model in GET /models"
+    assert found_unprobed, "expected unprobed local ollama model in GET /models"
 
 
 # --------------------------------------------------------------------------- #

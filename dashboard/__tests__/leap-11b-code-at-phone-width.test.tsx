@@ -110,13 +110,16 @@ describe("W1: the coding view opens on a paired phone", () => {
 });
 
 describe("W2: nothing pans sideways at 375 px", () => {
-  it("the diff folds to one column below md and its lines wrap", () => {
+  it("the diff folds to one column below md and contains long lines inside overflow-x-auto or wrap", () => {
+    // v1.791.0 (Phase 3 Track 5): diffs default to horizontal scrolling inside
+    // their own overflow-x-auto box (so the page itself never pans sideways at
+    // 375 px) with optional Wrap (whitespace-pre-wrap break-words) and Unified/Split toggles.
     const src = read("components/chat/DiffView.tsx");
-    expect(src).toMatch(/data-testid="diff-split" className="hidden md:block"/);
-    expect(src).toMatch(/data-testid="diff-unified"\n\s*className=\{always \? "" : "md:hidden"\}/);
-    const lines = classes(src).filter((c) => c.includes("whitespace-pre"));
-    expect(lines.length).toBeGreaterThanOrEqual(2);
-    for (const c of lines) expect(c).toMatch(/\bbreak-all\b/);
+    expect(src).toMatch(/data-testid="diff-split"[\s\S]*?className=\{always \? "block" : "hidden md:block"\}/);
+    expect(src).toMatch(/data-testid="diff-unified"[\s\S]*?always \? "" : "md:hidden"[\s\S]*?wrap \? "" : "overflow-x-auto"/);
+    const wrapped = [...src.matchAll(/"([^"]*whitespace-pre-wrap[^"]*)"/g)].map((m) => m[1]);
+    expect(wrapped.length).toBeGreaterThanOrEqual(2);
+    for (const c of wrapped) expect(c).toMatch(/\bbreak-(words|all)\b/);
   });
 
   it("the file list is one column that can shrink to the screen", () => {

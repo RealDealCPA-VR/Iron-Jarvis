@@ -823,7 +823,7 @@ function withEditorPress(
           data-testid="step-view-diff"
           onClick={() => onViewDiff(jumpTarget)}
           title="Jump to this file in Changes"
-          className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 opacity-0 transition-opacity hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 group-hover/step:opacity-100 [@media(hover:none)]:opacity-100"
+          className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 opacity-0 transition-opacity motion-reduce:transition-none hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 group-hover/step:opacity-100 [@media(hover:none)]:opacity-100"
         >
           View diff
         </button>

@@ -175,7 +175,9 @@ describe("one scrolling review", () => {
     for (const i of [0, 1, 2]) {
       expect(screen.getByTestId(`review-rows-${i}`)).toBeInTheDocument();
     }
-    expect(within(screen.getByTestId("review-rows-0")).getByText("b = 3")).toBeInTheDocument();
+    // v1.791.0 (Phase 3): intraLineDiff highlights changed word spans inside
+    // paired removed/added lines ("b = " + <span>3</span>), so verify textContent.
+    expect(screen.getByTestId("review-rows-0")).toHaveTextContent("b = 3");
     expect(within(screen.getByTestId("review-rows-1")).getByText("two")).toBeInTheDocument();
     expect(screen.queryByTestId("diff-view")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();

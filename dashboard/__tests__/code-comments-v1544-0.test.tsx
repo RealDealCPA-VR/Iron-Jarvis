@@ -1561,7 +1561,7 @@ describe("a line, or a range of lines", () => {
         '<span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums text-zinc-600">10</span>' +
         '<span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums text-zinc-600">10</span>' +
         '<span class="w-4 shrink-0 select-none"><span> </span></span>' +
-        '<span class="min-w-0 flex-1 whitespace-pre pr-3 text-zinc-200">a</span></div>',
+        '<span class="min-w-0 flex-1 whitespace-pre pr-3 text-zinc-300">a</span></div>',
     );
     expect(own.container.querySelector("button")).toBeNull();
     expect(own.container.querySelector("[data-line-press], [role='button'], [tabindex]")).toBeNull();
