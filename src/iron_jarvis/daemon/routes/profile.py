@@ -68,12 +68,61 @@ def register(app: FastAPI, d) -> None:
 
     @app.put("/profile")
     def put_profile(body: ProfileBody) -> dict[str, Any]:
-        return _payload(ProfileStore(d.platform.engine).save(body.values or {}))
+        from ...profile.store import _BOOLS as _PROFILE_BOOLS
+        from ...settings import schema as _schema
+        from ...settings.writer import SettingError
+        from .settings import config_writer
+
+        store = ProfileStore(d.platform.engine)
+        current = store.get()
+        raw = body.values or {}
+        schema_vals: dict[str, Any] = {}
+        for k, v in raw.items():
+            full_key = f"profile.{k}"
+            if full_key not in _schema.BY_KEY:
+                continue
+            if k in _PROFILE_BOOLS:
+                cand: Any = bool(v)
+                cur_val: Any = bool(getattr(current, k, False))
+            else:
+                cand = str("" if v is None else v).strip()
+                cur_val = str(getattr(current, k, "") or "").strip()
+            # Full-object saves from /you send unchanged fields alongside the
+            # edited one; skipping unchanged values avoids rejecting unrelated
+            # edits due to pre-existing legacy language/formatting_rules rows.
+            if cand == cur_val:
+                continue
+            schema_vals[full_key] = cand
+
+        change = None
+        if schema_vals:
+            try:
+                change = config_writer(d).apply(schema_vals, actor="you_page")
+            except SettingError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        out = _payload(store.get())
+        if change is not None and change.action_id:
+            out["action_id"] = change.action_id
+        return out
 
     @app.post("/profile/accessibility")
     def post_accessibility(body: ProfileAccessibilityBody) -> dict[str, Any]:
+        from ...settings.writer import SettingError
+        from .settings import config_writer
+
         store = ProfileStore(d.platform.engine)
-        return _payload(store.apply_accessibility(body.mode or ""))
+        vals = store.accessibility_values(body.mode or "")
+        try:
+            change = config_writer(d).apply(
+                {f"profile.{k}": v for k, v in vals.items()},
+                actor="you_page",
+            )
+        except SettingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        out = _payload(store.get())
+        if change.action_id:
+            out["action_id"] = change.action_id
+        return out
 
     # --- Train Jarvis on me (v1.145.0) ------------------------------------- #
 

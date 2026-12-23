@@ -293,6 +293,18 @@ def config_writer(d):
     return w
 
 
+def credential_store(d):
+    """THE credential store for this daemon (``platform.credential_store``),
+    sharing one lock across secure cards, Connections, Secrets and Undo."""
+    from ...settings.credentials import CredentialStore
+
+    s = getattr(d.platform, "credential_store", None)
+    if s is None:
+        s = CredentialStore(d)
+        d.platform.credential_store = s
+    return s
+
+
 def diagnostics_snapshot(d_or_platform) -> dict[str, Any]:
     """The body of ``GET /diagnostics`` (never raises), lifted to module level
     in v1.344.0 so the ``app_health`` tool (``tools/selfcare.py``) and the
@@ -422,7 +434,7 @@ def register(app: FastAPI, d) -> None:
         row keeps, so the line under the reply lists it and its Undo all puts
         it back. A save without them (Connections, the chat box's paste
         guard) belongs to no reply, as before."""
-        from ...settings.credentials import CredentialError, CredentialStore, card_stamp
+        from ...settings.credentials import CredentialError, card_stamp
 
         try:
             body = await request.json()
@@ -432,7 +444,7 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail="send {name, value}")
         stamp = card_stamp(body.get("turn_id"), body.get("thread_id"))
         try:
-            return await asyncio.to_thread(CredentialStore(d).store, body["name"], body["value"], stamp=stamp)
+            return await asyncio.to_thread(credential_store(d).store, body["name"], body["value"], stamp=stamp)
         except CredentialError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1147,13 +1159,13 @@ def register(app: FastAPI, d) -> None:
             # default; a pasted key keeps the table's model.
             model = promote_model(d, name)
 
-        cfg = d.platform.config
         with use_model_lock:
             if not default_is_mock(d.platform):
                 return already_chose()
-            cfg.default_provider = target
-            cfg.default_model = model
-            d._persist_config(["default_provider", "default_model"])
+            config_writer(d).apply(
+                {"default_provider": target, "default_model": model},
+                actor="onboarding_press",
+            )
         log.info("default model chosen by the user's press: %s/%s", target, model)
         return {"promoted": {"provider": target, "model": model}, "reason": ""}
 

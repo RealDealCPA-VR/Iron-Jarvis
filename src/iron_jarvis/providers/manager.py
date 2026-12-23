@@ -25,7 +25,6 @@ from .adapters.ollama import OllamaAdapter
 from .adapters.openai import OpenAIAdapter
 from .local import is_local_provider
 from . import subscription_clis as _SUBS
-from .vault import BrowserVault
 
 CredentialResolver = Callable[[str], "str | None"]
 #: Presence-only check (NO network refresh) used for availability/health.
@@ -258,7 +257,6 @@ def _normalize_ollama_url(url: str | None) -> str | None:
 class ProviderManager:
     def __init__(
         self,
-        vault: BrowserVault | None = None,
         default_model: str = "claude-opus-4-8",
         credential_resolver: CredentialResolver | None = None,
         presence_resolver: PresenceResolver | None = None,
@@ -312,7 +310,6 @@ class ProviderManager:
         #: on every model call, so it MUST be a cached read. Injected like the
         #: availability oracle: a bare ProviderManager() never consults one.
         self._upstream_place = upstream_place
-        self.vault = vault
         # Keyless subscription inheritance (anthropic->claude-cli, openai->
         # codex-cli). OPT-IN so a bare unit-test ProviderManager stays hermetic:
         # otherwise `available("anthropic")` would flip on merely because the
@@ -1452,13 +1449,4 @@ class ProviderManager:
                 label = friendly_name(row["provider"], self)  # never raises
                 if label and label != row["provider"]:
                     row["label"] = label
-        if self.vault is not None:
-            for entry in self.vault.providers():
-                rows.append(
-                    {
-                        "provider": entry["provider"],
-                        "available": entry["logged_in"],
-                        "class": "browser",
-                    }
-                )
         return rows

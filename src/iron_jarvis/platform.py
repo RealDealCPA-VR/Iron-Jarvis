@@ -38,7 +38,6 @@ from .core.fs_policy import register_protected_root
 from .core.logging import get_logger
 from .providers.manager import ProviderManager
 from .providers.router import ModelRouter
-from .providers.vault import BrowserVault
 from .tools.builtins import default_registry
 from .tools.dynamic import DynamicToolRegistry, dynamic_tool_tools
 from .tools.permissions import AskResolver, PermissionEngine
@@ -194,7 +193,6 @@ class Platform:
     config: Config
     event_bus: EventBus
     engine: Engine
-    vault: BrowserVault
     providers: ProviderManager
     router: ModelRouter
     registry: ToolRegistry
@@ -777,8 +775,6 @@ def build_platform(
         )
     )
 
-    vault = BrowserVault(config.browser_dir)
-
     # 29-c (review): the sealed room bubblewrap makes shows every system folder
     # whole, so it is never used while this folder is inside one.
     from .sandbox.room import note_app_home
@@ -896,7 +892,6 @@ def build_platform(
         return allowed_models(config, headers_for=fleet_registry.headers_for_url)
 
     providers = ProviderManager(
-        vault=vault,
         default_model=config.default_model,
         credential_resolver=connections.credential,
         # Presence-only availability check — never triggers a (blocking) OAuth
@@ -1962,7 +1957,6 @@ def build_platform(
         streams=streams,
         repl=repl_registry,
         engine=engine,
-        vault=vault,
         providers=providers,
         router=router,
         registry=registry,

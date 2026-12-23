@@ -49,8 +49,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/settings/pages/ConnectionsPage", () => ({
   default: () => <div data-testid="connections-page-stub">accounts card</div>,
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => <div>caps</div>,
 }));
 
@@ -66,7 +65,7 @@ const SETTINGS = [
   { key: "model_roles", label: "Model roles", group: "models", section: "Routing", type: "dict", advanced: true, help: "JSON roles" },
   { key: "fleet_sample_s", label: "Fleet sampling", group: "models", section: "Fleet", type: "number", advanced: true },
   { key: "strict_model_pin", label: "Strict model pin", group: "models", section: "Routing", type: "bool", advanced: true },
-  { key: "iron_proxy_enabled", label: "Several accounts", group: "connections", section: "Several accounts", type: "bool" },
+  { key: "calendar_lead_minutes", label: "Calendar lead time", group: "connections", section: "Calendar", type: "number" },
   {
     key: "account_groups",
     label: "Account groups",
@@ -82,7 +81,7 @@ const VALUES = {
   model_roles: {},
   fleet_sample_s: 30,
   strict_model_pin: false,
-  iron_proxy_enabled: false,
+  calendar_lead_minutes: 15,
   account_groups: { Work: ["a"] },
 };
 
@@ -163,7 +162,7 @@ describe("the group's advanced rows wait under a closed fold", () => {
     render(<SettingsHome />);
     const nav = await screen.findByTestId("settings-groups");
     fireEvent.click(await within(nav).findByRole("button", { name: "Connections" }, { timeout: 10_000 }));
-    expect(await screen.findByTestId("setting-iron_proxy_enabled")).toBeTruthy();
+    expect(await screen.findByTestId("setting-calendar_lead_minutes")).toBeTruthy();
     expect(screen.queryByTestId("settings-more-options")).toBeNull();
   });
 
@@ -174,7 +173,7 @@ describe("the group's advanced rows wait under a closed fold", () => {
     expect(screen.getByTestId("setting-model_roles")).toBeTruthy();
     const nav = screen.getByTestId("settings-groups");
     fireEvent.click(await within(nav).findByRole("button", { name: "Connections" }, { timeout: 10_000 }));
-    await screen.findByTestId("setting-iron_proxy_enabled");
+    await screen.findByTestId("setting-calendar_lead_minutes");
     fireEvent.click(within(nav).getByRole("button", { name: "Models" }));
     expect(await screen.findByTestId("setting-model_roles")).toBeTruthy();
   });
@@ -233,7 +232,7 @@ describe("Account groups hides behind the Several accounts card", () => {
     render(<SettingsHome />);
     const nav = await screen.findByTestId("settings-groups");
     fireEvent.click(await within(nav).findByRole("button", { name: "Connections" }, { timeout: 10_000 }));
-    await screen.findByTestId("setting-iron_proxy_enabled");
+    await screen.findByTestId("setting-calendar_lead_minutes");
     expect(screen.queryByTestId("setting-account_groups")).toBeNull();
     fireEvent.change(screen.getByTestId("settings-search"), { target: { value: "account groups" } });
     expect(await screen.findByTestId("settings-sub-connections-accounts")).toBeTruthy();

@@ -105,6 +105,9 @@ def register(app: FastAPI, d) -> None:
         lead = body.lead_minutes
         if lead is not None and lead < 0:
             raise HTTPException(status_code=400, detail="lead_minutes must be >= 0")
+        ics_url = (body.ics_url or "").strip()
+        if len(ics_url) > 8192:
+            raise HTTPException(status_code=400, detail="That is too long to be a key or token.")
         # Redesign S2: the one writer (validated, persisted, ledger + Undo,
         # and the calendar loop re-armed live — that re-arm is the writer's).
         from ...settings.writer import SettingError
@@ -117,20 +120,30 @@ def register(app: FastAPI, d) -> None:
             config_writer(d).apply(values, actor="calendar")
         except SettingError:
             raise HTTPException(status_code=400, detail="invalid calendar trigger settings")
-        # Store the ICS URL in the vault (a secret) — only when a non-empty value
-        # was supplied, so toggling enabled on/off never clobbers a stored URL.
-        ics_url = (body.ics_url or "").strip()
+        # Store the ICS URL in the vault via CredentialStore (encrypted Undo +
+        # names-only ledger) — only when a non-empty value was supplied, so
+        # toggling enabled on/off never clobbers a stored URL.
         if ics_url:
-            d.platform.secrets.set(_CALENDAR_ICS_SECRET, ics_url, kind="password")
+            from ...settings.credentials import CredentialError
+            from .settings import credential_store
+
+            try:
+                credential_store(d).store(_CALENDAR_ICS_SECRET, ics_url, actor="calendar")
+            except CredentialError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         return _status()
 
     @app.delete("/triggers/calendar/url")
     def clear_calendar_url() -> dict[str, Any]:
-        """Clear the stored (secret) ICS URL. Idempotent — reports whether a secret
-        was actually removed, then returns fresh status."""
+        """Clear the stored (secret) ICS URL through CredentialStore (keeps an
+        encrypted Undo backup). Idempotent — reports whether a secret was
+        actually removed, then returns fresh status."""
+        from .settings import credential_store
+
         removed = False
         try:
-            removed = bool(d.platform.secrets.delete(_CALENDAR_ICS_SECRET))
+            res = credential_store(d).remove(_CALENDAR_ICS_SECRET, actor="calendar")
+            removed = res.get("status") == "removed"
         except Exception:  # noqa: BLE001
             removed = False
         return {"removed": removed, **_status()}

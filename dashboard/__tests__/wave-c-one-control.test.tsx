@@ -51,10 +51,8 @@ vi.mock("@/components/settings/pages/BrowserPage", () => ({
 vi.mock("@/components/settings/MaintenanceCard", () => ({
   MaintenanceCard: () => <div data-testid="maintenance-card-stub">backup copy folder</div>,
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => null,
-  ContextWindowsCard: () => null,
 }));
 
 import { CONTROLLED_IN_SECTION, SettingsHome } from "@/components/settings/SettingsHome";

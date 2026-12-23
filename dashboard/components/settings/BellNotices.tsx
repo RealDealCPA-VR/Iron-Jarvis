@@ -175,6 +175,10 @@ export function BellNotices() {
   // null = not read yet, or unreadable: a switch whose state is unknown is
   // not drawn (it could show the wrong side).
   const [values, setValues] = useState<Record<string, unknown> | null>(null);
+  // Best-effort live schema labels/hints/defaults; falls back to BELL_SWITCHES.
+  const [schemaMeta, setSchemaMeta] = useState<
+    Record<string, { label?: string; help?: string; defaultOn?: boolean }>
+  >({});
   // 17-b: where the phone message goes; null = not read (no line drawn).
   const [targets, setTargets] = useState<PhoneTargets | null>(null);
   const [busy, setBusy] = useState("");
@@ -188,6 +192,23 @@ export function BellNotices() {
     } catch {
       setValues(null);
       return;
+    }
+    try {
+      const s = await get<{
+        settings?: { key?: string; label?: string; help?: string; default?: unknown }[];
+      }>("/settings/schema");
+      const meta: Record<string, { label?: string; help?: string; defaultOn?: boolean }> = {};
+      for (const row of s?.settings ?? []) {
+        if (!row?.key) continue;
+        meta[row.key] = {
+          label: typeof row.label === "string" && row.label ? row.label : undefined,
+          help: typeof row.help === "string" && row.help ? row.help : undefined,
+          defaultOn: typeof row.default === "boolean" ? row.default : undefined,
+        };
+      }
+      setSchemaMeta(meta);
+    } catch {
+      /* fall back silently to exported BELL_SWITCHES */
     }
     try {
       setTargets(decodePhoneTargets(await get<unknown>(PHONE_TARGETS_PATH)));
@@ -220,17 +241,24 @@ export function BellNotices() {
         <Card key={card.where} title={card.title} icon={card.icon}>
           <ul className="space-y-3" data-testid={card.testId}>
             {BELL_SWITCHES.filter((sw) => sw.where === card.where).map((sw) => {
-              const on = switchOn(sw, values);
+              const live = schemaMeta[sw.key];
+              const resolved: BellSwitch = {
+                ...sw,
+                label: live?.label ?? sw.label,
+                hint: live?.help ?? sw.hint,
+                defaultOn: live?.defaultOn ?? sw.defaultOn,
+              };
+              const on = switchOn(resolved, values);
               return (
-                <li key={sw.key} className="flex items-start gap-3">
+                <li key={resolved.key} className="flex items-start gap-3">
                   <button
                     type="button"
                     role="switch"
                     aria-checked={on}
-                    aria-label={sw.label}
-                    data-testid={`bell-switch-${sw.key}`}
-                    disabled={busy === sw.key}
-                    onClick={() => void press(sw, !on)}
+                    aria-label={resolved.label}
+                    data-testid={`bell-switch-${resolved.key}`}
+                    disabled={busy === resolved.key}
+                    onClick={() => void press(resolved, !on)}
                     className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
                       on ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
                     }`}
@@ -242,9 +270,9 @@ export function BellNotices() {
                     />
                   </button>
                   <span className="min-w-0">
-                    <span className="block text-[13px] text-zinc-200">{sw.label}</span>
-                    <span className="block text-[12px] leading-relaxed text-zinc-500">{sw.hint}</span>
-                    {sw.key === "night_review_phone" && targets && (
+                    <span className="block text-[13px] text-zinc-200">{resolved.label}</span>
+                    <span className="block text-[12px] leading-relaxed text-zinc-500">{resolved.hint}</span>
+                    {resolved.key === "night_review_phone" && targets && (
                       <span className="block break-words text-[12px] leading-relaxed text-zinc-400" data-testid="phone-targets">
                         {phoneTargetsLine(targets)}
                         {phoneLeftOutLine(targets) && ` ${phoneLeftOutLine(targets)}`}

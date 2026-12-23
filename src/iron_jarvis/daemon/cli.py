@@ -1237,13 +1237,12 @@ def prune_events_cmd(
 
 @app.command("rotate-keys")
 def rotate_keys(root: str = typer.Option(".")) -> None:
-    """Re-encrypt the secrets vault + browser vault under fresh keys."""
+    """Re-encrypt the secrets vault under a fresh key."""
     platform = build_platform(root)
     s = platform.secrets.rotate_key()
-    v = platform.vault.rotate_key()
     console.print(
-        f"[green]rotated[/green] {s} secret(s) and {v} browser session(s); "
-        "old keys kept as *.bak"
+        f"[green]rotated[/green] {s} secret(s); "
+        "old key kept as .secrets.key.bak"
     )
 
 

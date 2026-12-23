@@ -41,9 +41,11 @@
  * A fact that cannot be read says so; it never reads as "nothing".
  */
 
-import { useEffect, useId, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { useRecordChanged } from "@/lib/recordChanged";
 import {
   READS_LINE,
   permissionLevel,
@@ -56,6 +58,7 @@ import {
 } from "@/lib/permissionLevels";
 import { noteReadFacts } from "@/lib/readFacts";
 import type { SchemaSetting } from "@/components/settings/SettingRow";
+import { ToolPermissionsDrawer, type ToolPermissionsFacts } from "@/components/settings/ToolPermissionsDrawer";
 
 /** GET /settings/access (daemon/routes/access_summary.py). `chosen` (v1.356.0,
  *  G81) = the folders the user listed in "Folders Jarvis may read", as typed;
@@ -66,6 +69,8 @@ export interface AccessFacts {
   writes?: { chat_files_dir?: string };
   /** C-PG-1: where it sends outside this PC. An older Iron Jarvis sends none. */
   sends?: SendFacts;
+  /** Per-tool permission map, defaults, and overrides for the Permissions Hub. */
+  tool_permissions?: ToolPermissionsFacts;
 }
 
 /** One live place outside this PC (daemon/routes/access_summary.py `_row`).
@@ -258,6 +263,8 @@ export function AccessSummary({
   values,
   defs,
   onGo,
+  onRefresh,
+  refreshKey = 0,
 }: {
   /** The SAVED settings values (what is in force), as SettingsHome read them. */
   values: Record<string, unknown>;
@@ -265,17 +272,59 @@ export function AccessSummary({
   defs: SchemaSetting[];
   /** Open a settings group (and one of its sections). */
   onGo?: (group: string, sub?: string) => void;
+  /** Refresh parent settings state after an inline edit. */
+  onRefresh?: () => void | Promise<void>;
+  /** Incremented on ledger Undo or external setting refresh. */
+  refreshKey?: number;
 }) {
   const headingId = useId();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [sandboxBusy, setSandboxBusy] = useState("");
+  const [sandboxError, setSandboxError] = useState("");
+  const [sandboxLocal, setSandboxLocal] = useState<Record<string, unknown>>({});
+  const [accessTick, setAccessTick] = useState(0);
+
+  // Clear optimistic sandbox overrides whenever saved values refresh (e.g. Undo / chat).
+  useEffect(() => {
+    setSandboxLocal({});
+  }, [values]);
+
+  useRecordChanged("setting", () => {
+    setAccessTick((t) => t + 1);
+  });
+
   // v1.356.0 review (G81): re-read what the gate enforces when the SAVED
   // folders change — a Save on the row below must not leave this block
   // saying "reads anywhere" above a limit that is already in force.
   const readKey = JSON.stringify(values.readable_folders ?? null);
-  const access = useApi<AccessFacts>("/settings/access", [readKey]);
+  const access = useApi<AccessFacts>("/settings/access", [readKey, accessTick, refreshKey]);
   const connectors = useApi<{ connectors?: ConnectorRow[] }>("/connectors");
   const grants = useApi<{ grants?: unknown[] }>("/grants");
 
   const def = (key: string) => defs.find((d) => d.key === key);
+  const sandboxDefs = defs.filter((d) => d.key.startsWith("sandbox."));
+
+  async function saveSandbox(key: string, nextVal: unknown) {
+    setSandboxBusy(key);
+    setSandboxError("");
+    try {
+      await put("/settings/values", { values: { [key]: nextVal } });
+      setSandboxLocal((m) => ({ ...m, [key]: nextVal }));
+      if (onRefresh) {
+        await onRefresh();
+        setSandboxLocal((m) => {
+          const rest = { ...m };
+          delete rest[key];
+          return rest;
+        });
+      }
+    } catch (e) {
+      setSandboxError((e as { message?: string })?.message || "Couldn't update that limit.");
+    } finally {
+      setSandboxBusy("");
+    }
+  }
 
   // Reading / saving: the route's facts; any failure reads as "unknown".
   const facts = access.data ?? (access.error ? null : undefined);
@@ -384,6 +433,120 @@ export function AccessSummary({
             <Go onPress={onGo ? () => onGo("permissions", "permissions-grants") : undefined}>Review</Go>
           )}
         </Row>
+        {facts?.tool_permissions && (
+          <Row label="Per-tool rules" testId="access-tool-overrides">
+            {facts.tool_permissions.overrides.length > 0
+              ? `${facts.tool_permissions.overrides.length} customized rule${facts.tool_permissions.overrides.length === 1 ? "" : "s"} out of ${facts.tool_permissions.total} tools.`
+              : `All ${facts.tool_permissions.total} tools at defaults.`}
+            <button
+              type="button"
+              data-testid="access-tool-rules-btn"
+              onClick={() => setDrawerOpen((o) => !o)}
+              className="ml-1.5 rounded text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+            >
+              {drawerOpen ? "Hide tool rules" : "Review tool rules"}
+            </button>
+            {drawerOpen && (
+              <ToolPermissionsDrawer
+                facts={facts.tool_permissions}
+                onClose={() => setDrawerOpen(false)}
+                onSaved={() => {
+                  setAccessTick((t) => t + 1);
+                  onRefresh?.();
+                }}
+              />
+            )}
+          </Row>
+        )}
+        {sandboxDefs.length > 0 && (
+          <Row label="Command limits" testId="access-sandbox">
+            {(() => {
+              const changedCount = sandboxDefs.filter((sd) => {
+                const cur = sd.key in sandboxLocal ? sandboxLocal[sd.key] : values[sd.key];
+                return cur !== undefined && sd.default !== undefined && cur !== sd.default;
+              }).length;
+              return changedCount > 0
+                ? `${changedCount} of ${sandboxDefs.length} command limit${changedCount === 1 ? "" : "s"} customized.`
+                : `All ${sandboxDefs.length} command limits at defaults.`;
+            })()}
+            <button
+              type="button"
+              data-testid="access-sandbox-toggle"
+              onClick={() => setSandboxOpen((o) => !o)}
+              className="ml-1.5 rounded text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+            >
+              {sandboxOpen ? "Hide limits" : "Edit limits"}
+            </button>
+            {sandboxOpen && (
+              <div className="mt-2 space-y-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3" data-testid="access-sandbox-panel">
+                {sandboxError && <p role="alert" className="text-[11.5px] text-tone-danger">{sandboxError}</p>}
+                {sandboxDefs.map((sd) => {
+                  const cur = sd.key in sandboxLocal ? sandboxLocal[sd.key] : values[sd.key];
+                  return (
+                    <div
+                      key={sd.key}
+                      data-testid={`access-sandbox-${sd.key}`}
+                      className="flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="text-[12px] text-zinc-200">{sd.label}</span>
+                      <select
+                        aria-label={sd.label}
+                        value={cur === null || cur === undefined ? "" : String(cur)}
+                        disabled={sandboxBusy === sd.key}
+                        onChange={(e) => void saveSandbox(sd.key, e.target.value)}
+                        className="field w-52 py-1 text-[12px]"
+                      >
+                        {(sd.options ?? []).map((opt) => (
+                          <option key={String(opt.value)} value={String(opt.value)} className="bg-ink-900">
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Row>
+        )}
+        {(facts?.tool_permissions || sandboxDefs.length > 0) && (
+          <Row label="Connected surfaces" testId="access-hub-links">
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Link
+                href="/plugins"
+                data-testid="access-link-extensions"
+                className="rounded text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+              >
+                Connected apps &amp; extensions
+              </Link>
+              {onGo && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onGo("permissions", "permissions-tools")}
+                    className="rounded text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                  >
+                    Tools &amp; extensions
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onGo("permissions", "permissions-grants")}
+                    className="rounded text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                  >
+                    Standing grants
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onGo("connections", "connections-browser")}
+                    className="rounded text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                  >
+                    Browser boundaries
+                  </button>
+                </>
+              )}
+            </span>
+          </Row>
+        )}
       </dl>
     </section>
   );

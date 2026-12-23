@@ -45,10 +45,8 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => null,
-  ContextWindowsCard: () => null,
 }));
 
 import { CONTROLLED_IN_SECTION, SettingsHome } from "@/components/settings/SettingsHome";

@@ -240,6 +240,7 @@ class CredentialStore:
                 secrets.set(backup, prior, kind="password")
             if name.startswith("connection."):
                 rec = self.platform.connections.set_api_key(arg, value)
+                self._invalidate_catalog(arg)
                 promote = getattr(self.d, "_maybe_autopromote_default", None)
                 if callable(promote):
                     try:
@@ -320,6 +321,150 @@ class CredentialStore:
                 name, vault, backup, True, "removed", actor, change_id, extra={"removed": True}, stamp=stamp
             )
         return {"secret": name, "label": sdef.label, "status": "removed", "action_id": action_id, "change_id": change_id}
+
+    def store_raw(
+        self,
+        name: str,
+        value: str,
+        *,
+        kind: str = "generic",
+        description: str = "",
+        actor: str = "secrets_page",
+    ) -> tuple[Any, bool]:
+        """Store an arbitrary named vault secret under the store's lock.
+        Returns ``(SecretRecord, replaced)`` (names-only replacement check)."""
+        secrets = self.platform.secrets
+        with self._lock:
+            replaced = any(s.get("name") == name for s in secrets.list())
+            rec = secrets.set(name, value, kind=kind, description=description)
+        return rec, replaced
+
+    def remove_raw(self, name: str, *, actor: str = "secrets_page") -> bool:
+        """Delete an arbitrary named vault secret under the store's lock."""
+        with self._lock:
+            return bool(self.platform.secrets.delete(name))
+
+    def store_connection_key(
+        self,
+        provider: str,
+        key: str,
+        *,
+        actor: str = "connections",
+    ) -> tuple[Any, str]:
+        """Store a provider API key through the credential store's lock with
+        encrypted-backup Undo (written BEFORE mutating the live secret) and
+        names-only ledger journaling. Preserves ``ConnectionRegistry.set_api_key``
+        errors and never probes on its own."""
+        secrets = self.platform.secrets
+        conns = self.platform.connections
+        with self._lock:
+            spec = conns.get_spec(provider)
+            vault = (spec.key_secret_name or f"{provider}_api_key") if spec is not None else f"{provider}_api_key"
+            prior = secrets.get(vault)
+            change_id = new_id("sec")
+            backup = ""
+            if prior:
+                backup = f"{BACKUP_PREFIX}{change_id}"
+                secrets.set(backup, prior, kind="password")
+                if secrets.get(backup) != prior:
+                    try:
+                        secrets.delete(backup)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise CredentialError("A copy for the Undo could not be kept, so nothing was changed.")
+            try:
+                rec = conns.set_api_key(provider, key)
+            except Exception:
+                if backup:
+                    try:
+                        secrets.delete(backup)
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
+            status = "replaced" if prior else "stored"
+            action_id = self._journal(
+                f"connection.{provider}", vault, backup, bool(prior), status, actor, change_id
+            )
+        return rec, action_id
+
+    def disconnect_connection(
+        self,
+        provider: str,
+        *,
+        actor: str = "connections",
+    ) -> tuple[Any, str]:
+        """Disconnect a provider through the credential store's lock, keeping
+        an encrypted backup of any prior API key or OAuth credential BEFORE
+        deleting it (with read-back check) and journaling names-only."""
+        secrets = self.platform.secrets
+        conns = self.platform.connections
+        with self._lock:
+            spec = conns.get_spec(provider)
+            record = conns._get_record(provider) if hasattr(conns, "_get_record") else None  # noqa: SLF001
+            candidates: list[str] = []
+            if record is not None and getattr(record, "secret_name", ""):
+                candidates.append(str(record.secret_name))
+            if spec is not None:
+                if spec.supports_api_key:
+                    candidates.append(spec.key_secret_name or f"{provider}_api_key")
+                if spec.supports_oauth:
+                    candidates.append(f"{provider}_oauth")
+            vault = ""
+            prior = None
+            for cand in dict.fromkeys(c for c in candidates if c):
+                val = secrets.get(cand)
+                if val:
+                    vault = cand
+                    prior = val
+                    break
+            change_id = new_id("sec")
+            backup = ""
+            if prior:
+                backup = f"{BACKUP_PREFIX}{change_id}"
+                secrets.set(backup, prior, kind="password")
+                if secrets.get(backup) != prior:
+                    try:
+                        secrets.delete(backup)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise CredentialError("A copy for the Undo could not be kept, so nothing was removed.")
+            try:
+                rec = conns.disconnect(provider)
+            except Exception:
+                if backup:
+                    try:
+                        secrets.delete(backup)
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
+            action_id = ""
+            if prior:
+                is_oauth = vault.endswith("_oauth")
+                extra: dict[str, Any] = {"removed": True}
+                if is_oauth:
+                    extra["auth_kind"] = "oauth"
+                    extra["account"] = str(getattr(record, "account", "") or "")
+                    extra["scopes_json"] = str(getattr(record, "scopes_json", "[]") or "[]")
+                action_id = self._journal(
+                    f"connection.{provider}",
+                    vault,
+                    backup,
+                    True,
+                    "removed",
+                    actor,
+                    change_id,
+                    extra=extra,
+                )
+        return rec, action_id
+
+    @staticmethod
+    def _invalidate_catalog(provider: str = "") -> None:
+        try:
+            from ..daemon.routes.connections import invalidate_model_catalog
+
+            invalidate_model_catalog(discovery=True, provider=provider or None)
+        except Exception:  # noqa: BLE001 — catalog expiry still applies
+            pass
 
     def _check_key(self, provider: str, value: str) -> dict[str, Any] | None:
         """The connect door's own pre-save check (``routes.connections.
@@ -520,16 +665,35 @@ class CredentialStore:
                         "A newer value was saved since this one was removed, so the Undo left it as it is."
                     )
                 if name.startswith("connection."):
-                    self.platform.connections.set_api_key(name.split(".", 1)[1], prior)
+                    provider = name.split(".", 1)[1]
+                    if desc.get("auth_kind") == "oauth":
+                        from ..core.ids import utcnow
+
+                        secrets.set(vault, prior, kind="oauth")
+                        if hasattr(self.platform.connections, "_upsert"):
+                            self.platform.connections._upsert(  # noqa: SLF001
+                                provider,
+                                method="oauth",
+                                status="connected",
+                                secret_name=vault,
+                                account=str(desc.get("account") or ""),
+                                scopes_json=str(desc.get("scopes_json") or "[]"),
+                                connected_at=utcnow(),
+                            )
+                    else:
+                        self.platform.connections.set_api_key(provider, prior)
+                    self._invalidate_catalog(provider)
                 else:
                     secrets.set(vault, prior, kind="api_key" if "key" in vault else "password")
                 secrets.delete(backup)
                 return f"undo: restored the earlier {name}"
             if name.startswith("connection."):
+                provider = name.split(".", 1)[1]
                 try:
-                    self.platform.connections.disconnect(name.split(".", 1)[1])
+                    self.platform.connections.disconnect(provider)
                 except Exception:  # noqa: BLE001
                     secrets.delete(vault)
+                self._invalidate_catalog(provider)
             else:
                 secrets.delete(vault)
             return f"undo: removed {name}"

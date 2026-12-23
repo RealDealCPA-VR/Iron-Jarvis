@@ -161,17 +161,4 @@ describe("requestTidyRestart", () => {
     };
     expect(await requestTidyRestart({ stopping: true })).toBe("refused");
   });
-
-  it("the older full settings form takes the same bridge before its /shutdown", () => {
-    const src = readFileSync(
-      path.join(__dirname, "..", "components", "settings", "pages", "LegacySettingsForm.tsx"),
-      "utf8",
-    ).replace(/\r\n/g, "\n");
-    const fn = src.slice(src.indexOf("async function restartDaemon()"));
-    const body = fn.slice(0, fn.indexOf("\n  }\n"));
-    expect(body).toContain("await requestTidyRestart()");
-    expect(body.indexOf("requestTidyRestart()")).toBeLessThan(body.indexOf('post("/shutdown")'));
-    expect(body).toContain('if (tidy === "no-bridge")');
-    expect(src).toContain("RESTART_WORDS.browserBlurb");
-  });
 });

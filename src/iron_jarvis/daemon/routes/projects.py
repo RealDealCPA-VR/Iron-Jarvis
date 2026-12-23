@@ -184,8 +184,9 @@ def create_project_record(d, body: ProjectCreate) -> dict[str, Any]:
     # starts working immediately (chat/Spotlight tag into it from now on).
     activated = False
     if not getattr(d.platform.config, "active_project_id", None):
-        d.platform.config.active_project_id = project.id
-        d._persist_config(["active_project_id"])
+        from .settings import config_writer
+
+        config_writer(d).apply({"active_project_id": project.id}, actor="projects", journal=False)
         activated = True
     return {**project.model_dump(), "active": activated}
 
@@ -262,8 +263,9 @@ def update_project_record(d, project_id: str, body: ProjectPatch) -> dict[str, A
     if project.status == "archived" and (
         getattr(d.platform.config, "active_project_id", None) == project_id
     ):
-        d.platform.config.active_project_id = None
-        d._persist_config(["active_project_id"])
+        from .settings import config_writer
+
+        config_writer(d).apply({"active_project_id": ""}, actor="projects", journal=False)
     return project.model_dump()
 
 
@@ -390,8 +392,9 @@ def delete_project_record(d, project_id: str) -> dict[str, Any]:
             except Exception:  # noqa: BLE001 — the delete already landed
                 log.warning("project delete: re-index of room %s failed", rid, exc_info=True)
     if getattr(d.platform.config, "active_project_id", None) == project_id:
-        d.platform.config.active_project_id = None
-        d._persist_config(["active_project_id"])
+        from .settings import config_writer
+
+        config_writer(d).apply({"active_project_id": ""}, actor="projects", journal=False)
     return {
         "deleted": project_id,
         "files_touched": 0,
@@ -525,14 +528,16 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=404, detail="no such project")
         if project.status != "active":
             raise HTTPException(status_code=400, detail="unarchive the project first")
-        d.platform.config.active_project_id = project_id
-        d._persist_config(["active_project_id"])
+        from .settings import config_writer
+
+        config_writer(d).apply({"active_project_id": project_id}, actor="projects")
         return {"active_project_id": project_id, "name": project.name}
 
     @app.post("/projects/deactivate")
     def deactivate_project() -> dict[str, Any]:
-        d.platform.config.active_project_id = None
-        d._persist_config(["active_project_id"])
+        from .settings import config_writer
+
+        config_writer(d).apply({"active_project_id": ""}, actor="projects")
         return {"active_project_id": None}
 
     @app.post("/projects/{project_id}/knowledge")

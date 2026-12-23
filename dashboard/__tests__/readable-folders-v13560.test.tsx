@@ -58,10 +58,8 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/settings/pages/DirectoryPage", () => ({
   default: () => <div data-testid="directory-stand-in">directory</div>,
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => <div>caps</div>,
-  ContextWindowsCard: () => <div>windows</div>,
 }));
 
 import { SettingsHome } from "@/components/settings/SettingsHome";

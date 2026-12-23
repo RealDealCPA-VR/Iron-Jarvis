@@ -85,14 +85,10 @@ class ProfileStore:
         notify_changed()
         return saved
 
-    def apply_accessibility(self, name: str) -> UserProfileRecord:
-        """Turn on an accessibility mode AND seed its editable companion fields.
-
-        Only fields the user has left EMPTY are seeded: a mode must never
-        silently overwrite a preference they set on purpose. Everything it fills
-        is an ordinary editable field afterwards — that is the whole point (the
-        brief asked for these preferences to be customizable and saved).
-        """
+    def accessibility_values(self, name: str) -> dict[str, Any]:
+        """Compute the partial-update dict for turning an accessibility mode
+        on/off without writing it yet (shared by :meth:`apply_accessibility`
+        and the ``POST /profile/accessibility`` route through ``ConfigWriter``)."""
         name = (name or "").strip()
         spec = ACCESSIBILITY.get(name)
         current = self.get()
@@ -103,7 +99,17 @@ class ProfileStore:
                 for key, val in defaults.items():
                     if key in _LIMITS and not str(getattr(current, key, "") or "").strip():
                         values[key] = val
-        return self.save(values)
+        return values
+
+    def apply_accessibility(self, name: str) -> UserProfileRecord:
+        """Turn on an accessibility mode AND seed its editable companion fields.
+
+        Only fields the user has left EMPTY are seeded: a mode must never
+        silently overwrite a preference they set on purpose. Everything it fills
+        is an ordinary editable field afterwards — that is the whole point (the
+        brief asked for these preferences to be customizable and saved).
+        """
+        return self.save(self.accessibility_values(name))
 
 
 def as_dict(record: UserProfileRecord) -> dict[str, Any]:

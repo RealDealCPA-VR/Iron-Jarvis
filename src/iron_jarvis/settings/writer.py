@@ -310,7 +310,11 @@ class ConfigWriter:
             return mode
         if "." in d.field_name:
             outer, inner = d.field_name.split(".", 1)
-            return (getattr(cfg, outer, {}) or {}).get(inner)
+            mapping = getattr(cfg, outer, {}) or {}
+            if inner in mapping:
+                return mapping[inner]
+            dflt = schema.config_default(d)
+            return None if dflt is schema._NO_DEFAULT else dflt
         return getattr(cfg, d.field_name, None)
 
     def linked_keys(self, values: dict[str, Any], *, device_id: str = "") -> list[str]:
@@ -420,6 +424,15 @@ class ConfigWriter:
                 self._check_permission(schema.pattern_arg(d, key), value)
             elif key == _MEANING:
                 pass  # checked below, by memory/meaning (it is not a config field)
+            elif d.store == "config" and "." in d.field_name:
+                outer, inner = d.field_name.split(".", 1)
+                cur_map = dict(getattr(trial, outer, {}) or {})
+                cur_map[inner] = value
+                try:
+                    setattr(trial, outer, cur_map)
+                except Exception:  # noqa: BLE001 — pydantic validate_assignment
+                    raise SettingError(f"That is not a valid value for {d.label}.") from None
+                value = (getattr(trial, outer, {}) or {}).get(inner, value)
             elif d.store == "config" and "." not in d.field_name:
                 try:
                     setattr(trial, d.field_name, value)
@@ -628,6 +641,12 @@ class ConfigWriter:
                     self._meaning_ready = None
                 elif d.pattern and key.startswith("permissions."):
                     self._permission(schema.pattern_arg(d, key), "" if value is None else str(value))
+                elif "." in d.field_name:
+                    outer, inner = d.field_name.split(".", 1)
+                    merged = dict(getattr(cfg, outer, {}) or {})
+                    merged[inner] = value
+                    setattr(cfg, outer, merged)
+                    plain[outer] = merged
                 else:
                     setattr(cfg, d.field_name, value)
                     plain[d.field_name] = value
@@ -829,14 +848,39 @@ class ConfigWriter:
         if cu is not None:
             cu.policy.enabled = on  # updated IN PLACE: every holder sees it (v1.235.0)
 
+    def persist_collection(self, keys: list[str], *, actor: str = "system") -> None:
+        """Persist structured collection config keys (e.g. ``mcp_servers``,
+        ``comm``, ``custom_integrations``) under the writer's lock and publish
+        ``config.changed`` so every dashboard stays in sync."""
+        if not keys:
+            return
+        with self._lock:
+            cfg = self.platform.config
+            persist_config_values(cfg.home, {k: getattr(cfg, k, None) for k in keys})
+            try:
+                from ..daemon.routes.connections import invalidate_model_catalog
+
+                invalidate_model_catalog()
+            except Exception:  # noqa: BLE001 — catalog expiry still applies
+                pass
+            self._publish(ChangeSet(updated=list(keys)), actor)
+
     def _permission(self, tool: str, mode: str) -> None:
+        from ..core.config import default_permissions
+
         cfg = self.platform.config
         perms = dict(getattr(cfg, "permissions", {}) or {})
         engine = getattr(self.platform, "permissions", None)
         if mode in ("", "None"):
-            perms.pop(tool, None)
-            if engine is not None:
-                engine._base.pop(tool, None)
+            default_mode = default_permissions().get(tool)
+            if default_mode is not None:
+                perms[tool] = default_mode
+                if engine is not None:
+                    engine._base[tool] = default_mode
+            else:
+                perms.pop(tool, None)
+                if engine is not None:
+                    engine._base.pop(tool, None)
         else:
             perms[tool] = mode
             if engine is not None:

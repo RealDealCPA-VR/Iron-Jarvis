@@ -24,7 +24,13 @@ export interface LedgerRow {
   undone: boolean;
 }
 
-export function LedgerPanel({ refreshKey = 0 }: { refreshKey?: number }) {
+export function LedgerPanel({
+  refreshKey = 0,
+  onUndone,
+}: {
+  refreshKey?: number;
+  onUndone?: () => void;
+}) {
   const [rows, setRows] = useState<LedgerRow[] | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -43,6 +49,7 @@ export function LedgerPanel({ refreshKey = 0 }: { refreshKey?: number }) {
     try {
       await post(`/undo/${encodeURIComponent(id)}`, {});
       load();
+      onUndone?.();
     } catch (e) {
       setError((e as { message?: string })?.message || "Couldn't undo that.");
     } finally {

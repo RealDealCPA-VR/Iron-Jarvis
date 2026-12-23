@@ -158,18 +158,6 @@ def test_secrets_rotate_recovery_promotes_staged_new_key(tmp_path):
     assert not (sm.root / ".secrets.key.new").exists()  # consumed by recovery
 
 
-# --- M4: browser vault tolerates a corrupt blob -------------------------------
-
-
-def test_browser_vault_load_tolerates_corrupt_blob(tmp_path):
-    from iron_jarvis.providers.vault import BrowserVault
-
-    v = BrowserVault(tmp_path / "browser")
-    v.store("claude", {"cookies": "x"})
-    (tmp_path / "browser" / "claude" / "session.enc").write_bytes(b"not a fernet token")
-    assert v.load("claude") is None  # degrades to "not logged in", never raises
-
-
 # --- M6: auto-backup archives a CONSISTENT DB snapshot ------------------------
 
 

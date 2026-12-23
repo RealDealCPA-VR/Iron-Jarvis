@@ -96,12 +96,9 @@ def test_a_versioned_discord_webhook_is_masked_wherever_a_model_put_it(tmp_path,
 
 
 def test_the_older_settings_form_no_longer_marks_activity_history_restart():
-    src = (ROOT / "dashboard/components/settings/pages/LegacySettingsForm.tsx").read_text(
-        encoding="utf-8"
-    ).replace("\r\n", "\n")
-    start = src.index('key: "event_retention_days"')
-    block = src[start: src.index("},", start)]
-    assert "restart: true" not in block, block
+    from iron_jarvis.settings import schema
+
+    assert schema.BY_KEY["event_retention_days"].restart is False
 
 
 def test_the_channel_credential_help_names_a_discord_webhook():

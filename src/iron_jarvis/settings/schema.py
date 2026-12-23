@@ -133,6 +133,7 @@ class SettingDef:
             "placeholder": self.placeholder,
             "secret": False,
             "pattern": self.pattern,
+            "unset_ok": self.unset_ok,
             # Wave D review: the value a fresh install holds, so the Settings
             # page can say a folded expert row was CHANGED from it (absent =
             # not known: a device or profile row, a pattern row).
@@ -288,6 +289,34 @@ def _profile_rules_text(value: Any) -> None:
                 "read like an instruction planted for the assistant, so they were not saved; "
                 "write them in your own words"
             )
+
+
+def _profile_voice_card_text(value: Any) -> None:
+    """Cap and promptguard-scan ``profile.voice_card`` (reaches every prompt)."""
+    from ..profile.store import _LIMITS
+
+    text = str(value or "")
+    cap = _LIMITS["voice_card"]
+    if len(text) > cap:
+        raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
+    if text.strip():
+        from ..core.promptguard import scan_context
+
+        if scan_context(text, source="voice card", cap=None).blocked:
+            raise ValueError(
+                "read like an instruction planted for the assistant, so it was not saved; "
+                "write it in your own words"
+            )
+
+
+def _profile_voice_source_text(value: Any) -> None:
+    """Cap ``profile.voice_source`` to the profile store's own limit."""
+    from ..profile.store import _LIMITS
+
+    text = str(value or "")
+    cap = _LIMITS["voice_source"]
+    if len(text) > cap:
+        raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
 
 
 def _language_options() -> tuple[tuple[str, str], ...]:
@@ -1206,6 +1235,16 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="allow", store="profile", attr="accessibility", section="Profile"),
     S("profile.enabled", "Use my profile", "memory", "bool", "Send the profile with every prompt.",
       tier="allow", store="profile", attr="enabled", section="Profile"),
+    S("profile.voice_card", "Writing voice summary", "memory", "string",
+      "Short notes on how your writing sounds, added to every answer when set.",
+      tier="allow", store="profile", attr="voice_card", section="Profile",
+      check=_profile_voice_card_text,
+      aliases=("voice card", "writing voice summary")),
+    S("profile.voice_source", "Writing voice source", "memory", "string",
+      "Where your writing voice summary came from (for example, how many writing samples).",
+      tier="allow", store="profile", attr="voice_source", section="Profile",
+      check=_profile_voice_source_text,
+      aliases=("voice source", "writing voice source")),
     S("profile_share_claude_code", "Share my profile with Claude Code", "memory", "bool",
       "Write your profile into Claude Code's own instructions file on this PC.",
       tier="ask", put=False, section="Share with Build"),
@@ -1456,6 +1495,18 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("active_project_id", "Focused project", "memory", "string",
       "The project new chats are grounded in. Empty = none.", tier="allow",
       aliases=("focus project", "active project")),
+    S("ocr_enabled", "Read scanned pages", "memory", "bool",
+      "Read text out of scanned PDFs and pictures you attach or open.",
+      tier="allow", section="Scanned documents", advanced=True,
+      aliases=("ocr", "scanned pdf", "scan reading")),
+    S("ocr_local", "Read scans on this PC first", "memory", "bool",
+      "Use built-in text reading on this PC before asking an AI model to look at scanned pages.",
+      tier="allow", floor_when=(False,), section="Scanned documents", advanced=True,
+      aliases=("local ocr", "offline ocr")),
+    S("ocr_max_pages", "Most scanned pages read per document", "memory", "number",
+      "How many scanned pages of one document to read at once (1 to 50).",
+      tier="allow", section="Scanned documents", advanced=True, check=_range(1, 50),
+      aliases=("ocr pages", "scan page limit")),
     # ------------------------------------------------------------- permissions
     S("comm_trust", "Work started by your messages", "permissions", "enum",
       "A message from your phone, Slack or email starts a run. Low trust may read and answer but not change memory, settings, agents or skills.",
@@ -1492,6 +1543,42 @@ SETTINGS: tuple[SettingDef, ...] = (
       "once a day and those changes can no longer be undone. Each run's final answer is "
       "kept. 0 = keep everything.", tier="ask-floor", advanced=True,
       check=_range(0, 36500)),
+    S("sandbox.filesystem", "Where commands may change files", "permissions", "enum",
+      "Keep tool commands inside the current working folder, or allow access to other folders.",
+      options=(("workspace_only", "Working folder only (default)"), ("allow", "Any allowed folder")),
+      tier="ask", floor_when=("allow",), attr="sandbox.filesystem", put=False,
+      section="Sandbox limits", advanced=True,
+      aliases=("sandbox filesystem", "command folder limit")),
+    S("sandbox.internet", "Commands reaching the internet", "permissions", "enum",
+      "Whether commands run by tools may reach the internet.",
+      options=(("deny", "Never allow"), ("ask", "Ask first (default)"), ("allow", "Allow")),
+      tier="ask", floor_when=("allow",), attr="sandbox.internet", put=False,
+      section="Sandbox limits", advanced=True,
+      aliases=("sandbox internet", "command network access")),
+    S("sandbox.process_spawn", "Commands starting other programs", "permissions", "enum",
+      "Whether commands run by tools may start child programs.",
+      options=(("deny", "Never allow"), ("ask", "Ask first"), ("allow", "Allow (default)")),
+      tier="ask", floor_when=("allow",), attr="sandbox.process_spawn", put=False,
+      section="Sandbox limits", advanced=True,
+      aliases=("sandbox process spawn", "command child programs")),
+    S("sandbox.delete_files", "Commands deleting files", "permissions", "enum",
+      "Whether commands run by tools may delete files.",
+      options=(("deny", "Never allow"), ("ask", "Ask first (default)"), ("allow", "Allow")),
+      tier="ask", floor_when=("allow",), attr="sandbox.delete_files", put=False,
+      section="Sandbox limits", advanced=True,
+      aliases=("sandbox delete files", "command file deletion")),
+    S("sandbox.modify_env", "Commands changing environment variables", "permissions", "enum",
+      "Whether commands run by tools may change environment variables.",
+      options=(("deny", "Never allow (default)"), ("allow", "Allow")),
+      tier="ask", floor_when=("allow",), attr="sandbox.modify_env", put=False,
+      section="Sandbox limits", advanced=True,
+      aliases=("sandbox modify env", "command environment variables")),
+    S("sandbox.host_access", "Commands reaching the host system", "permissions", "enum",
+      "Whether commands run by tools may reach outside their folder into the host system.",
+      options=(("deny", "Never allow (default)"), ("allow", "Allow")),
+      tier="ask", floor_when=("allow",), attr="sandbox.host_access", put=False,
+      section="Sandbox limits", advanced=True,
+      aliases=("sandbox host access", "command host access")),
     # ---------------------------------------------------------------- system
     S("git_native", "Git-native workspaces", "system", "bool",
       "Run each session on its own git worktree.", tier="ask", advanced=True),

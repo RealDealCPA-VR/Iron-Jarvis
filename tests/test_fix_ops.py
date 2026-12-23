@@ -32,13 +32,6 @@ def test_secrets_rotation_preserves_values(tmp_path):
     assert p.secrets.get("anthropic") == "sk-secret-123"  # still decrypts
 
 
-def test_vault_rotation_preserves_sessions(tmp_path):
-    p = build_platform(str(tmp_path))
-    p.vault.store("claude", {"cookies": "abc"})
-    assert p.vault.rotate_key() == 1
-    assert p.vault.load("claude") == {"cookies": "abc"}
-
-
 def test_prune_events_deletes_only_old(tmp_path):
     p = build_platform(str(tmp_path))
     with session_scope(p.engine) as db:

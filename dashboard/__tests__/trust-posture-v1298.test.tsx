@@ -34,7 +34,7 @@ vi.mock("@/lib/api", () => ({
   API_BASE: "http://api.test",
   ijToken: () => "tok",
   get: (path: string) => {
-    const r = api.responses[path];
+    const r = api.responses[path] ?? api.responses[path.split("?")[0]];
     if (r === undefined) {
       return Promise.reject(new api.FakeApiError(`unmocked GET ${path}`, 404));
     }
@@ -154,7 +154,7 @@ import { CardInner } from "@/components/kanban/SessionCard";
 import SessionDetailPage from "@/app/sessions/[id]/page";
 import { TurnReceipt, blockedRows } from "@/components/chat/TurnReceipt";
 import { toActivity } from "@/components/NotificationBell";
-import SettingsPage from "@/components/settings/pages/LegacySettingsForm";
+import { SettingsHome } from "@/components/settings/SettingsHome";
 import type { SessionView } from "@/lib/types";
 
 afterEach(() => {
@@ -538,14 +538,31 @@ describe("the bell maps trust.lowered and context.blocked", () => {
 /* ------------------------------------------------- settings: comm_trust */
 
 describe("Settings — runs started from inbound messages (comm_trust)", () => {
-  // v1.319.0: the whole Settings form is the ADVANCED view (or "Show all
-  // settings"); Simple opens on the everyday settings (settings-simple-v1319).
-  beforeEach(() => localStorage.setItem("ij_nav_advanced", "1"));
-  const LABEL = "Runs started from inbound messages (phone, Slack, email)";
+  const LABEL = "Work started by your messages";
+  const SCHEMA = {
+    groups: [{ id: "permissions", label: "Permissions & ledger", description: "What may run without asking." }],
+    settings: [
+      {
+        key: "comm_trust",
+        label: LABEL,
+        group: "permissions",
+        section: "",
+        type: "enum",
+        options: [
+          { value: "low", label: "Low trust (default)" },
+          { value: "full", label: "Full trust" },
+        ],
+      },
+    ],
+    secrets: [],
+  };
 
   async function renderSettings(comm_trust: string) {
-    api.responses["/settings"] = { settings: { comm_trust } };
-    render(<SettingsPage />);
+    window.history.replaceState({}, "", "/settings?section=permissions");
+    api.responses["/settings/schema"] = SCHEMA;
+    api.responses["/settings/values"] = { values: { comm_trust } };
+    api.responses["/config/ledger"] = { changes: [] };
+    render(<SettingsHome />);
     return (await screen.findByLabelText(LABEL)) as HTMLSelectElement;
   }
 
@@ -554,7 +571,7 @@ describe("Settings — runs started from inbound messages (comm_trust)", () => {
     expect(sel.value).toBe("full");
     const labels = Array.from(sel.options).map((o) => [o.value, o.textContent]);
     expect(labels).toEqual([
-      ["low", "Low trust (default) — cannot change memory, settings, agents or skills"],
+      ["low", "Low trust (default)"],
       ["full", "Full trust"],
     ]);
     cleanup();
@@ -569,7 +586,8 @@ describe("Settings — runs started from inbound messages (comm_trust)", () => {
     expect(api.puts).toEqual([]); // the page saves on Save, not per keystroke
     fireEvent.click(screen.getByRole("button", { name: /^save/i }));
     await waitFor(() => expect(api.puts).toHaveLength(1));
-    expect(api.puts[0]).toEqual({ path: "/settings", body: { values: { comm_trust: "full" } } });
+    expect(api.puts[0].path).toBe("/settings/values");
+    expect((api.puts[0].body as { values: Record<string, unknown> }).values).toEqual({ comm_trust: "full" });
     await screen.findByText(/Saved 1 setting\./);
   });
 });

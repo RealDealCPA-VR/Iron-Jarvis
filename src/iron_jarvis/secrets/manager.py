@@ -1,8 +1,7 @@
 """Secrets Manager (§7, §10) — the shared, Fernet-encrypted credential vault.
 
-Mirrors :class:`~iron_jarvis.providers.vault.BrowserVault`'s encryption approach:
-a Fernet key persisted beside the store (``<home>/secrets/.secrets.key``,
-generated on first use), used to encrypt every value at rest. Plaintext is
+Uses a Fernet key persisted beside the store (``<home>/secrets/.secrets.key``,
+generated on first use) to encrypt every value at rest. Plaintext is
 returned **only** by the explicit, server-side ``get``/``get_oauth`` methods;
 ``list`` exposes metadata (name/kind/description) but never the value.
 """
@@ -31,7 +30,7 @@ class SecretsManager:
     """Encrypted-at-rest store for API keys, OAuth logins, and tokens.
 
     The Fernet key lives at ``<home>/secrets/.secrets.key`` (created with the
-    directory on first use), exactly mirroring ``BrowserVault``. Values are
+    directory on first use). Values are
     encrypted on write into ``SecretRecord.enc_value`` and only decrypted by the
     server-side ``get``/``get_oauth`` accessors.
     """

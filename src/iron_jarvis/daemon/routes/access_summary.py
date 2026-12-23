@@ -420,6 +420,41 @@ def access_facts(config: Any) -> dict[str, Any]:
     }
 
 
+def tool_permissions_facts(platform: Any) -> dict[str, Any]:
+    """Per-tool permission map, defaults, and non-default overrides for the
+    interactive Permissions Hub. Read-only, no paths or secrets, never raises."""
+    try:
+        from ...core.config import default_permissions
+        from ...settings.schema import WEB_READER_TOOLS
+        from ...tools.permissions import DENY_FLOOR_TOOLS
+
+        defaults = default_permissions()
+        cfg = getattr(platform, "config", None)
+        cfg_perms = dict(getattr(cfg, "permissions", {}) or {})
+        web_readers = set(WEB_READER_TOOLS)
+        all_names = sorted(t for t in (set(defaults) | set(cfg_perms)) if t)
+        rows: list[dict[str, Any]] = []
+        overrides: list[dict[str, Any]] = []
+        for tool in all_names:
+            raw_dflt = str(defaults.get(tool, "ask"))
+            dflt = "allow" if (tool in web_readers and raw_dflt == "ask") else raw_dflt
+            raw_cur = str(cfg_perms.get(tool, dflt))
+            cur = "allow" if (tool in web_readers and raw_cur == "ask") else raw_cur
+            row = {
+                "tool": tool,
+                "mode": cur,
+                "default": dflt,
+                "deny_floor": tool in DENY_FLOOR_TOOLS,
+                "web_reader": tool in web_readers,
+            }
+            rows.append(row)
+            if cur != dflt:
+                overrides.append(row)
+        return {"total": len(rows), "overrides": overrides, "all": rows}
+    except Exception:  # noqa: BLE001 — never fail the access summary
+        return {"total": 0, "overrides": [], "all": []}
+
+
 def register(app: FastAPI, d) -> None:
     """Attach the route to *app*; ``d`` is the create_app deps object."""
 
@@ -427,6 +462,11 @@ def register(app: FastAPI, d) -> None:
     def settings_access() -> dict[str, Any]:
         """What chat and agents can read and where they save, from the rules
         that enforce it: ``{reads: {limited, folders, chosen, install},
-        writes: {chat_files_dir}, sends: {places, unread}}`` (C-PG-1: where it
+        writes: {chat_files_dir}, sends: {places, unread},
+        tool_permissions: {total, overrides, all}}`` (C-PG-1: where it
         sends outside this PC). Read-only; never fails."""
-        return {**access_facts(getattr(d.platform, "config", None)), "sends": outside_places(d)}
+        return {
+            **access_facts(getattr(d.platform, "config", None)),
+            "sends": outside_places(d),
+            "tool_permissions": tool_permissions_facts(d.platform),
+        }

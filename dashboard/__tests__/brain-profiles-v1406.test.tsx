@@ -98,10 +98,8 @@ vi.mock("next/link", () => ({
     </a>
   ),
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => <div>caps</div>,
-  ContextWindowsCard: () => <div>windows</div>,
 }));
 vi.mock("@/components/memory/MemorySurface", () => ({ MemorySurface: () => <div data-testid="memory-surface" /> }));
 vi.mock("@/components/memory/MemoryReview", () => ({ MemoryReview: () => null }));

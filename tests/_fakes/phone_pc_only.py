@@ -154,7 +154,6 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('DELETE', '/secrets/{name}'): 'secrets',
     ('POST', '/triggers/calendar'): 'secrets',
     ('DELETE', '/triggers/calendar/url'): 'secrets',
-    ('GET', '/vault'): 'secrets',
     # terminals
     ('GET', '/terminals'): 'terminals',
     ('POST', '/terminals'): 'terminals',

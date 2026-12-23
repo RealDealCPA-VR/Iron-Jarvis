@@ -102,7 +102,7 @@ TERMINALS_PC_ONLY = "Terminals open on your PC only. Open this on your PC: Build
 #: Matched against the route's TEMPLATE (``/comm/channels/{name}``), never a
 #: path the phone typed. First match wins.
 REFUSED: tuple[Refusal, ...] = (
-    _r("secrets", ANY, r"^/(secrets|vault)(/|$)", _SECRETS, _CONNECTIONS),
+    _r("secrets", ANY, r"^/secrets(/|$)", _SECRETS, _CONNECTIONS),
     _r("secrets", {"POST"}, r"^/config/secret$", _SECRETS, _CONNECTIONS),
     _r("secrets", {"POST"}, r"^/connections/\{provider\}/key$", _SECRETS, _CONNECTIONS),
     _r("terminals", ANY, r"^/terminals(/|$)", TERMINALS_PC_ONLY, "/terminals"),

@@ -100,9 +100,13 @@ def test_removing_a_pin_returns_to_unknown(tmp_path):
 # --------------------------------------------------------------------------- #
 def _settings_src() -> str:
     return (
-        Path(__file__).resolve().parents[1]
-        / "dashboard" / "components" / "settings" / "pages" / "LegacySettingsForm.tsx"
-    ).read_text(encoding="utf-8")
+        (
+            Path(__file__).resolve().parents[1]
+            / "dashboard" / "components" / "settings" / "ModelRoutingCard.tsx"
+        )
+        .read_text(encoding="utf-8")
+        .replace("\r\n", "\n")
+    )
 
 
 def test_settings_has_a_context_window_editor():

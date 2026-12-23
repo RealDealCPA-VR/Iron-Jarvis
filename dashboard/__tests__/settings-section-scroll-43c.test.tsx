@@ -56,10 +56,8 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/settings/OtherComputers", () => ({
   OtherComputers: () => <div data-testid="other-computers-stand-in">computers</div>,
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => <div>caps</div>,
-  ContextWindowsCard: () => <div>windows</div>,
 }));
 
 import { SCROLL_RETRY_MS, SCROLL_TRIES, SettingsHome } from "@/components/settings/SettingsHome";

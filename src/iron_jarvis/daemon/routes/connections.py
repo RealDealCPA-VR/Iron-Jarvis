@@ -1564,8 +1564,12 @@ def register(app: FastAPI, d) -> None:
                     "promoted_default": False,
                     "test": tested,
                 }
+        from .settings import credential_store
+
         try:
-            rec = d.platform.connections.set_api_key(provider, body.key)
+            rec, _action_id = credential_store(d).store_connection_key(
+                provider, body.key, actor="connections"
+            )
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That key could not be saved.", exc))
         finally:
@@ -1674,8 +1678,10 @@ def register(app: FastAPI, d) -> None:
                 # The name stays (its CLI serves it): only its MODEL may need
                 # the plan's own default (review: Codex refuses an API id).
                 default_replaced = _default.keep_through_cli(d, provider, actor="connection_disconnect")
+        from .settings import credential_store
+
         try:
-            d.platform.connections.disconnect(provider)
+            credential_store(d).disconnect_connection(provider, actor="connections")
         finally:
             invalidate_model_catalog(discovery=True, provider=provider)  # v1.332.0
         out: dict[str, Any] = {"provider": provider, "status": "disconnected"}

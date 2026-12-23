@@ -88,7 +88,9 @@ vi.mock("@/lib/api", () => ({
   API_BASE: "http://api.test",
   ijToken: () => null,
   get: (path: string) =>
-    path in S.responses ? Promise.resolve(S.responses[path]) : Promise.resolve({}),
+    path in S.responses
+      ? Promise.resolve(S.responses[path])
+      : Promise.resolve(S.responses[path.split("?")[0]] ?? {}),
   post: (path: string, body?: unknown) => {
     S.posts.push({ path, body });
     return Promise.resolve({});
@@ -206,7 +208,7 @@ vi.mock("@/components/TimeTravelFeed", () => ({
   },
 }));
 
-import SettingsPage from "@/components/settings/pages/LegacySettingsForm";
+import { SettingsHome } from "@/components/settings/SettingsHome";
 import UpdatesPage from "@/components/settings/pages/UpdatesPage";
 import HelpPage from "@/app/help/page";
 import UsagePage from "@/app/usage/page";
@@ -273,7 +275,15 @@ function seedSettings(values: Record<string, unknown>) {
       { provider: "mock", available: true },
     ],
   };
-  S.responses["/settings"] = { settings: values };
+  S.responses["/settings/schema"] = {
+    groups: [{ id: "models", label: "Models", description: "Which AI answers." }],
+    settings: [
+      { key: "default_provider", label: "Default provider", group: "models", section: "", type: "string" },
+      { key: "default_model", label: "Default model", group: "models", section: "", type: "string" },
+    ],
+    secrets: [],
+  };
+  S.responses["/settings/values"] = { values };
   S.responses["/models"] = {
     models: [{ provider: "claude-cli", model: "claude-opus-4-8", available: true }],
   };
@@ -282,34 +292,25 @@ function seedSettings(values: Record<string, unknown>) {
 
 async function renderSettings() {
   seedSettings({ default_provider: "claude-cli", default_model: "claude-opus-4-8" });
-  const utils = render(<SettingsPage />);
+  const utils = render(<SettingsHome />);
   await screen.findByLabelText("Default provider");
   return utils;
 }
 
 const saveBar = () => {
-  const btn = screen.getByRole("button", { name: /save changes/i });
-  const bar = btn.closest('[data-testid="settings-save-bar"]');
-  expect(bar, "the Save row is wrapped in data-testid=settings-save-bar").not.toBeNull();
-  return { btn: btn as HTMLButtonElement, bar: bar as HTMLElement };
+  const bar = screen.getByTestId("settings-save-bar");
+  const btn = within(bar).getByRole("button", { name: /save changes/i });
+  return { btn: btn as HTMLButtonElement, bar };
 };
 
 describe("Settings — the Save row follows the user while there are unsaved changes", () => {
-  it("clean: Save is shown (disabled) and the row is NOT sticky", async () => {
-    await renderSettings();
-    const { btn, bar } = saveBar();
-    expect(btn.disabled).toBe(true);
-    expect(cls(bar)).not.toContain("sticky");
-  });
-
   it("dirty: the row becomes a sticky bottom bar with a background, the count and Reset", async () => {
     await renderSettings();
+    expect(screen.queryByTestId("settings-save-bar")).toBeNull();
     fireEvent.change(screen.getByLabelText("Default provider"), { target: { value: "mock" } });
     const { btn, bar } = saveBar();
     expect(btn.disabled).toBe(false);
     expect(cls(bar)).toContain("sticky");
-    expect(cls(bar)).toContain("bottom-0");
-    // Fields must not show through the bar as they scroll under it.
     expect(bar.getAttribute("class") ?? "").toMatch(/\bbg-|surface/);
     expect(within(bar).getByText(/1 unsaved change\b/)).toBeInTheDocument();
     expect(within(bar).getByRole("button", { name: /reset/i })).toBeInTheDocument();
@@ -332,26 +333,24 @@ describe("Settings — the Save row follows the user while there are unsaved cha
     await renderSettings();
     const sel = screen.getByLabelText("Default provider") as HTMLSelectElement;
     fireEvent.change(sel, { target: { value: "mock" } });
+    expect(screen.getByTestId("settings-save-bar")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /reset/i }));
-    expect(cls(saveBar().bar)).not.toContain("sticky");
+    expect(screen.queryByTestId("settings-save-bar")).toBeNull();
     fireEvent.change(sel, { target: { value: "mock" } });
     expect(cls(saveBar().bar)).toContain("sticky");
     fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
     await screen.findByText("Saved 1 setting.");
-    expect(cls(saveBar().bar)).not.toContain("sticky");
+    expect(screen.queryByRole("button", { name: /save changes/i })).toBeNull();
   });
 
-  it("anti-vacuity: Save still PUTs only the change and says so", async () => {
+  it("anti-vacuity: Save PUTs only the change and says so", async () => {
     await renderSettings();
     fireEvent.change(screen.getByLabelText("Default provider"), { target: { value: "mock" } });
     fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
     await waitFor(() => expect(S.puts).toHaveLength(1));
-    expect(S.puts[0].path).toBe("/settings");
-    expect(S.puts[0].body).toEqual({ values: { default_provider: "mock" } });
+    expect(S.puts[0].path).toBe("/settings/values");
+    expect((S.puts[0].body as { values: Record<string, unknown> }).values).toEqual({ default_provider: "mock" });
     expect(await screen.findByText("Saved 1 setting.")).toBeInTheDocument();
-    expect((screen.getByRole("button", { name: /save changes/i }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
   });
 
   it("anti-vacuity: Reset puts the form back without saving", async () => {
@@ -363,51 +362,6 @@ describe("Settings — the Save row follows the user while there are unsaved cha
     expect(sel.value).toBe("claude-cli");
     expect(screen.queryByText(/unsaved change/)).toBeNull();
     expect(S.puts).toHaveLength(0);
-  });
-});
-
-describe("Settings — a jump index reaches every section", () => {
-  // v1.319.0: the whole Settings form is the ADVANCED view (or "Show all
-  // settings"); Simple opens on the everyday settings (settings-simple-v1319).
-  beforeEach(() => localStorage.setItem("ij_nav_advanced", "1"));
-  const IDS = ["models", "local", "automation", "advanced"];
-
-  it("links to an anchor for each section, and each anchor exists", async () => {
-    const { container } = await renderSettings();
-    const nav = screen.getByRole("navigation", { name: "Settings sections" });
-    for (const id of IDS) {
-      const link = nav.querySelector(`a[href="#settings-${id}"]`);
-      expect(link, `jump link for ${id}`).not.toBeNull();
-      expect(container.querySelector(`#settings-${id}`), `anchor for ${id}`).not.toBeNull();
-    }
-  });
-
-  it("the Advanced jump opens the collapsed Advanced section", async () => {
-    await renderSettings();
-    const nav = screen.getByRole("navigation", { name: "Settings sections" });
-    const adv = screen.getByLabelText("Self-development").closest("details") as HTMLDetailsElement;
-    expect(adv).toBeTruthy();
-    expect(adv.open).toBe(false);
-    fireEvent.click(nav.querySelector('a[href="#settings-advanced"]') as HTMLAnchorElement);
-    await waitFor(() => expect(adv.open).toBe(true));
-  });
-
-  it("anti-vacuity: every section's settings are still on the page (safety switches included)", async () => {
-    await renderSettings();
-    for (const label of [
-      "Default provider",
-      "Keep activity history",
-      "Ollama server URL",
-      "Prefer my own hardware",
-      "Autonomy (the pulse)",
-      "Emergency stop",
-      "Dry-run mode",
-      "Max tokens / day",
-      "Git-native workspaces",
-      "Self-development",
-    ]) {
-      expect(screen.getAllByLabelText(label).length, label).toBeGreaterThan(0);
-    }
   });
 });
 

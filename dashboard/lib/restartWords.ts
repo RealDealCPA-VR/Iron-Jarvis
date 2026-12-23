@@ -1,12 +1,11 @@
 /**
  * v1.354.0 (G59): the words for Settings › Maintenance's restart, in ONE place.
  *
- * Both Maintenance cards (components/settings/MaintenanceCard.tsx in the
- * System group, and the older full form's card in LegacySettingsForm.tsx)
- * show the same control; they used to say "Restart daemon" and "Gracefully
- * stops the daemon", a word a new user has never met. The press still posts
- * POST /shutdown and the desktop app still starts the service again: only
- * the words changed, and they name the app the user knows.
+ * The Maintenance card (`components/settings/MaintenanceCard.tsx` in the
+ * System group) shows this control; it used to say "Restart daemon" and
+ * "Gracefully stops the daemon", a word a new user has never met. The press
+ * still posts POST /shutdown and the desktop app still starts the service
+ * again: only the words changed, and they name the app the user knows.
  */
 export const RESTART_WORDS = {
   /** The section heading and the button. */

@@ -60,7 +60,9 @@ vi.mock("@/lib/api", () => ({
   API_BASE: "http://api.test",
   ijToken: () => null,
   get: (path: string) =>
-    path in S.responses ? Promise.resolve(S.responses[path]) : Promise.resolve({}),
+    path in S.responses
+      ? Promise.resolve(S.responses[path])
+      : Promise.resolve(S.responses[path.split("?")[0]] ?? {}),
   post: (path: string, body?: unknown) => {
     S.posts.push({ path, body });
     return Promise.resolve({});
@@ -175,7 +177,7 @@ vi.mock("@/components/BrandGlyph", async (orig) => ({
 
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { CommandPalette } from "@/components/CommandPalette";
-import SettingsPage from "@/components/settings/pages/LegacySettingsForm";
+import { SettingsHome } from "@/components/settings/SettingsHome";
 import SelfDevPage from "@/app/self-dev/page";
 import UpdatesPage from "@/components/settings/pages/UpdatesPage";
 import FleetPage from "@/app/fleet/page";
@@ -275,20 +277,43 @@ const MODELS = {
   ],
 };
 
+const SETTINGS_SCHEMA = {
+  groups: [
+    { id: "models", label: "Models", description: "Which AI answers." },
+    { id: "appearance", label: "Appearance", description: "Theme." },
+  ],
+  settings: [
+    { key: "default_provider", label: "Default provider", group: "models", section: "", type: "string" },
+    { key: "default_model", label: "Default model", group: "models", section: "", type: "string" },
+    {
+      key: "local_primary_policy",
+      label: "If my local model answers with an error",
+      group: "models",
+      section: "",
+      type: "enum",
+      help: "The receipt names who answered; Auto is the one route that may substitute.",
+      options: [
+        { value: "refuse", label: "Stop and tell me (default)" },
+        { value: "failover", label: "Ask another connected model" },
+      ],
+    },
+    { key: "strict_model_pin", label: "Strict model pin", group: "models", section: "", type: "bool" },
+  ],
+  secrets: [],
+};
+
 function seedSettings(values: Record<string, unknown>) {
   S.health = HEALTH;
-  S.responses["/settings"] = { settings: values };
+  S.responses["/settings/schema"] = SETTINGS_SCHEMA;
+  S.responses["/settings/values"] = { values };
   S.responses["/models"] = MODELS;
   S.responses["/chat/personas"] = { personas: [{ name: "assistant" }] };
 }
 
 describe("Settings — the provider list speaks in names; the saved value stays the id", () => {
-  // v1.319.0: the whole Settings form is the ADVANCED view (or "Show all
-  // settings"); Simple opens on the everyday settings (settings-simple-v1319).
-  beforeEach(() => localStorage.setItem("ij_nav_advanced", "1"));
   it("Default provider options read 'Claude Code' / 'Demo model (scripted)' with raw values", async () => {
     seedSettings({ default_provider: "mock", default_model: "mock-1" });
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     const sel = (await screen.findByLabelText("Default provider")) as HTMLSelectElement;
     const pairs = optionPairs(sel);
     expect(pairs).toContainEqual(["claude-cli", "Claude Code"]);
@@ -299,7 +324,7 @@ describe("Settings — the provider list speaks in names; the saved value stays 
 
   it("a saved value that is not offered right now ('auto') is kept, in words", async () => {
     seedSettings({ default_provider: "auto", default_model: "" });
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     const sel = (await screen.findByLabelText("Default provider")) as HTMLSelectElement;
     expect(sel.value).toBe("auto");
     expect(optionPairs(sel)).toContainEqual(["auto", "Auto"]);
@@ -307,19 +332,19 @@ describe("Settings — the provider list speaks in names; the saved value stays 
 
   it("picking a provider and saving PUTs the raw id (labels are display-only)", async () => {
     seedSettings({ default_provider: "mock", default_model: "mock-1" });
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     const sel = (await screen.findByLabelText("Default provider")) as HTMLSelectElement;
     fireEvent.change(sel, { target: { value: "claude-cli" } });
     fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
     await waitFor(() => expect(S.puts).toHaveLength(1));
     const body = S.puts[0].body as { values: Record<string, unknown> };
-    expect(S.puts[0].path).toBe("/settings");
+    expect(S.puts[0].path).toBe("/settings/values");
     expect(body.values.default_provider).toBe("claude-cli");
   });
 
   it("'If my local model answers with an error' offers sentences, not refuse/failover tokens", async () => {
     seedSettings({ default_provider: "claude-cli", local_primary_policy: "refuse" });
-    const { container } = render(<SettingsPage />);
+    const { container } = render(<SettingsHome />);
     const sel = (await screen.findByLabelText(
       "If my local model answers with an error",
     )) as HTMLSelectElement;
@@ -329,26 +354,19 @@ describe("Settings — the provider list speaks in names; the saved value stays 
       expect(text).not.toBe(value);
       expect(text).not.toMatch(/\b(refuse|failover)\b/);
     }
-    // The hint no longer quotes the raw tokens at the user...
-    // (the row = the nearest ancestor that also holds the field's label)
-    let row: HTMLElement = sel;
-    while (row.parentElement && !(row.textContent || "").includes("If my local model answers with an error")) {
-      row = row.parentElement;
-    }
+    const row = sel.closest('[data-testid="setting-local_primary_policy"]') as HTMLElement;
+    expect(row).not.toBeNull();
     expect(row).not.toBe(container);
     expect(visibleText(row)).not.toMatch(/'(refuse|failover)'/);
-    // ...and its honesty facts stay one click away (the receipt names who
-    // answered; Auto is the one route that may substitute).
     expect(row.textContent).toMatch(/receipt/i);
     expect(row.textContent).toMatch(/\bAuto\b/);
   });
 
-  it("no visible 'mock' anywhere on Settings (the strict-pin hint included)", async () => {
+  it("no visible 'mock' anywhere on Settings", async () => {
     seedSettings({ default_provider: "claude-cli", default_model: "claude-opus-4-8" });
-    const { container } = render(<SettingsPage />);
+    const { container } = render(<SettingsHome />);
     await screen.findByLabelText("Default provider");
     expect(visibleText(container)).not.toMatch(/\bmock\b/i);
-    // Anti-vacuity: the honest strict-pin control is still there.
     expect(screen.getByText("Strict model pin")).toBeInTheDocument();
   });
 });
@@ -356,13 +374,13 @@ describe("Settings — the provider list speaks in names; the saved value stays 
 describe("Settings — Default model is a picker for the chosen provider, free text kept", () => {
   it("lists the chosen provider's models, keeps the saved one selected, and offers Other…", async () => {
     seedSettings({ default_provider: "claude-cli", default_model: "claude-opus-4-8" });
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     const ctrl = (await screen.findByLabelText("Default model")) as HTMLSelectElement;
     expect(ctrl.tagName).toBe("SELECT");
     const values = Array.from(ctrl.options).map((o) => o.value);
     expect(values).toContain("claude-opus-4-8");
     expect(values).toContain("claude-sonnet-4-6");
-    expect(values).not.toContain("mock-1"); // another provider's model
+    expect(values).not.toContain("mock-1");
     expect(values).not.toContain("gpt-5");
     expect(ctrl.value).toBe("claude-opus-4-8");
     expect(Array.from(ctrl.options).some((o) => /^Other/.test((o.textContent || "").trim()))).toBe(true);
@@ -370,7 +388,7 @@ describe("Settings — Default model is a picker for the chosen provider, free t
 
   it("changing the provider re-scopes the model list", async () => {
     seedSettings({ default_provider: "claude-cli", default_model: "claude-opus-4-8" });
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     const prov = (await screen.findByLabelText("Default provider")) as HTMLSelectElement;
     fireEvent.change(prov, { target: { value: "mock" } });
     const ctrl = screen.getByLabelText("Default model") as HTMLSelectElement;
@@ -381,7 +399,7 @@ describe("Settings — Default model is a picker for the chosen provider, free t
 
   it("Other… reveals the free-text box, and what is typed is what gets saved", async () => {
     seedSettings({ default_provider: "claude-cli", default_model: "claude-opus-4-8" });
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     const ctrl = (await screen.findByLabelText("Default model")) as HTMLSelectElement;
     const other = Array.from(ctrl.options).find((o) => /^Other/.test((o.textContent || "").trim()));
     expect(other).toBeTruthy();
@@ -396,25 +414,24 @@ describe("Settings — Default model is a picker for the chosen provider, free t
 
   it("a saved model the catalogue does not list is never lost", async () => {
     seedSettings({ default_provider: "claude-cli", default_model: "legacy-model-7" });
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     await screen.findByLabelText("Default model");
     expect(screen.getByDisplayValue("legacy-model-7")).toBeInTheDocument();
   });
 });
 
-describe("Settings — Appearance row and the title bar share ONE theme store", () => {
-  it("offers every ThemeSwitcher theme, applies it instantly, and the bar's dots follow", async () => {
+describe("Settings — Appearance and the title bar share ONE theme store", () => {
+  it("offers every ThemeSwitcher theme, applies it instantly, and the bar's dots follow both ways", async () => {
     const names = themeNamesFromSwitcher();
-    expect(names.length).toBeGreaterThanOrEqual(4); // anti-vacuity: the list is real
+    expect(names.length).toBeGreaterThanOrEqual(4);
     seedSettings({ default_provider: "claude-cli" });
+    window.history.replaceState(null, "", "/settings?section=appearance");
     const bar = render(<ThemeSwitcher />);
-    render(<SettingsPage />);
+    render(<SettingsHome />);
     const appearance = await screen.findByTestId("settings-appearance");
-    expect(appearance.textContent).toMatch(/Appearance/);
     for (const n of names) {
       expect(within(appearance).getByRole("button", { name: new RegExp(esc(n)) })).toBeInTheDocument();
     }
-
     fireEvent.click(within(appearance).getByRole("button", { name: /Daylight/ }));
     expect(document.documentElement.dataset.theme).toBe("mark1");
     expect(localStorage.getItem("ij_theme")).toBe("mark1");
@@ -424,45 +441,17 @@ describe("Settings — Appearance row and the title bar share ONE theme store", 
       ).toBe("true"),
     );
 
-    // ...and the other way round: the bar changes it, the row follows.
+    // Reverse sync: changing the bar follows in Settings Appearance too.
     fireEvent.click(within(bar.container).getByRole("button", { name: /Gold & Red/ }));
     await waitFor(() =>
       expect(
         within(appearance).getByRole("button", { name: /Gold & Red/ }).getAttribute("aria-pressed"),
       ).toBe("true"),
     );
-    // A per-device choice: it never rides the daemon's Save. v1.433.0 (D1,
-    // moved on purpose): each press saves THIS DEVICE's theme row instead
-    // (PUT /settings/device), so chat's settings tools report the screen.
     expect(S.puts.filter((p) => p.path !== "/settings/device")).toEqual([]);
     expect(
       S.puts.map((p) => (p.body as { values?: Record<string, unknown> }).values?.["device.theme"]),
     ).toEqual(["mark1", "mark23"]);
-  });
-});
-
-describe("Settings — /settings?focus=advanced opens the Advanced section", () => {
-  // v1.319.0: the whole Settings form is the ADVANCED view (or "Show all
-  // settings"); Simple opens on the everyday settings (settings-simple-v1319).
-  beforeEach(() => localStorage.setItem("ij_nav_advanced", "1"));
-  it("opens the collapsed Advanced <details> when the deep link asks for it", async () => {
-    seedSettings({ default_provider: "claude-cli" });
-    window.history.replaceState(null, "", "/settings?focus=advanced");
-    render(<SettingsPage />);
-    await screen.findByLabelText("Default provider");
-    const adv = screen.getByText("Advanced").closest("details") as HTMLDetailsElement;
-    expect(adv).toBeTruthy();
-    await waitFor(() => expect(adv.open).toBe(true));
-    // The switch self-dev points at lives in there.
-    expect(within(adv).getByText("Self-development")).toBeInTheDocument();
-  });
-
-  it("anti-vacuity: without the deep link Advanced stays collapsed", async () => {
-    seedSettings({ default_provider: "claude-cli" });
-    render(<SettingsPage />);
-    await screen.findByLabelText("Default provider");
-    const adv = screen.getByText("Advanced").closest("details") as HTMLDetailsElement;
-    expect(adv.open).toBe(false);
   });
 });
 

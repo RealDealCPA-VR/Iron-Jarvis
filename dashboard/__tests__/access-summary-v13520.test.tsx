@@ -64,10 +64,8 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/settings/pages/DirectoryPage", () => ({
   default: () => <div data-testid="directory-stand-in">directory</div>,
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => <div>caps</div>,
-  ContextWindowsCard: () => <div>windows</div>,
 }));
 
 import { SettingsHome } from "@/components/settings/SettingsHome";
@@ -119,6 +117,17 @@ const SETTINGS = [
     help: "Let agents drive their own separate browser (never your logged-in one).",
   },
   { key: "mcp_auto_approve", label: "Run app tools without asking", group: "permissions", section: "", type: "bool" },
+  {
+    key: "comm_trust",
+    label: "Work started by your messages",
+    group: "permissions",
+    section: "",
+    type: "enum",
+    options: [
+      { value: "low", label: "Low trust (default)" },
+      { value: "full", label: "Full trust" },
+    ],
+  },
 ];
 const CHAT_DIR = "C:\\Users\\me\\Documents\\Iron Jarvis";
 const DEFAULT_ACCESS = { reads: { limited: false, folders: [] }, writes: { chat_files_dir: CHAT_DIR } };
@@ -135,7 +144,7 @@ function seed(values: Record<string, unknown> = {}) {
   H.gets = {
     "/settings/schema": { groups: GROUPS, settings: SETTINGS, secrets: [] },
     "/settings/values": {
-      values: { default_model: "", browser_access: "read_only", agent_browser_enabled: false, mcp_auto_approve: false, ...values },
+      values: { default_model: "", browser_access: "read_only", agent_browser_enabled: false, mcp_auto_approve: false, comm_trust: "low", ...values },
     },
     "/config/ledger": { changes: [] },
     "/settings/access": DEFAULT_ACCESS,
@@ -252,7 +261,7 @@ describe("Settings › Permissions & ledger opens with what Jarvis can reach", (
     const grants = within(block).getByTestId("access-grants");
     await waitFor(() => expect(grants.textContent).toContain("2 approvals you gave stay in place"), W);
     // It sits at the TOP of the group: before the group's first settings row.
-    const firstRow = await screen.findByTestId("setting-mcp_auto_approve", {}, W);
+    const firstRow = await screen.findByTestId("setting-comm_trust", {}, W);
     expect(block.compareDocumentPosition(firstRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 

@@ -1815,8 +1815,12 @@ def create_app(project_root: str | None = None) -> FastAPI:
             with _scope(platform.engine) as _db:
                 proj = _db.get(_Project, pid)
             if proj is None or proj.status != "active":
-                platform.config.active_project_id = None
-                d._persist_config(["active_project_id"])
+                w = getattr(platform, "config_writer", None)
+                if w is not None:
+                    w.apply({"active_project_id": ""}, actor="boot", journal=False)
+                else:
+                    platform.config.active_project_id = None
+                    d._persist_config(["active_project_id"])
 
         _rehydrate_step("revalidate_active_project", _revalidate_active_project)
 
@@ -4000,7 +4004,6 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 return False
         except Exception:  # noqa: BLE001 — be conservative, don't promote
             return False
-        cfg.default_provider = provider
         # v1.445.0: an API name served THROUGH a sign-in (no key of its own)
         # gets the plan's own default, never a fixed API id the plan may not
         # run (Codex refuses gpt-4o-mini). A stored key keeps the table.
@@ -4008,12 +4011,18 @@ def create_app(project_root: str | None = None) -> FastAPI:
             through_sign_in = bool(platform.providers.inherited_from(provider))
         except Exception:  # noqa: BLE001 — keep the old pairing on a fault
             through_sign_in = False
-        cfg.default_model = (
+        model = (
             "subscription"
             if through_sign_in
             else _PROMOTE_DEFAULT_MODEL.get(provider, cfg.default_model)
         )
-        _persist_config(["default_provider", "default_model"])
+        w = getattr(platform, "config_writer", None)
+        if w is not None:
+            w.apply({"default_provider": provider, "default_model": model}, actor="autopromote")
+        else:
+            cfg.default_provider = provider
+            cfg.default_model = model
+            _persist_config(["default_provider", "default_model"])
         return True
 
     # One live loopback listener per provider (see connections/loopback.py) —
@@ -4864,9 +4873,13 @@ def create_app(project_root: str | None = None) -> FastAPI:
             "kind": getattr(p, "kind", "") or "",
         }
 
-    def _persist_config(keys: list[str]) -> None:
-        """Persist whitelisted config keys to the project config.toml (atomic +
-        restart-safe via temp-file + os.replace)."""
+    def _persist_config(keys: list[str], *, actor: str = "system") -> None:
+        """Persist whitelisted config keys to the project config.toml via
+        ConfigWriter (lock + atomic write + config.changed SSE sync)."""
+        w = getattr(platform, "config_writer", None)
+        if w is not None:
+            w.persist_collection(keys, actor=actor)
+            return
         cfg = platform.config
         persist_config_values(cfg.home, {k: getattr(cfg, k, None) for k in keys})
 
@@ -5157,9 +5170,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     # Calm UI redesign S2: THE one settings writer (validate, apply, side
     # effects, ledger + undo, config.changed) — routes, Undo and chat's
     # config tools all write through it.
+    from ..settings.credentials import CredentialStore
     from ..settings.writer import ConfigWriter
 
     platform.config_writer = ConfigWriter(d)
+    platform.credential_store = CredentialStore(d)
     # 10-a: phone voice notes are heard with the same offline model and the
     # same chosen speech service as dictation (``comm/voice_note``), so the
     # poller borrows the deps that hold them.

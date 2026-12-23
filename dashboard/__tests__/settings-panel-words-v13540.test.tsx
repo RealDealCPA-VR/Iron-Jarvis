@@ -100,10 +100,8 @@ vi.mock("@/components/motion", () => ({
 // Not under test here: the Maintenance card's backup/restore list (its own
 // reads), the old full form, and the board's lanes.
 vi.mock("@/components/settings/MaintenanceTools", () => ({ MaintenanceTools: () => null }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form" />,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => null,
-  ContextWindowsCard: () => null,
 }));
 vi.mock("@/components/kanban/KanbanBoard", () => ({ KanbanBoard: () => <div data-testid="kanban-stub" /> }));
 vi.mock("@/lib/useReviews", () => ({ useReviews: () => ({ reviews: {}, reload: () => {} }) }));
@@ -226,13 +224,7 @@ describe("G59: Settings › Maintenance offers 'Restart Iron Jarvis'", () => {
     await waitFor(() => expect(H.posts.map((p) => p.path)).toEqual(["/shutdown"]), W);
   });
 
-  it("the older full form's Maintenance card uses the SAME words (one table, both cards)", () => {
-    const legacy = readSrc("components/settings/pages/LegacySettingsForm.tsx");
-    expect(legacy).toContain("<SectionLabel>{RESTART_WORDS.label}</SectionLabel>");
-    expect(legacy).toContain("label={RESTART_WORDS.label}");
-    // v1.433.0 (moved on purpose): the desktop words, or the browser's.
-    expect(legacy).toContain("title={restartDesktop ? RESTART_WORDS.title : RESTART_WORDS.browserTitle}");
-    expect(legacy).toContain("{RESTART_WORDS.needed}");
+  it("the shared restart table uses plain words (no daemon)", () => {
     expect(RESTART_WORDS.label).toBe("Restart Iron Jarvis");
     expect(RESTART_WORDS.title).toContain("Iron Jarvis stops tidily and the desktop app starts it again");
     for (const words of Object.values(RESTART_WORDS)) expect(words).not.toMatch(/daemon/i);
@@ -247,7 +239,7 @@ const isCode = (text: string) =>
   /^(@\/|\.\/|\.\.\/)/.test(text) || (/^[A-Za-z_$][\w$]*$/.test(text) && /[a-z][A-Z]/.test(text));
 const G59_FILES = [
   "components/settings/MaintenanceCard.tsx",
-  "components/settings/pages/LegacySettingsForm.tsx",
+  "components/settings/LocalCapabilitiesCard.tsx",
   "components/settings/SettingsHome.tsx",
   "components/agents/mission/MissionComposer.tsx",
   "components/chat/DocPreview.tsx",

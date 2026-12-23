@@ -62,10 +62,8 @@ vi.mock("@/components/settings/pages/NotificationsPage", async () => {
   const { PageHeader } = await import("@/components/PageHeader");
   return { default: () => <PageHeader title="Notifications" /> };
 });
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => <div>caps</div>,
-  ContextWindowsCard: () => <div>windows</div>,
 }));
 
 import { SettingsHome } from "@/components/settings/SettingsHome";
@@ -239,10 +237,10 @@ describe("the ledger and the older-daemon fallback", () => {
     await waitFor(() => expect(H.posts.map((p) => p.path)).toContain("/undo/a1"));
   });
 
-  it("a daemon with no schema (404) gets the previous form", async () => {
+  it("a 404 from /settings/schema shows an error note plainly", async () => {
     H.gets["/settings/schema"] = new H.FakeApiError("not found", 404);
     render(<SettingsHome />);
-    expect(await screen.findByTestId("legacy-form")).toBeTruthy();
+    expect(await screen.findByText(/not found/i)).toBeTruthy();
   });
 });
 

@@ -283,12 +283,11 @@ describe("the bordered look stays only where it is deliberate", () => {
     expect(hits.sort()).toEqual([
       "app/terminals/page.tsx",
       "components/settings/MaintenanceCard.tsx",
-      "components/settings/pages/LegacySettingsForm.tsx",
     ]);
     const page = src("app/terminals/page.tsx");
     const at = page.indexOf('variant="bordered"');
     expect(page.slice(at, at + 400)).toContain('label="Close terminal"');
-    for (const rel of ["components/settings/MaintenanceCard.tsx", "components/settings/pages/LegacySettingsForm.tsx"]) {
+    for (const rel of ["components/settings/MaintenanceCard.tsx"]) {
       const f = src(rel);
       expect(f.match(/variant="bordered"/g) ?? []).toHaveLength(1);
       const i = f.indexOf('variant="bordered"');

@@ -29,7 +29,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Palette, RotateCcw, Search } from "lucide-react";
-import { ApiError, get, post, put } from "@/lib/api";
+import { get, post, put } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
 import { getDeviceId } from "@/lib/device";
 import { mergeFresh, useRecordChanged } from "@/lib/recordChanged";
@@ -39,6 +39,8 @@ import { Card, ErrorNote, LoaderInline, OfflineHint, SuccessNote } from "@/compo
 import { EmbeddedPage } from "@/components/EmbeddedPage";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { SettingRow, type SchemaSetting } from "@/components/settings/SettingRow";
+import { ModelRoutingCard, MODEL_ROUTING_KEYS } from "@/components/settings/ModelRoutingCard";
+import { parseCompaction } from "@/components/settings/StructuredRoutingEditors";
 import { SealedRoomLine } from "@/components/settings/SealedRoomLine";
 import { VoiceSectionLines } from "@/components/settings/WakeWordLine";
 import { TalkKeyLine } from "@/components/settings/TalkKeyLine";
@@ -62,8 +64,6 @@ const ConnectionsHome = dynamic(
   () => import("@/components/settings/ConnectionsHome").then((m) => ({ default: m.ConnectionsHome })),
   { ssr: false },
 );
-
-const LegacySettingsForm = dynamic(() => import("@/components/settings/pages/LegacySettingsForm"), { ssr: false });
 
 const page = (load: () => Promise<{ default: ComponentType }>) => dynamic(load, { ssr: false, loading: () => <LoaderInline /> });
 const named = <K extends string>(load: () => Promise<Record<K, ComponentType>>, key: K) =>
@@ -97,7 +97,7 @@ const SUB_DEFS: Record<string, SubDef[]> = {
       id: "models-local",
       label: "What your local models can do",
       blurb: "Each local model's measured skills, and which tasks it is trusted with.",
-      Comp: named(() => import("@/components/settings/pages/LegacySettingsForm"), "LocalCapabilitiesCard"),
+      Comp: named(() => import("@/components/settings/LocalCapabilitiesCard"), "LocalCapabilitiesCard"),
     },
     {
       // v1.394.0 (the long-jobs plan's Phase 5): the user's model team —
@@ -344,6 +344,25 @@ export const CONTROLLED_IN_SECTION: Record<string, string> = {
   // 5b: the second model's double-check holds a model and an account, said
   // and chosen on its own section (never a text box).
   double_check: "models-double-check",
+  // Phase 4A: deduplicate settings whose dedicated rich control lives in an
+  // embedded section on this page (Profile -> YouPage, Iron-Proxy ->
+  // ConnectionsPage, Agent browser -> BrowserPage, MCP auto-approve -> ToolsPage).
+  "profile.about": "memory-profile",
+  "profile.tone": "memory-profile",
+  "profile.writing_style": "memory-profile",
+  "profile.formatting": "memory-profile",
+  "profile.formatting_rules": "memory-profile",
+  "profile.language": "memory-profile",
+  "profile.enforce_language": "memory-profile",
+  "profile.reading_level": "memory-profile",
+  "profile.response_length": "memory-profile",
+  "profile.accessibility": "memory-profile",
+  "profile.enabled": "memory-profile",
+  "profile.voice_card": "memory-profile",
+  "profile.voice_source": "memory-profile",
+  iron_proxy_enabled: "connections-accounts",
+  mcp_auto_approve: "permissions-tools",
+  agent_browser_enabled: "connections-browser",
 };
 
 /**
@@ -421,13 +440,20 @@ function matches(def: SchemaSetting, q: string): boolean {
     .every((w) => hay.includes(w));
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const normalizeForCompare = (key: string, v: unknown): unknown => {
+  if (key === "context_compaction") {
+    return parseCompaction(v);
+  }
+  return v;
+};
+
+const same = (a: unknown, b: unknown, key = "") =>
+  stableValue(normalizeForCompare(key, a)) === stableValue(normalizeForCompare(key, b));
 
 export function SettingsHome() {
   const { online, checking, health, refresh } = useDaemon();
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [defs, setDefs] = useState<SchemaSetting[]>([]);
-  const [legacy, setLegacy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [original, setOriginal] = useState<Record<string, unknown>>({});
   const [form, setForm] = useState<Record<string, unknown>>({});
@@ -437,16 +463,22 @@ export function SettingsHome() {
   formRef.current = form;
   const originalRef = useRef(original);
   originalRef.current = original;
+  const refreshValues = useCallback(async () => {
+    try {
+      const v = await get<{ values?: Record<string, unknown> }>(
+        `/settings/values?device_id=${encodeURIComponent(deviceId.current || getDeviceId())}`,
+      );
+      const fresh = v.values ?? {};
+      setForm(mergeFresh(formRef.current, originalRef.current, fresh));
+      setOriginal(fresh);
+    } catch {
+      /* keep current form on transient read error */
+    }
+    setLedgerKey((k) => k + 1);
+  }, []);
+
   useRecordChanged("setting", () => {
-    get<{ values?: Record<string, unknown> }>(
-      `/settings/values?device_id=${encodeURIComponent(getDeviceId())}`,
-    )
-      .then((v) => {
-        const fresh = v.values ?? {};
-        setForm(mergeFresh(formRef.current, originalRef.current, fresh));
-        setOriginal(fresh);
-      })
-      .catch(() => undefined);
+    void refreshValues();
   });
   const [active, setActive] = useState("models");
   const [openSub, setOpenSub] = useState<string>("");
@@ -512,8 +544,7 @@ export function SettingsHome() {
       setOriginal(values.values ?? {});
       setForm(values.values ?? {});
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) setLegacy(true);
-      else setLoadError((e as { message?: string })?.message || "Couldn't read the settings.");
+      setLoadError((e as { message?: string })?.message || "Couldn't read the settings.");
     }
   }, []);
 
@@ -607,7 +638,7 @@ export function SettingsHome() {
   );
   const managedKeys = useMemo(() => new Set(rowDefs.map((d) => d.key)), [rowDefs]);
   const changedKeys = useMemo(
-    () => Object.keys(form).filter((k) => managedKeys.has(k) && !same(form[k], original[k])),
+    () => Object.keys(form).filter((k) => managedKeys.has(k) && !same(form[k], original[k], k)),
     [form, original, managedKeys],
   );
   const providerOptions = useMemo(() => {
@@ -690,8 +721,6 @@ export function SettingsHome() {
     syncHash(next || active);
   }
 
-  if (legacy) return <LegacySettingsForm />;
-
   const q = deferredQuery.trim();
   // Wave D item 32: a group shows its everyday rows; the advanced and JSON
   // rows wait under "More options (N)". A search shows every match flat.
@@ -702,8 +731,8 @@ export function SettingsHome() {
   const foldedSections = Array.from(new Set(folded.map((d) => d.section)));
   // Review: what the closed fold holds that is not a fresh install's value,
   // or an edit not saved yet — said on the fold, so it is never out of sight.
-  const foldChanged = folded.filter((d) => changedFromDefault(d, original[d.key]) || !same(form[d.key], original[d.key]));
-  const foldUnsaved = folded.filter((d) => !same(form[d.key], original[d.key]));
+  const foldChanged = folded.filter((d) => changedFromDefault(d, original[d.key]) || !same(form[d.key], original[d.key], d.key));
+  const foldUnsaved = folded.filter((d) => !same(form[d.key], original[d.key], d.key));
   const viaControlled = q
     ? defs.filter((d) => d.key in CONTROLLED_IN_SECTION && matches(d, q)).map((d) => CONTROLLED_IN_SECTION[d.key])
     : [];
@@ -730,7 +759,7 @@ export function SettingsHome() {
       key={d.key}
       def={d}
       value={form[d.key]}
-      changed={!same(form[d.key], original[d.key])}
+      changed={!same(form[d.key], original[d.key], d.key)}
       highlight={d.key === focusKey}
       providerOptions={d.key === "default_provider" ? providerOptions : undefined}
       // v1.353.0 (G57): the default-model list follows the
@@ -859,7 +888,13 @@ export function SettingsHome() {
             </div>
           )}
           {!q && active === "permissions" && groups !== null && (
-            <AccessSummary values={original} defs={defs} onGo={goTo} />
+            <AccessSummary
+              values={original}
+              defs={defs}
+              onGo={goTo}
+              onRefresh={refreshValues}
+              refreshKey={ledgerKey}
+            />
           )}
           {/* v1.455.0 (readiness Wave H, the owner's decision on item 35): the
               ONE front door for connections — Discover / Connected / Import —
@@ -886,6 +921,14 @@ export function SettingsHome() {
                     </section>
                   );
                 })
+              )}
+
+              {!q && active === "models" && MODEL_ROUTING_KEYS.some((k) => managedKeys.has(k)) && (
+                <ModelRoutingCard
+                  form={form}
+                  availableKeys={managedKeys}
+                  onChange={(k, v) => setForm((f) => ({ ...f, [k]: v }))}
+                />
               )}
 
               {/* Wave D item 32: the group's advanced and JSON rows, folded. The
@@ -1009,7 +1052,9 @@ export function SettingsHome() {
             );
           })}
 
-          {!q && active === "permissions" && <LedgerPanel refreshKey={ledgerKey} />}
+          {!q && active === "permissions" && (
+            <LedgerPanel refreshKey={ledgerKey} onUndone={() => void refreshValues()} />
+          )}
         </div>
       </div>
     </PageShell>

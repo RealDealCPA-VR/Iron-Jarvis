@@ -285,10 +285,6 @@ def _plain_box_holds_a_key(value: str, key: str) -> bool:
 
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
-    @app.get("/vault")
-    def vault() -> dict[str, Any]:
-        return {"providers": d.platform.vault.providers()}
-
     @app.get("/secrets")
     def list_secrets() -> dict[str, Any]:
         return {"secrets": d.platform.secrets.list()}
@@ -298,10 +294,10 @@ def register(app: FastAPI, d) -> None:
         # v1.504.0 (north-star plan 4.8): a key REPLACED here is recorded
         # (names only); the value it replaced is not kept, so it says so.
         from ...settings import page_records as _pr
+        from .settings import credential_store
 
-        replaced = any(s.get("name") == body.name for s in d.platform.secrets.list())  # names only
-        rec = d.platform.secrets.set(
-            body.name, body.value, kind=body.kind, description=body.description
+        rec, replaced = credential_store(d).store_raw(
+            body.name, body.value, kind=body.kind, description=body.description, actor="secrets_page"
         )
         out: dict[str, Any] = {"name": rec.name, "kind": rec.kind}
         if replaced:
@@ -315,8 +311,9 @@ def register(app: FastAPI, d) -> None:
         # names only. A key's VALUE is never written into the journal, so a
         # removed key can't be undone, and the answer says so.
         from ...settings import page_records as _pr
+        from .settings import credential_store
 
-        deleted = d.platform.secrets.delete(name)
+        deleted = credential_store(d).remove_raw(name, actor="secrets_page")
         out: dict[str, Any] = {"deleted": deleted}
         if deleted:
             out["action_id"] = _pr.journal_secret_change(d.platform, name, "removed")

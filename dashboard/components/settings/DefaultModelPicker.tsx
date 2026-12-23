@@ -12,9 +12,7 @@
  * list stays shown and selected — never silently replaced. The value saved is
  * always the model id.
  *
- * The same control the full settings form (pages/LegacySettingsForm
- * DefaultModelControl, v1.314.0) has drawn since v1.314.0, lifted here so the
- * schema-driven row (SettingRow) uses it too.
+ * Used by the schema-driven Settings row (`SettingRow`) for `default_model`.
  */
 
 import { useMemo, useState } from "react";

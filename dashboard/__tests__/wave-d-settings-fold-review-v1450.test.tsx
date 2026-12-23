@@ -55,8 +55,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/settings/pages/ConnectionsPage", () => ({
   default: () => <div data-testid="connections-page-stub">accounts card</div>,
 }));
-vi.mock("@/components/settings/pages/LegacySettingsForm", () => ({
-  default: () => <div data-testid="legacy-form">legacy</div>,
+vi.mock("@/components/settings/LocalCapabilitiesCard", () => ({
   LocalCapabilitiesCard: () => <div>caps</div>,
 }));
 

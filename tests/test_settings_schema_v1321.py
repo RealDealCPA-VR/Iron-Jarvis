@@ -29,9 +29,15 @@ def test_every_whitelisted_key_is_in_the_schema():
 
 
 def test_every_settings_page_field_is_in_the_schema():
-    src = (ROOT / "dashboard" / "components" / "settings" / "pages" / "LegacySettingsForm.tsx").read_text(encoding="utf-8")
-    keys = set(re.findall(r'^\s+key: "([a-z_]+)",', src, re.M))
-    assert len(keys) > 25, "anti-vacuity: the page's FIELDS were found"
+    src = (
+        (ROOT / "dashboard" / "components" / "settings" / "SettingsHome.tsx")
+        .read_text(encoding="utf-8")
+        .replace("\r\n", "\n")
+    )
+    block = src[src.index("CONTROLLED_IN_SECTION:"):]
+    block = block[: block.index("};")]
+    keys = set(re.findall(r'^\s+"?([a-z0-9_.]+)"?\s*:', block, re.M))
+    assert len(keys) > 15, "anti-vacuity: CONTROLLED_IN_SECTION keys were found"
     assert sorted(keys - set(schema.BY_KEY)) == []
 
 
@@ -49,8 +55,14 @@ def test_every_enum_option_is_a_value_config_accepts(d, tmp_path):
     cfg = Config(home=tmp_path, project_root=tmp_path)
     for value, _label in d.options:
         trial = cfg.model_copy(deep=True)
-        setattr(trial, d.field_name, value)  # raises if Config refuses it
-        assert getattr(trial, d.field_name) == value
+        if "." in d.field_name:
+            outer, inner = d.field_name.split(".", 1)
+            merged = {**dict(getattr(trial, outer) or {}), inner: value}
+            setattr(trial, outer, merged)
+            assert getattr(trial, outer)[inner] == value
+        else:
+            setattr(trial, d.field_name, value)  # raises if Config refuses it
+            assert getattr(trial, d.field_name) == value
 
 
 def test_tiers_floor_values_and_groups_are_sane():

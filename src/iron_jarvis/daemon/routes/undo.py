@@ -398,7 +398,8 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
         # Calm UI redesign S4: a credential set from a chat card — put the
         # backed-up value back (or remove a new one). Names only, never a
         # value, in the result.
-        from ...settings.credentials import CredentialError, CredentialStore
+        from ...settings.credentials import CredentialError
+        from .settings import credential_store
 
         try:
             _sec = json.loads(desc.get("pre_inline") or "{}")
@@ -406,7 +407,7 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
             _sec = {}
         try:
             result_output = await asyncio.to_thread(
-                CredentialStore(d).restore, _sec if isinstance(_sec, dict) else {}
+                credential_store(d).restore, _sec if isinstance(_sec, dict) else {}
             )
         except CredentialError as exc:
             # v1.489.0: an Undo that would write over a newer value refuses

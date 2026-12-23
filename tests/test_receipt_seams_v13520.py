@@ -330,8 +330,11 @@ def test_settings_access_is_served_by_the_real_app_factory(tmp_path):
     body = r.json()
     # Fourth fix plan, group 32 (C-PG-1, updated on purpose): + `sends`, the
     # places outside this PC it sends to.
-    assert set(body) == {"reads", "writes", "sends"}
+    # v1.792.0 (Phase 4A, updated on purpose): + `tool_permissions`, the
+    # per-tool rules for the interactive Permissions Hub.
+    assert set(body) == {"reads", "writes", "sends", "tool_permissions"}
     assert set(body["sends"]) == {"places", "unread"}
+    assert set(body["tool_permissions"]) == {"total", "overrides", "all"}
     # v1.356.0 (G81, updated on purpose): + the user's own folders (`chosen`)
     # and whether the installation's own limit is on (`install`).
     assert set(body["reads"]) == {"limited", "folders", "chosen", "install"}
