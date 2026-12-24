@@ -795,6 +795,44 @@ async def test_change_undo_reverses_a_record_and_a_setting_through_the_same_undo
     assert not p.connections.has_credential("openai")
 
 
+def test_same_timestamp_changes_break_ties_by_insertion_order_newest_first(tmp_path):
+    """On Windows, two consecutive SQLite commits (e.g. autopromote's
+    ``update_settings`` followed immediately by ``set_secret``) can land in
+    the same 15.6 ms system clock tick and share an identical ``created_at``.
+    Ties must break on ``toolinvocation.rowid DESC`` so the newer change wins."""
+    app = _app(tmp_path, [])
+    p = app.state.platform
+    same_ts = utcnow()
+    with session_scope(p.engine) as db:
+        db.add(ToolInvocation(
+            id="tool_zzz_first", session_id="settings", agent_run_id="",
+            tool="update_settings", ok=True, output="changed default_provider",
+            reversibility="reversible", created_at=same_ts,
+        ))
+        db.add(UndoJournal(
+            action_id="tool_zzz_first", session_id="settings", tool="update_settings",
+            kind="setting_restore", reversible=True,
+            pre_inline=json.dumps({"prior": {"default_provider": "mock"}}),
+        ))
+        db.commit()
+        db.add(ToolInvocation(
+            id="tool_aaa_second", session_id="settings", agent_run_id="",
+            tool="set_secret", ok=True, output="stored connection.openai",
+            reversibility="reversible", created_at=same_ts,
+        ))
+        db.add(UndoJournal(
+            action_id="tool_aaa_second", session_id="settings", tool="set_secret",
+            kind="secret_restore", reversible=True,
+            pre_inline=json.dumps({"secret": "connection.openai", "vault": "openai_api_key", "had_prior": False}),
+        ))
+        db.commit()
+    latest = H.find_change(p.engine, "", "setting")
+    assert latest is not None and latest["id"] == "tool_aaa_second"
+    listed, total = H.list_changes(p.engine, kind="setting")
+    assert total == 2
+    assert [r["id"] for r in listed] == ["tool_aaa_second", "tool_zzz_first"]
+
+
 def test_the_history_reads_its_envelope_by_name_only():
     """A file envelope carries the prior BYTES (``data``); a setting's the
     prior VALUES; neither ever reaches the history's words."""

@@ -5491,6 +5491,8 @@ def find_undo_target(engine: Any, action_id: str = "") -> dict[str, Any] | None:
             if inv is None or inv.tool not in tools or inv.undo_of is not None or not inv.ok:
                 return None
             return {"action_id": inv.id, "tool": inv.tool, "summary": (inv.output or "")[:200]}
+        from sqlalchemy import literal_column
+
         rows = db.exec(
             select(ToolInvocation, UndoJournal)
             .where(UndoJournal.action_id == ToolInvocation.id)
@@ -5499,7 +5501,10 @@ def find_undo_target(engine: Any, action_id: str = "") -> dict[str, Any] | None:
             .where(ToolInvocation.undo_of == None)  # noqa: E711
             .where(ToolInvocation.undone_at == None)  # noqa: E711
             .where(UndoJournal.reversible == True)  # noqa: E712
-            .order_by(ToolInvocation.created_at.desc())  # type: ignore[attr-defined]
+            .order_by(
+                ToolInvocation.created_at.desc(),  # type: ignore[attr-defined]
+                literal_column("toolinvocation.rowid").desc(),
+            )
             .limit(50)
         ).all()
         for inv, _j in rows:

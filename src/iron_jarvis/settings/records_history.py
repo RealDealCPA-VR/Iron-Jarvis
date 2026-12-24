@@ -1708,6 +1708,7 @@ def list_changes(
     hold more than was read. Blocking; bounded (``_SCAN_ROWS``)."""
     from datetime import timedelta
 
+    from sqlalchemy import literal_column
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -1733,7 +1734,12 @@ def list_changes(
             stmt = stmt.where(ToolInvocation.created_at < until)
         if session_ids is not None:
             stmt = stmt.where(ToolInvocation.session_id.in_(sorted(set(session_ids))))  # type: ignore[attr-defined]
-        rows = db.exec(stmt.order_by(ToolInvocation.created_at.desc()).limit(_SCAN_ROWS)).all()  # type: ignore[attr-defined]
+        rows = db.exec(
+            stmt.order_by(
+                ToolInvocation.created_at.desc(),  # type: ignore[attr-defined]
+                literal_column("toolinvocation.rowid").desc(),
+            ).limit(_SCAN_ROWS)
+        ).all()
         if scan is not None:
             scan["capped"] = len(rows) >= _SCAN_ROWS
         picked = [
@@ -1758,6 +1764,7 @@ def find_change(engine: Any, action_id: str = "", kind: str = "any", *, home: An
     over, as it cannot be undone). H-38 part A: ``told`` (a row -> bool, the
     turn's client wall) passes over, without an id, a change the wall
     refuses, and counts it in ``passed[0]``. Blocking."""
+    from sqlalchemy import literal_column
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -1779,7 +1786,10 @@ def find_change(engine: Any, action_id: str = "", kind: str = "any", *, home: An
             .where(ToolInvocation.undo_of == None)  # noqa: E711
             .where(ToolInvocation.undone_at == None)  # noqa: E711
             .where(UndoJournal.reversible == True)  # noqa: E712
-            .order_by(ToolInvocation.created_at.desc())  # type: ignore[attr-defined]
+            .order_by(
+                ToolInvocation.created_at.desc(),  # type: ignore[attr-defined]
+                literal_column("toolinvocation.rowid").desc(),
+            )
             .limit(_SCAN_ROWS)
         ).all()
         for inv, j in rows:
