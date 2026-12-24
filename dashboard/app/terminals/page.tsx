@@ -1431,10 +1431,11 @@ export default function TerminalsPage() {
 
       {/* Keep both BuildCodeView (mounted lazily on first visit) and the
           Terminal stage (TerminalPane + PaneChat) mounted across Code <->
-          Terminal toggles using CSS visibility + inert parking — instant
-          zero-flicker switching with zero lost drafts, SSE streams, or
-          in-flight PaneChat turns. */}
-      <div className="relative">
+          Terminal toggles. Hidden panel uses opacity:0 + clip-path:inset(100%)
+          + -z-10 + visibility:hidden + inert so NO descendant (such as a
+          terminal layer with explicit visibility:visible) can ever bleed over
+          the active view, while preserving real layout boxes for xterm fit. */}
+      <div className="relative isolate">
       {codeMounted ? (
         <div
           id="build-view-panel-code"
@@ -1442,11 +1443,15 @@ export default function TerminalsPage() {
           aria-labelledby="build-view-tab-code"
           aria-hidden={buildView !== "code" || undefined}
           inert={buildView !== "code"}
-          style={{ visibility: buildView === "code" ? "visible" : "hidden" }}
-          className={
+          style={
             buildView === "code"
               ? undefined
-              : "pointer-events-none absolute inset-0 overflow-hidden"
+              : { visibility: "hidden", opacity: 0, clipPath: "inset(100%)" }
+          }
+          className={
+            buildView === "code"
+              ? "relative z-[1]"
+              : "pointer-events-none absolute inset-0 -z-10 overflow-hidden opacity-0"
           }
         >
           <BuildCodeView
@@ -1464,13 +1469,18 @@ export default function TerminalsPage() {
       ) : null}
 
       <div
+        data-testid="build-view-panel-terminal"
         aria-hidden={buildView !== "terminal" || undefined}
         inert={buildView !== "terminal"}
-        style={{ visibility: buildView === "terminal" ? "visible" : "hidden" }}
+        style={
+          buildView === "terminal"
+            ? undefined
+            : { visibility: "hidden", opacity: 0, clipPath: "inset(100%)" }
+        }
         className={
           buildView === "terminal"
-            ? "space-y-6"
-            : "pointer-events-none absolute inset-0 space-y-6 overflow-hidden"
+            ? "relative z-[1] space-y-6"
+            : "pointer-events-none absolute inset-0 -z-10 space-y-6 overflow-hidden opacity-0"
         }
       >
 
@@ -1747,8 +1757,8 @@ export default function TerminalsPage() {
                         data-testid={`rail-pane-${t.id}`}
                         className="absolute inset-0"
                         style={{
-                          visibility: activeId === t.id ? "visible" : "hidden",
-                          zIndex: activeId === t.id ? 2 : 1,
+                          visibility: buildView === "terminal" && activeId === t.id ? "visible" : "hidden",
+                          zIndex: buildView === "terminal" && activeId === t.id ? 2 : 1,
                         }}
                       >
                         <div className="relative h-full w-full">

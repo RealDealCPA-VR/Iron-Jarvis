@@ -226,31 +226,50 @@ describe("Build view switching smoothness & zero state loss", () => {
     expect(H.chatMounts.t1).toBe(1);
     expect(H.chatUnmounts.t1 ?? 0).toBe(0);
 
-    // Switch to Code view -> terminals park, BuildCodeView mounts once.
+    // Switch to Code view -> terminals park, BuildCodeView mounts once, and
+    // the hidden Terminal panel + rail-pane cannot paint over BuildCodeView
+    // even though inner term-layer sets visibility:visible.
     fireEvent.click(screen.getByTestId("build-view-code"));
     await screen.findByTestId("stub-code-view");
     expect(H.codeMounts).toBe(1);
     expect(H.termProps.t1.parked).toBe(true);
     expect(H.termProps.t2.parked).toBe(true);
     expect(H.chatUnmounts.t1 ?? 0).toBe(0);
+    const termPanelInCode = screen.getByTestId("build-view-panel-terminal");
+    expect(termPanelInCode.style.visibility).toBe("hidden");
+    expect(termPanelInCode.style.opacity).toBe("0");
+    expect(termPanelInCode.style.clipPath).toBe("inset(100%)");
+    expect(screen.getByTestId("rail-pane-t1").style.visibility).toBe("hidden");
+    const codePanelInCode = document.getElementById("build-view-panel-code")!;
+    expect(codePanelInCode.style.visibility).not.toBe("hidden");
+    expect(codePanelInCode.style.opacity).not.toBe("0");
 
     // Open session s42 and type a draft inside Code view.
     fireEvent.click(screen.getByTestId("stub-open-session-s42"));
     fireEvent.change(screen.getByTestId("stub-code-draft"), { target: { value: "keep this unsent prompt" } });
     expect(window.location.search).toBe("?view=code&code=s42");
 
-    // Switch Code -> Terminal -> Code: zero unmount, draft & session & URL survive!
+    // Switch Code -> Terminal -> Code: zero unmount, draft & session & URL survive,
+    // and hidden Code panel is completely occluded (opacity:0 + clip-path + hidden).
     fireEvent.click(screen.getByTestId("build-view-terminal"));
     await screen.findByTestId("pane-rail");
     expect(H.codeUnmounts).toBe(0);
     expect(H.termProps.t1.parked).toBe(false);
     expect(window.location.search).toBe("");
+    expect(codePanelInCode.style.visibility).toBe("hidden");
+    expect(codePanelInCode.style.opacity).toBe("0");
+    expect(codePanelInCode.style.clipPath).toBe("inset(100%)");
+    expect(termPanelInCode.style.visibility).not.toBe("hidden");
+    expect(termPanelInCode.style.opacity).not.toBe("0");
+    expect(screen.getByTestId("rail-pane-t1").style.visibility).toBe("visible");
 
     fireEvent.click(screen.getByTestId("build-view-code"));
     expect(H.codeMounts).toBe(1);
     expect(H.codeUnmounts).toBe(0);
     expect(H.chatMounts.t1).toBe(1);
     expect(H.chatUnmounts.t1 ?? 0).toBe(0);
+    expect(termPanelInCode.style.opacity).toBe("0");
+    expect(screen.getByTestId("rail-pane-t1").style.visibility).toBe("hidden");
     expect((screen.getByTestId("stub-code-draft") as HTMLInputElement).value).toBe("keep this unsent prompt");
     expect(screen.getByTestId("stub-code-view")).toHaveAttribute("data-initial", "s42");
     expect(window.location.search).toBe("?view=code&code=s42");
