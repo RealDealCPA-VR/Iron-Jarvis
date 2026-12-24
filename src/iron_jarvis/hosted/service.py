@@ -1378,6 +1378,13 @@ class LiveSession:
         #: v1.511.0 (A12): said at the next start — Pi starts without the
         #: folder's own resources the user has since declined.
         self.pi_folder_note = ""
+        #: v1.801.0: CLI binary fingerprint & version captured when this warm
+        #: process started, and upgrade notice stamps if the binary changed on
+        #: disk while the session stayed warm.
+        self.cli_fingerprint: tuple[str, int, int] | None = None
+        self.cli_version = ""
+        self.cli_updated_from = ""
+        self.cli_updated_to = ""
 
     #: v1.545.0: what :meth:`retool` leaves as it is (the session itself: its
     #: log, its lock, what the user sees and typed) and what it starts afresh
@@ -1393,6 +1400,7 @@ class LiveSession:
         "harness", "restart", "_mode_restart", "limit", "limit_since", "limit_reset", "last_error", "account", "steers",
         "caps", "stopped_why", "first_step_proc", "first_step_at", "keeping", "stopped_programs",
         "stopped_note", "stopped_after_s", "kept", "no_host_said", "open_steps", "pi_folder_note",
+        "cli_fingerprint", "cli_version", "cli_updated_from", "cli_updated_to",
     })
 
     def retool(self, harness: str) -> None:
@@ -1418,6 +1426,10 @@ class LiveSession:
         self.no_host_said = False
         self.open_steps = {}
         self.pi_folder_note = ""
+        self.cli_fingerprint = None
+        self.cli_version = ""
+        self.cli_updated_from = ""
+        self.cli_updated_to = ""
 
     @property
     def running(self) -> bool:
@@ -1632,6 +1644,8 @@ class HostedService:
         self._adopting: set[str] = set()
         #: v1.800.0: Multi-Harness Team orchestration manager (attached lazily).
         self.multi_team: Any = None
+        #: v1.801.0: Per-service CLI binary fingerprint & version tracker (lazy).
+        self._cli_tracker: Any = None
         #: v1.512.0 (open shutdown item): every session whose tool is starting
         #: right now (``_ensure_running``), deleted ones included — ``shutdown``
         #: waits for these too, so no start outlives it untracked.
@@ -2010,9 +2024,83 @@ class HostedService:
             rows = self.commands_for(harness, live, disk=disk, folder=where)
         return {"commands": rows, "reading": reading}
 
+    async def _commands_state_async(self, harness: str, live: "LiveSession | None" = None, *,
+                                    folder: str = "") -> dict[str, Any]:
+        """v1.801.0: read ``commands_state`` off the event loop with ``disk=True``
+        when Pi has no in-memory commands yet (so cached Pi commands & skills
+        appear immediately after a restart)."""
+        from .claude import LAST_COMMANDS
+
+        needs_pi_disk = (
+            harness == PI
+            and not (live and live.driver and live.driver.commands)
+            and not LAST_COMMANDS.get(PI)
+        )
+        if needs_pi_disk:
+            return await asyncio.to_thread(self.commands_state, harness, live, disk=True, folder=folder)
+        return self.commands_state(harness, live, disk=False, folder=folder)
+
     async def session_commands(self, sid: str) -> dict[str, Any]:
         row = await self._row(sid)
-        return self.commands_state(row.harness, self.live.get(sid), folder=row.folder or "")
+        return await self._commands_state_async(row.harness, self.live.get(sid), folder=row.folder or "")
+
+    def skills_for(self, harness: Any = "", folder: Any = "") -> dict[str, Any]:
+        """BLOCKING. v1.801.0: every available skill for Build › Code's ``/``
+        menu across coding tools (Iron Jarvis user/builtin skills, external
+        coding tool skill roots, and folder project skills).
+
+        Honors ``fs_policy.root_problem``, ``user_invocable``, and
+        ``skills.client_only.may_offer``; preserves ``prefix: "$"`` for
+        Codex-native skills when ``harness == "codex"`` and ``"/"`` for all
+        others; deduplicates by lowercase name.
+        """
+        from ..skills import client_only as _client_only
+        from ..skills import native as _native
+        from .skill_invoke import is_codex_native_skill
+
+        name = str(harness or "").strip().lower()
+        if name and name not in HARNESSES:
+            raise Refused(
+                'Choose "claude-code", "codex", "pi", "opencode", "grok" or "antigravity".',
+                400,
+                field="tool",
+            )
+        where = str(folder or "").strip()
+        if where:
+            from ..core.fs_policy import root_problem
+
+            if root_problem(where):
+                where = ""
+        reg = getattr(self.platform, "skills", None)
+        found = _native.session_skills(reg, where)
+        rows: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for sk in found:
+            if not getattr(sk, "user_invocable", True):
+                continue
+            if not _client_only.may_offer(sk):
+                continue
+            sname = str(getattr(sk, "name", "") or "").strip()
+            if not sname:
+                continue
+            key = sname.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            origin = str(getattr(sk, "source", "") or "user").strip().lower() or "user"
+            prefix = "$" if (name == CODEX and is_codex_native_skill(sk)) else "/"
+            row: dict[str, str] = {
+                "name": clip(sname, 120),
+                "description": clip(" ".join(str(getattr(sk, "description", "") or "").split()), 200),
+                "source": "skill",
+                "origin": origin,
+                "prefix": prefix,
+            }
+            hint = str(getattr(sk, "argument_hint", "") or "").strip()
+            if hint:
+                row["argument_hint"] = clip(hint, 80)
+            rows.append(row)
+        return {"skills": rows}
 
     def start_commands(self, harness: Any, folder: Any = "") -> dict[str, Any]:
         """BLOCKING. v1.557.0: the `/` list for a session that does not exist
@@ -2429,6 +2517,11 @@ class HostedService:
         # conversation to branch).
         view["can_branch"] = bool(view.get("source") == "app" and BR.caps(view.get("harness") or "")["fork"]
                                   and view.get("harness_session_id") and not view.get("archived_at"))
+        # v1.801.0: surfaced only when a warm process started on an older CLI
+        # binary than what is now on disk (omitted when unchanged).
+        if live and live.running and (live.cli_updated_from or live.cli_updated_to):
+            view["cli_updated_from"] = live.cli_updated_from
+            view["cli_updated_to"] = live.cli_updated_to
         return view
 
     def _disk_rows(self, folder: str, used: set[str], account: str = "") -> list[dict[str, Any]]:
@@ -2491,9 +2584,9 @@ class HostedService:
             "turn_id": running,
             "pending": [a.event for a in (live.asks.values() if live else [])],
         }
-        # v1.557.0: with whether the list is still being read (the page looks
-        # again, so your own skills are never missing from the menu).
-        listed = self.commands_state(row.harness, live, folder=row.folder or "")
+        # v1.557.0 / v1.801.0: with whether the list is still being read (and
+        # Pi's cached disk list loaded off-loop when memory is empty).
+        listed = await self._commands_state_async(row.harness, live, folder=row.folder or "")
         out["commands"] = listed["commands"]
         out["commands_reading"] = listed["reading"]
         # v1.544.0: this daemon takes comments on changed code with a message
@@ -3625,6 +3718,11 @@ class HostedService:
             # its parked conversation starts a new one, ``_after_failed_resume``.)
             raise Refused(_start_failed_words(row.harness, exc), code="open_failed") from None
         await self._undo_unwanted_start(live)  # the handshake is a wait too
+        # v1.801.0: stamp the binary fingerprint this warm process started with
+        # (fast stat + memory read, off-loop) so later disk upgrades are detected.
+        from . import cli_updates as _CU
+
+        await asyncio.to_thread(_CU.note_session_started, self, live, argv0)
         if not took_before and JT.takes(row.harness) and JT.wanted(live.caps) and url:
             # v1.441.0 (review of lane fix1): this start's handshake said the
             # tool DOES take Iron Jarvis's tools (a newer Antigravity) — too
@@ -3752,6 +3850,10 @@ class HostedService:
         if drv is not None:
             drv.on_exit()
         live.proc, live.driver = None, None
+        live.cli_fingerprint = None
+        live.cli_version = ""
+        live.cli_updated_from = ""
+        live.cli_updated_to = ""
         # v1.414.0 review: our own connection files go with a process that
         # ended BY ITSELF too (a crash, a kill) — off the loop, and under the
         # session's own lock (v1.425.0: a start holds it, no longer the
@@ -3835,6 +3937,10 @@ class HostedService:
         proc = live.proc
         live.proc = None
         drv, live.driver = live.driver, None
+        live.cli_fingerprint = None
+        live.cli_version = ""
+        live.cli_updated_from = ""
+        live.cli_updated_to = ""
         # v1.414.0: the token dies with the process (before the stop: a call
         # made while it ends is refused, never served).
         self.tokens.revoke(live.sid)
@@ -4752,6 +4858,24 @@ class HostedService:
                     sent_text = await asyncio.to_thread(
                         CC.with_block, text, comments,
                         event_bus=getattr(self.platform, "event_bus", None), session_id=live.sid)
+                # v1.801.0: expand mid-sentence and cross-tool /skill tokens
+                # (skipping code spans and tokens this coding tool already
+                # expands natively at that position) while keeping the recorded
+                # user transcript event verbatim and clean.
+                from . import skill_invoke as _SI
+
+                live_cmds = list(live.driver.commands) if (live.driver and live.driver.commands) else []
+                sent_text = await asyncio.to_thread(
+                    _SI.with_skills,
+                    sent_text,
+                    raw_text=text,
+                    harness=row.harness,
+                    folder=row.folder or "",
+                    registry=getattr(self.platform, "skills", None),
+                    native_commands=live_cmds,
+                    event_bus=getattr(self.platform, "event_bus", None),
+                    session_id=live.sid,
+                )
                 # v1.545.0: the hand-off a tool switch left waiting rides THIS
                 # message (the same one place), after the user's own words. A
                 # command of the tool's own carries none: it waits for a
@@ -5450,6 +5574,66 @@ class HostedService:
         live.stopped_programs = []
         live.stopped_note = ""
         return {"ok": True, "closed": True, "stopped": [p.words() for p in ended]}
+
+    async def restart_for_cli_update(self, sid: str) -> dict[str, Any]:
+        """v1.801.0: cleanly stop an idle session's warm process so the next
+        message launches the newly updated coding tool binary. Holds the
+        session claim across the stop so a concurrent message cannot race it,
+        and reports any stopped background programs. Refuses (409) while a
+        reply is running or working."""
+        row = await self._row(sid)
+        live = self.live.get(sid)
+        if live is None:
+            return {
+                "ok": True,
+                "restarted": False,
+                "stopped": [],
+                "session": self._with_root(self._with_live(store.view(row))),
+            }
+        claim_label = "restarting for an updated coding tool"
+        self._claim(live, claim_label)
+        was_running = False
+        ended: list[Any] = []
+        try:
+            now = self.clock()
+            if bool(live.asks) or live.working_alone or live.replying_alone(now) or live.helpers_working(now):
+                raise Refused(PG.CLOSE_WAITS.format(label=W.label(live.harness)), 409)
+            was_running = live.running
+            if was_running:
+                ended = PG.known_programs((await PG.read_many([live])).get(live.sid), live)
+                await self._stop_process(live)
+                live.stopped_why = ""
+                if ended:
+                    self._said_stopped(live, ended, why="restart")
+                else:
+                    live.keeping = None
+                    live.stopped_programs = []
+                    live.stopped_note = ""
+                self._emit(
+                    live,
+                    make(
+                        "notice",
+                        text=(
+                            f"{W.label(row.harness)} was stopped so your next message starts "
+                            "its updated version."
+                        ),
+                    ),
+                )
+            live.restart = False
+            live._mode_restart = False
+            live.cli_updated_from = ""
+            live.cli_updated_to = ""
+            live.cli_fingerprint = None
+            live.cli_version = ""
+        finally:
+            if live.claim == claim_label:
+                live.claim = ""
+        return {
+            "ok": True,
+            "restarted": was_running,
+            "stopped": [p.words() for p in ended],
+            "session": self._with_root(self._with_live(store.view(row))),
+        }
 
     async def shutdown(self, *, keep_tools: bool = False) -> None:
         """The daemon is stopping: every harness process goes (tree kill, off

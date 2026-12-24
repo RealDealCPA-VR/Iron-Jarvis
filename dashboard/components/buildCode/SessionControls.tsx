@@ -17,7 +17,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { Check, MoreHorizontal, Settings2, Users } from "lucide-react";
+import { ArrowUpCircle, Check, MoreHorizontal, Settings2, Users } from "lucide-react";
 import { post } from "@/lib/api";
 import {
   BACKGROUND_KIND_WORDS,
@@ -388,6 +388,28 @@ export function MultiToolTeamMenuItem({
           {activeStage}
         </span>
       ) : null}
+    </button>
+  );
+}
+
+/** v1.801.0: quiet "Coding tool updates…" row inside the session's ⋯ menu. */
+export function CliUpdatesMenuItem({
+  onOpenCliUpdates,
+}: {
+  onOpenCliUpdates?: () => void;
+}) {
+  if (!onOpenCliUpdates) return null;
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      data-testid="code-cli-updates"
+      title="Check installed coding tool versions, compatibility, and updates"
+      onClick={onOpenCliUpdates}
+      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06]"
+    >
+      <ArrowUpCircle size={13} aria-hidden="true" className="shrink-0 text-zinc-500" />
+      <span className="truncate">Coding tool updates…</span>
     </button>
   );
 }

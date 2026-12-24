@@ -69,7 +69,7 @@ import { AtMenu, PickedChips } from "@/components/harness/HarnessComposerMenus";
 import { useProjectFilesState } from "@/lib/atMenuFiles";
 import { atMenuRows, expandAtPick, READ_LIMIT_WORDS, READ_PER_MESSAGE, type AtFile } from "@/lib/buildComposer";
 import { spliceToken, tokenAt } from "@/lib/slash";
-import { slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
+import { mergeCommandsAndSkills, slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
 import { SLASH_ROWS, nextMode, pickCommand, slashAt } from "@/lib/buildAppHistory";
 import { useFolderDefaults } from "@/components/folders/FolderDefaultsPanel";
 import { toolStartWants } from "@/lib/buildAppSwitch";
@@ -375,6 +375,7 @@ export function StartComposer({
   onRereadModels,
   onPickerOpen,
   onConfigSaved,
+  onOpenCliUpdates,
   startFolder = null,
   startAt = null,
   workRoot = "",
@@ -391,6 +392,8 @@ export function StartComposer({
   onPickerOpen?: () => void;
   /** v1.798.0: called when Pi configuration is saved or synced so Build refreshes tools/models. */
   onConfigSaved?: () => void;
+  /** v1.801.0: opens the on-demand Coding tool updates modal. */
+  onOpenCliUpdates?: () => void;
   /** The folder this start is on (a folder heading's "+"); null = none. */
   startFolder?: string | null;
   /** Where Choose… opens when no folder is chosen (the folder in front, else
@@ -552,10 +555,10 @@ export function StartComposer({
     boxRef.current?.focus({ preventScroll: true });
   }, []);
 
-  // ── v1.557.0: the `/` list, before a session exists ──
-  // The chosen tool's own commands and skills for the chosen folder (or for
-  // none), read when the menu opens: `/word` at the start of a line, or
-  // `$word` for Codex skills, as in a session's box.
+  // ── v1.557.0 + v1.801.0: the `/` list (commands + all skills), before a session exists ──
+  // The chosen tool's own commands and discovered skills for the chosen folder
+  // (or for none), read when the menu opens: `/word` mid-sentence or at the
+  // start of a line, or `$word` for Codex skills, as in a session's box.
   const toolCommands = tool?.commands;
   const allowDollar = tool?.id === "codex" || (toolCommands?.some((c) => c.prefix === "$") ?? false);
   const slash = busy ? null : slashAt(text, caret, { dollar: allowDollar });
@@ -564,11 +567,17 @@ export function StartComposer({
   const commandsPath = tool
     ? `/build/app/commands?harness=${encodeURIComponent(tool.id)}${folder ? `&folder=${encodeURIComponent(folder)}` : ""}`
     : null;
-  const listed = useToolCommands(slashKey !== null, commandsPath);
-  const commands: readonly ToolCommand[] = useMemo(
-    () => (listed.commands && listed.commands.length ? listed.commands : (toolCommands ?? [])),
-    [listed.commands, toolCommands],
-  );
+  const listed = useToolCommands(slashKey !== null, commandsPath, tool?.id ?? "", {
+    harness: tool?.id,
+    folder,
+  });
+  const commands: readonly ToolCommand[] = useMemo(() => {
+    const base =
+      listed.nativeCommands && listed.nativeCommands.length
+        ? listed.nativeCommands
+        : (toolCommands ?? []);
+    return mergeCommandsAndSkills(base, listed.skills);
+  }, [listed.nativeCommands, listed.skills, toolCommands]);
   const slashQuery = slash ? slash.query : null;
   const slashTrigger = slash?.trigger;
   const menuRows = useMemo(() => {
@@ -580,22 +589,23 @@ export function StartComposer({
     if (slashStart === null || (menuShut !== null && menuShut !== slashStart)) setMenuShut(null);
   }, [slashStart, menuShut]);
   const menuOpen = slashKey !== null && menuShut !== slashStart;
-  const menuWords =
-    menuOpen && tool && slashTrigger !== "$" ? slashStatusWords(tool.label, listed.reading, commands.length) : null;
+  const showSlashStatus =
+    menuOpen && !!tool && !!slash && slashTrigger !== "$" && (slash.start === 0 || slash.query === "" || listed.reading);
+  const menuWords = showSlashStatus ? slashStatusWords(tool.label, listed.reading, commands.length) : null;
   useEffect(() => {
     setMenuIndex(0);
   }, [slashKey]);
   // The caret goes right after a picked command (after the box has its text).
-  // It is set HERE too, not only in the pick: the key press that picked also
-  // reports the box's selection as it was before the text changed, and that
-  // older caret (still inside the `/word`) would keep the menu open.
+  // Keyed on [text, caret] so even an exact-name mid-sentence pick where
+  // done.text === text still moves the DOM caret past the existing space and
+  // never leaks caretAfterPick.current onto a later edit.
   useLayoutEffect(() => {
     const at = caretAfterPick.current;
     if (at === null) return;
     caretAfterPick.current = null;
     boxRef.current?.setSelectionRange?.(at, at);
     setCaret(at);
-  }, [text]);
+  }, [text, caret]);
   // Smooth auto-grow: identical 3-row resting height, expands up to 200px as
   // the user writes multiple lines.
   useLayoutEffect(() => {
@@ -1358,8 +1368,36 @@ export function StartComposer({
           </p>
         ) : null}
         {/* v1.445.0: the two Code views point at each other (said once: the
-            no-tool help above already offers Chat › Code). */}
-        {stuck ? null : <ToChatCodeLine />}
+            no-tool help above already offers Chat › Code). v1.801.0: quiet
+            "Coding tool updates…" trigger sits on the same muted footer line. */}
+        {stuck ? (
+          onOpenCliUpdates ? (
+            <div className="px-2">
+              <button
+                type="button"
+                data-testid="code-start-cli-updates"
+                onClick={onOpenCliUpdates}
+                className="rounded-sm text-[12px] text-zinc-500 transition-colors hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+              >
+                Coding tool updates…
+              </button>
+            </div>
+          ) : null
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2">
+            <ToChatCodeLine className="" />
+            {onOpenCliUpdates ? (
+              <button
+                type="button"
+                data-testid="code-start-cli-updates"
+                onClick={onOpenCliUpdates}
+                className="rounded-sm text-[12px] text-zinc-500 transition-colors hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+              >
+                Coding tool updates…
+              </button>
+            ) : null}
+          </div>
+        )}
       </div>
       <PiConfigModal
         open={piConfigOpen}

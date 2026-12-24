@@ -31,7 +31,7 @@ import {
 import { CommentChips, useCodeComments } from "@/components/harness/CommentChips";
 import { buildCodeCommentsKey } from "@/lib/codeComments";
 import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
-import { slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
+import { mergeCommandsAndSkills, slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
 import { ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker, type PickerChoice, type PickerControl, type PickerField } from "@/components/buildCode/ModelPicker";
 import { RemoteChip as RawRemoteChip } from "@/components/RemoteChip";
@@ -131,14 +131,6 @@ interface CodeComposerProps {
   onNote: (words: string) => void;
 }
 
-function nextFrame(fn: () => void): void {
-  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-    window.requestAnimationFrame(fn);
-  } else {
-    setTimeout(fn, 16);
-  }
-}
-
 export const CodeComposer = memo(
   forwardRef<CodeComposerHandle, CodeComposerProps>(function CodeComposer(
     {
@@ -193,6 +185,7 @@ export const CodeComposer = memo(
      *  further keystrokes in that same token do not pop the menu back open. */
     const [menuShut, setMenuShut] = useState<{ kind: "slash" | "at"; start: number } | null>(null);
     const boxRef = useRef<HTMLTextAreaElement | null>(null);
+    const caretAfterPick = useRef<number | null>(null);
     const att = useHarnessAttachments(undefined, initialDraft?.attFiles);
 
     const textRef = useRef(text);
@@ -216,6 +209,17 @@ export const CodeComposer = memo(
         hasDraft ? { text, files: files.slice(), attFiles: att.files.slice() } : null,
       );
     }, [sessionId, text, files, att.files]);
+
+    // Restore caret after picking a `/` or `@` item (runs on [text, caret]
+    // so an exact-name mid-sentence pick where done.text === text still moves
+    // the DOM caret past the space and never leaks caretAfterPick.current).
+    useLayoutEffect(() => {
+      const pos = caretAfterPick.current;
+      if (pos === null) return;
+      caretAfterPick.current = null;
+      boxRef.current?.setSelectionRange?.(pos, pos);
+      setCaret(pos);
+    }, [text, caret]);
 
     // Smooth auto-grow: identical 2-row resting height, expands up to 200px as
     // the user types multiple lines.
@@ -281,13 +285,19 @@ export const CodeComposer = memo(
       menuOpen && slashKey !== null,
       `${SESSIONS}/${encodeURIComponent(sessionId)}/commands`,
       sessionTool,
+      { harness: sessionTool, folder: sessionFolder },
     );
     const commands = useMemo(() => {
-      if (listed.commands && listed.commands.length) return listed.commands;
-      if (viewCommands && viewCommands.length) return viewCommands;
-      if (tool && tool.commands.length) return tool.commands;
-      return listed.commands ?? [];
-    }, [listed.commands, viewCommands, tool]);
+      const base =
+        listed.nativeCommands && listed.nativeCommands.length
+          ? listed.nativeCommands
+          : viewCommands && viewCommands.length
+            ? viewCommands
+            : tool && tool.commands.length
+              ? tool.commands
+              : (listed.nativeCommands ?? []);
+      return mergeCommandsAndSkills(base, listed.skills);
+    }, [listed.nativeCommands, listed.skills, viewCommands, tool]);
     const commandHintsNow = useMemo(() => ({ ...listed.hints, ...hints }), [listed.hints, hints]);
 
     const filesState = useProjectFilesState(menuOpen && !!at, sessionFolder || null);
@@ -322,8 +332,9 @@ export const CodeComposer = memo(
     }, [atMenuShowing, sessionId, sessionFolder]);
 
     const slashTrigger = slash?.trigger;
-    const slashWords =
-      slash && slashTrigger !== "$" ? slashStatusWords(toolName, listed.reading, commands.length) : null;
+    const showSlashStatus =
+      !!slash && slashTrigger !== "$" && (slash.start === 0 || slash.query === "" || listed.reading);
+    const slashWords = showSlashStatus ? slashStatusWords(toolName, listed.reading, commands.length) : null;
 
     const menuRows: MenuRow[] = useMemo(() => {
       if (slash) {
@@ -412,11 +423,11 @@ export const CodeComposer = memo(
       }
       if (row.kind === "command") {
         if (slash) {
-          // v1.418.0 (C4.8): only the `/word` or `$word` is replaced.
+          // v1.418.0 (C4.8) + v1.801.0: only the `/word` or `$word` is replaced.
           const done = pickCommand(text, slash, row.cmd.name, row.cmd.prefix ?? "/");
+          caretAfterPick.current = done.caret;
           setText(done.text);
           setCaret(done.caret);
-          nextFrame(() => boxRef.current?.setSelectionRange?.(done.caret, done.caret));
         } else {
           setText(`${row.cmd.prefix ?? "/"}${row.cmd.name} `);
         }
@@ -432,9 +443,9 @@ export const CodeComposer = memo(
         const after = text.slice(at.end);
         const nextText = before + tokenLabel + after;
         const nextCaret = before.length + tokenLabel.length;
+        caretAfterPick.current = nextCaret;
         setText(nextText);
         setCaret(nextCaret);
-        nextFrame(() => boxRef.current?.setSelectionRange?.(nextCaret, nextCaret));
         if (expanded.length) {
           setFiles((prev) => {
             const added = expanded.map((x) => x.path).filter((p) => p && !prev.includes(p));

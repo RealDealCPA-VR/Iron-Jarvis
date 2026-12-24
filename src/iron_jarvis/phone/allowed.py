@@ -216,6 +216,15 @@ REFUSED: tuple[Refusal, ...] = (
        "A backup is restored on your PC. Open this on your PC: Settings › System.", "/settings?section=system"),
     _r("updates", WRITES, r"^/(update/(apply|stable-hold)|shutdown)$",
        "Updates and quitting are done on your PC. Open this on your PC: Updates.", "/updates"),
+    # v1.801.0: refreshing coding tool checks/catalogs and opening a visible
+    # update terminal run on the PC only.
+    _r(
+        "updates",
+        {"POST"},
+        r"^/build/app/cli-status/(refresh|\{tool_id\}/update)$",
+        "Coding tool checks and updates run on your PC. Open this on your PC: Build.",
+        "/terminals?view=code",
+    ),
     _r("cards", WRITES, r"^/computeruse/(enable|approvals/\{approval_id\}/(approve|deny))$",
        "This card is answered on your PC: open Iron Jarvis there.", "/computeruse"),
     _r("cards", WRITES, r"^/browser/jarvis/(replays/\{schedule\}/allow|sites/\{host\})$",

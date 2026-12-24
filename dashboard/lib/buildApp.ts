@@ -231,6 +231,9 @@ export interface ToolCommand {
    *  terminal). The menu shows such a row only when its name is typed, and
    *  picking it shows this line instead of typing it. */
   note?: string;
+  /** v1.801.0: where a discovered skill came from (e.g. "user", "project",
+   *  "builtin", or a coding tool id). Absent = not said. */
+  origin?: string;
 }
 
 /** v1.429.0: the kinds of command Pi lists (rpc `get_commands` "source"),
@@ -251,13 +254,19 @@ export function commandPrefix(raw: unknown): { prefix?: "$" } {
   return raw === "$" ? { prefix: "$" } : {};
 }
 
-/** v1.429.0: a command row's kind and note, as the daemon said them. */
-export function commandExtras(raw: Record<string, unknown>): { source?: CommandSource; note?: string } {
-  const out: { source?: CommandSource; note?: string } = {};
+/** v1.429.0: a command row's kind, note and (v1.801.0) skill origin. */
+export function commandExtras(raw: Record<string, unknown>): {
+  source?: CommandSource;
+  note?: string;
+  origin?: string;
+} {
+  const out: { source?: CommandSource; note?: string; origin?: string } = {};
   const source = raw.source;
   if (typeof source === "string" && (COMMAND_SOURCES as readonly string[]).includes(source)) out.source = source as CommandSource;
   const note = typeof raw.note === "string" ? raw.note.trim().slice(0, 300) : "";
   if (note) out.note = note;
+  const origin = typeof raw.origin === "string" ? raw.origin.trim().slice(0, 80) : "";
+  if (origin) out.origin = origin;
   return out;
 }
 
@@ -695,6 +704,10 @@ export interface CodeSession {
   pullRequestUrl?: string;
   /** v1.799.0: whether this session has an active or recorded swarm. */
   hasSwarm?: boolean;
+  /** v1.801.0: version this session's coding tool started on before an on-disk update. */
+  cliUpdatedFrom?: string;
+  /** v1.801.0: newer on-disk version of this session's coding tool (non-empty = restart offered). */
+  cliUpdatedTo?: string;
 }
 
 /** v1.422.0 (B4): one program a Code-view tool started that serves. */
@@ -936,6 +949,8 @@ export function decodeCodeSession(raw: unknown): CodeSession | null {
     ...(r.picturing === true ? { picturing: true } : {}),
     ...(str(r.checkout, 1_000) ? { checkout: str(r.checkout, 1_000) } : {}),
     ...(r.has_swarm === true ? { hasSwarm: true } : {}),
+    ...(str(r.cli_updated_from, 60).trim() ? { cliUpdatedFrom: str(r.cli_updated_from, 60).trim() } : {}),
+    ...(str(r.cli_updated_to, 60).trim() ? { cliUpdatedTo: str(r.cli_updated_to, 60).trim() } : {}),
     ...gitOf(r),
   };
 }
@@ -1696,6 +1711,33 @@ export function decodeCommands(raw: unknown): ToolCommand[] | null {
   return out;
 }
 
+/** v1.801.0: discovered skills from `GET /build/app/skills` (null when the
+ *  answer carries no `skills` list). Preserves `source: "skill"`, `origin`
+ *  and `prefix` (`"$"` for Codex-native skills; absent = `"/"`). */
+export function decodeBuildSkills(raw: unknown): ToolCommand[] | null {
+  const list = Array.isArray(raw) ? raw : obj(raw) && Array.isArray(obj(raw)!.skills) ? (obj(raw)!.skills as unknown[]) : null;
+  if (!list) return null;
+  const out: ToolCommand[] = [];
+  const seen = new Set<string>();
+  for (const s of list) {
+    const so = obj(s);
+    const name = so ? str(so.name, 80).trim().replace(/^[/\$]/, "") : "";
+    if (!so || !name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const extras = commandExtras(so);
+    out.push({
+      name,
+      description: str(so.description, 300),
+      ...commandPrefix(so.prefix),
+      ...extras,
+      source: extras.source ?? "skill",
+    });
+  }
+  return out;
+}
+
 export function decodeCodeSessionView(raw: unknown): CodeSessionView | null {
   const r = obj(raw);
   if (!r) return null;
@@ -1716,9 +1758,21 @@ export function decodeCodeSessionView(raw: unknown): CodeSessionView | null {
     if (ev && (ev.type === "approval" || ev.type === "question")) pending.push(ev);
   }
   const dropped = num(r.dropped);
-  const sessionWithSwarm = r.has_swarm === true && !session.hasSwarm ? { ...session, hasSwarm: true } : session;
+  const cliUpdatedFrom = session.cliUpdatedFrom || str(r.cli_updated_from, 60).trim();
+  const cliUpdatedTo = session.cliUpdatedTo || str(r.cli_updated_to, 60).trim();
+  const sessionMerged: CodeSession =
+    (r.has_swarm === true && !session.hasSwarm) ||
+    (cliUpdatedFrom && cliUpdatedFrom !== session.cliUpdatedFrom) ||
+    (cliUpdatedTo && cliUpdatedTo !== session.cliUpdatedTo)
+      ? {
+          ...session,
+          ...(r.has_swarm === true ? { hasSwarm: true } : {}),
+          ...(cliUpdatedFrom ? { cliUpdatedFrom } : {}),
+          ...(cliUpdatedTo ? { cliUpdatedTo } : {}),
+        }
+      : session;
   return {
-    session: sessionWithSwarm,
+    session: sessionMerged,
     events: decodeCodeEvents(r.events),
     running,
     runningTurn,

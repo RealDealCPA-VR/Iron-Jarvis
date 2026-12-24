@@ -5514,6 +5514,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import build_app_team as _build_app_team_routes
 
     _build_app_team_routes.register(app, d)
+    # v1.801.0: Build › Code CLI status, refresh & visible update terminal (hosted/cli_updates).
+    from .routes import build_app_cli as _build_app_cli_routes
+
+    _build_app_cli_routes.register(app, d)
     # Brain Profiles (v1.406.0, brain/): which memory base is the durable
     # brain, app-wide and per project, and the saves that are still waiting.
     from .routes import brain as _brain_routes

@@ -350,6 +350,16 @@ def register(app: FastAPI, d: Any) -> None:
         except S.Refused as r:
             raise _http(r) from None
 
+    @app.get("/build/app/skills")
+    async def app_skills(harness: str = "", folder: str = "") -> dict[str, Any]:
+        """v1.801.0: all available skills for Build › Code's `/` menu across
+        coding tools (user, builtin, external tool roots, and folder project
+        skills). Runs off the event loop via ``asyncio.to_thread``."""
+        try:
+            return await asyncio.to_thread(svc().skills_for, harness, folder)
+        except S.Refused as r:
+            raise _http(r) from None
+
     @app.post("/build/app/sessions/{sid}/answer")
     async def app_answer(sid: str, body: AppAnswer) -> dict[str, Any]:
         try:
@@ -440,5 +450,15 @@ def register(app: FastAPI, d: Any) -> None:
     async def app_close(sid: str) -> dict[str, Any]:
         try:
             return await svc().close_tool(sid)
+        except S.Refused as r:
+            raise _http(r) from None
+
+    @app.post("/build/app/sessions/{sid}/restart-cli")
+    async def app_restart_cli(sid: str) -> dict[str, Any]:
+        """v1.801.0: cleanly stop an idle session's warm process so the next
+        message launches the newly updated coding tool binary (409 while a
+        reply is running)."""
+        try:
+            return await svc().restart_for_cli_update(sid)
         except S.Refused as r:
             raise _http(r) from None

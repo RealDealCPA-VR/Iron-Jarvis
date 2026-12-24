@@ -324,6 +324,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/maintenance/set-aside/keep'): 'restore',
     ('POST', '/maintenance/set-aside/restore'): 'restore',
     # updates
+    ('POST', '/build/app/cli-status/refresh'): 'updates',
+    ('POST', '/build/app/cli-status/{tool_id}/update'): 'updates',
     ('POST', '/shutdown'): 'updates',
     ('POST', '/update/apply'): 'updates',
     ('POST', '/update/stable-hold'): 'updates',

@@ -64,6 +64,8 @@ ONE, TREE, SKILL = "one", "tree", "skill"
 PROJECT_SKILL_DIRS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((".claude", "skills"), ONE),     # Claude Code, Grok, OpenCode
     ((".agents", "skills"), TREE),    # Codex, Pi, Grok, OpenCode
+    ((".codex", "skills"), TREE),     # Codex
+    ((".cursor", "skills"), TREE),    # Cursor
     ((".grok", "skills"), ONE),       # Grok
     ((".opencode", "skills"), TREE),  # OpenCode
     ((".opencode", "skill"), TREE),   # OpenCode (older name)
@@ -143,6 +145,64 @@ def _claude_plugin_skill_dirs(folders: Iterable[str] = ()) -> list[Path]:
         return []
 
 
+def _antigravity_skill_dirs() -> list[Path]:
+    """Antigravity skill roots derived from ``antigravity.default_home()``.
+
+    Covers ``<agy_home>/skills``, ``<agy_home>/builtin/skills``, sibling
+    ``<agy_home.parent>/antigravity/{skills,builtin/skills}`` and
+    ``<agy_home.parent>/config/plugins/*/skills``. Strictly derived from
+    ``antigravity.default_home()`` (never hardcoded to ``~/.gemini``), and
+    skips parent traversal when ``IRONJARVIS_ANTIGRAVITY_HOME`` points directly
+    under the system temp root (the test suite's bare isolation dir), so tests
+    stay 100% hermetic."""
+    import tempfile
+
+    try:
+        from ..hosted import antigravity as _agy
+
+        agy_home = _agy.default_home()
+        env_set = bool(os.environ.get(_agy.HOME_ENV, "").strip())
+    except Exception:  # noqa: BLE001
+        return []
+    candidates: list[Path] = [
+        agy_home / "skills",
+        agy_home / "builtin" / "skills",
+    ]
+    parent = agy_home.parent
+    include_parent = True
+    if env_set:
+        try:
+            temp_root = Path(tempfile.gettempdir()).resolve()
+            if parent.resolve() == temp_root:
+                include_parent = False
+        except OSError:
+            include_parent = False
+    if include_parent:
+        candidates.extend([
+            parent / "antigravity" / "skills",
+            parent / "antigravity" / "builtin" / "skills",
+        ])
+        plugins_dir = parent / "config" / "plugins"
+        try:
+            if plugins_dir.is_dir() and not _is_link(plugins_dir):
+                for entry in sorted(plugins_dir.iterdir()):
+                    if entry.name.startswith(".") or _is_link(entry) or not entry.is_dir():
+                        continue
+                    skills_sub = entry / "skills"
+                    if skills_sub.is_dir() and not _is_link(skills_sub):
+                        candidates.append(skills_sub)
+        except OSError:
+            pass
+    out: list[Path] = []
+    seen: set[str] = set()
+    for p in candidates:
+        key = os.path.normcase(os.path.normpath(str(p)))
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
 def user_roots() -> list[tuple[Path, str, str]]:
     """``(path, source tag, how)`` for every user-level skill place the
     harnesses on this PC read, in precedence order (first wins on a name).
@@ -163,6 +223,7 @@ def user_roots() -> list[tuple[Path, str, str]]:
         (home / ".config" / "opencode" / "skill", "opencode", TREE),
         (home / ".pi" / "agent" / "skills", "pi", TREE),
     ]
+    out += [(d, "antigravity", TREE) for d in _antigravity_skill_dirs()]
     found: list[tuple[Path, str, str]] = []
     for path, tag, how in out:
         try:

@@ -207,14 +207,19 @@ describe("the rules", () => {
     expect(page).toMatchObject({ older: "i3:0", earlier: 3 });
   });
 
-  it("opens the `/` menu at the start of any line, where the caret is", () => {
+  it("opens the `/` menu at the start of any line or mid-sentence after whitespace, rejecting paths and URLs", () => {
     expect(slashAt("/rev")).toEqual({ start: 0, query: "rev" });
     expect(slashAt("fix this\n/rev")).toEqual({ start: 9, query: "rev" });
+    expect(slashAt("fix /rev")).toEqual({ start: 4, query: "rev" });
     expect(slashAt("see a/b")).toBeNull();
-    expect(slashAt("fix /rev")).toBeNull();
+    expect(slashAt("https://foo/bar")).toBeNull();
+    expect(slashAt("src/app/page.tsx")).toBeNull();
+    expect(slashAt("C:/Users")).toBeNull();
+    expect(slashAt("/foo/bar")).toBeNull();
+    expect(slashAt("and/or")).toBeNull();
     expect(slashAt("/rev\nmore words", 4)).toEqual({ start: 0, query: "rev" });
     expect(pickCommand("fix this\n/re", { start: 9, query: "re" }, "review")).toEqual({ text: "fix this\n/review ", caret: 17 });
-    expect(SLASH_ROWS).toBe(20);
+    expect(SLASH_ROWS).toBe(200);
     expect(commandHints({ commands: [{ name: "/review", argument_hint: "<pr>" }, { name: "x" }] })).toEqual({ review: "<pr>" });
   });
 
@@ -438,14 +443,14 @@ describe("keys (C4.8)", () => {
     expect(H.patches.some((p) => (p.body as { mode?: string }).mode === "full")).toBe(false);
   });
 
-  it("the `/` menu opens on a later line, lists up to 20 commands with their hints", async () => {
+  it("the `/` menu opens on a later line, lists up to 200 commands with their hints", async () => {
     const commands = Array.from({ length: 25 }, (_, i) => ({ name: `cmd${i}`, description: `Command ${i}`, ...(i === 0 ? { argument_hint: "<file>" } : {}) }));
     settled("a1", {}, { commands });
     render(<BuildCodeView initialSession="a1" onOpenedTerminal={() => {}} />);
     const box = (await screen.findByTestId("code-box")) as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "fix the login page\n/cmd" } });
     const menu = await screen.findByTestId("code-slash-menu");
-    expect(within(menu).getAllByRole("option")).toHaveLength(20);
+    expect(within(menu).getAllByRole("option")).toHaveLength(25);
     expect(within(menu).getByTestId("code-command-hint").textContent).toBe("<file>");
     fireEvent.click(screen.getByTestId("code-command-cmd0"));
     expect(box.value).toBe("fix the login page\n/cmd0 ");

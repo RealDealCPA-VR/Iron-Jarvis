@@ -92,13 +92,16 @@ import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { StartComposer, lastPick } from "@/components/buildCode/StartComposer";
 import { PiConfigModal } from "@/components/buildCode/PiConfigModal";
 import { MultiHarnessTeamModal } from "@/components/buildCode/MultiHarnessTeamModal";
+import { CliUpdatesModal } from "@/components/buildCode/CliUpdatesModal";
 import {
+  CliUpdatesMenuItem,
   ConfigurePiMenuItem,
   MultiToolTeamMenuItem,
   PrewarmMenuToggle,
   readPrewarmOnOpen,
   writePrewarmOnOpen,
 } from "@/components/buildCode/SessionControls";
+import { cliUpdatedBannerWords, fetchCliStatus, formatCliVersion, restartSessionCli } from "@/lib/buildCliUpdates";
 import {
   TEAM_POLL_MS,
   decodeTeamStatus,
@@ -410,6 +413,8 @@ export function sameCodeSessions(prev: readonly CodeSession[] | null, next: read
       a.checkout !== b.checkout ||
       a.pullRequestUrl !== b.pullRequestUrl ||
       a.hasSwarm !== b.hasSwarm ||
+      a.cliUpdatedFrom !== b.cliUpdatedFrom ||
+      a.cliUpdatedTo !== b.cliUpdatedTo ||
       a.programs.length !== b.programs.length ||
       a.jarvisTools?.memory !== b.jarvisTools?.memory ||
       a.jarvisTools?.browser !== b.jarvisTools?.browser ||
@@ -656,6 +661,9 @@ function SessionPane({
   onOpenSession,
   onPickerOpen,
   onConfigSaved,
+  onOpenCliUpdates,
+  listCliUpdatedFrom,
+  listCliUpdatedTo,
   terminal,
 }: {
   terminal?: SessionTerminalApi;
@@ -694,6 +702,11 @@ function SessionPane({
   onPickerOpen?: () => void;
   /** v1.798.0: called after Pi configuration is saved or synced to refresh tools/models. */
   onConfigSaved?: () => void;
+  /** v1.801.0: opens the on-demand Coding tool updates modal. */
+  onOpenCliUpdates?: () => void;
+  /** v1.801.0: latest on-disk CLI update fields from the sessions list poll. */
+  listCliUpdatedFrom?: string;
+  listCliUpdatedTo?: string;
 }) {
   const initialCache = cachedView && cachedView.view.session.id === sessionId ? cachedView : null;
   const [session, setSession] = useState<CodeSession | null>(() => initialCache?.view.session ?? null);
@@ -721,6 +734,35 @@ function SessionPane({
   const [piConfigOpen, setPiConfigOpen] = useState(false);
   const [teamModalOpen, setTeamModalOpen] = useState(false);
   const [teamRun, setTeamRun] = useState<TeamRun | null>(null);
+  const [restartingCli, setRestartingCli] = useState(false);
+  const prevListCliUpdatedToRef = useRef<string | undefined>(undefined);
+
+  // v1.801.0: sync newly detected (or cleared) on-disk CLI updates from the
+  // sessions list poll/refresh into an open idle SessionPane immediately.
+  useEffect(() => {
+    const prevTo = prevListCliUpdatedToRef.current;
+    prevListCliUpdatedToRef.current = listCliUpdatedTo;
+    if (listCliUpdatedTo) {
+      setSession((cur) => {
+        if (!cur || cur.id !== sessionId) return cur;
+        if (cur.cliUpdatedTo === listCliUpdatedTo && cur.cliUpdatedFrom === listCliUpdatedFrom) return cur;
+        return {
+          ...cur,
+          cliUpdatedFrom: listCliUpdatedFrom,
+          cliUpdatedTo: listCliUpdatedTo,
+        };
+      });
+    } else if (prevTo) {
+      setSession((cur) => {
+        if (!cur || cur.id !== sessionId) return cur;
+        if (!cur.cliUpdatedTo && !cur.cliUpdatedFrom) return cur;
+        const next = { ...cur };
+        delete next.cliUpdatedFrom;
+        delete next.cliUpdatedTo;
+        return next;
+      });
+    }
+  }, [sessionId, listCliUpdatedFrom, listCliUpdatedTo]);
   const teamPollSeqRef = useRef(0);
   const teamHydratedRef = useRef<string | null>(null);
   const [prewarmOnOpen, setPrewarmOnOpen] = useState<boolean>(() => readPrewarmOnOpen());
@@ -1294,6 +1336,7 @@ function SessionPane({
     setSwitchAsk(null);
     setInfo(null);
     setPiConfigOpen(false);
+    setRestartingCli(false);
     followedTurnsRef.current = new Set();
     lastEventIdRef.current = { turnId: null, eventId: null };
     prewarmedSessionRef.current = null;
@@ -1993,6 +2036,35 @@ function SessionPane({
       setNote(errorWords(e, `${toolName} could not be closed.`));
     }
   }, [session, toolName, load]);
+
+  // v1.801.0: restart a session's coding tool process after an on-disk CLI update.
+  const restartCli = useCallback(async () => {
+    if (!session || restartingCli || runningRef.current) return;
+    const gen = genRef.current;
+    const targetVer = session.cliUpdatedTo;
+    setRestartingCli(true);
+    setNote(null);
+    setInfo(null);
+    try {
+      const res = await restartSessionCli(session.id);
+      if (gen !== genRef.current) return;
+      if (res.restarted) {
+        setInfo(
+          targetVer
+            ? `${toolName} restarted on ${formatCliVersion(targetVer)}.`
+            : `${toolName} restarted.`,
+        );
+      }
+      await load({ follow: false });
+      onConfigSaved?.();
+    } catch (e) {
+      if (gen === genRef.current) {
+        setNote(errorWords(e, `${toolName} could not be restarted.`));
+      }
+    } finally {
+      if (gen === genRef.current) setRestartingCli(false);
+    }
+  }, [session, restartingCli, toolName, load, onConfigSaved]);
 
   const answer = useCallback(
     async (ask: OpenAsk, a: CodeAnswer) => {
@@ -2970,6 +3042,16 @@ function SessionPane({
                     }}
                   />
                 ) : null}
+                <CliUpdatesMenuItem
+                  onOpenCliUpdates={
+                    onOpenCliUpdates
+                      ? () => {
+                          setMoreOpen(false);
+                          onOpenCliUpdates();
+                        }
+                      : undefined
+                  }
+                />
                 <PrewarmMenuToggle enabled={prewarmOnOpen} onToggle={togglePrewarm} />
                 <button
                   type="button"
@@ -3301,6 +3383,33 @@ function SessionPane({
               </button>
             </div>
           ) : null}
+          {/* v1.801.0: quiet contextual notice ONLY when this session's coding tool
+              updated on disk (zero footprint when cliUpdatedTo is absent/empty). */}
+          {session.cliUpdatedTo ? (
+            <div
+              data-testid="code-cli-updated-banner"
+              role="status"
+              className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1"
+            >
+              <p className="min-w-0 text-[12px] text-zinc-400">
+                {cliUpdatedBannerWords(toolName, session.cliUpdatedFrom, session.cliUpdatedTo)}
+              </p>
+              <button
+                type="button"
+                data-testid="code-cli-restart"
+                disabled={restartingCli || running}
+                title={
+                  running
+                    ? "Wait for the reply to finish before restarting."
+                    : `Restart ${toolName} to use the updated version`
+                }
+                onClick={() => void restartCli()}
+                className="shrink-0 rounded-full px-2.5 py-0.5 text-[12px] text-zinc-200 shadow-[0_0_0_0.5px_rgb(var(--white)/0.16)] transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {restartingCli ? "Restarting…" : "Restart to use"}
+              </button>
+            </div>
+          ) : null}
           {/* v1.545.0: a summary of the conversation waits for the tool this
               session switched to; it rides the next message. (Not while a
               reply runs: the message that carries it may be that reply's.) */}
@@ -3528,6 +3637,10 @@ export function BuildCodeView({
   const [toolsError, setToolsError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(initialSession);
   const [creating, setCreating] = useState(false);
+  const [cliUpdatesOpen, setCliUpdatesOpen] = useState(false);
+  const cliUpdateLaunchedRef = useRef(false);
+  const wasActiveRef = useRef(active);
+  const openCliUpdates = useCallback(() => setCliUpdatesOpen(true), []);
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   // v1.441.0 (integration I6): the open row's ⋯ (its button and its list)
   // closes on Escape and on a press outside, like every other small menu.
@@ -3698,6 +3811,32 @@ export function BuildCodeView({
     setModelsGaveUp(false);
     readTools();
   }, [readTools]);
+  const handleCliRefreshed = useCallback(() => {
+    rereadModels();
+    readList();
+  }, [rereadModels, readList]);
+  const handleOpenedUpdateTerminal = useCallback(
+    (terminalId: string, pane?: TerminalInfo) => {
+      cliUpdateLaunchedRef.current = true;
+      if (pane) onOpenedTerminal(terminalId, pane);
+      else onOpenedTerminal(terminalId);
+    },
+    [onOpenedTerminal],
+  );
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (!active) {
+      setCliUpdatesOpen(false);
+      return;
+    }
+    if (!wasActive && cliUpdateLaunchedRef.current) {
+      cliUpdateLaunchedRef.current = false;
+      void fetchCliStatus(false)
+        .catch(() => undefined)
+        .finally(() => handleCliRefreshed());
+    }
+  }, [active, handleCliRefreshed]);
   useEffect(() => {
     readList();
     const st = toolsReadRef.current;
@@ -3756,7 +3895,12 @@ export function BuildCodeView({
       const i = prev.findIndex((x) => x.id === s.id);
       if (i < 0) return [s, ...prev];
       const next = [...prev];
-      next[i] = { ...prev[i], ...s };
+      next[i] = {
+        ...prev[i],
+        ...s,
+        cliUpdatedFrom: s.cliUpdatedFrom,
+        cliUpdatedTo: s.cliUpdatedTo,
+      };
       return next;
     });
   }, []);
@@ -4538,6 +4682,10 @@ export function BuildCodeView({
     () => (openId ? draftsRef.current.get(openId) ?? null : null),
     [openId],
   );
+  const openListRow = useMemo(
+    () => (openId ? sessions?.find((s) => s.id === openId) ?? null : null),
+    [openId, sessions],
+  );
 
   return (
     <div data-testid="build-code-view" className="flex flex-col gap-4 lg:flex-row">
@@ -4564,6 +4712,7 @@ export function BuildCodeView({
             onRereadModels={rereadModels}
             onPickerOpen={refreshTools}
             onConfigSaved={rereadModels}
+            onOpenCliUpdates={openCliUpdates}
             startFolder={creating ? newOn.folder : null}
             workRoot={workRoot}
             startAt={openSessionFolder ?? startFolder}
@@ -4585,6 +4734,9 @@ export function BuildCodeView({
             onDraftChange={saveSessionDraft}
             onPickerOpen={refreshTools}
             onConfigSaved={rereadModels}
+            onOpenCliUpdates={openCliUpdates}
+            listCliUpdatedFrom={openListRow?.cliUpdatedFrom}
+            listCliUpdatedTo={openListRow?.cliUpdatedTo}
             onChanged={noteOpen}
             onOpenedTerminal={onOpenedTerminal}
             onArchived={archivedFromView}
@@ -4600,6 +4752,12 @@ export function BuildCodeView({
           />
         )}
       </section>
+      <CliUpdatesModal
+        open={cliUpdatesOpen}
+        onClose={() => setCliUpdatesOpen(false)}
+        onOpenedTerminal={handleOpenedUpdateTerminal}
+        onRefreshed={handleCliRefreshed}
+      />
     </div>
   );
 }

@@ -10,8 +10,8 @@
  * - `queued` / `queue_held`: the messages waiting behind the running reply;
  *   held = the reply ended any way but cleanly (Stop, a failure, an account's
  *   limit card), so the page puts the words back in the box.
- * - The `/` menu opens on `/` at the start of ANY line, up to 20 rows, with
- *   each command's argument hint.
+ * - The `/` menu opens on `/` at the start of text or after whitespace
+ *   (mid-sentence), up to 200 rows, with each command's argument hint.
  * - Shift+Tab steps the mode chip through its ordinary modes — never INTO
  *   Full access (that stays two presses in the menu).
  * - Which chips change while a reply runs: a change the tool takes without
@@ -199,26 +199,32 @@ export const MAX_QUEUED = 5;
 
 // ── the `/` menu (C4.8) ─────────────────────────────────────────────────────
 
-/** `/word` at the START of a line, ending at the caret: where it starts and
- *  what is typed after the slash. When `opts.dollar` is true (Codex skills),
- *  also opens on `$word` at a word boundary (`trigger: "$"`). null = no menu. */
+/** `/word` at the start of text or after whitespace (mid-sentence), ending at
+ *  the caret: where it starts and what is typed after the slash. Rejects URLs
+ *  (`https://foo/bar`), paths (`src/app/page.tsx`, `C:/Users`, `/foo/bar`),
+ *  and `and/or`. When `opts.dollar` is true (Codex skills), also opens on
+ *  `$word` at the start of text or after whitespace (`trigger: "$"`).
+ *  null = no menu. */
 export function slashAt(
   text: string,
   caret: number = text.length,
   opts?: { dollar?: boolean },
 ): { start: number; query: string; trigger?: "$" } | null {
   const before = text.slice(0, Math.max(0, Math.min(caret, text.length)));
-  const m = /(^|\n)\/(\S*)$/.exec(before);
+  const m = /(^|\s)\/([A-Za-z0-9_.:-]*)$/.exec(before);
   if (m) return { start: m.index + m[1].length, query: m[2] };
   if (opts?.dollar) {
-    const d = /(^|\s)\$(\S*)$/.exec(before);
+    const d = /(^|\s)\$([A-Za-z0-9_.:-]*)$/.exec(before);
     if (d) return { start: d.index + d[1].length, query: d[2], trigger: "$" };
   }
   return null;
 }
 
-/** The text with the `/word` at `start` replaced by the picked command —
- *  v1.426.0 (E4): typed with its own prefix (a Codex skill is `$<name>`). */
+/** The text with the `/word` or `$word` at `start` replaced by the picked
+ *  command — v1.426.0 (E4): typed with its own prefix (a Codex skill is
+ *  `$<name>`). v1.801.0: avoids inserting a double space mid-sentence when
+ *  the text after the token already begins with a space, while still placing
+ *  the caret after that space so the menu closes cleanly. */
 export function pickCommand(
   text: string,
   at: { start: number; query: string },
@@ -226,11 +232,14 @@ export function pickCommand(
   prefix: string = "/",
 ): { text: string; caret: number } {
   const end = at.start + 1 + at.query.length;
-  const inserted = `${prefix}${name} `;
-  return { text: text.slice(0, at.start) + inserted + text.slice(end), caret: at.start + inserted.length };
+  const tail = text.slice(end);
+  const needSpace = !tail.startsWith(" ");
+  const inserted = `${prefix}${name}${needSpace ? " " : ""}`;
+  const caret = at.start + prefix.length + name.length + 1;
+  return { text: text.slice(0, at.start) + inserted + tail, caret };
 }
 
-export const SLASH_ROWS = 20;
+export const SLASH_ROWS = 200;
 
 /** Each command's argument hint, from a view's or a list's `commands`. */
 export function commandHints(raw: unknown): Record<string, string> {
