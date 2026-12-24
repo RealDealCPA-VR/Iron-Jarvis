@@ -78,6 +78,8 @@ SERVER_NAME = "iron-jarvis-code"
 #: Our own files in the session's folder under Iron Jarvis's home.
 CLAUDE_FILE = "jarvis-mcp.json"
 PI_FILE = "jarvis-mcp.js"
+#: v1.800.0: opt-in cross-harness MCP delegation capability (OFF by default).
+DELEGATE = "delegate"
 
 
 def grant_id(sid: str) -> str:
@@ -92,8 +94,9 @@ def session_of(pane_id: str) -> str:
 
 def normalise(raw: Any) -> dict[str, bool]:
     """The pane's five boxes plus Build › Code's own ``handoff`` (v1.474.0,
-    ``hosted/handoff``), all real bools. A Build terminal never has
-    ``handoff`` (its reader keeps the five)."""
+    ``hosted/handoff``), all real bools, plus opt-in ``delegate`` (v1.800.0,
+    ``hosted/multi_team``) when enabled. A Build terminal never has ``handoff``
+    or ``delegate`` (its reader keeps the five)."""
     from ..browser.panetokens import capability_enabled
     from ..terminals.session import normalise_pane_capabilities
     from .handoff import HANDOFF
@@ -101,6 +104,8 @@ def normalise(raw: Any) -> dict[str, bool]:
     values = raw if isinstance(raw, dict) else {}
     out = normalise_pane_capabilities(values)
     out[HANDOFF] = capability_enabled(values.get(HANDOFF))
+    if capability_enabled(values.get(DELEGATE)):
+        out[DELEGATE] = True
     return out
 
 

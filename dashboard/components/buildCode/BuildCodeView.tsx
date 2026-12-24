@@ -91,12 +91,21 @@ import { mintTurnId } from "@/lib/turnRejoin";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { StartComposer, lastPick } from "@/components/buildCode/StartComposer";
 import { PiConfigModal } from "@/components/buildCode/PiConfigModal";
+import { MultiHarnessTeamModal } from "@/components/buildCode/MultiHarnessTeamModal";
 import {
   ConfigurePiMenuItem,
+  MultiToolTeamMenuItem,
   PrewarmMenuToggle,
   readPrewarmOnOpen,
   writePrewarmOnOpen,
 } from "@/components/buildCode/SessionControls";
+import {
+  TEAM_POLL_MS,
+  decodeTeamStatus,
+  teamStageLabel,
+  teamStatusPath,
+  type TeamRun,
+} from "@/lib/buildMultiTeam";
 import { SessionEditorProvider } from "@/components/harness/OpenInEditor";
 import { scrollToLatest, useRepinOnGrowth } from "@/lib/transcriptRepin";
 import { TAKES_TYPING } from "@/lib/dockAsk";
@@ -405,6 +414,7 @@ export function sameCodeSessions(prev: readonly CodeSession[] | null, next: read
       a.jarvisTools?.memory !== b.jarvisTools?.memory ||
       a.jarvisTools?.browser !== b.jarvisTools?.browser ||
       a.jarvisTools?.handoff !== b.jarvisTools?.handoff ||
+      Boolean(a.jarvisTools?.delegate) !== Boolean(b.jarvisTools?.delegate) ||
       a.git?.prUrl !== b.git?.prUrl ||
       a.git?.branch !== b.git?.branch ||
       a.git?.removed !== b.git?.removed
@@ -709,6 +719,10 @@ function SessionPane({
   const [askError, setAskError] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [piConfigOpen, setPiConfigOpen] = useState(false);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [teamRun, setTeamRun] = useState<TeamRun | null>(null);
+  const teamPollSeqRef = useRef(0);
+  const teamHydratedRef = useRef<string | null>(null);
   const [prewarmOnOpen, setPrewarmOnOpen] = useState<boolean>(() => readPrewarmOnOpen());
   const prewarmedSessionRef = useRef<string | null>(null);
   const lastEventIdRef = useRef<{ turnId: string | null; eventId: string | null }>({
@@ -1859,20 +1873,65 @@ function SessionPane({
     }
     return doneTools.size;
   }, [allEvents]);
-  /** v1.799.0: contextual Swarm visibility — strictly false for normal sessions. */
+  /** v1.799.0 + v1.800.0: contextual Swarm visibility — strictly false for normal sessions. */
   const hasSwarm = useMemo(
-    () => Boolean(session?.hasSwarm) || eventsHaveSwarm(allEvents),
-    [session?.hasSwarm, allEvents],
+    () => Boolean(session?.hasSwarm) || Boolean(teamRun) || eventsHaveSwarm(allEvents),
+    [session?.hasSwarm, teamRun, allEvents],
   );
   const [swarmOpenSeq, setSwarmOpenSeq] = useState(0);
   const [swarmExpanded, setSwarmExpanded] = useState(false);
   useEffect(() => {
     setSwarmExpanded(false);
+    setTeamModalOpen(false);
+    teamPollSeqRef.current += 1;
+    teamHydratedRef.current = null;
+    setTeamRun(null);
   }, [sessionId]);
   useEffect(() => {
-    if (!active) setSwarmExpanded(false);
+    if (!active) {
+      setSwarmExpanded(false);
+      setTeamModalOpen(false);
+    }
   }, [active]);
   const openSwarmTab = useCallback(() => setSwarmOpenSeq((n) => n + 1), []);
+
+  // v1.800.0: hydrate active team state ONCE when returning to a session that
+  // already has swarm activity (`hasSwarm === true`). Regular idle sessions
+  // (`!hasSwarm`) still make zero `/team` requests.
+  const sessionHasSwarm = session?.id === sessionId && session.hasSwarm === true;
+  useEffect(() => {
+    if (!active || !sessionHasSwarm) return;
+    if (teamHydratedRef.current === sessionId) return;
+    teamHydratedRef.current = sessionId;
+    const seq = ++teamPollSeqRef.current;
+    get<unknown>(teamStatusPath(sessionId))
+      .then((raw) => {
+        if (seq !== teamPollSeqRef.current) return;
+        const st = decodeTeamStatus(raw);
+        if (st.run) setTeamRun(st.run);
+      })
+      .catch(() => {
+        /* native swarm or older daemon without /team: ignore cleanly */
+      });
+  }, [active, sessionHasSwarm, sessionId]);
+
+  // v1.800.0: poll active team run ONLY while a run is actively running and
+  // Build › Code is visible — zero requests for idle sessions.
+  const teamRunActive = teamRun?.status === "running";
+  const pollTeamRun = useCallback(() => {
+    if (!active || !teamRunActive) return;
+    const seq = ++teamPollSeqRef.current;
+    get<unknown>(teamStatusPath(sessionId))
+      .then((raw) => {
+        if (seq !== teamPollSeqRef.current) return;
+        const st = decodeTeamStatus(raw);
+        setTeamRun(st.run);
+      })
+      .catch(() => {
+        /* keep last known run state on transient failure */
+      });
+  }, [active, teamRunActive, sessionId]);
+  useVisibleInterval(pollTeamRun, TEAM_POLL_MS, active && teamRunActive);
 
   // v1.412.0: the start composer's words go as the first message, once.
   const firstRef = useRef<string | null>(firstMessage);
@@ -2582,6 +2641,7 @@ function SessionPane({
       if (
         moreOpen ||
         piConfigOpen ||
+        teamModalOpen ||
         swarmExpanded ||
         rewindAsk !== null ||
         councilAsk !== null ||
@@ -2599,7 +2659,7 @@ function SessionPane({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [running, askingNow, active, moreOpen, piConfigOpen, swarmExpanded, rewindAsk, councilAsk, sendTo, stop]);
+  }, [running, askingNow, active, moreOpen, piConfigOpen, teamModalOpen, swarmExpanded, rewindAsk, councilAsk, sendTo, stop]);
 
   // v1.414.0: while this session is on screen and its window has focus, the
   // bell knows the user is LOOKING at it (lib/buildWatching — the same note
@@ -2755,6 +2815,18 @@ function SessionPane({
               {sessionRowLine(session, tools)} · {sessionFolderWords(session)}
             </p>
           </div>
+          {teamRun?.status === "running" ? (
+            <button
+              type="button"
+              data-testid="code-session-team-pill"
+              onClick={() => setTeamModalOpen(true)}
+              title={`Multi-tool team is ${teamStageLabel(teamRun.stage).toLowerCase()} (Round ${teamRun.round} of ${teamRun.maxRounds}).`}
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-accent/30 bg-accent/[0.1] px-2.5 text-[12px] font-medium text-accent-soft transition-colors hover:bg-accent/[0.16] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+            >
+              <Loader2 size={11} className="animate-spin" aria-hidden />
+              <span>Team: {teamStageLabel(teamRun.stage)}</span>
+            </button>
+          ) : null}
           {hasSwarm ? (
             <button
               type="button"
@@ -2882,6 +2954,14 @@ function SessionPane({
                     {sendToLabel(name)}
                   </button>
                 ))}
+                <MultiToolTeamMenuItem
+                  disabled={isArchived(session) && teamRun?.status !== "running"}
+                  activeStage={teamRun?.status === "running" ? teamStageLabel(teamRun.stage) : null}
+                  onOpenTeam={() => {
+                    setMoreOpen(false);
+                    setTeamModalOpen(true);
+                  }}
+                />
                 {session.tool === "pi" ? (
                   <ConfigurePiMenuItem
                     onOpen={() => {
@@ -3357,6 +3437,30 @@ function SessionPane({
         open={piConfigOpen}
         onClose={() => setPiConfigOpen(false)}
         onSaved={() => onConfigSaved?.()}
+      />
+      <MultiHarnessTeamModal
+        open={teamModalOpen}
+        sessionId={session.id}
+        folder={session.folder}
+        tools={tools}
+        activeRun={teamRun}
+        managedPolling
+        onClose={() => setTeamModalOpen(false)}
+        onRunChange={(next) => {
+          teamPollSeqRef.current += 1;
+          teamHydratedRef.current = session.id;
+          setTeamRun(next);
+        }}
+        onStarted={(started) => {
+          teamPollSeqRef.current += 1;
+          teamHydratedRef.current = session.id;
+          setTeamRun(started);
+          openSwarmTab();
+        }}
+        onViewHive={() => {
+          setTeamModalOpen(false);
+          openSwarmTab();
+        }}
       />
     </SessionEditorProvider>
   );

@@ -1630,6 +1630,8 @@ class HostedService:
         self._prewarm_tasks: set[asyncio.Task] = set()
         self._prewarming: set[str] = set()
         self._adopting: set[str] = set()
+        #: v1.800.0: Multi-Harness Team orchestration manager (attached lazily).
+        self.multi_team: Any = None
         #: v1.512.0 (open shutdown item): every session whose tool is starting
         #: right now (``_ensure_running``), deleted ones included — ``shutdown``
         #: waits for these too, so no start outlives it untracked.
@@ -2369,7 +2371,10 @@ class HostedService:
 
     async def list_sessions(self, *, archived: bool = False, folder: str = "", disk: bool = False,
                             account: str = "") -> dict[str, Any]:
+        from . import multi_team as MT
+
         rows = await asyncio.to_thread(store.list_rows, self.engine, archived=archived, folder=folder)
+        rows = [r for r in rows if not MT.is_team_helper(r)]
         out = [self._with_root(self._with_live(store.view(r))) for r in rows]
         result: dict[str, Any] = {"sessions": out}
         # v1.412.0: where a session started with no folder keeps its files
@@ -2828,9 +2833,11 @@ class HostedService:
         effort = check_effort(row.harness, body["effort"], next_model, pi_rows) \
             if body.get("effort") is not None else ""
         if isinstance(body.get("capabilities"), dict):
-            if (getattr(row, "handed_from", "") or "") and \
-                    JT.normalise({HO.HANDOFF: body["capabilities"].get(HO.HANDOFF)})[HO.HANDOFF]:
-                # v1.474.0: a helper can never hand off again (no chain).
+            if (getattr(row, "handed_from", "") or "") and (
+                JT.normalise({HO.HANDOFF: body["capabilities"].get(HO.HANDOFF)})[HO.HANDOFF]
+                or JT.normalise({JT.DELEGATE: body["capabilities"].get(JT.DELEGATE)}).get(JT.DELEGATE)
+            ):
+                # v1.474.0 / v1.800.0: a helper can never hand off or delegate again (depth-1 cap).
                 raise Refused(HO.HELPER_CANNOT_BOX, 400)
         folder_got: dict[str, Any] | None = None
         if body.get("load_folder_resources") is not None:
@@ -2929,8 +2936,12 @@ class HostedService:
             before = JT.load(getattr(row, "capabilities_json", "") or "")
             merged = dict(before)
             for key, value in body["capabilities"].items():
-                if key in merged:
-                    merged[key] = JT.normalise({key: value})[key]
+                if key in merged or key == JT.DELEGATE:
+                    norm_val = bool(JT.normalise({key: value}).get(key, False))
+                    if key == JT.DELEGATE and not norm_val:
+                        merged.pop(JT.DELEGATE, None)
+                    else:
+                        merged[key] = norm_val
             if merged != before:
                 fields["capabilities_json"] = json.dumps(merged, sort_keys=True)
                 # v1.441.0 (review A5): a tool that takes no Iron Jarvis
@@ -3064,6 +3075,11 @@ class HostedService:
             raise Refused(W.ARCHIVE_BACKGROUND.format(label=W.label(row.harness)))
         self._claim(live, "being archived")
         HO.stop_helpers_soon(self, sid)  # v1.474.0: its helpers stop with it
+        if self.multi_team is not None and self.multi_team.is_active(sid):
+            try:
+                await self.multi_team.stop(self, sid)
+            except Exception:  # noqa: BLE001
+                log.debug("could not stop active multi-team run before archive", exc_info=True)
         summary: dict[str, Any] | None = None
         summary_error = ""
         try:
@@ -3143,6 +3159,11 @@ class HostedService:
             if left:
                 raise Refused(f"{left} {CH.NOT_DELETED}", 409)
             HO.stop_helpers_soon(self, sid)  # v1.474.0: its helpers stop with it
+            if self.multi_team is not None and self.multi_team.is_active(sid):
+                try:
+                    await self.multi_team.stop(self, sid)
+                except Exception:  # noqa: BLE001
+                    log.debug("could not stop active multi-team run before delete", exc_info=True)
             async with live.lock:
                 # v1.512.0 (second review H2): under the session's lock — a
                 # start that holds it has settled first (and ``_claim`` refused
@@ -5450,6 +5471,11 @@ class HostedService:
         for task in list(self._prewarm_tasks):
             task.cancel()
         self._prewarming.clear()
+        if self.multi_team is not None:
+            try:
+                await self.multi_team.shutdown(self)
+            except Exception:  # noqa: BLE001 — shutdown must finish stopping processes
+                log.debug("multi_team shutdown raised", exc_info=True)
         # v1.512.0 (the open shutdown item): a message waiting for a place in
         # the pool looks again now and sees Iron Jarvis closing (no start).
         self._room_changed()

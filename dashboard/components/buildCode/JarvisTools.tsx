@@ -56,7 +56,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   const [error, setError] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const id = useId();
-  const tools: JarvisTools = session.jarvisTools ?? { memory: false, browser: false, handoff: false };
+  const tools: JarvisTools = session.jarvisTools ?? { memory: false, browser: false, handoff: false, delegate: false };
   const keys = jarvisToolKeysFor(session);
 
   useEffect(() => {
@@ -81,7 +81,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
       setError(null);
       try {
         const raw = await patch<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}`, {
-          capabilities: { [key]: !tools[key] },
+          capabilities: { [key]: !Boolean(tools[key]) },
         });
         const next = decodeCodeSession(raw);
         if (next) onChanged(next);
@@ -98,7 +98,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
 
   // A conversation found on disk (not started here) has no boxes yet.
   if (!session.jarvisTools) return null;
-  const on = keys.some((k) => tools[k]);
+  const on = keys.some((k) => Boolean(tools[k]));
   return (
     <div className="relative" ref={boxRef}>
       <button
@@ -134,7 +134,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
                   <input
                     type="checkbox"
                     data-testid={`code-jarvis-tool-${key}`}
-                    checked={tools[key]}
+                    checked={Boolean(tools[key])}
                     disabled={busy !== null}
                     onChange={() => void flip(key)}
                     className="mt-0.5"

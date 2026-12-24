@@ -17,7 +17,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { Check, MoreHorizontal, Settings2 } from "lucide-react";
+import { Check, MoreHorizontal, Settings2, Users } from "lucide-react";
 import { post } from "@/lib/api";
 import {
   BACKGROUND_KIND_WORDS,
@@ -350,6 +350,44 @@ export function ConfigurePiMenuItem({ onOpen }: { onOpen: () => void }) {
     >
       <Settings2 size={13} aria-hidden="true" className="shrink-0 text-zinc-500" />
       <span>Configure Pi</span>
+    </button>
+  );
+}
+
+/** v1.800.0: quiet "Multi-tool team…" row inside the session's ⋯ menu. */
+export function MultiToolTeamMenuItem({
+  onOpenTeam,
+  disabled = false,
+  activeStage = null,
+}: {
+  onOpenTeam?: () => void;
+  disabled?: boolean;
+  activeStage?: string | null;
+}) {
+  if (!onOpenTeam) return null;
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      data-testid="code-multi-tool-team"
+      disabled={disabled}
+      title={
+        disabled
+          ? "Archived sessions cannot start a multi-tool team."
+          : "Coordinate multiple coding tools (Lead, Workers, Reviewer) in this folder"
+      }
+      onClick={onOpenTeam}
+      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <Users size={13} aria-hidden="true" className="shrink-0 text-zinc-500" />
+        <span className="truncate">Multi-tool team…</span>
+      </span>
+      {activeStage ? (
+        <span className="shrink-0 rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent-soft">
+          {activeStage}
+        </span>
+      ) : null}
     </button>
   );
 }

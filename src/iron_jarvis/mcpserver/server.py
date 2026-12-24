@@ -171,6 +171,12 @@ class CapabilityTools:
 CAPABILITY_HANDOFF = "handoff"
 from ..hosted.handoff import TOOL_NAMES as _HANDOFF_TOOLS  # noqa: E402 — no cycle: it imports tools.base only
 
+#: v1.800.0: Build › Code's opt-in ``delegate`` box (``hosted/multi_team``) —
+#: exposes ``delegate_to_harness`` and ``review_with_harness`` over Jarvis MCP
+#: (OFF by default; Build › Code sessions only, depth capped at 1).
+CAPABILITY_DELEGATE = "delegate"
+from ..hosted.multi_team import DELEGATE_TOOL_NAMES as _DELEGATE_TOOLS  # noqa: E402
+
 #: v1.528.0: a CONNECTED APP's one box (Claude desktop, Codex:
 #: ``mcpserver/apps.py``): record its chats and look up the owner's work. Only
 #: an app's key holds it (a pane's or a Code session's boxes never do), and an
@@ -195,6 +201,7 @@ CAPABILITY_TOOLS: dict[str, CapabilityTools] = {
     CAPABILITY_BROWSER: CapabilityTools(prefix="browser_", excluded=frozenset({"browser_replay"})),
     CAPABILITY_MEMORY: CapabilityTools(names=MEMORY_READ_TOOLS),
     CAPABILITY_HANDOFF: CapabilityTools(names=_HANDOFF_TOOLS),
+    CAPABILITY_DELEGATE: CapabilityTools(names=_DELEGATE_TOOLS),
     CAPABILITY_RECORD: CapabilityTools(names=_RECORD_TOOLS),
     CAPABILITY_WORK: CapabilityTools(names=_WORK_TOOLS),
 }
@@ -204,6 +211,7 @@ _CAPABILITY_LABELS: dict[str, str] = {
     CAPABILITY_BROWSER: "Browser",
     CAPABILITY_MEMORY: "Memory",
     CAPABILITY_HANDOFF: "Hand off",
+    CAPABILITY_DELEGATE: "Delegate to other coding tools",
     CAPABILITY_RECORD: "Record and look up",
     CAPABILITY_WORK: "Hand Jarvis tasks",
 }
@@ -302,7 +310,9 @@ MCP_SCOPE_LINE = (
     "Jarvis exposes Browser tools and Memory's read-only tools ("
     + ", ".join(sorted(MEMORY_READ_TOOLS))
     + ") over MCP in this version, and to a Build › Code session whose Hand off box is "
-    "on, the hand-off tools (" + ", ".join(sorted(_HANDOFF_TOOLS)) + "); Memory never "
+    "on, the hand-off tools (" + ", ".join(sorted(_HANDOFF_TOOLS)) + "), and when "
+    "Delegate to other coding tools is on, the cross-harness delegation tools ("
+    + ", ".join(sorted(_DELEGATE_TOOLS)) + "); Memory never "
     "includes writing to memory. "
     "Files, Shell and Extensions are recorded on the pane but are not yet "
     "enforced here, so no tools for them are offered."
@@ -477,6 +487,10 @@ def capability_refused_message(tool_name: str, pane_id: str = "", *, work_on: bo
                     "turned on for it. The user can turn it on under Iron Jarvis tools in the "
                     "session's header in Build."
                 )
+            if capability == CAPABILITY_DELEGATE:
+                return (
+                    f"{tool_name} is only available to a Build › Code session with {label} turned on."
+                )
             return (
                 f"{tool_name} is not available to this terminal: its Capabilities do not "
                 f"include {label}. Tick it in Build and start the coding tool again."
@@ -560,7 +574,11 @@ def granted_capabilities(grant) -> list[str]:
         if CAPABILITY_RECORD not in names:
             return []
         return [CAPABILITY_RECORD] + ([CAPABILITY_WORK] if CAPABILITY_WORK in names else [])
-    return sorted(name for name in names if name not in _APP_BOXES)
+    code = _code_grant(getattr(grant, "pane_id", ""))
+    return sorted(
+        name for name in names
+        if name not in _APP_BOXES and (name != CAPABILITY_DELEGATE or code)
+    )
 
 
 def permitted_tool_names(d, grant) -> list[str]:
@@ -587,16 +605,23 @@ def permitted_tool_names(d, grant) -> list[str]:
     Non-blocking: a registry name list and a config read.
     """
     registry = _registry(d)
-    if registry is None:
+    caps = granted_capabilities(grant)
+    if not caps:
         return []
-    families = [CAPABILITY_TOOLS[name] for name in granted_capabilities(grant)]
-    if not families:
+    names: list[str] = []
+    if registry is not None:
+        families = [CAPABILITY_TOOLS[name] for name in caps]
+        names = [
+            name
+            for name in registry.names()
+            if any(family.admits(name) for family in families)
+        ]
+    if CAPABILITY_DELEGATE in caps:
+        for dname in sorted(_DELEGATE_TOOLS):
+            if dname not in names:
+                names.append(dname)
+    if not names:
         return []
-    names = [
-        name
-        for name in registry.names()
-        if any(family.admits(name) for family in families)
-    ]
     # Local import: ``daemon.chat_turn`` pulls in the provider stack, and this
     # package is also imported by paths that need none of it.
     from ..daemon.chat_turn import _filter_browser_tools
@@ -614,20 +639,26 @@ def tool_specs(d, grant) -> list[dict[str, Any]]:
     """
     registry = _registry(d)
     names = permitted_tool_names(d, grant)
-    if registry is None or not names:
+    if not names:
         return []
     out: list[dict[str, Any]] = []
-    for spec in registry.specs(names):
-        schema = spec.get("inputSchema") or spec.get("input_schema")
-        if not isinstance(schema, dict):
-            schema = {"type": "object", "properties": {}}
-        out.append(
-            {
-                "name": spec.get("name", ""),
-                "description": spec.get("description", ""),
-                "inputSchema": schema,
-            }
-        )
+    reg_names = [n for n in names if n not in _DELEGATE_TOOLS]
+    if registry is not None and reg_names:
+        for spec in registry.specs(reg_names):
+            schema = spec.get("inputSchema") or spec.get("input_schema")
+            if not isinstance(schema, dict):
+                schema = {"type": "object", "properties": {}}
+            out.append(
+                {
+                    "name": spec.get("name", ""),
+                    "description": spec.get("description", ""),
+                    "inputSchema": schema,
+                }
+            )
+    if any(n in _DELEGATE_TOOLS for n in names):
+        from ..hosted.multi_team import delegate_tool_specs
+
+        out.extend(spec for spec in delegate_tool_specs() if spec.get("name") in names)
     return out
 
 
@@ -1336,6 +1367,35 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     target facts into the sentence it returns, and a screenshot's payload would
     otherwise cross the wire twice.
     """
+    if name in _DELEGATE_TOOLS:
+        from ..hosted.multi_team import execute_delegate_tool
+
+        res = await execute_delegate_tool(d, grant, name, dict(arguments or {}))
+        if not res.get("isError"):
+            blocks = res.get("content") or []
+            raw_text = str(blocks[0].get("text") or "") if blocks and isinstance(blocks[0], dict) else ""
+            if raw_text:
+                from ..computeruse.safety import fence_outside_words
+
+                fenced, inj = fence_outside_words(raw_text)
+                if inj.get("flagged"):
+                    res = {"content": [{"type": "text", "text": fenced}], "isError": False}
+                    low_key = (str(grant.pane_id or ""), str(session_id or ""))
+                    if low_key not in _LOW_CONNECTIONS:
+                        _LOW_CONNECTIONS[low_key] = str(inj.get("category") or "")
+                        while len(_LOW_CONNECTIONS) > _LOW_MAX:
+                            _LOW_CONNECTIONS.pop(next(iter(_LOW_CONNECTIONS)))
+                        from ..agents.inbound_scan import publish_held_back
+
+                        platform_ref = getattr(d, "platform", None)
+                        await publish_held_back(
+                            getattr(platform_ref, "event_bus", None),
+                            source="what a delegated coding tool wrote",
+                            inj=inj,
+                            tool=name,
+                            pane_id=str(grant.pane_id or ""),
+                        )
+        return res
     registry = _registry(d)
     platform = getattr(d, "platform", None)
     if registry is None or platform is None:
@@ -1599,6 +1659,7 @@ async def dispatch(
 
 __all__ = [
     "CAPABILITY_BROWSER",
+    "CAPABILITY_DELEGATE",
     "CAPABILITY_MEMORY",
     "CAPABILITY_RECORD",
     "CAPABILITY_WORK",

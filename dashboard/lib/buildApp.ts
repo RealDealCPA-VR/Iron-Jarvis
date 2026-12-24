@@ -711,20 +711,25 @@ export interface JarvisTools {
   /** v1.474.0: Hand off — the coding tool may start another coding tool on a
    *  piece of its work (`hosted/handoff`). Never offered in a helper session. */
   handoff: boolean;
+  /** v1.800.0: Opt-in cross-tool delegation over Iron Jarvis MCP
+   *  (`delegate_to_harness` / `review_with_harness`). Off by default; never
+   *  offered in a helper session. */
+  delegate?: boolean;
 }
 
-export const JARVIS_TOOL_KEYS: readonly (keyof JarvisTools)[] = ["memory", "browser", "handoff"];
+export const JARVIS_TOOL_KEYS: readonly (keyof JarvisTools)[] = ["memory", "browser", "handoff", "delegate"];
 
 /** Each box's name. */
 export const JARVIS_TOOL_LABELS: Record<keyof JarvisTools, string> = {
   memory: "Memory",
   browser: "Browser",
   handoff: "Hand off",
+  delegate: "Delegate to other coding tools",
 };
 
-/** v1.474.0: the boxes a session offers (a helper never hands off again). */
+/** v1.474.0: the boxes a session offers (a helper never hands off or delegates again). */
 export function jarvisToolKeysFor(s: Pick<CodeSession, "handedFrom">): (keyof JarvisTools)[] {
-  return JARVIS_TOOL_KEYS.filter((k) => k !== "handoff" || !s.handedFrom);
+  return JARVIS_TOOL_KEYS.filter((k) => (k !== "handoff" && k !== "delegate") || !s.handedFrom);
 }
 
 /** Who sees what the coding tool reads (the privacy line on the boxes). */
@@ -751,6 +756,9 @@ export function jarvisToolHint(key: keyof JarvisTools, toolName: string, tool: s
   }
   if (key === "handoff") {
     return `${toolName} may start another coding tool you have here (Codex, Claude Code, Pi…) on part of the work, in this folder. The work it hands over goes to that tool's own service. Each helper is its own session you can open; it asks you before anything its own rules ask about, and never gets Full access.`;
+  }
+  if (key === "delegate") {
+    return `${toolName} may ask another installed coding tool (such as Pi, Claude Code, Codex, or Antigravity) to implement a slice or review changes in this folder and post updates to the Swarm board. Delegated work goes to that tool's own service, never gets Full access, and stops at one level deep.`;
   }
   // Third plan G20 (MC6): reading needs no card (mcpserver CAPABILITY_TOOLS
   // "browser_": the status, the tab list, a page's text and elements, a
@@ -917,6 +925,9 @@ export function decodeCodeSession(raw: unknown): CodeSession | null {
             memory: obj(r.capabilities)!.memory === true,
             browser: obj(r.capabilities)!.browser === true,
             handoff: obj(r.capabilities)!.handoff === true,
+            ...(typeof obj(r.capabilities)!.delegate === "boolean"
+              ? { delegate: obj(r.capabilities)!.delegate === true }
+              : {}),
           },
         }
       : {}),
