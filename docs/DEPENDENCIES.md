@@ -448,5 +448,5 @@ files `--impact` names.
 | react-markdown | `^10.1.0` | app/help, components, components/chat |
 | remark-gfm | `^4.0.1` | app/help, components, components/chat |
 | shiki | `4.4.3` | lib |
-| simple-icons | `^16.26.0` | components |
+| simple-icons | `^16.26.0` | components, components/buildCode |
 | three | `^0.185.1` | components/memory |

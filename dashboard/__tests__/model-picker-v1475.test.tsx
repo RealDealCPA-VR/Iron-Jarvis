@@ -545,3 +545,73 @@ describe("a session that can switch its coding tool", () => {
     expect(document.activeElement).toBe(screen.getByTestId("p-model-search"));
   });
 });
+
+describe("company logos in Build tool selection", () => {
+  const ALL_SIX = decodeCodingTools({
+    harnesses: [
+      { id: "claude-code", label: "Claude Code", installed: true, signed_in: true, modes: [], models: [], efforts: [] },
+      { id: "codex", label: "Codex", installed: true, signed_in: true, modes: [], models: [], efforts: [] },
+      { id: "pi", label: "Pi", installed: true, signed_in: true, modes: [], models: [], efforts: [] },
+      { id: "opencode", label: "OpenCode", installed: true, signed_in: true, modes: [], models: [], efforts: [] },
+      { id: "grok", label: "Grok", installed: true, signed_in: true, modes: [], models: [], efforts: [] },
+      { id: "antigravity", label: "Antigravity", installed: true, signed_in: true, modes: [], models: [], efforts: [] },
+    ],
+  });
+
+  it("renders each company's SVG logo instead of visible words in both the trigger chip and selection rail, keeping hover titles and sr-only labels", () => {
+    render(
+      <ModelPicker
+        tools={ALL_SIX}
+        value={{ tool: "antigravity", model: "", effort: "" }}
+        testId="logos"
+        onChange={() => undefined}
+      />,
+    );
+    const chip = screen.getByTestId("logos-tool");
+    const chipSvg = chip.querySelector('svg[data-tool-mark="antigravity"]');
+    expect(chipSvg).not.toBeNull();
+    expect(chipSvg?.getAttribute("fill")).toBe("#4285F4");
+    expect(chip.querySelector(".sr-only")?.textContent).toBe("Antigravity · ");
+    expect(chip.textContent).toBe("Antigravity · Default model");
+
+    fireEvent.click(chip);
+    for (const t of ALL_SIX) {
+      const btn = screen.getByTestId(`logos-tool-${t.id}`);
+      const svg = btn.querySelector(`svg[data-tool-mark="${t.id}"]`);
+      expect(svg, t.id).not.toBeNull();
+      expect(btn.getAttribute("title"), t.id).toBe(t.label);
+      expect(btn.querySelector(".sr-only")?.textContent, t.id).toBe(t.label);
+      if (t.id === "claude-code") {
+        expect(svg?.getAttribute("fill")).toBe("#D97757");
+      } else if (t.id === "antigravity") {
+        expect(svg?.getAttribute("fill")).toBe("#4285F4");
+      } else {
+        // Dark-ink marks invert via currentColor + text-zinc-100 across dark/light Mark themes.
+        expect(svg?.getAttribute("fill"), t.id).toBe("currentColor");
+        expect(svg?.getAttribute("class") ?? "", t.id).toMatch(/\btext-zinc-100\b/);
+      }
+    }
+  });
+
+  it("falls back to the text label for an unknown harness id with no logo", () => {
+    const custom = decodeCodingTools({
+      harnesses: [{ id: "custom-cli", label: "Custom CLI", installed: true, signed_in: true, modes: [], models: [], efforts: [] }],
+    });
+    render(
+      <ModelPicker
+        tools={custom}
+        value={{ tool: "custom-cli", model: "", effort: "" }}
+        testId="fb"
+        onChange={() => undefined}
+      />,
+    );
+    const chip = screen.getByTestId("fb-tool");
+    expect(chip.querySelector("svg[data-tool-mark]")).toBeNull();
+    expect(chip.textContent).toBe("Custom CLI · Default model");
+    fireEvent.click(chip);
+    const btn = screen.getByTestId("fb-tool-custom-cli");
+    expect(btn.querySelector("svg[data-tool-mark]")).toBeNull();
+    expect(btn.querySelector(".sr-only")).toBeNull();
+    expect(btn.textContent).toBe("Custom CLI");
+  });
+});

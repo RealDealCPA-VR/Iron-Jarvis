@@ -1037,7 +1037,7 @@ export function StartComposer({
                   // in offers it right under its row.
                   const press = toolSignedOut(t) ? toolSignInProvider(t.id) : "";
                   return press ? (
-                    <div data-testid={`code-start-tool-signin-${t.id}`} className="pb-1.5 pl-8 pr-2 text-[12px] text-zinc-500">
+                    <div data-testid={`code-start-tool-signin-${t.id}`} className="px-1.5 pb-1.5 text-center text-[12px] text-zinc-500">
                       <CliSignInPress provider={press} variant="inline" testIdPrefix="code-start-menu" />
                     </div>
                   ) : null;

@@ -57,6 +57,7 @@ import { Check, ChevronDown, Code2, Search } from "lucide-react";
 import { effortsFor, modelGroups, toolUnavailable, type CodingTool } from "@/lib/buildApp";
 import { RECORD_PANEL_TITLE, recordLine, useCodingRecord } from "@/lib/scoreboard";
 import { CodingRecordPanel } from "@/components/CodingRecordPanel";
+import { ToolMark, hasToolMark } from "@/components/buildCode/ToolMark";
 import {
   MENU_EDGE_PX,
   appTopLimit,
@@ -591,6 +592,29 @@ export const ModelPicker = memo(function ModelPicker({
     : !value.model && defaultModelLabel
       ? [tool.label, defaultModelLabel(tool), ...(value.effort ? [effortWord(value.effort)] : [])].join(" · ")
       : pickerWords(tool, value, keptModelLabel);
+  const chipHasMark = !!tool && hasToolMark(tool.id);
+  const chipDetailWords = !tool
+    ? ""
+    : [
+        !value.model && defaultModelLabel ? defaultModelLabel(tool) : modelName(tool, value.model, keptModelLabel),
+        ...(value.effort ? [effortWord(value.effort)] : []),
+      ].join(" · ");
+  const allToolsMarked = (tools ?? []).length > 0 && (tools ?? []).every((t) => hasToolMark(t.id));
+  const anyToolExtra = !!toolExtra && (tools ?? []).some((t) => !!toolUnavailable(t));
+  const panelWidthClass = lockTool
+    ? "w-[26rem]"
+    : allToolsMarked
+      ? anyToolExtra
+        ? "w-[33rem]"
+        : "w-[30.5rem]"
+      : "w-[36rem]";
+  const gridColsClass = lockTool
+    ? "sm:grid-cols-[minmax(0,1fr)_8.5rem]"
+    : allToolsMarked
+      ? anyToolExtra
+        ? "sm:grid-cols-[6.75rem_minmax(0,1fr)_8.5rem]"
+        : "sm:grid-cols-[4rem_minmax(0,1fr)_8.5rem]"
+      : "sm:grid-cols-[10rem_minmax(0,1fr)_8.5rem]";
   const notListed = !!tool && !!current && !tool.models.some((m) => m.id === current);
   const chipTitle = title ?? `${chipWords}${notListed ? ` (not in ${tool?.label}'s list)` : ""} · ${PICKER_SHORTCUT_WORDS}`;
 
@@ -622,8 +646,18 @@ export const ModelPicker = memo(function ModelPicker({
         title={chipTitle}
         className={CHIP}
       >
-        <Code2 size={13} aria-hidden="true" className="shrink-0" />
-        <span className="truncate">{chipWords}</span>
+        {chipHasMark && tool ? (
+          <>
+            <ToolMark id={tool.id} size={14} className="shrink-0" />
+            <span className="sr-only">{tool.label} · </span>
+            <span className="truncate">{chipDetailWords}</span>
+          </>
+        ) : (
+          <>
+            <Code2 size={13} aria-hidden="true" className="shrink-0" />
+            <span className="truncate">{chipWords}</span>
+          </>
+        )}
         <ChevronDown size={12} aria-hidden="true" className="shrink-0" />
       </button>
       {open && typeof document !== "undefined"
@@ -661,9 +695,9 @@ export const ModelPicker = memo(function ModelPicker({
               close();
             }
           }}
-          className={`fixed z-50 overflow-y-auto overscroll-contain ${lockTool ? "w-[26rem]" : "w-[36rem]"} max-w-[calc(100vw-1rem)] rounded-xl bg-ink-800 p-1 shadow-card`}
+          className={`fixed z-50 overflow-y-auto overscroll-contain ${panelWidthClass} max-w-[calc(100vw-1rem)] rounded-xl bg-ink-800 p-1 shadow-card`}
         >
-          <div className={`grid gap-1 ${lockTool ? "sm:grid-cols-[minmax(0,1fr)_8.5rem]" : "sm:grid-cols-[10rem_minmax(0,1fr)_8.5rem]"}`}>
+          <div className={`grid gap-1 ${gridColsClass}`}>
             {lockTool ? null : (
               <div
                 ref={railRef}
@@ -671,10 +705,11 @@ export const ModelPicker = memo(function ModelPicker({
                 aria-label="Coding tool"
                 data-testid={`${testId}-tools`}
                 onKeyDown={(e) => onColumnKey(e, "rail")}
-                className="flex flex-wrap gap-0.5 sm:max-h-80 sm:flex-col sm:flex-nowrap sm:overflow-y-auto"
+                className={`flex flex-wrap gap-0.5 sm:max-h-80 sm:flex-col sm:flex-nowrap sm:overflow-y-auto ${allToolsMarked ? "sm:border-r sm:border-white/[0.06] sm:pr-1" : ""}`}
               >
                 {(tools ?? []).map((t) => {
                   const why = toolUnavailable(t);
+                  const marked = hasToolMark(t.id);
                   return (
                     <div key={t.id} className="min-w-0">
                       <button
@@ -684,19 +719,40 @@ export const ModelPicker = memo(function ModelPicker({
                         data-testid={`${testId}-tool-${t.id}`}
                         data-available={why ? "false" : "true"}
                         disabled={!!why}
-                        title={why ?? t.label}
+                        title={why ? `${t.label} — ${why}` : t.label}
                         onClick={() => pickTool(t)}
-                        className={`${ROW} ${t.id === shownId ? "bg-white/[0.06] text-zinc-100" : "text-zinc-300"}`}
+                        className={
+                          marked
+                            ? `flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[13px] transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45 ${t.id === shownId ? "bg-white/[0.08] text-zinc-100" : "text-zinc-300"}`
+                            : `${ROW} ${t.id === shownId ? "bg-white/[0.06] text-zinc-100" : "text-zinc-300"}`
+                        }
                       >
-                        <span className="mt-0.5 w-3.5 shrink-0">{t.id === value.tool ? <Check size={13} aria-hidden="true" /> : null}</span>
-                        <span className="min-w-0">
-                          <span className="block truncate">{t.label}</span>
-                          {why ? (
-                            <span data-testid={`${testId}-tool-why-${t.id}`} className="block text-[12px] text-zinc-500">
-                              {why}
+                        {marked ? (
+                          <>
+                            <span className="flex w-3 shrink-0 items-center justify-center">
+                              {t.id === value.tool ? <Check size={12} aria-hidden="true" /> : null}
                             </span>
-                          ) : null}
-                        </span>
+                            <ToolMark id={t.id} size={18} className="shrink-0" />
+                            <span className="sr-only">{t.label}</span>
+                            {why ? (
+                              <span data-testid={`${testId}-tool-why-${t.id}`} className="sr-only">
+                                {why}
+                              </span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <>
+                            <span className="mt-0.5 w-3.5 shrink-0">{t.id === value.tool ? <Check size={13} aria-hidden="true" /> : null}</span>
+                            <span className="min-w-0">
+                              <span className="block truncate">{t.label}</span>
+                              {why ? (
+                                <span data-testid={`${testId}-tool-why-${t.id}`} className="block text-[12px] text-zinc-500">
+                                  {why}
+                                </span>
+                              ) : null}
+                            </span>
+                          </>
+                        )}
                       </button>
                       {why && toolExtra ? toolExtra(t) : null}
                     </div>
