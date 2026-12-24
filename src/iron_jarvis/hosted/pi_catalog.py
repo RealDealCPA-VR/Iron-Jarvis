@@ -54,6 +54,8 @@ RETRY_AFTER_FAIL_S = 300.0
 
 _LOCK = threading.Lock()
 _RUNNING: set[str] = set()
+#: path -> a refresh was requested while one was already running; run once more.
+_PENDING_RESCAN: set[str] = set()
 #: path -> when its last read failed (monotonic seconds).
 _FAILED_AT: dict[str, float] = {}
 
@@ -114,20 +116,53 @@ def refresh_soon(path: Path, home: Path, argv0: list[str]) -> bool:
     return True
 
 
+def invalidate_and_refresh(
+    path: Path,
+    home: Path,
+    argv0: list[str] | None,
+    *,
+    force: bool = False,
+) -> bool:
+    """BLOCKING-light: clear backoff / mark the kept Pi catalog stale and
+    immediately trigger a background re-probe after a Pi config change.
+
+    Honours :data:`AUTO_PROBE` unless ``force=True`` so offline test suites
+    never spawn a real ``pi`` binary accidentally. If a probe is already
+    running for ``path``, queues one immediate follow-up pass when it ends.
+    Returns True when a probe is running or queued."""
+    key = str(path)
+    with _LOCK:
+        _FAILED_AT.pop(key, None)
+    P.save_catalog(path, fetched_at=0.0, watch=[])
+    if (not AUTO_PROBE and not force) or not argv0:
+        return False
+    with _LOCK:
+        if key in _RUNNING:
+            _PENDING_RESCAN.add(key)
+            return True
+        _RUNNING.add(key)
+    threading.Thread(target=_refresh, args=(path, home, list(argv0)), name="pi-catalog", daemon=True).start()
+    return True
+
+
 def _refresh(path: Path, home: Path, argv0: list[str]) -> None:
-    ok = False
-    try:
-        ok = read_now(path, home, argv0)
-    except Exception:  # noqa: BLE001 — a background read never raises anywhere
-        log.debug("could not read Pi's model list", exc_info=True)
-    finally:
+    key = str(path)
+    while True:
+        ok = False
+        try:
+            ok = read_now(path, home, argv0)
+        except Exception:  # noqa: BLE001 — a background read never raises anywhere
+            log.debug("could not read Pi's model list", exc_info=True)
         with _LOCK:
             if ok:
-                _FAILED_AT.pop(str(path), None)
+                _FAILED_AT.pop(key, None)
             else:
-                _FAILED_AT[str(path)] = time.monotonic()
-        with _LOCK:
-            _RUNNING.discard(str(path))
+                _FAILED_AT[key] = time.monotonic()
+            if key in _PENDING_RESCAN:
+                _PENDING_RESCAN.discard(key)
+                continue
+            _RUNNING.discard(key)
+            return
 
 
 def read_now(path: Path, home: Path, argv0: list[str]) -> bool:

@@ -89,6 +89,13 @@ import { streamSSE } from "@/lib/useChatStream";
 import { mintTurnId } from "@/lib/turnRejoin";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { StartComposer, lastPick } from "@/components/buildCode/StartComposer";
+import { PiConfigModal } from "@/components/buildCode/PiConfigModal";
+import {
+  ConfigurePiMenuItem,
+  PrewarmMenuToggle,
+  readPrewarmOnOpen,
+  writePrewarmOnOpen,
+} from "@/components/buildCode/SessionControls";
 import { SessionEditorProvider } from "@/components/harness/OpenInEditor";
 import { scrollToLatest, useRepinOnGrowth } from "@/lib/transcriptRepin";
 import { TAKES_TYPING } from "@/lib/dockAsk";
@@ -560,6 +567,61 @@ function keepSameBranch(prev: BranchFacts | null, next: BranchFacts | null): Bra
   return prev;
 }
 
+/** Estimate terminal cols/rows from a rendered stage element's bounding box.
+ *  Returns null when headless / unmeasured (0px) so callers omit cols/rows
+ *  and let Iron Jarvis fall back to its safe defaults. */
+export function estimateTerminalSize(
+  el: Pick<Element, "getBoundingClientRect"> | null | undefined,
+): { cols: number; rows: number } | null {
+  if (!el || typeof el.getBoundingClientRect !== "function") return null;
+  const rect = el.getBoundingClientRect();
+  if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return null;
+  if (rect.width < 120 || rect.height < 80) return null;
+  const usableW = Math.max(0, rect.width - 28);
+  const usableH = Math.max(0, rect.height - 56);
+  const cols = Math.max(40, Math.min(300, Math.floor(usableW / 7.6)));
+  const rows = Math.max(12, Math.min(120, Math.floor(usableH / 15.2)));
+  return { cols, rows };
+}
+
+function measureOpenTerminalSize(): { cols: number; rows: number } | null {
+  if (typeof document === "undefined") return null;
+  return estimateTerminalSize(
+    document.querySelector('[data-testid="build-stage"]') ??
+      document.querySelector('[data-testid="code-stage"]'),
+  );
+}
+
+function parseSseCursor(raw: string | undefined): [number, number] | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const colon = s.indexOf(":");
+  if (colon >= 0) {
+    const a = Number(s.slice(0, colon));
+    const b = Number(s.slice(colon + 1));
+    if (Number.isInteger(a) && a >= 0 && Number.isInteger(b) && b >= 0) return [a, b];
+    return null;
+  }
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 0 ? [n, 0] : null;
+}
+
+/** Detect when an incremental `?after=<cursor>` rejoin fell back to a full-turn
+ *  replay on the daemon (e.g. seam redaction shrank a delta or cursor out of
+ *  range): either the first frame re-emits `user`, or its SSE `id` is `<= cursor`. */
+export function isFallbackReplayFrame(
+  resumeCursor: string,
+  frameId: string | undefined,
+  decoded: CodeEvent,
+): boolean {
+  if (decoded.type === "user") return true;
+  const cur = parseSseCursor(resumeCursor);
+  const fid = parseSseCursor(frameId);
+  if (!cur || !fid) return false;
+  return fid[0] < cur[0] || (fid[0] === cur[0] && fid[1] <= cur[1]);
+}
+
 function SessionPane({
   sessionId,
   tools,
@@ -580,6 +642,7 @@ function SessionPane({
   initialDraft = null,
   onOpenSession,
   onPickerOpen,
+  onConfigSaved,
   terminal,
 }: {
   terminal?: SessionTerminalApi;
@@ -616,6 +679,8 @@ function SessionPane({
   onOpenSession?: (id: string) => void;
   /** v1.475.0: the model picker opened (the page may read the lists again). */
   onPickerOpen?: () => void;
+  /** v1.798.0: called after Pi configuration is saved or synced to refresh tools/models. */
+  onConfigSaved?: () => void;
 }) {
   const initialCache = cachedView && cachedView.view.session.id === sessionId ? cachedView : null;
   const [session, setSession] = useState<CodeSession | null>(() => initialCache?.view.session ?? null);
@@ -640,6 +705,13 @@ function SessionPane({
   const [note, setNote] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [piConfigOpen, setPiConfigOpen] = useState(false);
+  const [prewarmOnOpen, setPrewarmOnOpen] = useState<boolean>(() => readPrewarmOnOpen());
+  const prewarmedSessionRef = useRef<string | null>(null);
+  const lastEventIdRef = useRef<{ turnId: string | null; eventId: string | null }>({
+    turnId: null,
+    eventId: null,
+  });
   const moreBoxRef = useRef<HTMLDivElement | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const closeMore = useCallback(() => setMoreOpen(false), []);
@@ -1019,14 +1091,37 @@ function SessionPane({
           !followedTurnsRef.current.has(view.runningTurn);
         if (view.running && view.runningTurn && (opts.follow || nextQueued)) {
           followedTurnsRef.current.add(view.runningTurn);
-          const { base, carry } = cutForRejoin(view.events, view.runningTurn);
-          setEvents((prev) => (nextQueued && prev.length > base.length ? prev : base));
+          const cut = cutForRejoin(view.events, view.runningTurn);
+          const resumeCursor =
+            lastEventIdRef.current.turnId === view.runningTurn && lastEventIdRef.current.eventId
+              ? lastEventIdRef.current.eventId
+              : null;
+          if (!resumeCursor) {
+            lastEventIdRef.current = { turnId: view.runningTurn, eventId: null };
+            setEvents((prev) => (nextQueued && prev.length > cut.base.length ? prev : cut.base));
+          }
           setRunning(true);
-          void follow(gen, `${SESSIONS}/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(view.runningTurn)}/stream`, undefined, carry);
+          const basePath = `${SESSIONS}/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(view.runningTurn)}/stream`;
+          const streamPath = resumeCursor
+            ? `${basePath}?after=${encodeURIComponent(resumeCursor)}`
+            : basePath;
+          void follow(
+            gen,
+            streamPath,
+            undefined,
+            resumeCursor ? null : cut.carry,
+            undefined,
+            view.runningTurn,
+            resumeCursor ? { cursor: resumeCursor, fallbackBase: cut.base, fallbackCarry: cut.carry } : null,
+          );
         } else if (opts.follow) {
+          if (!view.running) lastEventIdRef.current = { turnId: null, eventId: null };
           setEvents(view.events);
           setRunning(view.running);
         } else {
+          // Always clear the resume cursor when reconciling from view.events so
+          // a subsequent rejoin after a non-offline drop never sends a stale ?after=.
+          lastEventIdRef.current = { turnId: null, eventId: null };
           // After a turn ends: compact raw streaming deltas and replace with
           // the saved record once it has caught up (never blanking an
           // unwritten turn, and still carrying newer notices forward).
@@ -1059,6 +1154,8 @@ function SessionPane({
       body: unknown,
       carry: CodeEvent | null = null,
       onRefused?: (words: string, here: boolean) => void,
+      trackTurnId: string | null = null,
+      resume: { cursor: string; fallbackBase: CodeEvent[]; fallbackCarry: CodeEvent | null } | null = null,
     ) => {
       abortRef.current?.abort();
       const ctl = new AbortController();
@@ -1066,20 +1163,34 @@ function SessionPane({
       setFollowing(true);
       let first = true;
       let refused = false;
+      let wentOffline = false;
       // A frame named "error" is also yielded by the generator (decoded for
       // the chat); only an error with no frame before it is the TRANSPORT's.
       let tappedError = false;
       try {
         for await (const ev of streamSSE(path, body, ctl.signal, {
-          onFrame: (name, data) => {
+          onFrame: (name, data, frameId) => {
             tappedError = name === "error";
             const decoded = decodeCodeEvent(data, name);
             if (!decoded) return;
-            if (first && carry) {
-              if (decoded.type !== "user") append(gen, carry);
+            if (first) {
+              if (resume && isFallbackReplayFrame(resume.cursor, frameId, decoded)) {
+                cancelFrameRef.current?.();
+                cancelFrameRef.current = null;
+                pendingRef.current = [];
+                setEvents(resume.fallbackBase);
+                if (resume.fallbackCarry && decoded.type !== "user") append(gen, resume.fallbackCarry);
+              } else if (carry && decoded.type !== "user") {
+                append(gen, carry);
+              }
             }
             first = false;
             append(gen, decoded);
+          },
+          onEventId: (id) => {
+            if (gen === genRef.current && trackTurnId && id) {
+              lastEventIdRef.current = { turnId: trackTurnId, eventId: id };
+            }
           },
         })) {
           if (ev.type !== "error") continue;
@@ -1099,7 +1210,9 @@ function SessionPane({
           if (!here) continue;
           if (ev.offline) {
             // Iron Jarvis went away mid-reply: the reply goes on there; it is
-            // followed again once Iron Jarvis answers.
+            // followed again once Iron Jarvis answers (keeping lastEventIdRef
+            // so the rejoin resumes incrementally via ?after=).
+            wentOffline = true;
             setLost(true);
             continue;
           }
@@ -1122,9 +1235,10 @@ function SessionPane({
           setFollowing(false);
           setRunning(false);
           // The saved record is the truth (titles, trimmed frames): read it
-          // again once the turn is over, unless the user left this session
-          // or the message never went.
-          if (!ctl.signal.aborted && !refused) void load({ follow: false });
+          // again once the turn is over, unless the user left this session,
+          // the message never went, or the transport went offline (the lost
+          // re-read will rejoin with ?after=).
+          if (!ctl.signal.aborted && !refused && !wentOffline) void load({ follow: false });
         }
       }
     },
@@ -1162,7 +1276,10 @@ function SessionPane({
     switchSeqRef.current += 1;
     setSwitchAsk(null);
     setInfo(null);
+    setPiConfigOpen(false);
     followedTurnsRef.current = new Set();
+    lastEventIdRef.current = { turnId: null, eventId: null };
+    prewarmedSessionRef.current = null;
     void load({ follow: true });
     return () => {
       // Snapshot latest compacted session events into LRU cache on unmount.
@@ -1241,6 +1358,21 @@ function SessionPane({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bgOn, sessionId]);
+
+  // v1.798.0: opt-in pre-warm on open (default OFF). When enabled by the user,
+  // quietly pre-warms an idle session's coding tool once per session open.
+  useEffect(() => {
+    if (!active || !prewarmOnOpen || running || !session || session.id !== sessionId) return;
+    if (isArchived(session) || session.source === "disk") return;
+    if (prewarmedSessionRef.current === sessionId) return;
+    prewarmedSessionRef.current = sessionId;
+    post(`${SESSIONS}/${encodeURIComponent(sessionId)}/prewarm`, {}).catch(() => undefined);
+  }, [active, prewarmOnOpen, running, session, sessionId]);
+
+  const togglePrewarm = useCallback((next: boolean) => {
+    setPrewarmOnOpen(next);
+    writePrewarmOnOpen(next);
+  }, []);
 
   // v1.422.0 (C4.7): while this session is on screen (the window seen), say
   // so to Iron Jarvis once a minute: the session in front is closed after 60
@@ -1626,6 +1758,7 @@ function SessionPane({
     // Sending shows the newest again.
     atBottomRef.current = true;
     setJump(false);
+    lastEventIdRef.current = { turnId, eventId: null };
     await follow(
       gen,
       `${SESSIONS}/${encodeURIComponent(session.id)}/turn`,
@@ -1654,6 +1787,7 @@ function SessionPane({
         });
         setNote(words2);
       },
+      turnId,
     );
   }, [session, follow, onChanged, queueIt]);
   const sendRef = useRef<typeof send | null>(null);
@@ -2345,9 +2479,11 @@ function SessionPane({
     setMoreOpen(false);
     setNote(null);
     try {
-      const res = await post<{ terminal_id?: string; pane?: TerminalInfo }>(
-        `${SESSIONS}/${encodeURIComponent(session.id)}/open-terminal`,
-      );
+      const size = measureOpenTerminalSize();
+      const path = `${SESSIONS}/${encodeURIComponent(session.id)}/open-terminal`;
+      const res = await (size
+        ? post<{ terminal_id?: string; pane?: TerminalInfo }>(path, size)
+        : post<{ terminal_id?: string; pane?: TerminalInfo }>(path));
       const id = typeof res?.terminal_id === "string" ? res.terminal_id : "";
       if (id) {
         if (res?.pane && typeof res.pane === "object" && res.pane.id === id) onOpenedTerminal(id, res.pane);
@@ -2426,7 +2562,14 @@ function SessionPane({
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.key !== "Escape" || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (scrollRef.current?.closest("[inert]")) return;
-      if (moreOpen || rewindAsk !== null || councilAsk !== null || sendTo !== null || composerRef.current?.isMenuOpen()) {
+      if (
+        moreOpen ||
+        piConfigOpen ||
+        rewindAsk !== null ||
+        councilAsk !== null ||
+        sendTo !== null ||
+        composerRef.current?.isMenuOpen()
+      ) {
         return;
       }
       if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"], [role="dialog"]')) return;
@@ -2438,7 +2581,7 @@ function SessionPane({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [running, askingNow, active, moreOpen, rewindAsk, councilAsk, sendTo, stop]);
+  }, [running, askingNow, active, moreOpen, piConfigOpen, rewindAsk, councilAsk, sendTo, stop]);
 
   // v1.414.0: while this session is on screen and its window has focus, the
   // bell knows the user is LOOKING at it (lib/buildWatching — the same note
@@ -2709,6 +2852,15 @@ function SessionPane({
                     {sendToLabel(name)}
                   </button>
                 ))}
+                {session.tool === "pi" ? (
+                  <ConfigurePiMenuItem
+                    onOpen={() => {
+                      setMoreOpen(false);
+                      setPiConfigOpen(true);
+                    }}
+                  />
+                ) : null}
+                <PrewarmMenuToggle enabled={prewarmOnOpen} onToggle={togglePrewarm} />
                 <button
                   type="button"
                   role="menuitem"
@@ -3166,6 +3318,11 @@ function SessionPane({
         />
       </aside>
       </div>
+      <PiConfigModal
+        open={piConfigOpen}
+        onClose={() => setPiConfigOpen(false)}
+        onSaved={() => onConfigSaved?.()}
+      />
     </SessionEditorProvider>
   );
 }
@@ -3549,9 +3706,11 @@ export function BuildCodeView({
       setRowMenu(null);
       setRowNote(null);
       try {
-        const res = await post<{ terminal_id?: string; pane?: TerminalInfo }>(
-          `${SESSIONS}/${encodeURIComponent(id)}/open-terminal`,
-        );
+        const size = measureOpenTerminalSize();
+        const path = `${SESSIONS}/${encodeURIComponent(id)}/open-terminal`;
+        const res = await (size
+          ? post<{ terminal_id?: string; pane?: TerminalInfo }>(path, size)
+          : post<{ terminal_id?: string; pane?: TerminalInfo }>(path));
         const tid = typeof res?.terminal_id === "string" ? res.terminal_id : "";
         const pane = res?.pane && typeof res.pane === "object" && res.pane.id === tid ? res.pane : undefined;
         if (tid) {
@@ -4265,6 +4424,7 @@ export function BuildCodeView({
             modelsGaveUp={modelsGaveUp}
             onRereadModels={rereadModels}
             onPickerOpen={refreshTools}
+            onConfigSaved={rereadModels}
             startFolder={creating ? newOn.folder : null}
             workRoot={workRoot}
             startAt={openSessionFolder ?? startFolder}
@@ -4285,6 +4445,7 @@ export function BuildCodeView({
             initialSessionDraft={initialOpenDraft}
             onDraftChange={saveSessionDraft}
             onPickerOpen={refreshTools}
+            onConfigSaved={rereadModels}
             onChanged={noteOpen}
             onOpenedTerminal={onOpenedTerminal}
             onArchived={archivedFromView}

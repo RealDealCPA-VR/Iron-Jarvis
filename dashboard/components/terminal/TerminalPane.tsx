@@ -11,6 +11,7 @@ import {
   Check,
   ChevronDown,
   ClipboardCopy,
+  Code2,
   CornerDownLeft,
   ExternalLink,
   Image as ImageIcon,
@@ -827,6 +828,23 @@ export function nextPaneCli(
   return cur;
 }
 
+const ADOPTABLE_CLIS = new Set([
+  "claude",
+  "claude-code",
+  "codex",
+  "pi",
+  "opencode",
+  "grok",
+  "agy",
+  "antigravity",
+]);
+
+/** Whether a terminal CLI id is one of Build › Code's six supported coding tools. */
+export function isAdoptableCli(cli: string | null | undefined): boolean {
+  const clean = typeof cli === "string" ? cli.trim().toLowerCase() : "";
+  return Boolean(clean && ADOPTABLE_CLIS.has(clean));
+}
+
 export function TerminalPane({
   info,
   focused,
@@ -835,6 +853,7 @@ export function TerminalPane({
   onLaunched,
   onLaunchWithCapabilities,
   onOpenedPane,
+  onAdoptToCode,
   liveAccounts,
   paneLimit,
   paneResumeFailed,
@@ -882,6 +901,10 @@ export function TerminalPane({
    *  account (a running CLI cannot change accounts) — add it and focus it.
    *  Without it the page is reloaded on `/terminals?focus=<id>`. */
   onOpenedPane?: (pane: OpenedPane) => void;
+  /** v1.798.0: one-click handoff of a supported running CLI into Build › Code
+   *  (`POST /build/app/terminals/{tid}/adopt`). Returns null on success or an
+   *  inline error string on failure. */
+  onAdoptToCode?: () => Promise<string | null>;
   /** v1.302.0: this pane's accounts with their LIVE state, from the page's
    *  activity poll (`livePaneAccounts`). Absent → the pane row's own. */
   liveAccounts?: PaneAccounts | null;
@@ -1144,6 +1167,13 @@ export function TerminalPane({
   // H-39: the daemon's words when it refused a coding tool here (a sealed
   // room's copy). Cleared by the next press.
   const [launchRefused, setLaunchRefused] = useState<string | null>(null);
+  // v1.798.0: inline busy/error state for one-click "Open in Code view".
+  const [adoptBusy, setAdoptBusy] = useState(false);
+  const [adoptError, setAdoptError] = useState<string | null>(null);
+  useEffect(() => {
+    setAdoptBusy(false);
+    setAdoptError(null);
+  }, [info.id, agentCli]);
   // WHICH CLI THIS PANE IS RUNNING. launchCli has always known it and threw it
   // away after a 5s toast; the snippet route needs it to format the image
   // reference the way that CLI wants to be handed a path (mirrors Creative
@@ -1156,6 +1186,21 @@ export function TerminalPane({
   }, [info.id]);
   const activeCliRef = useRef("");
   activeCliRef.current = agentCli || paneCli;
+  const canAdoptToCode = Boolean(onAdoptToCode && isAdoptableCli(agentCli || paneCli));
+
+  async function runAdoptToCode() {
+    if (!onAdoptToCode || adoptBusy) return;
+    setAdoptBusy(true);
+    setAdoptError(null);
+    try {
+      const err = await onAdoptToCode();
+      if (err) setAdoptError(err);
+    } catch (e) {
+      setAdoptError(e instanceof ApiError && e.message ? e.message : e instanceof Error ? e.message : "Could not open in Code view.");
+    } finally {
+      setAdoptBusy(false);
+    }
+  }
   // The pane's terminal outlives this component (v1.243.0) but this state
   // does not: seed it from what the daemon recorded at launch, and clear it
   // when `agentCli` transitions from truthy back to empty/null (CLI exited)
@@ -2178,6 +2223,26 @@ export function TerminalPane({
         >
           {wfBusy ? <Loader2 size={13} className="animate-spin" /> : <Workflow size={13} />}
         </button>
+        {canAdoptToCode ? (
+          <button
+            type="button"
+            data-testid={`pane-adopt-code-${info.id}`}
+            disabled={adoptBusy}
+            onClick={(e) => {
+              e.stopPropagation();
+              void runAdoptToCode();
+            }}
+            aria-label="Open in Code view"
+            title={
+              adoptBusy
+                ? "Opening in Code view…"
+                : "Open in Code view — continue this session with buttons and cards"
+            }
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-accent/15 hover:text-accent-soft focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-50"
+          >
+            {adoptBusy ? <Loader2 size={13} className="animate-spin" /> : <Code2 size={13} />}
+          </button>
+        ) : null}
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -2472,6 +2537,22 @@ export function TerminalPane({
       />
       <ContinuedFromLine paneId={info.id} />
       <SignedInStrip paneId={info.id} signedIn={paneSignedIn} />
+      {adoptError && (
+        <div
+          role="alert"
+          data-testid={`pane-adopt-error-${info.id}`}
+          className="flex min-w-0 shrink-0 items-start gap-2 border-b border-tone-danger/25 bg-tone-danger/[0.06] px-3 py-1 text-[11px] text-tone-danger"
+        >
+          <span className="min-w-0 flex-1 break-words">{adoptError}</span>
+          <button
+            type="button"
+            onClick={() => setAdoptError(null)}
+            className="shrink-0 underline-offset-2 hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {launchRefused && (
         <div
           role="status"

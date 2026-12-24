@@ -1180,7 +1180,7 @@ function rawFrame(raw: string): { event: string; data: string; id?: string } | n
  *  IJ harness reads the frames this file does not know: `ask_user`, an
  *  `mcp_resolved` for one, `account_limit`). Junk JSON is no frame. A tap
  *  that throws never breaks the stream. */
-function tapFrame(frame: { event: string; data: string }, onFrame?: StreamWatch["onFrame"]): void {
+function tapFrame(frame: { event: string; data: string; id?: string }, onFrame?: StreamWatch["onFrame"]): void {
   if (!onFrame) return;
   let data: unknown;
   try {
@@ -1190,7 +1190,7 @@ function tapFrame(frame: { event: string; data: string }, onFrame?: StreamWatch[
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) return;
   try {
-    onFrame(frame.event, data as Record<string, unknown>);
+    onFrame(frame.event, data as Record<string, unknown>, frame.id);
   } catch {
     /* the caller's problem, never the turn's */
   }
@@ -1241,11 +1241,15 @@ export interface StreamWatch {
   /** The daemon finished preparing: the response has begun. */
   onOpen?: () => void;
   /** v1.369.0: every frame's name and parsed data, before it is decoded —
-   *  the frames this file does not decode reach a caller only here. */
-  onFrame?: (event: string, data: Record<string, unknown>) => void;
+   *  the frames this file does not decode reach a caller only here.
+   *  v1.798.0: optional 3rd `id` arg carries the raw SSE `id:` line when present. */
+  onFrame?: (event: string, data: Record<string, unknown>, id?: string) => void;
   /** v1.384.0: a tagged frame's RESUME POSITION, called once the frame has
    *  been handed on and processed (its tap AND its decoded event). */
   onPosition?: (id: string) => void;
+  /** v1.798.0: raw SSE `id:` line captured for each frame (e.g. Build › Code
+   *  incremental `?after=` rejoin cursor), without affecting chat callers. */
+  onEventId?: (id: string) => void;
   /** Readiness 12B (G05): the chat page following, by the id it named itself
    *  with — sent as the `X-IJ-Viewer` header (lib/chatAway), so the request's
    *  address stays exactly what it was. Absent: no header. */
@@ -1437,7 +1441,16 @@ export async function* streamSSE(
           if (ev) yield ev;
           // v1.384.0: AFTER the consumer processed it (the generator resumes
           // only once the loop body that read `ev` is done).
-          if (frame.id !== undefined) watch.onPosition?.(frame.id);
+          if (frame.id !== undefined) {
+            if (watch.onEventId) {
+              try {
+                watch.onEventId(frame.id);
+              } catch {
+                /* the caller's problem, never the turn's */
+              }
+            }
+            watch.onPosition?.(frame.id);
+          }
         }
       }
     } catch (e) {

@@ -1625,6 +1625,11 @@ class HostedService:
         #: (its turn id), and the background stops of a session's helpers.
         self.handoff_turns: dict[str, str] = {}
         self._handoff_tasks: set[asyncio.Task] = set()
+        #: v1.798.0: opt-in background pre-warm tasks (cancelled on shutdown)
+        #: and in-flight prewarm/adopt session/terminal ids.
+        self._prewarm_tasks: set[asyncio.Task] = set()
+        self._prewarming: set[str] = set()
+        self._adopting: set[str] = set()
         #: v1.512.0 (open shutdown item): every session whose tool is starting
         #: right now (``_ensure_running``), deleted ones included — ``shutdown``
         #: waits for these too, so no start outlives it untracked.
@@ -3261,12 +3266,14 @@ class HostedService:
             return ""
 
     # -- the process ---------------------------------------------------------------
-    async def _ensure_running(self, live: LiveSession, row: Any) -> None:
+    async def _ensure_running(self, live: LiveSession, row: Any, *, allow_evict: bool = True) -> None:
         """The session's tool, started (or restarted) if it is not running.
         The CALLER HOLDS ``live.lock`` (``_drive``, ``branching``): every
         start and stop of a session's process is one at a time (v1.512.0,
-        second review H2)."""
-        if live.running and not live.restart:
+        second review H2). ``allow_evict=False`` (opt-in pre-warm) never
+        restarts an already-running tool, never evicts any pooled session, and
+        never emits ``POOL_WAITING`` or waits when all slots are full."""
+        if live.running and (not live.restart or not allow_evict):
             return
         assert live.lock.locked(), "a start runs under the session's lock"
         if self._start_unwanted(live):
@@ -3276,12 +3283,12 @@ class HostedService:
         live.opening = True
         self._opening.add(live)
         try:
-            await self._ensure_process(live, row)
+            await self._ensure_process(live, row, allow_evict=allow_evict)
         finally:
             live.opening = False
             self._opening.discard(live)
 
-    async def _ensure_process(self, live: LiveSession, row: Any) -> None:
+    async def _ensure_process(self, live: LiveSession, row: Any, *, allow_evict: bool = True) -> None:
         if live.running and live.restart and live.keeps_working(self.clock()):
             # v1.417.0 review: a restart is a tree kill — it would stop every
             # helper still working in the background. It waits (``restart``
@@ -3323,7 +3330,7 @@ class HostedService:
         # pool is full, its idle victim chosen — never while a tool starts
         # (up to a minute for a cold Claude Code: every other session's
         # message used to wait behind it).
-        victim, readings = await self._reserve_slot(live, row)
+        victim, readings = await self._reserve_slot(live, row, allow_evict=allow_evict)
         try:
             if victim is not None:
                 # Right after the decision, with no wait between: the victim
@@ -3361,7 +3368,9 @@ class HostedService:
             self._room.set()
             self._room = asyncio.Event()
 
-    async def _reserve_slot(self, live: LiveSession, row: Any) -> tuple[Any, dict[str, Any]]:
+    async def _reserve_slot(
+        self, live: LiveSession, row: Any, *, allow_evict: bool = True
+    ) -> tuple[Any, dict[str, Any]]:
         """v1.425.0 (Wave 5, B7): a place in the pool for this session's
         process — ``(victim, readings)``: an idle session to stop first (the
         pool's own order, ``programs.evict_pick``), or None. Decided under the
@@ -3399,6 +3408,8 @@ class HostedService:
                 others = self._holding_places(live)
                 victim, readings = None, {}
                 if len(others) >= MAX_LIVE:
+                    if not allow_evict:
+                        raise _StoppedWhileWaiting()
                     now = self.clock()
                     # v1.417.0 review: least recently HEARD first, like the
                     # reaper (a reply the tool started by itself owns no turn).
@@ -5425,6 +5436,9 @@ class HostedService:
         # (every tool goes below); never left to wake up after the service.
         for watcher in list(self._stop_watch):
             watcher.cancel()
+        for task in list(self._prewarm_tasks):
+            task.cancel()
+        self._prewarming.clear()
         # v1.512.0 (the open shutdown item): a message waiting for a place in
         # the pool looks again now and sees Iron Jarvis closing (no start).
         self._room_changed()
@@ -5670,6 +5684,216 @@ class HostedService:
             )
         await asyncio.to_thread(HIST.mark_outside, self.home, row.id, "terminal")  # v1.418.0 (C4.6)
         return store.view(row)
+
+    # -- v1.798.0: Pi live reload, opt-in pre-warm, one-click terminal adopt -----
+    def refresh_pi_catalog(self) -> bool:
+        """BLOCKING-light: invalidate Pi's cached catalog and start an immediate
+        background re-probe after ``models.json`` / ``settings.json`` changed."""
+        argv0 = binary_for(PI)
+        return PC.invalidate_and_refresh(self._pi_catalog, self.home, argv0)
+
+    async def reload_running_pi(self) -> int:
+        """Send live RPC ``reload`` to idle running Pi sessions after Pi config
+        changed. Busy sessions (or sessions whose Pi build does not support RPC
+        ``reload``) are marked ``live.restart = True`` for their next message."""
+        idle_targets: list[LiveSession] = []
+        now = self.clock()
+        for live in list(self.live.values()):
+            if live.harness != PI or not live.running:
+                continue
+            if (
+                live.busy
+                or live.starting
+                or live.opening
+                or live.lock.locked()
+                or live.keeps_working(now)
+            ):
+                live._mode_restart = False
+                live.restart = True
+                continue
+            idle_targets.append(live)
+
+        async def _reload_one(live: LiveSession) -> int:
+            if live.lock.locked():
+                live._mode_restart = False
+                live.restart = True
+                return 0
+            async with live.lock:
+                if (
+                    not live.running
+                    or live.busy
+                    or live.starting
+                    or live.opening
+                    or live.keeps_working(self.clock())
+                ):
+                    if live.running:
+                        live._mode_restart = False
+                        live.restart = True
+                    return 0
+                drv = live.driver
+                if isinstance(drv, PiDriver):
+                    if await drv.reload():
+                        return 1
+                live._mode_restart = False
+                live.restart = True
+                return 0
+
+        if not idle_targets:
+            return 0
+        results = await asyncio.gather(*(_reload_one(lv) for lv in idle_targets), return_exceptions=True)
+        return sum(r for r in results if isinstance(r, int))
+
+    def _cached_signed_in_for_prewarm(self, harness: str, account: str) -> bool | None:
+        """BLOCKING-light: cached sign-in check for opt-in prewarm (NEVER probes)."""
+        if harness in (PI, OPENCODE):
+            return None
+        if harness == GROK:
+            if account:
+                return True
+            try:
+                return G.signed_in()
+            except Exception:  # noqa: BLE001
+                return None
+        if harness == ANTIGRAVITY:
+            try:
+                return ACC.sign_in_state(self._agy_read, A.default_home())
+            except Exception:  # noqa: BLE001
+                return None
+        if account:
+            return True
+        from ..providers.cli_auth import DEFAULT_PROBE, never_probe
+
+        with never_probe():
+            try:
+                return DEFAULT_PROBE.verdict(W.CLI[harness])
+            except Exception:  # noqa: BLE001
+                return None
+
+    async def prewarm(self, sid: str) -> dict[str, Any]:
+        """Opt-in pre-warm for an existing Build › Code session (never called on
+        GET). Respects Emergency stop and :data:`MAX_LIVE` (never evicts any
+        session), no-ops cleanly if already running or tool not installed /
+        signed in, and runs :meth:`_ensure_running` in a background task so the
+        HTTP call returns immediately."""
+        from .carry_on import _emergency_stop
+
+        row = await self._row(sid)
+        if row.archived_at is not None:
+            return {"ok": True, "warmed": False, "reason": "archived"}
+        if _emergency_stop(self.platform):
+            return {"ok": True, "warmed": False, "reason": "emergency_stop"}
+        if self._closing:
+            return {"ok": True, "warmed": False, "reason": "closing"}
+        live = self._live(row)
+        if live.running:
+            return {"ok": True, "warmed": False, "reason": "already_running"}
+        if sid in self._prewarming:
+            return {"ok": True, "warmed": False, "reason": "already_warming"}
+        if live.starting or live.opening or live.busy or live.lock.locked():
+            return {"ok": True, "warmed": False, "reason": "busy"}
+        if not row.folder:
+            return {"ok": True, "warmed": False, "reason": "no_folder"}
+        if not await asyncio.to_thread(os.path.isdir, row.folder):
+            return {"ok": True, "warmed": False, "reason": "folder_missing"}
+        from ..sandbox.room import in_sealed_copy
+
+        if await asyncio.to_thread(in_sealed_copy, row.folder):
+            return {"ok": True, "warmed": False, "reason": "sealed_copy"}
+        if row.harness_session_id:
+            if await asyncio.to_thread(self._in_a_terminal, row):
+                return {"ok": True, "warmed": False, "reason": "in_terminal"}
+            if await asyncio.to_thread(self._holder, row.harness, row.harness_session_id, except_sid=row.id):
+                return {"ok": True, "warmed": False, "reason": "held_elsewhere"}
+        argv0 = await asyncio.to_thread(binary_for, row.harness)
+        if argv0 is None:
+            return {"ok": True, "warmed": False, "reason": "not_installed"}
+        signed = await asyncio.to_thread(self._cached_signed_in_for_prewarm, row.harness, str(row.account or ""))
+        if signed is False:
+            return {"ok": True, "warmed": False, "reason": "not_signed_in"}
+        if len(self._holding_places(live)) >= MAX_LIVE:
+            return {"ok": True, "warmed": False, "reason": "pool_full"}
+        if self._start_unwanted(live):
+            return {"ok": True, "warmed": False, "reason": "closing"}
+
+        self._prewarming.add(sid)
+        task = asyncio.create_task(self._prewarm_bg(live, row), name=f"hosted-prewarm-{sid}")
+        self._prewarm_tasks.add(task)
+
+        def _done(t: asyncio.Task) -> None:
+            self._prewarm_tasks.discard(t)
+            self._prewarming.discard(sid)
+
+        task.add_done_callback(_done)
+        return {"ok": True, "warmed": True, "reason": "warming"}
+
+    async def _prewarm_bg(self, live: LiveSession, row: Any) -> None:
+        from .carry_on import _emergency_stop
+
+        try:
+            async with live.lock:
+                if self._closing or self._start_unwanted(live) or _emergency_stop(self.platform):
+                    return
+                if live.running:
+                    return
+                if live.busy or live.starting or live.opening:
+                    return
+                if len(self._holding_places(live)) >= MAX_LIVE:
+                    return
+                fresh = await asyncio.to_thread(store.get, self.engine, live.sid)
+                if fresh is None or fresh.archived_at is not None or live.harness != fresh.harness:
+                    return
+                # v1.511.0 (A12): re-read Pi folder trust afresh before starting
+                # so a folder the user declined never launches with `--approve`.
+                fresh = await self._pi_folder_at_start(live, fresh)
+                await self._ensure_running(live, fresh, allow_evict=False)
+                if live.running:
+                    now = self.clock()
+                    live.last_active = now
+                    live.last_heard = now
+        except (Refused, _StoppedWhileWaiting, asyncio.CancelledError):
+            return
+        except Exception:  # noqa: BLE001 — background prewarm never raises unhandled
+            log.debug("background prewarm for Code-view session %s did not complete", live.sid, exc_info=True)
+
+    async def adopt_live_terminal(self, tid: str) -> dict[str, Any]:
+        """One-click handoff of a live coding CLI terminal into Build › Code.
+
+        If one of the 6 supported CLIs is still running in terminal ``tid``,
+        cleanly exits it (bounded timeout) off the event loop, then hands the
+        conversation off via :meth:`from_terminal` and returns
+        ``{"session": <row>, "handed_off": True}``.
+        """
+        from ..core.fs_policy import root_problem
+        from ..daemon.routes.terminals import quit_cli
+
+        terminals = getattr(self.platform, "terminals", None)
+        pane = terminals.get(tid) if terminals is not None else None
+        if pane is None:
+            raise Refused("No such terminal.", 404)
+        harness = pane_harness(pane)
+        if harness is None:
+            raise Refused(W.NOT_A_CODING_TERMINAL, 409)
+        problem = await asyncio.to_thread(root_problem, str(pane.cwd or ""))
+        if problem:
+            raise Refused(problem, 400)
+        if not getattr(pane, "alive", True):
+            raise Refused("This terminal is no longer running.", 409)
+        if tid in self._adopting:
+            raise Refused("This terminal is already being handed over to the Code view — try again in a moment.", 409)
+        self._adopting.add(tid)
+        try:
+            if not await asyncio.to_thread(pane_exited, pane):
+                exited = await asyncio.to_thread(quit_cli, pane, harness)
+                if not exited:
+                    raise Refused(
+                        f"{W.label(harness)} did not exit cleanly in time — exit it in the terminal "
+                        f"(type {W.exit_command(harness)}), then open it in the Code view.",
+                        409,
+                    )
+            session = await self.from_terminal(tid)
+        finally:
+            self._adopting.discard(tid)
+        return {"session": session, "handed_off": True}
 
     def _pane_facts(self, pane: Any) -> tuple[str, str, str, dict[str, Any]]:
         """BLOCKING: ``(harness, session id, title, account)`` of a terminal

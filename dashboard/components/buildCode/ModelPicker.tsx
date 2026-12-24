@@ -53,7 +53,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Code2, Search } from "lucide-react";
+import { Check, ChevronDown, Code2, Search, Settings2 } from "lucide-react";
 import { effortsFor, modelGroups, toolUnavailable, type CodingTool } from "@/lib/buildApp";
 import { RECORD_PANEL_TITLE, recordLine, useCodingRecord } from "@/lib/scoreboard";
 import { CodingRecordPanel } from "@/components/CodingRecordPanel";
@@ -237,6 +237,7 @@ export const ModelPicker = memo(function ModelPicker({
   onOpen,
   shortcut = false,
   toolExtra,
+  toolConfigAction,
   closeAfterTool,
   title,
   invalid,
@@ -275,6 +276,9 @@ export const ModelPicker = memo(function ModelPicker({
   shortcut?: boolean;
   /** Under an unavailable tool's row: the page's Sign in press, if any. */
   toolExtra?: (tool: CodingTool) => ReactNode;
+  /** Quiet config trigger shown inside the panel when the browsed tool has
+   *  one (e.g. "Configure Pi" when Pi is shown in the picker). */
+  toolConfigAction?: (tool: CodingTool) => { label: string; onOpen: () => void; testId?: string } | null;
   /** After a tool is picked, close the panel (the page has its own next
    *  question, such as which account). */
   closeAfterTool?: (tool: CodingTool) => boolean;
@@ -893,6 +897,24 @@ export const ModelPicker = memo(function ModelPicker({
               {footer}
             </div>
           ) : null}
+          {(() => {
+            const cfg = shown && toolConfigAction ? toolConfigAction(shown) : null;
+            if (!cfg) return null;
+            return (
+              <button
+                type="button"
+                data-testid={cfg.testId ?? `${testId}-tool-config-${shown!.id}`}
+                onClick={() => {
+                  close(false);
+                  cfg.onOpen();
+                }}
+                className="mx-1 mt-1 flex items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+              >
+                <Settings2 size={12} aria-hidden="true" className="shrink-0" />
+                <span>{cfg.label}</span>
+              </button>
+            );
+          })()}
           {hasRecord ? (
             <button
               ref={recordDoorRef}

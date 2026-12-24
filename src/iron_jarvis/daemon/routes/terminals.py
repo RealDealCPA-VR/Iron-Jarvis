@@ -836,6 +836,71 @@ def _quit_claude(session) -> bool:
     return False
 
 
+def quit_cli(
+    session,
+    harness: str,
+    *,
+    wait_s: float | None = None,
+    settle_s: float | None = None,
+    poll_s: float | None = None,
+) -> bool:
+    """Cleanly exit any of the 6 supported coding CLIs in ``session`` and wait
+    (bounded) until the terminal returns to its shell prompt. BLOCKING.
+
+    Reuses :func:`_quit_claude` for Claude Code; sends ``W.exit_command(harness)``
+    (``/quit`` for Pi, ``/exit`` for Codex, OpenCode, Grok, Antigravity) after
+    clearing any half-typed draft, then polls :func:`hosted.service.pane_exited`.
+    """
+    if harness == "claude-code" and wait_s is None and settle_s is None and poll_s is None:
+        try:
+            return _quit_claude(session)
+        except OSError:
+            return False
+    from ...hosted import service as HS
+    from ...hosted import words as W
+
+    if not getattr(session, "alive", True):
+        return False
+    if HS.pane_exited(session):
+        return True
+    eff_wait = _EXIT_WAIT_S if wait_s is None else float(wait_s)
+    eff_settle = _EXIT_SETTLE_S if settle_s is None else float(settle_s)
+    eff_poll = _EXIT_POLL_S if poll_s is None else float(poll_s)
+    cmd = W.exit_command(harness)
+
+    def _safe_write(text: str) -> bool:
+        try:
+            session.write(text)
+            return True
+        except OSError:
+            return False
+
+    if not _safe_write(_CLEAR_COMPOSER):
+        return False
+    if eff_settle > 0:
+        time.sleep(eff_settle)
+    if not _safe_write(cmd):
+        return False
+    if eff_settle > 0:
+        time.sleep(eff_settle)
+    if not _safe_write("\r"):
+        return False
+    deadline = time.monotonic() + eff_wait
+    nudge_at = time.monotonic() + eff_wait / 2
+    nudged = False
+    while time.monotonic() < deadline:
+        if not getattr(session, "alive", True):
+            return False
+        if HS.pane_exited(session):
+            return True
+        if not nudged and time.monotonic() >= nudge_at:
+            if not _safe_write("\r"):
+                return False
+            nudged = True
+        time.sleep(eff_poll)
+    return HS.pane_exited(session) if getattr(session, "alive", True) else False
+
+
 def coalesced_waker(loop: asyncio.AbstractEventLoop, wake: asyncio.Event):
     """The attach pump's waker, callable from any thread (v1.333.0): ONE loop
     callback per burst, not one per chunk. A TUI repainting pushes many

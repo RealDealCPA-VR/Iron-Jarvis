@@ -185,6 +185,36 @@ const BUILD_PANEL_TABS = [
   { value: "files", label: "Files" },
 ] as const;
 
+/** Estimate terminal cols/rows from the live stage box (returns null when
+ *  headless / unmeasured so POST /terminals lets Iron Jarvis use its defaults). */
+function estimateStageTerminalSize(
+  el: Pick<Element, "getBoundingClientRect"> | null | undefined,
+): { cols: number; rows: number } | null {
+  if (!el || typeof el.getBoundingClientRect !== "function") return null;
+  const rect = el.getBoundingClientRect();
+  if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return null;
+  if (rect.width < 120 || rect.height < 80) return null;
+  const usableW = Math.max(0, rect.width - 28);
+  const usableH = Math.max(0, rect.height - 56);
+  const cols = Math.max(40, Math.min(300, Math.floor(usableW / 7.6)));
+  const rows = Math.max(12, Math.min(120, Math.floor(usableH / 15.2)));
+  return { cols, rows };
+}
+
+/** True when a keyboard event targets a non-terminal input/editor where
+ *  terminal rail shortcuts must not hijack typing. Xterm's own helper textarea
+ *  is allowed through so shortcuts still work inside a focused shell. */
+function isNonTerminalTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest("[inert]")) return true;
+  if (target.classList.contains("xterm-helper-textarea") || target.closest(".xterm")) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  const field = target.closest("input, textarea, select, [contenteditable]");
+  if (!field) return false;
+  if (field.getAttribute("contenteditable") === "false") return false;
+  return true;
+}
+
 export default function TerminalsPage() {
   const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
   // v1.500.0 (ONE sidebar): the terminals list lives in the app sidebar
@@ -471,6 +501,7 @@ export default function TerminalsPage() {
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   // Right-column tab: "folders" (the picker) or "files" (live folder contents).
@@ -869,6 +900,29 @@ export default function TerminalsPage() {
     [chooseView],
   );
 
+  /** v1.798.0: one-click adopt of a running coding CLI terminal into Build › Code. */
+  const adoptTerminalToCode = useCallback(
+    async (paneId: string): Promise<string | null> => {
+      try {
+        const raw = await post<{ session?: unknown; handed_off?: unknown }>(
+          `/build/app/terminals/${encodeURIComponent(paneId)}/adopt`,
+          {},
+        );
+        const made = decodeCodeSession(raw?.session ?? raw);
+        if (!made) return "The conversation could not be opened in Build's Code view.";
+        openCodeIdRef.current = made.id;
+        setCodeLink((cur) => ({ id: made.id, seq: cur.seq + 1 }));
+        chooseView("code");
+        return null;
+      } catch (e) {
+        return e instanceof Error && e.message
+          ? e.message
+          : "The conversation could not be opened in Build's Code view.";
+      }
+    },
+    [chooseView],
+  );
+
   /** Rename a pane from the rail (v1.219.0).
    *
    *  The same two steps the pane header already does, in the same order and for
@@ -1120,10 +1174,12 @@ export default function TerminalsPage() {
         // and the token must never be TYPED, because a shell keeps history and
         // scrollback. So "launch a harness with Jarvis capabilities" is a new
         // pane, not a command in this one.
+        const size = estimateStageTerminalSize(stageRef.current);
         const info = await post<TerminalInfo>("/terminals", {
           cwd: cwd ?? undefined,
           shell: shell || undefined,
           recipe: recipe ?? undefined,
+          ...(size ?? {}),
         });
         setTerminals((prev) => [...prev, info]);
         setFocusedId(info.id);
@@ -1243,11 +1299,13 @@ export default function TerminalsPage() {
   const launchWithTools = useCallback(
     async (near: TerminalInfo, cli: string, tools: LaunchTools, account?: string): Promise<string | null> => {
       try {
+        const size = estimateStageTerminalSize(stageRef.current);
         const res = await post<{ pane?: TerminalInfo; tools?: unknown }>("/terminals/launch-with-tools", {
           cli,
           near: near.id,
           capabilities: { memory: tools.memory, browser: tools.browser },
           ...(account ? { account } : {}),
+          ...(size ?? {}),
         });
         if (!res?.pane?.id) return "Iron Jarvis did not open a new terminal.";
         setOffline(false);
@@ -1279,6 +1337,79 @@ export default function TerminalsPage() {
     });
   }, []);
 
+  // v1.798.0: Build › Terminal keyboard shortcuts — Alt+1..9 jump rail tabs,
+  // Ctrl+Tab / Ctrl+Shift+Tab cycle rail tabs, Ctrl+Shift+T opens a new terminal.
+  // Guarded so they never fire in Code view, over open modals/menus, or inside
+  // non-terminal inputs (while still working when focused inside xterm).
+  const shortcutStateRef = useRef({
+    railPanes,
+    activeId,
+    busy,
+    pendingClose,
+    newFolder,
+    bringToFront,
+    addTerminal,
+  });
+  shortcutStateRef.current = {
+    railPanes,
+    activeId,
+    busy,
+    pendingClose,
+    newFolder,
+    bringToFront,
+    addTerminal,
+  };
+  useEffect(() => {
+    if (buildView !== "terminal") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      const st = shortcutStateRef.current;
+      if (st.pendingClose !== null) return;
+      if (document.querySelector('[aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (isNonTerminalTypingTarget(e.target)) return;
+
+      // Alt+1..9: jump straight to the Nth live terminal in the rail.
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const digit = /^[1-9]$/.test(e.key)
+          ? Number(e.key)
+          : /^Digit[1-9]$/.test(e.code)
+            ? Number(e.code.slice(5))
+            : 0;
+        if (digit >= 1 && digit <= 9) {
+          const target = st.railPanes[digit - 1];
+          if (target) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) st.bringToFront(target.id);
+          }
+        }
+        return;
+      }
+
+      // Ctrl+Tab / Ctrl+Shift+Tab: cycle terminals in rail order.
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+        if (st.railPanes.length > 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          const cur = st.railPanes.findIndex((p) => p.id === st.activeId);
+          const step = e.shiftKey ? -1 : 1;
+          const nextIdx = cur < 0 ? 0 : (cur + step + st.railPanes.length) % st.railPanes.length;
+          st.bringToFront(st.railPanes[nextIdx].id);
+        }
+        return;
+      }
+
+      // Ctrl/Cmd+Shift+T: open a new terminal in the current folder.
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat && !st.busy) void st.addTerminal(st.newFolder);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [buildView]);
+
   /** ONE terminal body, drawn by the rail AND by a Build session's terminal
    *  tab (the IJ harness view): the page's own TerminalPane with the page's
    *  own state (names, launches, activity, accounts, writers, output). The
@@ -1304,6 +1435,7 @@ export default function TerminalsPage() {
         onLaunched={(cli) => notePaneOverride(t.id, { cli })}
         onLaunchWithCapabilities={(cli, tools, account) => launchWithTools(t, cli, tools, account)}
         onOpenedPane={adoptPane}
+        onAdoptToCode={o.reserveViewToggle ? () => adoptTerminalToCode(t.id) : undefined}
         liveAccounts={livePaneAccounts(t, act)}
         paneLimit={paneLimitOf(act)}
         paneResumeFailed={resumeFailedOf(act)}
@@ -1612,6 +1744,7 @@ export default function TerminalsPage() {
               </Card>
             ) : (
               <div
+                ref={stageRef}
                 data-testid="build-stage"
                 className="relative w-full overflow-hidden rounded-2xl border border-white/[0.06] bg-ink-900/40"
                 // v1.315.0: subtracts the demo strip like the rail beside it

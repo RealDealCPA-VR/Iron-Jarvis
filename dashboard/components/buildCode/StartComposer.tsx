@@ -61,6 +61,7 @@ import { CONTINUE_SENTENCE, continuedTitle } from "@/lib/pickUp";
 import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
 import { ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker } from "@/components/buildCode/ModelPicker";
+import { PiConfigModal } from "@/components/buildCode/PiConfigModal";
 import { useMenuClose } from "@/components/buildCode/useMenuClose";
 import { RemoteChip } from "@/components/RemoteChip";
 import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
@@ -373,6 +374,7 @@ export function StartComposer({
   modelsGaveUp = false,
   onRereadModels,
   onPickerOpen,
+  onConfigSaved,
   startFolder = null,
   startAt = null,
   workRoot = "",
@@ -387,6 +389,8 @@ export function StartComposer({
   onRereadModels?: () => void;
   /** v1.475.0: the model picker opened (the page may read the lists again). */
   onPickerOpen?: () => void;
+  /** v1.798.0: called when Pi configuration is saved or synced so Build refreshes tools/models. */
+  onConfigSaved?: () => void;
   /** The folder this start is on (a folder heading's "+"); null = none. */
   startFolder?: string | null;
   /** Where Choose… opens when no folder is chosen (the folder in front, else
@@ -409,6 +413,7 @@ export function StartComposer({
   const [effort, setEffort] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [piConfigOpen, setPiConfigOpen] = useState(false);
   // v1.412.0 review: a refusal about one choice is said on THAT chip (the
   // daemon's `field`), never on the folder chip by default.
   const [chipProblem, setChipProblem] = useState<{ field: string; words: string } | null>(null);
@@ -1032,6 +1037,11 @@ export function StartComposer({
                   onPickerOpen?.();
                 }}
                 shortcut
+                toolConfigAction={(t) =>
+                  t.id === "pi"
+                    ? { label: "Configure Pi", testId: "code-start-configure-pi", onOpen: () => setPiConfigOpen(true) }
+                    : null
+                }
                 toolExtra={(t) => {
                   // v1.445.0: a signed-out tool with the app's one-press Sign
                   // in offers it right under its row.
@@ -1351,6 +1361,11 @@ export function StartComposer({
             no-tool help above already offers Chat › Code). */}
         {stuck ? null : <ToChatCodeLine />}
       </div>
+      <PiConfigModal
+        open={piConfigOpen}
+        onClose={() => setPiConfigOpen(false)}
+        onSaved={() => onConfigSaved?.()}
+      />
     </div>
   );
 }

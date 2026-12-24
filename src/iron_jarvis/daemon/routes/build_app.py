@@ -382,6 +382,22 @@ def register(app: FastAPI, d: Any) -> None:
         except S.Refused as r:
             raise _http(r) from None
 
+    @app.post("/build/app/terminals/{tid}/adopt")
+    async def app_adopt_terminal(tid: str) -> dict[str, Any]:
+        """One-click adopt of a live supported coding CLI terminal into Build › Code."""
+        try:
+            return await svc().adopt_live_terminal(tid)
+        except S.Refused as r:
+            raise _http(r) from None
+
+    @app.post("/build/app/sessions/{sid}/prewarm")
+    async def app_prewarm(sid: str) -> dict[str, Any]:
+        """Opt-in background pre-warm for an existing Build › Code session."""
+        try:
+            return await svc().prewarm(sid)
+        except S.Refused as r:
+            raise _http(r) from None
+
     @app.post("/build/app/sessions/{sid}/continue-on")
     async def app_continue_on(sid: str, body: AppContinue | None = None) -> Any:
         """Move the session to another account. A refusal is ``{detail}``;

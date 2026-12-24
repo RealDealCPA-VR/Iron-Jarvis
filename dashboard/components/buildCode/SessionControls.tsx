@@ -17,7 +17,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { Check, MoreHorizontal, Settings2 } from "lucide-react";
 import { post } from "@/lib/api";
 import {
   BACKGROUND_KIND_WORDS,
@@ -313,5 +313,76 @@ export function McpReloadButton({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** v1.798.0: opt-in preference to pre-warm idle Build › Code sessions on open.
+ *  Defaults OFF so tests and low-memory PCs see zero unexpected spawns. */
+export const PREWARM_ON_OPEN_KEY = "ij.build.code.prewarm";
+
+export function readPrewarmOnOpen(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(PREWARM_ON_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writePrewarmOnOpen(enabled: boolean): void {
+  try {
+    if (typeof window === "undefined") return;
+    if (enabled) window.localStorage.setItem(PREWARM_ON_OPEN_KEY, "1");
+    else window.localStorage.removeItem(PREWARM_ON_OPEN_KEY);
+  } catch {
+    /* private window: lasts this visit */
+  }
+}
+
+/** v1.798.0: quiet "Configure Pi" row inside a Pi session's ⋯ menu. */
+export function ConfigurePiMenuItem({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      data-testid="code-configure-pi"
+      onClick={onOpen}
+      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06]"
+    >
+      <Settings2 size={13} aria-hidden="true" className="shrink-0 text-zinc-500" />
+      <span>Configure Pi</span>
+    </button>
+  );
+}
+
+/** v1.798.0: quiet opt-in toggle for pre-warming the coding tool on open. */
+export function PrewarmMenuToggle({
+  enabled,
+  onToggle,
+}: {
+  enabled: boolean;
+  onToggle: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={enabled}
+      data-testid="code-prewarm-toggle"
+      title="Start the coding tool quietly when opening an idle session so the first reply begins faster"
+      onClick={() => onToggle(!enabled)}
+      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06]"
+    >
+      <span>Pre-warm tool on open</span>
+      <span
+        aria-hidden="true"
+        className={`grid h-4 w-4 shrink-0 place-items-center rounded border ${
+          enabled
+            ? "border-accent/60 bg-accent/15 text-accent-soft"
+            : "border-white/15 bg-transparent text-transparent"
+        }`}
+      >
+        <Check size={11} />
+      </span>
+    </button>
   );
 }

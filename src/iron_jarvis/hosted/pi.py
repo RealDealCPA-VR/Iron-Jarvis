@@ -127,6 +127,8 @@ EFFORTS: tuple[str, ...] = ("off", "minimal", "low", "medium", "high", "xhigh", 
 
 #: How long a command (get_state, set_model …) may take.
 REQUEST_TIMEOUT_S = 30.0
+#: How long a live ``reload`` command waits before falling back to restart.
+RELOAD_TIMEOUT_S = 5.0
 #: After a ``handled`` prompt (an extension command), how long a run it
 #: starts by itself has to begin before the turn ends.
 HANDLED_GRACE_S = 2.0
@@ -1343,6 +1345,18 @@ class PiDriver(Driver):
             await self.request("set_thinking_level", level=effort)
         self.effort = effort
         return "now" if effort else "next"
+
+    async def reload(self) -> bool:
+        """Ask an idle running Pi process to reload its models/settings/extensions
+        live via RPC ``reload``. Returns True when Pi accepted it, False if this
+        Pi build refused or did not answer in time (caller schedules restart)."""
+        try:
+            await self.request("reload", _timeout=RELOAD_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 — unsupported or gone: caller falls back to restart
+            return False
+        with contextlib.suppress(Exception):
+            await self._read_models()
+        return True
 
     #: v1.415.0: ``get_session_stats`` is answered at once, even mid-run
     #: (rpc-mode.js: a plain read of the session, no model call).
