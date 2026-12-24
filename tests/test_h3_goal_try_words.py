@@ -401,6 +401,9 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("harness_bench/runners.py", "_time_limit"): (_NOT_A_RUN,),
     ("harness_bench/runners.py", "_turn_ended"): (_NOT_A_RUN,),
     ("hosted/carry_on.py", "_loop_for"): (_NOT_A_RUN,),
+    # v1.800.0: Multi-tool team orchestration reads TeamRun.task (a Build team
+    # prompt, not a Goal try's Session.task) across its 4 stage prompts.
+    ("hosted/multi_team.py", "_orchestrate"): (_NOT_A_RUN + " (TeamRun.task, a Build multi-tool prompt)",) * 4,
     ("improve/night_review.py", "_skill_jobs"): (_NOT_A_RUN + " (a skill suggestion's own words)",),
     ("improve/results.py", "coach_outcomes"): (_MATCH,),
     ("learning/repeats.py", "_known"): (_NOT_A_RUN,),

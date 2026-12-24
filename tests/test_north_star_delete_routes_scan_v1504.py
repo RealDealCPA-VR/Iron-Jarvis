@@ -79,6 +79,7 @@ ALLOWED: dict[str, str] = {
     "DELETE /agents/{name}/face": "a face setting file; no record kind yet",
     "DELETE /brain/profiles/{profile_id}": "no record kind yet",
     "POST /build/app/sessions/{sid}/queue/{qid}/remove": "one queued message; no record kind yet",
+    "DELETE /build/app/team-presets/{preset_id}": "a saved Build multi-tool team preset (prior JSON backed up to team_presets.json.bak); no record kind yet",
     "DELETE /build/library/{item_id}": "no record kind yet",
     "POST /clients/{client_id}/folders/remove": "the 'client' record kind exists in chat; route it next",
     "DELETE /code-artifacts/{artifact_id}": "no record kind yet; its working folder is left alone",

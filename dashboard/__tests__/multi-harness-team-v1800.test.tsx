@@ -879,6 +879,9 @@ describe("BuildCodeView multi-tool team integration & calm idle guardrail", () =
     fireEvent.click(screen.getByTestId("multi-team-view-hive"));
     expect(screen.queryByTestId("multi-team-modal")).toBeNull();
 
+    // Flush passive effects so useVisibleInterval registers its timer deterministically.
+    await act(async () => {});
+
     // First poll advances header pill to "Team: Working".
     await act(async () => {
       vi.advanceTimersByTime(TEAM_POLL_MS + 50);
@@ -953,6 +956,9 @@ describe("BuildCodeView multi-tool team integration & calm idle guardrail", () =
     const pill = await screen.findByTestId("code-session-team-pill");
     expect(pill.textContent).toContain("Team: Reviewing");
     expect(screen.queryByTestId("multi-team-modal")).toBeNull();
+
+    // Flush React passive effects so useVisibleInterval registers its interval before advancing fake timers.
+    await act(async () => {});
 
     // Live polling continues automatically until finished.
     await act(async () => {

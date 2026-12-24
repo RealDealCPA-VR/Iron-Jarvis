@@ -355,8 +355,8 @@ describe("LiveRunCard: a coding session", () => {
   it("shows the turn working, stops it and steers it", async () => {
     H.answers["/build/sessions/s1"] = { running: true, title: "build me a todo app", folder_name: "todo", messages: [] };
     render(<LiveRunCard run={{ kind: "coding", id: "s1", turn: "bt_1" }} />);
-    await waitFor(() => expect(screen.getByTestId("live-run-headline").textContent).toContain(LIVE_RUN_WORDS.codingWorking));
-    expect(screen.getByText("todo")).toBeTruthy();
+    await screen.findByText("todo");
+    expect(screen.getByTestId("live-run-headline").textContent).toContain(LIVE_RUN_WORDS.codingWorking);
     expect(screen.getByTestId("live-run-open").getAttribute("href")).toBe("/chat?view=code&session=s1");
     fireEvent.change(screen.getByTestId("live-run-note"), { target: { value: "use plain CSS" } });
     fireEvent.click(screen.getByTestId("live-run-note-send"));

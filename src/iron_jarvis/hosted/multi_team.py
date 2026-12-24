@@ -170,12 +170,12 @@ _HARNESS_ALIASES: dict[str, str] = {
 }
 
 EMERGENCY_STOP_WORDS = (
-    "Emergency stop is on, so multi-tool team orchestration and cross-harness delegation are refused. "
+    "Emergency stop is on, so multi-tool team orchestration and cross-tool delegation are refused. "
     "Turn Emergency stop off on the Autonomy page first."
 )
-DELEGATE_CODE_ONLY = "Cross-harness delegation works only for a coding tool running in a Build › Code session."
+DELEGATE_CODE_ONLY = "Cross-tool delegation works only for a coding tool running in a Build › Code session."
 DELEGATE_OFF = (
-    "Cross-harness delegation is turned off for this session. "
+    "Cross-tool delegation is turned off for this session. "
     "Turn on Delegate to other coding tools under Iron Jarvis tools in the session's header in Build."
 )
 DELEGATE_DEPTH_REFUSED = (
@@ -1030,7 +1030,7 @@ def _log_delegation_to_swarm(
         board_path = sdir / "board.jsonl"
 
         existing_swarm = _read_existing_json_dict(swarm_path)
-        title = _one_line(existing_swarm.get("title") or "Cross-Harness Delegation", 200)
+        title = _one_line(existing_swarm.get("title") or "Cross-Tool Delegation", 200)
         if not existing_swarm:
             _write_json_atomic(
                 swarm_path,
