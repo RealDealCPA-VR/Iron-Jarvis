@@ -140,6 +140,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/build/app/sessions/{sid}/mcp/{server}'),
     ('POST', '/build/app/sessions/{sid}/open-terminal'),
     ('GET', '/build/app/sessions/{sid}/overview'),
+    ('POST', '/build/app/sessions/{sid}/prewarm'),
     ('POST', '/build/app/sessions/{sid}/queue'),
     ('POST', '/build/app/sessions/{sid}/queue/take'),
     ('POST', '/build/app/sessions/{sid}/queue/{qid}/remove'),

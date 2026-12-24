@@ -1924,6 +1924,10 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         # 43-c review: asks each saved server of the user's own what kind it
         # is, once after start (a paired computer's never); picks no model.
         ("fleet/probes.py", "recheck_candidates"),
+        # v1.798.0: Pi Config UI lists the user's own configured local model
+        # servers for inspection and explicit sync (already skips peer nodes
+        # and non-private hosts); never picks a model automatically.
+        ("hosted/pi_config.py", "_iter_local_candidates"),
     }
     classified = asks | through | named | shows
     found: dict[tuple[str, str], str] = {}

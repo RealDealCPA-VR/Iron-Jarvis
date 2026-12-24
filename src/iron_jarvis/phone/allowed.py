@@ -106,6 +106,16 @@ REFUSED: tuple[Refusal, ...] = (
     _r("secrets", {"POST"}, r"^/config/secret$", _SECRETS, _CONNECTIONS),
     _r("secrets", {"POST"}, r"^/connections/\{provider\}/key$", _SECRETS, _CONNECTIONS),
     _r("terminals", ANY, r"^/terminals(/|$)", TERMINALS_PC_ONLY, "/terminals"),
+    _r("terminals", {"POST"}, r"^/build/app/terminals/\{tid\}/adopt$", TERMINALS_PC_ONLY, "/terminals"),
+    # v1.798.0: Pi's models.json / settings.json hold provider URLs, API keys
+    # and local-engine settings — configured on the PC only.
+    _r(
+        "secrets",
+        ANY,
+        r"^/build/app/pi(/|$)",
+        "Pi's providers, API keys and settings are configured on your PC only. Open this on your PC: Build.",
+        "/terminals?view=code",
+    ),
     _r("destinations", {"POST"}, r"^/comm/channels$",
        "Destinations are added on your PC. Open this on your PC: Settings › Connections.", _CONNECTIONS),
     _r("destinations", {"DELETE"}, r"^/comm/channels/\{name\}$",
