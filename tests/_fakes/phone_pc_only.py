@@ -146,6 +146,10 @@ PC_ONLY_ROUTE_CLASSES: dict[str, str] = {
 #: route of an app's tool: 278 passed). A new refused route gets a row here.
 PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     # secrets
+    # v1.798.0: Pi's models.json / settings.json hold provider URLs and API keys
+    ('GET', '/build/app/pi/config'): 'secrets',
+    ('PUT', '/build/app/pi/config'): 'secrets',
+    ('POST', '/build/app/pi/sync-local'): 'secrets',
     ('POST', '/config/secret'): 'secrets',
     ('POST', '/connections/endpoints/models'): 'secrets',
     ('POST', '/connections/{provider}/key'): 'secrets',
@@ -155,6 +159,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/triggers/calendar'): 'secrets',
     ('DELETE', '/triggers/calendar/url'): 'secrets',
     # terminals
+    ('POST', '/build/app/terminals/{tid}/adopt'): 'terminals',
     ('GET', '/terminals'): 'terminals',
     ('POST', '/terminals'): 'terminals',
     ('GET', '/terminals/activity'): 'terminals',

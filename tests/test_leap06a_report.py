@@ -45,10 +45,12 @@ RENAMES = [
 ]
 
 
-def _scripted(steps: list[list[ToolCall]]):
+def _scripted(steps: list[list[ToolCall]], *, gate: asyncio.Event | None = None):
     state = {"n": 0}
 
     async def fake_stream(*, system=None, messages=None, tools=None, **kw):
+        if gate is not None:
+            await gate.wait()
         i = state["n"]
         state["n"] += 1
         if i < len(steps):
@@ -104,14 +106,21 @@ async def test_a_schedule_that_renames_files_changes_nothing_and_lists_each_rena
         payload={"task": "Rename the W2 PDFs to 'Name - W2 2025.pdf'.",
                  "workspace_root": str(folder), "notify": False},
     )
-    p.router.stream = _scripted([[
-        ToolCall(id=f"c{i}", name="rename_file", arguments={"path": src, "new_path": dst})
-        for i, (src, dst) in enumerate(RENAMES)
-    ]])
+    gate = asyncio.Event()
+    p.router.stream = _scripted(
+        [[
+            ToolCall(id=f"c{i}", name="rename_file", arguments={"path": src, "new_path": dst})
+            for i, (src, dst) in enumerate(RENAMES)
+        ]],
+        gate=gate,
+    )
     before = _snapshot(folder)
 
-    started = await RR.start(p, "schedule", "Sort the W2s")
-    assert started["status"] == "running"
+    try:
+        started = await RR.start(p, "schedule", "Sort the W2s")
+        assert started["status"] == "running"
+    finally:
+        gate.set()
     view = await _settled(p, started["id"])
 
     assert view["status"] == "ready", view
