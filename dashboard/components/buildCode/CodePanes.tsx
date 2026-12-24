@@ -25,6 +25,7 @@ import {
   FolderOpen,
   Gauge,
   GitBranch,
+  Hexagon,
   Loader2,
   Monitor,
   Network,
@@ -51,6 +52,7 @@ import { UsageRefresh } from "@/components/accounts/UsageRefresh";
 import { ContextBreakdown } from "@/components/harness/ContextBreakdown";
 import { decodeCodeContext, totalReading, type CodeContext } from "@/lib/contextBreakdown";
 import { BackgroundWorkList, McpReloadButton, McpRowMenu } from "@/components/buildCode/SessionControls";
+import { SwarmPane } from "@/components/buildCode/SwarmPane";
 import { isThumbImage, localMediaSrc } from "@/lib/mediaLightbox";
 import { baseName, openablePath } from "@/lib/sessionRail";
 import {
@@ -90,15 +92,21 @@ import {
   type UsageWindow,
 } from "@/lib/codePanes";
 
-export type CodePaneTab = "changes" | "usage" | "files" | "session" | "terminal";
+export type CodePaneTab = "changes" | "usage" | "files" | "session" | "terminal" | "swarm";
 
-export const CODE_PANE_TABS: readonly { value: CodePaneTab; label: string; icon: LucideIcon }[] = [
+export const CODE_PANE_TABS: readonly { value: Exclude<CodePaneTab, "swarm">; label: string; icon: LucideIcon }[] = [
   { value: "changes", label: "Changes", icon: FileDiff },
   { value: "usage", label: "Usage", icon: Gauge },
   { value: "files", label: "Files", icon: FolderOpen },
   { value: "session", label: "Session", icon: SquareMenu },
   { value: "terminal", label: "Terminal", icon: SquareTerminal },
 ];
+
+const SWARM_TAB: { value: "swarm"; label: string; icon: LucideIcon } = {
+  value: "swarm",
+  label: "Swarm",
+  icon: Hexagon,
+};
 
 const CODE_TERM_KEY = "ij.code.term.";
 
@@ -221,9 +229,10 @@ const QUIET = "text-[12px] text-zinc-500";
 const PRESS =
   "shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-50";
 
-function readTab(): CodePaneTab {
+function readTab(hasSwarm: boolean): CodePaneTab {
   try {
     const v = window.localStorage.getItem(TAB_KEY);
+    if (v === "swarm") return hasSwarm ? "swarm" : "changes";
     return CODE_PANE_TABS.some((t) => t.value === v) ? (v as CodePaneTab) : "changes";
   } catch {
     return "changes";
@@ -311,6 +320,11 @@ export const CodePanes = memo(function CodePanes({
   severalTools = false,
   onArchived,
   terminal,
+  active = true,
+  hasSwarm = false,
+  swarmOpenSeq = 0,
+  swarmExpanded,
+  onSwarmExpandedChange,
 }: {
   /** 22-b: the Branch view's Discard archived the session. */
   onArchived?: () => void;
@@ -336,6 +350,15 @@ export const CodePanes = memo(function CodePanes({
   severalTools?: boolean;
   /** Phase 3 (v1.791.0): embedded Build terminal host API (from terminals/page). */
   terminal?: SessionTerminalApi;
+  /** False when Build › Code is parked hidden behind Terminal view. */
+  active?: boolean;
+  /** v1.799.0: show the contextual Swarm tab ONLY when true. */
+  hasSwarm?: boolean;
+  /** Bumped by the session header's Swarm pill to open the Swarm tab in 1 click. */
+  swarmOpenSeq?: number;
+  /** Optional controlled Expand/Dock state for the Swarm view. */
+  swarmExpanded?: boolean;
+  onSwarmExpandedChange?: (next: boolean) => void;
 }) {
   codePanesDraws.count += 1;
   const [tab, setTab] = useState<CodePaneTab>("changes");
@@ -343,10 +366,19 @@ export const CodePanes = memo(function CodePanes({
   const [changesCount, setChangesCount] = useState(0);
   const baseId = useId();
   useEffect(() => {
-    const initial = readTab();
+    const initial = readTab(hasSwarm);
     setTab(initial);
     if (initial === "terminal") setTerminalOpened(true);
+    // Run once on mount to restore persisted tab without clobbering user picks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const lastSwarmOpenSeq = useRef(swarmOpenSeq);
+  useEffect(() => {
+    if (swarmOpenSeq > lastSwarmOpenSeq.current && hasSwarm) {
+      setTab("swarm");
+    }
+    lastSwarmOpenSeq.current = swarmOpenSeq;
+  }, [swarmOpenSeq, hasSwarm]);
   // A reply that ended may have changed files: read again on its end.
   const [refresh, setRefresh] = useState(0);
   const wasRunning = useRef(running);
@@ -363,6 +395,7 @@ export const CodePanes = memo(function CodePanes({
       /* the choice lasts this visit */
     }
   }, []);
+  const effectiveTab: CodePaneTab = tab === "swarm" && !hasSwarm ? "changes" : tab;
   const toolName = toolLabel(session.tool, tools);
   // v1.545.0: a session that switched coding tools — the files its tools'
   // own edit steps changed are counted across ALL of them, so the count is
@@ -370,17 +403,20 @@ export const CodePanes = memo(function CodePanes({
   const editedBy = severalTools ? SEVERAL_TOOLS : toolName;
   const liveTermId = readCodeTerminal(session.id);
   const hasLiveTerminal = Boolean(liveTermId && terminal?.find(liveTermId));
-  const tabItems = CODE_PANE_TABS.map((t) => ({
+  const baseTabItems = CODE_PANE_TABS.map((t) => ({
     ...t,
     badge: t.value === "changes" ? changesCount : 0,
     liveDot: t.value === "terminal" && hasLiveTerminal,
   }));
+  const tabItems = hasSwarm
+    ? [...baseTabItems, { ...SWARM_TAB, badge: 0, liveDot: false }]
+    : baseTabItems;
 
   return (
     <div data-testid="code-panes" className="flex h-full min-h-0 flex-col gap-2">
       <PaneTabBar
         tabs={tabItems}
-        active={tab}
+        active={effectiveTab}
         baseId={baseId}
         prefix="code-pane"
         layoutPrefix="code-panes"
@@ -389,10 +425,10 @@ export const CodePanes = memo(function CodePanes({
       <div
         id={`${baseId}-panel`}
         role="tabpanel"
-        aria-labelledby={`${baseId}-tab-${tab}`}
+        aria-labelledby={`${baseId}-tab-${effectiveTab}`}
         className="relative min-h-0 flex-1 overflow-y-auto px-1"
       >
-        {tab === "changes" ? (
+        {effectiveTab === "changes" ? (
           <ChangesPane
             sessionId={session.id}
             toolName={editedBy}
@@ -405,10 +441,10 @@ export const CodePanes = memo(function CodePanes({
             onCountChange={setChangesCount}
           />
         ) : null}
-        {tab === "usage" ? (
+        {effectiveTab === "usage" ? (
           <UsagePane session={session} toolName={toolName} refresh={refresh} running={running} />
         ) : null}
-        {tab === "files" ? (
+        {effectiveTab === "files" ? (
           <FilesPanel
             variant="calm"
             folder={session.folder || null}
@@ -420,7 +456,7 @@ export const CodePanes = memo(function CodePanes({
             }
           />
         ) : null}
-        {tab === "session" ? (
+        {effectiveTab === "session" ? (
           <SessionPaneTab
             session={session}
             tools={tools}
@@ -434,16 +470,24 @@ export const CodePanes = memo(function CodePanes({
             onSend={onSend}
           />
         ) : null}
+        {hasSwarm && effectiveTab === "swarm" ? (
+          <SwarmPane
+            sessionId={session.id}
+            visible={active}
+            expanded={swarmExpanded}
+            onExpandedChange={onSwarmExpandedChange}
+          />
+        ) : null}
         {/* Phase 3 (v1.791.0): embedded Terminal stays mounted once opened and
             parks via visibility: hidden when inactive (matching HarnessPanes). */}
         {terminalOpened ? (
           <div
             data-testid="code-pane-terminal-layer"
-            className={tab === "terminal" ? "h-full" : "pointer-events-none absolute inset-0"}
-            style={{ visibility: tab === "terminal" ? "visible" : "hidden" }}
-            aria-hidden={tab === "terminal" ? undefined : true}
+            className={effectiveTab === "terminal" ? "h-full" : "pointer-events-none absolute inset-0"}
+            style={{ visibility: effectiveTab === "terminal" ? "visible" : "hidden" }}
+            aria-hidden={effectiveTab === "terminal" ? undefined : true}
           >
-            <CodeSessionTerminal session={session} api={terminal} visible={tab === "terminal"} />
+            <CodeSessionTerminal session={session} api={terminal} visible={effectiveTab === "terminal"} />
           </div>
         ) : null}
       </div>

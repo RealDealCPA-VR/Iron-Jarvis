@@ -72,6 +72,7 @@ import type { TerminalInfo } from "@/lib/types";
 import {
   AlertTriangle,
   ChevronDown,
+  Hexagon,
   History,
   FolderOpen,
   Loader2,
@@ -128,6 +129,7 @@ import {
   type RewindPlan,
 } from "@/lib/buildAppBranch";
 import { CodePanes } from "@/components/buildCode/CodePanes";
+import { eventsHaveSwarm } from "@/lib/buildSwarm";
 import type { SessionTerminalApi } from "@/components/harness/HarnessPanes";
 import { createSession } from "@/lib/buildSessions";
 import { buildSessionHref } from "@/lib/buildLinks";
@@ -398,6 +400,7 @@ export function sameCodeSessions(prev: readonly CodeSession[] | null, next: read
       a.picturing !== b.picturing ||
       a.checkout !== b.checkout ||
       a.pullRequestUrl !== b.pullRequestUrl ||
+      a.hasSwarm !== b.hasSwarm ||
       a.programs.length !== b.programs.length ||
       a.jarvisTools?.memory !== b.jarvisTools?.memory ||
       a.jarvisTools?.browser !== b.jarvisTools?.browser ||
@@ -1856,6 +1859,20 @@ function SessionPane({
     }
     return doneTools.size;
   }, [allEvents]);
+  /** v1.799.0: contextual Swarm visibility — strictly false for normal sessions. */
+  const hasSwarm = useMemo(
+    () => Boolean(session?.hasSwarm) || eventsHaveSwarm(allEvents),
+    [session?.hasSwarm, allEvents],
+  );
+  const [swarmOpenSeq, setSwarmOpenSeq] = useState(0);
+  const [swarmExpanded, setSwarmExpanded] = useState(false);
+  useEffect(() => {
+    setSwarmExpanded(false);
+  }, [sessionId]);
+  useEffect(() => {
+    if (!active) setSwarmExpanded(false);
+  }, [active]);
+  const openSwarmTab = useCallback(() => setSwarmOpenSeq((n) => n + 1), []);
 
   // v1.412.0: the start composer's words go as the first message, once.
   const firstRef = useRef<string | null>(firstMessage);
@@ -2565,6 +2582,7 @@ function SessionPane({
       if (
         moreOpen ||
         piConfigOpen ||
+        swarmExpanded ||
         rewindAsk !== null ||
         councilAsk !== null ||
         sendTo !== null ||
@@ -2581,7 +2599,7 @@ function SessionPane({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [running, askingNow, active, moreOpen, piConfigOpen, rewindAsk, councilAsk, sendTo, stop]);
+  }, [running, askingNow, active, moreOpen, piConfigOpen, swarmExpanded, rewindAsk, councilAsk, sendTo, stop]);
 
   // v1.414.0: while this session is on screen and its window has focus, the
   // bell knows the user is LOOKING at it (lib/buildWatching — the same note
@@ -2737,6 +2755,18 @@ function SessionPane({
               {sessionRowLine(session, tools)} · {sessionFolderWords(session)}
             </p>
           </div>
+          {hasSwarm ? (
+            <button
+              type="button"
+              data-testid="code-session-swarm-pill"
+              onClick={openSwarmTab}
+              title="Open Swarm view"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-accent/25 bg-accent/[0.08] px-2.5 text-[12px] font-medium text-accent-soft transition-colors hover:bg-accent/[0.15] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+            >
+              <Hexagon size={12} aria-hidden />
+              <span>Swarm</span>
+            </button>
+          ) : null}
           {/* v1.414.0: Iron Jarvis's own tools for this session (all off
               until ticked) — the same two boxes a Build terminal has. */}
           {/* v1.441.0 (review A5): never for a tool that takes none. */}
@@ -3315,6 +3345,11 @@ function SessionPane({
           severalTools={switchedTools}
           onArchived={archivedFromPanes}
           terminal={terminal}
+          active={active}
+          hasSwarm={hasSwarm}
+          swarmOpenSeq={swarmOpenSeq}
+          swarmExpanded={swarmExpanded}
+          onSwarmExpandedChange={setSwarmExpanded}
         />
       </aside>
       </div>

@@ -152,6 +152,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/build/app/sessions/{sid}/steer'),
     ('GET', '/build/app/sessions/{sid}/summary'),
     ('POST', '/build/app/sessions/{sid}/summary/open'),
+    ('GET', '/build/app/sessions/{sid}/swarm'),
     ('POST', '/build/app/sessions/{sid}/switch-tool'),
     ('POST', '/build/app/sessions/{sid}/turn'),
     ('GET', '/build/app/sessions/{sid}/turns/{turn_id}/stream'),

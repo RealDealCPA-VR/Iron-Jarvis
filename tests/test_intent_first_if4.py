@@ -64,8 +64,24 @@ FOUR = ["read_document", "convert_document", "pdf_arrange", "write_document"]
 FIVE = [*FOUR, "file_search"]
 
 
+#: H-24: the route's head starts (``route.head_start_s``).
+_HEAD_STARTS = ("HEAD_START_S", "OWN_MODEL_WAIT_S", "OWN_MODEL_WAIT_MAX_S")
+_PROD_HEAD_STARTS = {name: getattr(RT, name) for name in _HEAD_STARTS}
+
+
 @pytest.fixture()
-def desk(tmp_path):
+def desk(tmp_path, monkeypatch):
+    """H-24: the stand-in step answers at once, but on a loaded Linux runner
+    its own preparation outlasted the reply's 1.5 s head start (linux-release
+    51644689072, python (4): ``test_4_a_tool_that_removes_something_still_asks_first``
+    failed attempt 1 with ``assert [] == ['schedule_delete']`` because the
+    first round went without ``schedule_delete``). Every head start gets room
+    only a broken run reaches, and the wait ends the moment the step is in;
+    ``_step_takes`` restores the real defaults for the injected-clock tests of
+    the wait bounds themselves, and ``_slower_than_the_products_wait`` pins the
+    slow-runner case."""
+    for name in _HEAD_STARTS:
+        monkeypatch.setattr(RT, name, 60.0)
     app = create_app(str(tmp_path / "home"))
     ws = tmp_path / "work"
     ws.mkdir()
@@ -351,7 +367,10 @@ class _Clock:
 def _step_takes(monkeypatch, secs: float) -> list:
     """Every reply's wait for the step is answered by a stand-in waiter on an
     injected clock: the step takes *secs*; a wait at least that long gets its
-    answer, a shorter one runs out (never a sleep)."""
+    answer, a shorter one runs out (never a sleep). Restores the product's own
+    head-start bounds so section 3 pins the real 4.0 s / 1.5 s defaults."""
+    for name, val in _PROD_HEAD_STARTS.items():
+        monkeypatch.setattr(RT, name, val)
     waits: list = []
     real_init = CT.RouteFirst.__init__
 
@@ -456,6 +475,24 @@ async def test_4_the_merge_tool_the_step_brings_is_ready_to_use_in_both_lanes(de
     assert (ws / "Bundle.pdf").is_file()
 
 
+def _slower_than_the_products_wait(monkeypatch) -> None:
+    """H-24: a runner slower than every head start the product ships (6 s at
+    most): the reply's wait for the step runs out before the step is in, as on
+    linux-release 51644689072. Any longer wait waits for real."""
+    real = CT.RouteFirst.__init__
+
+    async def busy(tasks, timeout=None):
+        if timeout is not None and timeout <= 6.0:
+            return set(), set(tasks)
+        return await asyncio.wait(tasks, timeout=timeout)
+
+    def init(self, task):
+        real(self, task)
+        self.waiter = busy
+
+    monkeypatch.setattr(CT.RouteFirst, "__init__", init)
+
+
 @pytest.mark.asyncio
 async def test_4_a_tool_that_removes_something_still_asks_first(desk):
     app, ws = desk
@@ -467,6 +504,21 @@ async def test_4_a_tool_that_removes_something_still_asks_first(desk):
     model = Routing(["Not removed."], picks=["schedule_delete"])
     await _lane("post", app, _body(ws, "remove the reminder I set up for the plant watering"), model)
     assert "schedule_delete" not in model.offered[0], "the lane that cannot ask does not get it"
+
+
+@pytest.mark.asyncio
+async def test_4_a_tool_that_removes_something_still_asks_first_on_a_slow_runner_too(desk, monkeypatch):
+    """H-24: reproduces the Linux attempt-1 timeout flake every time (a runner
+    slower than the product's 1.5 s / 4 s / 6 s head starts); the desk's 60 s
+    head start is what keeps ``schedule_delete`` armed in the first round."""
+    _slower_than_the_products_wait(monkeypatch)
+    app, ws = desk
+    model = Routing([_call(1, "schedule_delete", id="1"), "Not removed."], picks=["schedule_delete"])
+    cards = await _lane("stream", app, _body(ws, "remove the reminder I set up for the plant watering"), model,
+                        decision="deny")
+    assert [c["tool"] for c in cards] == ["schedule_delete"], (
+        f"first round began before the step was in (head start {RT.HEAD_START_S} s); cards: {cards}")
+    assert cards[0].get("once_only") is True
 
 
 def test_4_ready_by_words_is_the_word_rules_own_set_and_stays_on_this_pc(desk):

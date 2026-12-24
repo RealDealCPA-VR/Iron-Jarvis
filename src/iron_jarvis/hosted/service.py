@@ -2541,6 +2541,17 @@ class HostedService:
             out.update(await asyncio.to_thread(CO.view_facts, self.home, sid, row, events, running=bool(running)))
         except Exception:  # noqa: BLE001 — a view never fails over these
             log.warning("could not read a Code-view session's carry-on facts", exc_info=True)
+        # v1.799.0: contextual Swarm / Hive hint (lightweight off-loop stat;
+        # never added to list_sessions()).
+        from . import swarm_view as SW
+
+        try:
+            has_swarm = bool(await asyncio.to_thread(SW.has_swarm, self.home, row))
+        except Exception:  # noqa: BLE001 — a view never fails over this
+            log.warning("could not check a Code-view session's swarm state", exc_info=True)
+            has_swarm = False
+        out["session"]["has_swarm"] = has_swarm
+        out["has_swarm"] = has_swarm
         return out
 
     # -- v1.418.0 (C4.6, C4.11): history that stays --------------------------------

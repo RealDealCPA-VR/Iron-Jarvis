@@ -693,6 +693,8 @@ export interface CodeSession {
    *  branch now, and the row's own read names one only for the branch the
    *  folder is on (`buildAppGit.prLinkFor`). */
   pullRequestUrl?: string;
+  /** v1.799.0: whether this session has an active or recorded swarm. */
+  hasSwarm?: boolean;
 }
 
 /** v1.422.0 (B4): one program a Code-view tool started that serves. */
@@ -922,6 +924,7 @@ export function decodeCodeSession(raw: unknown): CodeSession | null {
     ...(r.checking === true ? { checking: true } : {}),
     ...(r.picturing === true ? { picturing: true } : {}),
     ...(str(r.checkout, 1_000) ? { checkout: str(r.checkout, 1_000) } : {}),
+    ...(r.has_swarm === true ? { hasSwarm: true } : {}),
     ...gitOf(r),
   };
 }
@@ -1702,8 +1705,9 @@ export function decodeCodeSessionView(raw: unknown): CodeSessionView | null {
     if (ev && (ev.type === "approval" || ev.type === "question")) pending.push(ev);
   }
   const dropped = num(r.dropped);
+  const sessionWithSwarm = r.has_swarm === true && !session.hasSwarm ? { ...session, hasSwarm: true } : session;
   return {
-    session,
+    session: sessionWithSwarm,
     events: decodeCodeEvents(r.events),
     running,
     runningTurn,

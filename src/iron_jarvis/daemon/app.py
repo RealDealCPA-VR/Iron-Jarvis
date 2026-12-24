@@ -5506,6 +5506,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import build_app_pi as _build_app_pi_routes
 
     _build_app_pi_routes.register(app, d)
+    # v1.799.0: Build › Code contextual Swarm / Hive visualizer (hosted/swarm_view).
+    from .routes import build_app_swarm as _build_app_swarm_routes
+
+    _build_app_swarm_routes.register(app, d)
     # Brain Profiles (v1.406.0, brain/): which memory base is the durable
     # brain, app-wide and per project, and the saves that are still waiting.
     from .routes import brain as _brain_routes
