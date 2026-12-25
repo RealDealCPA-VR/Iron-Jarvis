@@ -77,6 +77,31 @@ from typing import Any, Iterable
 #: A section of the tail that Iron Jarvis FOUND (a remembered note, a file's
 #: text, a page): data. The default for anything joined without a mark.
 FOUND = "found"
+
+
+class CachedSystem(str):
+    """A ``str`` system prompt that remembers where its STABLE head ends
+    (``stable_chars``) so Anthropic's adapter can emit 2 system blocks
+    (``[{text: head, cache_control: ephemeral}, {text: tail}]``) when a
+    per-turn dynamic tail rides at the end of ``system`` (e.g. coding
+    sessions). Every other adapter sees a plain ``str``."""
+
+    stable_chars: int = 0
+
+    def __new__(cls, text: str, *, stable_chars: int = 0) -> "CachedSystem":
+        self = super().__new__(cls, text)
+        self.stable_chars = max(0, min(int(stable_chars or 0), len(text)))
+        return self
+
+
+def cached_system(head: str, tail: str) -> str:
+    """Join *head* and *tail* as a :class:`CachedSystem` when both carry
+    non-blank text, else a plain ``str``."""
+    h = str(head or "")
+    t = str(tail or "")
+    if h.strip() and t.strip():
+        return CachedSystem(h + t, stable_chars=len(h))
+    return h + t
 #: Iron Jarvis's OWN words for this message (the date, the memory rules, the
 #: apps the message names): they stand before the fence.
 OWN = "own"

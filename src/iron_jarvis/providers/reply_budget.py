@@ -57,9 +57,11 @@ network call, never raises from the public helpers.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import threading
+from collections import OrderedDict
 from typing import Any, Callable
 
 from ..context.budget import (
@@ -382,6 +384,46 @@ def _without_pictures(obj: Any) -> "tuple[Any, int]":
     return obj, 0
 
 
+_TOOLS_TOKEN_LOCK = threading.Lock()
+_TOOLS_TOKEN_CACHE_MAX = 32
+_TOOLS_TOKEN_CACHE: "OrderedDict[tuple[Any, ...], tuple[Any, int]]" = OrderedDict()
+
+
+def _tools_wire_tokens(tools: Any, ratio: float | None) -> int:
+    """Cached token estimate for static ``tools`` wire payloads."""
+    if not tools:
+        return 0
+    try:
+        items = list(tools)
+        if not items:
+            return 0
+        names = tuple(
+            (t.get("function") or {}).get("name") if isinstance(t, dict) and isinstance(t.get("function"), dict)
+            else (t.get("name") if isinstance(t, dict) else None)
+            for t in items
+        )
+        key = (len(items), names, ratio)
+        with _TOOLS_TOKEN_LOCK:
+            hit = _TOOLS_TOKEN_CACHE.get(key)
+            if hit is not None and hit[0] == items:
+                _TOOLS_TOKEN_CACHE.move_to_end(key)
+                return hit[1]
+        toks = estimate_tokens(json.dumps(items, ensure_ascii=False, default=str), ratio)
+        try:
+            snap = copy.deepcopy(items)
+        except Exception:  # noqa: BLE001
+            snap = None
+        if snap is not None:
+            with _TOOLS_TOKEN_LOCK:
+                _TOOLS_TOKEN_CACHE[key] = (snap, toks)
+                _TOOLS_TOKEN_CACHE.move_to_end(key)
+                while len(_TOOLS_TOKEN_CACHE) > _TOOLS_TOKEN_CACHE_MAX:
+                    _TOOLS_TOKEN_CACHE.popitem(last=False)
+        return toks
+    except Exception:  # noqa: BLE001
+        return estimate_tokens(json.dumps(tools, ensure_ascii=False, default=str), ratio)
+
+
 def request_tokens(system: str, wire: Any, tools: Any, ratio: float | None = None) -> int:
     """A request's size in tokens, estimated from the WIRE shape the adapter
     sends (JSON escapes and role keys included — a slight overestimate, which
@@ -390,10 +432,11 @@ def request_tokens(system: str, wire: Any, tools: Any, ratio: float | None = Non
     try:
         wire, pictures = _without_pictures(wire)
         blob = json.dumps(wire, ensure_ascii=False, default=str)
-        if tools:
-            blob += json.dumps(tools, ensure_ascii=False, default=str)
+        tools_toks = _tools_wire_tokens(tools, ratio) if tools else 0
         return (
-            estimate_tokens(system or "", ratio) + estimate_tokens(blob, ratio)
+            estimate_tokens(system or "", ratio)
+            + estimate_tokens(blob, ratio)
+            + tools_toks
             + pictures * IMAGE_TOKENS
         )
     except Exception:  # noqa: BLE001 — a guess, never a crash

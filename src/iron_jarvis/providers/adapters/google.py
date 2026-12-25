@@ -249,11 +249,7 @@ class GoogleAdapter(LLMAdapter):
         return key
 
     def _client(self) -> Any:
-        if self._http is None:
-            import httpx  # lazy
-
-            self._http = httpx.AsyncClient(timeout=60.0)
-        return self._http
+        return self._loop_http_client(timeout=60.0, follow_redirects=False)
 
     def _url(self) -> str:
         return f"{_BASE}/{self.model}:generateContent"
@@ -266,19 +262,25 @@ class GoogleAdapter(LLMAdapter):
         contents: list[dict[str, Any]] = []
         for m in messages:
             if m.role == "tool":
-                contents.append(
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "functionResponse": {
-                                    "name": m.name or "",
-                                    "response": {"result": m.content},
-                                }
-                            }
-                        ],
+                fr_part = {
+                    "functionResponse": {
+                        "name": m.name or "",
+                        "response": {"result": m.content},
                     }
-                )
+                }
+                if (
+                    contents
+                    and contents[-1].get("role") == "user"
+                    and isinstance(contents[-1].get("parts"), list)
+                    and contents[-1]["parts"]
+                    and all(
+                        isinstance(p, dict) and "functionResponse" in p
+                        for p in contents[-1]["parts"]
+                    )
+                ):
+                    contents[-1]["parts"].append(fr_part)
+                else:
+                    contents.append({"role": "user", "parts": [fr_part]})
             elif m.role == "assistant" and m.tool_calls:
                 # v1.355.0: the model's own parts, signatures included, when
                 # the turn is still what it wrote (see GEMINI_CARRIER).
@@ -387,6 +389,24 @@ class GoogleAdapter(LLMAdapter):
         return err
 
     @staticmethod
+    def _usage_from_meta(meta: Any) -> dict[str, int]:
+        """Extract canonical ``LLMResponse.usage`` from Gemini ``usageMetadata``.
+
+        Gemini's ``promptTokenCount`` already includes ``cachedContentTokenCount``;
+        emit ``cache_read_input_tokens`` ONLY when ``> 0``.
+        """
+        m = meta if isinstance(meta, dict) else {}
+        raw_in = m.get("promptTokenCount", 0)
+        raw_out = m.get("candidatesTokenCount", 0)
+        in_tok = 0 if isinstance(raw_in, bool) else max(0, int(raw_in or 0))
+        out_tok = 0 if isinstance(raw_out, bool) else max(0, int(raw_out or 0))
+        out: dict[str, int] = {"input_tokens": in_tok, "output_tokens": out_tok}
+        raw_cached = m.get("cachedContentTokenCount")
+        if not isinstance(raw_cached, bool) and isinstance(raw_cached, int) and raw_cached > 0:
+            out["cache_read_input_tokens"] = min(raw_cached, in_tok)
+        return out
+
+    @staticmethod
     def _parse(data: dict[str, Any]) -> LLMResponse:
         candidates = data.get("candidates") or []
         candidate = candidates[0] if candidates else {}
@@ -406,7 +426,11 @@ class GoogleAdapter(LLMAdapter):
             if fc:
                 name = fc.get("name", "")
                 tool_calls.append(
-                    ToolCall(id=name, name=name, arguments=dict(fc.get("args") or {}))
+                    ToolCall(
+                        id=f"{name}_{len(tool_calls)}",
+                        name=name,
+                        arguments=dict(fc.get("args") or {}),
+                    )
                 )
         text = "".join(text_parts)
         raw_parts = [p for p in parts if isinstance(p, dict)]
@@ -424,11 +448,7 @@ class GoogleAdapter(LLMAdapter):
                 f"finishReason={candidate.get('finishReason')}", whole=False, partial=bool(text),
             )
         finish = _finish(candidate.get("finishReason"), bool(tool_calls))
-        meta = data.get("usageMetadata") or {}
-        usage_dict = {
-            "input_tokens": int(meta.get("promptTokenCount", 0) or 0),
-            "output_tokens": int(meta.get("candidatesTokenCount", 0) or 0),
-        }
+        usage_dict = GoogleAdapter._usage_from_meta(data.get("usageMetadata"))
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
@@ -537,8 +557,17 @@ class GoogleAdapter(LLMAdapter):
                 started = True
                 yield frame
             return
-        except Exception as exc:  # noqa: BLE001 — degrade to the non-streaming path
-            if started or getattr(exc, "blocked", False):
+        except Exception as exc:  # noqa: BLE001 — degrade only for stub transports or empty 200 SSE
+            # Never double rate-limit pressure or turn 60s timeouts into 120s
+            # hangs by retrying real HTTP/provider/transport errors through
+            # complete(); re-raise them honestly to the router's retry logic.
+            is_stub = isinstance(exc, (AttributeError, NotImplementedError))
+            is_empty_sse = (
+                isinstance(exc, ProviderError)
+                and exc.status_code == 200
+                and getattr(exc, "blocked", True) is False
+            )
+            if started or not (is_stub or is_empty_sse):
                 raise
         async for frame in super().stream(
             system=system, messages=messages, tools=tools,
@@ -643,17 +672,14 @@ class GoogleAdapter(LLMAdapter):
                         name = fc.get("name", "")
                         tool_calls.append(
                             ToolCall(
-                                id=name,
+                                id=f"{name}_{len(tool_calls)}",
                                 name=name,
                                 arguments=dict(fc.get("args") or {}),
                             )
                         )
                 meta = chunk.get("usageMetadata")
                 if meta:  # cumulative — the last chunk carries the final totals
-                    usage_dict = {
-                        "input_tokens": int(meta.get("promptTokenCount", 0) or 0),
-                        "output_tokens": int(meta.get("candidatesTokenCount", 0) or 0),
-                    }
+                    usage_dict = self._usage_from_meta(meta)
 
         text = "".join(text_parts)
         if not text and not tool_calls:

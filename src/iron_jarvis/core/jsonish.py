@@ -49,7 +49,17 @@ _scan = enumerate
 def _try(text: str) -> Any | None:
     try:
         return json.loads(text)
-    except (TypeError, ValueError, RecursionError):
+    except ValueError:
+        # Local models often emit raw unescaped newlines/tabs inside JSON
+        # string literals. Fall back to strict=False ONLY after explicitly
+        # rejecting NUL bytes (preventing null-byte smuggling).
+        if isinstance(text, str) and "\x00" not in text:
+            try:
+                return json.loads(text, strict=False)
+            except (TypeError, ValueError, RecursionError):
+                return None
+        return None
+    except (TypeError, RecursionError):
         # RecursionError: a deeply nested "[[[[…" is not a value we can use,
         # and must never escape the one parser every caller trusts.
         return None
@@ -132,26 +142,67 @@ def balanced_spans(text: str, opener: str = "{") -> list[tuple[int, int]]:
     return spans
 
 
+def _wanted_openers(want: type | tuple[type, ...]) -> tuple[str, ...]:
+    """Which bracket openers can possibly produce a value of type *want*."""
+    kinds = want if isinstance(want, tuple) else (want,)
+    want_obj = any(k is dict or (isinstance(k, type) and issubclass(dict, k)) for k in kinds)
+    want_arr = any(k is list or (isinstance(k, type) and issubclass(list, k)) for k in kinds)
+    if want_obj and not want_arr:
+        return ("{",)
+    if want_arr and not want_obj:
+        return ("[",)
+    return ("{", "[")
+
+
 def loads_lenient(text: Any, *, want: type | tuple[type, ...] = (dict, list)) -> Any | None:
     """Recover a JSON value of type *want* from model text, or None."""
     if isinstance(text, want):
         return text
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str):
         return None
-    candidates: list[str] = [text.strip()]
-    candidates += [m.group(1).strip() for m in _FENCE.finditer(text)]
-    # v1.499.3: every balanced slice, in the order they START, not only the
-    # first of each kind — a placeholder like "{name}" before the real object
-    # no longer hides it. Bounded: at most MAX_BALANCED slices are tried.
-    spans = sorted(
-        (*balanced_spans(text, "{"), *balanced_spans(text, "[")), key=lambda s: s[0],
-    )
-    candidates += [text[a:b] for a, b in spans[:MAX_BALANCED]]
-    for cand in candidates:
-        for attempt in (cand, _repaired(cand)):
-            obj = _try(attempt)
+    stripped = text.strip()
+    if not stripped:
+        return None
+
+    def _check(cand: str) -> Any | None:
+        obj = _try(cand)
+        if isinstance(obj, want):
+            return obj
+        rep = _repaired(cand)
+        if rep != cand:
+            obj = _try(rep)
             if isinstance(obj, want):
                 return obj
+        return None
+
+    # 1. Fast path: try the whole trimmed payload BEFORE any regex/char scan.
+    hit = _check(stripped)
+    if hit is not None:
+        return hit
+
+    # 2. Fenced JSON blocks, checked lazily before full-text bracket scans.
+    if "```" in text:
+        for m in _FENCE.finditer(text):
+            cand = m.group(1).strip()
+            if cand:
+                hit = _check(cand)
+                if hit is not None:
+                    return hit
+
+    # 3. Balanced slices for ONLY the bracket kind(s) that match *want*
+    # (so "[1]" citations never steal the MAX_BALANCED budget when want=dict).
+    openers = _wanted_openers(want)
+    if len(openers) == 1:
+        spans = balanced_spans(text, openers[0])
+    else:
+        spans = sorted(
+            (*balanced_spans(text, "{"), *balanced_spans(text, "[")),
+            key=lambda s: s[0],
+        )
+    for a, b in spans[:MAX_BALANCED]:
+        hit = _check(text[a:b])
+        if hit is not None:
+            return hit
     return None
 
 

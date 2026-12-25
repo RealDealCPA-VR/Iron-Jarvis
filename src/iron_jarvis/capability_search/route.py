@@ -614,6 +614,24 @@ def _first_list(text: Any) -> "list | None":
     return picked
 
 
+def _unasked_from_picked(picked: Any) -> bool:
+    return isinstance(picked, list) and any(
+        isinstance(item, str) and item.strip().lower() == UNASKED for item in picked
+    )
+
+
+def _ids_from_picked(picked: Any, known: Any, limit: "int | None" = None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in picked if isinstance(picked, list) else []:
+        if limit is not None and len(out) >= limit:
+            break
+        if isinstance(item, str) and item in known and item not in seen:
+            out.append(item)
+            seen.add(item)
+    return out
+
+
 def answered_nothing(text: Any) -> bool:
     """Did the call answer with a readable EMPTY list ("[]")? An answer
     that cannot be read, or that names anything at all, is not "nothing".
@@ -633,10 +651,7 @@ UNASKED = "unasked"
 def said_unasked(text: Any) -> bool:
     """Does the call's answer (its first JSON list) carry the
     :data:`UNASKED` mark? An answer that cannot be read does not. Linear."""
-    picked = _first_list(text)
-    return isinstance(picked, list) and any(
-        isinstance(item, str) and item.strip().lower() == UNASKED for item in picked
-    )
+    return _unasked_from_picked(_first_list(text))
 
 
 def parse_ids(text: Any, known: Any, limit: "int | None" = None) -> list[str]:
@@ -645,16 +660,7 @@ def parse_ids(text: Any, known: Any, limit: "int | None" = None) -> list[str]:
     at most *limit* (the answering model's own tool limit, :func:`pick_limit`);
     None = every one (the list is bounded by the answer's first 4,000
     characters and by *known*). Linear."""
-    picked = _first_list(text)
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in picked if isinstance(picked, list) else []:
-        if limit is not None and len(out) >= limit:
-            break
-        if isinstance(item, str) and item in known and item not in seen:
-            out.append(item)
-            seen.add(item)
-    return out
+    return _ids_from_picked(_first_list(text), known, limit)
 
 
 def pick_limit(max_tools: Any) -> "int | None":
@@ -850,6 +856,9 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
         # to that provider (pin=True with a name: no failover, no default).
         held = held_provider(d.platform, provider)
         examples = await kept_examples(d.platform, message, by_id, held, model) if held else []
+        from ..providers.router import think_kw_for
+
+        _think_kw = think_kw_for(getattr(d.platform.router, "complete", None), False)
         async with asyncio.timeout(ROUTE_TIMEOUT_S):
             route = await d.platform.router.complete(
                 provider=(held if examples else provider) or None,
@@ -860,6 +869,7 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
                 tools=[],
                 task_class="chat",
                 pin=True,
+                **_think_kw,
             )
     except TimeoutError:  # the call bounds itself: the turn goes on as it was
         log.debug("request routing timed out")
@@ -875,9 +885,10 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             failed(FAILED_DEMO)
             return None  # the demo model looks nothing up
         response = route.response
-        ids = parse_ids(getattr(response, "text", ""), by_id, limit)
-        unasked = said_unasked(getattr(response, "text", ""))
         picked = _first_list(getattr(response, "text", ""))
+        ids = _ids_from_picked(picked, by_id, limit)
+        unasked = _unasked_from_picked(picked)
+        nothing = isinstance(picked, list) and not picked
         took = time.perf_counter() - started
         # Names only, never a word of the message.
         log.info("request routed%s: %s%s (%.1f s)", " (second look)" if only is not None else "",
@@ -886,7 +897,7 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             entries=[by_id[i] for i in ids], provider=served,
             model=str(getattr(route, "model", "") or ""),
             usage=dict(getattr(response, "usage", None) or {}), seconds=took,
-            nothing=answered_nothing(getattr(response, "text", "")),
+            nothing=nothing,
             unasked=unasked,
             unknown=unknown_count(picked, by_id),
             readable=isinstance(picked, list),

@@ -73,14 +73,16 @@ PRICES: dict[tuple[str, str], dict[str, float]] = {
     ("anthropic", "claude-3-opus"): {"input": 15.0, "output": 75.0},
     ("anthropic", "claude-3-5-sonnet"): {"input": 3.0, "output": 15.0},
     ("anthropic", "claude-3-haiku"): {"input": 0.25, "output": 1.25},
-    # --- OpenAI GPT (approximate) ----------------------------------------
-    ("openai", "gpt-4o-mini"): {"input": 0.15, "output": 0.60},
-    ("openai", "gpt-4o"): {"input": 2.5, "output": 10.0},
-    ("openai", "gpt-4-turbo"): {"input": 10.0, "output": 30.0},
-    ("openai", "gpt-4"): {"input": 30.0, "output": 60.0},
-    ("openai", "gpt-3.5"): {"input": 0.5, "output": 1.5},
-    ("openai", "gpt-5"): {"input": 1.25, "output": 10.0},
-    ("openai", "gpt"): {"input": 2.5, "output": 10.0},  # generic gpt-* fallback
+    # --- OpenAI GPT (approximate; explicit cache_read rates so OpenAI rows
+    # do not inherit Anthropic's 0.10x default: 0.50x for GPT-4o/4/3.5 and
+    # published 0.10x for GPT-5) ------------------------------------------
+    ("openai", "gpt-4o-mini"): {"input": 0.15, "output": 0.60, "cache_read": 0.075},
+    ("openai", "gpt-4o"): {"input": 2.5, "output": 10.0, "cache_read": 1.25},
+    ("openai", "gpt-4-turbo"): {"input": 10.0, "output": 30.0, "cache_read": 5.0},
+    ("openai", "gpt-4"): {"input": 30.0, "output": 60.0, "cache_read": 15.0},
+    ("openai", "gpt-3.5"): {"input": 0.5, "output": 1.5, "cache_read": 0.25},
+    ("openai", "gpt-5"): {"input": 1.25, "output": 10.0, "cache_read": 0.125},
+    ("openai", "gpt"): {"input": 2.5, "output": 10.0, "cache_read": 1.25},  # generic gpt-* fallback
     # --- Google Gemini (approximate) -------------------------------------
     ("google", "gemini-1.5-flash"): {"input": 0.075, "output": 0.30},
     ("google", "gemini-1.5-pro"): {"input": 1.25, "output": 5.0},

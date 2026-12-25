@@ -237,14 +237,19 @@ class Section:
     #: splitting the joined heading — a chapter's own title may hold " › "
     #: ("Archiving a Build › Code session … (v1.453.0)").
     chapter: str | None = None
+    #: Precomputed flattened token string for fast verbatim phrase matching.
+    flat: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
-        words = tokens(self.text) + tokens(self.heading) * 2
+        heading_toks = tokens(self.heading)
+        text_toks = tokens(self.text)
+        words = text_toks + heading_toks * 2
         tf: dict[str, int] = {}
         for w in words:
             tf[w] = tf.get(w, 0) + 1
         self.tf = tf
         self.length = len(words)
+        self.flat = " ".join(heading_toks + text_toks)
 
     @property
     def label(self) -> str:
@@ -613,6 +618,7 @@ class GuideIndex:
         self._docs_loaded = False
         self._live: list[Section] = []
         self._live_at = 0.0
+        self._stats_cache: tuple[tuple[int, int, int, int, float], int, float, dict[str, int]] | None = None
 
     def _ensure_docs(self) -> None:
         if not self._docs_loaded:
@@ -627,6 +633,7 @@ class GuideIndex:
     def docs(self, value: list[Section]) -> None:
         self._docs = value
         self._docs_loaded = True
+        self._stats_cache = None
 
     @property
     def loaded(self) -> list[dict[str, Any]]:
@@ -666,6 +673,7 @@ class GuideIndex:
         self._loaded = loaded
         self._missing = missing
         self._docs_loaded = True
+        self._stats_cache = None
 
     def live(self, *, force: bool = False) -> list[Section]:
         if self.platform is None:
@@ -677,10 +685,25 @@ class GuideIndex:
             except Exception:  # noqa: BLE001
                 log.exception("guide live catalog failed; keeping the previous one")
             self._live_at = now
+            self._stats_cache = None
         return self._live
 
     def sections(self) -> list[Section]:
         return self.docs + self.live()
+
+    def _corpus_stats(self, secs: list[Section]) -> tuple[int, float, dict[str, int]]:
+        key = (id(self._docs), len(self._docs), id(self._live), len(self._live), self._live_at)
+        cached = self._stats_cache
+        if cached is not None and cached[0] == key and cached[1] == len(secs):
+            return cached[1], cached[2], cached[3]
+        n = len(secs)
+        avg = (sum(s.length for s in secs) / n) or 1.0 if n else 1.0
+        df_all: dict[str, int] = {}
+        for s in secs:
+            for term in s.tf:
+                df_all[term] = df_all.get(term, 0) + 1
+        self._stats_cache = (key, n, avg, df_all)
+        return n, avg, df_all
 
     # -- retrieval -----------------------------------------------------------
 
@@ -695,10 +718,7 @@ class GuideIndex:
         n = len(secs)
         if n == 0:
             return []
-        avg = sum(s.length for s in secs) / n or 1.0
-        df: dict[str, int] = {}
-        for term in set(q):
-            df[term] = sum(1 for s in secs if term in s.tf)
+        n, avg, df_all = self._corpus_stats(secs)
         phrases = [f"{a} {b}" for a, b in zip(q, q[1:]) if a != b]
         k1, b = 1.2, 0.75
         defining = is_definition_question(query)
@@ -710,12 +730,13 @@ class GuideIndex:
                 f = s.tf.get(term)
                 if not f:
                     continue
-                idf = math.log(1.0 + (n - df[term] + 0.5) / (df[term] + 0.5))
+                dft = df_all.get(term, 0)
+                idf = math.log(1.0 + (n - dft + 0.5) / (dft + 0.5))
                 score += idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * s.length / avg))
             if score <= 0.0:
                 continue
             if phrases:
-                flat = " ".join(tokens(s.heading) + tokens(s.text))
+                flat = s.flat or " ".join(tokens(s.heading) + tokens(s.text))
                 score += _PHRASE_BONUS * sum(1 for p in phrases if p in flat)
             score *= _DOC_PRIOR.get(s.doc, 1.0) * s.prior
             if defining and s.doc == "vocabulary":

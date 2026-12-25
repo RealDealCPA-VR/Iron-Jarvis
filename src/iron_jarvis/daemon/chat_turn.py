@@ -382,11 +382,12 @@ async def _apply_compaction(
     # v1.630.0: what rides beside each message again, by its place in the chat.
     beside = [str(r or "") for r in (riders or ())][: len(msgs)]
     beside += [""] * (len(msgs) - len(beside))
+    _tok_ratio = _history_ratio(d, provider, model)
 
     def _measure(sys_text: str, items, held=()) -> tuple[int, float]:
-        raw = estimate_tokens(sys_text) + sum(
-            estimate_tokens(getattr(m, "content", "") or "") + 4 for m in items
-        ) + sum(estimate_tokens(r) for r in held if r)
+        raw = estimate_tokens(sys_text, _tok_ratio) + sum(
+            estimate_tokens(getattr(m, "content", "") or "", _tok_ratio) + 4 for m in items
+        ) + sum(estimate_tokens(r, _tok_ratio) for r in held if r)
         return raw, _C.pressure(raw, window)
 
     suggest_at, auto_at = _compaction_thresholds(d)
@@ -428,6 +429,7 @@ async def _apply_compaction(
     # first use) and reading it run OFF the loop, like `standing` below.
     store = await asyncio.to_thread(_compaction_store, d.platform)
     rec = await asyncio.to_thread(store.get, key)
+    prior_rec = None
     if rec is None:
         # v1.420.0 (C3.5) — THE RE-SUMMARY LOOP: the exact key above covers
         # every message but the newest KEEP_RECENT, so each new message moved
@@ -439,11 +441,11 @@ async def _apply_compaction(
         # is a new one written below.
         # (Off the loop: it hashes every prefix and reads the table.)
         _standing = getattr(store, "standing", None)
-        prior = await asyncio.to_thread(_standing, covered) if callable(_standing) else None
-        if prior is not None and 0 < int(getattr(prior, "covers", 0) or 0) <= len(covered) and (
-            len(covered) - prior.covers <= _C.KEEP_RECENT
+        prior_rec = await asyncio.to_thread(_standing, covered) if callable(_standing) else None
+        if prior_rec is not None and 0 < int(getattr(prior_rec, "covers", 0) or 0) <= len(covered) and (
+            len(covered) - prior_rec.covers <= _C.KEEP_RECENT
         ):
-            rec = prior
+            rec = prior_rec
 
     # No cached summary and the ceiling is here: compact NOW, without asking.
     # There is no one to ask mid-turn, and the alternative is a turn that
@@ -476,26 +478,38 @@ async def _apply_compaction(
                 return await _model_call(*a, **kw)
 
         if complete is not None:
-            out = await _C.compact_messages(pairs, complete=complete, trigger="auto")
+            prior_summary = str(getattr(prior_rec, "summary", "") or "").strip() if prior_rec is not None else ""
+            compact_kw: dict[str, Any] = {"complete": complete, "trigger": "auto"}
+            if prior_summary:
+                compact_kw["prior"] = prior_summary
+            out = await _C.compact_messages(pairs, **compact_kw)
             # v1.516.0 (second review L3): the summary is a paid model call
             # of THIS chat — on its own usage row, billed whether or not the
             # summary survived verification (the call was made either way).
-            await bill_summary(
+            # Run billing and cache write concurrently when compaction succeeded.
+            bill_coro = bill_summary(
                 d, _billed_call, out,
                 thread_id=str(getattr(body, "thread_id", "") or ""),
                 provider=provider, model=model,
             )
             if out.ok:
-                rec = await asyncio.to_thread(
-                    store.put,
-                    key,
-                    summary=out.summary,
-                    covers=len(covered),
-                    stripped=out.stripped,
-                    trigger="auto",
-                    provider=out.provider,
-                    model=out.model,
+                claims = list(getattr(out, "stripped_claims", None) or [])
+                put_kw: dict[str, Any] = {
+                    "summary": out.summary,
+                    "covers": len(covered),
+                    "stripped": out.stripped,
+                    "trigger": "auto",
+                    "provider": out.provider,
+                    "model": out.model,
+                }
+                if claims:
+                    put_kw["stripped_claims"] = claims
+                _, rec = await asyncio.gather(
+                    bill_coro,
+                    asyncio.to_thread(store.put, key, **put_kw),
                 )
+            else:
+                await bill_coro
 
     if rec is not None and rec.summary.strip():
         system = f"{system}\n\n{rec.summary}"
@@ -5753,10 +5767,15 @@ def _resolve_armed_tools(
         # READ half arms on type, because the file was already given to this
         # conversation, and the CHANGE half still goes through
         # `change_verbs_wanted` for the intent. Bounded by the reader.
+        seen_suffixes: set[str] = set()
         for raw in list((body.attachments or [])[:_MAX_ATTACHMENTS]) + list(
             _thread_file_paths(body)
         ):
             suffix = Path(raw).suffix
+            suffix_key = suffix.lower()
+            if suffix_key in seen_suffixes:
+                continue
+            seen_suffixes.add(suffix_key)
             for name in (
                 live_tool_names(suffix, kind="read")
                 + change_verbs_wanted(
@@ -13425,12 +13444,30 @@ class _PrepGroup:
     finishes on its thread and its result is dropped (the v1.228.0 rule).
     """
 
+    #: Canonical serial order of preparation stages. Used by :meth:`_settled`
+    #: so that even when grounding-independent stages start before ``_ground()``
+    #: (overlapping with grounding), a failure in an earlier canonical stage
+    #: (e.g. ``resources``) still cancels canonically later stages (e.g.
+    #: ``refs``, ``skill``, ``workspace``, ``arming``) immediately.
+    _CANONICAL_ORDER: "dict[str, int]" = {
+        "attachments": 0,
+        "page": 1,
+        "resources": 2,
+        "refs": 3,
+        "skill": 4,
+        "workspace": 5,
+        "arming": 6,
+        "route": 7,
+    }
+
     def __init__(self) -> None:
         self._tasks: dict[str, "asyncio.Future[Any]"] = {}
+        self._names: dict["asyncio.Future[Any]", str] = {}
 
     def start(self, name: str, aw) -> None:
         task = asyncio.ensure_future(aw)
         self._tasks[name] = task
+        self._names[task] = name
         task.add_done_callback(self._settled)
 
     def has(self, name: str) -> bool:
@@ -13442,6 +13479,16 @@ class _PrepGroup:
 
     def _settled(self, task: "asyncio.Future[Any]") -> None:
         if task.cancelled() or task.exception() is None:
+            return
+        failed_name = self._names.get(task)
+        failed_rank = self._CANONICAL_ORDER.get(failed_name) if failed_name is not None else None
+        if failed_rank is not None:
+            for other_name, other in self._tasks.items():
+                if other is task or other.done():
+                    continue
+                other_rank = self._CANONICAL_ORDER.get(other_name)
+                if other_rank is not None and other_rank > failed_rank:
+                    other.cancel()
             return
         later = False
         for other in self._tasks.values():
@@ -14433,6 +14480,67 @@ async def run_chat_turn(
     )
     # (`pid` / `resolved_proj` are read above the Environment line — v1.351.0.)
 
+    # Routing choice & attachment budgets depend ONLY on body + resolved_proj
+    # (never on `_grounding`), so hoist them ahead of `_ground()` to overlap
+    # grounding-independent `_PrepGroup` tasks concurrently with `_ground()`.
+    # MIRROR NOTE (lock-step): routes/chat.py hoists the same steps at the same seam.
+    provider_choice = (body.provider or "").strip() or (
+        (resolved_proj.default_provider or "").strip() if resolved_proj else ""
+    )
+    model_choice = (body.model or "").strip() or (
+        (resolved_proj.default_model or "").strip() if resolved_proj else ""
+    )
+    _inline_budget, _rag_budget, _rag_k = _attachment_budgets(
+        d,
+        provider_choice or d.platform.config.default_provider,
+        model_choice or d.platform.config.default_model,
+    )
+    _prep = _PREP_GROUP.get() or _PrepGroup()
+    from ..documents.sources import SourceTurn
+
+    _fig_turn = SourceTurn(
+        thread_id=str(getattr(body, "thread_id", "") or ""),
+        turn_id=str(getattr(body, "turn_id", "") or ""),
+        engine=d.platform.engine,
+    )
+    # Overlap grounding-independent prep steps with `_ground()` (skipping PDF
+    # or image attachments until after `_ground()` so OCR vision calls never
+    # start early; `resources` stays after `_ground()`/`wait_for_starting_packs`
+    # and `arming`/`start_route_first` stay after `_ground()`).
+    from ..documents.ocr import is_image as _is_ocr_image
+
+    _has_ocr_attach = any(
+        str(a or "").lower().endswith(".pdf") or _is_ocr_image(Path(str(a or "")))
+        for a in (getattr(body, "attachments", None) or ())
+    )
+    if not _has_ocr_attach:
+        _prep.start("attachments", _prepare_attachments(
+            d, body,
+            inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
+            provider_choice=provider_choice, model_choice=model_choice,
+            project_root=(resolved_proj.root or "") if resolved_proj is not None else "",
+            sources=_fig_turn,
+        ))
+    if wants_page_section(body):
+        _prep.start("page", _page_context_section(d, body))
+    if getattr(body, "thread_refs", None):
+        _prep.start("refs", _read_thread_refs(
+            d, body,
+            provider=provider_choice or d.platform.config.default_provider,
+        ))
+    if _skill_early is not None:
+        _prep.start("skill", asyncio.to_thread(
+            skill_playbook, d.platform, body, _skill_early,
+            _context_window(d, provider_choice, model_choice),
+        ))
+    if (getattr(body, "workspace_dir", "") or "").strip():
+        _prep.start("workspace", _none_on_error(asyncio.to_thread(
+            _resolve_tool_workspace,
+            d.platform.config.home / "uploads",
+            body.workspace_dir or "",
+            (resolved_proj.root or "") if resolved_proj is not None else "",
+        )))
+
     # GROUNDING (v1.311.0): the project block, lessons, memory index, fabric,
     # connector memory, roster and saved workflows — every independent hop at
     # ONCE and off the loop, via the ONE helper both lanes call. Joined below
@@ -14468,15 +14576,6 @@ async def run_chat_turn(
     # stay, in their order (``keep_conn``). MIRROR NOTE (lock-step).
     conn_tools = _stable.keep_conn(d, _grounding.conn_tools, _MAX_CONNECTOR_TOOLS)
 
-    # Routing choice (hoisted above attachments): an explicit body choice
-    # always wins; else the project's default. Needed here so attachment
-    # budgets scale to the model that will actually answer.
-    provider_choice = (body.provider or "").strip() or (
-        (resolved_proj.default_provider or "").strip() if resolved_proj else ""
-    )
-    model_choice = (body.model or "").strip() or (
-        (resolved_proj.default_model or "").strip() if resolved_proj else ""
-    )
     # TEXT-ONLY PICK (v1.125.0), decided HERE (v1.330.0) — before the roster
     # and the exit lines are final — so a turn that cannot use tools is never
     # offered escalate_to_agent, workflow_draft or "Who can take this work":
@@ -14513,76 +14612,22 @@ async def run_chat_turn(
     # guide, skills and notes. Before the planner.
     if text_only_pick or _harness is not None:
         _prompt.brain_without_tools(_brain)
-    _inline_budget, _rag_budget, _rag_k = _attachment_budgets(
-        d,
-        provider_choice or d.platform.config.default_provider,
-        model_choice or d.platform.config.default_model,
-    )
 
-    # PREPARATION AT THE SAME TIME (v1.332.0, speed S2): from here on the
-    # attachments, the page, the apps' resources, the earlier chats, the "/"
-    # skill's playbook, the bound folder and the arming pass need only the
-    # body and the project, so each STARTS now as a task (`_PrepGroup`) and is
-    # AWAITED below at its old place: the prompt is assembled in the same
-    # order, byte for byte, and the first failure met is the serial one.
+    # PREPARATION AT THE SAME TIME (v1.332.0, speed S2): start the remaining
+    # grounding-dependent steps (`resources` after `wait_for_starting_packs`,
+    # PDF `attachments`, `arming` with `_grounding.apps_on`, and `route`).
     # MIRROR NOTE (lock-step): routes/chat.py's stream lane starts the same
     # steps at the same seam.
-    # (The unknown "/" skill was refused at the top of the turn — v1.433.0.)
-    _prep = _PREP_GROUP.get() or _PrepGroup()
-    # v1.549.0 (idea 30-a): what this turn READS, figure by figure, so the
-    # reply's figures link to their page, line or cell. Fed by the
-    # attachments below and by every reader through the tool context.
-    # MIRROR NOTE (lock-step): routes/chat.py makes the same at the same seam.
-    from ..documents.sources import SourceTurn
-
-    _fig_turn = SourceTurn(
-        thread_id=str(getattr(body, "thread_id", "") or ""),
-        turn_id=str(getattr(body, "turn_id", "") or ""),
-        engine=d.platform.engine,
-    )
-    # Attachments: text formats extracted inline (scans via OCR), images to
-    # VISION. SHARED with POST /chat/stream (v1.174.0) — the two lanes ran
-    # hand-copied loops until a scanned PDF had to be fixed in both.
-    _prep.start("attachments", _prepare_attachments(
-        d, body,
-        inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
-        provider_choice=provider_choice, model_choice=model_choice,
-        # The grounded project's folder — the same value the tool workspace is
-        # resolved from below. The preparer needs it to say whether an IN-PLACE
-        # edit of an attachment can reach it (v1.196.0); without it a
-        # project-grounded chat promised excel_edit on a file in <home>/uploads
-        # that excel_edit refuses. MIRROR NOTE (lock-step): routes/chat.py.
-        project_root=(resolved_proj.root or "") if resolved_proj is not None else "",
-        sources=_fig_turn,  # v1.549.0 (lock-step)
-    ))
-    # v1.400.9: the page blocks are the dashboard page AND the element the
-    # user pointed at; ONE question decides whether there is anything to read.
-    # MIRROR NOTE (lock-step): routes/chat.py asks the same.
-    if wants_page_section(body):
-        _prep.start("page", _page_context_section(d, body))
+    if not _prep.has("attachments"):
+        _prep.start("attachments", _prepare_attachments(
+            d, body,
+            inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
+            provider_choice=provider_choice, model_choice=model_choice,
+            project_root=(resolved_proj.root or "") if resolved_proj is not None else "",
+            sources=_fig_turn,
+        ))
     if getattr(body, "resources", None):
         _prep.start("resources", _read_turn_resources(d, body))
-    if getattr(body, "thread_refs", None):
-        _prep.start("refs", _read_thread_refs(
-            d, body,
-            # v1.332.0: the turn's chosen provider decides whether a LOCAL-ONLY
-            # chat it points to keeps its text home. MIRROR NOTE (lock-step).
-            provider=provider_choice or d.platform.config.default_provider,
-        ))
-    if _skill_early is not None:
-        # v1.417.0: Claude Code's own invocation — the base directory line and
-        # the body with its ARGUMENTS filled (``skill_playbook``).
-        _prep.start("skill", asyncio.to_thread(
-            skill_playbook, d.platform, body, _skill_early,
-            _context_window(d, provider_choice, model_choice),
-        ))
-    if (getattr(body, "workspace_dir", "") or "").strip():
-        _prep.start("workspace", _none_on_error(asyncio.to_thread(
-            _resolve_tool_workspace,
-            d.platform.config.home / "uploads",
-            body.workspace_dir or "",
-            (resolved_proj.root or "") if resolved_proj is not None else "",
-        )))
     # A harness turn arms its own set (v1.366.0) — the sentence pass is not run.
     if not text_only_pick and _harness is None:
         # ENVELOPE TOOL CAP (v1.202.0): consult the answering model's measured

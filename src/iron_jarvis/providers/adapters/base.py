@@ -6,6 +6,9 @@ The Model Router and Agent Runtime speak only this vocabulary; concrete vendors
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -514,6 +517,54 @@ class LLMAdapter(ABC):
     #: so the default is False; :func:`carries_tool_pictures` is the one
     #: reader (it also asks ``capabilities()`` for native tools and vision).
     takes_tool_pictures: bool = False
+
+    def _loop_http_client(
+        self, *, timeout: float = 60.0, follow_redirects: bool = False
+    ) -> Any:
+        """Return an ``httpx.AsyncClient`` scoped to the running event loop and
+        backed by ``core.http.async_client`` (shared TLS context,
+        ``follow_redirects=False``).
+
+        Guardrails:
+        * preserves injected ``self._http`` test doubles verbatim;
+        * never shares one client across distinct event loops (background
+          ``asyncio.run`` threads);
+        * prunes dead/closed loops without calling ``aclose()`` on cross-loop
+          or in-flight clients;
+        * falls back cleanly when called outside a running event loop.
+        """
+        injected = getattr(self, "_http", None)
+        if injected is not None:
+            return injected
+        from ...core.http import async_client
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            client = async_client(timeout=timeout, follow_redirects=follow_redirects)
+            self._http = client
+            return client
+
+        lock = self.__dict__.get("_loop_http_lock")
+        if lock is None:
+            lock = threading.Lock()
+            self._loop_http_lock = lock
+        clients = self.__dict__.get("_loop_http_clients")
+        if clients is None:
+            clients = {}
+            self._loop_http_clients = clients
+
+        with lock:
+            for lid, (ref, _c) in list(clients.items()):
+                held = ref()
+                if held is None or held.is_closed():
+                    del clients[lid]
+            hit = clients.get(id(loop))
+            if hit is not None and hit[0]() is loop:
+                return hit[1]
+            client = async_client(timeout=timeout, follow_redirects=follow_redirects)
+            clients[id(loop)] = (weakref.ref(loop), client)
+            return client
 
     @abstractmethod
     async def complete(

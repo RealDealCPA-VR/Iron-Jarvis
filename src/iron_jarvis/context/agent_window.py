@@ -152,10 +152,9 @@ def blocks_of(messages: list[Any]) -> list[list[Any]]:
 
 
 def _block_tokens(block: list[Any], chars_per_token: float | None = None) -> int:
-    return sum(
-        estimate_tokens(getattr(m, "content", "") or "", chars_per_token) + 4
-        for m in block
-    )
+    from .budget import message_tokens
+
+    return sum(message_tokens(m, chars_per_token) for m in block)
 
 
 def recap_of(dropped: list[list[Any]], *, max_chars: int = 900) -> str:

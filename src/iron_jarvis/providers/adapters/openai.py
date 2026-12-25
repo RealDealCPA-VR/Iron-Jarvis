@@ -536,11 +536,7 @@ class OpenAIAdapter(LLMAdapter):
         return {} if timeout is None else {"timeout": timeout}
 
     def _client(self) -> Any:
-        if self._http is None:
-            import httpx  # lazy: keep import cost off the offline path
-
-            self._http = httpx.AsyncClient(timeout=60.0)
-        return self._http
+        return self._loop_http_client(timeout=60.0, follow_redirects=False)
 
     def probe_headers(self) -> dict[str, str]:
         """The headers a background read of this endpoint carries — the
@@ -792,50 +788,21 @@ class OpenAIAdapter(LLMAdapter):
         ]
 
     @staticmethod
-    def _parse_sse(raw: str) -> LLMResponse:
-        """Extract the final response from a Codex-backend SSE stream.
+    def _incomplete_text_from(resp_obj: dict[str, Any]) -> str:
+        return "".join(
+            str(part.get("text") or "")
+            for item in (resp_obj.get("output") or []) if isinstance(item, dict)
+            for part in (item.get("content") or [])
+            if isinstance(part, dict) and part.get("type") == "output_text"
+        )
 
-        The stream ends with a ``response.completed`` event whose ``response``
-        object carries the full output array + usage — collecting that single
-        event is equivalent to accumulating every delta.
-        """
-        completed: dict[str, Any] | None = None
-        #: v1.378.0: why a `response.incomplete` that is not about tokens
-        #: ended (a content filter is a typed refusal below).
-        incomplete_reason: Any = None
-        incomplete_text = ""
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line.startswith("data:"):
-                continue
-            payload = line[len("data:") :].strip()
-            if not payload or payload == "[DONE]":
-                continue
-            try:
-                event = json.loads(payload)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "response.completed":
-                completed = event.get("response") or {}
-            elif event.get("type") == "response.incomplete":
-                # v1.323.0: a response the backend stopped for running out of
-                # output tokens ends with `response.incomplete`, not
-                # `.completed` — that is a (truncated) answer, said as
-                # `max_tokens` below. Any OTHER incomplete reason (a content
-                # filter…) still ends in the honest "ended without" error.
-                resp_obj = event.get("response") or {}
-                if _incomplete_for_tokens(resp_obj):
-                    completed = resp_obj
-                elif isinstance(resp_obj, dict):
-                    details = resp_obj.get("incomplete_details") or {}
-                    if isinstance(details, dict):
-                        incomplete_reason = details.get("reason")
-                    incomplete_text = "".join(
-                        str(part.get("text") or "")
-                        for item in (resp_obj.get("output") or []) if isinstance(item, dict)
-                        for part in (item.get("content") or [])
-                        if isinstance(part, dict) and part.get("type") == "output_text"
-                    )
+    @staticmethod
+    def _parse_completed_response(
+        completed: dict[str, Any] | None,
+        incomplete_reason: Any,
+        incomplete_text: str,
+        raw_preview: str,
+    ) -> LLMResponse:
         if completed is None and incomplete_reason == "content_filter":
             # v1.378.0: the backend's content filter stopped the answer (any
             # text it had written first stays the user's: `partial`).
@@ -845,7 +812,7 @@ class OpenAIAdapter(LLMAdapter):
         if completed is None:
             raise RuntimeError(
                 "openai (ChatGPT backend): stream ended without response.completed: "
-                + raw[:300]
+                + raw_preview[:300]
             )
         text_parts: list[str] = []
         thinking_parts: list[str] = []
@@ -899,6 +866,16 @@ class OpenAIAdapter(LLMAdapter):
         if refused is not None:
             raise refused
         usage = completed.get("usage") or {}
+        in_tok = int(usage.get("input_tokens", 0) or 0)
+        out_tok = int(usage.get("output_tokens", 0) or 0)
+        usage_dict: dict[str, int] = {
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+        }
+        in_details = usage.get("input_tokens_details")
+        cached = in_details.get("cached_tokens") if isinstance(in_details, dict) else None
+        if not isinstance(cached, bool) and isinstance(cached, int) and cached > 0:
+            usage_dict["cache_read_input_tokens"] = min(cached, in_tok)
         if tool_calls:
             finish = "tool_use"
         elif _incomplete_for_tokens(completed):
@@ -909,11 +886,52 @@ class OpenAIAdapter(LLMAdapter):
             text="".join(text_parts),
             tool_calls=tool_calls,
             finish_reason=finish,
-            usage={
-                "input_tokens": int(usage.get("input_tokens", 0) or 0),
-                "output_tokens": int(usage.get("output_tokens", 0) or 0),
-            },
+            usage=usage_dict,
             thinking="\n\n".join(thinking_parts),
+        )
+
+    @staticmethod
+    def _parse_sse(raw: str) -> LLMResponse:
+        """Extract the final response from a Codex-backend SSE stream.
+
+        The stream ends with a ``response.completed`` event whose ``response``
+        object carries the full output array + usage — collecting that single
+        event is equivalent to accumulating every delta.
+        """
+        completed: dict[str, Any] | None = None
+        #: v1.378.0: why a `response.incomplete` that is not about tokens
+        #: ended (a content filter is a typed refusal below).
+        incomplete_reason: Any = None
+        incomplete_text = ""
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:") :].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                event = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "response.completed":
+                completed = event.get("response") or {}
+            elif event.get("type") == "response.incomplete":
+                # v1.323.0: a response the backend stopped for running out of
+                # output tokens ends with `response.incomplete`, not
+                # `.completed` — that is a (truncated) answer, said as
+                # `max_tokens` below. Any OTHER incomplete reason (a content
+                # filter…) still ends in the honest "ended without" error.
+                resp_obj = event.get("response") or {}
+                if _incomplete_for_tokens(resp_obj):
+                    completed = resp_obj
+                elif isinstance(resp_obj, dict):
+                    details = resp_obj.get("incomplete_details") or {}
+                    if isinstance(details, dict):
+                        incomplete_reason = details.get("reason")
+                    incomplete_text = OpenAIAdapter._incomplete_text_from(resp_obj)
+        return OpenAIAdapter._parse_completed_response(
+            completed, incomplete_reason, incomplete_text, raw
         )
 
     async def _complete_chatgpt(
@@ -1115,9 +1133,10 @@ class OpenAIAdapter(LLMAdapter):
         if extra_body:
             body.update(extra_body)
         # THE REASONING LEVEL (v1.263.0): the chat-completions spelling. Only
-        # when the user picked one; a server that refuses the parameter gets
+        # when the user picked one and this (endpoint, model) has not already
+        # rejected it (matching _stream_once); a server that refuses it gets
         # ONE retry without it (below) — the answer beats the knob.
-        if reasoning:
+        if reasoning and (self._endpoint, self.model) not in _NO_REASONING_MODELS:
             body[_REASONING_FIELD] = reasoning
         injected_ctk = self._apply_think_kw(body, think)
         complete_kw = self._complete_kw()
@@ -1731,15 +1750,21 @@ class OpenAIAdapter(LLMAdapter):
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield text deltas from a Codex Responses SSE stream, then the final.
 
-        ``response.output_text.delta`` events stream incremental text; the whole
-        raw stream is then re-parsed by :meth:`_parse_sse` (exactly what
-        complete() does with the full body) so the final ``LLMResponse`` — text,
-        tool calls, usage — is identical, and a stream that ends without a
-        ``response.completed`` event raises honestly rather than fabricating.
+        ``response.output_text.delta`` events stream incremental text; the
+        trailing ``response.completed`` / ``response.incomplete`` object is
+        captured inline in the SAME single JSON parse pass and finalized via
+        :meth:`_parse_completed_response` (matching :meth:`_parse_sse` byte for
+        byte without re-parsing the entire SSE stream).
         """
-        raw_lines: list[str] = []
+        completed: dict[str, Any] | None = None
+        incomplete_reason: Any = None
+        incomplete_text = ""
+        preview_chunks: list[str] = []
+        preview_len = 0
         async for line in resp.aiter_lines():
-            raw_lines.append(line)
+            if preview_len < 320:
+                preview_chunks.append(line)
+                preview_len += len(line) + 1
             s = line.strip()
             if not s.startswith("data:"):
                 continue
@@ -1764,5 +1789,18 @@ class OpenAIAdapter(LLMAdapter):
                 delta = event.get("delta")
                 if isinstance(delta, str) and delta:
                     yield {"type": "thinking", "text": delta}
-        final = self._parse_sse("\n".join(raw_lines))
+            elif etype == "response.completed":
+                completed = event.get("response") or {}
+            elif etype == "response.incomplete":
+                resp_obj = event.get("response") or {}
+                if _incomplete_for_tokens(resp_obj):
+                    completed = resp_obj
+                elif isinstance(resp_obj, dict):
+                    details = resp_obj.get("incomplete_details") or {}
+                    if isinstance(details, dict):
+                        incomplete_reason = details.get("reason")
+                    incomplete_text = self._incomplete_text_from(resp_obj)
+        final = self._parse_completed_response(
+            completed, incomplete_reason, incomplete_text, "\n".join(preview_chunks)
+        )
         yield {"type": "final", "response": final}
