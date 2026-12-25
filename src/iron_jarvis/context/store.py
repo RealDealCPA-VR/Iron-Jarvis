@@ -26,6 +26,8 @@ import threading
 from datetime import datetime
 
 from sqlalchemy import event as _sa_event
+from sqlalchemy import inspect as _sa_inspect
+from sqlalchemy.orm import Session as _SASession
 from sqlmodel import Field, Session, SQLModel, select
 
 from ..core.ids import utcnow
@@ -80,15 +82,41 @@ _EPOCH_LOCK = threading.Lock()
 _COMPACTION_EPOCH = 0
 
 
-def _bump_compaction_epoch(*_args, **_kwargs) -> None:
+def _bump_compaction_epoch(session: object | None = None) -> None:
     global _COMPACTION_EPOCH
     with _EPOCH_LOCK:
         _COMPACTION_EPOCH += 1
+    if session is not None:
+        info = getattr(session, "info", None)
+        if isinstance(info, dict) and "_compaction_self_bumps" in info:
+            info["_compaction_self_bumps"] = int(info["_compaction_self_bumps"]) + 1
 
 
-_sa_event.listen(CompactionRecord, "after_insert", _bump_compaction_epoch)
-_sa_event.listen(CompactionRecord, "after_delete", _bump_compaction_epoch)
-_sa_event.listen(CompactionRecord, "after_update", _bump_compaction_epoch)
+def _on_compaction_dml(_mapper, _connection, target) -> None:
+    sess = None
+    try:
+        sess = _sa_inspect(target).session
+    except Exception:  # noqa: BLE001
+        sess = None
+    if sess is not None:
+        sess.info["_compaction_dirty"] = True
+    _bump_compaction_epoch(sess)
+
+
+def _on_session_after_commit(session) -> None:
+    if session.info.pop("_compaction_dirty", False):
+        _bump_compaction_epoch(session)
+
+
+def _on_session_after_rollback(session) -> None:
+    session.info.pop("_compaction_dirty", None)
+
+
+_sa_event.listen(CompactionRecord, "after_insert", _on_compaction_dml)
+_sa_event.listen(CompactionRecord, "after_delete", _on_compaction_dml)
+_sa_event.listen(CompactionRecord, "after_update", _on_compaction_dml)
+_sa_event.listen(_SASession, "after_commit", _on_session_after_commit)
+_sa_event.listen(_SASession, "after_rollback", _on_session_after_rollback)
 
 
 class CompactionStore:
@@ -177,16 +205,24 @@ class CompactionStore:
             model=model,
             session_id=session_id,
         )
+        with _EPOCH_LOCK:
+            epoch_before = _COMPACTION_EPOCH
         try:
             with Session(self.engine) as db:
+                db.info["_compaction_self_bumps"] = 0
                 db.merge(rec)  # content-addressed: re-writing is a no-op update
                 db.commit()
+                self_bumps = int(db.info.get("_compaction_self_bumps", 0))
         except Exception:  # noqa: BLE001 — losing the cache costs a recompute
             return None
         with _EPOCH_LOCK:
             cur_epoch = _COMPACTION_EPOCH
         with self._lock:
-            if self._known_ids is not None:
+            if (
+                self._known_ids is not None
+                and self._known_epoch == epoch_before
+                and cur_epoch == epoch_before + self_bumps
+            ):
                 self._known_ids.add(key)
                 self._known_epoch = cur_epoch
         return rec

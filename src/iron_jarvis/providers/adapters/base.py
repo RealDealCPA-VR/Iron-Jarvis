@@ -14,6 +14,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+_LOOP_HTTP_INIT_LOCK = threading.Lock()
+
 #: HTTP statuses that mark a TRANSIENT provider failure (rate limit / momentary
 #: overload / gateway blip) — safe to retry or fail over. Single source of truth
 #: shared by the adapters (when they build a :class:`ProviderError`) and the
@@ -541,18 +543,30 @@ class LLMAdapter(ABC):
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            client = async_client(timeout=timeout, follow_redirects=follow_redirects)
-            self._http = client
-            return client
+            # Never poison `self._http` from a sync / no-loop fallback — doing
+            # so would make every future async call across all event loops
+            # bypass loop-scoping via `if injected is not None`.
+            with _LOOP_HTTP_INIT_LOCK:
+                sync_http = self.__dict__.get("_sync_http")
+                if sync_http is None:
+                    sync_http = async_client(
+                        timeout=timeout, follow_redirects=follow_redirects
+                    )
+                    self._sync_http = sync_http
+                return sync_http
 
         lock = self.__dict__.get("_loop_http_lock")
-        if lock is None:
-            lock = threading.Lock()
-            self._loop_http_lock = lock
         clients = self.__dict__.get("_loop_http_clients")
-        if clients is None:
-            clients = {}
-            self._loop_http_clients = clients
+        if lock is None or clients is None:
+            with _LOOP_HTTP_INIT_LOCK:
+                lock = self.__dict__.get("_loop_http_lock")
+                if lock is None:
+                    lock = threading.Lock()
+                    self._loop_http_lock = lock
+                clients = self.__dict__.get("_loop_http_clients")
+                if clients is None:
+                    clients = {}
+                    self._loop_http_clients = clients
 
         with lock:
             for lid, (ref, _c) in list(clients.items()):

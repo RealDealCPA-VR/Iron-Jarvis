@@ -865,17 +865,32 @@ class OpenAIAdapter(LLMAdapter):
         )
         if refused is not None:
             raise refused
+        def _pos_int(v: Any) -> int:
+            if isinstance(v, bool) or v is None:
+                return 0
+            try:
+                return max(0, int(v))
+            except (TypeError, ValueError):
+                return 0
+
         usage = completed.get("usage") or {}
-        in_tok = int(usage.get("input_tokens", 0) or 0)
-        out_tok = int(usage.get("output_tokens", 0) or 0)
+        if not isinstance(usage, dict):
+            usage = {}
+        in_tok = _pos_int(usage.get("input_tokens"))
+        out_tok = _pos_int(usage.get("output_tokens"))
         usage_dict: dict[str, int] = {
             "input_tokens": in_tok,
             "output_tokens": out_tok,
         }
         in_details = usage.get("input_tokens_details")
-        cached = in_details.get("cached_tokens") if isinstance(in_details, dict) else None
-        if not isinstance(cached, bool) and isinstance(cached, int) and cached > 0:
-            usage_dict["cache_read_input_tokens"] = min(cached, in_tok)
+        raw_cached = (
+            _pos_int(in_details.get("cached_tokens"))
+            if isinstance(in_details, dict)
+            else 0
+        )
+        clamped = min(raw_cached, in_tok)
+        if clamped > 0:
+            usage_dict["cache_read_input_tokens"] = clamped
         if tool_calls:
             finish = "tool_use"
         elif _incomplete_for_tokens(completed):

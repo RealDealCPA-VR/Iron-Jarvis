@@ -345,6 +345,132 @@ def test_cc_p0_2_stop_during_recalling_zero_llm_calls(tmp_path: Path, monkeypatc
     assert route_calls == 0
 
 
+def test_cc_p0_2_direct_chat_stream_closes_prep_on_early_stop_and_defers_txt_attach(
+    tmp_path: Path, monkeypatch
+):
+    """Direct `chat_stream(..., prep=None)` must:
+    (a) NOT start `_prepare_attachments` during `recalling` for non-PDF `.txt`
+        attachments (no RAG embedder / publish_blocked before `await _stop()`);
+    (b) close its owned `_PrepGroup` on EVERY early return (both during
+        `recalling` AND later during `attachments` / `resources` prep)."""
+    app, platform = _fresh_app(tmp_path)
+    txt_path = tmp_path / "big.txt"
+    txt_path.write_text("hello " * 5000, encoding="utf-8")
+
+    # Part A: Stop during `recalling` with a `.txt` attachment + slow `page`
+    attach_calls = 0
+    entered_ground = asyncio.Event()
+    release_ground = asyncio.Event()
+    page_started = asyncio.Event()
+    page_cancelled = asyncio.Event()
+
+    async def spy_attachments(*args, **kwargs):
+        nonlocal attach_calls
+        attach_calls += 1
+        return [], ""
+
+    async def slow_page(*args, **kwargs):
+        page_started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            page_cancelled.set()
+            raise
+
+    async def blocking_grounding(*args, **kwargs):
+        entered_ground.set()
+        await release_ground.wait()
+        return chat_turn._Grounding()
+
+    monkeypatch.setattr(chat_routes, "_prepare_attachments", spy_attachments)
+    monkeypatch.setattr(chat_routes, "_page_context_section", slow_page)
+    monkeypatch.setattr(chat_routes, "_gather_grounding", blocking_grounding)
+
+    async def _run_recalling_stop():
+        from iron_jarvis.daemon.schemas import ChatBody
+
+        body = ChatBody(
+            messages=[{"role": "user", "content": "read big.txt"}],
+            attachments=[str(txt_path)],
+            page_context={"title": "P", "path": "/p", "text": "body"},
+            provider="mock",
+            turn_id="direct-stop-recalling",
+        )
+        handle = TURNS.register("direct-stop-recalling")
+
+        async def _stopper():
+            await asyncio.wait_for(entered_ground.wait(), timeout=5.0)
+            await asyncio.wait_for(page_started.wait(), timeout=5.0)
+            TURNS.stop("direct-stop-recalling")
+            release_ground.set()
+
+        t = asyncio.create_task(_stopper())
+        try:
+            async for _ in chat_routes.chat_stream(platform, {}, body, handle=handle):
+                pass
+        finally:
+            await t
+            TURNS.release("direct-stop-recalling")
+
+    asyncio.run(_run_recalling_stop())
+    assert attach_calls == 0, "non-PDF attachment must not start during recalling"
+    assert page_cancelled.is_set(), "owned _PrepGroup did not cancel page on recalling Stop"
+
+    # Part B: Early Stop AFTER `_ground()`, while waiting on `attachments` (L5358):
+    # owned `_PrepGroup` must cancel in-flight `resources` step too.
+    res_started = asyncio.Event()
+    res_cancelled = asyncio.Event()
+    att_started = asyncio.Event()
+
+    async def fast_grounding(*args, **kwargs):
+        return chat_turn._Grounding()
+
+    async def slow_attachments(*args, **kwargs):
+        att_started.set()
+        await asyncio.sleep(30)
+        return [], ""
+
+    async def slow_resources(*args, **kwargs):
+        res_started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            res_cancelled.set()
+            raise
+
+    monkeypatch.setattr(chat_routes, "_gather_grounding", fast_grounding)
+    monkeypatch.setattr(chat_routes, "_prepare_attachments", slow_attachments)
+    monkeypatch.setattr(chat_routes, "read_turn_resources", slow_resources)
+
+    async def _run_attach_stop():
+        from iron_jarvis.daemon.schemas import ChatBody
+
+        body = ChatBody(
+            messages=[{"role": "user", "content": "read big.txt"}],
+            attachments=[str(txt_path)],
+            resources=[{"pack": "files", "uri": "file://a.txt"}],
+            provider="mock",
+            turn_id="direct-stop-attach",
+        )
+        handle = TURNS.register("direct-stop-attach")
+
+        async def _stopper():
+            await asyncio.wait_for(att_started.wait(), timeout=5.0)
+            await asyncio.wait_for(res_started.wait(), timeout=5.0)
+            TURNS.stop("direct-stop-attach")
+
+        t = asyncio.create_task(_stopper())
+        try:
+            async for _ in chat_routes.chat_stream(platform, {}, body, handle=handle):
+                pass
+        finally:
+            await t
+            TURNS.release("direct-stop-attach")
+
+    asyncio.run(_run_attach_stop())
+    assert res_cancelled.is_set(), "owned _PrepGroup leaked resources task on post-ground Stop"
+
+
 # =========================================================================
 # CC-P0-3: route_request disables thinking (safe on legacy doubles) & parses 1x
 # =========================================================================
@@ -535,7 +661,7 @@ def test_cc_p0_4_cached_system_splits_coding_prompt_for_anthropic():
             return _StreamCtx()
 
     fake_sdk = SimpleNamespace(messages=FakeMessages())
-    adapter = anthropic_mod.AnthropicAdapter(api_key="sk-ant-test", model="claude-sonnet-4-5")
+    adapter = anthropic_mod.AnthropicAdapter(api_key="placeholder", model="claude-sonnet-4-5")
     adapter._client = lambda: fake_sdk
 
     tools = [{"name": "read_file", "description": "Read", "input_schema": {"type": "object"}}]
@@ -596,7 +722,7 @@ def test_cc_p0_5_anthropic_usage_sums_cache_tokens_and_omits_zeros():
 
 
 def test_cc_p0_5_google_usage_records_cached_without_summing():
-    adapter = google_mod.GoogleAdapter(api_key="AIza-test", model="gemini-2.5-flash")
+    adapter = google_mod.GoogleAdapter(api_key="placeholder", model="gemini-2.5-flash")
     resp = adapter._parse(
         {
             "candidates": [
@@ -668,6 +794,40 @@ def test_cc_p0_5_openai_responses_usage_and_pricing_rates():
     assert abs(c_gpt5 - 0.125) < 1e-6, f"expected 0.125 (0.10x), got {c_gpt5}"
 
 
+def test_cc_p0_5_zero_input_tokens_omits_cache_read_and_sanitizes():
+    """When input_tokens == 0 and cached > 0, clamping to 0 must NOT emit
+    `cache_read_input_tokens: 0`; malformed/bool/negative values must sanitize."""
+    g_usage = google_mod.GoogleAdapter._usage_from_meta(
+        {"promptTokenCount": 0, "candidatesTokenCount": 5, "cachedContentTokenCount": 50}
+    )
+    assert g_usage == {"input_tokens": 0, "output_tokens": 5}
+    assert "cache_read_input_tokens" not in g_usage
+
+    g_bad = google_mod.GoogleAdapter._usage_from_meta(
+        {"promptTokenCount": True, "candidatesTokenCount": -3, "cachedContentTokenCount": "bad"}
+    )
+    assert g_bad == {"input_tokens": 0, "output_tokens": 0}
+
+    sse_zero_in = (
+        'data: {"type":"response.completed","response":{"output":['
+        '{"type":"message","content":[{"type":"output_text","text":"ok"}]}],'
+        '"usage":{"input_tokens":0,"output_tokens":5,'
+        '"input_tokens_details":{"cached_tokens":50}}}}\n\n'
+    )
+    p_zero = openai_mod.OpenAIAdapter._parse_sse(sse_zero_in)
+    assert p_zero.usage == {"input_tokens": 0, "output_tokens": 5}
+    assert "cache_read_input_tokens" not in p_zero.usage
+
+    sse_bad = (
+        'data: {"type":"response.completed","response":{"output":['
+        '{"type":"message","content":[{"type":"output_text","text":"ok"}]}],'
+        '"usage":{"input_tokens":true,"output_tokens":-7,'
+        '"input_tokens_details":{"cached_tokens":true}}}}\n\n'
+    )
+    p_bad = openai_mod.OpenAIAdapter._parse_sse(sse_bad)
+    assert p_bad.usage == {"input_tokens": 0, "output_tokens": 0}
+
+
 # =========================================================================
 # CC-P0-6: tool_calls & images token accounting in budget/agent_window/context
 # =========================================================================
@@ -707,11 +867,17 @@ def test_cc_p0_6_message_tokens_prices_tool_calls_and_images():
 
 def test_cc_p0_7_loop_scoped_clients_reused_and_isolated_across_loops():
     adapters = [
-        openai_mod.OpenAIAdapter(api_key="sk-test", model="gpt-4o-mini"),
-        google_mod.GoogleAdapter(api_key="AIza-test", model="gemini-2.5-flash"),
+        openai_mod.OpenAIAdapter(api_key="placeholder", model="gpt-4o-mini"),
+        google_mod.GoogleAdapter(api_key="placeholder", model="gemini-2.5-flash"),
         grok_mod.GrokCliAdapter(model="grok-3"),
     ]
     for ad in adapters:
+        # Calling _client() synchronously BEFORE entering any event loop must
+        # NOT poison self._http or break subsequent per-loop isolation.
+        sync_c = ad._client()
+        assert getattr(ad, "_http", None) is None
+        assert sync_c.follow_redirects is False
+
         async def _get_pair():
             c1 = ad._client()
             c2 = ad._client()
@@ -719,6 +885,7 @@ def test_cc_p0_7_loop_scoped_clients_reused_and_isolated_across_loops():
 
         c1_a, c2_a = asyncio.run(_get_pair())
         assert c1_a is c2_a, f"{type(ad).__name__} failed to reuse client within loop"
+        assert c1_a is not sync_c, f"{type(ad).__name__} leaked sync fallback into loop"
         assert c1_a.follow_redirects is False
 
         c1_b, c2_b = asyncio.run(_get_pair())
@@ -727,7 +894,7 @@ def test_cc_p0_7_loop_scoped_clients_reused_and_isolated_across_loops():
 
     # Injected _http seam is strictly preserved.
     sentinel = object()
-    ad_injected = openai_mod.OpenAIAdapter(api_key="sk-test", http=sentinel)
+    ad_injected = openai_mod.OpenAIAdapter(api_key="placeholder", http=sentinel)
     assert ad_injected._client() is sentinel
 
 
@@ -754,7 +921,7 @@ def test_cc_p0_8_google_stream_propagates_real_errors_without_double_call(monkey
         ProviderError("bad request", status_code=400, transient=False),
         httpx.ReadTimeout("timed out"),
     ):
-        adapter = google_mod.GoogleAdapter(api_key="AIza-test", model="gemini-2.5-flash")
+        adapter = google_mod.GoogleAdapter(api_key="placeholder", model="gemini-2.5-flash")
 
         async def _fail_sse(*args, _exc=exc, **kwargs):
             raise _exc
@@ -766,7 +933,7 @@ def test_cc_p0_8_google_stream_propagates_real_errors_without_double_call(monkey
         assert complete_calls == 0, f"complete() called on {exc!r}"
 
     # Stub transport without stream() (AttributeError) STILL degrades cleanly.
-    adapter_stub = google_mod.GoogleAdapter(api_key="AIza-test", model="gemini-2.5-flash")
+    adapter_stub = google_mod.GoogleAdapter(api_key="placeholder", model="gemini-2.5-flash")
 
     async def _attr_err(*args, **kwargs):
         raise AttributeError("fake client has no stream")
@@ -787,10 +954,44 @@ async def _collect(agen):
 # =========================================================================
 
 
-def test_cc_p1_1_usage_write_shielded_on_v1802():
-    """Confirm v1.802.0's settle_usage_writes helper shields offloaded writes."""
-    assert callable(chat_turn.settle_usage_writes)
-    assert callable(chat_turn._persist_chat_usage)
+def test_cc_p1_1_usage_write_shielded_on_v1802(tmp_path: Path):
+    """Behaviorally verify v1.802.0's offloaded `_persist_chat_usage` +
+    `settle_usage_writes` persists a CANCELLED row even inside a cancelled
+    anyio.CancelScope (reverting the shield would abort the wait early)."""
+    import anyio
+    from sqlmodel import Session, select
+    from iron_jarvis.core.models import AgentRun, AgentState
+
+    engine = make_engine(tmp_path / "usage.db")
+    init_db(engine)
+    d = SimpleNamespace(platform=SimpleNamespace(engine=engine))
+
+    async def _run():
+        pending: list[asyncio.Future[Any]] = []
+        with anyio.CancelScope() as outer:
+            outer.cancel()
+            fut = chat_turn._persist_chat_usage(
+                d,
+                provider="mock",
+                model="mock-v1",
+                state=AgentState.CANCELLED,
+                completions=1,
+                usage_in=42,
+                usage_out=7,
+                thread_id="t-cancel-shield",
+                turn_id="turn-cancel-shield",
+                pending=pending,
+            )
+            assert fut is not None
+            await chat_turn.settle_usage_writes(pending, turn_id="turn-cancel-shield")
+        assert fut.done()
+
+    asyncio.run(_run())
+    with Session(engine) as db:
+        rows = db.exec(select(AgentRun).where(AgentRun.thread_id == "t-cancel-shield")).all()
+    assert len(rows) == 1
+    assert rows[0].state == AgentState.CANCELLED
+    assert rows[0].input_tokens == 42
 
 
 # =========================================================================
@@ -843,6 +1044,45 @@ def test_cc_p1_2_compaction_store_zero_query_miss_and_orm_sync(tmp_path: Path):
     assert best.summary == "longer summary"
     # Single refresh of known ids + single longest-prefix fetch (<= 2 SQL queries).
     assert queries <= 2
+
+
+def test_cc_p1_2_compaction_store_interleaved_put_and_flush_then_commit(tmp_path: Path):
+    """Verify both CompactionStore coherency races:
+    1. External ORM insert before `store.put()` must NOT be masked by `put()`
+       fast-advancing `_known_epoch`;
+    2. A concurrent read between `session.flush()` and `session.commit()` must
+       still refresh and see the row immediately after `commit()`."""
+    from sqlmodel import Session
+
+    engine = make_engine(tmp_path / "compaction_races.db")
+    init_db(engine)
+    store = store_mod.CompactionStore(engine)
+
+    # Prime empty cache.
+    assert store.get("k-ext") is None
+
+    # 1) External ORM insert followed by store.put() for a different key.
+    with Session(engine) as s:
+        s.add(CompactionRecord(id="k-ext", summary="external row", covers=2, trigger="auto", model="m"))
+        s.commit()
+
+    store.put("k-put", summary="put row", covers=3, trigger="auto", model="m")
+    got_ext = store.get("k-ext")
+    assert got_ext is not None and got_ext.summary == "external row"
+    got_put = store.get("k-put")
+    assert got_put is not None and got_put.summary == "put row"
+
+    # 2) Flush-then-commit window: read after flush() (uncommitted -> None),
+    #    then commit() must bump epoch again so the next read sees the row.
+    with Session(engine) as s:
+        s.add(CompactionRecord(id="k-flush", summary="flushed row", covers=4, trigger="auto", model="m"))
+        s.flush()
+        # Uncommitted to other sessions, triggers cache refresh at post-flush epoch.
+        assert store.get("k-flush") is None
+        s.commit()
+
+    got_flushed = store.get("k-flush")
+    assert got_flushed is not None and got_flushed.summary == "flushed row"
 
 
 def test_cc_p1_2_compaction_verify_path_precision_and_prompt_budget():
@@ -1002,7 +1242,7 @@ def test_cc_p1_3_anthropic_and_google_merge_consecutive_tool_messages():
 
 
 def test_cc_p1_3_google_unique_tool_ids_for_duplicate_names():
-    adapter = google_mod.GoogleAdapter(api_key="AIza-test", model="gemini-2.5-flash")
+    adapter = google_mod.GoogleAdapter(api_key="placeholder", model="gemini-2.5-flash")
     resp = adapter._parse(
         {
             "candidates": [
@@ -1225,6 +1465,38 @@ def test_cc_p1_6_lazy_snapshot_liveness_single_flight_and_conn_refused(monkeypat
     assert res.provider == "anthropic"
     assert res.response.text == "ok"
 
+    # 4) Foreign/closed-loop stale future under recycled id(loop) key is pruned
+    #    and never awaited cross-loop.
+    foreign_loop = asyncio.new_event_loop()
+    foreign_fut = foreign_loop.create_future()
+    foreign_loop.close()
+
+    probe_calls_2 = 0
+
+    class ProbeClient2:
+        async def get(self, url, **kw):
+            nonlocal probe_calls_2
+            probe_calls_2 += 1
+            return SimpleNamespace(status_code=200)
+
+    local_ad_2 = openai_mod.OpenAIAdapter(
+        api_key="ollama",
+        model="qwen3:8b",
+        base_url="http://127.0.0.1:19992/v1",
+        provider_name="ollama",
+        http=ProbeClient2(),
+    )
+    local_router_2 = ModelRouter(FakePM({"ollama": local_ad_2}), "ollama", EventBus())
+
+    async def _run_recycled_key():
+        cur_loop = asyncio.get_running_loop()
+        url = local_router_2._probe_url(local_ad_2)
+        local_router_2._liveness_inflight[(id(cur_loop), url)] = foreign_fut
+        return await local_router_2._local_liveness(local_ad_2)
+
+    assert asyncio.run(_run_recycled_key()) is None
+    assert probe_calls_2 == 1
+
 
 # =========================================================================
 # CC-P2-1: tool-spec token LRU cache + O(N) transcript/window shrinking
@@ -1315,7 +1587,7 @@ def test_cc_p2_2_openai_no_reasoning_memo_and_single_pass_responses_sse(monkeypa
             )
 
     ad = openai_mod.OpenAIAdapter(
-        api_key="sk-test",
+        api_key="placeholder",
         model="memo-no-reason-model",
         base_url="http://127.0.0.1:18888/v1",
         http=FakeHTTP(),

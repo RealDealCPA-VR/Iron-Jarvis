@@ -393,17 +393,24 @@ class GoogleAdapter(LLMAdapter):
         """Extract canonical ``LLMResponse.usage`` from Gemini ``usageMetadata``.
 
         Gemini's ``promptTokenCount`` already includes ``cachedContentTokenCount``;
-        emit ``cache_read_input_tokens`` ONLY when ``> 0``.
+        emit ``cache_read_input_tokens`` ONLY when clamped value is ``> 0``.
         """
+        def _pos_int(v: Any) -> int:
+            if isinstance(v, bool) or v is None:
+                return 0
+            try:
+                return max(0, int(v))
+            except (TypeError, ValueError):
+                return 0
+
         m = meta if isinstance(meta, dict) else {}
-        raw_in = m.get("promptTokenCount", 0)
-        raw_out = m.get("candidatesTokenCount", 0)
-        in_tok = 0 if isinstance(raw_in, bool) else max(0, int(raw_in or 0))
-        out_tok = 0 if isinstance(raw_out, bool) else max(0, int(raw_out or 0))
+        in_tok = _pos_int(m.get("promptTokenCount"))
+        out_tok = _pos_int(m.get("candidatesTokenCount"))
         out: dict[str, int] = {"input_tokens": in_tok, "output_tokens": out_tok}
-        raw_cached = m.get("cachedContentTokenCount")
-        if not isinstance(raw_cached, bool) and isinstance(raw_cached, int) and raw_cached > 0:
-            out["cache_read_input_tokens"] = min(raw_cached, in_tok)
+        raw_cached = _pos_int(m.get("cachedContentTokenCount"))
+        clamped = min(raw_cached, in_tok)
+        if clamped > 0:
+            out["cache_read_input_tokens"] = clamped
         return out
 
     @staticmethod

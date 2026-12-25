@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import inspect
 import json
 import logging
@@ -4814,6 +4815,32 @@ async def _honest_failures(frames, handle=None):
         yield _sse("error", _with_unread_steers(payload, handle))
 
 
+def _settles_stream_prep(stream_fn):
+    """Ensure direct ``chat_stream(..., prep=None)`` callers always close their
+    owned :class:`_PrepGroup` on every early return, Stop, exception, or
+    ``aclose()``, without re-indenting ``chat_stream`` (``inspect.getsource``
+    and ``inspect.signature`` follow ``__wrapped__``)."""
+
+    @functools.wraps(stream_fn)
+    async def settled(*args, **kwargs):
+        if kwargs.get("prep") is not None:
+            async with contextlib.aclosing(stream_fn(*args, **kwargs)) as inner:
+                async for frame in inner:
+                    yield frame
+            return
+        own = _chat_turn._PrepGroup()
+        call_kw = dict(kwargs)
+        call_kw["prep"] = own
+        async with contextlib.aclosing(
+            _chat_turn._prep_settled_frames(stream_fn(*args, **call_kw), own)
+        ) as inner:
+            async for frame in inner:
+                yield frame
+
+    return settled
+
+
+@_settles_stream_prep
 async def chat_stream(
     platform, personas: dict, body, *, should_stop=None, steer_source=None,
     handle=None, tool_ceiling: "frozenset[str] | None" = None,
@@ -5131,7 +5158,7 @@ async def chat_stream(
         provider_choice or d.platform.config.default_provider,
         model_choice or d.platform.config.default_model,
     )
-    _prep = prep if prep is not None else _chat_turn._PrepGroup()
+    _prep_group = prep if prep is not None else _chat_turn._PrepGroup()
     from ...documents.sources import SourceTurn
 
     _fig_turn = SourceTurn(
@@ -5149,19 +5176,14 @@ async def chat_stream(
     )
     _skill_turn_id = _chat_turn.skill_turn_key(body)
     # Overlap grounding-independent prep steps with `_ground()`, preserving
-    # the strict zero-LLM-call Stop guarantee during `recalling` (PDF/image
-    # attachments wait until after `_ground()` & `await _stop()` so OCR vision
-    # calls never start during `recalling`; `resources` stays after
+    # the strict zero-LLM-call Stop guarantee during `recalling` (only start
+    # `_prepare_attachments` early when `body.attachments` is empty — carried
+    # thread files only — so new attachments never call OCR/embedder/promptguard
+    # during `recalling` or before `reading_files`; `resources` stays after
     # `wait_for_starting_packs`; `arming` and `start_route_first` stay after
     # `_ground()` & `await _stop()`).
-    from ...documents.ocr import is_image as _is_ocr_image
-
-    _has_ocr_attach = any(
-        str(a or "").lower().endswith(".pdf") or _is_ocr_image(Path(str(a or "")))
-        for a in (getattr(body, "attachments", None) or ())
-    )
-    if not _has_ocr_attach:
-        _prep.start("attachments", _prepare_attachments(
+    if not getattr(body, "attachments", None):
+        _prep_group.start("attachments", _prepare_attachments(
             d, body,
             inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
             provider_choice=provider_choice, model_choice=model_choice,
@@ -5171,18 +5193,18 @@ async def chat_stream(
             sources=_fig_turn,
         ))
     if wants_page_section(body):
-        _prep.start("page", _page_context_section(d, body))
+        _prep_group.start("page", _page_context_section(d, body))
     if getattr(body, "thread_refs", None):
-        _prep.start("refs", read_thread_refs(
+        _prep_group.start("refs", read_thread_refs(
             d, body, provider=provider_choice or d.platform.config.default_provider,
         ))
     if _skill_early is not None:
-        _prep.start("skill", asyncio.to_thread(
+        _prep_group.start("skill", asyncio.to_thread(
             _chat_turn.skill_playbook, d.platform, body, _skill_early,
             _chat_turn._context_window(d, provider_choice, model_choice),
         ))
     if (getattr(body, "workspace_dir", "") or "").strip():
-        _prep.start("workspace", _chat_turn._none_on_error(asyncio.to_thread(
+        _prep_group.start("workspace", _chat_turn._none_on_error(asyncio.to_thread(
             _resolve_tool_workspace,
             d.platform.config.home / "uploads",
             body.workspace_dir or "",
@@ -5211,8 +5233,6 @@ async def chat_stream(
 
     _ground_out = await _prep_step(_ground())
     if _ground_out is _PREP_STOPPED or await _stop():
-        if prep is None:
-            await _prep.close()
         return
     _grounding, _brain = _ground_out
     # v1.420.0 (C3.7, PROMPT ORDER FOR THE CACHE): the query-dependent
@@ -5273,12 +5293,12 @@ async def chat_stream(
         _prompt.brain_without_tools(_brain)
 
     # PREPARATION AT THE SAME TIME (v1.332.0, speed S2) — start the remaining
-    # grounding-dependent steps (`resources` after `wait_for_starting_packs`,
-    # PDF `attachments` after `await _stop()`, `arming` with `_grounding.apps_on`,
-    # and `start_route_first` after `await _stop()`). MIRROR NOTE (lock-step):
+    # grounding-dependent steps (`attachments` when present, `resources` after
+    # `wait_for_starting_packs`, `arming` with `_grounding.apps_on`, and
+    # `start_route_first` after `await _stop()`). MIRROR NOTE (lock-step):
     # chat_turn.run_chat_turn.
-    if not _prep.has("attachments"):
-        _prep.start("attachments", _prepare_attachments(
+    if not _prep_group.has("attachments"):
+        _prep_group.start("attachments", _prepare_attachments(
             d, body,
             inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
             provider_choice=provider_choice, model_choice=model_choice,
@@ -5288,7 +5308,7 @@ async def chat_stream(
             sources=_fig_turn,
         ))
     if getattr(body, "resources", None):
-        _prep.start("resources", read_turn_resources(d, body))
+        _prep_group.start("resources", read_turn_resources(d, body))
     # A harness turn arms its own set (v1.366.0) — the sentence pass is not run.
     if not text_only_pick and _harness is None:
         # ENVELOPE TOOL CAP (v1.202.0) — the lock-step twin of the consult
@@ -5319,7 +5339,7 @@ async def chat_stream(
         # v1.358.0: the named apps that are connected ride along so only a
         # connected app takes a search over from the web. MIRROR NOTE
         # (lock-step): chat_turn.run_chat_turn passes the same `arming_kw`.
-        _prep.start("arming", asyncio.to_thread(
+        _prep_group.start("arming", asyncio.to_thread(
             _resolve_armed_tools, d, body, _tool_cap, **_chat_turn.arming_kw(_grounding)
         ))
     # v1.489.0: Iron Jarvis looks the message up itself, beside the rest of
@@ -5330,7 +5350,7 @@ async def chat_stream(
 
     _understood = _Understood()
     _route = _chat_turn.start_route_first(
-        _prep, d, body, provider_choice, model_choice,
+        _prep_group, d, body, provider_choice, model_choice,
         low_trust=normalize_trust(trust) == TRUST_LOW,
         plain_chat=_harness is None and not text_only_pick,
         record=_understood,
@@ -5353,7 +5373,7 @@ async def chat_stream(
     # Raced against Stop: a scanned PDF's OCR stops between pages.
     if getattr(body, "attachments", None):
         yield _sse("phase", {"phase": "reading_files"})
-    _attached = await _prep_step(_prep.take("attachments"))
+    _attached = await _prep_step(_prep_group.take("attachments"))
     if _attached is _PREP_STOPPED or await _stop():
         return
     images, attach_block = _attached
@@ -5364,8 +5384,8 @@ async def chat_stream(
     # THE PAGE THE USER IS ASKING ABOUT (v1.325.0) — the lock-step copy of
     # chat_turn's: the ONE helper, at the attachments seam, under an
     # attachment's policy, raced against Stop like the attachments.
-    if _prep.has("page"):
-        _page = await _prep_step(_prep.take("page"))
+    if _prep_group.has("page"):
+        _page = await _prep_step(_prep_group.take("page"))
         if _page is _PREP_STOPPED:
             return
         _prompt.page(_page)  # release 7: it carries its own fence
@@ -5373,8 +5393,8 @@ async def chat_stream(
     # chat_turn's: the ONE helper, at the attachments seam, raced against Stop
     # like the attachments. Only a turn that carries resources pays anything.
     resources_receipt: list[dict[str, Any]] = []
-    if _prep.has("resources"):
-        _res = await _prep_step(_prep.take("resources"))
+    if _prep_group.has("resources"):
+        _res = await _prep_step(_prep_group.take("resources"))
         if _res is _PREP_STOPPED:
             return
         _res_block, resources_receipt = _res
@@ -5383,8 +5403,8 @@ async def chat_stream(
     # chat_turn's: the ONE helper, at the attachments seam, raced against Stop
     # like the attachments. Only a turn that carries thread_refs pays anything.
     thread_refs_receipt: list[dict[str, Any]] = []
-    if _prep.has("refs"):
-        _refs = await _prep_step(_prep.take("refs"))
+    if _prep_group.has("refs"):
+        _refs = await _prep_step(_prep_group.take("refs"))
         if _refs is _PREP_STOPPED:
             return
         _refs_block, thread_refs_receipt = _refs
@@ -5430,7 +5450,7 @@ async def chat_stream(
         # v1.332.0: started with the other prep steps above; read inline only
         # when the registry gained the skill since then.
         _playbook = await (
-            _prep.take("skill") if _prep.has("skill") else asyncio.to_thread(
+            _prep_group.take("skill") if _prep_group.has("skill") else asyncio.to_thread(
                 _chat_turn.skill_playbook, d.platform, body, sk,
                 _chat_turn._context_window(d, provider_choice, model_choice),
             )
@@ -5472,12 +5492,12 @@ async def chat_stream(
     # v1.495.0: the plain chat reply's check-again loop. MIRROR NOTE
     # (lock-step): chat_turn.run_chat_turn.
     _until = _chat_turn.until_done_for_turn(_harness, text_only_pick)
-    if _prep.has("workspace"):
+    if _prep_group.has("workspace"):
         # Started with the other prep steps above (v1.332.0). Resolution
         # MKDIRs a folder the user picked; that can fail, and None
         # (`_none_on_error`) renders the honest "not accessible" wording
         # rather than a grounding claim tools cannot back.
-        _ws_resolved = await _prep.take("workspace")
+        _ws_resolved = await _prep_group.take("workspace")
         if _harness is None and not text_only_pick:
             _deliv = await _chat_turn.TurnDeliverables.start(body.messages, _ws_resolved)
             if _deliv is not None:
@@ -5667,7 +5687,7 @@ async def chat_stream(
         # The envelope's tool cap and the arming pass (off the event loop,
         # v1.196.0) were started with the other prep steps above (v1.332.0).
         # MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-        _selection = await _prep.take("arming")
+        _selection = await _prep_group.take("arming")
         armed, auto_armed = _selection
         # v1.473.0: the skills this message fits (for the Tools seam below).
         _skills_offered = list(getattr(_selection, "skills", ()) or ())

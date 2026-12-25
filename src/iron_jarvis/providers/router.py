@@ -2319,10 +2319,23 @@ class ModelRouter:
             return None
 
         loop = asyncio.get_running_loop()
+        for k, fut in list(self._liveness_inflight.items()):
+            try:
+                fut_loop = fut.get_loop()
+            except Exception:  # noqa: BLE001
+                fut_loop = None
+            if fut.done() or fut_loop is None or fut_loop.is_closed():
+                self._liveness_inflight.pop(k, None)
         inflight_key = (id(loop), url)
         existing = self._liveness_inflight.get(inflight_key)
         if existing is not None and not existing.done():
-            return await asyncio.shield(existing)
+            try:
+                same_loop = existing.get_loop() is loop
+            except Exception:  # noqa: BLE001
+                same_loop = False
+            if same_loop:
+                return await asyncio.shield(existing)
+            self._liveness_inflight.pop(inflight_key, None)
 
         async def _probe() -> str | None:
             try:

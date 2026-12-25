@@ -14503,17 +14503,13 @@ async def run_chat_turn(
         turn_id=str(getattr(body, "turn_id", "") or ""),
         engine=d.platform.engine,
     )
-    # Overlap grounding-independent prep steps with `_ground()` (skipping PDF
-    # or image attachments until after `_ground()` so OCR vision calls never
-    # start early; `resources` stays after `_ground()`/`wait_for_starting_packs`
-    # and `arming`/`start_route_first` stay after `_ground()`).
-    from ..documents.ocr import is_image as _is_ocr_image
-
-    _has_ocr_attach = any(
-        str(a or "").lower().endswith(".pdf") or _is_ocr_image(Path(str(a or "")))
-        for a in (getattr(body, "attachments", None) or ())
-    )
-    if not _has_ocr_attach:
+    # Overlap grounding-independent prep steps with `_ground()`. Only start
+    # `_prepare_attachments` early when `body.attachments` is empty (carried
+    # thread files only) so new file attachments (OCR vision, RAG embedder,
+    # promptguard publish_blocked) stay strictly after `_ground()`; `resources`
+    # stays after `_ground()`/`wait_for_starting_packs`, and `arming` /
+    # `start_route_first` stay after `_ground()`.
+    if not getattr(body, "attachments", None):
         _prep.start("attachments", _prepare_attachments(
             d, body,
             inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
